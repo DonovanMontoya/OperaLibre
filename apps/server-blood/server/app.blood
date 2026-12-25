@@ -26,10 +26,20 @@ priv fn failed(req: Req, why: str) -> Answer needs { std.sys.Stdio } {
     error_answer(500, "Internal server error.", req)
 }
 
+/// Players may prepend /abs to a root-relative link or use the items download alias.
+/// The listener and the handler must agree about which requests produce archives.
+priv fn shelf_book_path(path: str) -> Option<str> {
+    if path.starts_with("/abs/api/books/") { return .Some(path[4..].clone()) }
+    if path.starts_with("/abs/api/items/") && path.ends_with("/download") { return .Some("/api/books/${path[15..]}") }
+    .None
+}
+
 /// Whether a request writes to the library, or replaces what is known about it.
 priv fn Req.changes_files(req: Req) -> bool {
     if req.head.method == http.Method.Get || req.head.method == http.Method.Head { return false }
     let p = req.path()
+    // The worker writes later. Admit the request under the same guard so the mover can drain its queue.
+    if p.starts_with("/api/me/libro/books/") && p.ends_with("/import") { return true }
     p == "/api/library/upload" || p == "/api/library/rescan" || p == "/api/library/faststart" || p == "/api/admin/backup" || (p.starts_with("/api/books/") && (p.ends_with("/cover") || p.ends_with("/ebook") || p.ends_with("/download")))
 }
 
@@ -73,9 +83,7 @@ priv fn route(root: str, web: WebSettings, limits: FileLimits, req: Req) -> Answ
     }
     let caller = authenticate(req)?
     if shelf {
-        // Players put the server's `/abs` address in front of links that already start at the root.
-        if path.starts_with("/abs/api/books/") && get { match move book_route(root, web.data, limits, req, caller.user, path[4..].clone())? { .Some(found) => return move found, .None => () } }
-        if path.starts_with("/abs/api/items/") && path.ends_with("/download") && get { match move book_route(root, web.data, limits, req, caller.user, "/api/books/${path[15..]}")? { .Some(found) => return move found, .None => () } }
+        if get && shelf_book_path(path) is .Some(book) { match move book_route(root, web.data, limits, req, caller.user, book)? { .Some(found) => return move found, .None => () } }
         match move shelf_route(req, caller, root, web.data)? { .Some(found) => return move found, .None => () }
         return error_answer(404, "Unknown API route", req)
     }

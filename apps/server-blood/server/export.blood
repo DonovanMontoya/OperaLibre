@@ -668,8 +668,7 @@ priv fn parts_of(length: u64, apart: Vec<Apart>) -> Vec<SentPart> {
 
 /// The book as an EPUB with its audio in it.
 pub fn export_readalong(req: Req, root: str, data: str, b: Shelved, limits: FileLimits) -> Answer needs { library.Whereabouts, std.os.Libc, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
-    if !Packing.begin() { fail stop_with(429, "The configured number of book archives are already being prepared or downloaded. Try again shortly.") }
-    defer Packing.end()
+    if !req.archive { fail stop_with(429, "The configured number of book archives are already being prepared or downloaded. Try again shortly.") }
     let .Some(ebook) = epub_of(b) else { fail stop_with(404, "This book needs a paired EPUB.") }
     let .Some(m) = b.extras.map else { fail stop_with(404, "This book needs a sync map.") }
     let reels = reels_of(b, root, Packing.tools() is .Some(_))?

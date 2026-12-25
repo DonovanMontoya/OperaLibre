@@ -212,10 +212,24 @@ def use(s):
     sha = lambda a: (a[0], hashlib.sha256(a[2]).hexdigest()[:12]); now = lambda: {b["title"]: b for b in s.books()}; at = now(); url = lambda t: f"/api/books/{at[t]['id']}"; out = {"books": shape(at.values()), "beside": sorted((t, [c["fileName"] for c in b["companions"]]) for t, b in at.items())}
     gifts = s.ask("PUT", "/api/experimental-features/book-gifts/enabled", {"enabled": True})[:2]
     if os.name == "nt" or not WINDOWS: out["gifts"] = gifts  # Neither has them on Windows. In Wine the Rust server is Linux's.
+    # Wine runs the Rust reference on Linux while Blood targets Windows.
+    unavailable = os.name == "nt" or (WINDOWS and s.kind == "blood")
+    status, setting = gifts
+    if unavailable:
+        check(f"{s.kind} reports gifts unavailable on Windows", status == 400 and setting.get("message") == "Book gifts are not available on Windows servers yet.", gifts)
+    else:
+        check(f"{s.kind} enables gifts", status == 200 and setting.get("enabled") is True, gifts)
     for t, b in sorted(at.items()):
         out[f"hear {t}"] = [sha(s.ask("GET", x["streamUrl"])) for x in s.ask("GET", url(t))[1]["tracks"]]; out[f"read {t}"] = [sha(s.ask("GET", f"{url(t)}/companions/{c['id']}")) for c in b["companions"]]
-        if WINDOWS: continue
-        g = s.ask("GET", f"{url(t)}/gift-inventory"); out[f"give {t}"] = g[0], [(x["kind"], x["fileName"], x["available"]) for x in g[1].get("assets", [])] if g[0] == 200 else g[1]
+        g = s.ask("GET", f"{url(t)}/gift-inventory")
+        if unavailable:
+            check(f"{s.kind} keeps gifts off for {t}", g[0] == 404 and g[1].get("message") == "Book gifts are not turned on for this server.", g[:2])
+            continue
+        inventory = [(x["kind"], x["fileName"], x["available"]) for x in g[1].get("assets", [])]
+        tracks = {"Deep": ["one.mp3", "two.mp3"], "in": ["in.mp3"], "loose": ["loose.mp3"]}
+        expected = [("metadata", "metadata.json", True)] + [("audio", name, True) for name in tracks[t]]
+        check(f"{s.kind} can give every track of {t}", g[0] == 200 and inventory == expected, (g[0], inventory))
+        if not WINDOWS: out[f"give {t}"] = g[0], inventory
     png = (work / "c.png").read_bytes()
     for t in ("Deep", "loose"):
         out[f"cover {t}"] = s.form(f"{url(t)}/cover", [("file", "c.png", png)])[0], s.ask("GET", f"{url(t)}/cover")[0]; out[f"pair {t}"] = s.form(f"{url(t)}/ebook", [("file", "new.epub", epub({"t.xhtml": "<p>new</p>"}))])[0]
@@ -285,19 +299,29 @@ if part("twin") and WINDOWS:
 
 if part("uploads"):
     S = R, B = both("uploads", {"Good/good.mp3": G}); long = G + bytes(3 << 20); name, evil = CRASHING["a short Opus head"]; hidden = lambda s: [p.name for p in s.lib.iterdir() if p.name.startswith(".")]
-    def send(s, parts, secs, cut=None):
-        """Sends slowly, or only the first `cut` bytes."""
+    def send(s, parts, secs, cut=None, during=None):
+        """Optionally pause after the first chunk or cut the connection short."""
         d = form(parts); k = socket.create_connection(("127.0.0.1", s.port)); k.sendall(f"POST /api/library/upload HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {s.tok}\r\nContent-Type: multipart/form-data; boundary=XbOu\r\nContent-Length: {len(d)}\r\n\r\n".encode()); step = len(d) // 20 + 1
         try:
             for i in range(0, len(d), step):
-                if cut and i > cut: k.close(); return "cut"
-                k.sendall(d[i:i + step]); time.sleep(secs / 20)
+                if cut and i > cut: return "cut"
+                k.sendall(d[i:i + step])
+                if not i and during: during()
+                if secs: time.sleep(secs / 20)
             k.settimeout(60); return int(k.recv(300).split()[1])
         except (OSError, IndexError) as e: return type(e).__name__
-    # Another request ends the handler while a book arrives.
-    out = []; t = threading.Thread(target=lambda: out.append(send(B, [("bookName", None, "A long one"), ("files", "long.mp3", long)], 4))); t.start(); time.sleep(1.5)
-    st = B.ask("GET", "/api/health", None, None, {"X-Test-Fault": "trap"})[0]
-    t.join(); check("a book on its way survives a crash of the handler", out == [200] and any(b["title"] == "long" for b in B.books()), (out, B.said()[-400:])); check("which there was", st == 500 and B.crashes() > 0, (st, B.said()[-400:]))
+        finally: k.close()
+    # Keep the body incomplete until the supervisor has admitted the upload
+    # and another request has stopped the handler, even on a busy runner.
+    def stop_handler():
+        deadline = time.monotonic() + 30
+        while not any(p.is_file() for p in B.lib.glob(".operalibre-upload-*/.body")):
+            if time.monotonic() >= deadline: raise AssertionError("The upload spool never opened")
+            time.sleep(.02)
+        st = B.ask("GET", "/api/health", None, None, {"X-Test-Fault": "trap"})[0]
+        check("the handler stopped during the upload", st == 500 and B.crashes() > 0, (st, B.said()[-400:]))
+    out = send(B, [("bookName", None, "A long one"), ("files", "long.mp3", long)], 0, during=stop_handler)
+    check("a book on its way survives a crash of the handler", out == 200 and any(b["title"] == "long" for b in B.books()), (out, B.said()[-400:]))
     for s in S: s.r = send(s, [("bookName", None, "cut"), ("files", "a.mp3", long)], 1, 2 << 20)
     time.sleep(2); check("an upload cut off leaves nothing", [hidden(s) for s in S] == [[], []], [hidden(s) for s in S])
     if LINUX:

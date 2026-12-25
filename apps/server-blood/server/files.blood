@@ -12,11 +12,8 @@ priv const PIECE: u64 = 262144
 priv const MAX_FILES: u64 = 1000
 priv const GIB_BYTES: u64 = 1073741824
 
-/// Slow work for one request: archives and clips, counted so a small server is not asked for too many at
-/// once, and the programs and results they need.
+/// Programs and cached results for preparing archives and clips.
 pub shareable service Packing {
-    fn begin() -> bool;
-    fn end();
     /// The checksum of a file that was read before and is still the same, going by `mark`.
     fn sum(path: str, mark: str) -> Option<u32>;
     fn note_sum(path: str, mark: str, crc: u32);
@@ -43,14 +40,11 @@ priv struct Fronted { key: str, removed: u64, bytes: std.bytes.Bytes }
 priv fn no_sums() -> Map<str, (str, u32)> { Map.new() }
 priv fn no_fronts() -> Vec<Fronted> { [] }
 
-pub layer Packing.Live(most: u64, tools: Option<Tools>): Packing needs { VolumeSys, std.sys.Process, std.sys.Fs } {
+pub layer Packing.Live(tools: Option<Tools>): Packing needs { VolumeSys, std.sys.Process, std.sys.Fs } {
     let views: std.sync.Mutex<Vec<PacketView>> = std.sync.Mutex.new(no_views())
     let cutting: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
     let fronts: std.sync.Mutex<Vec<Fronted>> = std.sync.Mutex.new(no_fronts())
-    let now: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
     let sums: std.sync.Mutex<Map<str, (str, u32)>> = std.sync.Mutex.new(no_sums())
-    fn begin() -> bool { now.with { mut n => if n >= most { false } else { n += 1; true } } }
-    fn end() { now.with { mut n => n -= 1 } }
     fn sum(path: str, mark: str) -> Option<u32> { sums.with { s => if s.get_view(path) is .Some(x) { if x.0 == mark { Option<u32>.Some(x.1) } else { Option<u32>.None } } else { Option<u32>.None } } }
     fn note_sum(path: str, mark: str, crc: u32) { sums.with { mut s => { let _ = s.insert(path.clone(), (mark.clone(), crc)) } } }
     fn room(path: str) -> Option<u64> { free_space(path) }
@@ -246,8 +240,7 @@ priv fn attachment(name: str, kind: str) -> str {
 /// A whole book as one ZIP, sent from the files themselves, so it needs no room and can be continued where it stopped.
 pub fn download_book(req: Req, root: str, b: Shelved, limits: FileLimits) -> Answer needs { library.Whereabouts, std.os.Libc, Packing, std.sys.Fs } fails { Refused, StoreError } {
     if b.paths.len() == 0 { fail stop_with(404, "No tracks available for download") }
-    if !Packing.begin() { fail stop_with(429, "The configured number of book archives are already being prepared or downloaded. Try again shortly.") }
-    defer Packing.end()
+    if !req.archive { fail stop_with(429, "The configured number of book archives are already being prepared or downloaded. Try again shortly.") }
     try {
         let size: u64 = 0
         for p in b.paths { size += std.sys.Fs.stat(p)?.len }
@@ -285,17 +278,32 @@ pub fn sweep_unfinished(root: str, folder: str, data: str, again: bool) needs { 
     }
     for e in std.sys.Fs.list(folder) ?? [] { if e.name.starts_with(ARCHIVE_PREFIX) && (e.name.ends_with(".zip") || e.name.ends_with(".m4a")) { let _ = try std.sys.Fs.remove("$folder/${e.name}") } }
     sweep_halves(data)
-    for e in std.sys.Fs.list(data) ?? [] { if e.kind == std.sys.FileKind.Dir { sweep_halves("$data/${e.name}") } }
+    // Checkpoints can be attributed to their jobs only after the queue is restored.
+    for e in std.sys.Fs.list(data) ?? [] { if e.kind == std.sys.FileKind.Dir && e.name != "sync-checkpoints" { sweep_halves("$data/${e.name}") } }
 }
-/// A file is written beside its place first. Whoever was killed just then left that behind.
+
+/// Return the intended filename only for an unpublished atomic write from a previous process.
+pub fn interrupted_write(name: str) -> Option<str> needs { VolumeSys, std.sys.Fs } {
+    if !name.starts_with(".") { return .None }
+    let marker = ".blood-tmp-"
+    let at = name.rfind(marker) ?? 0
+    if at <= 1 { return .None }
+    let tail = name[at + marker.len()..].clone()
+    let suffix = tail.split("-")
+    if suffix.len() != 2 { return .None }
+    let pid: Option<u64> = try std.num.parse_u64(suffix[0])
+    let nonce: Option<u64> = try std.num.parse_u64(suffix[1])
+    let .Some(p) = pid else { return .None }
+    let .Some(n) = nonce else { return .None }
+    if p == 0 || p > 4294967295 || tail != "$p-$n" { return .None }
+    // In a container a new handler can have the number of its predecessor.
+    if p != std.os.current_pid().to_u64() && is_there(p) { return .None }
+    .Some(name[1..at].clone())
+}
+
 priv fn sweep_halves(dir: str) needs { VolumeSys, std.sys.Fs } {
     for e in std.sys.Fs.list(dir) ?? [] {
-        if e.kind != std.sys.FileKind.File || !e.name.starts_with(".") { continue }
-        let parts = e.name.split(".blood-tmp-")
-        if parts.len() < 2 { continue }
-        let pid: Option<u64> = try std.num.parse_u64(parts[parts.len() - 1].split("-")[0])
-        // This process has written nothing yet. In a container it often has the number of the one before.
-        if pid is .Some(p) { if p == std.os.current_pid().to_u64() || !is_there(p) { let _ = try std.sys.Fs.remove("$dir/${e.name}") } }
+        if e.kind == std.sys.FileKind.File && interrupted_write(e.name) is .Some(_) { drop_file("$dir/${e.name}") }
     }
 }
 

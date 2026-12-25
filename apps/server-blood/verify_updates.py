@@ -163,7 +163,7 @@ def manifests():
     offer(manifest(notice={"message": "Do it by hand.", "url": "https://n"})); verdicts("nothing that fits, with a notice", False); steady(ss, pids, "manifests")
 
     # Where a manifest leads.
-    here = manifest(packages=[front, addon]); leads = {"a redirect": lambda: offer(lambda at: {**manifest("9.0.0")(at), "redirect": f"{at}other"}), "a bridge": lambda: offer(lambda at: {**manifest("9.0.0", [front])(at), "bridges": [{"below": "1.5.0", "manifest": f"{at}other"}]}), "a bridge for newer ones": lambda: offer(lambda at: {**manifest("9.0.0", [package("frontend", "w.zip", b"x", "9.0.0")])(at), "bridges": [{"below": "1.0.0", "manifest": f"{at}other"}]}), "a bridge for another part": lambda: offer(lambda at: {**manifest("9.0.0", [package("frontend", "w.zip", b"x", "9.0.0")])(at), "bridges": [{"component": "server", "below": "9.0.0", "manifest": f"{at}other"}]}), "a circle": lambda: offer(lambda at: {**manifest("9.0.0")(at), "redirect": f"{at}{FEED}"}), "plain HTTP": lambda: offer(lambda at: {**manifest("9.0.0")(at), "redirect": "http://example.com/x"}), "a file": lambda: offer(lambda at: {**manifest("9.0.0")(at), "redirect": "file:///etc/passwd"})}
+    here = manifest(packages=[front, addon]); leads = {"a redirect": lambda: offer(lambda at: {**manifest("9.0.0")(at), "redirect": f"{at}other"}), "a bridge": lambda: offer(lambda at: {**manifest("9.0.0", [front])(at), "bridges": [{"below": "1.5.0", "manifest": f"{at}other"}]}), "a bridge for newer ones": lambda: offer(lambda at: {**manifest("9.0.0", [package("frontend", "w.zip", b"x", "9.0.0")])(at), "bridges": [{"below": "1.0.0", "manifest": f"{at}other"}]}), "a bridge for another part": lambda: offer(lambda at: {**manifest("9.0.0", [package("frontend", "w.zip", b"x", "9.0.0")])(at), "bridges": [{"component": "server-blood" if at.endswith("/blood/") else "server", "below": "9.0.0", "manifest": f"{at}other"}]}), "a circle": lambda: offer(lambda at: {**manifest("9.0.0")(at), "redirect": f"{at}{FEED}"}), "plain HTTP": lambda: offer(lambda at: {**manifest("9.0.0")(at), "redirect": "http://example.com/x"}), "a file": lambda: offer(lambda at: {**manifest("9.0.0")(at), "redirect": "file:///etc/passwd"})}
     offer(here, "other")
     for name, f in leads.items(): f(); verdicts(f"{name} in the manifest", False)
     for code in (301, 302, 303, 307, 308): web.put(FEED, b"", code, to=lambda at: f"{at}other"); verdicts(f"the address moved ({code})")
@@ -175,6 +175,20 @@ def manifests():
     # Channels. Both kinds of server package are listed, so that each server finds its own.
     ss2 = pair("channels", "whole"); fit = {"dataCompatibility": {"databaseSchema": 5, "storageVersion": 1}}
     def server(name, quiet=True): return same(ss2, name, "GET", f"{S}?refresh=true", quiet=quiet)
+    # The installed engine selects bridges for the whole bundle, even when the
+    # manifest lists a different engine as a possible switch.
+    offer(manifest(packages=both([front, addon])), "step")
+    for component in ("server", "server-blood", None):
+        def bridged(at):
+            bridge = {"below": "1.5.0", "manifest": f"{at}step"}
+            if component: bridge["component"] = component
+            return manifest(packages=both([front, addon]), bridges=[bridge])(at)
+        offer(bridged)
+        for endpoint in (S, W, D):
+            seen = len(web.seen)
+            status, reply = ss2[1].ask("GET", f"{endpoint}?refresh=true")
+            paths = [p for engine, p, _ in web.seen[seen:] if engine == "blood"]
+            check(f"{endpoint} follows only Blood and unscoped bridges ({component})", status == 200 and FEED in paths and ("step" in paths) == (component != "server"), (paths, reply))
     offer(manifest(packages=both([front]))); server("an update for the server", False); same(ss2, "the bundled web app", "GET", f"{W}?refresh=true"); same(ss2, "the channel", "GET", f"{S}/channel")
     for v, k in [("2.0.0-rc.1", {}), ("0.9.0", {}), ("0.9.0", fit), ("1.0.0", {}), ("1.0.0+b", {}), ("2.0.0-nightly.1", fit)]: offer(manifest(v, both([], version=v), **k)); server(f"stable offers {v} {bool(k)}")
     offer(manifest(packages=both([], version="1.9.0"))); server("a package older than its release")
@@ -272,7 +286,11 @@ def frontend():
         for s in ss: (s.data / "updates").chmod(0o555) if (s.data / "updates").exists() else None
         r = ask2(ss, "POST", f"{W}/install"); [(s.data / "updates").chmod(0o755) for s in ss]; check("a staging folder that cannot be written", r[0][0] == r[1][0] == 400 and tree(ss[1].web) == was, r)
     # Two at once, and what may not happen meanwhile.
-    gate = threading.Event(); web.put("w4.zip", z4, wait=gate); out = [[], []]; ts = [threading.Thread(target=lambda i=i, s=s: out[i].append(s.ask("POST", f"{W}/install"))) for i, s in enumerate(ss)]; [t.start() for t in ts]; until(lambda: len([1 for w, p, _ in web.seen if p == "w4.zip"]) >= 2); time.sleep(.2)
+    seen = len(web.seen)
+    gate = threading.Event(); web.put("w4.zip", z4, wait=gate); out = [[], []]; ts = [threading.Thread(target=lambda i=i, s=s: out[i].append(s.ask("POST", f"{W}/install"))) for i, s in enumerate(ss)]; [t.start() for t in ts]; until(lambda: len([1 for w, p, _ in web.seen[seen:] if p == "w4.zip"]) >= 2)
+    destination = ss[1].home / "moved"
+    attempt = ss[1].ask("POST", "/api/library/migration", {"destination": str(destination), "confirmed": True})
+    check("a move cannot interrupt an installer waiting for its package", attempt[0] == 409 and not destination.exists(), attempt)
     same(ss, "a second install meanwhile", "POST", f"{W}/install"); same(ss, "another channel meanwhile", "PUT", f"{S}/channel", {"channel": "nightly"}); r = ss[1].ask("GET", "/api/admin/backup"); check("a backup need not wait for it", r[0] == 200, r); check("listening goes on", ss[1].ask("GET", "/api/books")[0] == 200); gate.set(); [t.join() for t in ts]; check("the first one finishes", out[0][0][0] == out[1][0][0] == 200, out)
     # A crash in the middle of one leaves the old files and does not block the next.
     gate = threading.Event(); z5 = zipped(webfiles("5.0.0")); web.put("w5.zip", z5, wait=gate); offer(manifest("5.0.0", [package("frontend", "w5.zip", z5, "5.0.0")])); s = ss[1]; was = tree(s.web); out = []; t = threading.Thread(target=lambda: out.append(s.ask("POST", f"{W}/install"))); t.start(); until(lambda: [1 for w, p, _ in web.seen if p == "w5.zip"]); os.kill(s.handler(), signal.SIGKILL); t.join(); gate.set(); web.put("w5.zip", z5)
@@ -306,6 +324,10 @@ def trial():
     both_("a commit without the token", "POST", P); both_("with another", "POST", P, h={"X-OperaLibre-Update-Trial": "tok-2"}); both_("still closed", "GET", "/api/books"); check("the queue was not touched", all((s.data / "sync-jobs.json").read_text() == "{nope" for s in ss))
     ip = next((a for a in subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.split() if ":" not in a), None); s = ss[1]
     s.stop(); c = (s.root / "server.config").read_text(); (s.root / "server.config").write_text(c + "host = 0.0.0.0\n"); s.start(); k = http.client.HTTPConnection(ip, s.port, timeout=9); k.request("POST", P, headers={**T, "X-Forwarded-For": "127.0.0.1"}); r = k.getresponse(); check("not from another address, whatever a header says", r.status == 403, r.status); k.close(); s.stop(); (s.root / "server.config").write_text(c); s.start()
+    s = ss[1]; queue = s.data / "sync-jobs.json"; queue.unlink(); queue.mkdir()
+    status, body = s.ask("POST", P, h=T)
+    check("an unreadable sync queue keeps the trial closed and can be repaired", status == 500 and queue.is_dir() and not (s.data / "update-trial-committed").exists() and s.ask("GET", "/api/books")[0] == 503, (status, body))
+    queue.rmdir(); queue.write_text("{nope")
     for s in ss: (s.data / "update-trial-committed").mkdir()
     both_("a commit that cannot be recorded", "POST", P, h=T, words=False); both_("leaves it closed", "GET", "/api/books"); [(s.data / "update-trial-committed").rmdir() for s in ss]
     both_("the commit", "POST", P, h=T); check("is recorded alike", all((s.data / "update-trial-committed").read_text() == "tok-1" and (s.data / "update-trial-committed").stat().st_mode & 0o777 == 0o600 for s in ss)); both_("again", "POST", P, h=T); both_("open", "GET", "/api/books"); q = [sorted(p.name for p in s.data.glob("sync-jobs*")) for s in ss]; check("the queue was taken up at the commit", q[0] == q[1] == ["sync-jobs.json.unreadable"], q)

@@ -60,12 +60,16 @@ priv fn read_together(mut db: bsqlite.Database, texts: Vec<str>) -> Vec<bsqlite.
     out
 }
 
-/// A connection with the server's settings. It never waits for another program by itself.
+priv fn configure(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA cache_size=-4096;")?
+}
+
+/// Reopens a database we already checked.
 priv fn connect(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_rw(path)?
     errdefer bsqlite.Database.close(move db)
     db.set_busy_timeout(std.time.seconds(0))
-    let _ = db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA cache_size=-4096;")?
+    configure(mut db)?
     db
 }
 
@@ -73,11 +77,14 @@ priv fn connect(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsql
 pub fn beside(path: str) -> Vec<str> { ["$path-wal", "$path-shm", "$path-journal"] }
 
 /// Opens or creates the database at `path` with the server's settings and schema.
-pub fn open_store(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+pub fn open_store(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error, StoreError } {
     // A first start that was ended at once leaves a journal of nothing. SQLite throws it away, bsqlite refuses to go on.
     if is_empty_file(path) { for f in beside(path) { drop_file(f) } }
-    let db = connect(path)?
+    let db = bsqlite.Database.open_rw(path)?
     errdefer bsqlite.Database.close(move db)
+    db.set_busy_timeout(std.time.seconds(0))
+    if !db.query("SELECT 1 FROM sqlite_master WHERE lower(name) = 'schema_version'")?.is_empty() { let _ = known_version(mut db)? }
+    configure(mut db)?
     let _ = db.exec(SCHEMA)?
     if db.query("SELECT version FROM schema_version")?.is_empty() {
         let _ = db.exec("INSERT INTO schema_version (version) VALUES (${SCHEMA_VERSION})")?
@@ -85,7 +92,10 @@ pub fn open_store(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bs
     // Makes the write-ahead log exist from the start. If another program opens the database first, it
     // leaves an empty one, and bsqlite then refuses every write. It has
     // to be a real change; one that alters nothing is skipped.
-    let noted = try db.exec("CREATE TABLE IF NOT EXISTS opened (at INTEGER); DROP TABLE opened;")
+    // Create and drop our own table in one transaction. A table left by another program is never ours to drop.
+    let probe = "operalibre_wal_probe"
+    while !db.query("SELECT 1 FROM sqlite_master WHERE lower(name) = '$probe'")?.is_empty() { probe = "${probe}_" }
+    let noted = try write_all(mut db, [Statement { text: "CREATE TABLE $probe (at INTEGER)", values: [] }, Statement { text: "DROP TABLE $probe", values: [] }])
     if noted is .Err(e) { if !db.is_poisoned() { fail e } }
     // With no room for that on the disk, everything can still be read.
     if db.is_poisoned() { bsqlite.Database.close(move std.mem.replace(mut db, move connect(path)?)) }

@@ -182,20 +182,21 @@ pub layer Catalogue.Live(root: str, data: str): Catalogue needs { std.tasks.Task
     fn end_listing() { room.release(1) }
     fn find(id: str) -> Option<Shelved> { one_of_them(kept.with { s => s.share() }, id) }
     fn rescan() -> bool fails { StoreError } {
-        let found = turn.with { mut count =>
+        turn.with { mut count =>
             count += 1
             busy.store(true, std.sync.Ordering.Release)
             defer { tried.store(true, std.sync.Ordering.Release); busy.store(false, std.sync.Ordering.Release) }
-            learned.with { mut l => scan_library(root, data, embedded_covers(kept.with { s => s.share() }), mut l)? }
+            let found = learned.with { mut l => scan_library(root, data, embedded_covers(kept.with { s => s.share() }), mut l)? }
+            let .Some(books) = found else { return false }
+            // Publish before handing the turn to an edit or a second scan.
+            kept.with { mut s =>
+                Shelf.set(mut s, books)
+                s.ready = true
+            }
+            let _ = version.fetch_add(1, std.sync.Ordering.AcqRel)
+            let _ = trusted.fetch_add(1, std.sync.Ordering.AcqRel)
+            true
         }
-        let .Some(books) = found else { return false }
-        kept.with { mut s =>
-            Shelf.set(mut s, books)
-            s.ready = true
-        }
-        let _ = version.fetch_add(1, std.sync.Ordering.AcqRel)
-        let _ = trusted.fetch_add(1, std.sync.Ordering.AcqRel)
-        true
     }
     fn scans() -> u64 { trusted.load(std.sync.Ordering.Acquire) }
     fn measured(id: str, a: Analysed) {
@@ -252,8 +253,7 @@ priv fn scan_library(root: str, data: str, known: Map<str, Inside>, mut learned:
     let file = "$data/library-identities.json"
     defer library.Caution.done()
     try {
-        let ids = if std.sys.Fs.exists(file)? { std.json.decode<library.Identities>(std.sys.Fs.read_text(file)?)? } else { library.Identities.new() }
-        if ids.version != library.FORMAT { fail StoreError { message: "$file was written by a different version of OperaLibre" } }
+        let ids = stored_identities(file)?
         let before = ids.books.clone()
         let base = whole_path(root)?
         let beside: Map<str, Vec<str>> = Map.new()
@@ -286,9 +286,32 @@ priv fn scan_library(root: str, data: str, known: Map<str, Inside>, mut learned:
         .Some(out)
     } catch {
         std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" },
+        std.os.Errno { code } => fail StoreError { message: "no randomness: $code" },
+        _ => ?,
+    }
+}
+
+/// Preserve the original unversioned index, including all aliases, before a scan replaces it.
+priv fn stored_identities(file: str) -> library.Identities needs { std.sys.Fs } fails { StoreError } {
+    try {
+        if !std.sys.Fs.exists(file)? { return library.Identities.new() }
+        let raw = std.sys.Fs.read_text(file)?
+        let (ids, migrated) = library.read_identities(raw)?
+        if ids.version != library.FORMAT { fail StoreError { message: "$file was written by a different version of OperaLibre" } }
+        if migrated {
+            let backup = "$file.pre-v1"
+            let valid = false
+            if std.sys.Fs.exists(backup)? {
+                let original = std.sys.Fs.read_text(backup)?
+                if (try library.read_identities(original)) is .Ok(saved) { valid = saved.1 }
+            }
+            if !valid { std.sys.Fs.write_durable(backup, raw, .Stable)? }
+        }
+        ids
+    } catch {
+        std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" },
         std.json.Bad { .. } => fail StoreError { message: "$file is not valid" },
         std.Malformed { .. } => fail StoreError { message: "$file is not text" },
-        std.os.Errno { code } => fail StoreError { message: "no randomness: $code" },
         _ => ?,
     }
 }
@@ -610,7 +633,7 @@ pub fn rescan_books(req: Req, user: User) -> Answer needs { Catalogue, Store, Hi
 }
 
 /// Everything under `/api/books/ID`. `.None` when no route has this path and method.
-pub fn book_route(root: str, data: str, limits: FileLimits, req: Req, user: User, path: str) -> Option<Answer> needs { library.Whereabouts, std.os.Libc, VolumeSys, Notes, Syncs, Addon, Maps, Catalogue, Store, History, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError, std.os.Errno } {
+pub fn book_route(root: str, data: str, limits: FileLimits, req: Req, user: User, path: str) -> Option<Answer> needs { library.Whereabouts, std.os.Libc, VolumeSys, Notes, Syncs, Addon, Maps, Catalogue, Store, History, Mover, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError, std.os.Errno } {
     let parts = path.split("/")
     let get = req.head.method == http.Method.Get || req.head.method == http.Method.Head
     let put = req.head.method == http.Method.Put
@@ -653,7 +676,11 @@ pub fn book_route(root: str, data: str, limits: FileLimits, req: Req, user: User
         return .Some(change_clip(req, user, book, parts[5])?)
     }
     if one { return .Some(one_book(req, user, book)?) }
-    if place { return .Some(put_progress(req, user, book)?) }
+    if place {
+        if !Mover.start_report() { fail stop_with(503, "The library is switching folders. Retry in a moment.") }
+        defer Mover.end_report()
+        return .Some(put_progress(req, user, book)?)
+    }
     if details { return .Some(put_details(req, user, book)?) }
     if art { return .Some(if method == http.Method.Post { put_cover(req, root, user, book)? } else { delete_cover(req, root, user, book)? }) }
     if leaf == "completion" { return .Some(put_completion(req, user, book)?) }

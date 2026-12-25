@@ -31,8 +31,8 @@ pub layer Trial.Live(token: str, data: str, kept: bool): Trial needs { Syncs, Li
         one.with { mut n =>
             n += 1
             if open.load(std.sync.Ordering.Acquire) { return }
+            Syncs.restore()?
             prepare_libation()
-            Syncs.restore()
             let record = "$data/update-trial-committed"
             let r = try std.sys.Fs.write_atomic(record, token)
             // Once it can be read back it counts, whatever went wrong after that.

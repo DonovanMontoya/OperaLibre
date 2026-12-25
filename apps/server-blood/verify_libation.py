@@ -219,6 +219,35 @@ Q = []
 for k in ("rust", "blood"): s = Server(k, "-records", shared=False); s.stop(); shutil.rmtree(s.lib); shutil.copytree(recs, s.lib); s.start(); Q.append(s)
 o = [sorted([(x["tracks"][0]["fileName"], len(x["tracks"]), x["title"], x["author"], x["narrator"], x["asin"], x["metadata"]) for x in (s.ask("GET", f"/api/books/{q['id']}")[1] for q in s.ask("GET", "/api/books")[1])], key=str) for s in Q]; diff = [(a, b) for a, b in zip(*o) if a != b]; check(f"{len(o[0])} books with records read the same", not diff and len(o[0]) == len(o[1]) > 100, (len(diff), [gap(list(a), list(b)) for a, b in diff[:4]])); [s.stop() for s in Q]
 
+# An intent must be durable before a job can run, and a failed completion write must be retried.
+s = Server("blood", "-bulk-record", world={"libraries": {"ann@x.test:us": [A[0]]}}); s.stop()
+# Set the faults before startup, since Windows only allows a snapshot of the
+# running database. Creating the named test users releases each fault in turn.
+db = sqlite3.connect(next((s.home / "data").glob("*.db")), isolation_level=None)
+db.execute("""CREATE TRIGGER refuse_start BEFORE INSERT ON documents
+    WHEN NEW.name = 'libation-refreshes' AND json_extract(NEW.payload, '$.bulkDownloadPending') = 1
+    AND NOT EXISTS (SELECT 1 FROM users WHERE username = 'allowstart')
+    BEGIN SELECT RAISE(ABORT, 'temporary write failure'); END""")
+db.execute("""CREATE TRIGGER refuse_completion BEFORE UPDATE ON documents
+    WHEN OLD.name = 'libation-refreshes' AND json_extract(OLD.payload, '$.bulkDownloadPending') = 1
+    AND NOT coalesce(json_extract(NEW.payload, '$.bulkDownloadPending'), 0)
+    AND NOT EXISTS (SELECT 1 FROM users WHERE username = 'allowfinish')
+    BEGIN SELECT RAISE(ABORT, 'temporary write failure'); END""")
+db.close(); s.start()
+status, reply = s.ask("POST", L + "/liberate-all")
+bulk = lambda: [j for j in s.ask("GET", "/api/jobs")[1] if j["kind"] == "libation-liberate-all"]
+check("a rejected bulk record publishes no download", status == 500 and not bulk(), (status, reply, bulk()))
+s.ask("POST", "/api/users", {"username": "allowstart", "password": PW})
+with concurrent.futures.ThreadPoolExecutor(4) as pool:
+    replies = list(pool.map(lambda _: s.ask("POST", L + "/liberate-all"), range(4)))
+check("concurrent requests share one recorded download", all(status == 200 and body == replies[0][1] for status, body in replies) and len(bulk()) == 1, replies)
+finished = s.wait(replies[0][1]["jobId"])
+retried = until(lambda: "retrying an Audible download record" in (s.home / "log").read_text(errors="replace"))
+check("a failed completion stays pending", retried and s.doc("libation-refreshes").get("bulkDownloadPending"), finished)
+s.ask("POST", "/api/users", {"username": "allowfinish", "password": PW})
+check("completion is saved after recovery without a second download", until(lambda: not s.doc("libation-refreshes").get("bulkDownloadPending")) and len(bulk()) == 1, s.doc("libation-refreshes"))
+s.stop()
+
 # Without Libation, and refreshing by itself.
 S = [Server(k, "-none", shared=False, more="") for k in ("rust", "blood")]
 for s in S: s.stop(); c = CLI; globals().__setitem__("CLI", "/nowhere"); s.start(); globals().__setitem__("CLI", c)

@@ -103,8 +103,23 @@ both("it comes back", "POST", "/api/library/rescan"); check("with its place", [s
 # Killed while restoring: the old data or the new, never a mixture.
 big = [copy.deepcopy(er) for _ in range(2)]
 for n, b in enumerate(big): u = b["data"]["users"]["users"][0]["id"]; b["data"]["activity"][u] = {f"{y}-{m:02}-{q:02}": float(n + 1) for y in range(1950, 2020) for m in range(1, 13) for q in range(1, 28)}
-t0 = time.time(); assert B.ask("POST", "/api/admin/backup", big[0])[0] == 200; long = time.time() - t0; print(f"     a restore of {len(json.dumps(big[0])) // 1024} KB takes {long:.1f} s"); check("70 years of listening are restored in a few seconds", long < 4, long); seen = set(); torn = []
-t0 = time.time(); B.ask("GET", "/api/admin/backup"); copied = time.time() - t0; t0 = time.time(); B.ask("POST", "/api/admin/backup", big[1]); long = time.time() - t0; check("a copy of them takes less time than that, and so does putting others in their place", copied < .3 + long / 2 and long < 4, (copied, long))
+def timed_restore(b):
+    t0 = time.monotonic()
+    assert B.ask("POST", "/api/admin/backup", b)[0] == 200
+    return time.monotonic() - t0
+first = timed_restore(big[1])
+check("70 years of listening are restored in a few seconds", first < 4, first)
+# The next restore must also take a safety copy of all 22,680 days. Time
+# that work as well, since it is what each interrupted restore does below.
+t0 = time.monotonic()
+status, _ = B.ask("GET", "/api/admin/backup")
+copied = time.monotonic() - t0
+long = timed_restore(big[0])
+print(f"     a restore of {len(json.dumps(big[0])) // 1024} KB takes {first:.2f} s, then {long:.2f} s")
+check("copying a long history and restoring another stay fast", status == 200 and copied < .3 + long / 2 and long < 4, (status, copied, long))
+status, saved = B.ask("GET", "/api/admin/backup")
+check("a second restore retains every day", status == 200 and saved["data"]["activity"][u] == big[0]["data"]["activity"][u], status)
+seen = set(); torn = []
 for i in range(90):
     if i >= (30 if sys.platform == "linux" else 10) and len(seen) == 2: break  # Elsewhere a restore takes seconds.
     # Only one that answers can be hit during a restore, which takes less time than its start.

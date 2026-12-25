@@ -226,7 +226,7 @@ priv fn clip_copy(c: Clip) -> ClipRow { ClipRow { id: c.id.clone(), book_id: c.b
 
 priv fn build_backup(data: str) -> Backup needs { Store, History, std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let file = "$data/library-identities.json"
-    let ids = try { if std.sys.Fs.exists(file)? { std.json.decode<library.Identities>(std.sys.Fs.read_text(file)?)? } else { library.Identities.new() } } catch { _ => fail StoreError { message: "$file cannot be read" } }
+    let ids = stored_identities(file)?
     Backup { kind: KIND.clone(), format_version: 1, database_schema_version: SCHEMA_VERSION, created_at: rfc3339(unix_now()), data: read_data()?, library_identities: ids }
 }
 
@@ -405,6 +405,8 @@ pub fn import_backup(req: Req, data: str, caller: Caller) -> Answer needs { Volu
     let b = try { std.json.decode<Backup>(whole)? } catch { std.json.Bad { .. } => fail stop_with(if (try std.json.format_pretty(whole)).is_ok() { 422 } else { 400 }, "The request body does not fit this route.") }
     check_shape(b.data)?
     check_header(b)?
+    // The backup decoder has already validated the structured paths. Never write that shape as an unversioned index.
+    if b.library_identities.version == 0 { b.library_identities.version = library.FORMAT }
     check_accounts(b.data)?
     let log = typed<history.Log>(b.data, "reading-history")? ?? history.Log { sessions: [], completions: [], finish_seen: Map.new() }
     let works = typed<history.Works>(b.data, "works")? ?? history.Works { works: [], suggestions: [] }

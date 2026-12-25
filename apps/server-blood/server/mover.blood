@@ -29,11 +29,15 @@ pub shareable service Mover {
     fn enter() -> bool;
     fn leave();
     fn writers() -> u64;
+    /// Listening may continue during the copy. Seal it only for the last write and restart.
+    fn start_report() -> bool;
+    fn end_report();
+    fn drain_reports() -> bool;
 }
 
-pub struct MoverState { state: MoveState, writers: u64 }
+pub struct MoverState { state: MoveState, writers: u64, reports: u64, publishing: bool }
 pub fn mover_start(to: Option<str>) -> MoverState {
-    MoverState { state: if to is .Some(t) { .Complete(t.clone()) } else { .Idle }, writers: 0 }
+    MoverState { state: if to is .Some(t) { .Complete(t.clone()) } else { .Idle }, writers: 0, reports: 0, publishing: false }
 }
 
 /// `was` is where the handler before this one moved the library to.
@@ -44,10 +48,31 @@ pub layer Mover.Live(s: MoveSettings, move first: MoverState): Mover {
     fn is_moving() -> bool { now.with { m => m.state is .Moving { .. } } }
     fn begin(to: str) -> bool { now.with { mut m => if m.state is .Moving { .. } { false } else { m.state = .Moving { to: to.clone(), done: 0, total: 0 }; true } } }
     fn progress(done: u64, total: u64) { now.with { mut m => if m.state is .Moving { to, .. } { m.state = .Moving { to: to.clone(), done, total } } } }
-    fn end(e: MoveState) { now.with { mut m => m.state = e.clone() } }
+    fn end(e: MoveState) { now.with { mut m => m.state = e.clone(); m.publishing = false } }
     fn enter() -> bool { now.with { mut m => if m.state is .Moving { .. } { false } else { m.writers += 1; true } } }
     fn leave() { now.with { mut m => if m.writers > 0 { m.writers -= 1 } } }
     fn writers() -> u64 { now.with { m => m.writers } }
+    fn start_report() -> bool { now.with { mut m => if m.publishing { false } else { m.reports += 1; true } } }
+    fn end_report() { now.with { mut m => m.reports -= 1 } }
+    fn drain_reports() -> bool { now.with { mut m => m.publishing = true; m.reports == 0 } }
+}
+
+test "a library move drains accepted playback reports only at publication" {
+    let s = MoveSettings { file: "", text: "", root: "", data: "", web: .None, note: "", reserve: 0 }
+    let first = mover_start(.None)
+    provide { Mover.Live(s, move first) } {
+        assert Mover.start_report()
+        assert Mover.begin("elsewhere")
+        assert Mover.start_report()
+        assert !Mover.drain_reports() && !Mover.start_report()
+        Mover.end_report()
+        assert !Mover.drain_reports()
+        Mover.end_report()
+        assert Mover.drain_reports() && !Mover.start_report()
+        Mover.end(.Failed("storage error"))
+        assert Mover.start_report()
+        Mover.end_report()
+    }
 }
 
 priv fn move_shown() -> str needs { Mover } {
@@ -63,7 +88,7 @@ priv fn move_shown() -> str needs { Mover } {
 @derive(std.Json)
 priv struct MoveWish { destination: str, @std.Json(default: true) confirmed: bool }
 
-pub fn mover_route(req: Req, me: User, path: str) -> Option<Answer> needs { Mover, VolumeSys, std.sys.Fs, std.sys.Random } fails { Refused } {
+pub fn mover_route(req: Req, me: User, path: str) -> Option<Answer> needs { Mover, Updates, VolumeSys, std.sys.Fs, std.sys.Random } fails { Refused } {
     let m = req.head.method
     let get = m == http.Method.Get || m == http.Method.Head
     let post = m == http.Method.Post
@@ -75,7 +100,9 @@ pub fn mover_route(req: Req, me: User, path: str) -> Option<Answer> needs { Move
     if !w.confirmed { fail stop_with(400, "Confirm the library move first.") }
     if Mover.is_moving() { fail stop_with(409, "A library move is in progress.") }
     let to = move_target(w.destination)?
-    if !Mover.begin(to) { fail stop_with(409, "A library move is in progress.") }
+    // Both operations replace the running handler. Reserve the installer until failure or restart.
+    if !Updates.claim(false) { fail stop_with(409, "An update or library move is already in progress.") }
+    if !Mover.begin(to) { Updates.give(); fail stop_with(409, "A library move is in progress.") }
     .Some(json_answer(202, move_shown(), req))
 }
 
@@ -141,8 +168,9 @@ priv fn move_target(asked: str) -> str needs { Mover, VolumeSys, std.sys.Fs, std
         let need: u64 = 0
         let mine = entries_of(s.root)?
         for e in mine { need += e.size }
+        let pending = pending_copy(s.data)
         if there { for e in entries_of(to)? {
-            if library.file_name(e.path) == MOVE_PART { continue }
+            if !e.folder && our_copy("$to/${e.path}", pending) { continue }
             let ours = for m in mine { if m.path == e.path { break m.folder == e.folder && m.size == e.size } } else { false }
             if !ours { fail Stuck { why: "Unexpected entry in destination: ${shown_path(e.path)}" } }
             need -= std.num.min(need, e.size)
@@ -218,8 +246,23 @@ priv fn MoveCount.add(mut t: MoveCount, n: u64) needs { Mover, std.sys.Clock } {
 }
 
 priv const MOVE_PIECE: u64 = 1048576
-/// A file still being copied.
-priv const MOVE_PART: str = ".operalibre-move-part"
+/// There is at most one unfinished copy. Its name alone is not evidence that we made it.
+@derive(std.Json)
+priv struct PendingCopy { path: str, dev: u64, inode: u64 }
+
+priv fn copy_record(data: str) -> str { "$data/library-migration-part.json" }
+
+priv fn pending_copy(data: str) -> Option<PendingCopy> needs { std.sys.Fs } {
+    try { std.json.decode<PendingCopy>(std.sys.Fs.read_text(copy_record(data))?)? }
+}
+
+/// Only call this on an entry we found in the destination, never on a path supplied by the record.
+priv fn our_copy(path: str, pending: Option<PendingCopy>) -> bool needs { std.sys.Fs } {
+    let .Some(p) = pending else { return false }
+    if path != p.path || !library.file_name(path).starts_with(".operalibre-move-part-") { return false }
+    let .Ok(s) = try std.sys.Fs.lstat(path) else { return false }
+    s.kind == std.sys.FileKind.File && s.file_id() is .Some(_) && s.dev == p.dev && s.inode == p.inode
+}
 priv const KERNEL_PIECE: u64 = 8388608
 
 /// Compares two open files to their ends. `twice` counts both readings, when one of them was not a copy just made.
@@ -240,7 +283,7 @@ priv fn opened(path: str) -> std.os.Fd needs { std.sys.Fs } fails { Stuck } {
 }
 
 /// Copies one file, or checks the copy that is already there.
-priv fn move_file(from: str, to: str, name: str, there: bool, mut t: MoveCount) needs { Mover, VolumeSys, std.sys.Fs, std.sys.Clock } fails { Stuck } {
+priv fn move_file(from: str, to: str, name: str, there: bool, mut t: MoveCount) needs { Mover, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Stuck } {
     let source = opened(from)?
     defer std.sys.close_quiet(move source)
     if there {
@@ -250,12 +293,16 @@ priv fn move_file(from: str, to: str, name: str, there: bool, mut t: MoveCount) 
         if !same { fail Stuck { why: "Verifying ${shown_path(to)}: File contents differ" } }
         return
     }
-    let staged = "${folder_of(to) ?? ""}/$MOVE_PART"
-    drop_file(staged)
-    errdefer drop_file(staged)
+    let word: Option<str> = try new_session_token()
+    let .Some(key) = word else { fail Stuck { why: "Cannot choose a temporary filename." } }
+    let staged = "${folder_of(to) ?? ""}/.operalibre-move-part-$key"
     try {
         let out = std.sys.Fs.open(staged, .CreateNew)?
+        errdefer drop_file(staged)
         defer std.sys.close_quiet(move out)
+        let made = std.sys.Fs.stat_fd(out)?
+        let record = PendingCopy { path: staged.clone(), dev: made.dev, inode: made.inode }
+        std.sys.Fs.write_durable(copy_record(Mover.settings().data), std.json.encode(record), .Stable)?
         let (a, b) = (std.os.Fd.borrow(source).raw_fd(), std.os.Fd.borrow(out).raw_fd())
         let piece = std.bytes.Bytes.new()
         let at: u64 = 0
@@ -291,16 +338,23 @@ priv fn move_file(from: str, to: str, name: str, there: bool, mut t: MoveCount) 
     } catch { std.sys.IoError { kind, .. } => fail Stuck { why: "Copying ${shown_path(name)}: ${system_words(kind)}" }, Stuck { why } => fail Stuck { why } }
 }
 
-priv fn move_library(source: str, to: str) needs { Mover, VolumeSys, std.sys.Fs, std.sys.Clock } fails { Stuck } {
+priv fn move_library(source: str, to: str) needs { Mover, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Stuck } {
     let all = entries_of(source)?
     let fresh = !(std.sys.Fs.exists(to) ?? false)
     if fresh { if (try std.sys.Fs.create_dir_mode(to, 448)) is .Err(e) { fail Stuck { why: "Creating ${shown_path(to)}: ${system_words(e.kind)}" } }; open_mode(source, to) }
-    let there: Map<str, bool> = Map.new()
-    for e in entries_of(to)? { there.insert(e.path.clone(), e.folder) }
     // A copy that was cut short can go on. Nothing else may be there, and nothing is replaced.
+    let data = Mover.settings().data
+    let pending = pending_copy(data)
+    let there: Map<str, bool> = Map.new()
     let known: Map<str, bool> = Map.new()
     for e in all { known.insert(e.path.clone(), e.folder) }
-    for e in entries_of(to)? { if known.get_cloned(e.path) != Option<bool>.Some(e.folder) && library.file_name(e.path) != MOVE_PART { fail Stuck { why: "Unexpected entry in destination: ${shown_path(e.path)}" } } }
+    for e in entries_of(to)? {
+        if known.get_cloned(e.path) == Option<bool>.Some(e.folder) { there.insert(e.path.clone(), e.folder); continue }
+        let path = "$to/${e.path}"
+        if e.folder || !our_copy(path, pending) { fail Stuck { why: "Unexpected entry in destination: ${shown_path(e.path)}" } }
+        // The final name might already be linked. Remove only our other name, then verify the final file as usual.
+        if (try std.sys.Fs.remove(path)) is .Err(x) { fail Stuck { why: "Removing unfinished copy: ${system_words(x.kind)}" } }
+    }
     let t = MoveCount { done: 0, total: 0, shown: 0 }
     for e in all { t.total += e.size * 2 }
     t.add(0)
@@ -312,6 +366,7 @@ priv fn move_library(source: str, to: str) needs { Mover, VolumeSys, std.sys.Fs,
             if (try std.sys.Fs.create_dir_mode("$to/${e.path}", 448)) is .Err(x) { fail Stuck { why: "Creating ${shown_path("$to/${e.path}")}: ${system_words(x.kind)}" } }
         } else { move_file("$source/${e.path}", "$to/${e.path}", e.path, have, mut t)? }
     }
+    drop_file(copy_record(data))
     if entries_of(source)? != all { fail Stuck { why: "Library contents changed during migration" } }
     let after = entries_of(to)?
     if after.len() != all.len() || !(for i in 0..all.len() { if after[i].path != all[i].path || after[i].folder != all[i].folder || after[i].size != all[i].size { break false } } else { true }) { fail Stuck { why: "Library contents changed during migration" } }
@@ -325,37 +380,56 @@ priv fn move_library(source: str, to: str) needs { Mover, VolumeSys, std.sys.Fs,
 }
 
 
-/// Copies, checks and then points the settings at the copy.
-pub fn move_and_publish(s: MoveSettings, to: str) needs { Mover, VolumeSys, std.sys.Fs, std.sys.Clock } fails { Stuck } {
+priv struct MoveEdit { existed: bool, text: str }
+
+/// The verified copy can be used on a retry if either of the last two writes fails.
+priv fn prepare_move(s: MoveSettings, to: str) -> MoveEdit needs { Mover, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Stuck } {
     let source = whole_path(s.root) ?? s.root
     let there = std.sys.Fs.exists(s.file) ?? false
     let new = settings_with(s.text, to)?
     move_library(source, to)?
-    if settings_text(s.file) != s.text || (std.sys.Fs.exists(s.file) ?? false) != there { fail Stuck { why: "server.config changed during migration. Retry with the current configuration." } }
+    MoveEdit { existed: there, text: new }
+}
+
+priv fn publish_move(s: MoveSettings, edit: MoveEdit) needs { VolumeSys, std.sys.Fs } fails { Stuck } {
+    if settings_text(s.file) != s.text || (std.sys.Fs.exists(s.file) ?? false) != edit.existed { fail Stuck { why: "server.config changed during migration. Retry with the current configuration." } }
     let file = whole_path(s.file) ?? s.file
     let mode = if (try std.sys.Fs.lstat(file)) is .Ok(x) { Option<u32>.Some(x.mode.to_u32() & 511) } else { Option<u32>.None }
-    if (try std.sys.Fs.write_durable(file, new, .Stable)) is .Err(e) { fail Stuck { why: "server.config could not be written: ${system_words(e.kind)}" } }
+    if (try std.sys.Fs.write_durable(file, edit.text, .Stable)) is .Err(e) { fail Stuck { why: "server.config could not be written: ${system_words(e.kind)}" } }
     if mode is .Some(m) { give_mode(file, m) }
 }
 
 /// Waits for a move to be asked for, does it, and has this process start anew.
-pub fn keep_moving() needs { History, Mover, Updates, Jobs, Syncs, Notes, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+pub fn keep_moving() needs { History, Mover, Updates, Jobs, Syncs, Notes, VolumeSys, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     while !std.tasks.scope_cancelled() {
         std.sys.Clock.sleep(std.time.millis(20))
         let .Moving { to, .. } = Mover.state() else { continue }
-        // Nothing new starts, and what works on the library's files may finish first.
-        Jobs.freeze(true)
+        // Already accepted purchases only live in memory. Let their workers take the last queued
+        // jobs, including those admitted by requests that were already in the handler.
         Syncs.freeze(true)
         Notes.freeze(true)
+        while Mover.writers() > 0 || Jobs.active(LIBRO_GET) is .Some(_) { if std.tasks.scope_cancelled() { return }; std.sys.Clock.sleep(std.time.millis(20)) }
+        Jobs.freeze(true)
         std.sys.Clock.sleep(std.time.millis(20))
         while Mover.writers() > 0 || Jobs.running() > 0 || Syncs.is_running() || Notes.is_working("") { if std.tasks.scope_cancelled() { return }; std.sys.Clock.sleep(std.time.millis(20)) }
         let s = Mover.settings()
-        let r = try move_and_publish(s, to)
+        let r = try {
+            let edit = prepare_move(s, to)?
+            // Both progress APIs must finish recording their last accepted place before
+            // the flush. A failed flush leaves the sessions in memory for a retry.
+            while !Mover.drain_reports() {
+                if std.tasks.scope_cancelled() { fail Stuck { why: "The server stopped." } }
+                std.sys.Clock.sleep(std.time.millis(2))
+            }
+            if (try History.settle(.None)) is .Err(_) { fail Stuck { why: "Listening history could not be saved. Retry the move when storage is available." } }
+            publish_move(s, edit)?
+        }
         if r is .Err(e) {
             Mover.end(.Failed(e.why.clone()))
             Jobs.freeze(false)
             Syncs.freeze(false)
             Notes.freeze(false)
+            Updates.give()
             continue
         }
         let _ = try std.sys.Fs.write_atomic(s.note, to)
@@ -365,17 +439,17 @@ pub fn keep_moving() needs { History, Mover, Updates, Jobs, Syncs, Notes, Volume
         while Updates.working() > 0 && std.sys.Clock.now() - finished < 1000000000 { std.sys.Clock.sleep(std.time.millis(2)) }
         // The last answer still has to leave this process.
         std.sys.Clock.sleep(std.time.millis(20))
-        let _ = try History.settle(.None)
         std.sys.Process.exit(0)
     }
 }
 
 /// `--migrate-library FOLDER`: the same move with the server stopped.
-pub fn move_offline(s: MoveSettings, to: str) -> u8 needs { Mover, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+pub fn move_offline(s: MoveSettings, to: str) -> u8 needs { Mover, VolumeSys, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
     try {
         let place = checked_target(s, joined(whole_path(".") ?? ".", to))?
         std.sys.Stdio.eprintln("Copying and verifying ${shown_path(s.root)} in ${shown_path(place)}")
-        move_and_publish(s, place)?
+        let edit = prepare_move(s, place)?
+        publish_move(s, edit)?
         std.sys.Stdio.eprintln("Library migrated to ${shown_path(place)}. Check your books before removing the original folder at ${shown_path(s.root)}.")
         0
     } catch { Stuck { why } => { std.sys.Stdio.eprintln("operalibre: $why"); 1 } }

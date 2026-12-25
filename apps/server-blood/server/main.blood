@@ -29,7 +29,7 @@ pub fn main() -> u8 needs { std.sys.Signals, std.sys.TlsRoots, std.sys.Dns, std.
             .Export => {
                 let path = "${c.data}/operalibre.db"
                 if !(std.sys.Fs.exists(path) ?? false) { return stop("there is no database at ${shown_path(path)}") }
-                let db = provide { VolumeSys } { open_patiently(path)? }
+                let db = provide { VolumeSys } { open_ready(path, .Some(old_paths(c)))? }
                 let d = desk(path, move db)
                 provide { Store.Live(move d) } {
                     let past = stored_history()?
@@ -152,7 +152,7 @@ priv fn front(c: Config) -> u8 needs { VolumeSys, std.sys.Env, std.os.Libc, std.
             }
             while !up.load(std.sync.Ordering.Acquire) { std.sys.Clock.sleep(std.time.millis(5)) }
             std.sys.Stdio.eprintln("listening on ${if c.host.contains(":") { "[${c.host}]" } else { c.host.clone() }}:$port")
-            provide { Relay.Live } { serve(listener) }
+            provide { Relay.Live(c.downloads_at_once) } { serve(listener) }
             std.tasks.Task.join_ok(move watch)
             std.tasks.Task.join_ok(move tidy)
             Vec.drain_with(move streams) { move task => std.tasks.Task.join_ok(move task) }
@@ -240,13 +240,14 @@ priv fn handler(c: Config, address: str, again: bool, scans: bool, faults: Fault
     let giving = GiftSettings { root: c.library.clone(), data: c.data.clone(), server_id: web.server_id.clone(), proxied: c.mode == Deployment.Proxy, most: std.num.min(c.max_download ?? gifts.MOST_ARCHIVE, gifts.MOST_ARCHIVE), folder: c.download_dir.clone(), reserve: c.download_reserve, at_once: c.downloads_at_once, cloudflare: if faults.on { std.sys.Env.var("OPERALIBRE_TEST_CLOUDFLARE") } else { Option<str>.None }, stand_in: faults.on }
     // Also after a crash: it may have ended an import, and what was not brought in is still only in the old files.
     take_over(c, path)?
-    let db = open_ready(path)?
+    let db = open_ready(path, .None)?
     let d = desk(path, move db)
     provide { Store.Live(move d) } {
+    recover_libro_deletions(c.data)?
     let past = stored_history()?
-    provide { History.Live(move past), Accounts.Live(settings, move throttle, dummy), library.Caution.Live("${c.data}/scan-trouble.json", "${c.data}/scan-reading", again, faults.file), Catalogue.Live(c.library, c.data), Packing.Live(c.downloads_at_once, tools), Jobs.Live(), Libation.Live(audible), Outside.Live(outside), Gifts.Live(giving), Senders.Live(), Rest.Live(folder_of(address) ?? "/tmp", faults.work), Watched.Live(), Maps.Live(c.library, c.data), Addon.Live(addon), Syncs.Live(c.data), Voices.Live(), Mover.Live(relocation, move settled), Notes.Live(NotesAddress { anthropic: model_at.clone() }), Teller.Live(model_at), Cloud.Live(speech, own_speech), Updates.Live(updates), Trial.Live(token, c.data, stays), Handler.Live(c.library, web, limits) } {
+    provide { History.Live(move past), Accounts.Live(settings, move throttle, dummy), library.Caution.Live("${c.data}/scan-trouble.json", "${c.data}/scan-reading", again, faults.file), Catalogue.Live(c.library, c.data), Packing.Live(tools), Jobs.Live(), Libation.Live(audible), Outside.Live(outside), Gifts.Live(giving), Senders.Live(), Rest.Live(folder_of(address) ?? "/tmp", faults.work), Watched.Live(), Maps.Live(c.library, c.data), Addon.Live(addon), Syncs.Live(c.data), Voices.Live(), Mover.Live(relocation, move settled), Notes.Live(NotesAddress { anthropic: model_at.clone() }), Teller.Live(model_at), Cloud.Live(speech, own_speech), Updates.Live(updates), Trial.Live(token, c.data, stays), Handler.Live(c.library, web, limits) } {
         // During an update's trial both wait for the commit, which does them.
-        if stays { prepare_libation(); Syncs.restore() }
+        if stays { Syncs.restore()?; prepare_libation() }
         // The token is only useful, and only printed, while no account exists.
         if !again && !has_users()? { drop_orphans(c) }
         if has_users()? { Accounts.setup_done() } else if setup.len() == 2 && !again { std.sys.Stdio.eprintln("One-time setup token: ${setup[0]}") }
@@ -322,9 +323,10 @@ priv fn settle_quiet() needs { History, std.sys.Clock } {
 }
 
 /// Opens the database and brings it up to date.
-priv fn open_ready(path: str) -> bsqlite.Database needs { VolumeSys, std.sys.Fs, std.sys.Clock } fails { StoreError } {
+priv fn open_ready(path: str, export_paths: Option<Vec<str>>) -> bsqlite.Database needs { VolumeSys, std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let db = open_patiently(path)?
     errdefer bsqlite.Database.close(move db)
+    if export_paths is .Some(paths) { check_export(paths, mut db)? }
     bring_up(mut db)?
     move db
 }
@@ -333,9 +335,13 @@ priv fn open_ready(path: str) -> bsqlite.Database needs { VolumeSys, std.sys.Fs,
 priv fn open_patiently(path: str) -> bsqlite.Database needs { VolumeSys, std.sys.Fs, std.sys.Clock } fails { StoreError } {
     let tries: u64 = 0
     loop {
-        match move (try open_store(path)) {
-            .Ok(db) => { for end in ["", "-wal", "-shm"] { give_mode("$path$end", 384) }; return move db },
-            .Err(e) => {
+        try {
+            let db = open_store(path)?
+            for end in ["", "-wal", "-shm"] { give_mode("$path$end", 384) }
+            return move db
+        } catch {
+            StoreError { message } => fail StoreError { message },
+            e => {
                 let why = bsqlite.error_text(e)
                 tries += 1
                 if tries > 50 || !why.contains("locked") { fail StoreError { message: "$path: $why" } }

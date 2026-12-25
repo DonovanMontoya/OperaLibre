@@ -45,6 +45,17 @@ test "proxy mode always asks for the setup token" {
     assert config("deployment_mode = lan\nrequire_setup_token = yes")?.setup_token
 }
 
+test "IPv6 loopback is local in every spelling" {
+    for host in ["::1", "0:0:0:0:0:0:0:1", "0000:0000::0001"] {
+        assert config("host = $host")?.mode == Deployment.Local
+        assert config("deployment_mode = local\nhost = $host")?.host == host
+        assert config("deployment_mode = proxy\nhost = $host")?.mode == Deployment.Proxy
+    }
+    assert config("host = ::")?.mode == Deployment.Lan
+    assert refused("deployment_mode = proxy\nhost = ::2")
+    assert refused("host = 0:::1")
+}
+
 test "origins are kept in one spelling" {
     let c = config("allowed_origins = https://Reader.Example/, https://reader.example ,http://a:8080")?
     assert c.origins.len() == 2 && c.origins[0] == "https://reader.example" && c.origins[1] == "http://a:8080"

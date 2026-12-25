@@ -101,6 +101,10 @@ check("a copy with something else in it is refused", R.end == B.end and B.end["s
 def cli(s, *a): p = subprocess.run([s.exe, "--migrate-library", *a], env=s.env(), cwd=s.home, capture_output=True, text=True, timeout=120); return p.returncode, p.stderr
 x = [cli(s, str(s.home / "third")) for s in servers]; check("not while the server runs", all(c == 1 and "Stop OperaLibre" in e for c, e in x), x)
 for s in servers: s.stop()
+stranger = B.home / "unrelated" / ".operalibre-move-part"
+stranger.parent.mkdir(); stranger.write_bytes(b"keep this file")
+code, words = cli(B, str(stranger.parent))
+check("a pre-existing temporary name does not belong to the offline mover", code == 1 and "Unexpected entry" in words and stranger.read_bytes() == b"keep this file", (code, words))
 x = [cli(s) for s in servers]; check("it needs a folder", all(c == 1 and "Usage" in e for c, e in x), x); x = [cli(s, "third") for s in servers]; check("then it moves", all(c == 0 for c, e in x), x); check("all of it", tree(B.home / "third") == tree(B.home / "partly"))
 for s in servers: s.start()
 check("and the server starts there", B.ask("GET", M)[1]["libraryRoot"] == str(B.home / "third") and len(B.ask("GET", "/api/books")[1]) == len(R.ask("GET", "/api/books")[1]))

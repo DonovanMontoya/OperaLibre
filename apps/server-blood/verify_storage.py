@@ -1,8 +1,8 @@
 """What must not be lost: old files being brought in, places, sittings and accounts when a process dies, the disk fills up, another program
 holds the database, or a backup is restored meanwhile. Found by a second reader on 2026-12-24; each check once failed.
 Usage: python3 verify_storage.py RUST_SERVER BLOOD_SERVER SCRATCH_DIR [PART...]"""
-import atexit, http.client, json, os, pathlib, random, re, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, threading, time
-from processes import alive, clear, kids
+import atexit, hashlib, http.client, json, os, pathlib, random, re, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, threading, time
+from processes import alive, kids
 rust, blood, work = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), pathlib.Path(sys.argv[3]).resolve(); work.mkdir(parents=True, exist_ok=True); good = bad = 0; PW = "correct horse battery"; only = sys.argv[4:]
 LINUX, WINDOWS = sys.platform == "linux" and not os.environ.get("BLOOD_WITH"), os.environ.get("BLOOD_ON") == "windows"; R = random.Random(7)
 def check(n, ok, note=""):
@@ -22,13 +22,18 @@ if not (work / "bin").exists():
 
 class Server:
     def __init__(s, kind, name, data=None, ready=30, seed=None):
-        s.kind, s.home, s.tok = kind, work / f"{name}-{kind}", None; clear(s.home); s.home.mkdir(); s.lib = s.home / "library"; shutil.copytree(work / "books", s.lib); s.data = data or s.home / "data"
+        # Only a restart reuses a home. A process interrupted on Windows can
+        # still have the previous trial's log open when the next trial starts.
+        s.home = pathlib.Path(tempfile.mkdtemp(dir=work, prefix=f"{name}-{kind}-"))
+        s.kind, s.tok = kind, None; s.lib = s.home / "library"; shutil.copytree(work / "books", s.lib); s.data = data or s.home / "data"
         if seed: shutil.copytree(seed, s.data)
         with socket.socket() as k: k.bind(("127.0.0.1", 0)); s.port = k.getsockname()[1]
         s.conf = s.home / "server.config"; s.conf.write_text(f"port = {s.port}\nlibrary_root = {s.lib}\ndata_dir = {s.data}\nlibation_auto_refresh_hours = 0\n"); atexit.register(s.stop); s.db = s.data / "operalibre.db"
         if ready: s.start(ready)
     def spawn(s, pre=(), *more):
-        s.log = open(s.home / "log", "a"); s.p = subprocess.Popen([*pre, rust if s.kind == "rust" else blood, *more], env={"PATH": str(work / "bin"), "HOME": str(s.home), "OPERALIBRE_SERVER_CONFIG": str(s.conf), "OPERALIBRE_TEST_FAULTS": "1"}, cwd=s.home, stdin=subprocess.DEVNULL, stdout=s.log, stderr=s.log); return s
+        with (s.home / "log").open("a") as log:
+            s.p = subprocess.Popen([*pre, rust if s.kind == "rust" else blood, *more], env={"PATH": str(work / "bin"), "HOME": str(s.home), "OPERALIBRE_SERVER_CONFIG": str(s.conf), "OPERALIBRE_TEST_FAULTS": "1"}, cwd=s.home, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        return s
     def ready(s, limit=30): return until(lambda: s.p.poll() is not None or s.ask("GET", "/api/health", timeout=3)[1]["ready"], limit) and s.p.poll() is None
     def start(s, limit=30, pre=()): s.spawn(pre); return s.ready(limit)
     def stop(s):
@@ -36,7 +41,6 @@ class Server:
             s.p.terminate()
             try: s.p.wait(30)
             except subprocess.TimeoutExpired: s.p.kill(); s.p.wait()
-        s.log.close()  # Windows deletes nothing that is open.
     def ask(s, m, p, b=None, timeout=60):
         c = http.client.HTTPConnection("127.0.0.1", s.port, timeout=timeout); b = json.dumps(b) if isinstance(b, (dict, list)) else b
         c.request(m, p, b, {**({"Content-Type": "application/json"} if b is not None else {}), **({"Authorization": f"Bearer {s.tok}"} if s.tok else {})}); x = c.getresponse(); d = x.read(); c.close()
@@ -148,15 +152,153 @@ if part("held"):
 
 if part("sittings"):
     def sat(s): return [round(x["listenedSeconds"]) for x in s.ask("GET", "/api/profile/sessions")[1]]
+    # Force the last history write to fail after the copy has been verified.
+    # Retrying must still have the in-memory sitting and the original settings.
+    s = Server("blood", "failed-history").setup()
+    # Windows holds the database exclusively. Install the fault while stopped,
+    # then clear it through the progress API by starting a second book.
+    s.stop()
+    s.sql("""CREATE TRIGGER stop_history BEFORE INSERT ON documents
+             WHEN NEW.name = 'reading-history' AND (SELECT count(*) FROM progress) = 1
+             BEGIN SELECT RAISE(ABORT, 'storage error'); END""")
+    s.start(); s.login()
+    b = s.books[0]
+    for at in (0, 5, 10, 15): s.place(b, at)
+    original = s.conf.read_bytes()
+    target = s.home / "moved"
+    def try_move():
+        route = "/api/library/migration"
+        st, _ = s.ask("POST", route, {"destination": str(target), "confirmed": True})
+        if st != 202: return st
+        return until(lambda: (v := s.ask("GET", route)[1]["state"]) in ("complete", "failed") and v, 60)
+    failed = try_move()
+    check("a failed history write leaves the old library active", failed == "failed" and s.conf.read_bytes() == original and s.at(b) == 15, failed)
+    if failed == "failed":
+        check("progress reopens after a failed move", s.place(s.books[1], 0)[0] == 200)
+        again = try_move()
+        check("retrying the move saves the sitting once", again == "complete" and sat(s) == [15], (again, sat(s)))
+    s.stop()
     s = Server("blood", "sittings").setup(); b = s.books[0]; [s.place(b, x) for x in (0, 5, 10, 15)]; to = s.home / "moved"; s.ask("POST", "/api/library/migration", {"destination": str(to), "confirmed": True}); until(lambda: s.ask("GET", "/api/library/migration")[1]["state"] == "complete", 60); s.ready(); check("a sitting under way outlives a move of the library", sat(s) == [15], sat(s)); s.stop()
-    s = Server("blood", "cut").setup(); to = s.home / "moved"; shutil.copytree(s.lib / "B0", to / "B0"); (to / "B0").chmod(0o700); (to / "B1").mkdir(mode=0o700); (to / "B1" / ".operalibre-move-part").write_bytes(b"half"); [(s.lib / x).chmod(0o755) for x in ("B0", "B1")]
+    s = Server("blood", "cut").setup(); to = s.home / "moved"; shutil.copytree(s.lib / "B0", to / "B0"); (to / "B0").chmod(0o700); (to / "B1").mkdir(mode=0o700); [(s.lib / x).chmod(0o755) for x in ("B0", "B1")]
+    def remember_copy(server, path):
+        info = path.stat()
+        (server.data / "library-migration-part.json").write_text(json.dumps({"path": str(path.resolve()), "dev": info.st_dev, "inode": info.st_ino}))
+    stranger = to / "B1/.operalibre-move-part"; stranger.write_bytes(b"a user's file")
+    refused = s.ask("POST", "/api/library/migration", {"destination": str(to), "confirmed": True})
+    check("a familiar filename does not authorize deletion", refused[0] == 400 and stranger.read_bytes() == b"a user's file", refused)
+    stranger.unlink()
+    if not WINDOWS:
+        partial = to / "B1/.operalibre-move-part-cut"; partial.write_bytes(b"unfinished")
+        remember_copy(s, partial); partial.rename(s.home / "original")
+        partial.write_bytes(b"replacement")
+        refused = s.ask("POST", "/api/library/migration/validate", {"destination": str(to)})
+        check("a replacement for the unfinished copy is left alone", refused[0] == 400 and partial.read_bytes() == b"replacement", refused)
+        partial.unlink(); (s.home / "original").rename(partial)
     st = s.ask("POST", "/api/library/migration", {"destination": str(to), "confirmed": True}); until(lambda: s.ask("GET", "/api/library/migration")[1]["state"] in ("complete", "failed"), 60); s.ready(); modes = [oct((to / x).stat().st_mode & 0o777) for x in ("B0", "B1")]; check("a move that was cut short goes on", st[0] == 202 and sorted(p.name for p in to.rglob("*")) == sorted(p.name for p in s.lib.rglob("*")) and (WINDOWS or modes == ["0o755"] * 2), (st, modes, sorted(map(str, to.rglob("*"))))); s.stop()
+
+    if not WINDOWS:
+        s = Server("blood", "linked").setup(); to = s.home / "moved"
+        shutil.copytree(s.lib, to)
+        partial = to / "B0/.operalibre-move-part-linked"; os.link(to / "B0/1.mp3", partial)
+        remember_copy(s, partial)
+        st = s.ask("POST", "/api/library/migration", {"destination": str(to), "confirmed": True})
+        complete = until(lambda: s.ask("GET", "/api/library/migration")[1]["state"] == "complete", 30)
+        check("retry after linking retains the verified file", st[0] == 202 and complete and not partial.exists() and (to / "B0/1.mp3").read_bytes() == (s.lib / "B0/1.mp3").read_bytes() and not (s.data / "library-migration-part.json").exists(), st)
+        s.stop()
+
+if part("sessions"):
+    # On Windows a live server can only be inspected via a read snapshot.
+    s = Server("blood", "sessions").setup(); s.stop()
+    db = sqlite3.connect(s.db)
+    db.executemany("INSERT INTO sessions VALUES(?,?,?,?)", [(f"old{i}", s.uid if i < 19 else f"other{i}", int(time.time()) - 10, f"media{i}") for i in range(999)])
+    db.commit(); db.close(); s.start()
+    ready = threading.Barrier(4, timeout=20); replies = []
+    def sign_in():
+        ready.wait()
+        replies.append(s.ask("POST", "/api/auth/login", {"username": "ann", "password": PW})[0])
+    workers = [threading.Thread(target=sign_in) for _ in range(ready.parties)]
+    for worker in workers: worker.start()
+    for worker in workers: worker.join(60)
+    counts = s.sql("SELECT count(*), sum(user_id = ?) FROM sessions", s.uid)
+    check("simultaneous sign-ins respect both session limits", replies == [200] * ready.parties and counts == [(1000, 20)], (replies, counts))
+    s.stop()
+
+if part("delete") and not WINDOWS:
+    s = Server("blood", "delete").setup()
+    s.ask("POST", "/api/users", {"username": "admin", "password": PW, "isAdmin": True})
+    target = s.ask("POST", "/api/users", {"username": "reader", "password": PW})[1]["id"]
+    s.tok = s.ask("POST", "/api/auth/login", {"username": "admin", "password": PW})[1]["token"]
+    credentials = s.data / "libro-accounts" / (hashlib.sha256(target.encode()).hexdigest() + ".json")
+    credentials.parent.mkdir(exist_ok=True); credentials.write_text('[{"token":"saved"}]')
+    # Hold the write lock until the server is ready to commit its conditional deletion.
+    db = sqlite3.connect(s.db); db.execute("BEGIN IMMEDIATE")
+    replies = []
+    request = threading.Thread(target=lambda: replies.append(s.ask("DELETE", f"/api/users/{target}")[0]))
+    request.start()
+    try:
+        waiting = until(lambda: not credentials.exists(), 3)
+        db.execute("UPDATE users SET is_admin=1 WHERE id=?", (target,)); db.commit()
+    finally:
+        db.close(); request.join(20)
+    check("a promotion that prevents deletion keeps the Libro.fm sign-in", waiting and replies == [403] and credentials.exists() and credentials.read_text() == '[{"token":"saved"}]' and list(credentials.parent.iterdir()) == [credentials], (waiting, replies, list(credentials.parent.iterdir())))
+    # Interrupt the handler after staging the credentials but before SQLite can commit.
+    s.sql("UPDATE users SET is_admin=0 WHERE id=?", target)
+    db = sqlite3.connect(s.db); db.execute("BEGIN IMMEDIATE")
+    handler = s.handler()
+    request = threading.Thread(target=lambda: replies.append(s.ask("DELETE", f"/api/users/{target}")[0]))
+    request.start()
+    try:
+        staged = until(lambda: not credentials.exists(), 3)
+        if staged: end(handler)
+    finally:
+        db.close(); request.join(20)
+    recovered = until(lambda: credentials.is_file() and s.ask("GET", "/api/health")[1]["ready"], 8)
+    check("interrupted account deletion restores the surviving listener's sign-in", staged and recovered and credentials.read_text() == '[{"token":"saved"}]' and list(credentials.parent.iterdir()) == [credentials] and s.sql("SELECT id FROM users WHERE id=?", target) == [(target,)], (staged, replies, list(credentials.parent.iterdir())))
+    s.stop()
 
 if part("accounts") and not WINDOWS:
     s = Server("blood", "accounts").setup(); I = [x["id"] for x in s.books[:2]]; half = []; made = 0
     for i in range(40):
         got = []; h = s.handler(); t = threading.Thread(target=lambda: got.append(s.ask("POST", "/api/users", {"username": f"u{i}", "password": PW, "allowedBookIds": I})[0])); t.start(); time.sleep(R.uniform(0, .06)); end(h); t.join(); n = s.sql("SELECT u.restricted, count(a.book_id) FROM users u LEFT JOIN book_access a ON a.user_id = u.id WHERE u.username = ? GROUP BY u.id", f"u{i}"); made += bool(n); half += [] if n in ([], [(1, 2)]) else [(i, n)]
     check(f"an account comes with its books or not at all (40 crashes, {made} made)", not half and made, (half, made)); s.stop()
+
+if part("identities"):
+    s = Server("blood", "identities").setup(); s.stop()
+    index = s.data / "library-identities.json"; backup = index.with_suffix(".json.pre-v1")
+    now = json.loads(index.read_text())
+    def legacy_entry(item):
+        return {**item, "paths": [p["relativePath"] for p in item.get("paths", [])]}
+    raw = json.dumps({"books": [{**legacy_entry(b), "tracks": list(map(legacy_entry, b["tracks"]))} for b in now["books"]], "fingerprintCache": now["fingerprintCache"]["default"]})
+    def same_ids(books):
+        return sorted((b["bookId"], sorted(t["trackId"] for t in b["tracks"])) for b in books)
+    for previous in (None, "truncated", raw + "\n"):
+        index.write_text(raw)
+        if previous is not None: backup.write_text(previous)
+        ready = s.start(); s.stop()
+        converted = json.loads(index.read_text())
+        check("legacy ids migrate and a valid original backup survives", ready and converted.get("version") == 1 and same_ids(converted["books"]) == same_ids(now["books"]) and backup.read_text() == (raw + "\n" if previous == raw + "\n" else raw), s.said()[-400:])
+
+    s.start()
+    snapshot = s.ask("GET", "/api/admin/backup")[1]
+    snapshot["libraryIdentities"]["version"] = 0
+    status, result = s.ask("POST", "/api/admin/backup", snapshot)
+    s.stop()
+    restored = json.loads(index.read_text())
+    check("a version-zero backup is normalized without changing book and track ids", status == 200 and restored["version"] == 1 and same_ids(restored["books"]) == same_ids(now["books"]), result)
+
+if part("queue"):
+    s = Server("blood", "queue").setup(); s.stop()
+    queue = s.data / "sync-jobs.json"
+    queue.unlink(missing_ok=True); queue.mkdir()
+    sentinel = queue / "untouched"; sentinel.write_text("work")
+    ready = s.start(5); s.stop()
+    check("an I/O error stops startup without treating the queue as empty", not ready and sentinel.is_file() and sentinel.read_text() == "work" and "Could not read the sync queue" in s.said(), s.said()[-600:])
+    sentinel.unlink(); queue.rmdir()
+    old = s.data / "sync-jobs.json.unreadable"; old.write_text("first")
+    queue.write_text("{broken")
+    ready = s.start(); s.stop()
+    saved = s.data / "sync-jobs.json.unreadable.1"
+    check("malformed queues are preserved even if an older copy exists", ready and old.read_text() == "first" and saved.is_file() and saved.read_text() == "{broken", s.said()[-600:])
 
 if part("starts"):
     s = Server("blood", "starts").setup(); s.stop(); ids = s.data / "library-identities.json"; whole = ids.read_text(); j = json.loads(whole); [x.update(addedAt=99999999999) for x in j["books"]]; ids.write_text(json.dumps(j)); check("a book from the year 5138 does not keep the server from starting", s.start(10) and len(s.ask("GET", "/api/books")[1]) == 4 and "stopped" not in s.said(), s.said()[-300:]); s.stop(); ids.write_text(whole)

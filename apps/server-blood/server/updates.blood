@@ -280,7 +280,7 @@ priv fn takes_nightly(s: UpdateSettings) -> bool needs { std.sys.Fs } fails { No
 }
 
 priv fn channel_manifest(s: UpdateSettings, nightly: bool) -> Manifest needs { Updates } fails { NoUpdate } {
-    try { Updates.manifest(nightly, "server", read_release(s.source.version))? } catch { NoUpdate { why, status } => {
+    try { Updates.manifest(nightly, OWN_PACKAGE, read_release(s.source.version))? } catch { NoUpdate { why, status } => {
         if nightly && status == 404 { fail no_update("No nightly release is available yet. Your server has not changed; you can select Stable again.") }
         fail NoUpdate { why, status }
     } }
@@ -530,7 +530,7 @@ priv fn addon_offer(s: UpdateSettings) -> (Manifest, Result<Package, NoUpdate>) 
         let m: Option<Manifest> = try channel_manifest(s, true)
         if m is .Some(x) { if x.package("readalong-sync", platform(), .Some(1), s.source.stand_in) is .Some(p) { return (x.clone(), .Ok(p.clone())) } }
     }
-    let m = Updates.manifest(false, "server", read_release(s.source.version))?
+    let m = channel_manifest(s, false)?
     let p = m.package("readalong-sync", platform(), .Some(1), s.source.stand_in)
     let r: Result<Package, NoUpdate> = if p is .Some(x) { .Ok(x.clone()) } else { .Err(no_update(m.words() ?? "No sync add-on package is available for this server platform.")) }
     (m, r)

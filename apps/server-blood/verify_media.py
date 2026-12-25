@@ -38,6 +38,23 @@ def get(path, headers={}, method="GET", c=None):
     x = k.getresponse(); b = x.read()
     if not c: k.close()
     return x, b
+def resumed(sock, expected, timeout=20):
+    """The first paused client asked for Connection: close. Read to EOF, including any extra bytes."""
+    deadline = time.monotonic() + timeout
+    response = bytearray()
+    while len(response) <= len(expected) + 65536:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0: return False, "response timed out"
+        try:
+            sock.settimeout(remaining)
+            part = sock.recv(1 << 20)
+        except OSError as e: return False, repr(e)
+        if not part:
+            head, separator, body = response.partition(b"\r\n\r\n")
+            ok = bool(separator) and head.startswith(b"HTTP/1.1 200 ") and body == expected
+            return ok, f"{head[:40]!r}, {len(body)} of {len(expected)} body bytes"
+        response.extend(part)
+    return False, "oversized response"
 try:
     k = http.client.HTTPConnection("127.0.0.1", port, timeout=20); k.request("POST", "/api/auth/setup", json.dumps({"username": "a", "password": "correct horse battery"}), {"Content-Type": "application/json"}); TOKEN = json.loads(k.getresponse().read())["token"]; k.close()
     k = http.client.HTTPConnection("127.0.0.1", port, timeout=20); k.request("GET", "/api/books/x/tracks/y/stream"); check("media needs a session", k.getresponse().status == 401); k.close()
@@ -94,18 +111,18 @@ try:
     def network(): return sum(int(x) for x in re.findall(r"(\d+) KB allocated to network", subprocess.run(["netstat", "-m"], capture_output=True, text=True).stdout)) / 1024
     for i in range(players):
         if sys.platform == "darwin" and i in (0, 1, 5, 20, 40): time.sleep(.5); print(f"     {i} paused players: {network():.0f} MB of network memory", flush=True)
-        s = small(); s.settimeout(None); s.connect(("127.0.0.1", port)); s.sendall(f"GET {BOOK} HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer {TOKEN}\r\n\r\n".encode()); paused.append(s)
+        close = "Connection: close\r\n" if i == 0 else ""
+        s = small()
+        s.settimeout(20)
+        s.connect(("127.0.0.1", port))
+        s.sendall(f"GET {BOOK} HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer {TOKEN}\r\n{close}\r\n".encode())
+        paused.append(s)
     time.sleep(1); c0 = spent(); t0 = time.time()
     try: x, b = get(BOOK)
     except TimeoutError: print(subprocess.run(["netstat", "-m"], capture_output=True, text=True).stdout[:1500]); raise
     took = time.time() - t0; time.sleep(2); used = spent() - c0
     check(f"{players} paused players do not block others", b == data and took < 1, f"{took:.2f}s"); check("paused players cost no CPU", used < 0.3, f"{used:.2f}s in 2s")
-    got = b""
-    while len(got) < n: 
-        part = paused[0].recv(1 << 20)
-        if not part: break
-        got += part
-    check("a paused player resumes intact", got.split(b"\r\n\r\n", 1)[1] == data[:len(got.split(b"\r\n\r\n", 1)[1])] and len(got) >= n)
+    check("a paused player resumes intact", *resumed(paused[0], data))
     [s.close() for s in paused]; time.sleep(.5)
     time.sleep(.5); fds = held(); check("no leaked descriptors", fds < usual + (60 if os.name == "nt" else 10), (fds, usual))  # Each worker on Windows keeps a few of its own.
     check("still running", p.poll() is None)

@@ -53,10 +53,39 @@ priv fn keep_libro(user: str, all: Vec<LibroAccount>) needs { Libation, Packing,
 /// Runs in turn with everything else that touches this listener's accounts.
 priv fn hold_libro(user: str) needs { Libation, std.sys.Clock } fails { Refused } { if !hold("libro:$user", 80) { fail stop_with(503, "Your Libro.fm library is being loaded. Try again shortly.") } }
 
-/// Forgets a listener's accounts before the listener goes. Fails when the file cannot be removed.
-pub fn drop_libro(user: str) needs { Libation, std.sys.Fs } fails { StoreError } {
-    let file = libro_file(libro_folder(), user)
-    try { if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? } } catch { std.sys.IoError { kind, .. } => fail StoreError { message: "Libro.fm accounts: ${kind.message()}" } }
+/// Keep the original file and permissions until account deletion commits. The caller holds the listener's lock.
+priv fn set_aside_libro(file: str) -> Option<str> needs { std.sys.Fs, std.sys.Random } fails { StoreError, std.os.Errno } {
+    let .Ok(s) = try std.sys.Fs.lstat(file) else {
+        if !(std.sys.Fs.exists(file) ?? true) { return .None }
+        fail StoreError { message: "Libro.fm accounts cannot be read." }
+    }
+    if s.kind != std.sys.FileKind.File { fail StoreError { message: "Libro.fm accounts are not a regular file." } }
+    let held = "$file.removing-${new_short_id()?}"
+    if (try std.sys.Fs.rename(file, held)) is .Err(e) { fail StoreError { message: "Libro.fm accounts: ${e.kind.message()}" } }
+    .Some(held)
+}
+
+/// A handler can stop between the rename and the database commit. Once SQLite
+/// has recovered, only an account still in the database can reclaim a sign-in.
+priv fn recover_libro_deletions(data: str) needs { Store, std.sys.Fs } fails { StoreError } {
+    let dir = "$data/libro-accounts"
+    let entries = std.sys.Fs.list(dir) ?? []
+    let held = ["$dir/${e.name}" for e in entries if e.kind == std.sys.FileKind.File && e.name.contains(".json.removing-")]
+    if held.len() == 0 { return }
+    let rows = Store.rows("SELECT id FROM users", [])?
+    for i in 0..rows.len() {
+        let file = libro_file(data, cell_text(rows, i, 0))
+        let prefix = "$file.removing-"
+        let candidates = [path.clone() for path in held if path.starts_with(prefix) && path.len() == prefix.len() + 16]
+        if candidates.len() == 0 { continue }
+        // A newer sign-in takes precedence. Never overwrite an existing entry.
+        match (try std.sys.Fs.lstat(file)) {
+            .Ok(_) => continue,
+            .Err(e) => { if !(e.kind is .NotFound) { fail StoreError { message: "Inspecting Libro.fm accounts: ${e.kind.message()}" } } },
+        }
+        if candidates.len() != 1 { fail StoreError { message: "Multiple interrupted Libro.fm account deletions need attention." } }
+        if (try std.sys.Fs.rename(candidates[0], file)) is .Err(e) { fail StoreError { message: "Restoring Libro.fm accounts: ${e.kind.message()}" } }
+    }
 }
 
 // The service.

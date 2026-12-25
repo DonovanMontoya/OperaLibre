@@ -21,7 +21,7 @@ for i, (n, (title, author, narrator, seconds)) in enumerate(BOOKS.items()):
 class Server:
     def __init__(s, kind):
         s.kind, s.home, s.tokens, s.names = kind, work / kind, {}, {}; s.home.mkdir(); s.lib = s.home / "library"
-        subprocess.run(["cp", "-r", str(lib), str(s.lib)], check=True); s.start(); atexit.register(s.stop)
+        _s.copytree(lib, s.lib); s.start(); atexit.register(s.stop)
     def start(s):
         with socket.socket() as k: k.bind(("127.0.0.1", 0)); s.port = k.getsockname()[1]
         c = s.home / "server.config"; c.write_text(f"port = {s.port}\nlibrary_root = {s.lib}\ndata_dir = {s.home / 'data'}\n"); log = open(s.home / "log", "a")
