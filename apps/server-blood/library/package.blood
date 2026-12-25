@@ -1,7 +1,7 @@
 /// The catalogue: books on disk, their details, and ids that survive moves.
 Package {
     name: "library"
-    caps: [.Fs, .Random]
+    caps: [.Fs, .Random, .Scheduler]
     ffi: Ffi { symbols: ["GetFinalPathNameByHandleW"] }
     deps: [Dep { name: "core", caps: [.Random] }, Dep { name: "tags", caps: [.Fs] }, Dep { name: "pdf", source: .Blood, caps: [] }]
 }

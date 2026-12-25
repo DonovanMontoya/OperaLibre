@@ -146,7 +146,7 @@ priv const LISTING_WAIT_SECONDS: i64 = 30
 
 priv fn no_listings(stamp: str) -> Listings { Listings { stamp: stamp.clone(), sent: Map.new(), packed: Map.new(), bytes: 0 } }
 
-pub layer Catalogue.Live(root: str, data: str): Catalogue needs { library.Whereabouts, std.sys.Stdio, std.os.Libc, Store, History, library.Caution, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+pub layer Catalogue.Live(root: str, data: str): Catalogue needs { std.tasks.Tasks, library.Whereabouts, std.sys.Stdio, std.os.Libc, Store, History, library.Caution, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let kept: std.sync.Mutex<Shelf> = std.sync.Mutex.new(Shelf { books: .None, ready: false })
     defer close_shelf(move kept)
     let version: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
@@ -248,7 +248,7 @@ pub layer Catalogue.Live(root: str, data: str): Catalogue needs { library.Wherea
     }
 }
 
-priv fn scan_library(root: str, data: str, known: Map<str, Inside>, mut learned: Learned) -> Option<Vec<Shelved>> needs { library.Whereabouts, std.sys.Stdio, std.os.Libc, Store, History, library.Caution, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { StoreError } {
+priv fn scan_library(root: str, data: str, known: Map<str, Inside>, mut learned: Learned) -> Option<Vec<Shelved>> needs { std.tasks.Tasks, library.Whereabouts, std.sys.Stdio, std.os.Libc, Store, History, library.Caution, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { StoreError } {
     let file = "$data/library-identities.json"
     defer library.Caution.done()
     try {

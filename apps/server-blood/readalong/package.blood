@@ -1,6 +1,6 @@
 /// Matching what a narrator says with the text of the book. The rules are the Rust server's.
 Package {
     name: "readalong"
-    caps: [.Fs, .Random]
-    deps: [Dep { name: "library", allow_ffi: true, caps: [.Fs, .Random] }]
+    caps: [.Fs, .Random, .Scheduler]
+    deps: [Dep { name: "library", allow_ffi: true, caps: [.Fs, .Random, .Scheduler] }]
 }

@@ -8,6 +8,10 @@ namespace library
 pub shareable service Caution {
     /// Notes that `path` is about to be parsed. False when it should be left alone.
     fn allows(path: str, size: u64, modified: u64) -> bool;
+    /// Whether `path` was found to end the process, without a note.
+    fn bars(path: str, size: u64, modified: u64) -> bool;
+    /// Whether the last process ended well. Only then may files be read without a note, and several at once.
+    fn calm() -> bool;
     /// Nothing is being parsed any more.
     fn done();
 }
@@ -54,6 +58,11 @@ priv fn close_pen(move pen: std.sync.Mutex<Pen>) needs { std.sys.Fs } {
     match move fd { .Some(f) => std.sys.close_quiet(move f), .None => () }
 }
 
+priv fn is_barred(known: Vec<Trouble>, path: str, size: u64, modified: u64) -> bool {
+    for t in known { if t.path == path && t.size == size && t.modified == modified && t.deaths > 1 { return true } }
+    false
+}
+
 priv fn known_trouble(file: str, note: str, died: bool) -> Vec<Trouble> needs { std.sys.Fs } { if died { blame(file, note) } else { load(file) } }
 
 /// `died` says whether the last process ended in a trap; only then does its note count.
@@ -63,12 +72,18 @@ pub layer Caution.Live(file: str, note: str, died: bool, fault: str): Caution ne
     defer close_pen(move pen)
 
     fn allows(path: str, size: u64, modified: u64) -> bool {
-        for t in known { if t.path == path && t.size == size && t.modified == modified && t.deaths > 1 { return false } }
+        if is_barred(known, path, size, modified) { return false }
         let line = std.json.encode(Trouble { path: path.clone(), size, modified, deaths: 0 })
         pen.with { mut p => p.jot(note, line) }
         // For tests: a file that cannot be read safely.
         if fault.len() > 0 && path.contains(fault) { assert false }
         true
     }
+    fn bars(path: str, size: u64, modified: u64) -> bool {
+        if is_barred(known, path, size, modified) { return true }
+        if fault.len() > 0 && path.contains(fault) { assert false }
+        false
+    }
+    fn calm() -> bool { !died }
     fn done() { pen.with { mut p => p.jot(note, "") } }
 }

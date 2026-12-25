@@ -136,22 +136,57 @@ priv fn grouped(root: str, files: Vec<str>) -> Vec<Folder> {
     sorted
 }
 
-priv struct Read { print: str, info: TrackInfo, modified: u64 }
+priv struct Read { print: str, info: TrackInfo, size: u64, ms: u64 }
+
+/// How many files are read at the same time.
+priv const HANDS: u64 = 4
+
+/// What there is to know of the files that are as they were at the last scan. Several are read at once: with small files or
+/// on a network drive most of a scan is waiting. Such a file has been read before without harm, so there is no note of it.
+/// Whatever is left out here is read one by one.
+priv fn read_unchanged(root: str, paths: Vec<str>, above: u64, old: Map<str, CachedPrint>) -> Map<str, Read> needs { Whereabouts, std.os.Libc, Caution, std.sys.Fs, std.tasks.Tasks } {
+    let all: Map<str, Read> = Map.new()
+    if old.len() == 0 || paths.len() < 2 * HANDS || !Caution.calm() { return all }
+    scope {
+        let hands = Vec.new_linear<std.tasks.Task<Vec<(u64, Read)>, std.tasks.NoError>>()
+        for h in 0..HANDS { hands.push_linear(fork { every_fourth(root, paths, h, above, old) }) }
+        Vec.drain_with(move hands) { move task => for (i, r) in std.tasks.Task.join_ok(move task) { all.insert(paths[i].clone(), r.clone()) } }
+    }
+    all
+}
+priv fn every_fourth(root: str, paths: Vec<str>, first: u64, above: u64, old: Map<str, CachedPrint>) -> Vec<(u64, Read)> needs { Whereabouts, std.os.Libc, Caution, std.sys.Fs } {
+    let out: Vec<(u64, Read)> = []
+    let i = first
+    while i < paths.len() {
+        if read_again(root, paths[i], old.get_cloned(paths[i][above..].clone())) is .Some(r) { out.push((i, r)) }
+        i += HANDS
+    }
+    out
+}
+priv fn read_again(root: str, path: str, before: Option<CachedPrint>) -> Option<Read> needs { Whereabouts, std.os.Libc, Caution, std.sys.Fs } {
+    let .Some(c) = before else { return .None }
+    try {
+        let Opened { fd, stat } = move open_looked(root, path)?
+        defer std.sys.close_quiet(move fd)
+        let ms = milliseconds(stat)
+        if c.size != stat.len || c.modified_ms != ms { return .None }
+        .Some(Read { print: c.fingerprint.clone(), info: if Caution.bars(path, stat.len, ms) { TrackInfo { summary: Summary {} } } else { info_of(fd, stat.len, path) }, size: stat.len, ms })
+    } catch { std.sys.IoError { .. } => .None }
+}
+priv fn milliseconds(s: std.sys.Stat) -> u64 { if s.modified.ns > 0 { (s.modified.ns / 1000000).to_u64() } else { 0 } }
+priv fn info_of(fd: std.os.Fd, size: u64, path: str) -> TrackInfo needs { std.sys.Fs } {
+    if tags.read(fd, size) is .Some(found) { describe(found, file_name(path)) } else { TrackInfo { summary: Summary {} } }
+}
 
 /// Fingerprints and describes one file, reusing the stored fingerprint while it is unchanged.
-priv fn read_file(root: str, path: str, alias: str, old: Map<str, CachedPrint>, mut cache: Map<str, CachedPrint>) -> Read needs { Whereabouts, std.os.Libc, Caution, std.sys.Fs } fails { std.sys.IoError } {
+priv fn read_file(root: str, path: str, before: Option<CachedPrint>) -> Read needs { Whereabouts, std.os.Libc, Caution, std.sys.Fs } fails { std.sys.IoError } {
     let Opened { fd, stat } = move open_looked(root, path)?
     defer std.sys.close_quiet(move fd)
-    let ms = if stat.modified.ns > 0 { (stat.modified.ns / 1000000).to_u64() } else { 0 }
+    let ms = milliseconds(stat)
     let kept: Option<str> = .None
-    if old.get_view(alias) is .Some(c) { if c.size == stat.len && c.modified_ms == ms { kept = .Some(c.fingerprint.clone()) } }
+    if before is .Some(c) { if c.size == stat.len && c.modified_ms == ms { kept = .Some(c.fingerprint.clone()) } }
     let print = if kept is .Some(p) { p.clone() } else { file_print(fd, stat.len)? }
-    cache.insert(alias.clone(), CachedPrint { fingerprint: print.clone(), size: stat.len, modified_ms: ms })
-    let info = TrackInfo { summary: Summary {} }
-    if Caution.allows(path, stat.len, ms) {
-        if tags.read(fd, stat.len) is .Some(found) { info = describe(found, file_name(path)) }
-    }
-    Read { print, info, modified: ms / 1000 }
+    Read { print, info: if Caution.allows(path, stat.len, ms) { info_of(fd, stat.len, path) } else { TrackInfo { summary: Summary {} } }, size: stat.len, ms }
 }
 
 /// The length in seconds of the audio at `path`, when it can be told.
@@ -166,7 +201,7 @@ pub fn length_of(path: str) -> Option<f64> needs { std.sys.Fs } {
 
 /// Scans `root`, updating `store`. `.None` when the scan is not to be trusted.
 /// `beside` gets the names of the other files in each folder, `odd` what is left out and why.
-pub fn scan(root: str, mut store: Identities, now: u64, mut beside: Map<str, Vec<str>>, mut odd: Vec<str>) -> Option<Vec<Book>> needs { Whereabouts, std.os.Libc, Caution, std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+pub fn scan(root: str, mut store: Identities, now: u64, mut beside: Map<str, Vec<str>>, mut odd: Vec<str>) -> Option<Vec<Book>> needs { Whereabouts, std.os.Libc, Caution, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno } {
     let files: Vec<str> = []
     let errors: u64 = 0
     let sheets: Vec<str> = []
@@ -180,6 +215,7 @@ pub fn scan(root: str, mut store: Identities, now: u64, mut beside: Map<str, Vec
     if !accept(mut store, aliases, errors) { return .None }
     let old = store.fingerprint_cache.get_cloned("default") ?? Map.new()
     let cache: Map<str, CachedPrint> = Map.new()
+    let known = read_unchanged(root, files, above, old)
     let groups: Vec<Group> = []
     let infos: Vec<Vec<TrackInfo>> = []
     let read: Vec<Folder> = []
@@ -191,15 +227,16 @@ pub fn scan(root: str, mut store: Identities, now: u64, mut beside: Map<str, Vec
         let files: Vec<str> = []
         for path in f.files {
             let alias = path[above..].clone()
-            let r = try { read_file(root, path, alias, old, mut cache)? } catch { e => {
+            let r = if known.remove(path) is .Some(k) { k } else { try { read_file(root, path, old.get_cloned(alias))? } catch { e => {
                 // One such file must not take the whole library along. Elsewhere a link has just come in its place, and the next scan sees that.
                 if !std.os.windows() || e.kind != ELSEWHERE { fail e }
                 left_out(mut odd, "$path really lies in another place, so it is not shown")
                 continue
-            } }
+            } } }
+            cache.insert(alias.clone(), CachedPrint { fingerprint: r.print.clone(), size: r.size, modified_ms: r.ms })
             files.push(path.clone())
             if r.info.seconds is .Some(s) { total += s } else { timed = false }
-            g.oldest = std.num.min(g.oldest, r.modified)
+            g.oldest = std.num.min(g.oldest, r.ms / 1000)
             g.track_prints.push(r.print.clone())
             g.track_aliases.push(alias)
             tracks.push(r.info)

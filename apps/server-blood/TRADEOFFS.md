@@ -5,26 +5,31 @@ the evidence. "Rust" is the server in `apps/server`.
 
 ## Speed and size
 
-`compare_speed.py`, 1,500 books (about 3,500 files), optimised Rust build, a laptop with 16 GB, 2026-12-23,
-memory 2026-12-24.
+`compare_speed.py`, 1,500 books (about 3,500 files), optimised Rust build, a laptop with 16 GB, 2026-12-25;
+rows with a note of their own are older.
 One client on the same machine; differences under about 20% are noise.
 
 | | Rust | Blood | Better |
 |---|---|---|---|
-| First start and scan | 0.60 s | 0.49 s | Blood |
-| Later start | 0.59 s | 0.37 s | Blood |
-| Memory after the scan | 56 MB | 52 MB | Blood, slightly |
-| Memory after heavy use | 132 MB | 99 MB | Blood |
-| Health check | 0.22 ms | 0.26 ms | about even |
-| One book | 0.52 ms | 0.49 ms | about even |
-| Whole listing | 103 ms | 94 ms | about even. Its tag no longer costs a second look at 3 MB |
-| Whole listing, packed, asked again | 83 ms, 385 KB | 1.0 ms, 386 KB | Blood |
+| First start and scan, files of a few seconds (median of 5) | 0.48 s | 0.54 s | Rust, slightly |
+| The same, 60 M4B of ten hours and 600 MP3 of 15 minutes | 17.7 s | 2.8 s | Blood |
+| Later start | 0.43 s | 0.24 s | Blood |
+| Memory after the scan | 54 MB | 53 MB | even |
+| Memory after heavy use | 123 MB | 123 MB | even; 132 and 99 MB the day before |
+| Health check | 0.21 ms | 0.18 ms | about even |
+| One book | 0.50 ms | 0.37 ms | Blood |
+| Whole listing | 27.5 ms | 26.8 ms | even |
+| Whole listing, packed, asked again | 77 ms, 385 KB | 0.9 ms, 386 KB | Blood |
 | Unchanged listing (304) | 0.36 to 0.78 ms | 0.33 to 0.64 ms | Blood, slightly, in 4 of 4 runs on a busy machine |
 | Save a place (100 books, 24 rounds of 250 in turns) | 0.67 ms | 0.53 ms | Blood, in 24 of 24 rounds |
-| Rescan, nothing changed | 449 ms | 361 ms | Blood |
-| Stats page | 0.67 ms | 0.46 ms | Blood |
-| Small requests, 32 at once | 4,440/s | 4,600/s | about even |
-| Listing, 8 at once | 1.5 ms | 5.8 ms | Rust, see below |
+| Rescan, nothing changed | 423 ms | 262 ms | Blood |
+| The same, the 60 M4B and 600 MP3 | 13.3 s | 0.7 s | Blood |
+| Rescan on a Windows PC, 3,000 small files, before four were read at once | 0.5 s | 0.75 s | Rust |
+| Small track request on a Windows PC | 0.93 ms | 0.71 ms | Blood |
+| Stats page | 0.62 ms | 0.41 ms | Blood |
+| Small requests, 32 at once | 3,200/s | 6,000/s | Blood; about even in earlier runs |
+| Listing, 8 at once | 5.4 ms | 18 ms | Rust, see below |
+| Restore a backup with 22,680 days of listening over as many | 0.2 s | 0.4 to 0.5 s | Rust |
 | Stream 400 MB | 0.14 s | 0.12 s | about even |
 | Move a library of 500 MB, in use (one run) | 5.4 s | 2.6 s | Blood |
 | The same, not in use (median of 12) | 1.7 s | 1.6 s | even; single runs vary from 0.7 to 3 s |
@@ -300,6 +305,7 @@ The web, phone and Mac apps, the launcher and the read-along add-on each have a 
 | 2026-12-24 | **A server that was ended in the first moments of its life could never start again.** It left a journal beside an empty database, or beside the one an older version's data was being moved into, and bsqlite refuses to go on with that. SQLite, and so Rust, throws it away. It happened in one of several runs of a test that ends the import at eight moments | So does this server now. `verify_storage.py` leaves such a journal, and ends 24 first starts at different moments |
 | 2026-12-25 | **A server that was stopped during a sync could keep a chapter as failed.** Stopped at once with its programs, as the launcher does it on Windows, the speech program may end a moment earlier, and the server still wrote down that the chapter could not be aligned. The finished map then missed that chapter. GitHub's Windows run showed it once | A failure is only believed a second later, when a server that is being stopped is gone. `verify_make.py` ends the programs just before the server. The same goes for a Libation download |
 | 2026-12-25 | A server that was killed while it wrote a file left the half of it beside the data for good. A Mac at GitHub showed it | Halves of processes that are gone are swept at the next start, `verify_storage.py` |
+| 2026-12-25 | A rescan read one file at a time, so on Windows it took longer than Rust's, with less work | Files that have not changed are read by four at once. A file that begins to crash the server is still found: after a crash all are read one by one again, with a note of each, `verify_crash.py` |
 | 2026-12-25 | Reading a file's tags took some 20 to 40 small reads, 256 KB of every MP3, and the whole index of an M4B, 6 MB for a book of ten hours. All of it again at each scan. Test files of a few seconds did not show it | What is near is read together, and of an index only what is needed: for 60 long M4B and 600 MP3 files 2,968 reads and 393 MB instead of 12,624 and 899. What is left are the covers in MP3 files. Rust reads 665 MB and takes 13 s for these, Blood 0.7. 9,019 whole and damaged files give the same answers as before |
 | 2026-12-25 | Each track request opened its file and the library's folder several times to see that no link is on the way, on Windows five times in all | The file is opened the way the scan found it, which tells the same at once |
 | 2026-12-25 | A gift's files were opened after their folder had been looked at, so a link put in its place in between would have been followed | They are opened as all others are, with no link possible on the way |

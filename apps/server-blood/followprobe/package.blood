@@ -2,5 +2,5 @@
 Package {
     name: "followprobe"
     entry: "followprobe.main"
-    deps: [Dep { name: "readalong", caps: [.Fs, .Random] }, Dep { name: "library", allow_ffi: true, caps: [.Fs, .Random] }]
+    deps: [Dep { name: "readalong", caps: [.Fs, .Random, .Scheduler] }, Dep { name: "library", allow_ffi: true, caps: [.Fs, .Random, .Scheduler] }]
 }
