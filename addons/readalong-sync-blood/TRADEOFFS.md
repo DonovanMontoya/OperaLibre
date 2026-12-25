@@ -165,7 +165,7 @@ as fast as speech. Two numbers are the slowest and the fastest of several runs, 
 |---|---|---|
 | Linux on x64 | 48 to 88 | 18 to 36 |
 | Linux on ARM (Neoverse) | 59 to 68 | 24 to 25 |
-| Windows on x64 | 45 | 14 |
+| Windows on x64 | 42 to 45 | 14 |
 | Mac with Apple silicon | 44 | 23 |
 | Mac with Intel | 17 to 18 | 6 |
 
