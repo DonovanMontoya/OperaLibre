@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 import json
 import os
+import platform
 from pathlib import Path
 import re
 import subprocess
@@ -248,8 +249,39 @@ def simulator(udid=None, device_type=None, label='OperaLibreTests'):
         subprocess.run(['xcrun', 'simctl', 'delete', created], check=False)
 
 
+@contextmanager
+def background_build(project, scheme, out, configuration='Debug'):
+    """Build the scheme's tests while the caller boots a simulator.
+
+    Yields a function that waits for the build and raises if it failed. Follow it
+    with run_tests(..., prebuilt=True) and the same `out` and configuration."""
+    command = [
+        'xcodebuild', '-project', str(project), '-scheme', scheme, '-configuration', configuration,
+        # No simulator exists yet, so name this machine's architecture rather
+        # than build every one the simulator SDK supports.
+        '-destination', 'generic/platform=iOS Simulator', f'ARCHS={platform.machine()}',
+        '-derivedDataPath', str(out / 'DerivedData'),
+    ]
+    spm_cache = os.environ.get('IOS_SIMULATOR_SPM_CACHE')
+    if spm_cache:
+        command += ['-clonedSourcePackagesDirPath', str(spm_cache)]
+    command.append('build-for-testing')
+    process = subprocess.Popen(command)
+
+    def finish():
+        if process.wait():
+            raise subprocess.CalledProcessError(process.returncode, command)
+
+    try:
+        yield finish
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            process.wait()
+
+
 def run_tests(project, scheme, udid, out, time_allowance, result_bundle=None,
-              quiet=False, configuration='Debug', cloned_packages_dir=None):
+              quiet=False, configuration='Debug', cloned_packages_dir=None, prebuilt=False):
     """Run the scheme's tests serially on the simulator; raises on any failure."""
     command = [
         'xcodebuild', '-project', str(project), '-scheme', scheme, '-configuration', configuration,
@@ -264,7 +296,7 @@ def run_tests(project, scheme, udid, out, time_allowance, result_bundle=None,
         command += ['-resultBundlePath', str(result_bundle)]
     if quiet:
         command.append('-quiet')
-    subprocess.run(command + ['test'], check=True)
+    subprocess.run(command + ['test-without-building' if prebuilt else 'test'], check=True)
 
 
 def simulator_argument(argv, usage):
