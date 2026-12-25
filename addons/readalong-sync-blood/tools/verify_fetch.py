@@ -4,8 +4,9 @@
 MODELS_FOLDER holds real copies of parakeet-tdt-110m and parakeet-tdt-0.6b-v2; they are only read. The program is the one that
 ships: it has no switch for tests. Instead this script gives itself a network and a view of the disk of its own, in which the
 two names lead to this script and its authority is the only one the system trusts. Nothing can leave the machine from there.
-Each CASE has its own folder and server, so several may run at once."""
-import atexit, datetime, hashlib, json, os, pathlib, shutil, signal, socket, ssl, subprocess, sys, tempfile, threading, time
+Each CASE has its own folder and server, so several may run at once. The whisper case also runs with an empty MODELS_FOLDER.
+Set WHISPER to echogarden's packages folder to include successful transcription with a local tiny model."""
+import atexit, datetime, hashlib, json, os, pathlib, shutil, signal, socket, ssl, subprocess, sys, tempfile, threading, time, wave
 if os.environ.get('OPL_APART') != '1':
     os.environ['OPL_APART'] = '1'; os.execvp('unshare', ['unshare', '-Urnm', sys.executable, *map(str, sys.argv)])
 rec, models, cases = os.path.abspath(sys.argv[1]), pathlib.Path(sys.argv[2]).resolve(), sys.argv[3:]
@@ -170,21 +171,57 @@ def archive():
     h = Home('archive'); at = h.root / 'parakeet-tdt-110m'; s = Server(act(pack('right')), host='github.com'); p = h.fetch(id='parakeet-tdt-110m'); check('the small model comes out of its archive', p.returncode == 0 and sorted(x.name for x in at.iterdir()) == ['decoder.int8.onnx', 'encoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt'] and hashlib.file_digest(open(at / 'encoder.int8.onnx', 'rb'), 'sha256').hexdigest().startswith('0f35509d'), (p.said, list(at.iterdir()))); s.close()
     (at / 'tokens.txt').unlink(); s = Server(act(pack('wrong', wrong)), host='github.com'); p = h.fetch(id='parakeet-tdt-110m'); check('a wrong file in it is refused', p.returncode == 1 and 'pinned tokens.txt' in p.said and not (at / 'tokens.txt').exists() and not (at / '.fetch').exists(), (p.said, list(at.iterdir()))); s.close()
     s = Server(lambda q, t: send(t, '200 OK', {'Content-Length': 9}, b'not a tar'), host='github.com'); p = h.fetch(id='parakeet-tdt-110m'); check('what is no archive is refused', p.returncode == 1 and 'Could not unpack' in p.said and not (at / '.fetch').exists(), p.said); s.close()
+    def endless():
+        (d / 'tokens.txt').unlink()
+        with open(d / 'tokens.txt', 'wb') as f: f.truncate(200 << 20)
+    s = Server(act(pack('endless', endless)), host='github.com'); p = h.fetch(id='parakeet-tdt-110m'); check('a file that unpacks to more than is wanted is refused', p.returncode == 1 and 'Could not unpack' in p.said and not (at / 'tokens.txt').exists() and not (at / '.fetch').exists(), p.said); s.close()
 
 def whisper():
-    """Whisper is fetched when a server first asks for it, in place of what echogarden did. The real file is read from echogarden's folder."""
+    """Whisper fetches a missing model the first time a server requests it."""
+    root = T / 'whisper'; root.mkdir()
+    # Models beside the original executable would take precedence over our empty cache.
+    program = shutil.copy2(rec, root / 'recognizer')
+    env = {'HOME': str(root), 'PATH': '/usr/bin', 'OPERALIBRE_READALONG_MODELS': str(root)}
+    o = root / 'o.json'; empty = root / 'empty.wav'
+    with wave.open(str(empty), 'wb') as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)
+    def transcribe(wav, model='tiny'):
+        return subprocess.run([program, 'transcribe', wav, o, '--engine=whisper', f'--whisper.model={model}',
+                               '--language=en', '--overwrite'], env=env, capture_output=True, text=True, timeout=200)
+    pinned = '/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/'
+    s = Server(lambda q, t: send(t, '404 Not Found', {'Content-Length': 0}))
+    try: p = transcribe(empty, 'base')
+    finally: s.close()
+    check('a missing base model is requested from its pinned address',
+          [q.split(' ')[:2] for q in s.seen] == [['GET', pinned + 'ggml-base.bin']], s.seen)
+    check('a failed base fetch leaves no model or transcript',
+          p.returncode == 1 and 'ggml-base.bin was not found.' in p.stderr
+          and not o.exists() and not (root / 'whisper.cpp-base/ggml-base.bin').exists(), p.stderr)
+    p = transcribe(empty)
+    check('without a network: a clear word and no file', p.returncode == 1 and 'could not be reached' in p.stderr and not o.exists(), p.stderr)
+    p = subprocess.run([program, 'x/recognizer', 'serve', '--model=whisper.cpp-tiny'], env=env, input='', capture_output=True, text=True, timeout=60)
+    check('it is no model for serve', p.returncode == 1 and 'does not recognize words by itself' in p.stderr, p.stderr)
+    p = transcribe(empty, '../../x')
+    check('an unknown name is refused', p.returncode == 1 and 'Unknown Whisper model' in p.stderr, p.stderr)
+
     real = pathlib.Path(os.environ.get('WHISPER', os.path.expanduser('~/.local/share/echogarden/packages'))); f = real / 'whisper.cpp-tiny-20240405/ggml-tiny.bin'
-    if not f.is_file(): print('     left out: no Whisper tiny in', real); return
+    if not f.is_file(): print('SKIP Whisper tiny transcription: missing local fixture', f); return
     size = f.stat().st_size; wav = T / 's.wav'; sh('ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'flite=text=The harbour was quiet when she came down the steps:voice=slt', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', wav)
     def act(q, t):
         at = start_of(q); d = f.read_bytes()[at:]; send(t, '206 Partial Content' if at else '200 OK', {'Content-Length': size - at, **({'Content-Range': f'bytes {at}-{size - 1}/{size}'} if at else {})}, d)
-    h = Home('whisper'); o = h.root / 'o.json'; run = lambda: subprocess.run([rec, 'transcribe', wav, o, '--engine=whisper', '--whisper.model=tiny', '--language=en', '--overwrite'], env=h.env, capture_output=True, text=True, timeout=200)
-    p = run(); check('without a network: a clear word and no file', p.returncode != 0 and 'could not be reached' in p.stderr and not o.exists(), p.stderr)
-    s = Server(lambda q, t: send(t, '200 OK', {'Content-Length': size}, b'y' * size)); p = run(); check('wrong bytes are refused', p.returncode != 0 and 'SHA-256' in p.stderr and not list(h.root.glob('whisper*/*.bin')), p.stderr); s.close()
-    s = Server(act); p = run(); at = h.root / 'whisper.cpp-tiny/ggml-tiny.bin'; check('fetched, and used at once', p.returncode == 0 and at.stat().st_size == size and 'harbo' in o.read_text(), p.stderr); check('from the pinned address', [path_of(q) for q in s.seen] == ['/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.bin'], s.seen)
-    p = run(); check('and only once', p.returncode == 0 and len(s.seen) == 1); s.close()
-    p = subprocess.run([rec, 'x/recognizer', 'serve', '--model=whisper.cpp-tiny'], env=h.env, input='', capture_output=True, text=True, timeout=60); check('it is no model for serve', p.returncode == 1 and 'does not recognize words by itself' in p.stderr, p.stderr)
-    p = subprocess.run([rec, 'transcribe', wav, o, '--engine=whisper', '--whisper.model=../../x', '--overwrite'], env=h.env, capture_output=True, text=True, timeout=60); check('an unknown name is refused', p.returncode != 0 and 'Unknown Whisper model' in p.stderr, p.stderr)
+    s = Server(lambda q, t: send(t, '200 OK', {'Content-Length': size}, b'y' * size))
+    try: p = transcribe(wav)
+    finally: s.close()
+    check('wrong bytes are refused', p.returncode == 1 and 'SHA-256' in p.stderr and not list(root.glob('whisper*/*.bin')), p.stderr)
+    s = Server(act)
+    try:
+        p = transcribe(wav)
+        at = root / 'whisper.cpp-tiny/ggml-tiny.bin'
+        check('fetched, and used at once', p.returncode == 0 and at.stat().st_size == size and 'harbo' in o.read_text(), p.stderr)
+        check('from the pinned address', [path_of(q) for q in s.seen] == [pinned + 'ggml-tiny.bin'], s.seen)
+        p = transcribe(wav)
+        check('and only once', p.returncode == 0 and len(s.seen) == 1)
+    finally: s.close()
 
 ALL = [honest, moved, safe, resumed, spoiled, lies, together, stopped, full, alone, planned, archive, whisper]
 for c in ALL:

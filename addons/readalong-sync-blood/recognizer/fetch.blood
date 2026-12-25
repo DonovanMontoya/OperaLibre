@@ -210,8 +210,11 @@ priv fn from_archive(files: Vec<(str, u64, str)>, folder: str) needs { Host, htt
     let archive = "$scratch/model.tar.bz2"
     try { take_archive(url, archive)? } catch { Cut { why, .. } => fail wrong(why), _ => ? }
     let root = ARCHIVE[(ARCHIVE.rfind("/") ?? 0) + 1..]
-    let c = std.sys.command("tar")
-    for a in ["--no-same-owner", "-xjf", archive.clone(), "-C", scratch.clone(), "--wildcards"] { std.sys.arg(mut c, a) }
+    // No file may come out larger than the largest that is wanted: a few bytes can unpack to a full disk.
+    let largest: u64 = 0
+    for f in files { largest = std.num.max(largest, f.1) }
+    let c = std.sys.command("sh")
+    for a in ["-c", "ulimit -f $0 && exec tar \"$@\"", "${largest / 512 + 1}", "--no-same-owner", "-xjf", archive.clone(), "-C", scratch.clone(), "--wildcards"] { std.sys.arg(mut c, a) }
     // The names in it begin with "./" today; with or without, they come out in the same place.
     for f in files { std.sys.arg(mut c, "*$root/${f.0}") }
     let out = try { std.sys.Process.run_status(c)? } catch { std.sys.IoError { kind, .. } => fail wrong("Could not unpack $url: tar did not run: ${kind.message()}") }

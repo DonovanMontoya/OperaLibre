@@ -16,7 +16,8 @@ pub fn is_plain_wave(d: [u8]) -> bool {
 pub fn parse_wave(d: [u8], path: str) -> Wave fails { Wrong } {
     if !is_plain_wave(d) { fail wrong("Could not read $path: it is not a WAV file.") }
     let rate = four(d, 24)
-    if rate == 0 { fail wrong("Could not read $path: it has no sample rate.") }
+    // At one sample a second a small file would become hours of sound at 16 kHz.
+    if rate < 2000 || rate > 768000 { fail wrong("Could not read $path: no sound has $rate samples a second.") }
     let at: u64 = 12
     while at + 8 <= d.len() {
         let size = four(d, at + 4)
