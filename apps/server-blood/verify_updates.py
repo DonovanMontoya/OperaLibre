@@ -7,7 +7,7 @@ The part `speed` runs only when named: SPEED_MB=200 sets the size of its package
 import atexit, base64, gzip, hashlib, http.client, http.server, io, json, os, pathlib, random, re, shutil, signal, socket, sqlite3, stat, struct, subprocess, sys, tarfile, threading, time, zipfile
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-rust, blood, work, launcher = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3]).resolve(), sys.argv[4]; work.mkdir(parents=True); PARTS = sys.argv[5:] or ["manifests", "archives", "web", "addon", "trial", "handoff"]; good = bad = 0; PW = "correct horse battery"; T0 = time.time()
+rust, blood, launcher = (os.path.abspath(sys.argv[i]) for i in (1, 2, 4)); work = pathlib.Path(sys.argv[3]).resolve(); work.mkdir(parents=True); PARTS = sys.argv[5:] or ["manifests", "archives", "web", "addon", "trial", "handoff"]; good = bad = 0; PW = "correct horse battery"; T0 = time.time()
 HERE = "linux-arm64" if os.uname().machine in ("aarch64", "arm64") else "linux-x64"  # What the releases call this machine.
 assert b"OPERALIBRE_TEST_UPDATE_KEYS" in pathlib.Path(rust).read_bytes(), "the patched Rust server is not patched"
 def check(n, ok, note=""):
