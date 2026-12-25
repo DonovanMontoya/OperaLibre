@@ -3,13 +3,13 @@
 // With the folder that share-broker-blood/build.sh makes instead of that file, it is the broker in Blood.
 import { createServer } from "node:http";
 import { createServer as createSecure } from "node:https";
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 const given = resolve(process.argv[2]), folder = mkdtempSync(join(tmpdir(), "opl-broker-"));
 writeFileSync(join(folder, "package.json"), '{"type":"module"}');
 let made;
-if (statSync(given).isDirectory()) {
+if (!given.endsWith(".json")) {
   writeFileSync(join(folder, "broker.js"), readFileSync(join(given, "broker.js")));
   made = (await import(join(folder, "broker.js"))).broker(new WebAssembly.Module(readFileSync(join(given, "broker.wasm"))));
 } else {
