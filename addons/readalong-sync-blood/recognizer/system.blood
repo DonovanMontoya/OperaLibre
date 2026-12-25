@@ -31,6 +31,8 @@ pub shareable extern service Host {
 }
 
 priv const LIMIT: str = "BLOOD_THREADS"
+/// Set for the program that was started once more, so that it does not do the same.
+priv const AGAIN: str = "OPERALIBRE_RECOGNIZER_AGAIN"
 
 /// Where the package has a second build of this program beside it, for processors that can do more: AVX2 on x64, which halves the
 /// time, or the dot product of bytes on ARM.
@@ -67,18 +69,23 @@ priv fn end_together() needs { Host } {
 
 /// Starts this program once more, with at most `n` threads for its pool, and in the build that suits the processor. Blood's
 /// runtime reads that limit before anything of ours runs, and would take all processors, also those that somebody is
-/// listening with. Answers how the other one ended, which only Windows needs, or none when this one is to do the work.
+/// listening with. A limit that somebody set stays. Answers how the other one ended, which only Windows needs, or none when this one is to do the work.
 pub fn again_with(n: u64, args: Vec<str>) -> Option<u8> needs { Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.ProcSys } {
-    if std.sys.Env.var(LIMIT) is .Some(_) { return .None }
+    if std.sys.Env.var(AGAIN) is .Some(_) { return .None }
+    let limited = (std.sys.Env.var(LIMIT) ?? "") != ""
     let .Ok(me) = (try std.sys.Process.self_path()) else { return .None }
     let quick = "${own_folder()}/${program(QUICK)}"
-    if size_at(quick) is .Some(_) && is_quick() { me = quick }
+    if size_at(quick) is .Some(_) && is_quick() { me = quick } else if limited { return .None }
+    let more: Vec<(str, str)> = [(AGAIN, "1")]
+    if !limited { more.push((LIMIT, "$n")) }
     if !std.os.windows() {
-        let (key, value) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
-        key.push_str(LIMIT)
-        value.push_str("$n")
         let all = std.sys.Env.vars_bytes()
-        all.push(std.sys.EnvEntryBytes { key: move key, value: move value })
+        for m in more {
+            let (key, value) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+            key.push_str(m.0)
+            value.push_str(m.1)
+            all.push(std.sys.EnvEntryBytes { key: move key, value: move value })
+        }
         let .Ok(env) = (try std.sys.EnvMap.from_entries_in(std.sys.EnvCase.host(), move all)) else { return .None }
         let line: Vec<str> = [me.clone()]
         for a in args { line.push(a.clone()) }
@@ -89,7 +96,7 @@ pub fn again_with(n: u64, args: Vec<str>) -> Option<u8> needs { Host, std.sys.Fs
     let c = std.sys.command(me)
     for a in args { std.sys.arg(mut c, a) }
     let env: Vec<str> = [std.text.from_utf8_lossy(b) for b in std.os.environ_bytes()]
-    env.push("$LIMIT=$n")
+    for m in more { env.push("${m.0}=${m.1}") }
     c.env = .Some(env)
     let .Ok(child) = move (try std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: false })) else { return .None }
     match (try std.sys.IoChild.wait(move child)) { .Ok(e) => if e is .Code { code } { .Some(code) } else { .Some(1) }, .Err(_) => .Some(1) }

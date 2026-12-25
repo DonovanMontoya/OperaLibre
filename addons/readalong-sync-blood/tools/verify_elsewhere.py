@@ -4,7 +4,7 @@ The program on any system beside what it answered on Linux x64. `make_audio.sh` 
 program's answers in ANSWERS.json, and without it they are compared with those there. --alike is for the build without AVX2, which
 rounds in its own way: a word here and there may differ. What MODELS_FOLDER lacks is fetched
 first, from the real addresses: the small English model and Whisper `tiny`. BLOOD_WITH=wine runs a Windows program in Wine."""
-import difflib, json, os, pathlib, shutil, subprocess, sys, tempfile, time
+import difflib, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
 rec, sounds, models, answers = (pathlib.Path(p).resolve() for p in sys.argv[1:5]); WRITE, ALIKE = "--write" in sys.argv, "--alike" in sys.argv; WITH = os.environ.get("BLOOD_WITH", "").split()
 T = pathlib.Path(tempfile.mkdtemp(prefix="opl-else-")); good = bad = 0; MARK = "@operalibre-recognizer "
 env = {**{k: v for k, v in os.environ.items() if k.upper() in ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "PATH", "PROCESSOR_IDENTIFIER", "WINEPREFIX", "WINEDEBUG", "TMPDIR")}, "HOME": str(T), "USERPROFILE": str(T), "LOCALAPPDATA": str(T), "OPERALIBRE_READALONG_MODELS": str(models)}
@@ -39,7 +39,13 @@ heard["language"], _ = answer("detect-speech-language", sounds / "one_slt.wav", 
 for w in ("one_slt", "three_rms"): heard[f"whisper {w}"], took = answer("transcribe", sounds / f"{w}.wav", None, "--engine=whisper", "--whisper.model=tiny", "--language=en", "--overwrite")
 heard["nobody's file"], _ = answer("transcribe", sounds / "none.wav", None, "--model=parakeet-tdt-110m"); heard["no model"], _ = answer("transcribe", wavs[0], None, "--model=parakeet-9")
 heard = json.loads(json.dumps(heard).replace(json.dumps(str(sounds))[1:-1], "SOUNDS").replace("SOUNDS\\\\", "SOUNDS/"))
-if WRITE: answers.write_text(json.dumps(heard, ensure_ascii=False, indent=1), encoding="utf8"); print(f"{len(heard)} answers kept")
+# Failing alike everywhere is no success. Only these two are meant to be refused.
+REFUSED = "nobody's file", "no model"
+for k, v in heard.items():
+    failed = isinstance(v, dict) and "failed" in v
+    if failed != (k in REFUSED): check(f"{k}: {'refused' if k in REFUSED else 'an answer'}", False, v)
+if WRITE and bad: print("no answers kept")
+elif WRITE: answers.write_text(json.dumps(heard, ensure_ascii=False, indent=1), encoding="utf8"); print(f"{len(heard)} answers kept")
 else:
     want = json.loads(answers.read_text(encoding="utf8")); worst = total = moved = right = every = 0
     for k in want:
@@ -53,6 +59,16 @@ else:
         total += len(x); moved += sum(v != w for v, w in zip(x, y)) if same else len(x); worst = max(worst, off); check(f"{k}: the same {len(x)} words at the same times", same and off <= .081, (off, [(v, w) for v, w in zip(x, y) if v != w][:5]) if same else ([w[0] for w in x][:40], y if not isinstance(y, list) else [w[0] for w in y][:40]))
     if ALIKE: check(f"{right / every:.1%} of {every} words are the same", right / every > .97)
     else: print(f"     {moved} of {total} words differ at all, by {worst:.3f} s at most")
+
+# Whoever sets a limit still gets the build that suits the processor: on x64 the other one rounds in its own way.
+out = T / "few.json"; subprocess.run([*WITH, str(rec), "transcribe", str(sounds / "two_rms.wav"), str(out), "--model=parakeet-tdt-110m"], env={**env, "BLOOD_THREADS": "1"}, timeout=600); few = json.loads(out.read_text(encoding="utf8")) if out.exists() else []
+check("a limit on threads changes nothing that is heard", list(leaves(few)) == list(leaves(heard["hear two_rms.wav"])), len(few))
+if sys.platform == "linux":
+    # A stand-in for the quick build says whether it was chosen, and with which limit.
+    two = T / "two"; two.mkdir(); shutil.copy(rec, two / "recognizer"); (two / "recognizer-quick").write_text('#!/bin/sh\necho "$BLOOD_THREADS $*"\n'); (two / "recognizer-quick").chmod(0o755)
+    said = [subprocess.run([str(two / "recognizer"), "plan", "x"], env={**env, **more}, capture_output=True, text=True, timeout=60).stdout.strip() for more in ({"BLOOD_THREADS": "3"}, {})]
+    check("the quick build is chosen with a limit and without", said[0] == "3 plan x" and re.fullmatch(r"\d+ plan x", said[1]), said)
+
 
 # As the servers use it: one program for many recordings, that leaves when it has nothing to do.
 def serve(idle): return subprocess.Popen([*WITH, str(rec), "serve", "--model=parakeet-tdt-110m", f"--idle={idle}"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf8")
