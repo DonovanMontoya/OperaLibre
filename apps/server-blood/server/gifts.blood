@@ -51,6 +51,7 @@ priv fn gift_status(req: Req, me: User) -> Answer needs { Store, Gifts } {
 priv fn switch_gifts(req: Req, me: User) -> Answer needs { Store, Gifts, Senders, Libation, std.sys.Clock } fails { Refused, StoreError } {
     let want = read_body<GiftSwitch>(req)?
     require_gift_owner(me)?
+    if want.enabled && std.os.windows() { fail stop_with(400, "Book gifts are not available on Windows servers yet.") }
     // Waits for nobody: what a slow broker holds up must not keep gifts going. Links already sent stay as they are and
     // work again once this is turned on.
     if !want.enabled { Senders.stop_all() }
@@ -225,37 +226,28 @@ pub struct GiftItem {
 @derive(std.Json)
 pub struct GiftList { @std.Json(rename_all: "camelCase") book_id: str, title: str, max_bytes: u64, assets: Vec<GiftItem>, default_selected_asset_ids: Vec<str> }
 
-/// Where gifts may come from: each folder as it is written and as it really is, and folders already looked at.
-pub struct Sources { roots: Vec<(str, str)>, plain: Map<str, bool> }
+/// Where gifts may come from: each folder as it is written and as it really is.
+pub struct Sources { roots: Vec<(str, str)> }
 
 priv fn Sources.new(roots: Vec<str>) -> Sources needs { std.sys.Fs } {
-    let out = Sources { roots: [], plain: Map.new() }
+    let out = Sources { roots: [] }
     for r in roots { if (try whole_path(r)) is .Ok(real) { out.roots.push((bare(r), bare(real))) } }
     out
 }
 
 /// The size of a file that can be opened without following a link anywhere below its root. Whoever sends the bytes
 /// has to check again on the file they opened.
-priv fn Sources.size_of(mut s: Sources, path: str) -> Option<u64> needs { std.sys.Fs } {
+priv fn Sources.size_of(s: Sources, path: str) -> Option<u64> needs { library.Whereabouts, std.os.Libc, std.sys.Fs } {
     let .Some(fd) = s.opened(path) else { return .None }
     defer std.sys.close_quiet(move fd)
     if (try std.sys.Fs.stat_fd(fd)) is .Ok(st) { .Some(st.len) } else { .None }
 }
 
 /// The file itself, once it is known to be one.
-pub fn Sources.opened(mut s: Sources, path: str) -> Option<std.os.Fd> needs { std.sys.Fs } {
+pub fn Sources.opened(s: Sources, path: str) -> Option<std.os.Fd> needs { library.Whereabouts, std.os.Libc, std.sys.Fs } {
     for r in s.roots {
-        let below = if path.starts_with("${r.1}/") { path[r.1.len()..].clone() } else if path.starts_with("${r.0}/") { path[r.0.len()..].clone() } else { continue }
-        let whole = "${r.1}$below"
-        let folder = folder_of(whole) ?? "/"
-        let plain = s.plain.get_cloned(folder) ?? ((try whole_path(folder)).ok() == Option<str>.Some(folder.clone()))
-        s.plain.insert(folder, plain)
-        if !plain { return .None }
-        let fd = match move (try std.sys.Fs.open(whole, .ReadNonBlockNoFollow)) { .Ok(f) => move f, .Err(_) => return .None }
-        let good = if (try std.sys.Fs.stat_fd(fd)) is .Ok(st) { st.kind == std.sys.FileKind.File } else { false }
-        if good { return .Some(move fd) }
-        std.sys.close_quiet(move fd)
-        return .None
+        let inside = if path.starts_with("${r.1}/") { path[r.1.len()..].clone() } else if path.starts_with("${r.0}/") { path[r.0.len()..].clone() } else { continue }
+        return match move (try library.open_inside(r.1, "${r.1}$inside")) { .Ok(fd) => .Some(move fd), .Err(_) => .None }
     }
     .None
 }
@@ -263,7 +255,7 @@ pub fn Sources.opened(mut s: Sources, path: str) -> Option<std.os.Fd> needs { st
 priv fn gift_sources() -> Sources needs { Gifts, std.sys.Fs } { let s = Gifts.settings(); Sources.new([s.root.clone(), "${s.data}/covers", "${s.data}/sync"]) }
 
 /// Everything about `b` that can be given, and why the rest cannot.
-priv fn gift_list(b: Shelved) -> GiftList needs { Gifts, std.sys.Fs } fails { StoreError } {
+priv fn gift_list(b: Shelved) -> GiftList needs { library.Whereabouts, std.os.Libc, Gifts, std.sys.Fs } fails { StoreError } {
     let s = Gifts.settings()
     let from = gift_sources()
     let k = try { std.json.decode<gifts.Book>("${b.full()}}")? } catch { std.json.Bad { .. } => fail StoreError { message: "a book's own details cannot be read" } }
@@ -317,7 +309,7 @@ priv struct GiftWish {
 }
 
 /// Answers a request for a gift while this server does not send: with what is wrong with it, or that it cannot.
-priv fn refuse_gift(req: Req, me: User) -> Answer needs { Store, Catalogue, Gifts, Libation, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
+priv fn refuse_gift(req: Req, me: User) -> Answer needs { library.Whereabouts, std.os.Libc, Store, Catalogue, Gifts, Libation, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
     let w = read_body<GiftWish>(req)?
     if !me.may_open(w.book_id) { fail stop_with(404, "Book not found") }
     let .Some(s) = gift_setup()? else { fail stop_with(503, "The owner has not configured a gift broker.") }
@@ -329,7 +321,7 @@ priv fn refuse_gift(req: Req, me: User) -> Answer needs { Store, Catalogue, Gift
 }
 
 /// The files a request asks for, in the order they are listed in, or what is wrong with it.
-priv fn chosen_assets(w: GiftWish, me: User, b: Shelved, k: gifts.Book) -> Vec<Given> needs { Store, Gifts, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
+priv fn chosen_assets(w: GiftWish, me: User, b: Shelved, k: gifts.Book) -> Vec<Given> needs { library.Whereabouts, std.os.Libc, Store, Gifts, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
     if w.personal_message is .Some(m) { let n: u64 = 0; for _ in std.text.chars(m) { n += 1 }; if n > 1000 { fail stop_with(400, "Share message is too long.") } }
     if w.selected_asset_ids.len() == 0 || w.selected_asset_ids.len() > MOST_CHOSEN { fail stop_with(400, "Invalid selected asset count.") }
     require_room(current_gifts()?, me)?
@@ -352,7 +344,7 @@ priv fn chosen_assets(w: GiftWish, me: User, b: Shelved, k: gifts.Book) -> Vec<G
 }
 
 /// Every gift route. `.None` when `path` and the method are not one.
-pub fn gifts_route(req: Req, me: User, path: str) -> Option<Answer> needs { Store, Catalogue, Gifts, Senders, Packing, Libation, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { Refused, StoreError, std.os.Errno } {
+pub fn gifts_route(req: Req, me: User, path: str) -> Option<Answer> needs { library.Whereabouts, std.os.Libc, Store, Catalogue, Gifts, Senders, Packing, Libation, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } fails { Refused, StoreError, std.os.Errno } {
     let m = req.head.method
     let get = m == http.Method.Get || m == http.Method.Head
     let (post, put, delete) = (m == http.Method.Post, m == http.Method.Put, m == http.Method.Delete)

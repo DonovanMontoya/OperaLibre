@@ -105,7 +105,7 @@ priv fn walk(dir: str, depth: u64, mut files: Vec<str>, mut sheets: Vec<str>, mu
             left_out(mut odd, "$top/${e.name} ends in a dot or a space, which Windows leaves out when it opens a folder, so nothing in it is shown. Rename it to see it in the library")
             continue
         }
-        if folder { walk("$top/${e.name}", depth + 1, mut files, mut sheets, mut beside, mut odd, mut errors) } else if e.kind == std.sys.FileKind.File && is_audio(e.name) { files.push("$top/${e.name}") } else if e.kind == std.sys.FileKind.File && is_cue(e.name) { sheets.push("$dir/${e.name}") }
+        if folder { walk("$top/${e.name}", depth + 1, mut files, mut sheets, mut beside, mut odd, mut errors) } else if e.kind == std.sys.FileKind.File && is_audio(e.name) { files.push("$top/${e.name}") } else if e.kind == std.sys.FileKind.File && is_cue(e.name) { sheets.push("$top/${e.name}") }
     }
 }
 
@@ -140,9 +140,8 @@ priv struct Read { print: str, info: TrackInfo, modified: u64 }
 
 /// Fingerprints and describes one file, reusing the stored fingerprint while it is unchanged.
 priv fn read_file(root: str, path: str, alias: str, old: Map<str, CachedPrint>, mut cache: Map<str, CachedPrint>) -> Read needs { Whereabouts, std.os.Libc, Caution, std.sys.Fs } fails { std.sys.IoError } {
-    let fd = open_inside(root, path)?
+    let Opened { fd, stat } = move open_looked(root, path)?
     defer std.sys.close_quiet(move fd)
-    let stat = std.sys.Fs.stat_fd(fd)?
     let ms = if stat.modified.ns > 0 { (stat.modified.ns / 1000000).to_u64() } else { 0 }
     let kept: Option<str> = .None
     if old.get_view(alias) is .Some(c) { if c.size == stat.len && c.modified_ms == ms { kept = .Some(c.fingerprint.clone()) } }

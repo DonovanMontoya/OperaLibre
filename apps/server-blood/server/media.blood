@@ -14,6 +14,8 @@ pub fn media_type(path: str) -> str {
 
 /// Opens `path` only when it is a regular file, not a link, strictly inside `root`.
 pub fn open_contained(path: str, root: str) -> Option<std.os.Fd> needs { library.Whereabouts, std.os.Libc, std.sys.Fs } {
+    // Nearly always both are written as the scan found them, and nothing has to be looked up first.
+    match move (try library.open_inside(root, path)) { .Ok(fd) => return .Some(move fd), .Err(_) => () }
     try {
         let real = whole_path(path)?
         let base = whole_path(root)?

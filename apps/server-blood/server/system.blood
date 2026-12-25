@@ -286,18 +286,18 @@ priv fn end_windows_tree(pid: u32) needs { VolumeSys } {
     }
 }
 
-/// Ends programs that were made but never began. `files` is where they lie, in small letters. On Windows Blood makes a
+/// Ends programs that were made but never began. `files` is where they lie. On Windows Blood makes a
 /// program at rest, ties it to this one and only then lets it go. If this one is killed in between, it rests for ever and
 /// keeps its file from being replaced. Others use the same programs, so what has run at all is never ended.
-pub fn end_unborn(files: Vec<str>) needs { VolumeSys } {
+pub fn end_unborn(files: Vec<str>) needs { VolumeSys, std.sys.Fs } {
     if std.os.target() is .Windows {
         let all = windows_processes()
         for (pid, parent) in all {
             let p = windows_program(pid)
-            if p.began == 0 || p.ran > 0 || !files.contains(std.text.lower(with_slashes(p.path))) { continue }
+            if p.began == 0 || p.ran > 0 { continue }
             // A number is used again soon, so whoever began later is not the one that made it.
             let orphan = !(for (o, _) in all { if o == parent && windows_program(o).began <= p.began { break true } } else { false })
-            if orphan && rests(pid) { end_windows_tree(pid) }
+            if orphan && rests(pid) && (for f in files { if is_within(with_slashes(p.path), f) { break true } } else { false }) { end_windows_tree(pid) }
         }
     }
 }

@@ -29,7 +29,7 @@ priv fn item_path(b: Shelved, k: gifts.Book, a: GiftItem) -> str {
 priv fn gift_changed(why: str) -> Refused { stop_with(409, why) }
 
 /// Writes the chosen files and what is told about the book into one ZIP, and hashes each of them and the whole.
-priv fn pack_gift(path: str, chosen: Vec<Given>, about: str, mut from: Sources) -> Archive needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+priv fn pack_gift(path: str, chosen: Vec<Given>, about: str, from: Sources) -> Archive needs { library.Whereabouts, std.os.Libc, std.sys.Fs } fails { Refused, std.sys.IoError } {
     let changed = gift_changed("Selected assets changed or exceed the configured limit.")
     let out = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384)?
     defer std.sys.close_quiet(move out)
@@ -202,7 +202,7 @@ priv fn preview_of(k: gifts.Book, g: gifts.Invitation, a: Archive, gift: str, ro
 }
 
 /// Whether the read-along map in a gift belongs to the book in it.
-priv fn map_matches(b: Shelved, k: gifts.Book, map: str, ebook: str, mut from: Sources) -> bool needs { std.sys.Fs } {
+priv fn map_matches(b: Shelved, k: gifts.Book, map: str, ebook: str, from: Sources) -> bool needs { library.Whereabouts, std.os.Libc, std.sys.Fs } {
     let length = 0.0f64
     for t in k.tracks { length += t.duration_seconds ?? 0.0 }
     let .Some(m) = from.opened(map) else { return false }
@@ -220,7 +220,7 @@ priv fn map_matches(b: Shelved, k: gifts.Book, map: str, ebook: str, mut from: S
 }
 
 /// Makes a gift and begins to send it. `POST /api/shares/selected`.
-priv fn create_gift(req: Req, me: User) -> Answer needs { Store, Catalogue, Gifts, Senders, Packing, Libation, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError, std.os.Errno } {
+priv fn create_gift(req: Req, me: User) -> Answer needs { library.Whereabouts, std.os.Libc, Store, Catalogue, Gifts, Senders, Packing, Libation, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError, std.os.Errno } {
     let w = read_body<GiftWish>(req)?
     take_turn(SETUP_TURN)?
     defer Libation.give(SETUP_TURN)
@@ -240,11 +240,11 @@ priv fn create_gift(req: Req, me: User) -> Answer needs { Store, Catalogue, Gift
         plan = gifts.alignment_of(k, (ebook.id.clone(), ebook.name.clone()))
         if plan is .None { fail stop_with(400, "Matching read-along contents are unavailable.") }
         let map = for g in chosen { if g.kind == "alignment" { break g.path.clone() } } else { "" }
-        if !map_matches(b, k, map, ebook.path, mut from) { fail gift_changed("Share contents changed: the read-along map does not match the book.") }
+        if !map_matches(b, k, map, ebook.path, from) { fail gift_changed("Share contents changed: the read-along map does not match the book.") }
     }
     let about = try { gifts.metadata_of(k, w.selected_asset_ids, plan)? } catch { gifts.Unfit {} => fail gift_changed("Selected assets changed or exceed the configured limit.") }
     if Senders.count() >= Gifts.settings().at_once { fail stop_with(429, "Share transfer capacity is full.") }
-    let archive = make_archive(s, chosen, about, mut from)?
+    let archive = make_archive(s, chosen, about, from)?
     // Gone from here once its copy is kept.
     errdefer { let _ = try std.sys.Fs.remove(archive.path) }
     let sent = try_to_send(me, w, s, b, k, archive)?
@@ -255,7 +255,7 @@ priv fn create_gift(req: Req, me: User) -> Answer needs { Store, Catalogue, Gift
 @derive(std.Json)
 priv struct SentGift { @std.Json(rename_all: "camelCase") gift_url: str, expires_at: u64, management_token: str }
 
-priv fn make_archive(s: gifts.Setup, chosen: Vec<Given>, about: str, mut from: Sources) -> Archive needs { Gifts, Packing, std.sys.Fs, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+priv fn make_archive(s: gifts.Setup, chosen: Vec<Given>, about: str, from: Sources) -> Archive needs { library.Whereabouts, std.os.Libc, Gifts, Packing, std.sys.Fs, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
     let g = Gifts.settings()
     let total = about.len()
     for c in chosen { total += c.size }
@@ -268,7 +268,7 @@ priv fn make_archive(s: gifts.Setup, chosen: Vec<Given>, about: str, mut from: S
         if (Packing.room(folder) ?? 0) < total + 1048576 + g.reserve { fail stop_with(507, "Not enough space to prepare this share.") }
         let path = if s.retain_sender_state { "$folder/archive-stage-${random_hex(12)?}" } else { "$folder/$ARCHIVE_PREFIX${new_session_token()?}.zip" }
         errdefer { let _ = try std.sys.Fs.remove(path) }
-        pack_gift(path, chosen, about, mut from)?
+        pack_gift(path, chosen, about, from)?
     } catch { std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" }, _ => ? }
 }
 

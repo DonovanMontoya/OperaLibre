@@ -22,14 +22,14 @@ subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", 
 class Server:
     def __init__(s, kind, name, files={}, ready=60, lib=None, called=None):
         """`files` are put into the library before the first start. `lib` is where that lies, and `called` what the settings call it."""
-        s.kind, s.home, s.tok = kind, work / f"{name}-{kind}", None; clear(s.home); s.home.mkdir(); s.lib = pathlib.Path(lib or s.home / "library"); s.lib.mkdir(exist_ok=True); s.data = s.home / "data"
+        s.kind, s.home, s.tok, s.exe = kind, work / f"{name}-{kind}", None, rust if kind == "rust" else blood; clear(s.home); s.home.mkdir(); s.lib = pathlib.Path(lib or s.home / "library"); s.lib.mkdir(exist_ok=True); s.data = s.home / "data"
         for at, d in files.items(): (s.lib / at).parent.mkdir(parents=True, exist_ok=True); (s.lib / at).write_bytes(d)
         with socket.socket() as k: k.bind(("127.0.0.1", 0)); s.port = k.getsockname()[1]
         s.conf = s.home / "server.config"; s.conf.write_text(f"port = {s.port}\nlibrary_root = {called or s.lib}\ndata_dir = {s.data}\nlibation_auto_refresh_hours = 0\n"); atexit.register(s.stop)
         if s.start(ready): st, d, _ = s.ask("POST", "/api/auth/setup", {"username": "ann", "password": PW}); assert st == 200, d; s.tok = d["token"]; s.uid = d["user"]["id"]
     def start(s, wait=60):
         """Seconds until the library was there, or None."""
-        t = time.time(); s.log = open(s.home / "log", "a"); s.p = subprocess.Popen([rust if s.kind == "rust" else blood], env={"PATH": str(work / "bin"), "HOME": str(s.home), "OPERALIBRE_SERVER_CONFIG": str(s.conf), "OPERALIBRE_TEST_FAULTS": "1"}, cwd=s.home, stdout=s.log, stderr=s.log)
+        t = time.time(); s.log = open(s.home / "log", "a"); s.p = subprocess.Popen([s.exe], env={"PATH": str(work / "bin"), "HOME": str(s.home), "OPERALIBRE_SERVER_CONFIG": str(s.conf), "OPERALIBRE_TEST_FAULTS": "1"}, cwd=s.home, stdout=s.log, stderr=s.log)
         while time.time() - t < wait:
             try:
                 if s.ask("GET", "/api/health", timeout=3)[1]["ready"]: s.took = time.time() - t; return s.took
@@ -210,9 +210,11 @@ if part("swapped") and LINUX:
 def use(s):
     """What a library has to do wherever it lies: how both servers answer, and what is then on the disk."""
     sha = lambda a: (a[0], hashlib.sha256(a[2]).hexdigest()[:12]); now = lambda: {b["title"]: b for b in s.books()}; at = now(); url = lambda t: f"/api/books/{at[t]['id']}"; out = {"books": shape(at.values()), "beside": sorted((t, [c["fileName"] for c in b["companions"]]) for t, b in at.items())}
-    s.ask("PUT", "/api/experimental-features/book-gifts/enabled", {"enabled": True})
+    gifts = s.ask("PUT", "/api/experimental-features/book-gifts/enabled", {"enabled": True})[:2]
+    if os.name == "nt" or not WINDOWS: out["gifts"] = gifts  # Neither has them on Windows. In Wine the Rust server is Linux's.
     for t, b in sorted(at.items()):
         out[f"hear {t}"] = [sha(s.ask("GET", x["streamUrl"])) for x in s.ask("GET", url(t))[1]["tracks"]]; out[f"read {t}"] = [sha(s.ask("GET", f"{url(t)}/companions/{c['id']}")) for c in b["companions"]]
+        if WINDOWS: continue
         g = s.ask("GET", f"{url(t)}/gift-inventory"); out[f"give {t}"] = g[0], [(x["kind"], x["fileName"], x["available"]) for x in g[1].get("assets", [])] if g[0] == 200 else g[1]
     png = (work / "c.png").read_bytes()
     for t in ("Deep", "loose"):
@@ -224,7 +226,7 @@ def use(s):
 
 if part("top"):
     # At the top of a disk a folder ends in "/" itself, so nothing may put a second one after it or miss the only one.
-    FILES = {"Deep/one.mp3": G, "Deep/two.mp3": G + b"two", "Deep/notes.txt": b"some words", "loose.mp3": G + b"loose", "loose.txt": b"more words", "Shelf/Inner/in.mp3": G + b"in"}; places = {}
+    FILES = {"Deep/one.mp3": G, "Deep/two.mp3": G + b"two", "Deep/notes.txt": b"some words", "loose.mp3": G + b"loose", "loose.txt": b"more words", "loose.cue": b'FILE "loose.mp3" MP3\nTRACK 01 AUDIO\nTITLE "One"\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nTITLE "Two"\nINDEX 01 00:01:00\n', "Shelf/Inner/in.mp3": G + b"in"}; places = {}
     mine = []
     if not WINDOWS: places["with a slash after its name"] = lambda k: (work / f"slash-{k}", f"{work}/slash-{k}/")
     elif os.name != "nt":
@@ -248,7 +250,7 @@ if part("top"):
         S = []
         try:
             for k in ("rust", "blood"): S.append(Server(k, "top", FILES, 60, *place(k))); S[-1].r = use(S[-1])
-            r, b = (s.r for s in S); check(f"a library {what} does all that any other does", r == b and b["delete"] == [200, 200] and b["hear loose"][0][0] == 200 and b["give Deep"][0] == 200, {x: (r[x], b[x]) for x in r if r[x] != b[x]} or b)
+            r, b = (s.r for s in S); check(f"a library {what} does all that any other does", r == b and b["delete"] == [200, 200] and b["hear loose"][0][0] == 200 and [x[3] for x in b["books"] if x[0] == "loose"] == [2] and (WINDOWS or b["give Deep"][0] == 200), {x: (r[x], b[x]) for x in r if r[x] != b[x]} or b)
         finally:
             [s.stop() for s in S]
             while mine: subprocess.run(mine.pop(), stdout=subprocess.DEVNULL)
@@ -258,12 +260,18 @@ if part("unborn") and os.name == "nt":
     B = Server("blood", "unborn", {"Good/good.mp3": G}); usual = B.took; B.stop(); tool = work / "bin" / "ffmpeg.exe"; other = work / "elsewhere"; other.mkdir(); shutil.copy(tool, other); import psutil
     WAIT = ["-nostdin", "-v", "error", "-re", "-f", "lavfi", "-i", "sine=300:d=600", "-f", "null", "-"]
     def orphan(exe, flags, *args): return int(subprocess.run([sys.executable, "-c", "import subprocess, sys; print(subprocess.Popen(sys.argv[2:], creationflags=int(sys.argv[1]), stdin=-3, stdout=-3, stderr=-3).pid)", str(flags), str(exe), *args], capture_output=True, text=True, check=True).stdout)
-    left = [orphan(blood, 4), orphan(tool, 4, *WAIT)]; held = subprocess.Popen([str(tool), *WAIT], creationflags=4); spared = {"at work": orphan(tool, 0, *WAIT), "at rest in another folder": orphan(other / "ffmpeg.exe", 4, *WAIT), "at rest with whoever made it": held.pid}
-    before = [psutil.pid_exists(x) for x in (*left, *spared.values())]; time.sleep(1); B.start(); gone, stay = [not psutil.pid_exists(x) for x in left], {n: psutil.pid_exists(x) for n, x in spared.items()}
-    for x in (*left, *spared.values()):
-        try: psutil.Process(x).kill()
-        except psutil.NoSuchProcess: pass
-    check("programs that never began are ended by the next server", all(before) and gone == [True, True], (before, gone, B.said()[-600:])); check("and other programs are not", all(stay.values()), stay); check("which takes no time", B.took and B.took < usual + 1.5 * SLOW, (usual, B.took)); held.wait(); done(B)
+    import ctypes; n = ctypes.windll.kernel32.GetLogicalDrives(); c = next(c for c in "TUVWXYZRSQPONM" if not n >> ord(c) - 65 & 1); subprocess.run(["subst", f"{c}:", os.path.dirname(os.path.abspath(blood))], check=True)
+    try:
+        for how, B.exe in (("", blood), (", also one started by a drive's letter for its folder", f"{c}:\\{os.path.basename(blood)}")):
+            left = [orphan(blood, 4), orphan(tool, 4, *WAIT)]; held = subprocess.Popen([str(tool), *WAIT], creationflags=4); spared = {"at work": orphan(tool, 0, *WAIT), "at rest in another folder": orphan(other / "ffmpeg.exe", 4, *WAIT), "at rest with whoever made it": held.pid}
+            before = [psutil.pid_exists(x) for x in (*left, *spared.values())]; time.sleep(1); B.start(); gone, stay = [not psutil.pid_exists(x) for x in left], {n: psutil.pid_exists(x) for n, x in spared.items()}
+            for x in (*left, *spared.values()):
+                try: psutil.Process(x).kill()
+                except psutil.NoSuchProcess: pass
+            check(f"programs that never began are ended by the next server{how}", all(before) and gone == [True, True], (before, gone, B.said()[-600:])); check("and other programs are not", all(stay.values()), stay); check("which takes no time", B.took and B.took < usual + 1.5 * SLOW, (usual, B.took));
+            held.wait(); B.stop()
+    finally: subprocess.run(["subst", f"{c}:", "/d"])
+    done(B)
 
 if part("twin") and WINDOWS:
     # Made by another system. Windows opens "Twin" when asked for "Twin.".

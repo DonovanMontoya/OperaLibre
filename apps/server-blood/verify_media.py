@@ -1,6 +1,6 @@
 """Drive a running Blood server over raw HTTP and check media responses against the file bytes.
 Usage: python3 -I verify_media.py SERVER_BINARY SCRATCH_DIR"""
-import http.client, json, os, select, shutil, pathlib, random, subprocess, sys, threading, time, hashlib, socket
+import http.client, json, os, re, select, shutil, pathlib, random, subprocess, sys, threading, time, hashlib, socket
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from processes import busy, kids, opened
 # All a server under test may find on its path. With the rest there, it once ran the Libation installed on this machine.
 import atexit as _a, os as _o, shutil as _s, tempfile as _t
@@ -83,10 +83,12 @@ try:
         k = http.client.HTTPConnection("127.0.0.1", port, timeout=5); k.request("GET", "/api/health"); check("100 idle clients do not block others", k.getresponse().status == 200)
     except Exception as e: check("100 idle clients do not block others", False, repr(e))
     [s.close() for s in idle + extra]; time.sleep(.5); usual = held()
-    # Both ends are here, and what players have not taken yet fills the memory a Mac has for all its connections: 200 used up the
+    # Both ends are here, and what players have not taken yet fills the memory a Mac has for all its connections: 130 used up the
     # 113 MB of a small one, and then nobody gets an answer. More than 115 was too many for the server itself once.
-    paused, players = [], 130 if sys.platform == "darwin" else 400
-    for _ in range(players):
+    paused, players = [], 60 if sys.platform == "darwin" else 400
+    def network(): return sum(int(x) for x in re.findall(r"(\d+) KB allocated to network", subprocess.run(["netstat", "-m"], capture_output=True, text=True).stdout)) / 1024
+    for i in range(players):
+        if sys.platform == "darwin" and i in (0, 1, 5, 20, 40): time.sleep(.5); print(f"     {i} paused players: {network():.0f} MB of network memory", flush=True)
         s = socket.create_connection(("127.0.0.1", port)); s.sendall(f"GET {BOOK} HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer {TOKEN}\r\n\r\n".encode()); paused.append(s)
     time.sleep(1); c0 = spent(); t0 = time.time()
     try: x, b = get(BOOK)

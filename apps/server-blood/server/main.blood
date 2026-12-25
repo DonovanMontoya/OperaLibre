@@ -104,14 +104,13 @@ priv fn listen_on(host: str, port: u16) -> std.os.Fd needs { std.sys.Net, std.sy
     }
 }
 
-/// Where the programs lie that a request handler may start, in small letters. Only Windows leaves any that never began.
+/// Where the programs lie that a request handler may start. Only Windows leaves any that never began.
 priv fn what_it_starts(c: Config) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     if !std.os.windows() { return [] }
     let all: Vec<Option<str>> = [(try std.sys.Process.self_path()).ok(), c.libation.clone(), c.aligner.clone(), any_on_path(["libationcli"]), any_on_path(["echogarden"]), any_on_path(["node"])]
     if find_tools(c.ffmpeg, c.ffprobe) is .Some(t) { all.push(.Some(t.ffmpeg.clone())); all.push(t.ffprobe.clone()) }
-    let out: Vec<str> = []
-    for p in all { if p is .Some(at) { out.push(std.text.lower(whole_path(at) ?? plain_path(at))) } }
-    out
+    // Windows tells where a program really lies, however it was found.
+    [whole_path(p ?? "") ?? plain_path(p ?? "") for p in all if p is .Some(_)]
 }
 
 /// Owns the connections. Handles no request itself.

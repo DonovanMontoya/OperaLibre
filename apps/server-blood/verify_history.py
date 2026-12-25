@@ -102,7 +102,7 @@ same("works after the first scan", "ann", "GET", "/api/works"); check("two editi
 same("works as a reader", "bob", "GET", "/api/works")
 fine = steps = 0
 for n in range(700):
-    who, t = r.choice(people), r.choice(titles); long = BOOKS[t][3]; steps += 1
+    who, t = r.choice(people), r.choice(titles); long = BOOKS[t][3]; steps += 1; time.sleep(.002)  # Two finishes in one millisecond may come in either order.
     k = r.choice(["play"] * 5 + ["finish", "clip", "clip", "editclip", "dropclip", "rate", "event", "seen", "sharing", "read", "mark"])
     q = lambda *a: same(f"step {n} {who} {k} {t}", who, *a, quiet=True)
     if k == "play":
