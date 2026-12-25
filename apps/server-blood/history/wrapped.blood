@@ -370,18 +370,10 @@ priv fn pull_books(y: YearInput, works: Map<str, YearBook>) -> (Vec<PullBook>, O
     let sittings: Map<str, Vec<Session>> = Map.new()
     for s in y.sessions {
         if s.listened_seconds <= 0.0 || (year_of(s.started_on) ?? 99999) > y.year { continue }
-        let w = y.work(s.book_id)
-        let rows = sittings.get_cloned(w) ?? []
-        rows.push(s.clone())
-        sittings.insert(w, rows)
+        sittings.push_entry(y.work(s.book_id), s.clone())
     }
     let ends: Map<str, Vec<Finish>> = Map.new()
-    for f in y.finishes {
-        let w = y.work(f.book_id)
-        let rows = ends.get_cloned(w) ?? []
-        rows.push(f.clone())
-        ends.insert(w, rows)
-    }
+    for f in y.finishes { ends.push_entry(y.work(f.book_id), f.clone()) }
     let reads: Vec<Read> = []
     let names = works.keys()
     names.sort_by { a, b => a.cmp(b) }

@@ -163,7 +163,7 @@ pub fn write_old_files(c: Config) -> u64 needs { Store, History, std.sys.Fs } fa
     let places: Map<str, Raw> = Map.new()
     for p in d.progress { places.insert(listening_key(p.user_id, p.book_id), p.progress.clone()) }
     let older: Map<str, Vec<Raw>> = Map.new()
-    for p in d.progress_backups { let k = listening_key(p.user_id, p.book_id); let all = older.get_cloned(k) ?? []; all.push(p.progress.clone()); older.insert(k, all) }
+    for p in d.progress_backups { older.push_entry(listening_key(p.user_id, p.book_id), p.progress.clone()) }
     let volumes: Map<str, NewVolume> = Map.new()
     for v in d.book_settings { volumes.insert(listening_key(v.user_id, v.book_id), NewVolume { volume_gain: v.volume_gain }) }
     let files: Vec<(str, str)> = [

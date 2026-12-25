@@ -200,10 +200,9 @@ priv fn read_data() -> BackupData needs { Store, History } fails { StoreError } 
     }
     let activity: Map<str, Map<str, f64>> = Map.new()
     for i in 0..t[9].len() {
-        let user = cell_text(t[9], i, 0)
-        let days = activity.get_cloned(user) ?? Map.new()
-        days.insert(cell_text(t[9], i, 1), cell_real(t[9], i, 2) ?? 0.0)
-        activity.insert(user, days)
+        // Filled where they are: copied out and back for each day, 70 years of them took over a second.
+        let at = activity.ensure(cell_text(t[9], i, 0), Map.new())
+        activity.with_value_mut(at) { mut days => days.insert(cell_text(t[9], i, 1), cell_real(t[9], i, 2) ?? 0.0) }
     }
     let events: Vec<BackupEvent> = []
     for i in 0..t[8].len() {
