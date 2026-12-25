@@ -40,7 +40,8 @@ priv fn Screen.obey(mut s: Screen, numbers: Vec<u64>, letter: u8) {
     else if letter == 'J' && first >= 2 { s.rows.truncate(std.num.min(top, s.rows.len())) }
 }
 
-/// The lines on the screen after `sent`. What is not all there yet at its end is left out.
+/// The lines on the screen after `sent`. A command that is not all there yet at its end is left out. The last line has no
+/// line break as long as the cursor is on it: more may come.
 pub fn on_screen(sent: str) -> str {
     let s = Screen { rows: [], x: 0, y: 0 }
     let d: Vec<std.text.Char> = [c for c in sent.chars()]
@@ -71,11 +72,12 @@ pub fn on_screen(sent: str) -> str {
         }
     }
     let out = ""
-    for r in s.rows {
+    for i in 0..s.rows.len() {
+        let r = s.rows[i]
         let end = r.len()
         while end > 0 && r[end - 1] == 32 { end -= 1 }
         for c in r[..end] { std.text.push_char(mut out, c) }
-        out.push("\n")
+        if i + 1 < s.rows.len() || s.y != i { out.push("\n") }
     }
     out
 }

@@ -5,6 +5,8 @@ namespace operalibre
 
 priv const LOGIN_SECONDS: u64 = 600
 priv const FIRST_WORD_SECONDS: u64 = 30
+/// How long nothing has to come for the last word to be whole.
+priv const QUIET_NS: u64 = 2000000000
 priv const MARKETS: [str; 9] = ["us", "uk", "ca", "de", "fr", "au", "jp", "in", "es"]
 
 priv fn is_store_host(host: str) -> bool {
@@ -32,9 +34,12 @@ pub fn store_address(raw: str) -> str fails { Refused } {
     u.text
 }
 
-/// The sign-in address in what Libation printed.
-priv fn address_in(s: str) -> Option<str> {
-    for word in s.replace("\r", " ").replace("\n", " ").replace("\t", " ").split(" ") {
+/// The sign-in address in what Libation printed. It prints long lines in pieces, so the last word may still grow: it only
+/// counts once `quiet` says that nothing has come for a while.
+priv fn address_in(s: str, quiet: bool) -> Option<str> {
+    let words = s.replace("\r", " ").replace("\n", " ").replace("\t", " ").split(" ")
+    for i in 0..(if quiet { words.len() } else { words.len() - 1 }) {
+        let word = words[i]
         let (from, to) = (0u64, word.len())
         while from < to && is_wrapping(word.byte(from)) { from += 1 }
         while to > from && is_wrapping(word.byte(to - 1)) { to -= 1 }
@@ -63,11 +68,15 @@ priv fn words_of(said: std.bytes.Bytes) -> str { let s = std.text.from_utf8_loss
 priv fn sign_in_with(mut t: Terminal) -> str needs { pty.PtySys, Libation, std.sys.ProcSys, std.sys.Fs, std.os.Libc, std.sys.Clock } fails { SignInFailed } {
     let said = std.bytes.Bytes.new()
     let began = std.sys.Clock.now()
+    let last = began
     let url = loop {
-        if address_in(words_of(said)) is .Some(u) { break u }
+        if address_in(words_of(said), std.sys.Clock.now() - last > QUIET_NS) is .Some(u) { break u }
         if std.sys.Clock.now() - began > FIRST_WORD_SECONDS * 1000000000 { fail SignInFailed { why: "Libation did not provide an Audible sign-in URL in time." } }
         if Libation.login_wanted().1 { fail SignInFailed { why: "The Libation login request was cancelled." } }
-        if !listen(mut t, mut said, 200) {
+        let before = said.len()
+        let open = listen(mut t, mut said, 200)
+        if said.len() != before { last = std.sys.Clock.now() }
+        if !open {
             // The terminal closes a moment before the program is gone.
             let end = Terminal.ended(mut t)
             for _ in 0..50 { if end is .Some(_) { break }; std.sys.Clock.sleep(std.time.millis(10)); end = Terminal.ended(mut t) }

@@ -170,6 +170,11 @@ pair("its folder is private", S, modes); pair("its settings", S, lambda s: json.
 same("adding it twice", S, "POST", L + "/accounts/login/start", add); pair("a sign-in that is refused", S, login({**add, "locale": "de"})); same("pasting the wrong page", S, "POST", desk("/complete"), {"responseUrl": "https://amazon.com/no"}, "eve"); same("status shows why", S, "GET", L + "/status")
 pair("a sign-in that is cancelled", S, login({**add, "locale": "fr"})); same("by its starter", S, "DELETE", desk(), who="eve"); same("leaves nothing", S, "GET", L + "/status"); check("not even a folder", [len(list((s.home / "data" / "libation-accounts").glob("[!.]*"))) for s in S] == [2, 2])
 pair("signing in again", S, lambda s: login({**add, "label": "Renamed", "profileId": own(s)})(s)); same("cancelled", S, "DELETE", desk(), who="eve"); same("keeps the account", S, "GET", L + "/status"); same("no such session", S, "DELETE", L + "/accounts/login/nope")
+# Libation prints an address of 1,500 letters in pieces, here with a pause after each. Rust takes the first piece for all of it, so this is for Blood alone.
+own_one = S[1]; long = "https://www.amazon.com/ap/signin?openid.x=" + "".join(f"&part{i}={i:040}" for i in range(30))
+for how in ({"pause": .3}, {"pause": .3, "unended": True}):
+    own_one.set(login=None, url=long, **how); got = login({**add, "locale": "jp"})(own_one); check(f"a long address comes whole {how}", got[0] == 200 and got[1].get("loginUrl") == long, (got[0], len(str(got[1].get("loginUrl"))), len(long), got[1].get("message"))); own_one.ask("DELETE", desk()(own_one), None, "eve")
+own_one.set(url="https://www.amazon.com/ap/signin?openid.x=1", pause=0, unended=False)
 for s in S: s.set(login="quits")
 # Rust sometimes asks a moment too early how it ended, and then leaves that out.
 pair("Libation quits", S, lambda s: json.loads(re.sub(r" \((exit status: |Exited with code )2\)", "", json.dumps(login({**add, "locale": "es"})(s)))))

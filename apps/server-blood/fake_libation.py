@@ -50,7 +50,9 @@ elif c == "login-external":
     acct, loc = a[a.index("--account") + 1], a[a.index("--locale") + 1]
     if world.get("login") == "silent": time.sleep(60)
     if world.get("login") == "quits": print("no such marketplace"); sys.exit(2)
-    print("Open this address:\n"); print(world.get("url", f"https://www.amazon.com/ap/signin?openid.x=1&for={acct}")); print("Paste URL: ", end="", flush=True); t = sys.stdin.readline().strip(); (W / "typed").write_text(t)
+    print("Open this address:\n"); url = world.get("url", f"https://www.amazon.com/ap/signin?openid.x=1&for={acct}")
+    for i in range(0, len(url), 256): print(url[i:i + 256], end="", flush=True); time.sleep(world.get("pause", 0))  # As .NET prints.
+    print() if not world.get("unended") else (sys.stdout.flush(), time.sleep(6)); print("Paste URL: ", end="", flush=True); t = sys.stdin.readline().strip(); (W / "typed").write_text(t)
     if "good" not in t: print("\nSign-in was refused\nhttps://amazon.com/secret"); sys.exit(6)
     db["accounts"] = [x for x in db["accounts"] if (x["id"], x["locale"]) != (acct, loc)] + [{"id": acct, "name": acct.split("@")[0], "locale": loc, "scan": True, "auth": True}]; save(); print("\nWelcome")
 else: sys.exit(f"unknown {c}")

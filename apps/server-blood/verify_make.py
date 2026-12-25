@@ -270,7 +270,7 @@ if len(sys.argv) > 5:
             if q in ("401", "400", "429"): st, o = int(q), {"error": {"message": "No such thing"}} if q != "429" else {}
             if q == "odd": o = {"words": [{"word": 5}]}
             if q == "none": o = {}
-            if q == "slow": time.sleep(.3)
+            if q == "slow": time.sleep(1)  # It has to be under way still when that is turned off.
             o = json.dumps(o).encode(); self.send_response(st); self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(o))); self.end_headers(); self.wfile.write(o)
     web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Voice); threading.Thread(target=web.serve_forever, daemon=True).start(); servers = []
     for k, e in (("rust", sys.argv[5]), ("blood", blood)): Server.cloud = f"http://127.0.0.1:{web.server_port}/{k}/"; s = Server(k + "-cloud", e); s.cloud = Server.cloud; servers.append(s)

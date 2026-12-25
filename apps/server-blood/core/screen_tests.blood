@@ -20,13 +20,19 @@ test "what comes in pieces is never taken for something else" {
     assert line_of(sent) == ADDRESS
 }
 
+test "a line ends when the cursor leaves it" {
+    assert on_screen("half an addr") == "half an addr"
+    assert on_screen("half an addr\r") == "half an addr"
+    for leaves in ["\r\n", "\n", "\x1b[2;1H", "\x1b[1B", "\x1b[E"] { assert on_screen("whole$leaves").starts_with("whole\n") }
+}
+
 test "a line may be drawn in parts, over itself, and with gaps" {
-    assert on_screen("https://www.\x1b[1;13Hamazon.com") == "https://www.amazon.com\n"
-    assert on_screen("two\x1b[1Cwords") == "two words\n"
-    assert on_screen("abcdef\x1b[1;3H\x1b[2XYZ") == "abYZef\n"
-    assert on_screen("abc\x1b[2Dx") == "axc\n"
-    assert on_screen("gone\x1b[2J\x1b[Hnew") == "new\n"
-    assert on_screen("été 雪\r\nok") == "été 雪\nok\n"
+    assert on_screen("https://www.\x1b[1;13Hamazon.com") == "https://www.amazon.com"
+    assert on_screen("two\x1b[1Cwords") == "two words"
+    assert on_screen("abcdef\x1b[1;3H\x1b[2XYZ") == "abYZef"
+    assert on_screen("abc\x1b[2Dx") == "axc"
+    assert on_screen("gone\x1b[2J\x1b[Hnew") == "new"
+    assert on_screen("été 雪\r\nok") == "été 雪\nok"
 }
 
 test "rows count from the top of what can be seen" {
