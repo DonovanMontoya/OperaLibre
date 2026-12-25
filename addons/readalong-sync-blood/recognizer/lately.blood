@@ -1,0 +1,146 @@
+/// Remembers what was just heard. A server has a stretch of the book recognised by `serve` and then calls `align` with
+/// the same stretch or a part of it. `serve` leaves the words of the last few sounds in the folder the sound came from,
+/// which is the server's scratch folder and goes with the sync. `align` takes them when it is given the same samples.
+namespace recognizer
+
+/// A tenth of a second at 16 kHz.
+priv const TENTH: u64 = 1600
+/// Sounds remembered at a time. A window may be followed by two of its halves and the window after it.
+priv const HELD: u64 = 6
+priv const MARK: str = ".heard-"
+/// Changes with whatever makes the same sound give other words.
+priv const EDITION: str = "$FAST 1"
+
+@derive(std.Json)
+priv struct OldWord { t: str, a: f64, b: f64 }
+@derive(std.Json)
+priv struct Lately {
+    edition: str
+    /// How it was cut for listening, which moves a word now and then.
+    piece_seconds: u64
+    samples: u64
+    /// A hash of every whole tenth of a second, sixteen letters each.
+    tenths: str
+    words: Vec<OldWord>
+}
+
+/// The samples as the file had them, two bytes each.
+priv fn plain_bytes(sound: [f32]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(sound.len() * 2)
+    for x in sound { let v = ((x * 32768.0f32).to_i32() & 65535i32).to_u64(); out.push((v & 255).to_u8()); out.push((v >> 8).to_u8()) }
+    out
+}
+
+/// The hash of the tenth of a second from sample `at` on.
+priv fn tenth_at(bytes: [u8], at: u64) -> u64 {
+    let sum = std.crypto.Sha256.new()
+    sum.update(bytes[at * 2..(at + TENTH) * 2])
+    let out: u64 = 0
+    let n: u64 = 0
+    for b in sum.finish() { if n < 8 { out = out << 8 | b.to_u64() }; n = n + 1 }
+    out
+}
+
+/// What `serve` has left where, oldest first.
+pub struct Shelf { on: bool, files: Vec<str>, made: u64 }
+pub fn Shelf.new(on: bool) -> Shelf { Shelf { on, files: [], made: 0 } }
+pub fn Shelf.clear(mut s: Shelf) needs { std.sys.Fs } { for f in s.files { let _ = try std.sys.Fs.remove(f) }; s.files = [] }
+
+/// Leaves the words of a sound beside its file. Only where the answer goes to the same folder: that is how a server does
+/// it, and nobody else's folder gets files it did not ask for. Not being able to is no failure.
+pub fn Shelf.remember(mut s: Shelf, audio: str, output: str, sound: [f32], piece_seconds: u64, pieces: Vec<Vec<Word>>) needs { std.sys.Fs, std.sys.Process } {
+    let folder = std.path.parent(audio) ?? "."
+    if !s.on || (std.path.parent(output) ?? ".") != folder { return }
+    let bytes = plain_bytes(sound)
+    let tenths = std.text.with_capacity(sound.len() / TENTH * 16)
+    for i in 0..sound.len() / TENTH { std.text.push_hex_u64(mut tenths, tenth_at(bytes.view_of(), i * TENTH), 16) }
+    let words: Vec<OldWord> = []
+    for p in pieces { for w in p { words.push(OldWord { t: w.text.clone(), a: w.start, b: w.end }) } }
+    let file = "$folder/$MARK${std.sys.Process.pid()}-${s.made}"
+    s.made = s.made + 1
+    if (try save(file, std.json.encode(Lately { edition: EDITION, piece_seconds, samples: sound.len(), tenths, words }))) is .Err(_) { return }
+    s.files.push(file)
+    while s.files.len() > HELD { if s.files.try_remove(0) is .Some(old) { let _ = try std.sys.Fs.remove(old) } }
+}
+
+/// The words of `sound`, when all of it was heard a moment ago, and `.None` otherwise.
+pub fn heard_lately(audio: str, sound: [f32], piece_seconds: u64) -> Option<Vec<Word>> needs { std.sys.Fs } {
+    let folder = std.path.parent(audio) ?? "."
+    let old: Vec<Lately> = []
+    for e in std.sys.Fs.list(folder) ?? [] {
+        if !e.name.starts_with(MARK) || e.name.ends_with(".part") { continue }
+        let h: Option<Lately> = try { .Some(std.json.decode<Lately>(std.sys.Fs.read_text("$folder/${e.name}")?)?) } catch { _ => .None }
+        if h is .Some(x) { if x.edition == EDITION && x.piece_seconds == piece_seconds && x.samples >= sound.len() && x.tenths.len() == x.samples / TENTH * 16 { old.push(x.clone()) } }
+    }
+    if old.len() == 0 { return .None }
+    let bytes = plain_bytes(sound)
+    let .Some(from) = first_loud(sound) else { return .None }
+    let marks: Vec<Vec<u64>> = []
+    for h in old { marks.push(read_tenths(h.tenths)) }
+    // The old hashes are of every tenth from the beginning of the old sound. This one may begin anywhere in it, so a
+    // tenth of it is looked for at each of the places where an old one can begin.
+    for shift in 0..TENTH {
+        if from + shift + TENTH > sound.len() { return .None }
+        let look = tenth_at(bytes.view_of(), from + shift)
+        for i in 0..old.len() { for g in 0..marks[i].len() {
+            if marks[i][g] != look || g * TENTH < from + shift { continue }
+            let begin = g * TENTH - (from + shift)
+            if begin + sound.len() <= old[i].samples && is_part(bytes.view_of(), sound.len(), marks[i].view_of(), begin) { return .Some(words_within(old[i], begin, sound.len())) }
+        } }
+    }
+    .None
+}
+
+/// Where something can be heard: silence is alike everywhere and tells nothing.
+priv fn first_loud(sound: [f32]) -> Option<u64> { for i in 0..sound.len() { if sound[i] > 0.01f32 || sound[i] < -0.01f32 { return .Some(i) } }; .None }
+
+priv fn read_tenths(text: str) -> Vec<u64> {
+    let out = Vec.with_capacity<u64>(text.len() / 16)
+    let n: u64 = 0
+    let v: u64 = 0
+    let letters: [u8] = text
+    for b in letters { let d = b.to_u64(); v = v << 4 | (if d >= 97 { d - 87 } else { d & 15 }); n = n + 1; if n == 16 { out.push(v); n = 0; v = 0 } }
+    out
+}
+
+/// Whether every whole tenth of the old sound that lies in this one is the same here.
+priv fn is_part(bytes: [u8], count: u64, marks: [u64], begin: u64) -> bool {
+    let g = (begin + TENTH - 1) / TENTH
+    let seen: u64 = 0
+    while g < marks.len() && (g + 1) * TENTH <= begin + count {
+        if tenth_at(bytes, g * TENTH - begin) != marks[g] { return false }
+        g = g + 1
+        seen = seen + 1
+    }
+    // All but the two ends, each less than a tenth of a second.
+    seen > 0 && (seen + 2) * TENTH > count
+}
+
+priv fn words_within(h: Lately, begin: u64, count: u64) -> Vec<Word> {
+    let out: Vec<Word> = []
+    let from = begin.to_f64() / 16000.0f64
+    let to = (begin + count).to_f64() / 16000.0f64
+    for w in h.words {
+        let middle = (w.a + w.b) / 2.0f64
+        if middle >= from && middle < to { out.push(Word { text: w.t.clone(), start: w.a - from, end: w.b - from }) }
+    }
+    out
+}
+
+test "a sound is found again wherever it begins in the old one, and only when it is the same" {
+    let sound = Vec.with_capacity<f32>(48000)
+    let seed: u64 = 7
+    for _ in 0..48000 { seed = (seed * 1103515245 + 12345) & 0x7fff_ffff; sound.push(((seed >> 15).to_f32() - 32768.0f32) / 65536.0f32) }
+    for i in 0..48000 { sound[i] = (sound[i] * 32768.0f32).to_i32().to_f32() / 32768.0f32 }
+    let bytes = plain_bytes(sound.view_of())
+    let marks: Vec<u64> = []
+    for i in 0..48000 / TENTH { marks.push(tenth_at(bytes.view_of(), i * TENTH)) }
+    for begin in [0u64, 1, 799, 1600, 12800, 20001] {
+        assert is_part(bytes.view_of()[begin * 2..begin * 2 + 40000], 20000, marks.view_of(), begin)
+        assert !is_part(bytes.view_of()[begin * 2..begin * 2 + 40000], 20000, marks.view_of(), begin + 1)
+    }
+    let other = bytes.clone()
+    other[30001] = other[30001] ^ 1
+    assert !is_part(other.view_of()[0..40000], 20000, marks.view_of(), 0)
+    assert read_tenths("00000000000000ffabcdef0123456789") == [255u64, 0xabcdef0123456789]
+}

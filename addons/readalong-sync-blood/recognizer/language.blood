@@ -1,0 +1,55 @@
+/// Languages: their codes and names, and whether a text is English.
+namespace recognizer
+
+/// The languages Whisper knows, in the order of its tokens, with the names echogarden gives them.
+pub const LANGUAGES: [(str, str); 99] = [
+    ("en", "English"), ("zh", "Chinese"), ("de", "German"), ("es", "Spanish"), ("ru", "Russian"), ("ko", "Korean"), ("fr", "French"), ("ja", "Japanese"),
+    ("pt", "Portuguese"), ("tr", "Turkish"), ("pl", "Polish"), ("ca", "Catalan"), ("nl", "Dutch"), ("ar", "Arabic"), ("sv", "Swedish"), ("it", "Italian"),
+    ("id", "Indonesian"), ("hi", "Hindi"), ("fi", "Finnish"), ("vi", "Vietnamese"), ("iw", "Hebrew"), ("uk", "Ukrainian"), ("el", "Greek"), ("ms",
+    "Malay"), ("cs", "Czech"), ("ro", "Romanian"), ("da", "Danish"), ("hu", "Hungarian"), ("ta", "Tamil"), ("no", "Norwegian"), ("th", "Thai"), ("ur",
+    "Urdu"), ("hr", "Croatian"), ("bg", "Bulgarian"), ("lt", "Lithuanian"), ("la", "Latin"), ("mi", "Māori"), ("ml", "Malayalam"), ("cy", "Welsh"), ("sk",
+    "Slovak"), ("te", "Telugu"), ("fa", "Persian"), ("lv", "Latvian"), ("bn", "Bangla"), ("sr", "Serbian"), ("az", "Azerbaijani"), ("sl", "Slovenian"),
+    ("kn", "Kannada"), ("et", "Estonian"), ("mk", "Macedonian"), ("br", "Breton"), ("eu", "Basque"), ("is", "Icelandic"), ("hy", "Armenian"), ("ne",
+    "Nepali"), ("mn", "Mongolian"), ("bs", "Bosnian"), ("kk", "Kazakh"), ("sq", "Albanian"), ("sw", "Swahili"), ("gl", "Galician"), ("mr", "Marathi"),
+    ("pa", "Punjabi"), ("si", "Sinhala"), ("km", "Khmer"), ("sn", "Shona"), ("yo", "Yoruba"), ("so", "Somali"), ("af", "Afrikaans"), ("oc", "Occitan"),
+    ("ka", "Georgian"), ("be", "Belarusian"), ("tg", "Tajik"), ("sd", "Sindhi"), ("gu", "Gujarati"), ("am", "Amharic"), ("yi", "Yiddish"), ("lo", "Lao"),
+    ("uz", "Uzbek"), ("fo", "Faroese"), ("ht", "Haitian Creole"), ("ps", "Pashto"), ("tk", "Turkmen"), ("nn", "Norwegian Nynorsk"), ("mt", "Maltese"),
+    ("sa", "Sanskrit"), ("lb", "Luxembourgish"), ("my", "Burmese"), ("bo", "Tibetan"), ("tl", "Filipino"), ("mg", "Malagasy"), ("as", "Assamese"), ("tt",
+    "Tatar"), ("haw", "Hawaiian"), ("ln", "Lingala"), ("ha", "Hausa"), ("ba", "Bashkir"), ("jw", "Javanese"), ("su", "Sundanese"),
+]
+/// Other codes for them that books carry.
+priv const ALSO: [(str, str); 40] = [
+    ("he", "iw"), ("jv", "jw"), ("nb", "no"), ("fil", "tl"), ("in", "id"), ("ji", "yi"), ("mo", "ro"), ("eng", "en"), ("zho", "zh"), ("chi", "zh"), ("deu", "de"), ("ger", "de"),
+    ("spa", "es"), ("rus", "ru"), ("kor", "ko"), ("fra", "fr"), ("fre", "fr"), ("jpn", "ja"), ("por", "pt"), ("tur", "tr"), ("pol", "pl"), ("cat", "ca"), ("nld", "nl"), ("dut", "nl"),
+    ("ara", "ar"), ("swe", "sv"), ("ita", "it"), ("ind", "id"), ("hin", "hi"), ("fin", "fi"), ("vie", "vi"), ("heb", "iw"), ("ukr", "uk"), ("ell", "el"), ("ces", "cs"), ("ron", "ro"),
+    ("dan", "da"), ("hun", "hu"), ("nor", "no"), ("lat", "la"),
+]
+
+/// The place in `LANGUAGES` of a language given as "en", "en-GB", "eng" or "English".
+pub fn language_number(given: str) -> u64 fails { Wrong } {
+    let whole = std.text.lower(given.trim())
+    let cut: Option<u64> = try whole.replace("_", "-").find("-")
+    let code: str = if cut is .Some(n) { whole[..n].clone() } else { whole.clone() }
+    for a in ALSO { if a.0 == code { code = a.1.clone() } }
+    for i in 0..LANGUAGES.len() { if LANGUAGES[i].0 == code || std.text.lower(LANGUAGES[i].1) == whole { return i } }
+    // The server knows a wrong language in a book's description by these words.
+    fail wrong("Couldn't parse language identifier '$whole'.")
+}
+
+priv const COMMON: [str; 48] = [
+    "the", "and", "of", "to", "a", "in", "that", "it", "was", "he", "she", "i", "you", "his", "her", "with", "as", "for", "had", "is", "not", "but", "on", "at",
+    "they", "be", "have", "from", "this", "which", "by", "were", "all", "we", "there", "what", "when", "my", "him", "them", "one", "would", "so", "if", "or", "said", "an", "are",
+]
+
+/// Whether a text is English, by how much of it is the commonest words. In English prose they are near half, and in
+/// other languages, which share a few of them, well under a sixth. `.None` when there is too little to tell.
+pub fn is_english(text: str, script: Script) -> Option<bool> {
+    let most = std.num.min(script.words.len(), 2000u64)
+    if most < 8 { return .None }
+    let common: u64 = 0
+    for w in script.words[0..most] {
+        let word = std.text.lower(text[w.from..w.to])
+        for c in COMMON { if word == c { common = common + 1; break } }
+    }
+    if common * 4 >= most { .Some(true) } else if common * 6 < most { .Some(false) } else { .None }
+}

@@ -1,0 +1,8 @@
+/// Turns speech into words with times.
+Package {
+    name: "recognizer"
+    version: "0.1.0"
+    entry: "recognizer.main"
+    ffi: Ffi { symbols: ["poll", "read", "setenv", "statvfs"] }
+    deps: [Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }, Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+}

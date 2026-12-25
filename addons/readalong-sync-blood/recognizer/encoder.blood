@@ -1,0 +1,663 @@
+/// The encoder: turns the picture of the sound (one row of loudness by pitch every 10 ms) into one row of numbers for
+/// every 80 ms that says what was heard. It is NVIDIA's FastConformer. Three convolutions make the picture eight times
+/// shorter, then each layer lets a row bend itself, look at every other row, look at its neighbours, and bend again.
+///
+/// The work is shared out by rows. Every thread owns a `Part` and keeps the same rows from beginning to end; the
+/// parts only meet where a step needs the lowest and highest number of the whole, or other rows.
+namespace recognizer
+
+/// A step that multiplies by 8-bit weights and adds an offset.
+pub struct Linear { w: Weights, bias: Vec<f32> }
+priv struct Norm { gain: Vec<f32>, offset: Vec<f32> }
+
+priv struct Layer {
+    norm1: Norm, wide1: Linear, narrow1: Linear
+    norm_att: Norm, query: Linear, key: Linear, value: Linear, place: Linear, bias_u: Vec<f32>, bias_v: Vec<f32>, join: Linear
+    norm_conv: Norm, gate: Linear, near: Linear, after: Linear
+    norm2: Norm, wide2: Linear, narrow2: Linear
+    norm_out: Norm
+}
+
+pub struct Encoder {
+    /// Numbers in a row of the picture, and in a row of the answer.
+    pub bands: u64, pub width: u64
+    heads: u64
+    ready_first: Vec<i16>, ready1: Vec<i16>, ready2: Vec<i16>
+    first: Linear, deep1: Linear, cross1: Linear, deep2: Linear, cross2: Linear, out: Linear
+    /// The waves that tell the layers how far apart two rows are, from a byte of the file on, and how many there are.
+    waves: u64, wave_rows: u64
+    layers: Vec<Layer>
+}
+
+/// Rows `from..to` and the numbers one thread is working on.
+priv struct Part {
+    from: u64, to: u64
+    /// What the layers pass on.
+    x: Vec<f32>
+    h: Vec<f32>, q: Vec<i16>, whole: Vec<i32>
+    query: Vec<f32>, key: Vec<f32>, value: Vec<f32>
+    range: Range
+}
+
+/// The offsets named `name`, or zeros when this model was trained without them.
+priv fn offsets(g: Graph, file: [u8], name: str, count: u64) -> Vec<f32> fails { Wrong } {
+    if g.names.contains(name) { g.floats(file, name, count)? } else { Vec.filled<f32>(count, 0.0f32) }
+}
+
+priv fn step(g: Graph, file: [u8], node: str, bias: str) -> Linear fails { Wrong } { let w = g.step(node)?; Linear { w, bias: offsets(g, file, bias, w.cols)? } }
+priv fn window_step(g: Graph, file: [u8], node: str) -> Linear fails { Wrong } { let w = g.step(node)?; Linear { w, bias: window_offsets(g, file, node, w.cols)? } }
+
+/// The offsets of a convolution. They go through a reshape, and may have been renamed on the way.
+priv fn window_offsets(g: Graph, file: [u8], node: str, count: u64) -> Vec<f32> fails { Wrong } {
+    if g.sources.get_view("${node}_output_0_bias_reshape_output") is .Some(from) { g.floats(file, from[0], count)? } else { Vec.filled<f32>(count, 0.0f32) }
+}
+
+priv fn norm(g: Graph, file: [u8], name: str, width: u64) -> Norm fails { Wrong } {
+    Norm { gain: g.floats(file, "$name.weight", width)?, offset: g.floats(file, "$name.bias", width)? }
+}
+
+priv fn shaped(l: Linear, rows: u64, cols: u64) fails { Wrong } {
+    if l.w.rows != rows || l.w.cols != cols { fail wrong("The speech model has a step of ${l.w.rows} by ${l.w.cols} numbers where $rows by $cols was expected.") }
+}
+
+pub fn Encoder.read(g: Graph, file: [u8]) -> Encoder needs { std.tasks.Tasks } fails { Wrong } {
+    let c = "/pre_encode/conv/conv"
+    let first = window_step(g, file, "$c.0/Conv")?
+    let deep1 = window_step(g, file, "$c.2/Conv")?
+    let cross1 = window_step(g, file, "$c.3/Conv")?
+    let deep2 = window_step(g, file, "$c.5/Conv")?
+    let cross2 = window_step(g, file, "$c.6/Conv")?
+    let out = step(g, file, "/pre_encode/out/MatMul", "pre_encode.out.bias")?
+    let channels = first.w.cols
+    let width = out.w.cols
+    if channels % 16 != 0 || width % 16 != 0 { fail wrong("This speech model has a shape the recognizer does not know.") }
+    shaped(first, 9, channels)?; shaped(deep1, 9, channels)?; shaped(cross1, channels, channels)?; shaped(deep2, 9, channels)?; shaped(cross2, channels, channels)?
+    let bands = out.w.rows / channels * 8
+    if out.w.rows != bands / 8 * channels { fail wrong("This speech model has a shape the recognizer does not know.") }
+    let layers: Vec<Layer> = []
+    let heads: u64 = 0
+    while g.names.contains("layers.${layers.len()}.norm_out.weight") {
+        let n = "layers.${layers.len()}"
+        let p = "/$n"
+        let shape = g.tensors[g.find("$n.self_attn.pos_bias_u")?].dims
+        if shape.len() != 2 || shape[0] == 0 || shape[0] * shape[1] != width { fail wrong("This speech model has a shape the recognizer does not know.") }
+        heads = shape[0]
+        let l = Layer {
+            norm1: norm(g, file, "$n.norm_feed_forward1", width)?
+            wide1: step(g, file, "$p/feed_forward1/linear1/MatMul", "$n.feed_forward1.linear1.bias")?
+            narrow1: step(g, file, "$p/feed_forward1/linear2/MatMul", "$n.feed_forward1.linear2.bias")?
+            norm_att: norm(g, file, "$n.norm_self_att", width)?
+            query: step(g, file, "$p/self_attn/linear_q/MatMul", "$n.self_attn.linear_q.bias")?
+            key: step(g, file, "$p/self_attn/linear_k/MatMul", "$n.self_attn.linear_k.bias")?
+            value: step(g, file, "$p/self_attn/linear_v/MatMul", "$n.self_attn.linear_v.bias")?
+            place: step(g, file, "$p/self_attn/linear_pos/MatMul", "")?
+            bias_u: g.floats(file, "$n.self_attn.pos_bias_u", width)?
+            bias_v: g.floats(file, "$n.self_attn.pos_bias_v", width)?
+            join: step(g, file, "$p/self_attn/linear_out/MatMul", "$n.self_attn.linear_out.bias")?
+            norm_conv: norm(g, file, "$n.norm_conv", width)?
+            gate: window_step(g, file, "$p/conv/pointwise_conv1/Conv")?
+            near: window_step(g, file, "$p/conv/depthwise_conv/Conv")?
+            after: window_step(g, file, "$p/conv/pointwise_conv2/Conv")?
+            norm2: norm(g, file, "$n.norm_feed_forward2", width)?
+            wide2: step(g, file, "$p/feed_forward2/linear1/MatMul", "$n.feed_forward2.linear1.bias")?
+            narrow2: step(g, file, "$p/feed_forward2/linear2/MatMul", "$n.feed_forward2.linear2.bias")?
+            norm_out: norm(g, file, "$n.norm_out", width)?
+        }
+        let inner = l.wide1.w.cols
+        if inner % 16 != 0 { fail wrong("This speech model has a shape the recognizer does not know.") }
+        shaped(l.wide1, width, inner)?; shaped(l.narrow1, inner, width)?; shaped(l.wide2, width, inner)?; shaped(l.narrow2, inner, width)?
+        shaped(l.query, width, width)?; shaped(l.key, width, width)?; shaped(l.value, width, width)?; shaped(l.place, width, width)?; shaped(l.join, width, width)?
+        shaped(l.gate, width, width * 2)?; shaped(l.after, width, width)?; shaped(l.near, l.near.w.rows, width)?
+        layers.push(move l)
+    }
+    if layers.len() == 0 || width / heads % 16 != 0 { fail wrong("This speech model has a shape the recognizer does not know.") }
+    // The table of waves is a constant of the graph under a made-up name: the one tensor of three dimensions, 1 by an odd count by the width.
+    let table = g.tensors.len()
+    for i in 0..g.tensors.len() {
+        let t = g.tensors[i]
+        if t.kind == Kind.Float && t.dims.len() == 3 && t.dims[0] == 1 && t.dims[1] % 2 == 1 && t.dims[2] == width && t.size == t.dims[1] * width * 4 { table = i }
+    }
+    if table == g.tensors.len() { fail wrong("The speech model has no table of positions.") }
+    Encoder { bands, width, heads, ready_first: first.w.unpacked(file), ready1: cross1.w.unpacked(file), ready2: cross2.w.unpacked(file), first: move first, deep1: move deep1, cross1: move cross1, deep2: move deep2, cross2: move cross2, out: move out, waves: g.tensors[table].at, wave_rows: g.tensors[table].dims[1], layers: move layers }
+}
+
+/// The rows of the encoder's answer for `frames` rows of the picture.
+pub fn encoded_rows(frames: u64) -> u64 { half(half(half(frames))) }
+priv fn half(n: u64) -> u64 { (n + 1) / 2 }
+
+/// Bytes with their steps: one stage of the picture on its way through the convolutions. A place holds `depth` numbers.
+priv struct Picture { data: Vec<u8>, times: u64, bands: u64, depth: u64, steps: Steps }
+
+/// Writes `xs` as bytes.
+@overflow(wrap)
+priv fn to_bytes(xs: [f32], s: Steps, mut spare: [i16], mut out: [u8]) {
+    quantize(xs, s, mut spare)
+    let zero = s.zero.to_i32().to_i16()
+    let from = spare[0..xs.len()]
+    let to = out.len()
+    assert to >= xs.len()
+    for i in 0..from.len() { out[i] = (from[i] + zero).to_u8() }
+}
+
+/// Every number no lower than 0.
+priv fn cut(mut xs: [f32]) {
+    let zero = std.simd.f32x8.splat(0.0f32)
+    let i: u64 = 0
+    while i < xs.len() { std.simd.f32x8.store_slice(std.simd.f32x8.max(std.simd.f32x8.load_slice(xs, i), zero), mut xs, i); i = i + 8 }
+}
+
+/// Rows in one piece when `rows` are shared out. There are more pieces than threads: whoever is free takes the next, so
+/// a thread the system holds up for a moment does not hold up the rest. And no piece has more than 36 rows, so that
+/// what one step hands to the next is still in the second cache. Six rows are what the kernels take at once.
+priv fn share(rows: u64) -> u64 needs { Crew } {
+    let pieces = std.num.max(Crew.size() * 3, (rows + 35) / 36)
+    std.num.max(6u64, (rows + pieces * 6 - 1) / (pieces * 6) * 6)
+}
+
+/// The convolutions, in order.
+@derive(Copy, Eq)
+priv enum Stage { First, Deep1, Cross1, Deep2, Cross2 }
+
+/// What a stage reads: the sound's picture, or the stage before.
+priv struct Before { sound: Vec<i16>, frames: u64, scale: f32, picture: Picture }
+
+/// One thread's room for one row.
+priv struct Room { out: Vec<f32>, spare: Vec<i16>, whole: Vec<i32> }
+
+/// Runs a stage twice: once to learn the lowest and highest number, once to keep the bytes. Holding the floats in
+/// between would take four times the memory of everything else in the encoder.
+priv fn picture(e: Encoder, file: [u8], stage: Stage, before: Before, times: u64, bands: u64) -> Picture needs { Crew, std.tasks.Tasks } {
+    let depth = e.first.w.cols
+    let row = bands * depth
+    let step = share(times)
+    let taps: Vec<i32> = if stage == Stage.Deep1 { taps_of(file, e.deep1) } else if stage == Stage.Deep2 { taps_of(file, e.deep2) } else { [] }
+    if stage == Stage.Cross1 || stage == Stage.Cross2 { return mixed_picture(e, stage, before, times, bands) }
+    let ranges = Vec.filled<Range>((times + step - 1) / step, Range.none())
+    std.tasks.par_for_chunks_mut(mut ranges.view_of_mut(), 1) { i, mut r =>
+        let room = Room.of(row, bands)
+        for t in i * step..std.num.min(times, (i + 1) * step) {
+            make_row(e, stage, before, taps, t, mut room)
+            r[0] = r[0].with(range_of(room.out.view_of()))
+        }
+    }
+    let all = Range.none()
+    for r in ranges { all = all.with(r) }
+    let steps = all.steps()
+    let data = Vec.filled<u8>(times * row, 0u8)
+    std.tasks.par_for_chunks_mut(mut data.view_of_mut(), step * row) { i, mut d =>
+        let room = Room.of(row, bands)
+        for n in 0..d.len() / row {
+            make_row(e, stage, before, taps, i * step + n, mut room)
+            to_bytes(room.out.view_of(), steps, mut room.spare.view_of_mut(), mut d[n * row..(n + 1) * row])
+        }
+    }
+    Picture { data: move data, times, bands, depth, steps }
+}
+
+/// `picture` for the stages that mix channels. They are most of the work here, so they run once and their floats are
+/// held until the range is known. There are a quarter as many as the first stage would have.
+priv fn mixed_picture(e: Encoder, stage: Stage, before: Before, times: u64, bands: u64) -> Picture needs { Crew, std.tasks.Tasks } {
+    let depth = e.first.w.cols
+    let row = bands * depth
+    let step = share(times)
+    let floats = Vec.filled<f32>(times * row, 0.0f32)
+    std.tasks.par_for_chunks_mut(mut floats.view_of_mut(), step * row) { i, mut out =>
+        if stage == Stage.Cross1 { mix_rows(e.cross1, e.ready1.view_of(), before.picture, i * step, mut out) } else { mix_rows(e.cross2, e.ready2.view_of(), before.picture, i * step, mut out) }
+    }
+    let ranges = Vec.filled<Range>((times + step - 1) / step, Range.none())
+    std.tasks.par_for_chunks_mut(mut ranges.view_of_mut(), 1) { i, mut r => r[0] = range_of(floats[i * step * row..std.num.min(times, (i + 1) * step) * row]) }
+    let all = Range.none()
+    for r in ranges { all = all.with(r) }
+    let steps = all.steps()
+    let data = Vec.filled<u8>(times * row, 0u8)
+    std.tasks.par_for_chunks_mut(mut data.view_of_mut(), step * row) { i, mut d =>
+        let spare = Vec.filled<i16>(row, 0i16)
+        for n in 0..d.len() / row { let at = (i * step + n) * row; to_bytes(floats[at..at + row], steps, mut spare.view_of_mut(), mut d[n * row..(n + 1) * row]) }
+    }
+    Picture { data: move data, times, bands, depth, steps }
+}
+
+priv fn Room.of(row: u64, bands: u64) -> Room { Room { out: Vec.filled<f32>(row, 0.0f32), spare: Vec.filled<i16>(std.num.max(row, bands * 10), 0i16), whole: Vec.filled<i32>(row, 0i32) } }
+
+priv fn make_row(e: Encoder, stage: Stage, b: Before, taps: [i32], t: u64, mut r: Room) {
+    match stage {
+        .First => first_row(e.first, e.ready_first.view_of(), b.sound.view_of(), b.frames, e.bands, b.scale * e.first.w.scale, t, mut r),
+        .Deep1 => deep_row(e.deep1, taps, b.picture, t, mut r),
+        _ => deep_row(e.deep2, taps, b.picture, t, mut r),
+    }
+}
+
+/// One row of the first convolution: nine numbers of the sound's picture make `depth` numbers at every second place.
+@overflow(wrap)
+priv fn first_row(l: Linear, ready: [i16], xs: [i16], frames: u64, bands: u64, scale: f32, t: u64, mut r: Room) {
+    let places = half(bands)
+    // Nine inputs and a spare one for each place, in a buffer that is longer than that.
+    for f in 0..places { for dt in 0u64..3 { for df in 0u64..3 {
+        let y = t * 2 + dt
+        let x = f * 2 + df
+        r.spare[f * 10 + dt * 3 + df] = if y == 0 || y > frames || x == 0 || x > bands { 0i16 } else { xs[(y - 1) * bands + x - 1] }
+    } }; r.spare[f * 10 + 9] = 0i16 }
+    let no_file: Vec<u8> = []
+    multiply(r.spare.view_of(), 10, places, no_file.view_of(), l.w, ready, mut r.whole.view_of_mut())
+    to_floats(r.whole.view_of(), scale, l.bias.view_of(), mut r.out.view_of_mut())
+    cut(mut r.out.view_of_mut())
+}
+
+/// One row of a convolution where every channel looks at its own three by three places only.
+@overflow(wrap)
+priv fn deep_row(l: Linear, taps: [i32], from: Picture, t: u64, mut r: Room) {
+    let depth = from.depth
+    let zero = from.steps.zero.to_i32()
+    for f in 0..half(from.bands) {
+        for i in 0..depth { r.whole[i] = 0i32 }
+        for dt in 0u64..3 { for df in 0u64..3 {
+            let y = t * 2 + dt
+            let x = f * 2 + df
+            if y > 0 && y <= from.times && x > 0 && x <= from.bands {
+                let at = ((y - 1) * from.bands + x - 1) * depth
+                let tap = (dt * 3 + df) * depth
+                add_products(from.data[at..at + depth], zero, taps[tap..tap + depth], mut r.whole.view_of_mut())
+            }
+        } }
+        to_floats(r.whole[0..depth], from.steps.scale * l.w.scale, l.bias.view_of(), mut r.out.slice_mut(f * depth, (f + 1) * depth))
+    }
+}
+
+/// `sums[c] = sums[c] + (xs[c] - zero) * by[c]`.
+@overflow(wrap)
+priv fn add_products(xs: [u8], zero: i32, by: [i32], mut sums: [i32]) {
+    let z = std.simd.i32x8.splat(zero)
+    let c: u64 = 0
+    while c + 8 <= xs.len() {
+        let b: [u8] = xs[c..c + 8]
+        let v = std.simd.i32x8.from_array([b[0].to_i32(), b[1].to_i32(), b[2].to_i32(), b[3].to_i32(), b[4].to_i32(), b[5].to_i32(), b[6].to_i32(), b[7].to_i32()]) - z
+        std.simd.i32x8.store_slice(std.simd.i32x8.load_slice(sums, c) + v * std.simd.i32x8.load_slice(by, c), mut sums, c)
+        c = c + 8
+    }
+}
+
+/// The weights of a convolution within channels, place by place, with the zero point taken off.
+priv fn taps_of(file: [u8], l: Linear) -> Vec<i32> {
+    let out = Vec.with_capacity<i32>(l.w.rows * l.w.cols)
+    for k in 0..l.w.rows { for c in 0..l.w.cols { out.push(file[l.w.at + c * l.w.rows + k].to_i32() - l.w.zero) } }
+    out
+}
+
+/// Rows from `t0` on of a convolution that mixes the channels of each place, as many as `out` holds.
+@overflow(wrap)
+priv fn mix_rows(l: Linear, ready: [i16], from: Picture, t0: u64, mut out: [f32]) {
+    let zero = from.steps.zero.to_i32().to_i16()
+    let xs: [u8] = from.data[t0 * from.bands * from.depth..t0 * from.bands * from.depth + out.len()]
+    let inputs = Vec.with_capacity<i16>(xs.len())
+    for x in xs { inputs.push(x.to_i16() - zero) }
+    let whole = Vec.filled<i32>(xs.len(), 0i32)
+    let no_file: Vec<u8> = []
+    multiply(inputs.view_of(), from.depth, xs.len() / from.depth, no_file.view_of(), l.w, ready, mut whole.view_of_mut())
+    to_floats(whole.view_of(), from.steps.scale * l.w.scale, l.bias.view_of(), mut out)
+    cut(mut out)
+}
+
+/// A thread's room for the attention step.
+priv struct Desk { u: Vec<f32>, v: Vec<f32>, content: Vec<f32>, place: Vec<f32>, panel: Vec<f32>, mixed: Vec<f32> }
+
+/// The even length a row of `n` inputs takes, and `n` rounded up to whole panels.
+priv fn even(n: u64) -> u64 { (n + 1) / 2 * 2 }
+priv fn panels(n: u64) -> u64 { (n + 15) / 16 * 16 }
+
+priv fn all_of(parts: Vec<Part>) -> Steps {
+    let r = Range.none()
+    for p in parts { r = r.with(p.range) }
+    r.steps()
+}
+
+/// `p.q` times the weights, into `p.whole`.
+priv fn Part.apply(mut p: Part, w: Weights, ready: [i16]) { let none: [u8] = []; multiply(p.q.view_of(), even(w.rows), p.to - p.from, none, w, ready, mut p.whole.view_of_mut()) }
+
+/// What every layer makes of the distances between rows, kept from one sound to the next. The numbers for a distance do
+/// not depend on how long the sound is, except through `steps`, the rounding of the waves they are made from.
+pub struct Kept { total: u64, steps: Steps, places: Vec<Vec<f32>> }
+pub fn Kept.none() -> Kept { Kept { total: 0, steps: Steps { scale: 0.0f32, zero: 0.0f32 }, places: [] } }
+
+/// Makes sure `kept` holds the places for sounds of `total` rows.
+priv fn Encoder.ready_places(e: Encoder, file: [u8], total: u64, mut kept: Kept) needs { Crew, std.tasks.Tasks } {
+    let width = e.width
+    // How far apart two rows are, from the farthest ahead to the farthest behind.
+    let count = total * 2 - 1
+    let start = (e.wave_rows - count) / 2
+    let waves = Vec.with_capacity<f32>(count * width)
+    for i in 0..count * width { waves.push(float_at(file, e.waves + (start * width + i) * 4)) }
+    let steps = range_of(waves.view_of()).steps()
+    if total <= kept.total && steps.scale == kept.steps.scale && steps.zero == kept.steps.zero { return }
+    let whole = Vec.filled<i16>(count * width, 0i16)
+    quantize(waves.view_of(), steps, mut whole.view_of_mut())
+    kept.total = total
+    kept.steps = steps
+    kept.places = []
+    let step = share(count)
+    for l in e.layers {
+        let ready = l.place.w.unpacked(file)
+        let out = move waves
+        waves = []
+        std.tasks.par_for_chunks_mut(mut out.view_of_mut(), step * width) { i, mut part =>
+            let rows = part.len() / width
+            let sums = Vec.filled<i32>(part.len(), 0i32)
+            let none: Vec<u8> = []
+            multiply(whole[i * step * width..(i * step + rows) * width], width, rows, none, l.place.w, ready.view_of(), mut sums.view_of_mut())
+            to_floats(sums.view_of(), steps.scale * l.place.w.scale, l.place.bias.view_of(), mut part)
+        }
+        kept.places.push(move out)
+        waves = Vec.filled<f32>(count * width, 0.0f32)
+    }
+}
+
+/// What the encoder makes of a picture of `frames` rows, one row after the other.
+pub fn Encoder.run(e: Encoder, file: [u8], picture_of: [f32], frames: u64, mut kept: Kept) -> Vec<f32> needs { Crew, std.tasks.Tasks } {
+    let width = e.width
+    let total = encoded_rows(frames)
+    if total == 0 || total * 2 - 1 > e.wave_rows { return [] }
+    // One matrix at a time is unpacked here, for all threads.
+    let first = e.layers[0]
+    let shelf = Vec.filled<i16>(std.num.max(std.num.max(e.out.w.room(), first.wide1.w.room()), first.query.w.room() * 3), 0i16)
+    let parts = e.shorten(file, mut shelf, picture_of, frames)
+    e.ready_places(file, total, mut kept)
+    // Row 0 of the kept places is the farthest ahead for `kept.total` rows; this sound needs the ones in the middle.
+    let start = (kept.total - total) * width
+    for i in 0..e.layers.len() {
+        let l = e.layers[i]
+        let places: [f32] = kept.places[i][start..start + (total * 2 - 1) * width]
+        e.layer(file, mut shelf, l, mut parts, places, total)
+    }
+    let out = Vec.with_capacity<f32>(total * width)
+    for p in parts { for x in p.x { out.push(x) } }
+    out
+}
+
+/// The convolutions, and the step that turns each place of the short picture into a row of the layers' width.
+priv fn Encoder.shorten(e: Encoder, file: [u8], mut shelf: Vec<i16>, sound: [f32], frames: u64) -> Vec<Part> needs { Crew, std.tasks.Tasks } {
+    let depth = e.first.w.cols
+    let steps = range_of(sound).steps()
+    let whole = Vec.filled<i16>(sound.len(), 0i16)
+    quantize(sound, steps, mut whole.view_of_mut())
+    let before = Before { sound: move whole, frames, scale: steps.scale, picture: Picture { data: [], times: 0, bands: 0, depth, steps } }
+    let t = half(frames)
+    let f = half(e.bands)
+    before.picture = picture(e, file, .First, before, t, f)
+    before.sound = []
+    before.picture = picture(e, file, .Deep1, before, half(t), half(f))
+    before.picture = picture(e, file, .Cross1, before, half(t), half(f))
+    t = half(half(t))
+    f = half(half(f))
+    before.picture = picture(e, file, .Deep2, before, t, f)
+    before.picture = picture(e, file, .Cross2, before, t, f)
+    let parts: Vec<Part> = []
+    let step = share(t)
+    let inner = e.layers[0].wide1.w.cols
+    for i in 0..(t + step - 1) / step {
+        let rows = std.num.min(t, (i + 1) * step) - i * step
+        let wide = std.num.max(std.num.max(inner, e.width * 2), e.out.w.rows)
+        parts.push(Part {
+            from: i * step, to: i * step + rows, x: Vec.filled<f32>(rows * e.width, 0.0f32), h: Vec.filled<f32>(rows * wide, 0.0f32)
+            q: Vec.filled<i16>((rows + e.layers[0].near.w.rows) * wide, 0i16), whole: Vec.filled<i32>(rows * wide, 0i32), query: [], key: [], value: [], range: Range.none()
+        })
+    }
+    let last = move before.picture
+    e.out.w.unpack(file, mut shelf.view_of_mut())
+    std.tasks.par_for_chunks_mut(mut parts.view_of_mut(), 1) { _, mut p => e.enter(shelf, last, mut p[0]) }
+    parts
+}
+
+/// The rows of the short picture, channel by channel, through the last step before the layers. The bytes of `last`
+/// already are the steps this needs: no number changed since they were made, only their order.
+@overflow(wrap)
+priv fn Encoder.enter(e: Encoder, ready: [i16], last: Picture, mut p: Part) {
+    let row = last.bands * last.depth
+    let zero = last.steps.zero.to_i32().to_i16()
+    for t in p.from..p.to { for f in 0..last.bands { for c in 0..last.depth {
+        p.q[(t - p.from) * row + c * last.bands + f] = last.data[t * row + f * last.depth + c].to_i16() - zero
+    } } }
+    p.apply(e.out.w, ready)
+    to_floats(p.whole[0..(p.to - p.from) * e.width], last.steps.scale * e.out.w.scale, e.out.bias.view_of(), mut p.x.view_of_mut())
+}
+
+priv fn Encoder.layer(e: Encoder, file: [u8], mut shelf: Vec<i16>, l: Layer, mut parts: Vec<Part>, places: [f32], total: u64) needs { Crew, std.tasks.Tasks } {
+    let width = e.width
+    let inner = l.wide1.w.cols
+    std.tasks.par_for_chunks_mut(mut parts.view_of_mut(), 1) { _, mut p => p[0].begin(l.norm1, width) }
+    bend_and_back(mut parts, file, mut shelf, l.wide1, l.narrow1, width, inner)
+    std.tasks.par_for_chunks_mut(mut parts.view_of_mut(), 1) { _, mut p => p[0].begin(l.norm_att, width) }
+    let s = all_of(parts)
+    l.query.w.unpack(file, mut shelf.view_of_mut())
+    l.key.w.unpack(file, mut shelf.slice_mut(l.query.w.room(), shelf.len()))
+    l.value.w.unpack(file, mut shelf.slice_mut(l.query.w.room() + l.key.w.room(), shelf.len()))
+    std.tasks.par_for_chunks_mut(mut parts.view_of_mut(), 1) { _, mut p => p[0].ask(shelf, l, s, width) }
+    // Every thread reads every key and value while it writes its own rows, so they are taken out of the parts.
+    let keys: Vec<Vec<f32>> = []
+    let values: Vec<Vec<f32>> = []
+    for p in mut parts { keys.push(std.mem.take(mut p.key)); values.push(std.mem.take(mut p.value)) }
+    std.tasks.par_for_chunks_mut(mut parts.view_of_mut(), 1) { _, mut p => look(e, l, mut p[0], keys, values, places, total) }
+    for i in 0..parts.len() { parts[i].key = std.mem.take(mut keys[i]); parts[i].value = std.mem.take(mut values[i]) }
+    s = all_of(parts)
+    l.join.w.unpack(file, mut shelf.view_of_mut())
+    std.tasks.par_for_chunks_mut(mut parts.view_of_mut(), 1) { _, mut p => p[0].finish(shelf, l.join, s, width, 1.0f32); p[0].begin(l.norm_conv, width) }
+    s = all_of(parts)
+    l.gate.w.unpack(file, mut shelf.view_of_mut())
+    std.tasks.par_for_chunks_mut(mut parts.view_of_mut(), 1) { _, mut p => p[0].open(shelf, l.gate, s, width) }
+    s = all_of(parts)
+    // The rows on either side of each part, for the step that looks at neighbours.
+    let reach = l.near.w.rows / 2
+    let edges: Vec<Vec<f32>> = []
+    for p in parts { edges.push(edge_rows(parts, p.from, p.to, reach, total, width)) }
+    std.tasks.par_for_chunks_mut(mut parts.view_of_mut(), 1) { i, mut p => p[0].neighbours(file, l.near, s, edges[i].view_of(), width) }
+    s = all_of(parts)
+    l.after.w.unpack(file, mut shelf.view_of_mut())
+    std.tasks.par_for_chunks_mut(mut parts.view_of_mut(), 1) { _, mut p => p[0].finish(shelf, l.after, s, width, 1.0f32); p[0].begin(l.norm2, width) }
+    bend_and_back(mut parts, file, mut shelf, l.wide2, l.narrow2, width, inner)
+    std.tasks.par_for_chunks_mut(mut parts.view_of_mut(), 1) { _, mut p => p[0].close(l.norm_out, width) }
+}
+
+/// The step where a row bends itself: out to `inner` numbers, a bend, and back, half of it added.
+priv fn bend_and_back(mut parts: Vec<Part>, file: [u8], mut shelf: Vec<i16>, wide: Linear, narrow: Linear, width: u64, inner: u64) needs { std.tasks.Tasks } {
+    let s = all_of(parts)
+    wide.w.unpack(file, mut shelf.view_of_mut())
+    std.tasks.par_for_chunks_mut(mut parts.view_of_mut(), 1) { _, mut p => p[0].widen(shelf, wide, s, width, inner) }
+    s = all_of(parts)
+    narrow.w.unpack(file, mut shelf.view_of_mut())
+    std.tasks.par_for_chunks_mut(mut parts.view_of_mut(), 1) { _, mut p => p[0].finish(shelf, narrow, s, inner, 0.5f32) }
+}
+
+/// `h` out to `inner` numbers a row, and the bend.
+priv fn Part.widen(mut p: Part, ready: [i16], l: Linear, s: Steps, width: u64, inner: u64) {
+    let rows = p.to - p.from
+    quantize(p.h[0..rows * width], s, mut p.q.view_of_mut())
+    p.apply(l.w, ready)
+    to_floats(p.whole[0..rows * inner], s.scale * l.w.scale, l.bias.view_of(), mut p.h.view_of_mut())
+    bend(mut p.h.slice_mut(0, rows * inner))
+    p.range = range_of(p.h[0..rows * inner])
+}
+
+/// `h` becomes the normalised rows.
+priv fn Part.begin(mut p: Part, n: Norm, width: u64) {
+    normalize(p.x.view_of(), n.gain.view_of(), n.offset.view_of(), false, mut p.h.view_of_mut())
+    p.range = range_of(p.h[0..(p.to - p.from) * width])
+}
+
+/// The last normalisation of a layer.
+priv fn Part.close(mut p: Part, n: Norm, width: u64) {
+    normalize(p.x.view_of(), n.gain.view_of(), n.offset.view_of(), true, mut p.h.view_of_mut())
+    for i in 0..(p.to - p.from) * width { p.x[i] = p.h[i] }
+}
+
+/// `h`, `from` numbers a row, through a last step, `by` of it added to what the layers pass on.
+priv fn Part.finish(mut p: Part, ready: [i16], l: Linear, s: Steps, from: u64, by: f32) {
+    let rows = p.to - p.from
+    quantize(p.h[0..rows * from], s, mut p.q.view_of_mut())
+    p.apply(l.w, ready)
+    add_floats(p.whole[0..rows * l.w.cols], s.scale * l.w.scale, l.bias.view_of(), by, mut p.x.view_of_mut())
+}
+
+/// Makes each row's question, key and value.
+priv fn Part.ask(mut p: Part, ready: [i16], l: Layer, s: Steps, width: u64) {
+    let n = (p.to - p.from) * width
+    quantize(p.h[0..n], s, mut p.q.view_of_mut())
+    if p.query.len() < n { p.query = Vec.filled<f32>(n, 0.0f32); p.key = Vec.filled<f32>(n, 0.0f32); p.value = Vec.filled<f32>(n, 0.0f32) }
+    p.apply(l.query.w, ready)
+    to_floats(p.whole[0..n], s.scale * l.query.w.scale, l.query.bias.view_of(), mut p.query.view_of_mut())
+    p.apply(l.key.w, ready[l.query.w.room()..])
+    to_floats(p.whole[0..n], s.scale * l.key.w.scale, l.key.bias.view_of(), mut p.key.view_of_mut())
+    p.apply(l.value.w, ready[l.query.w.room() + l.key.w.room()..])
+    to_floats(p.whole[0..n], s.scale * l.value.w.scale, l.value.bias.view_of(), mut p.value.view_of_mut())
+}
+
+/// Attention: each row weighs every other row by how well its key fits the question and by how far away it is, and
+/// takes that mixture of their values. Leaves it in `h`.
+priv fn look(e: Encoder, l: Layer, mut p: Part, keys: Vec<Vec<f32>>, values: Vec<Vec<f32>>, places: [f32], total: u64) {
+    let width = e.width
+    let size = width / e.heads
+    let rows = p.to - p.from
+    let per = keys[0].len() / width
+    let wide = panels(total)
+    // Row `i` needs places `total - 1 - i` up to `2 * total - 2 - i`.
+    let first = (total - p.to) / 16 * 16
+    let count = total * 2 - 1 - p.from - first
+    let far = panels(count)
+    let block: u64 = 256
+    let d = Desk {
+        u: Vec.filled<f32>(rows * size, 0.0f32), v: Vec.filled<f32>(rows * size, 0.0f32)
+        content: Vec.filled<f32>(rows * wide, 0.0f32), place: Vec.filled<f32>(rows * far, 0.0f32)
+        panel: Vec.filled<f32>(std.num.max(size, block) * 16, 0.0f32), mixed: Vec.filled<f32>(rows * size, 0.0f32)
+    }
+    let root = size.to_f32().sqrt()
+    for head in 0..e.heads {
+        let at = head * size
+        for r in 0..rows {
+            add_to(p.query[r * width + at..r * width + at + size], l.bias_u[at..at + size], mut d.u.slice_mut(r * size, (r + 1) * size))
+            add_to(p.query[r * width + at..r * width + at + size], l.bias_v[at..at + size], mut d.v.slice_mut(r * size, (r + 1) * size))
+        }
+        let j: u64 = 0
+        while j < total {
+            for i in 0u64..16 { let from = (j + i) % per * width + at; if j + i < total { stand_up(keys[(j + i) / per][from..from + size], i, mut d.panel) } else { clear_column(i, size, mut d.panel) } }
+            float_panel(d.u.view_of(), size, rows, size, d.panel.view_of(), mut d.content.slice_mut(j, rows * wide), wide, false)
+            j = j + 16
+        }
+        j = 0
+        while j < count {
+            // Rows that need any of these sixteen places, from a multiple of six on.
+            let last_row = std.num.min(p.to, total * 2 - 1 - first - j)
+            let first_row = if total > first + j + 16 { total - first - j - 16 } else { 0 }
+            let from = if first_row > p.from { (first_row - p.from) / 6 * 6 } else { 0 }
+            let to = if last_row > p.from { last_row - p.from } else { 0 }
+            if to > from {
+                for i in 0u64..16 { let from = (first + j + i) * width + at; if j + i < count { stand_up(places[from..from + size], i, mut d.panel) } else { clear_column(i, size, mut d.panel) } }
+                float_panel(d.v[from * size..], size, to - from, size, d.panel.view_of(), mut d.place.slice_mut(from * far + j, rows * far), far, false)
+            }
+            j = j + 16
+        }
+        for r in 0..rows {
+            let shift = total - 1 - (p.from + r) - first
+            blend(mut d.content.slice_mut(r * wide, r * wide + total), d.place[r * far + shift..r * far + shift + total], root)
+            softmax(mut d.content.slice_mut(r * wide, r * wide + total))
+        }
+        j = 0
+        while j < size {
+            let k0: u64 = 0
+            while k0 < total {
+                let n = std.num.min(block, total - k0)
+                for k in 0..n {
+                    let from = (k0 + k) % per * width + at + j
+                    let row: [f32] = values[(k0 + k) / per][from..from + 16]
+                    std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(row, 0), mut d.panel, k * 16)
+                    std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(row, 8), mut d.panel, k * 16 + 8)
+                }
+                float_panel(d.content[k0..], wide, rows, n, d.panel.view_of(), mut d.mixed.slice_mut(j, rows * size), size, k0 > 0)
+                k0 = k0 + n
+            }
+            j = j + 16
+        }
+        for r in 0..rows { let row: [f32] = d.mixed[r * size..(r + 1) * size]; let out = p.h.slice_mut(r * width + at, r * width + at + size); for k in 0..size { out[k] = row[k] } }
+    }
+    p.range = range_of(p.h[0..rows * width])
+}
+
+/// Writes a row as column `i` of a panel of sixteen.
+@overflow(wrap)
+priv fn stand_up(row: [f32], i: u64, mut panel: [f32]) { for k in 0..row.len() { panel[k * 16 + i] = row[k] } }
+priv fn clear_column(i: u64, n: u64, mut panel: [f32]) { for k in 0..n { panel[k * 16 + i] = 0.0f32 } }
+
+/// `out = xs + ys`.
+priv fn add_to(xs: [f32], ys: [f32], mut out: [f32]) {
+    let i: u64 = 0
+    while i + 8 <= xs.len() { std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(xs, i) + std.simd.f32x8.load_slice(ys, i), mut out, i); i = i + 8 }
+}
+
+/// `xs = (xs + more) / by`.
+priv fn blend(mut xs: [f32], more: [f32], by: f32) {
+    let n = xs.len()
+    let d = std.simd.f32x8.splat(by)
+    let i: u64 = 0
+    while i + 8 <= n {
+        std.simd.f32x8.store_slice((std.simd.f32x8.load_slice(xs, i) + std.simd.f32x8.load_slice(more, i)) / d, mut xs, i)
+        i = i + 8
+    }
+    while i < n { xs[i] = (xs[i] + more[i]) / by; i = i + 1 }
+}
+
+/// The gate before the neighbours: twice the width, one half deciding how much of the other passes.
+priv fn Part.open(mut p: Part, ready: [i16], l: Linear, s: Steps, width: u64) {
+    let rows = p.to - p.from
+    quantize(p.h[0..rows * width], s, mut p.q.view_of_mut())
+    p.apply(l.w, ready)
+    to_floats(p.whole[0..rows * width * 2], s.scale * l.w.scale, l.bias.view_of(), mut p.h.view_of_mut())
+    // Every row is read before the shorter one is written over it.
+    for r in 0..rows {
+        let i: u64 = 0
+        while i < width {
+            let v = std.simd.f32x8.load_slice(p.h, r * width * 2 + i) * logistic(std.simd.f32x8.load_slice(p.h, r * width * 2 + width + i))
+            std.simd.f32x8.store_slice(v, mut p.h, r * width + i)
+            i = i + 8
+        }
+    }
+    p.range = range_of(p.h[0..rows * width])
+}
+
+/// The `reach` rows before `from` and after `to`, zeros where the sound has ended.
+priv fn edge_rows(parts: Vec<Part>, from: u64, to: u64, reach: u64, total: u64, width: u64) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(reach * 2 * width)
+    let per = parts[0].to
+    for i in 0..reach * 2 {
+        // One more than the row, so that rows before the first are 0 and need no sign.
+        let row = if i < reach { if from + i + 1 > reach { from + i + 1 - reach } else { 0 } } else { to + i - reach + 1 }
+        if row == 0 || row > total { for _ in 0..width { out.push(0.0f32) } }
+        else { let at = (row - 1) % per * width; for k in 0..width { out.push(parts[(row - 1) / per].h[at + k]) } }
+    }
+    out
+}
+
+/// Every channel of every row looks at the same channel of the rows around it.
+priv fn Part.neighbours(mut p: Part, file: [u8], l: Linear, s: Steps, edges: [f32], width: u64) {
+    let rows = p.to - p.from
+    let span = l.w.rows
+    let reach = span / 2
+    quantize(edges[0..reach * width], s, mut p.q.view_of_mut())
+    quantize(p.h[0..rows * width], s, mut p.q.slice_mut(reach * width, (reach + rows) * width))
+    quantize(edges[reach * width..], s, mut p.q.slice_mut((reach + rows) * width, (reach * 2 + rows) * width))
+    let taps = taps_of(file, l)
+    for r in 0..rows {
+        for i in 0..width { p.whole[r * width + i] = 0i32 }
+        for k in 0..span { add_wide(p.q[(r + k) * width..(r + k + 1) * width], taps[k * width..(k + 1) * width], mut p.whole.slice_mut(r * width, (r + 1) * width)) }
+    }
+    to_floats(p.whole[0..rows * width], s.scale * l.w.scale, l.bias.view_of(), mut p.h.view_of_mut())
+    bend(mut p.h.slice_mut(0, rows * width))
+    p.range = range_of(p.h[0..rows * width])
+}
+
+/// `sums[c] = sums[c] + xs[c] * by[c]`.
+@overflow(wrap)
+priv fn add_wide(xs: [i16], by: [i32], mut sums: [i32]) {
+    let c: u64 = 0
+    while c + 8 <= xs.len() {
+        let b: [i16] = xs[c..c + 8]
+        let v = std.simd.i32x8.from_array([b[0].to_i32(), b[1].to_i32(), b[2].to_i32(), b[3].to_i32(), b[4].to_i32(), b[5].to_i32(), b[6].to_i32(), b[7].to_i32()])
+        std.simd.i32x8.store_slice(std.simd.i32x8.load_slice(sums, c) + v * std.simd.i32x8.load_slice(by, c), mut sums, c)
+        c = c + 8
+    }
+}

@@ -1,0 +1,84 @@
+/// Reads sound: 16-bit mono WAV as it is, anything else through ffmpeg first.
+namespace recognizer
+
+pub struct Wave { pub samples: Vec<f32>, pub rate: u64 }
+
+priv fn two(d: [u8], at: u64) -> u64 { d[at].to_u64() | d[at + 1].to_u64() << 8 }
+priv fn four(d: [u8], at: u64) -> u64 { two(d, at) | two(d, at + 2) << 16 }
+
+/// Whether these are the first bytes of a WAV file of one channel of 16-bit numbers.
+pub fn is_plain_wave(d: [u8]) -> bool {
+    d.len() >= 36 && d[0..4] == b"RIFF" && d[8..16] == b"WAVEfmt " && two(d, 20) == 1 && two(d, 22) == 1 && two(d, 34) == 16
+}
+
+/// The samples of a plain WAV file. A header that promises more than the file holds, as ffmpeg writes to a pipe, means
+/// up to the end of the file.
+pub fn parse_wave(d: [u8], path: str) -> Wave fails { Wrong } {
+    if !is_plain_wave(d) { fail wrong("Could not read $path: it is not a WAV file.") }
+    let rate = four(d, 24)
+    if rate == 0 { fail wrong("Could not read $path: it has no sample rate.") }
+    let at: u64 = 12
+    while at + 8 <= d.len() {
+        let size = four(d, at + 4)
+        if d[at..at + 4] == b"data" {
+            let count = std.num.min(size, d.len() - at - 8) / 2
+            let samples = Vec.with_capacity<f32>(count)
+            for i in 0..count {
+                let raw = two(d, at + 8 + i * 2).to_i64()
+                samples.push((if raw > 32767i64 { raw - 65536i64 } else { raw }).to_f32() / 32768.0f32)
+            }
+            return Wave { samples: move samples, rate }
+        }
+        at = at + 8 + size + size % 2
+    }
+    fail wrong("Could not read $path: it holds no sound.")
+}
+
+/// The largest number that divides both.
+priv fn common(a: u64, b: u64) -> u64 { if b == 0 { a } else { common(b, a % b) } }
+
+/// Changes the sample rate to 16 kHz, the way Kaldi and sherpa-onnx do: every new sample is a weighted mean of the old
+/// ones around it, which also takes out what is too high to keep.
+pub fn to_16000(xs: [f32], rate: u64) -> Vec<f32> {
+    if rate == 16000 { return xs.to_vec() }
+    let from = rate.to_f64()
+    let to = 16000.0f64
+    let cutoff = 0.99f64 * 0.5f64 * (if from < to { from } else { to })
+    let reach = 6.0f64 / (2.0f64 * cutoff)
+    let turn = 6.283185307179586f64
+    let base = common(rate, 16000)
+    let unit_in = rate / base
+    let unit_out = 16000u64 / base
+    // The weights repeat after `unit_out` new samples.
+    let firsts: Vec<i64> = []
+    let weights: Vec<Vec<f32>> = []
+    for i in 0..unit_out {
+        let t = i.to_f64() / to
+        let low = ((t - reach) * from).ceil().to_i64()
+        let high = ((t + reach) * from).floor().to_i64()
+        let by: Vec<f32> = []
+        for k in low..high + 1i64 {
+            // In 32 bits where Kaldi has 32 bits.
+            let d = (k.to_f64() / from - t).to_f32().to_f64()
+            let window = (if d.abs() < reach { 0.5f64 * (1.0f64 + std.f64.cos(turn * cutoff / 6.0f64 * d)) } else { 0.0f64 }).to_f32()
+            let filter = (if d != 0.0f64 { std.f64.sin(turn * cutoff * d) / (turn / 2.0f64 * d) } else { 2.0f64 * cutoff }).to_f32()
+            by.push(filter * window / from.to_f32())
+        }
+        firsts.push(low)
+        weights.push(move by)
+    }
+    // Every new sample whose moment lies before the end of the old ones.
+    let count = (xs.len() * 16000 + rate - 1) / rate
+    let out = Vec.with_capacity<f32>(count)
+    for i in 0..count {
+        let first = firsts[i % unit_out] + (i / unit_out * unit_in).to_i64()
+        let sum = 0.0f32
+        let by = weights[i % unit_out]
+        for k in 0..by.len() {
+            let at = first + k.to_i64()
+            if at >= 0i64 && at < xs.len().to_i64() { sum = sum + by[k] * xs[at.to_u64()] }
+        }
+        out.push(sum)
+    }
+    out
+}

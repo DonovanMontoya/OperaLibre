@@ -1,0 +1,243 @@
+/// Fetches speech models. Every file is known beforehand by its size and SHA-256, so it does not matter who sends it: a
+/// wrong one is never used. What came of a file waits as `<name>.part` and only a whole and right one gets its name.
+namespace recognizer
+
+/// The system's `struct statvfs` on 64-bit Linux.
+@repr(C)
+pub struct VolumeStat { bsize: u64, frsize: u64, blocks: u64, bfree: u64, bavail: u64, files: u64, ffree: u64, favail: u64, fsid: u64, flag: u64, namemax: u64, a: u64, b: u64, c: u64 }
+
+/// A download that did not come to its end, with nothing wrong in what came so far: the part stays. `again` when it is
+/// worth trying at once.
+priv struct Cut { why: str, again: bool }
+
+/// How many times in a row a download may break off without getting any further.
+priv const TRIES: u64 = 4
+/// The archive of the small model is 137 MB. Only the files in it are known, so this ends one that never does.
+priv const MOST_ARCHIVE: u64 = 209715200
+/// Room left over on the disk for everybody else.
+priv const SPARE: u64 = 67108864
+priv const BLOCK: u64 = 1048576
+
+/// Fetches what is missing of a model into `<root>/<id>` and gives that folder.
+pub fn fetch_model(id: str, root: str) -> str needs { Host, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } fails { Wrong } {
+    let files = files_of(id)
+    if files.len() == 0 { fail wrong("Unknown speech model: $id") }
+    let folder = "$root/$id"
+    if (try std.sys.Fs.make_dir_all(folder)) is .Err(e) { fail wrong("Could not make $folder: ${e.kind.message()}") }
+    // One process at a time. The lock is on the folder itself and goes with the process, however that ends.
+    let door = match move (try std.sys.Fs.open(folder, .Read)) { .Ok(f) => move f, .Err(e) => fail wrong("Could not open $folder: ${e.kind.message()}") }
+    defer std.sys.close_quiet(move door)
+    if (try std.sys.Fs.lock(door, .Exclusive)) is .Err(e) { fail wrong("Could not lock $folder: ${e.kind.message()}") }
+    provide { http.DnsLookup, http.tls.Live } {
+        let base = base_of(id)
+        if base == "" { from_archive(files, folder)? }
+        else { for f in files { if size_at("$folder/${f.0}") != .Some(f.1) { fetch_file("$base${f.0}", "$folder/${f.0}", f.1, f.2)? } } }
+    }
+    let _ = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(folder))
+    folder
+}
+
+/// The size of the ordinary file at `path`.
+pub fn size_at(path: str) -> Option<u64> needs { std.sys.Fs } {
+    let s: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    if s is .Some(x) { if x.kind is .File { return .Some(x.len) } }
+    .None
+}
+
+/// Whether `more` bytes fit beside `path`. A disk that does not say counts as large enough.
+priv fn has_room(path: str, more: u64) -> bool needs { Host } {
+    let s = VolumeStat { bsize: 0, frsize: 0, blocks: 0, bfree: 0, bavail: 0, files: 0, ffree: 0, favail: 0, fsid: 0, flag: 0, namemax: 0, a: 0, b: 0, c: 0 }
+    try {
+        provide { std.mem.Arena } { let _ = Host.statvfs(std.ffi.CStr.from_str(path)?, mut s)? }
+        s.bavail >= (more + SPARE) / std.num.max(s.frsize, 1u64)
+    } catch { _ => true }
+}
+priv fn no_room(folder: str, size: u64) -> Wrong { wrong("There is not enough free space in $folder for a file of ${(size + 999999) / 1000000} MB.") }
+
+/// Fetches one file, going on where an earlier try stopped.
+priv fn fetch_file(url: str, place: str, size: u64, sha256: str) needs { Host, http.Tls, http.HostLookup, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Wrong } {
+    let part = "$place.part"
+    let resumed = (size_at(part) ?? 0) > 0
+    try { fetch_part(url, part, size, sha256)? } catch { Wrong { why } => {
+        // A part that an older try left spoiled must not spoil this one too.
+        if !resumed || size_at(part) is .Some(_) { fail wrong(why) }
+        fetch_part(url, part, size, sha256)?
+    } }
+    if (try std.sys.Fs.rename(part, place)) is .Err(e) { fail wrong("Could not write $place: ${e.kind.message()}") }
+}
+
+/// Fills `part` until it is the whole and right file. A part that can still be of use stays when this fails; one that
+/// is wrong or for which the disk has no room goes.
+priv fn fetch_part(url: str, part: str, size: u64, sha256: str) needs { Host, http.Tls, http.HostLookup, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Wrong } {
+    let fd = match move (try std.sys.Fs.open(part, .ReadWriteCreateNoFollow)) { .Ok(f) => move f, .Err(e) => fail wrong("Could not write $part: ${e.kind.message()}") }
+    defer std.sys.close_quiet(move fd)
+    try {
+        let have = try { std.sys.Fs.size(fd)? } catch { _ => 0u64 }
+        if have > size { empty(fd, part)?; have = 0 }
+        if !has_room(std.path.parent(part) ?? "/", size - have) { fail no_room(std.path.parent(part) ?? "/", size) }
+        let farthest = have
+        let failed: u64 = 0
+        while have < size {
+            let cut: Option<Cut> = try { take(url, fd, part, size, mut have)?; .None } catch { Cut { why, again } => .Some(Cut { why, again }), Wrong { why } => fail wrong(why) }
+            let .Some(c) = cut else { continue }
+            if have > farthest { farthest = have; failed = 0 }
+            failed = failed + 1
+            if !c.again || failed >= TRIES { fail Cut { why: c.why.clone(), again: false } }
+            std.sys.Clock.sleep(std.time.seconds(failed.to_i64()))
+        }
+        if hash_of(fd, size, part)? != sha256 { fail wrong("$url does not match its pinned SHA-256.") }
+        // The size alone tells later that a file is whole, so its bytes must be on the disk before its name is.
+        if (try std.sys.Fs.sync(fd, .Ordered)) is .Err(e) { fail cannot_write(part, e.kind) }
+    } catch {
+        Cut { why, .. } => fail wrong(why),
+        Wrong { why } => { let _ = try std.sys.Fs.remove(part); fail wrong(why) }
+    }
+}
+
+priv fn cannot_write(path: str, kind: std.sys.IoKind) -> Wrong { wrong("Could not write $path: ${kind.message()}") }
+priv fn empty(fd: std.os.Fd, part: str) needs { std.sys.Fs } fails { Wrong } { if (try std.sys.Fs.truncate(fd, 0)) is .Err(e) { fail cannot_write(part, e.kind) } }
+
+/// One request for what is missing after `have`, which grows with what is written.
+priv fn take(url: str, fd: std.os.Fd, part: str, size: u64, mut have: u64) needs { http.Tls, http.HostLookup, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Wrong, Cut } {
+    let stream = open_address(url, have)?
+    defer http.HttpStream.close(move stream)
+    receive(mut stream, url, fd, part, size, mut have)?
+}
+
+priv fn receive(mut stream: http.HttpStream, url: str, fd: std.os.Fd, part: str, size: u64, mut have: u64) needs { http.Tls, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Wrong, Cut } {
+    let status = stream.status()
+    let other = "$url is not the pinned $size bytes."
+    if status == 416 || (status == 206 && (have == 0 || stream.header("content-range") != .Some("bytes $have-${size - 1}/$size"))) {
+        // This server does not go on where it was asked to. From the beginning, then.
+        empty(fd, part)?
+        have = 0
+        fail Cut { why: other, again: true }
+    }
+    let coming = if status == 206 { size - have } else { size }
+    if stream.header("content-length") is .Some(h) { if h != "$coming" { fail Cut { why: other, again: false } } }
+    if coming == size && have > 0 { empty(fd, part)?; have = 0 }
+    loop {
+        let more = try { stream.next_chunk()? } catch { _ => fail Cut { why: "$url was cut off after $have of $size bytes.", again: true } }
+        let .Some(c) = more else { break }
+        if c.len() > size - have { fail wrong("$url is larger than the pinned $size bytes.") }
+        let done: u64 = 0
+        while done < c.len() {
+            match (try std.sys.Fs.write_at(fd, have, c[done..])) { .Ok(n) => { done = done + n; have = have + n }, .Err(e) => fail cannot_write(part, e.kind) }
+        }
+    }
+    if have != size { fail wrong(other) }
+}
+
+/// Opens an address, going where it leads, and gives the first answer that has a file in it. Every step has to be HTTPS.
+/// Says nothing about this server but where in the file to begin.
+priv fn open_address(url: str, from: u64) -> http.HttpStream needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Cut } {
+    let address = url.clone()
+    for _ in 0..10u64 {
+        let r = http.ClientRequest.get(address)
+        r = try { http.ClientRequest.with_header(move r, "accept-encoding", "identity")? } catch { _ => fail Cut { why: "$url was not served.", again: false } }
+        if from > 0 { r = try { http.ClientRequest.with_header(move r, "range", "bytes=$from-")? } catch { _ => fail Cut { why: "$url was not served.", again: false } } }
+        // No end to the whole: 2.5 GB may take hours. A minute without a byte ends it.
+        r = http.ClientRequest.with_timeout(move r, http.ClientTimeout { connect_ms: 20000, headers_ms: 60000, total_ms: 0, idle_ms: 60000 })
+        let stream = try { http.HttpStream.open(r, http.StreamConfig {})? } catch {
+            http.ClientError.Request { kind, .. } => match kind {
+                .Tls { .. } => fail Cut { why: "$url could not be reached safely: the server's certificate was not accepted.", again: false },
+                _ => fail Cut { why: "$url could not be reached. Check this server's internet connection.", again: true },
+            },
+            _ => fail Cut { why: "$url was not served.", again: true },
+        }
+        let status = stream.status()
+        if status == 200 || status == 206 || status == 416 && from > 0 { return move stream }
+        let next = stream.header("location")
+        http.HttpStream.close(move stream)
+        if !http.is_redirect(status) {
+            fail Cut { why: "$url ${refusal(status)}.", again: status >= 500 }
+        }
+        address = try { http.url_text(http.resolve_location(http.parse_url(address)?, next ?? "")?) } catch { _ => fail Cut { why: "$url was sent on to an address that is not one.", again: false } }
+        if !address.starts_with("https://") { fail Cut { why: "$url was sent on to an address that is not HTTPS.", again: false } }
+    }
+    fail Cut { why: "$url was sent on too many times.", again: false }
+}
+
+/// Why a file was not served, in words of our own: a plan's notes are shown to the owner, and nothing a server sent
+/// belongs in them.
+priv fn refusal(status: u16) -> str {
+    if status == 404 { "was not found" }
+    else if status == 401 || status == 403 { "was refused" }
+    else if status == 429 { "was refused for asking too often" }
+    else if status >= 500 { "failed on its server" }
+    else { "was not served" }
+}
+
+/// The SHA-256 of the first `size` bytes.
+priv fn hash_of(fd: std.os.Fd, size: u64, path: str) -> str needs { std.sys.Fs } fails { Wrong } {
+    let sum = std.crypto.Sha256.new()
+    let at: u64 = 0
+    let some = std.bytes.Bytes.new()
+    while at < size {
+        some.clear()
+        let n = match (try std.sys.Fs.read_at(fd, at, std.num.min(BLOCK, size - at), mut some)) { .Ok(n) => n, .Err(e) => fail wrong("Could not read $path: ${e.kind.message()}") }
+        if n == 0 { fail wrong("Could not read $path: it became shorter.") }
+        sum.update(some.view_of())
+        at = at + n
+    }
+    let hex = ""
+    for b in sum.finish() { std.text.push_hex_u64(mut hex, b.to_u64(), 2) }
+    hex
+}
+
+/// Whether the ordinary file at `path` is the one with this size and hash.
+pub fn is_pinned(path: str, size: u64, sha256: str) -> bool needs { std.sys.Fs } {
+    if size_at(path) != .Some(size) { return false }
+    let fd = match move (try std.sys.Fs.open(path, .Read)) { .Ok(f) => move f, .Err(_) => return false }
+    defer std.sys.close_quiet(move fd)
+    let sum: Option<str> = try hash_of(fd, size, path)
+    sum == .Some(sha256.clone())
+}
+
+/// The small model is published as an archive only. The system's `tar` takes the files out, as today. This serves
+/// packaging and checkouts: an installed add-on has them.
+priv fn from_archive(files: Vec<(str, u64, str)>, folder: str) needs { Host, http.Tls, http.HostLookup, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Wrong } {
+    let missing = false
+    for f in files { if size_at("$folder/${f.0}") != .Some(f.1) { missing = true } }
+    if !missing { return }
+    // Under the lock nobody else is here, so what is left was left by a process that was stopped.
+    let scratch = "$folder/.fetch"
+    let _ = try std.sys.Fs.remove_tree(scratch)
+    if (try std.sys.Fs.make_dir_all(scratch)) is .Err(e) { fail wrong("Could not make $scratch: ${e.kind.message()}") }
+    defer { let _ = try std.sys.Fs.remove_tree(scratch) }
+    if !has_room(folder, MOST_ARCHIVE * 2) { fail no_room(folder, MOST_ARCHIVE * 2) }
+    let url = "$ARCHIVE.tar.bz2"
+    let archive = "$scratch/model.tar.bz2"
+    try { take_archive(url, archive)? } catch { Cut { why, .. } => fail wrong(why), _ => ? }
+    let root = ARCHIVE[(ARCHIVE.rfind("/") ?? 0) + 1..]
+    let c = std.sys.command("tar")
+    for a in ["--no-same-owner", "-xjf", archive.clone(), "-C", scratch.clone(), "--wildcards"] { std.sys.arg(mut c, a) }
+    // The names in it begin with "./" today; with or without, they come out in the same place.
+    for f in files { std.sys.arg(mut c, "*$root/${f.0}") }
+    let out = try { std.sys.Process.run_status(c)? } catch { std.sys.IoError { kind, .. } => fail wrong("Could not unpack $url: tar did not run: ${kind.message()}") }
+    if !(out.status == std.sys.Exit.Code { code: 0 }) { fail wrong("Could not unpack $url: ${out.stderr}") }
+    for f in files {
+        let from = "$scratch/$root/${f.0}"
+        let s: Option<std.sys.Stat> = try std.sys.Fs.stat(from)
+        let plain = if s is .Some(x) { x.kind is .File } else { false }
+        if !plain || !is_pinned(from, f.1, f.2) { fail wrong("$url does not have the pinned ${f.0} in it.") }
+        if (try std.sys.Fs.rename(from, "$folder/${f.0}")) is .Err(e) { fail cannot_write("$folder/${f.0}", e.kind) }
+    }
+}
+
+priv fn take_archive(url: str, file: str) needs { http.Tls, http.HostLookup, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Wrong, Cut } {
+    let fd = match move (try std.sys.Fs.open(file, .CreateNew)) { .Ok(f) => move f, .Err(e) => fail cannot_write(file, e.kind) }
+    defer std.sys.close_quiet(move fd)
+    let stream = open_address(url, 0)?
+    let why: Option<str> = .None
+    let have: u64 = 0
+    while why is .None {
+        let more = try { stream.next_chunk()? } catch { _ => { why = .Some("$url was cut off."); .None } }
+        let .Some(c) = more else { break }
+        have = have + c.len()
+        if have > MOST_ARCHIVE { why = .Some("$url is larger than it can be.") }
+        else if (try std.sys.Fs.write_all(fd, c.view_of())) is .Err(e) { why = .Some(cannot_write(file, e.kind).why) }
+    }
+    http.HttpStream.close(move stream)
+    if why is .Some(w) { fail wrong(w) }
+}

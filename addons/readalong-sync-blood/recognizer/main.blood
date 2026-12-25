@@ -1,0 +1,295 @@
+/// The read-along add-on's speech recogniser, in the place of `recognize.mjs`: the same commands, replies and files.
+///
+///   recognizer plan <output.json> [--language=en] [--gpu]
+///   recognizer serve --model=<id> [--idle=<seconds>]
+///   recognizer transcribe <audio> <output.json> --model=<id>
+///   recognizer align <audio> <text.txt> <output.json> [--language=en]
+///   recognizer transcribe <audio> <output.json> --engine=whisper --whisper.model=<id> [--language=en]
+///   recognizer detect-speech-language <audio> <output.json>
+///   recognizer fetch <id> <directory>
+///   recognizer verify <id> <directory>
+///   recognizer probe <id> [--once]
+///   recognizer check
+namespace recognizer
+
+pub shareable extern service Host {
+    fn poll(mut waits: [u64], milliseconds: i32) -> i32 fails { std.os.Errno } = "poll"
+    fn read(fd: i32, mut into: [u8]) -> i64 fails { std.os.Errno } = "read"
+    fn statvfs(path: std.ffi.CStr, mut out: VolumeStat) -> i32 fails { std.os.Errno } = "statvfs"
+    fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, replace: i32) -> i32 = "setenv"
+}
+
+priv const USAGE: str = "Usage: recognizer plan <output.json> [--language=en] [--gpu] | serve --model=<id> [--idle=<seconds>] | transcribe <audio> <output.json> --model=<id> | align <audio> <text> <output.json> [--language=en] | transcribe <audio> <output.json> --engine=whisper --whisper.model=<id> [--language=en] | detect-speech-language <audio> <output.json> | fetch <id> <directory> | verify <id> <directory> | probe <id> [--once] | check"
+/// What a reply line starts with, so that the server finds it among other lines.
+priv const REPLY: str = "@operalibre-recognizer "
+/// A recogniser with no work leaves after this long, so that a model does not stay in memory for nothing.
+priv const IDLE_SECONDS: f64 = 180.0f64
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } {
+    let args: Vec<str> = []
+    while std.sys.Env.arg(args.len()) is .Some(a) { args.push(a.clone()) }
+    // Where this program is the add-on's whole command line, the servers put the path of the recogniser's script first.
+    if args.len() > 1 { if args[0].contains("/") { let _ = args.try_remove(0) } }
+    let m = provide { std.os.Libc } { machine() }
+    // The pool of threads takes its size from here when it starts.
+    provide { Host } { let _ = Host.setenv(c"BLOOD_THREADS", if m.threads == 1 { c"1" } else if m.threads == 2 { c"2" } else if m.threads == 3 { c"3" } else { c"4" }, 1i32) }
+    provide { Host, std.os.Libc, std.tasks.PoolTasks } {
+        try { run(args, m)?; 0 } catch { Wrong { why } => { std.sys.Stdio.eprintln(why); 1 } }
+    }
+}
+
+/// The value of `--name=value`.
+priv fn option(args: Vec<str>, name: str) -> Option<str> {
+    for a in args { if after(a, "--$name=") is .Some(v) { return .Some(v) } }
+    .None
+}
+priv fn flag(args: Vec<str>, name: str) -> bool { for a in args { if a == name { return true } }; false }
+
+priv fn run(args: Vec<str>, m: Machine) needs { Host, std.os.Libc, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } fails { Wrong } {
+    let named: Vec<str> = []
+    for i in 1..args.len() { if !args[i].starts_with("--") { named.push(args[i].clone()) } }
+    let command = if args.len() > 0 { args[0].clone() } else { "" }
+    let model = option(args, "model") ?? ""
+    provide { Hands(m.threads) } {
+        if command == "plan" && named.len() == 1 { let text = plan(option(args, "language") ?? "", flag(args, "--gpu"), m); save(named[0], text)? }
+        else if command == "serve" && named.len() == 0 && model != "" {
+            let asked: Option<f64> = if option(args, "idle") is .Some(t) { try std.num.parse_f64(t) } else { .None }
+            let idle = if asked is .Some(s) { if s > 0.0f64 { s } else { IDLE_SECONDS } } else { IDLE_SECONDS }
+            let _ = with_model(model, ensure_model(model)?.0, .Serve { idle }, m)?
+        }
+        else if command == "align" { align(named, option(args, "language") ?? "", m)? }
+        else if command == "detect-speech-language" && named.len() == 2 { name_language(named[0], named[1])? }
+        else if command == "transcribe" && named.len() == 2 && option(args, "engine") == .Some("whisper") { write_down(named[0], named[1], option(args, "whisper.model") ?? "tiny", option(args, "language") ?? "")? }
+        else if command == "transcribe" && named.len() == 2 && model != "" { let _ = with_model(model, ensure_model(model)?.0, .Once { audio: named[0].clone(), output: named[1].clone() }, m)? }
+        else if command == "probe" && named.len() == 1 {
+            if (option(args, "provider") ?? "cpu") != "cpu" { fail wrong("This recognizer runs on the processor only.") }
+            let .Some(folder) = find_model(named[0]) else { fail wrong("${named[0]} is not installed.") }
+            let _ = with_model(named[0], folder, .Probe { once: flag(args, "--once") }, m)?
+        }
+        else if command == "verify" && named.len() == 2 {
+            known_model(named[0])?
+            for f in files_of(named[0]) { if !is_pinned("${named[1]}/${named[0]}/${f.0}", f.1, f.2) { fail wrong("${named[1]}/${named[0]}/${f.0} is not the pinned file.") } }
+        }
+        else if command == "check" {
+            let .Some(folder) = find_model(FAST) else { fail wrong("$FAST is not installed beside the recognizer.") }
+            let _ = with_model(FAST, folder, .Check, m)?
+        }
+        else if command == "fetch" && named.len() == 2 { known_model(named[0])?; let _ = fetch_model(named[0], named[1])? }
+        else { fail wrong(USAGE) }
+    }
+}
+
+priv enum Job { Serve { idle: f64 }, Once { audio: str, output: str }, Probe { once: bool }, Check, Measure }
+
+/// Maps a model file. Its weights are read where they lie; the system may drop their pages when memory is short.
+priv fn map_file(path: str) -> std.ReadMap needs { std.sys.Fs } fails { Wrong } {
+    try { std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))? } catch { std.sys.IoError { kind, .. } => fail wrong("Could not read $path: ${kind.message()}") }
+}
+
+/// Joins the model in `folder`. Its encoder's file stays mapped for as long as it listens, the others are read here.
+priv fn open_model(folder: str, encoder: [u8]) -> Model needs { std.tasks.Tasks, std.sys.Fs } fails { Wrong } {
+    let tokens = try { std.sys.Fs.read_text("$folder/tokens.txt")? } catch { _ => fail wrong("Could not read $folder/tokens.txt.") }
+    let decoder = map_file("$folder/decoder.int8.onnx")?
+    defer { let _ = try decoder.close() }
+    let joiner = map_file("$folder/joiner.int8.onnx")?
+    defer { let _ = try joiner.close() }
+    Model.join(encoder, decoder.view_of(), joiner.view_of(), tokens)?
+}
+
+/// Opens a model, does `job` with it, and gives the measured speed when that was the job.
+priv fn with_model(id: str, folder: str, job: Job, m: Machine) -> f64 needs { Host, Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let encoder = map_file("$folder/encoder.int8.onnx")?
+    defer { let _ = try encoder.close() }
+    let model = open_model(folder, encoder.view_of())?
+    let file = encoder.view_of()
+    match job {
+        .Serve { idle } => serve(model, file, id, idle, m),
+        .Once { audio, output } => { let kept = Kept.none(); let shelf = Shelf.new(false); transcribe(model, file, id, audio, output, m, mut kept, mut shelf)? }
+        .Probe { once } => {
+            let line = std.bytes.Bytes.new()
+            line.push_str("{\"speed\":${speed_of(model, file, once).round().to_u64()}}\n")
+            let _ = try std.sys.Stdio.write_out(line)
+        }
+        .Check => { let kept = Kept.none(); let silence = Vec.filled<f32>(16000, 0.0f32); let _ = hear_all(silence.view_of(), 16000, 30, 0.0f64) { (xs: [f32], rate: u64) -> Vec<Word> => model.words(file, xs, rate, mut kept) } }
+        .Measure => { return speed_of(model, file, false) }
+    }
+    0.0f64
+}
+
+/// Gives a text its times. English is heard by the Parakeet model, every other language by Whisper, when that is there.
+priv fn align(named: Vec<str>, language: str, m: Machine) needs { Host, Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Dns, std.sys.TlsRoots } fails { Wrong } {
+    if named.len() != 3 { fail wrong(USAGE) }
+    let text = try { std.sys.Fs.read_text(named[1])? } catch { _ => fail wrong("Could not read ${named[1]}.") }
+    if text.len() > LONGEST_TEXT { fail wrong("${named[1]} is too long to be the text of one recording.") }
+    let script = read_script(text)
+    let given: Option<u64> = if language != "" { .Some(language_number(language)?) } else if script.words.len() == 0 || is_english(text, script) == .Some(true) { .Some(0) } else { .None }
+    let wave = read_sound(named[0])?
+    let sound = to_16000(wave.samples.view_of(), wave.rate)
+    let spoken_in = given ?? likeliest(sound.view_of())?
+    let trusted = spoken_in == 0 && (find_model(FAST) is .Some(_))
+    let lately: Option<Vec<Word>> = if trusted && wave.rate == 16000 { heard_lately(named[0], sound.view_of(), m.piece_seconds) } else { .None }
+    let words: Vec<Word> = if script.words.len() == 0 { [] } else if trusted { if lately is .Some(ready) { ready } else { hear_english(sound.view_of(), m)? } } else { hear_other(sound.view_of(), spoken_in)? }
+    save(named[2], text_timeline(text, script, place(text, script, words, trusted, sound.view_of(), Ears.new(80))).view_of())?
+}
+
+/// The words of a recording at 16 kHz, from the Parakeet model.
+priv fn hear_english(sound: [f32], m: Machine) -> Vec<Word> needs { Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Wrong } {
+    let folder = need_model(FAST)?
+    let encoder = map_file("$folder/encoder.int8.onnx")?
+    defer { let _ = try encoder.close() }
+    let model = open_model(folder, encoder.view_of())?
+    let file = encoder.view_of()
+    let kept = Kept.none()
+    let out: Vec<Word> = []
+    let pieces = hear_all(sound, 16000, m.piece_seconds, late_of(FAST)) { (xs: [f32], rate: u64) -> Vec<Word> => model.words(file, xs, rate, mut kept) }
+    for p in pieces { for w in p { out.push(Word { text: w.text.clone(), start: w.start, end: w.end }) } }
+    out
+}
+
+/// The same from Whisper: the better of the two models the server uses, or the other if only that is here.
+priv fn hear_other(sound: [f32], language: u64) -> Vec<Word> needs { Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, Host, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } fails { Wrong } {
+    let path = find_whisper("base")? ?? (find_whisper("tiny")? ?? need_whisper("base")?)
+    let file = map_file(path)?
+    defer { let _ = try file.close() }
+    let (_, words) = Whisper.read(file.view_of())?.write_down(file.view_of(), sound, language)?
+    words
+}
+
+/// The language someone most likely speaks. English when there is no sound to tell from.
+priv fn likeliest(sound: [f32]) -> u64 needs { Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, Host, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } fails { Wrong } {
+    let all = languages_of(sound)?
+    if all.len() > 0 { all[0].0 } else { 0 }
+}
+/// Several times the longest book.
+priv const LONGEST_TEXT: u64 = 40_000_000
+
+/// How likely each language is to be the one spoken.
+priv fn languages_of(sound: [f32]) -> Vec<(u64, f64)> needs { Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, Host, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } fails { Wrong } {
+    let file = map_file(need_whisper("tiny")?)?
+    defer { let _ = try file.close() }
+    Whisper.read(file.view_of())?.languages(file.view_of(), sound)?
+}
+
+/// `detect-speech-language`: how likely each language is, as echogarden writes it.
+priv fn name_language(audio: str, output: str) needs { Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, Host, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Dns, std.sys.TlsRoots } fails { Wrong } {
+    let wave = read_sound(audio)?
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for l in languages_of(to_16000(wave.samples.view_of(), wave.rate).view_of())? {
+        if out.len() > 1 { out.push_str(",") }
+        out.push_str("{\"language\":\"${LANGUAGES[l.0].0}\",\"languageName\":\"${LANGUAGES[l.0].1}\",\"probability\":${l.1}}")
+    }
+    out.push_str("]")
+    save(output, out.view_of())?
+}
+
+/// `transcribe --engine=whisper`.
+priv fn write_down(audio: str, output: str, id: str, language: str) needs { Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, Host, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Dns, std.sys.TlsRoots } fails { Wrong } {
+    let given: Option<u64> = if language == "" { .None } else { .Some(language_number(language)?) }
+    let path = need_whisper(id)?
+    let wave = read_sound(audio)?
+    let sound = to_16000(wave.samples.view_of(), wave.rate)
+    let spoken_in = given ?? likeliest(sound.view_of())?
+    if id.ends_with(".en") && spoken_in != 0 { fail wrong("The model '$id' hears English only, and this is ${LANGUAGES[spoken_in].1}.") }
+    let file = map_file(path)?
+    defer { let _ = try file.close() }
+    let (text, words) = Whisper.read(file.view_of())?.write_down(file.view_of(), sound.view_of(), spoken_in)?
+    save(output, heard_timeline(text, words).view_of())?
+}
+
+/// Writes the timeline of one sound file.
+priv fn transcribe(model: Model, file: [u8], id: str, audio: str, output: str, m: Machine, mut kept: Kept, mut shelf: Shelf) needs { Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let wave = read_sound(audio)?
+    let heard = hear_all(wave.samples.view_of(), wave.rate, m.piece_seconds, late_of(id)) { (xs: [f32], rate: u64) -> Vec<Word> => model.words(file, xs, rate, mut kept) }
+    if wave.rate == 16000 { shelf.remember(audio, output, wave.samples.view_of(), m.piece_seconds, heard) }
+    save(output, timeline(heard).view_of())?
+}
+
+/// Writes beside the file first, so that being stopped leaves the old file or the new one and never half of one.
+priv fn save(path: str, data: [u8]) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let part = "$path.${std.sys.Process.pid()}.part"
+    try {
+        {
+            let fd = std.sys.Fs.open(part, std.sys.OpenHow.Truncate)?
+            defer std.sys.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, data)?
+        }
+        std.sys.Fs.rename(part, path)?
+    } catch { std.sys.IoError { kind, .. } => { let _ = try std.sys.Fs.remove(part); fail wrong("Could not write $path: ${kind.message()}") } }
+}
+
+/// The add-on's own ffmpeg, or the system's.
+priv fn ffmpeg_path() -> str needs { std.sys.Fs, std.sys.Process } {
+    let own = own_folder()
+    for p in ["$own/node_modules/ffmpeg-static/ffmpeg", "$own/../node_modules/ffmpeg-static/ffmpeg", "$own/ffmpeg"] {
+        let s: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(p))
+        if s is .Some(_) { return p.clone() }
+    }
+    "ffmpeg"
+}
+
+/// The server sends 16 kHz mono WAV. Anything else goes through ffmpeg first, in a scratch folder.
+priv fn read_sound(path: str) -> Wave needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } fails { Wrong } {
+    {
+        let file = map_file(path)?
+        defer { let _ = try file.close() }
+        if is_plain_wave(file.view_of()) { return parse_wave(file.view_of(), path)? }
+    }
+    let name = std.bytes.Bytes.new()
+    let noise = try { std.sys.Random.bytes(8)? } catch { _ => fail wrong("Could not make a scratch folder.") }
+    for b in noise { name.push_hex(b.to_u64(), 2, std.enc.Case.Lower) }
+    let scratch = "${std.sys.temp_dir()}/operalibre-recognize-${std.text.from_utf8_lossy(name.view_of())}"
+    try { std.sys.Fs.create_dir_mode(scratch, 448u32)? } catch { std.sys.IoError { kind, .. } => fail wrong("Could not make $scratch: ${kind.message()}") }
+    defer { let _ = try std.sys.Fs.remove_tree(scratch) }
+    let converted = "$scratch/audio.wav"
+    let c = std.sys.command(ffmpeg_path())
+    for a in ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", path.clone(), "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", converted.clone()] { std.sys.arg(mut c, a) }
+    let out = try { std.sys.Process.run_status(c)? } catch { std.sys.IoError { kind, .. } => fail wrong("Could not read $path: ffmpeg did not run: ${kind.message()}") }
+    if !(out.status == std.sys.Exit.Code { code: 0 }) { fail wrong("Could not read $path: ${out.stderr}") }
+    let file = map_file(converted)?
+    defer { let _ = try file.close() }
+    parse_wave(file.view_of(), path)?
+}
+
+@derive(std.Json)
+priv struct Request { audio: str, output: str }
+
+/// Answers one request per line of the input. One that fails is answered, and the next is still served. Ends with the
+/// input, or after `idle` seconds without a request.
+priv fn serve(model: Model, file: [u8], id: str, idle: f64, m: Machine) needs { Host, Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random } {
+    let kept = Kept.none()
+    // `align` listens with the small model, so only its words are worth keeping.
+    let shelf = Shelf.new(id == FAST)
+    defer shelf.clear()
+    let waiting = std.bytes.Bytes.new()
+    let some = Vec.filled<u8>(65536, 0u8)
+    let open = true
+    while open || waiting.len() > 0 {
+        let d = waiting.view_of()
+        let end = d.find_byte(0, d.len(), '\n')
+        if end == d.len() && open {
+            // POLLIN on the standard input: descriptor 0 in the low half, the events above it.
+            let waits: [u64; 1] = [1u64 << 32]
+            let limit = std.num.min((idle * 1000.0f64).to_u64(), 2147483647u64).to_i32()
+            let ready = try { Host.poll(mut waits, limit)? } catch { std.os.Errno { code } => if code == std.os.EINTR { -1i32 } else { 0i32 } }
+            if ready == 0 { return }
+            if ready < 0 { continue }
+            let got = try { Host.read(0i32, mut some)? } catch { std.os.Errno { .. } => 0i64 }
+            if got <= 0 { open = false } else { waiting.push_bytes(some[0..got.to_u64()]) }
+            continue
+        }
+        let line = std.text.from_utf8_lossy(d[0..end])
+        waiting.consume(std.num.min(end + 1, waiting.len()))
+        if line.trim() == "" { continue }
+        let why: Option<str> = try { answer(model, file, id, line, m, mut kept, mut shelf)?; .None } catch { Wrong { why } => .Some(why) }
+        let reply = std.bytes.Bytes.new()
+        reply.push_str("\n$REPLY")
+        if why is .Some(w) { reply.push_str("{\"ok\":false,\"error\":${std.json.encode(w)}}\n") } else { reply.push_str("{\"ok\":true}\n") }
+        try { std.sys.Stdio.write_out(reply)? } catch { _ => return }
+    }
+}
+
+priv fn answer(model: Model, file: [u8], id: str, line: str, m: Machine, mut kept: Kept, mut shelf: Shelf) needs { Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let r = try { std.json.decode<Request>(line)? } catch { _ => fail wrong("The request is not one this recognizer knows.") }
+    transcribe(model, file, id, r.audio, r.output, m, mut kept, mut shelf)?
+}
