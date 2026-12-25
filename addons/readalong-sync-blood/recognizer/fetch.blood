@@ -2,10 +2,6 @@
 /// wrong one is never used. What came of a file waits as `<name>.part` and only a whole and right one gets its name.
 namespace recognizer
 
-/// The system's `struct statvfs` on 64-bit Linux.
-@repr(C)
-pub struct VolumeStat { bsize: u64, frsize: u64, blocks: u64, bfree: u64, bavail: u64, files: u64, ffree: u64, favail: u64, fsid: u64, flag: u64, namemax: u64, a: u64, b: u64, c: u64 }
-
 /// A download that did not come to its end, with nothing wrong in what came so far: the part stays. `again` when it is
 /// worth trying at once.
 priv struct Cut { why: str, again: bool }
@@ -25,7 +21,8 @@ pub fn fetch_model(id: str, root: str) -> str needs { Host, std.sys.Fs, std.sys.
     let folder = "$root/$id"
     if (try std.sys.Fs.make_dir_all(folder)) is .Err(e) { fail wrong("Could not make $folder: ${e.kind.message()}") }
     // One process at a time. The lock is on the folder itself and goes with the process, however that ends.
-    let door = match move (try std.sys.Fs.open(folder, .Read)) { .Ok(f) => move f, .Err(e) => fail wrong("Could not open $folder: ${e.kind.message()}") }
+    // Windows locks files only.
+    let door = match move (if std.os.windows() { try std.sys.Fs.open("$folder/.lock", .ReadWriteCreate) } else { try std.sys.Fs.open(folder, .Read) }) { .Ok(f) => move f, .Err(e) => fail wrong("Could not open $folder: ${e.kind.message()}") }
     defer std.sys.close_quiet(move door)
     if (try std.sys.Fs.lock(door, .Exclusive)) is .Err(e) { fail wrong("Could not lock $folder: ${e.kind.message()}") }
     provide { http.DnsLookup, http.tls.Live } {
@@ -45,13 +42,7 @@ pub fn size_at(path: str) -> Option<u64> needs { std.sys.Fs } {
 }
 
 /// Whether `more` bytes fit beside `path`. A disk that does not say counts as large enough.
-priv fn has_room(path: str, more: u64) -> bool needs { Host } {
-    let s = VolumeStat { bsize: 0, frsize: 0, blocks: 0, bfree: 0, bavail: 0, files: 0, ffree: 0, favail: 0, fsid: 0, flag: 0, namemax: 0, a: 0, b: 0, c: 0 }
-    try {
-        provide { std.mem.Arena } { let _ = Host.statvfs(std.ffi.CStr.from_str(path)?, mut s)? }
-        s.bavail >= (more + SPARE) / std.num.max(s.frsize, 1u64)
-    } catch { _ => true }
-}
+priv fn has_room(path: str, more: u64) -> bool needs { Host } { if free_space(path) is .Some(n) { n >= more + SPARE } else { true } }
 priv fn no_room(folder: str, size: u64) -> Wrong { wrong("There is not enough free space in $folder for a file of ${(size + 999999) / 1000000} MB.") }
 
 /// Fetches one file, going on where an earlier try stopped.
@@ -211,7 +202,9 @@ priv fn from_archive(files: Vec<(str, u64, str)>, folder: str) needs { Host, htt
     try { take_archive(url, archive)? } catch { Cut { why, .. } => fail wrong(why), _ => ? }
     let root = ARCHIVE[(ARCHIVE.rfind("/") ?? 0) + 1..]
     let c = std.sys.command("tar")
-    for a in ["--no-same-owner", "-xjf", archive.clone(), "-C", scratch.clone(), "--wildcards"] { std.sys.arg(mut c, a) }
+    for a in ["--no-same-owner", "-xjf", archive.clone(), "-C", scratch.clone()] { std.sys.arg(mut c, a) }
+    // The other `tar`, on Macs and Windows, takes names for patterns anyway.
+    if std.os.linux() { std.sys.arg(mut c, "--wildcards") }
     // The names in it begin with "./" today; with or without, they come out in the same place.
     for f in files { std.sys.arg(mut c, "*$root/${f.0}") }
     let out = try { std.sys.Process.run_status(c)? } catch { std.sys.IoError { kind, .. } => fail wrong("Could not unpack $url: tar did not run: ${kind.message()}") }

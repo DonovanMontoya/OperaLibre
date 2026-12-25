@@ -89,8 +89,19 @@ are unsure, at worst 43 of 66 words the same in French; over 18 runs both find 3
 
 ## Where the reference is still better
 
-- It runs on processors without AVX2, on ARM, on Macs and on Windows. This program needs Linux on x64 with AVX2.
+- **On x64 without AVX2** this program takes seven times as long as with it, about 33 s for 222 s of speech on this laptop. The package has two
+  builds for that and starts the right one. ONNX Runtime has code for such processors.
 - It can use a graphics card. Whisper `small` was never tried here.
+
+## Other systems
+
+Since 2026-12-25 it also runs on Windows, Macs and Linux on ARM; until then nobody had tried. `.github/workflows/blood-readalong.yml` fetches the
+models there, lets it hear 26 recordings, line up four and use Whisper, and compares all 2,952 words and their times with Linux on x64.
+What differs between the systems is in `recognizer/system.blood`.
+
+**It was meant to use four threads and used all there are,** since Blood reads that limit before the program can set it: 25 s of processor time
+instead of 13 for 222 s of speech, only a second sooner, while somebody may be listening. It starts itself once more with the limit now.
+Measurements from before that date were made with all of them unless they say otherwise.
 
 ## Not tested well, or not at all
 

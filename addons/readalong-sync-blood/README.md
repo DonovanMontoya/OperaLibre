@@ -102,6 +102,10 @@ add-on does. Addresses, sizes and SHA-256 are the ones in `recognize.mjs`, in `m
 `tools/package_addon.py` makes it, without Node: the program, ffmpeg with its licence, the small model, notices, `ADDON.json`. It fails when the packaged
 program cannot start or cannot hear. The same files give the same archive, byte for byte. The program needs glibc 2.34 (Debian 12, Ubuntu 22.04).
 
+On x64 the package for Linux and Windows holds two builds: `recognizer`, made with `BLOOD_CPU=generic`, runs everywhere and starts `recognizer-avx2`
+beside it where the processor can run that. Macs need the second only, and ARM only the first. Everything but Linux on x64 is translated there
+(`blood build recognizer --release --emit ir --target ...`) and linked on the system itself by `script/ci/link_blood.py`.
+
 ## Whisper
 echogarden 3.4.0 runs Whisper with whisper.cpp and its GGML files, not with ONNX. Those files are read where echogarden put them
 (`~/.local/share/echogarden/packages`), or from the models folder as `ggml-<id>.bin`; nothing is written there. Kept as they are,

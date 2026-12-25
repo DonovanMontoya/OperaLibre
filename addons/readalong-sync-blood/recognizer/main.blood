@@ -12,13 +12,6 @@
 ///   recognizer check
 namespace recognizer
 
-pub shareable extern service Host {
-    fn poll(mut waits: [u64], milliseconds: i32) -> i32 fails { std.os.Errno } = "poll"
-    fn read(fd: i32, mut into: [u8]) -> i64 fails { std.os.Errno } = "read"
-    fn statvfs(path: std.ffi.CStr, mut out: VolumeStat) -> i32 fails { std.os.Errno } = "statvfs"
-    fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, replace: i32) -> i32 = "setenv"
-}
-
 priv const USAGE: str = "Usage: recognizer plan <output.json> [--language=en] [--gpu] | serve --model=<id> [--idle=<seconds>] | transcribe <audio> <output.json> --model=<id> | align <audio> <text> <output.json> [--language=en] | transcribe <audio> <output.json> --engine=whisper --whisper.model=<id> [--language=en] | detect-speech-language <audio> <output.json> | fetch <id> <directory> | verify <id> <directory> | probe <id> [--once] | check"
 /// What a reply line starts with, so that the server finds it among other lines.
 priv const REPLY: str = "@operalibre-recognizer "
@@ -29,10 +22,9 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Proc
     let args: Vec<str> = []
     while std.sys.Env.arg(args.len()) is .Some(a) { args.push(a.clone()) }
     // Where this program is the add-on's whole command line, the servers put the path of the recogniser's script first.
-    if args.len() > 1 { if args[0].contains("/") { let _ = args.try_remove(0) } }
-    let m = provide { std.os.Libc } { machine() }
-    // The pool of threads takes its size from here when it starts.
-    provide { Host } { let _ = Host.setenv(c"BLOOD_THREADS", if m.threads == 1 { c"1" } else if m.threads == 2 { c"2" } else if m.threads == 3 { c"3" } else { c"4" }, 1i32) }
+    if args.len() > 1 { if args[0].contains("/") || args[0].contains("\\") { let _ = args.try_remove(0) } }
+    let m = provide { Host, std.os.Libc } { machine() }
+    if provide { Host, std.sys.ProcSys } { again_with(m.threads, args) } is .Some(code) { return code }
     provide { Host, std.os.Libc, std.tasks.PoolTasks } {
         try { run(args, m)?; 0 } catch { Wrong { why } => { std.sys.Stdio.eprintln(why); 1 } }
     }
@@ -97,7 +89,7 @@ priv fn open_model(folder: str, encoder: [u8]) -> Model needs { std.tasks.Tasks,
 }
 
 /// Opens a model, does `job` with it, and gives the measured speed when that was the job.
-priv fn with_model(id: str, folder: str, job: Job, m: Machine) -> f64 needs { Host, Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random } fails { Wrong } {
+priv fn with_model(id: str, folder: str, job: Job, m: Machine) -> f64 needs { Host, Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random } fails { Wrong } {
     let encoder = map_file("$folder/encoder.int8.onnx")?
     defer { let _ = try encoder.close() }
     let model = open_model(folder, encoder.view_of())?
@@ -221,7 +213,7 @@ priv fn save(path: str, data: [u8]) needs { std.sys.Fs, std.sys.Process } fails 
 /// The add-on's own ffmpeg, or the system's.
 priv fn ffmpeg_path() -> str needs { std.sys.Fs, std.sys.Process } {
     let own = own_folder()
-    for p in ["$own/node_modules/ffmpeg-static/ffmpeg", "$own/../node_modules/ffmpeg-static/ffmpeg", "$own/ffmpeg"] {
+    for p in ["$own/node_modules/ffmpeg-static/ffmpeg", "$own/../node_modules/ffmpeg-static/ffmpeg", "$own/${program("ffmpeg")}"] {
         let s: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(p))
         if s is .Some(_) { return p.clone() }
     }
@@ -256,26 +248,19 @@ priv struct Request { audio: str, output: str }
 
 /// Answers one request per line of the input. One that fails is answered, and the next is still served. Ends with the
 /// input, or after `idle` seconds without a request.
-priv fn serve(model: Model, file: [u8], id: str, idle: f64, m: Machine) needs { Host, Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random } {
+priv fn serve(model: Model, file: [u8], id: str, idle: f64, m: Machine) needs { Host, Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random } {
     let kept = Kept.none()
     // `align` listens with the small model, so only its words are worth keeping.
     let shelf = Shelf.new(id == FAST)
     defer shelf.clear()
     let waiting = std.bytes.Bytes.new()
-    let some = Vec.filled<u8>(65536, 0u8)
     let open = true
     while open || waiting.len() > 0 {
         let d = waiting.view_of()
         let end = d.find_byte(0, d.len(), '\n')
         if end == d.len() && open {
-            // POLLIN on the standard input: descriptor 0 in the low half, the events above it.
-            let waits: [u64; 1] = [1u64 << 32]
-            let limit = std.num.min((idle * 1000.0f64).to_u64(), 2147483647u64).to_i32()
-            let ready = try { Host.poll(mut waits, limit)? } catch { std.os.Errno { code } => if code == std.os.EINTR { -1i32 } else { 0i32 } }
-            if ready == 0 { return }
-            if ready < 0 { continue }
-            let got = try { Host.read(0i32, mut some)? } catch { std.os.Errno { .. } => 0i64 }
-            if got <= 0 { open = false } else { waiting.push_bytes(some[0..got.to_u64()]) }
+            if !hears_within(idle) { return }
+            if ((try std.sys.Stdio.read_in(mut waiting)).ok() ?? 0u64) == 0 { open = false }
             continue
         }
         let line = std.text.from_utf8_lossy(d[0..end])
