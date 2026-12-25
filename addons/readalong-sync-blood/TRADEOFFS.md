@@ -159,12 +159,12 @@ Windows cannot put another program in the place of a running one, so there two p
 threads. The first puts both in a job, so that the second ends too when the server ends the first.
 
 Both add-ons in turns on GitHub's machines (`tools/race.py`, 683 s of speech, two rounds, starting anew for each recording, 2026-12-25), as many times
-as fast as speech. A second number is another run on another machine:
+as fast as speech. Two numbers are the slowest and the fastest of several runs, each on another machine:
 
 | | This program | Today's |
 |---|---|---|
-| Linux on x64 | 56 to 88 | 21 to 36 |
-| Linux on ARM (Neoverse) | 59 to 61 | 24 to 25 |
+| Linux on x64 | 48 to 88 | 18 to 36 |
+| Linux on ARM (Neoverse) | 59 to 68 | 24 to 25 |
 | Windows on x64 | 45 | 14 |
 | Mac with Apple silicon | 44 | 23 |
 | Mac with Intel | 17 to 18 | 6 |
