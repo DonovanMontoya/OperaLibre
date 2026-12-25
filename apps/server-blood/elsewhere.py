@@ -55,7 +55,7 @@ class Connection(http.client.HTTPConnection):
     def getresponse(self):
         for _ in range(4 if self.port in self.ports else 0):
             try: return super().getresponse()
-            except (ConnectionAbortedError, ConnectionResetError): self.close()
+            except (ConnectionAbortedError, ConnectionResetError): self.close(); print("asked Rust again:", *self.asked[0][:2], flush=True)
             with contextlib.suppress(ConnectionError): super().request(*self.asked[0], **self.asked[1])
         return super().getresponse()
 

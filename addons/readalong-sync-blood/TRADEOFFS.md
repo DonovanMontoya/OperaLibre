@@ -44,7 +44,7 @@ by 30 ms in the middle and by 0.5 s at most.
 | Sentences found | 19 of 19 | 19 of 19 |
 | Error in the middle of the list | 200 ms | 225 ms |
 | Worst error | 300 ms | 840 ms |
-| Time | 3.6 s | 11.1 s |
+| Time | 3.4 and 3.6 s | 10.9 and 10.9 s |
 
 A part of the error is the silence with which the voice begins each sentence. Until 2026-12-25 this table said 50 s for today's add-on. That was the
 test's fault: it installed the add-on as a link, with which `recognize.mjs` does nothing, and the server used Whisper instead.
