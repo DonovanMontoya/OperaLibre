@@ -185,10 +185,6 @@ async function main() {
   if (isBlood && mark[1] !== version) {
     throw new Error(`This Blood server was built as ${mark[1]}, not ${version}. Run apps/server-blood/set_version.sh ${version} and build it again.`);
   }
-  if (kind === "blood" && !platform.startsWith("linux-")) {
-    throw new Error("The Blood server runs only on Linux.");
-  }
-
   await clear();
 
   if (kind === "update") {

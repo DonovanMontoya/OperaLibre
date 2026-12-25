@@ -223,6 +223,7 @@ test("The Blood server is packaged and listed only as server-blood", async () =>
       "--kind", kind, "--platform", platform, "--binary", binary, "--launcher", rust, "--web", web,
       "--output", path.join(fixture, name), "--version", "1.2.3"], { encoding: "utf8" });
     const pack = (folder, name = folder) => execFileSync("tar", ["-C", fixture, "-czf", path.join(assets, `${name}.tar.gz`), folder]);
+    const zip = (folder) => execFileSync("zip", ["-qr", path.join(assets, `${folder}.zip`), folder], { cwd: fixture });
     const list = () => releasePackages({ assets, version: "1.2.3", tag: "1.2.3", repository: "o/r" });
     const own = "operalibre-1.2.3-blood-linux-x64";
     const other = "operalibre-1.2.3-combined-linux-x64";
@@ -230,7 +231,7 @@ test("The Blood server is packaged and listed only as server-blood", async () =>
     const kept = path.join(fixture, "refused");
     await mkdir(kept);
     await writeFile(path.join(kept, "keep"), "");
-    for (const [kind, binary, platform] of [["combined", blood], ["update", blood], ["blood", rust], ["blood", old], ["combined", old], ["blood", blood, "macos-arm64"]]) {
+    for (const [kind, binary, platform] of [["combined", blood], ["update", blood], ["blood", rust], ["blood", old], ["combined", old], ["blood", rust, "windows-x64"]]) {
       assert.equal(stage(kind, binary, "refused", platform).status, 1, `${kind} ${path.basename(binary)}`);
     }
     assert.equal(await readFile(path.join(kept, "keep"), "utf8"), "", "a refusal empties nothing");
@@ -243,6 +244,22 @@ test("The Blood server is packaged and listed only as server-blood", async () =>
     pack(other);
     assert.deepEqual((await list()).map((entry) => [entry.component, entry.platform, entry.root]),
       [["server-blood", "linux-x64", own], ["server", "linux-x64", other]]);
+
+    // Every platform the Rust server has, with what each opens.
+    for (const platform of ["linux-arm64", "macos-arm64", "macos-x64", "windows-x64"]) {
+      const name = `operalibre-1.2.3-blood-${platform}`;
+      assert.equal(stage("blood", blood, name, platform).status, 0, platform);
+      zip(name);
+    }
+    assert.ok(await readFile(path.join(fixture, "operalibre-1.2.3-blood-windows-x64", "operalibre-server.exe")));
+    assert.deepEqual((await list()).filter((entry) => entry.component === "server-blood").map((entry) => [entry.platform, entry.format]),
+      [["linux-arm64", "zip"], ["linux-x64", "tar.gz"], ["macos-arm64", "zip"], ["macos-x64", "zip"], ["windows-x64", "zip"]]);
+    const windows = "operalibre-1.2.3-combined-windows-x64";
+    assert.equal(stage("combined", rust, windows, "windows-x64").status, 0);
+    await cp(path.join(fixture, own, "UPDATE.json"), path.join(fixture, windows, "UPDATE.json"));
+    zip(windows);
+    await assert.rejects(list(), /combined-windows-x64\.zip does not hold the server its name says/);
+    await rm(path.join(assets, `${windows}.zip`));
 
     // A Blood package under the Rust server's name, and the other way round.
     await cp(path.join(fixture, own, "UPDATE.json"), path.join(fixture, other, "UPDATE.json"));

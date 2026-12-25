@@ -251,9 +251,12 @@ One client on the same machine; differences under about 20% are noise.
   were faults of the tests, corrected since. On a real Windows PC all nine groups that were run passed. Not run there: gifts,
   updates, and use by a person.
 - **Changing servers in Administration** is tested on Linux only, with the real servers and updater but a made-up release
-  (`verify_switch.py`, 73 checks, and `verify_switch_service.py` as a systemd service): six changes with use on both sides, and packages that do not start. Not tried: a large
-  real library, a gift on its way, Libation or a sync job under way, the one-line installer over a Blood installation, and
-  any release that really has both. Nobody can use it before such a release exists.
+  (`verify_switch.py`, 73 checks, and `verify_switch_service.py` as a systemd service): six changes with use on both sides,
+  and packages that do not start. On a real Windows PC the servers were changed by hand, there and back twice on the same
+  data: the sign-in, the ids and the places stayed. Packages can be made and listed for every system since 2026-12-24. Not
+  tried: the change through Administration on Windows or a Mac, a large real library, a gift on its way, Libation or a sync
+  job under way, the one-line installer over a Blood installation, and any release that really has both. Nobody can use it
+  before such a release exists.
 - **After a change that failed** the server, its web app and the version are the old ones again, but the small programs that
   start and stop it stay those of the failed package. Every update in OperaLibre does that, with either server.
 - **Changing servers on Windows.** Both now store the paths of imported Libro.fm downloads alike, and take a companion

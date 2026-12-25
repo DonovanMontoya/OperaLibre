@@ -6,6 +6,7 @@ on:
     paths:
       - "apps/server-blood/**"
       - "script/ci/link_blood.py"
+      - "script/package_release.mjs"
       - ".github/workflows/blood-server.yml"
 
 permissions:
@@ -110,6 +111,16 @@ jobs:
         run: apps/server-blood/shield/build.sh
       - name: Compile and link the Blood server
         run: python script/ci/link_blood.py "$RUNNER_TEMP/ir" "$RUNNER_TEMP/blood-server${{ matrix.ending }}" "apps/server-blood/shield/lib/${{ matrix.library }}"
+      - name: Package it as a release would
+        # With itself for the launcher and an empty page. What counts is that the package is accepted and its server starts.
+        run: |
+          server="$RUNNER_TEMP/blood-server${{ matrix.ending }}"
+          version=$("$server" --version | sed -n 's|.*operalibre-blood-server/\([^;]*\);.*|\1|p')
+          mkdir "$RUNNER_TEMP/page"
+          echo page > "$RUNNER_TEMP/page/index.html"
+          node script/package_release.mjs --kind blood --platform ${{ matrix.platform }} --version "$version" --binary "$server" --launcher "$server" --web "$RUNNER_TEMP/page" --output "$RUNNER_TEMP/package"
+          "$RUNNER_TEMP/package/operalibre-server${{ matrix.ending }}" --version
+          grep '"engine": "blood"' "$RUNNER_TEMP/package/UPDATE.json"
       - name: Build the Rust server
         # The patches let the tests name a stand-in for Libro.fm, Anthropic, OpenAI and the release page. They also shorten a few
         # waits: Libro.fm's folder is looked at every second, not every 30, and gifts are tried again after 1 second, not 30.
