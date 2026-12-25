@@ -21,13 +21,7 @@ class Server:
             except (OSError, KeyError, TypeError, http.client.HTTPException): pass
             time.sleep(.05)
         sys.exit("did not start " + (s.home / "log").read_text()[-500:])
-    def ask(s, *a, **k):
-        # Rust refuses some uploads before it has read them, and closes. Windows drops that answer now and then. Blood reads the rest.
-        for _ in range(4 if s.kind == "rust" else 0):
-            try: return s.once(*a, **k)
-            except ConnectionAbortedError: pass
-        return s.once(*a, **k)
-    def once(s, m, p, b=None, token=None, h={}):
+    def ask(s, m, p, b=None, token=None, h={}):
         c = http.client.HTTPConnection("127.0.0.1", s.port, timeout=120); t = T["ann"] if token is None else token
         try: c.request(m, p, json.dumps(b) if b is not None and not isinstance(b, bytes) else b, {"Content-Type": "application/json", "X-Forwarded-For": "127.0.0.1", **({"Authorization": f"Bearer {t}"} if t else {}), **h})
         except (BrokenPipeError, ConnectionResetError): pass

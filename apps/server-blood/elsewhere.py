@@ -5,7 +5,7 @@ named ones, one after another. `verify_tags.py` makes TAGGED_FILES.
 
 On Linux with BLOOD_WITH=wine a Blood server that ends in .exe is run by Wine, next to a Rust server that is Linux's own.
 BLOOD_TOOLS then names a folder with ffmpeg.exe, ffprobe.exe and t64.exe from `distlib`, and BLOOD_PYTHON a Python for Windows."""
-import contextlib, errno, io, os, pathlib, runpy, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, time, zipfile
+import contextlib, errno, http.client, io, os, pathlib, re, runpy, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, time, zipfile
 
 WINDOWS, WITH = os.name == "nt", os.environ.get("BLOOD_WITH", "").split()
 # What a Windows program does not start without, whatever else a suite keeps from it.
@@ -20,6 +20,7 @@ class Popen(real_popen):
             if WITH and args[0].endswith(".exe"):
                 args = [*WITH, *args]
                 if more.get("env") is not None: more["env"] = {**more["env"], "PATH": more["env"].get("PATH", "") + ":/usr/bin:/bin", "WINEPATH": more["env"].get("PATH", "")}
+            if Connection.rust: Connection.note(args[0], (more.get("env") or {}).get("OPERALIBRE_SERVER_CONFIG"))
         if more.get("env") is not None: more["env"] = {**{k: os.environ[k] for k in NEEDED if k in os.environ}, **more["env"]}
         super().__init__(args, *rest, **more)
 
@@ -34,6 +35,29 @@ class Popen(real_popen):
             try: p.kill()
             except psutil.NoSuchProcess: pass
         psutil.wait_procs(family, 10)
+
+
+class Connection(http.client.HTTPConnection):
+    """Rust refuses some requests before it has read all of them, and closes. Windows then drops the answer when the rest arrives,
+    so Rust is asked again. Blood reads the rest first and gets no second chance here."""
+    rust, ports, asked = None, set(), ((), {})
+
+    @classmethod
+    def note(cls, program, config):
+        """Which ports are Rust's. A port may have been the other one's before."""
+        with contextlib.suppress(OSError, TypeError, AttributeError):
+            port = int(re.search(r"(?m)^port = (\d+)", pathlib.Path(config).read_text())[1])
+            (cls.ports.add if os.path.samefile(program, cls.rust) else cls.ports.discard)(port)
+
+    def request(self, *args, **more):
+        self.asked = args, more; super().request(*args, **more)
+
+    def getresponse(self):
+        for _ in range(4 if self.port in self.ports else 0):
+            try: return super().getresponse()
+            except (ConnectionAbortedError, ConnectionResetError): self.close()
+            with contextlib.suppress(ConnectionError): super().request(*self.asked[0], **self.asked[1])
+        return super().getresponse()
 
 
 def symlink(to, at, *rest, **more):
@@ -142,7 +166,9 @@ if __name__ == "__main__":
     if WINDOWS or WITH:
         os.environ["BLOOD_ON"] = "windows"  # For what a suite cannot ask of Windows.
         os.environ["BLOOD_LIBATION"] = wrapped(here / "fake_libation.py", pathlib.Path(tempfile.mkdtemp(prefix="opl-tool-")) / "fake_libation.exe")
-        if WINDOWS: signal.SIGKILL = signal.SIGTERM  # Which ends a program at once there.
+        if WINDOWS:
+            signal.SIGKILL = signal.SIGTERM  # Which ends a program at once there.
+            if {**SUITES, **PATCHED}.get(sys.argv[1][7:-3], "")[:1] == "R": Connection.rust, http.client.HTTPConnection = sys.argv[2], Connection
     subprocess.Popen, os.symlink, sqlite3.connect = Popen, symlink, connect
     if sys.platform == "darwin": socket.create_connection = patient(socket.create_connection)
     sys.argv = sys.argv[1:]; sys.path.insert(0, str(here))
