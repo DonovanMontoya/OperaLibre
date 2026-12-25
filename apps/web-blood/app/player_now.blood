@@ -80,6 +80,7 @@ priv fn App.draw_playing(a: App, mut v: dom.View<Msg>, c: Clock) {
                 v.words("span", "", b.author.clone() ?? album ?? b.metadata.album.clone() ?? "Audiobook")
             }
         }
+        if a.can_pop() { a.draw_pop_button(mut v, false) } else { v.skip() }
         v.el("div", "native-now-half native-now-controls") { mut v =>
             v.el("div", "native-now-timeline") { mut v =>
                 let label = a.position_label(c)
@@ -116,7 +117,6 @@ priv fn App.draw_utilities(a: App, mut v: dom.View<Msg>, b: rules.Book) {
         v.el("button", "") { mut v => plain(mut v, .Player(.Open(.Sleep))); icon(mut v, icon_timer(), 16, true); v.text(" "); v.words("span", "", if s.at_chapter { "End of chapter" } else if s.left > 0.0 { glue(rules.number(std.f64.ceil(s.left / 60.0)), "m left") } else { "Sleep timer" }) }
         v.el("button", "") { mut v => plain(mut v, .Player(.Open(.Details))); icon(mut v, icon_bookmark(), 16, true); v.text(" Details") }
         v.el("button", "") { mut v => plain(mut v, .Player(.Open(.Chapters))); icon(mut v, icon_list_music(), 16, true); v.text(" Chapters") }
-        if a.can_pop() { a.draw_pop_button(mut v, false) } else { v.skip() }
         if b.reading_file is .Some { v.el("button", "") { mut v => v.attr("class", if a.reading.open { "native-now-read active" } else { "native-now-read " }); v.attr("aria-pressed", yes_no(a.reading.open)); plain(mut v, .Reader(.TogglePlaying)); icon(mut v, icon_book_open(), 16, true); v.text(" Read along") } }
     }
 }

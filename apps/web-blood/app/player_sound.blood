@@ -34,6 +34,9 @@ fn App.start_sound(mut a: App, mut p: dom.Page<Msg>, interrupts: Option<bool>) {
     sound(mut p, "\"act\":\"play\"", .Some(.Player(.Refused(a.player.cancels))))
 }
 
+/// The listener wants it to sound.
+priv fn App.press_play(mut a: App, mut p: dom.Page<Msg>) { if a.engine_is_out() { a.engine_tries_again(mut p) } else { a.start_sound(mut p, .None) } }
+
 fn App.pause_sound(mut a: App, mut p: dom.Page<Msg>) {
     a.set_pending(mut p, false, .None)
     if a.player.element.len() == 0 { return }
@@ -221,7 +224,7 @@ fn App.toggle(mut a: App, mut p: dom.Page<Msg>) {
     if a.player.element.len() == 0 { return }
     if a.player.pending { a.cancel_pending(mut p); return }
     if a.player.src.len() == 0 { a.player.wants_autoplay = true; let b = a.player.book.clone(); a.set_pending(mut p, true, b); return }
-    if a.player.sound.paused { a.start_sound(mut p, .None) } else { a.player.diary.listening.explain_stop("paused", a.now); a.pause_sound(mut p) }
+    if a.player.sound.paused || a.engine_is_out() { a.press_play(mut p) } else { a.player.diary.listening.explain_stop("paused", a.now); a.pause_sound(mut p) }
 }
 
 /// Takes a Play back that still waits for its sound, and whatever would start it later.
@@ -299,7 +302,7 @@ fn App.resume_book(mut a: App, mut p: dom.Page<Msg>, i: u64, plays: bool) {
     a.shell.library_open = false
     if a.player.book == Option<str>.Some(id.clone()) && a.playing_book() is .Some {
         if !plays { return }
-        if a.player.src.len() > 0 { a.start_sound(mut p, .None) } else { a.player.wants_autoplay = true; a.set_pending(mut p, true, .Some(id)) }
+        if a.player.src.len() > 0 { a.press_play(mut p) } else { a.player.wants_autoplay = true; a.set_pending(mut p, true, .Some(id)) }
         return
     }
     a.persist(mut p, .Now)
@@ -383,7 +386,7 @@ fn App.key_pressed(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
         _ => ()
     }
 }
-priv fn App.start_sound_if_any(mut a: App, mut p: dom.Page<Msg>) { if a.player.element.len() > 0 { a.start_sound(mut p, .None) } }
+priv fn App.start_sound_if_any(mut a: App, mut p: dom.Page<Msg>) { if a.player.element.len() > 0 { a.press_play(mut p) } }
 
 /// The diary for the year in review.
 struct Diary { listening: rules.Listening = rules.Listening.new(), skip_timer: u32 = 0, stop_timer: u32 = 0, silent: bool = false }

@@ -128,7 +128,14 @@ fn App.at_settings(mut a: App, mut p: dom.Page<Msg>, m: SettingsMsg, h: dom.Hear
     match m {
         // The phone's own part answers it; see phone.blood.
         .Tab(_) => ()
-        .Night => { a.settings.night = h.status == 1; a.dissolve(mut p, true, .Repaint, h) }
+        // It is told at once when it is asked for. Under a launch's cover the page only takes its look: the panes of a motion
+        // are drawn above the cover.
+        .Night => {
+            let before = a.is_dark()
+            a.settings.night = h.status == 1
+            let on = before != a.is_dark() && !(a.env.is_native() && a.phone.veil == Veil.Covers)
+            a.dissolve(mut p, on, .Repaint, h)
+        }
         .Mode(i) => {
             let i = i.to_u64()
             if i == a.settings.mode { return }

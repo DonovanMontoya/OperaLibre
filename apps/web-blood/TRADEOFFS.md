@@ -163,6 +163,10 @@ Measured 2026-12-24 with `speed_*.mjs`, one after another on a machine that othe
 - **A browser can move the sound back to its beginning by itself,** when a file ends sooner than it was said to. That place is not
   kept; the player goes back to where the listener was. Told to play at the end of a file it goes on with the next one, where
   a browser would begin the file anew. React loses the place both times.
+- When the iPhone's player could not load a book and the page's own could not either, as without a server, pressing Play asks
+  the iPhone's once more. React's app stays silent then until it is opened anew.
+- A phone app that starts in the dark takes its look under the launch picture at once. The soft change between light and dark is
+  only for one that comes later; at the start its panes were drawn above that picture and flashed for a third of a second.
 - When the iPhone's player went on to the next file just as the app opened, it is asked again before an older place is loaded.
 - A rescan that fails says why. React says "Library rescan complete." even then.
 - A book's edit is confirmed at once. If the copy for a start without a server cannot be written, the shelf says so; React

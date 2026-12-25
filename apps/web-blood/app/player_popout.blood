@@ -72,10 +72,9 @@ fn App.draw_pop_button(a: App, mut v: dom.View<Msg>, mini: bool) {
     let open = a.player.popout.ready
     v.el("button", if mini { "mini-popout" } else { "native-now-popout" }) { mut v =>
         let words = if open { "Bring the player back" } else { "Pop out player" }
-        if mini { v.attr("aria-label", words); v.attr("title", words) }
+        v.attr("aria-label", words); v.attr("title", words)
         v.attr("aria-pressed", yes_no(open)); plain(mut v, .Player(.Pop(.Toggle)))
-        icon(mut v, icon_picture_in_picture2(), 16, true)
-        if !mini { v.text(if open { " Bring back" } else { " Pop out" }) }
+        icon(mut v, icon_picture_in_picture2(), if mini { 16 } else { 18 }, true)
     }
 }
 

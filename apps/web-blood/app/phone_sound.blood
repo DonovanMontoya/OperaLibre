@@ -264,6 +264,21 @@ priv fn App.leave_avplayer(mut a: App, mut p: dom.Page<Msg>, why: str, place: f6
     a.phone.engine.failed = a.player.book.clone()
 }
 
+/// Whether AVPlayer gave this book up and the page's own sound has nothing of it either, as without a server.
+fn App.engine_is_out(a: App) -> bool { a.phone.engine.failed is .Some && a.player.sound.ready < 1 && !a.player.pending && a.has_avplayer() }
+/// Play is pressed once more, and by now the server may be back.
+fn App.engine_tries_again(mut a: App, mut p: dom.Page<Msg>) {
+    a.phone.engine.failed = .None
+    a.player.error = ""
+    if a.player.seek is .None { a.player.seek = .Some(Seek { track: a.player.element.clone(), seconds: a.player.position }) }
+    a.touch(mut p, Touch {})
+    a.player.auto_resume = false
+    a.player.play_when_loads = true
+    a.player.wants_autoplay = true
+    let b = a.player.book.clone()
+    a.set_pending(mut p, true, b)
+}
+
 fn App.at_sound(mut a: App, mut p: dom.Page<Msg>, m: SoundMsg, h: dom.Heard) {
     match m {
         .State => if h.status == 1 { let t = read_tick(h.text); a.got_state(mut p, t, h) }

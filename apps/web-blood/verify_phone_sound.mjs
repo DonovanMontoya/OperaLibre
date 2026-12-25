@@ -38,6 +38,16 @@ for (const what of ["load", "play", "seek", "pause"]) scenario(`refused: ${what}
 scenario("it fails and goes on", { ...longer, steps: [["plays", all(open("m"), wait(500))], ["fails for a moment", all(on(e => e.fail("The connection was lost.", true)), wait(1200))], ["fails", all(on(e => e.fail("The file is damaged.")), wait(1200))]] });
 scenario("it fails while asleep", { ...longer, steps: [["plays", all(open("m"), wait(500))], ["back", all(away, on(e => { e.hold(); e.base = 333; e.fail("The connection was lost.", true); }), wait(300), back, wait(1200))]] });
 scenario("no server any more", { ...longer, steps: [["plays", all(open("m"), wait(500))], ["gone", all(p => p.context().route(/\/api\//, r => r.abort()), range(250), wait(500), pause)], ["again", all(again, wait(3500))]], limit: 12000 });
+// Play tries the phone's player again once the server is back. React's app stays silent until it is opened anew.
+scenario("the server comes back", { ...longer, alone: async (p, it, s, blood) => {
+  if (!blood) return; const e = it.engine, as = e.do.bind(e), cut = r => r.abort(); let off = false;
+  e.do = (what, how) => { const r = as(what, how); if (off && /^(load|play)$/.test(what)) setTimeout(() => e.fail("Could not connect to the server."), 30); return r; };
+  await open("m")(p); await wait(1500)(p); await pause(p); const place = e.now(), track = e.track;
+  off = true; await p.context().route(/\/api\//, cut); await again(p); await wait(1500)(p);
+  for (let i = 0; i < 2; i++) { await toggle(p); await wait(900)(p); if (e.playing) it.lost.push("plays without a server"); }
+  off = false; await p.context().unroute(/\/api\//, cut); await toggle(p); await plays(p); await wait(300)(p);
+  if (Math.abs(e.now() - place) > 3 || e.track !== track) it.lost.push(`goes on at ${e.track} ${e.now()}, not at ${track} ${place}`);
+} });
 // From the phone's own files: a book fetched from the server, and one that only this phone has.
 const gone = p => p.context().route(/\/api\//, r => r.abort());
 scenario("fetched, and no server", { ...base, limit: 12000, steps: [["fetched", all(row("m"), wait(200), click(".book-action-storage"), wait(1200))], ["plays", all(gone, click(".book-quick-play"), plays, until(6))], ["the next file", all(on(e => { e.hold(); e.base = 19.5; }), until(1, "m-t1"), wait(200))], ["rests", pause], ["again", all(again, wait(4500))], ["goes on", all(tab("reading"), toggle, plays, wait(400), pause)]] });

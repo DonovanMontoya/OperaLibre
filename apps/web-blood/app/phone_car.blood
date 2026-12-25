@@ -25,7 +25,7 @@ struct Car {
     /// Noted, but it is not known yet whether that was kept.
     noting: Vec<Drive> = []
     /// Shown, but kept nowhere yet; and what the server did not want.
-    unsaved: Map<str, f64> = Map.new<str, f64>()
+    unsaved: Map<str, Unkept> = Map.new<str, Unkept>()
     refused: Map<str, f64> = Map.new<str, f64>()
     asks_stats: bool = false
     stats_at: f64 = 0.0
@@ -36,6 +36,9 @@ struct Car {
 }
 /// A stretch the car played: where it ended, when, and the server's revision it began from.
 struct Drive { book: str, track: str = "", at: f64 = 0.0, clock: f64 = rules.NAN, length: Option<f64> = .None, made: f64 = rules.NAN, back: bool = false, base: Option<str> = .None }
+
+/// When it was made, and the edit that the last try to keep it made of it.
+struct Unkept { made: f64, edit: Option<str> }
 
 @derive(Copy)
 enum CarMsg { Began, Ended, Gone, Seen, State, Cached, Noted, Kept(u32), Library, Sent, Stats, Woke, WidgetAsks, Widget, TakeOver, LetGo }
@@ -191,15 +194,24 @@ priv fn App.take_drives(mut a: App, mut p: dom.Page<Msg>, text: str) {
         let other = cached.get_cloned(d.book)
         if rules.most(noted_at(journal), noted_at(other)) > d.made { safe.push(d.clone()); continue }
         if d.made <= (a.phone.car.refused.get_cloned(d.book) ?? -rules.INFINITY) { continue }
-        let unsaved = d.made >= (a.phone.car.unsaved.get_cloned(d.book) ?? rules.INFINITY)
+        let unkept = a.phone.car.unsaved.get_cloned(d.book)
+        let unsaved = if unkept is .Some(u) { d.made >= u.made } else { false }
         let shown = if a.library.books[i].progress is .Some(g) { g.book_position_seconds } else { 0.0 }
         if !unsaved && (d.clock - shown).abs() < 1.0 { safe.push(d.clone()); continue }
-        let local = if journal is .Some { journal.clone() } else { other }
+        let stored = if journal is .Some { journal.clone() } else { other.clone() }
+        // What is stored falls behind once the browser keeps nothing more, and the server refuses a number it has seen. So
+        // this follows the newest note there is, unless that was made after this drive. This drive's own last try was not,
+        // though it says so.
+        let last = a.last_note(d.book)
+        let follows = if last is .Some(q) { noted_at(last) <= d.made || (if unkept is .Some(u) { if q.recording is .Some(e) { unsaved && u.edit is .Some && e.edit_id == u.edit } else { false } } else { false }) } else { false }
+        let before = if follows { last } else { journal }
+        let mirrored = if other is .Some(o) { (o.sync_status ?? "").len() > 0 } else { false }
+        let local = if before is .Some && mirrored { rules.freshest([before, other]) } else if before is .Some { before } else { other }
         let own_base: Option<str> = if local is .Some(q) { if (q.sync_status ?? "").len() == 0 { .None } else if q.base_updated_at is .Some { q.base_updated_at.clone() } else if q.sync_status == Option<str>.Some("synced") { .Some(q.updated_at.clone()) } else { .None } } else { .None }
         let base: Option<str> = if d.base is .Some(x) { if x.len() > 0 || own_base is .None { .Some(x.clone()) } else { .None } } else { .None }
         let b = a.library.books[i]
         let remote = b.source != "device" && (local is .Some || base is .Some)
-        let chosen = d.back && (if local is .Some(q) { if q.local_updated_at is .Some(m) { d.made > rules.progress_timestamp(m) } else { true } } else { true })
+        let chosen = d.back && (if stored is .Some(q) { if q.local_updated_at is .Some(m) { d.made > rules.progress_timestamp(m) } else { true } } else { true })
         let spot = plain_place(d.book, d.track, if d.at.is_finite() { rules.most(0.0, d.at) } else { 0.0 }, rules.most(0.0, d.clock), if d.length is .Some { d.length } else { b.duration_seconds }, rules.iso_date(d.made), if b.progress is .Some(g) { g.finished_override } else { .None })
         let fresh = a.env.dice.name()
         let place = a.player.keeping.writer.edit(spot, local, base, chosen, fresh)
@@ -212,14 +224,13 @@ priv fn App.take_drives(mut a: App, mut p: dom.Page<Msg>, text: str) {
             a.keep(mut p, key, rules.SeekIntent { id: intent.clone(), recorded_at: d.made, target: .Some(place.book_position_seconds) }.write())
         }
         a.player.mutations += 1
-        a.phone.car.unsaved.insert(d.book.clone(), rules.most(d.made, a.phone.car.unsaved.get_cloned(d.book) ?? 0.0))
-        let _ = a.last_note(d.book)
+        a.phone.car.unsaved.insert(d.book.clone(), Unkept { made: if unkept is .Some(u) { rules.most(d.made, u.made) } else { d.made }, edit: if place.recording is .Some(e) { e.edit_id.clone() } else { .None } })
         a.store_place(mut p, place.clone())
         a.phone.car.noting.push(d.clone())
         noting = true
         if remote {
             let known = a.player.keeping.known[k].clone()
-            a.queue_report(Report { book: d.book.clone(), place, paused: true, chosen: if chosen { known.acknowledged + 1 } else { 0 }, intent, lifts: chosen && rules.lifts_reset_guard(.Some(d.clock), known.server), speed: rules.NAN })
+            a.queue_report(Report { book: d.book.clone(), place, paused: true, car: chosen, chosen: if chosen { known.chosen } else { 0 }, intent, lifts: chosen && rules.lifts_reset_guard(.Some(d.clock), known.server), speed: rules.NAN })
         }
     }
     if safe.len() > 0 { a.acknowledge(mut p, safe) }
@@ -239,7 +250,7 @@ priv fn App.see_noted(mut a: App, mut p: dom.Page<Msg>) {
 }
 priv fn App.acknowledge(mut a: App, mut p: dom.Page<Msg>, all: Vec<Drive>) {
     let l: Vec<str> = []
-    for d in all { if (a.phone.car.unsaved.get_cloned(d.book) ?? rules.INFINITY) <= d.made { let _ = a.phone.car.unsaved.remove(d.book) }; l.push("{\"bookId\":${quoted(d.book)},\"updatedAt\":${rules.number(d.made)}}") }
+    for d in all { if a.phone.car.unsaved.get_cloned(d.book) is .Some(u) { if u.made <= d.made { let _ = a.phone.car.unsaved.remove(d.book) } }; l.push("{\"bookId\":${quoted(d.book)},\"updatedAt\":${rules.number(d.made)}}") }
     bridge(mut p, "acknowledgeSessions", "{\"sessions\":[${commas(l)}]}", .None)
 }
 /// The server answered a report. It has the place, or kept another one that this must not overwrite.

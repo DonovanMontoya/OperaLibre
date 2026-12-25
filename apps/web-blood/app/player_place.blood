@@ -33,6 +33,8 @@ struct Report {
     place: rules.Progress
     paused: bool
     chosen: u32
+    /// The driver chose it. That counts for itself: a number of its own would make the phone's next choice look answered.
+    car: bool = false
     intent: str = ""
     lifts: bool = false
     closing: bool = false
@@ -321,6 +323,7 @@ fn App.persist(mut a: App, mut p: dom.Page<Msg>, how: Saving) {
         book: id.clone(), place, paused, chosen: known.chosen, speed: a.player.speed
         intent: if told { if intent is .Some(s) { s.id.clone() } else { "" } } else { "" }
         lifts: lifts || rules.lifts_reset_guard(known.target, known.server)
+        car: for r in a.player.keeping.waiting { if r.book == id { break r.car } } else { false }
         closing: how == Saving.Closing
     })
     a.send_reports(mut p)
@@ -371,7 +374,7 @@ fn App.send_reports(mut a: App, mut p: dom.Page<Msg>) {
     a.player.keeping.waiting = [x.clone() for x in a.player.keeping.waiting if x.book != r.book]
     let k = a.player.keeping.of(r.book)
     let noted = r.intent.len() > 0 && (if a.seek_intent(r.book) is .Some(s) { s.id == r.intent } else { false })
-    let chosen = noted || r.chosen > a.player.keeping.known[k].acknowledged
+    let chosen = noted || r.car || r.chosen > a.player.keeping.known[k].acknowledged
     let body = a.report_body(r.place, chosen, r.lifts && chosen, .Some(r.speed))
     let q = Request { method: "PUT", url: glue(a.base(), progress_path(r.book)), token: a.token(), body: .Some(body), keepalive: r.closing && a.base().len() == 0 }
     let (book, quiet) = (r.book.clone(), r.paused && !a.player.playing && !(a.player.pending && a.player.pending_book == Option<str>.Some(r.book.clone())))
