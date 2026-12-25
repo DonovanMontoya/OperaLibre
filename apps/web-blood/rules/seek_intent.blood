@@ -30,6 +30,8 @@ pub fn SeekIntent.write(s: SeekIntent) -> str {
 /// Whether this place was chosen, and whether it may also pass the server's guard against lost places. A choice made
 /// after the place was noted cannot speak for it.
 pub fn seek_options(intent: Option<SeekIntent>, p: Progress, server: Option<f64>) -> (bool, bool) {
+    // What the place itself says comes first: a browser that is full may still hold an older note.
+    if p.unanswered_seek is .Some(own) { return (true, lifts_reset_guard(own.target_book_position, server)) }
     let .Some(s) = intent else { return (false, false) }
     let chosen = progress_timestamp(p.updated_at) >= s.recorded_at
     (chosen, chosen && lifts_reset_guard(s.target, server))

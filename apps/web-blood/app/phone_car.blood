@@ -214,7 +214,7 @@ priv fn App.take_drives(mut a: App, mut p: dom.Page<Msg>, text: str) {
         let chosen = d.back && (if stored is .Some(q) { if q.local_updated_at is .Some(m) { d.made > rules.progress_timestamp(m) } else { true } } else { true })
         let spot = plain_place(d.book, d.track, if d.at.is_finite() { rules.most(0.0, d.at) } else { 0.0 }, rules.most(0.0, d.clock), if d.length is .Some { d.length } else { b.duration_seconds }, rules.iso_date(d.made), if b.progress is .Some(g) { g.finished_override } else { .None })
         let fresh = a.env.dice.name()
-        let place = a.player.keeping.writer.edit(spot, local, base, chosen, fresh)
+        let place = a.player.keeping.writer.edit(spot, local, base, chosen, .Some(d.clock), fresh)
         if base is .Some { place.base_updated_at = base.clone() }
         let intent = ""
         let k = a.player.keeping.of(d.book)
@@ -230,7 +230,9 @@ priv fn App.take_drives(mut a: App, mut p: dom.Page<Msg>, text: str) {
         noting = true
         if remote {
             let known = a.player.keeping.known[k].clone()
-            a.queue_report(Report { book: d.book.clone(), place, paused: true, car: chosen, chosen: if chosen { known.chosen } else { 0 }, intent, lifts: chosen && rules.lifts_reset_guard(.Some(d.clock), known.server), speed: rules.NAN })
+            // A drive that only went on can still follow a choice made on the phone.
+            let lifts = rules.seek_options(.None, place, known.server).1
+            a.queue_report(Report { book: d.book.clone(), place, paused: true, car: chosen, chosen: if chosen { known.chosen } else { 0 }, intent, lifts, speed: rules.NAN })
         }
     }
     if safe.len() > 0 { a.acknowledge(mut p, safe) }

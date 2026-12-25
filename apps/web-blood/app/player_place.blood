@@ -308,7 +308,7 @@ fn App.persist(mut a: App, mut p: dom.Page<Msg>, how: Saving) {
     let revision: Option<str> = if foreign && previous is .None && !chosen { .Some("") } else if b.progress is .Some(g) { g.server_revision() } else { .None }
     let spot = plain_place(id, track.id, seconds, b.track_start(at.1) + seconds, length, rules.iso_date(a.now), if b.progress is .Some(g) { g.finished_override } else { .None })
     let fresh = a.env.dice.name()
-    let place = a.player.keeping.writer.edit(spot, previous, revision, chosen, fresh)
+    let place = a.player.keeping.writer.edit(spot, previous, revision, chosen, known.target, fresh)
     a.player.keeping.baseline = .Some(place.clone())
     if !reconciling { a.player.mutations += 1 }
     if chosen { a.player.keeping.known[k].journaled = known.chosen; a.player.keeping.known[k].overruled = .None }
@@ -374,7 +374,7 @@ fn App.send_reports(mut a: App, mut p: dom.Page<Msg>) {
     a.player.keeping.waiting = [x.clone() for x in a.player.keeping.waiting if x.book != r.book]
     let k = a.player.keeping.of(r.book)
     let noted = r.intent.len() > 0 && (if a.seek_intent(r.book) is .Some(s) { s.id == r.intent } else { false })
-    let chosen = noted || r.car || r.chosen > a.player.keeping.known[k].acknowledged
+    let chosen = noted || r.car || r.place.unanswered_seek is .Some || r.chosen > a.player.keeping.known[k].acknowledged
     let body = a.report_body(r.place, chosen, r.lifts && chosen, .Some(r.speed))
     let q = Request { method: "PUT", url: glue(a.base(), progress_path(r.book)), token: a.token(), body: .Some(body), keepalive: r.closing && a.base().len() == 0 }
     let (book, quiet) = (r.book.clone(), r.paused && !a.player.playing && !(a.player.pending && a.player.pending_book == Option<str>.Some(r.book.clone())))
@@ -436,7 +436,7 @@ priv fn App.move_baseline(mut a: App, sent: rules.Progress, got: rules.Progress)
     if b.book_id != sent.book_id || !is_pending(b) { return }
     if rules.answer_wins(.Some(b.clone()), .Some(sent.clone())) {
         // A refusal tells the other place without moving this player there.
-        if got.accepted == Option<bool>.Some(false) { b.acknowledged_updated_at = .Some(got.updated_at.clone()); a.player.keeping.baseline = .Some(b) } else { a.player.keeping.baseline = .Some(rules.synced(got, sent.local_updated_at ?? rules.iso_date(a.now), .Some(sent.clone()))) }
+        if got.accepted == Option<bool>.Some(false) { b.acknowledged_updated_at = .Some(got.updated_at.clone()); b.unanswered_seek = .None; a.player.keeping.baseline = .Some(b) } else { a.player.keeping.baseline = .Some(rules.synced(got, sent.local_updated_at ?? rules.iso_date(a.now), .Some(sent.clone()))) }
     } else { let fresh = a.env.dice.name(); a.player.keeping.baseline = .Some(a.player.keeping.writer.rebase(b, sent, got, fresh)) }
 }
 

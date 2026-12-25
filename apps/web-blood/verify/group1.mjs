@@ -119,7 +119,7 @@ export default async function ({ rule, load }) {
 
   rule("writerScript", writer(rel), { runs: 12, random: writerCase });
   // The tests' own calls of the four, each as a short life of a page.
-  const life = writer(rel), given = (p) => ["given", p ? { bookId: "b", ...p } : null]; for (const [name, recorded] of [["pendingProgress", (p, q, v, k) => [WRITER, [given(p), given(q), ["edit", 0, 1, v ?? null, hex(), !!k]]]], ["identifyProgressRecording", (p) => [WRITER, [given(p), ["identify", 0, null, null, hex()]]]], ["syncedProgress", (p, at, a) => [WRITER, [given(p), given(a), ["synced", 0, 1, at ?? new Date(NOW).toISOString()]]]], ["rebasePendingProgress", (p, a, v) => [WRITER, [given(p), given(a), given(v), ["rebase", 0, 1, 2, hex()]]]]]) rule(name, life, { as: "writerScript", recorded, need: "tests" });
+  const life = writer(rel), given = (p) => ["given", p ? { bookId: "b", ...p } : null]; for (const [name, recorded] of [["pendingProgress", (p, q, v, k, to) => [WRITER, [given(p), given(q), ["edit", 0, 1, v ?? null, hex(), !!k, to ?? null]]]], ["identifyProgressRecording", (p) => [WRITER, [given(p), ["identify", 0, null, null, hex()]]]], ["syncedProgress", (p, at, a) => [WRITER, [given(p), given(a), ["synced", 0, 1, at ?? new Date(NOW).toISOString()]]]], ["rebasePendingProgress", (p, a, v) => [WRITER, [given(p), given(a), given(v), ["rebase", 0, 1, 2, hex()]]]]]) rule(name, life, { as: "writerScript", recorded, need: "tests" });
   rule("gainScript", (owed, s) => s.log, { fixed: await Promise.all(Array.from({ length: 400 }, () => gainCase(bv))) });
   rule("listeningScript", (s) => s.log, { random: () => [listeningCase(le)], args: (s) => [s] });
   rule("queueScript", (s) => s.log, { fixed: await Promise.all(Array.from({ length: 400 }, () => queueCase(pr, av))) });
@@ -132,7 +132,7 @@ function writerCase() {
   const steps = [["given", null]];
   for (let i = 1; i < 700; i++) {
     const any = () => int(Math.max(0, i - 12), i - 1), last = () => (r() < .6 ? i - 1 : any());
-    steps.push(pick(() => ["given", pick(null, progress())], () => ["given", { ...progress(), accepted: true }], () => ["identify", last(), null, null, hex()], () => ["edit", any(), last(), pick(null, stamp()), hex(), r() < .4], () => ["edit", last(), last(), pick(null, stamp()), hex(), r() < .4], () => ["synced", last(), pick(null, any()), new Date(NOW - int(0, 1e6)).toISOString()], () => ["rebase", last(), any(), any(), hex()], () => ["accept", last(), hex()])());
+    steps.push(pick(() => ["given", pick(null, progress())], () => ["given", { ...progress(), accepted: true }], () => ["identify", last(), null, null, hex()], () => ["edit", any(), last(), pick(null, stamp()), hex(), r() < .4, pick(null, int(0, 9000) / 7)], () => ["edit", last(), last(), pick(null, stamp()), hex(), r() < .4, pick(null, int(0, 9000) / 7)], () => ["synced", last(), pick(null, any()), new Date(NOW - int(0, 1e6)).toISOString()], () => ["rebase", last(), any(), any(), hex()], () => ["accept", last(), hex()])());
   }
   return [WRITER, steps];
 }
@@ -140,13 +140,13 @@ const writer = (rel) => { let first = true; return (id, steps) => {
   if (first) { named.next = id; rel.fromOtherProgressWriter({ localWriterId: "x" }); named.next = "0".repeat(32); rel.identifyProgressRecording({}); first = false; }
   const all = [];
   for (const s of steps) {
-    const [op, a, b, c, d, e] = s, p = all[a], q = b === null ? null : all[b]; let out = null;
+    const [op, a, b, c, d, e, f] = s, p = all[a], q = b === null ? null : all[b]; let out = null;
     if (op === "given") out = a;
     else if (op === "accept") { out = p && { ...p, accepted: true, updatedAt: "1783894099" }; }
     else if (p) {
       named.next = d ?? "";
       if (op === "identify") out = rel.identifyProgressRecording(p);
-      if (op === "edit") out = rel.pendingProgress(p, q ?? null, c ?? undefined, e);
+      if (op === "edit") out = rel.pendingProgress(p, q ?? null, c ?? undefined, e, f ?? undefined);
       if (op === "synced") out = rel.syncedProgress(p, c, q);
       if (op === "rebase") out = q && all[c] ? rel.rebasePendingProgress(p, q, all[c]) : null;
     }

@@ -177,6 +177,13 @@ pub struct Recording {
     @std.Json(omit_empty: true) pub deliberate: Option<bool>
 }
 
+/// A choice of a place that the server has not answered yet: the edit that made it, and where it aimed.
+@derive(std.Json, Eq)
+pub struct Unanswered {
+    @std.Json(rename_all: "camelCase") pub edit_id: str
+    pub target_book_position: Option<f64>
+}
+
 /// A place in a book, as the server and the device's own journal keep it.
 @derive(std.Json, Eq)
 pub struct Progress {
@@ -197,6 +204,9 @@ pub struct Progress {
     @std.Json(omit_empty: true) pub local_recording_id: Option<str>
     @std.Json(omit_empty: true) pub local_writer_id: Option<str>
     @std.Json(omit_empty: true) pub finished_override: Option<bool>
+    /// The choice that this place follows. It is kept with the place, since a browser that is full may refuse the choice's own
+    /// note and still take the place.
+    @std.Json(omit_empty: true) pub unanswered_seek: Option<Unanswered> = .None
 }
 
 /// One stretch of a book somebody saved, on the book's clock.

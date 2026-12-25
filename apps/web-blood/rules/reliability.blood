@@ -201,8 +201,9 @@ pub fn freshest(candidates: [Option<Progress>]) -> Option<Progress> {
 }
 
 /// A new edit, kept with the server revision it builds on until that server acknowledges it.
-/// `server` is the server's revision as last seen; `seek` says the listener chose this place. `fresh` as in `identify`.
-pub fn Writer.edit(mut w: Writer, p: Progress, previous: Option<Progress>, server: Option<str>, seek: bool, fresh: str) -> Progress {
+/// `server` is the server's revision as last seen; `seek` says the listener chose this place, and `target` where that is.
+/// `fresh` as in `identify`.
+pub fn Writer.edit(mut w: Writer, p: Progress, previous: Option<Progress>, server: Option<str>, seek: bool, target: Option<f64>, fresh: str) -> Progress {
     let (before, base) = (Option<str>.None, Option<str>.None)
     let made = 0.0f64
     let (own, waiting) = (Option<Recording>.None, false)
@@ -224,6 +225,7 @@ pub fn Writer.edit(mut w: Writer, p: Progress, previous: Option<Progress>, serve
     out.acknowledged_updated_at = acknowledged
     out.local_updated_at = .Some(iso_date(most(progress_timestamp(p.updated_at), made + 1.0)))
     let next = w.follow(own, waiting, fresh)
+    out.unanswered_seek = if seek { .Some(Unanswered { edit_id: next.edit_id.clone() ?? "", target_book_position: target }) } else if waiting { if previous is .Some(q) { q.unanswered_seek.clone() } else { .None } } else { .None }
     out.sign(w, move next)
     out
 }
@@ -286,6 +288,8 @@ pub fn needs_sync(local: Option<Progress>, server_updated: Option<str>) -> bool 
 /// Lets an edit made while an earlier one was being saved build on what the server accepted, without moving it.
 pub fn Writer.rebase(mut w: Writer, local: Progress, attempted: Progress, saved: Progress, fresh: str) -> Progress {
     let out = local.clone()
+    // Any answer to a choice, a refusal too, settles it for what was noted since.
+    if local.unanswered_seek is .Some(own) { if attempted.unanswered_seek is .Some(sent) { if own.edit_id == sent.edit_id { out.unanswered_seek = .None } } }
     if saved.accepted != Option<bool>.Some(true) || !local.is("pending") || local.base_updated_at != attempted.base_updated_at || saved.track_id != attempted.track_id { return out }
     let own = local.own_recording()
     if own is .Some(r) { if saved.recording is .Some(got) {

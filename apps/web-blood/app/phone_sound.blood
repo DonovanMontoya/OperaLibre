@@ -677,7 +677,7 @@ fn App.engine_kept(mut a: App, i: u64, last: Option<rules.Progress>) -> Option<r
     let spot = plain_place(b.id, k.track, k.at, k.clock, if k.length is .Some { k.length } else if n.is_finite() { .Some(n) } else { .None }, rules.iso_date(k.made), .None)
     let revision: Option<str> = if known { if b.progress is .Some(g) { g.server_revision() } else { .None } } else { .None }
     let fresh = a.env.dice.name()
-    let out = a.player.keeping.writer.edit(spot, last, revision, false, fresh)
+    let out = a.player.keeping.writer.edit(spot, last, revision, false, .None, fresh)
     if !known { out.base_updated_at = .None }
     .Some(out)
 }

@@ -36,7 +36,7 @@ priv fn lives(which: u32, t: str, x: f64, y: f64, p: Option<rules.Progress>, boo
     if which < 80 { return 0.0 }
     let w = rules.Writer.new(t)
     if p is .Some(q) {
-        let e = w.edit(w.identify(q, t), p, .Some(t.clone()), y > 0.0, t)
+        let e = w.edit(w.identify(q, t), p, .Some(t.clone()), y > 0.0, .None, t)
         let f = w.rebase(e, q, rules.synced(q, t, p), t)
         n += f.updated_at.len() + (if w.is_other(rules.freshest([p.clone(), rules.adopted(p, y > 0.0, t)])) { 1 } else { 0 }) + (if rules.overruled(q, f) { 1 } else { 0 })
         if rules.summarize_progress(.Some(x), books[0].tracks, p) is .Some(s) { n += n0(s.server_revision()); if rules.progress_of_summary(t, .Some(s)) is .Some(z) { n += z.updated_at.len() } }

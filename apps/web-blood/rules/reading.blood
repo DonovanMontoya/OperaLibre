@@ -173,7 +173,7 @@ fn read_place(mut r: Reader, mut sound: bool) -> Option<Progress> {
     while r.key() is .Some(k) { match k {
         "bookId" => book = r.maybe_text(), "trackId" => track = r.maybe_text(), "positionSeconds" => at = r.maybe_number(), "bookPositionSeconds" => clock = r.maybe_number(), "durationSeconds" => { timed = r.kind() == "number" || r.kind() == "null"; p.duration_seconds = r.maybe_number() }, "updatedAt" => updated = r.maybe_text(),
         "accepted" => p.accepted = r.maybe_flag(), "recording" => p.recording = read_recording(mut r), "syncStatus" => p.sync_status = r.maybe_text(), "baseUpdatedAt" => p.base_updated_at = r.maybe_text(), "acknowledgedUpdatedAt" => p.acknowledged_updated_at = r.maybe_text(),
-        "localUpdatedAt" => p.local_updated_at = r.maybe_text(), "localRecordingId" => p.local_recording_id = r.maybe_text(), "localWriterId" => p.local_writer_id = r.maybe_text(), "finishedOverride" => { if r.kind() != "flag" && r.kind() != "null" { sound = false }; p.finished_override = r.maybe_flag() }, _ => r.skip(),
+        "localUpdatedAt" => p.local_updated_at = r.maybe_text(), "localRecordingId" => p.local_recording_id = r.maybe_text(), "localWriterId" => p.local_writer_id = r.maybe_text(), "unansweredSeek" => p.unanswered_seek = read_unanswered(mut r), "finishedOverride" => { if r.kind() != "flag" && r.kind() != "null" { sound = false }; p.finished_override = r.maybe_flag() }, _ => r.skip(),
     } }
     if !timed { sound = false }
     if move book is .Some(a) { p.book_id = a } else { return .None }
@@ -182,6 +182,13 @@ fn read_place(mut r: Reader, mut sound: bool) -> Option<Progress> {
     if at is .Some(x) { p.position_seconds = x } else { return .None }
     if clock is .Some(x) { p.book_position_seconds = x } else { return .None }
     .Some(p)
+}
+
+fn read_unanswered(mut r: Reader) -> Option<Unanswered> {
+    if !r.object() { return .None }
+    let (id, to) = (Option<str>.None, Option<f64>.None)
+    while r.key() is .Some(k) { match k { "editId" => id = r.maybe_text(), "targetBookPosition" => to = r.maybe_number(), _ => r.skip() } }
+    if move id is .Some(x) { .Some(Unanswered { edit_id: x, target_book_position: to }) } else { .None }
 }
 
 pub fn Recording.write(r: Recording, mut o: Out) {
@@ -202,6 +209,7 @@ pub fn Progress.write(p: Progress, mut o: Out) {
     }
     o.field_if("syncStatus", p.sync_status); o.field_if("baseUpdatedAt", p.base_updated_at); o.field_if("acknowledgedUpdatedAt", p.acknowledged_updated_at); o.field_if("localUpdatedAt", p.local_updated_at)
     o.field_if("localRecordingId", p.local_recording_id); o.field_if("localWriterId", p.local_writer_id); o.field_flag_if("finishedOverride", p.finished_override)
+    if p.unanswered_seek is .Some(s) { o.key("unansweredSeek"); o.open('{'); o.field("editId", s.edit_id); o.field_number("targetBookPosition", s.target_book_position ?? NAN); o.close('}') }
     o.close('}')
 }
 

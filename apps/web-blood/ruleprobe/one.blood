@@ -83,7 +83,7 @@ priv fn writer_script(a: Args) -> str fails { std.json.Bad } {
         let q: Option<rules.Progress> = if b.on(2) is .Some(i) { all[i.to_u64()].clone() } else { .None }
         let r: Option<rules.Progress> = if b.on(3) is .Some(i) { all[i.to_u64()].clone() } else { .None }
         let next: Option<rules.Progress> = .None
-        if op == "given" { next = b.place(1) } else if op == "identify" { if p is .Some(x) { next = .Some(w.identify(x, b.s(4))) } } else if op == "edit" { if p is .Some(x) { next = .Some(w.edit(x, q, b.os(3), b.b(5), b.s(4))) } }
+        if op == "given" { next = b.place(1) } else if op == "identify" { if p is .Some(x) { next = .Some(w.identify(x, b.s(4))) } } else if op == "edit" { if p is .Some(x) { next = .Some(w.edit(x, q, b.os(3), b.b(5), b.on(6), b.s(4))) } }
             else if op == "accept" { if p is .Some(x) { let y = x.clone(); y.accepted = .Some(true); y.updated_at = "1783894099"; next = .Some(y) } }
             else if op == "synced" { if p is .Some(x) { next = .Some(rules.synced(x, b.s(3), q)) } } else if op == "rebase" { if p is .Some(x) { if q is .Some(y) { if r is .Some(z) { next = .Some(w.rebase(x, y, z, b.s(4))) } } } }
         out.push("[${place_text(next)},${w.is_other(next)}]")
