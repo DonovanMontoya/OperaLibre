@@ -1,0 +1,59 @@
+name: Blood gift broker
+
+# A test only: nothing built here is released or put at Cloudflare.
+on:
+  pull_request:
+    paths:
+      - "share-broker/**"
+      - "share-broker-blood/**"
+      - "apps/server/src/share_broker_worker.json"
+      - "apps/web-blood/slim/**"
+      - "apps/web-blood/tools/cc.sh"
+      - ".github/workflows/blood-broker.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-broker-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    name: Compare with the gift broker in TypeScript
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+      - name: Fetch Blood 0.0.19
+        run: |
+          mkdir "$RUNNER_TEMP/blood"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood.tar.gz" https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-linux-x86_64.tar.gz
+          echo "1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+          echo "BLOOD_STD_STORE=$RUNNER_TEMP/blood/std-store" >> "$GITHUB_ENV"
+      - name: Fetch clang 19 and Cloudflare's runtime
+        run: |
+          sudo apt-get update && sudo apt-get install -y clang-19 lld-19
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+          mkdir "$RUNNER_TEMP/workerd"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/workerd.tgz" https://registry.npmjs.org/@cloudflare/workerd-linux-64/-/workerd-linux-64-1.20261223.1.tgz
+          echo "b0504de2040bb5abfd552f88cfb60b7965bf5aef67dd013202c39aa7054e9285  $RUNNER_TEMP/workerd.tgz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/workerd.tgz" -C "$RUNNER_TEMP/workerd"
+      - working-directory: share-broker-blood
+        run: |
+          blood --version
+          blood check .
+          blood test .
+          ./build.sh "$RUNNER_TEMP/broker"
+          ls -l "$RUNNER_TEMP/broker"
+          node test/both.mjs "$RUNNER_TEMP/broker"
+          test/today.sh "$RUNNER_TEMP/broker"
+          node test/worker.mjs "$RUNNER_TEMP/broker" "$RUNNER_TEMP/workerd/package/bin/workerd"
+          node test/speed.mjs "$RUNNER_TEMP/broker"
