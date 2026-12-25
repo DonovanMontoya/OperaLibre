@@ -93,13 +93,15 @@ fn come_in(what: i32, host: Obj, a: Obj, b: Obj, c: Obj, n: i64) -> Obj needs { 
         21 => { ask_person(Java.text(a), b, n)?; Obj.none() }
         22 => { choose_files(a, b)?; Obj.none() }
         23 => { person_said(a, b, n)?; Obj.none() }
-        30 => if start_job(host, a) { host } else { Obj.none() },
-        31 => { mem { mut m => m.stop = true }; Obj.none() }
-        32 => { in_front(host); Obj.none() }
-        33 => { mem { mut m => m.stop = true }; let _ = try Java.call(host, "stopForeground", "(I)V", [.I(1)]); Obj.none() }
-        34 => { work(); Obj.none() }
+        30 => if start_job(host, a, n) { host } else { Obj.none() },
+        31 => { end_job(host, a, n, .None)?; Obj.none() }
+        32 => { in_front(host, n, Java.int(a, "intValue", "()I", [])?); Obj.none() }
+        33 => { timed_out(host, n, Java.int(a, "intValue", "()I", [])?); Obj.none() }
+        34 => if work(host, n) is .Again { host } else { Obj.none() },
         35 => { let _ = try schedule(false); Obj.none() }
         36 => { gift_page_gone(); Obj.none() }
+        37 => { end_job(host, a, n, .Some(!b.is_none()))?; Obj.none() }
+        38 => { progress(n, a)?; Obj.none() }
         40 => { news(a, b); Obj.none() }
         // The app that a file is shared with may ask long after this one was closed.
         50 => { wake(c)?; file_row(a, b)? }

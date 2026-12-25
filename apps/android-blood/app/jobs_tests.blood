@@ -1,0 +1,28 @@
+namespace app
+
+test "a stopped download cannot take its replacement's notification or finish it" {
+    let worker = DownloadRun.new(1)
+    worker.front = 10
+    assert !worker.stopped(1)
+    assert worker.end(1) is .Some(old) && old.front == 10
+    assert worker.stopped(1)
+
+    worker = DownloadRun.new(2)
+    worker.front = 11
+    assert worker.stopped(1)
+    assert !worker.timeout(2, 10)
+    assert !worker.timeout(1, 11)
+    assert worker.end(1) is .None
+    assert !worker.stopped(2)
+    assert worker.end(2) is .Some(owner) && owner.front == 11
+    assert worker.end(2) is .None
+}
+
+test "a foreground timeout stops just its invocation and leaves a retry for completion" {
+    let worker = DownloadRun.new(1)
+    worker.front = 10
+    assert worker.timeout(1, 10)
+    assert worker.stopped(1)
+    assert !worker.timeout(1, 10)
+    assert worker.end(1) is .Some(owner) && owner.timed_out && owner.front == 0
+}

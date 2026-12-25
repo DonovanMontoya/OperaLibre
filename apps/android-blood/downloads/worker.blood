@@ -71,13 +71,13 @@ pub fn cancel(p: Places, id: str) needs { std.sys.Fs } fails { StoreFail } {
     }?
 }
 
-/// Runs until the queue is empty. While the worker's lock is held another worker finds nothing to do; this one lets go
-/// of it only while it holds the queue and has seen that it is empty, so no book is ever left waiting for nobody.
+/// Runs until the queue is empty. A busy worker may already have been stopped while blocked on the network.
+/// Its replacement must ask for another turn if it cannot take the lock.
 pub fn drain(p: Places) -> Outcome needs { Phone, http.Tls, http.HostLookup, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let lock = try { std.sys.Fs.open(worker_lock(p), .ReadWriteCreateNoFollow)? } catch { std.sys.IoError { .. } => return .Again }
     // Taken while the queue is held, because `worker_busy` tries the same lock there.
     let mine: Result<bool, StoreFail> = try alone(p) { (try std.sys.Fs.lock(lock, .ExclusiveNonBlocking)) is .Ok(_) }
-    if !(mine is .Ok(true)) { std.sys.close_quiet(move lock); return if mine is .Err(_) { .Again } else { .Finished } }
+    if !(mine is .Ok(true)) { std.sys.close_quiet(move lock); return .Again }
     let out: Outcome = .Finished
     let idle = false
     while true {
@@ -98,7 +98,7 @@ pub fn drain(p: Places) -> Outcome needs { Phone, http.Tls, http.HostLookup, std
     out
 }
 
-/// Whether a worker is at it. Asked while the queue is held: then a busy worker is sure to see what was just added.
+/// Whether a worker still holds the lock. Asked while the queue is held.
 pub fn worker_busy(p: Places) -> bool needs { std.sys.Fs } {
     let fd = try { std.sys.Fs.open(worker_lock(p), .ReadWriteCreateNoFollow)? } catch { std.sys.IoError { .. } => return false }
     let free = try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)
@@ -221,11 +221,17 @@ priv fn one(p: Places, id: str, mut j: Job, i: u64, f: Item, dest: str, part: st
     }
     try { std.sys.Fs.make_dir_all(std.path.parent(dest)?)? } catch { _ => fail failed("Could not create the download folder.") }
     if !ours {
-        j.prepared_file_index = .Some(i.to_i64())
-        // The earlier copy goes under the lock, so that it cannot be the copy of a newer attempt.
-        let gone = try { alone(p) { if !current(p, id, j)? { return true }; drop_file(dest); save(p, id, j)?; false }? } catch { StoreFail { why } => fail Trouble.Failed { why } }
+        let gone = try { alone(p) {
+            if !current(p, id, j)? { return true }
+            // Even a failed attempt saves j for the retry. Claim the name only after the old file is gone.
+            if (try std.sys.Fs.remove(dest)) is .Err(e) {
+                if !(e.kind is .NotFound) { fail StoreFail { why: "Could not replace an earlier download." } }
+            }
+            j.prepared_file_index = .Some(i.to_i64())
+            save(p, id, j)?
+            false
+        }? } catch { StoreFail { why } => fail Trouble.Failed { why } }
         if gone { fail Trouble.Gone }
-        if length(dest) is .Some(_) { fail failed("Could not replace an earlier download.") }
     }
     let kept: u64 = if j.libro() {
         let paths: Vec<str> = []
@@ -233,7 +239,10 @@ priv fn one(p: Places, id: str, mut j: Job, i: u64, f: Item, dest: str, part: st
         let .Some(k) = kept_bytes(paths, MOST) else { fail Trouble.TooLarge }
         k
     } else { 0 }
-    let n = provide { Progress.Of(p, id, j.attempt_id, j.named(), needed, total) } { fetch(source, allowed, part, kept, if j.libro() { MOST } else { std.u64.MAX })? }
+    let fetched = provide { Progress.Of(p, id, j.attempt_id, j.named(), needed, total) } { try fetch(source, allowed, part, kept, if j.libro() { MOST } else { std.u64.MAX }) }
+    // The system can stop us while a request is blocked. Its late answer must not spend a retry or publish a file.
+    if Phone.stopped() { fail Trouble.Stopped }
+    let n = match fetched { .Ok(n) => n, .Err(e) => fail e.clone() }
     let files = j.items()
     files[i].downloaded_bytes = .Some(n.to_i64())
     j.files = .Some(files)
