@@ -156,7 +156,9 @@ def every(rust, blood, tagged, scratch, *names):
                 about = not l.startswith("ok") and (l.startswith("FAIL") or about and l[:1] in " \t")
                 if about or i >= len(lines) - 30 and not l.startswith("ok"): told.append(l[:900])
             print("\n".join(told[:60] + told[60:][-30:]), flush=True)
-        else: shutil.rmtree(scratch / n, ignore_errors=True)
+        else:
+            shutil.rmtree(scratch / n, ignore_errors=True)
+            if again := sorted({l for l in lines if l.startswith("asked Rust again")}): print("\n".join(again), flush=True)
     sys.exit(f"failed: {' '.join(failed)}" if failed else 0)
 
 
