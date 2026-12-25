@@ -29,7 +29,7 @@ jobs:
   portable:
     needs: changes
     if: needs.changes.outputs.metadata_only != 'true'
-    name: Follow-along reader and corpus contracts
+    name: Follow-along corpus and add-on contracts
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -40,16 +40,36 @@ jobs:
         with:
           node-version: 22
           cache: npm
+          cache-dependency-path: addons/readalong-sync/package-lock.json
       - run: python3 -m unittest discover -s script/follow-along -p 'test_*.py'
-      - run: npm ci
       - run: ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm ci --prefix addons/readalong-sync
       - run: npm test --prefix addons/readalong-sync
-      - run: npx playwright install --with-deps chromium webkit
-      - run: npm run test:follow -w @operalibre/web
+
+  reader:
+    needs: changes
+    if: needs.changes.outputs.metadata_only != 'true'
+    name: Follow-along reader (${{ matrix.browser }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - run: npm run test:follow -w @operalibre/web -- --project=${{ matrix.browser }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
-          name: follow-along-browser
+          name: follow-along-browser-${{ matrix.browser }}
           path: output/follow-along
           retention-days: 14
 
