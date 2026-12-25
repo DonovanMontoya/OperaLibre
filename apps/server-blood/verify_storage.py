@@ -2,7 +2,7 @@
 holds the database, or a backup is restored meanwhile. Found by a second reader on 2026-12-24; each check once failed.
 Usage: python3 verify_storage.py RUST_SERVER BLOOD_SERVER SCRATCH_DIR [PART...]"""
 import atexit, http.client, json, os, pathlib, random, re, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, threading, time
-from processes import kids
+from processes import clear, kids
 rust, blood, work = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), pathlib.Path(sys.argv[3]).resolve(); work.mkdir(parents=True, exist_ok=True); good = bad = 0; PW = "correct horse battery"; only = sys.argv[4:]
 LINUX, WINDOWS = sys.platform == "linux" and not os.environ.get("BLOOD_WITH"), os.environ.get("BLOOD_ON") == "windows"; R = random.Random(7)
 def check(n, ok, note=""):
@@ -22,7 +22,7 @@ if not (work / "bin").exists():
 
 class Server:
     def __init__(s, kind, name, data=None, ready=30, seed=None):
-        s.kind, s.home, s.tok = kind, work / f"{name}-{kind}", None; shutil.rmtree(s.home, True); s.home.mkdir(); s.lib = s.home / "library"; shutil.copytree(work / "books", s.lib); s.data = data or s.home / "data"
+        s.kind, s.home, s.tok = kind, work / f"{name}-{kind}", None; clear(s.home); s.home.mkdir(); s.lib = s.home / "library"; shutil.copytree(work / "books", s.lib); s.data = data or s.home / "data"
         if seed: shutil.copytree(seed, s.data)
         with socket.socket() as k: k.bind(("127.0.0.1", 0)); s.port = k.getsockname()[1]
         s.conf = s.home / "server.config"; s.conf.write_text(f"port = {s.port}\nlibrary_root = {s.lib}\ndata_dir = {s.data}\nlibation_auto_refresh_hours = 0\n"); atexit.register(s.stop); s.db = s.data / "operalibre.db"

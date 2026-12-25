@@ -1,5 +1,5 @@
 """What the suites ask about running programs: from /proc on Linux, elsewhere through psutil, which has to be installed there."""
-import os, pathlib, re
+import os, pathlib, re, shutil, time
 
 PROC = pathlib.Path("/proc")
 if not (PROC / "self").exists(): import psutil
@@ -51,3 +51,14 @@ def running(*words):
             if line and all(w in line for w in words): out.append(int(p.name))
         return out
     return [p.pid for p in psutil.process_iter(["cmdline"]) if all(w in "\0".join(p.info["cmdline"] or []) for w in words)]
+
+
+def clear(folder, patience=30):
+    """Deletes a folder of a server that has stopped. Windows lets nobody delete what is open, and a program's files close a little after its end."""
+    def again(do, path, _): os.chmod(path, 0o700); do(path)
+    end = time.time() + patience
+    while os.path.lexists(folder):
+        try: shutil.rmtree(folder, onexc=again)
+        except OSError:
+            if time.time() > end: raise
+            time.sleep(.1)

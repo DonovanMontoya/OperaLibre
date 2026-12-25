@@ -2,6 +2,7 @@
 the library, stopped the server, or kept it busy for minutes. Where the Rust server gives an answer, both have to give it.
 Usage: python3 verify_hostile.py RUST_SERVER BLOOD_SERVER SCRATCH_DIR [PART...]"""
 import atexit, gzip, http.client, io, json, os, pathlib, re, shutil, socket, struct, subprocess, sys, threading, time, zipfile, zlib
+from processes import clear
 rust, blood, work = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3]).resolve(); work.mkdir(parents=True); good = bad = 0; PW = "correct horse battery"; only = sys.argv[4:]
 LINUX, WINDOWS = sys.platform == "linux" and not os.environ.get("BLOOD_WITH"), os.environ.get("BLOOD_ON") == "windows"; MOST = 2 ** 64 - 1
 # How much longer things may take on a slow machine.
@@ -21,7 +22,7 @@ subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", 
 class Server:
     def __init__(s, kind, name, files={}, ready=60):
         """`files` are put into the library before the first start."""
-        s.kind, s.home, s.tok = kind, work / f"{name}-{kind}", None; s.home.mkdir(); s.lib = s.home / "library"; s.lib.mkdir(); s.data = s.home / "data"
+        s.kind, s.home, s.tok = kind, work / f"{name}-{kind}", None; clear(s.home); s.home.mkdir(); s.lib = s.home / "library"; s.lib.mkdir(); s.data = s.home / "data"
         for at, d in files.items(): (s.lib / at).parent.mkdir(parents=True, exist_ok=True); (s.lib / at).write_bytes(d)
         with socket.socket() as k: k.bind(("127.0.0.1", 0)); s.port = k.getsockname()[1]
         s.conf = s.home / "server.config"; s.conf.write_text(f"port = {s.port}\nlibrary_root = {s.lib}\ndata_dir = {s.data}\nlibation_auto_refresh_hours = 0\n"); atexit.register(s.stop)

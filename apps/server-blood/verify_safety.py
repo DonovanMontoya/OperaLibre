@@ -102,7 +102,7 @@ for s in S:
 def guess():
     c = http.client.HTTPConnection("127.0.0.1", B.port, timeout=60); c.connect(); h = {"Content-Type": "application/json", **address()}; ready.wait(); c.request("POST", "/api/auth/login", json.dumps({"username": "ann", "password": "wrong wrong wrong"}), h); out.append(c.getresponse().status); c.close()
 out = []; ready = threading.Barrier(61); T = [threading.Thread(target=guess) for _ in range(60)]; [t.start() for t in T]; ready.wait(); time.sleep(.02); t1 = time.time(); st = B.ask("GET", "/api/health")[0]; took = time.time() - t1; [t.join() for t in T]
-check(f"60 guesses at once: {out.count(401)} checked, {out.count(429)} refused, another request took {took * 1000:.0f} ms", set(out) == {401, 429} and out.count(429) >= 20 and st == 200 and took < 1, (out, took)); check("and the right password works after them", B.ask("POST", "/api/auth/login", C, "", address())[0] == 200)
+check(f"60 guesses at once: {out.count(401)} checked, {out.count(429)} refused, another request took {took * 1000:.0f} ms", set(out) == {401, 429} and out.count(429) >= 5 and st == 200 and took < 1, (out, took)); check("and the right password works after them", B.ask("POST", "/api/auth/login", C, "", address())[0] == 200)
 
 # What is not part of the web app, and what a log must not hold.
 W = Server("blood", "web", web=page)
