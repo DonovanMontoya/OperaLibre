@@ -196,4 +196,10 @@ if part("starts"):
         for name in ("library-identities.json", "server-id"):
             put = [i for i, l in enumerate(lines) if "rename" in l and f"/{name}\"" in l]; loose += [name] if not put or not any("sync(" in l and f"/.{name}." in l for l in lines[max(put[0] - 40, 0):put[0]]) or not any("fsync(" in l and l.split("<")[1].split(">")[0] == str(s.data) for l in lines[put[0]:put[0] + 40]) else []
         check("what a power cut must not empty is on the disk before it takes its place", not loose, (loose, [l[:200] for l in lines if "server-id" in l or "identities" in l][:8])); [os.kill(k, signal.SIGTERM) for k in kids(s.p.pid)]; s.p.wait(30)  # Stopped, strace would leave the server running.
+if part("halves"):
+    # Killed while it wrote a file. Another program's half is left alone.
+    s = Server("blood", "halves").setup(); s.stop(); gone = subprocess.Popen([sys.executable, "-c", ""]); gone.wait(); names = [s.data / f".library-identities.json.blood-tmp-{gone.pid}-12", s.data / "sync-checkpoints" / f".a.b.json.blood-tmp-{gone.pid}-3"]; mine = s.data / f".x.json.blood-tmp-{os.getpid()}-9"
+    for p in (*names, mine): p.parent.mkdir(exist_ok=True); p.write_text("{")
+    s.start(); check("halves of files are swept at the next start", not any(p.exists() for p in names) and mine.exists(), [p.name for p in (*names, mine) if p.exists()]); s.stop()
+
 print(f"\n{good} ok, {bad} failed"); sys.exit(bad > 0)

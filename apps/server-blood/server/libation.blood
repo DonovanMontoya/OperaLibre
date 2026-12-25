@@ -274,6 +274,7 @@ priv fn run_cli(s: LibSettings, running: std.sync.Atomic<u32>, files: Option<str
         // Helpers it started may still be writing.
         if staging is .Some(_) { end_group(pid) }
         let code: Option<i64> = if o.status is .Code { code } { .Some(code.to_i64()) } else { .None }
+        if staging is .Some(_) && code != Option<i64>.Some(0) { wait_and_see() }
         let how = match o.status { .Code { code } => ended_words(code), .Signal { number } => "signal: $number", .Unknown => "unknown" }
         Ran { ok: code == Option<i64>.Some(0), code, out: o.stdout, err: o.stderr, ended: how }
     } catch { std.sys.IoError { kind, .. } => fail CliError { why: kind.message() }, CliError { why } => fail CliError { why } }

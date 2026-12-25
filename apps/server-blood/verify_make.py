@@ -2,8 +2,9 @@
 stand-ins for the audio tools (fake_aligner.py) that answer both alike.
 Usage: python3 verify_make.py RUST_SERVER BLOOD_SERVER SCRATCH_DIR BOOKS [PATCHED_RUST_SERVER]
 The last one is the Rust server with OpenAI's address taken from OPERALIBRE_TEST_OPENAI; without it cloud recognition is not tested."""
-import atexit, collections, http.client, json, os, pathlib, random, re, shutil, socket, subprocess, sys, time, zipfile
+import atexit, collections, contextlib, http.client, json, os, pathlib, random, re, shutil, signal, socket, subprocess, sys, time, zipfile
 import mutagen.id3 as id3
+from processes import kids
 rust, blood, work = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3]).resolve(); work.mkdir(parents=True); N = int(sys.argv[4]) if len(sys.argv) > 4 else 36; good = bad = 0; PW = "correct horse battery"; here = pathlib.Path(__file__).resolve().parent
 def check(n, ok, note=""):
     global good, bad; good += bool(ok); bad += not ok; print("ok  " if ok else "FAIL", n, "" if ok else str(note)[:2500], flush=True)
@@ -287,5 +288,20 @@ print("      blood log:", *[(work / k / "log").read_text()[-900:] for k in ("blo
 for s in servers: s.stop()
 c = Server("blood-crash", blood); c.stop(); os.environ["X"] = ""; Server.fault = {"OPERALIBRE_TEST_FAULT_WORK": "sync-"}; c.start(); c.ask("POST", gen(slow[1])(c)); c.wait(lambda j: j[slow[1]]["status"] == "failed", 40); j = c.jobs()[slow[1]]; log = (c.home / "log").read_text(); check("a sync that crashes the server three times is given up", j["status"] == "failed" and "three times" in j["error"] and log.count("(a trap)") == 3 and c.ask("GET", "/api/books")[0] == 200, (j["status"], j["error"], log.count("(a trap)")))
 c.stop(); Server.fault = {}; c.start(); c.ask("POST", gen(slow[1])(c)); check("and works once that is over", c.wait()[slow[1]]["status"] == "completed")
+# Everything is stopped at once, as the launcher does on Windows. The programs that hear and align may end a little before the server.
+def stop_at_once(pid):
+    with contextlib.suppress(OSError): os.kill(pid, signal.SIGKILL)
+whole = state(c, slow[1]); c.ask("POST", gen(slow[1])(c)); hit = 0
+for n in range(3):
+    over = c.wait(lambda j: j[slow[1]]["status"] == "completed" or j[slow[1]]["status"] == "running" and "Aligning" in j[slow[1]]["output"].rsplit("Starting", 1)[-1])[slow[1]]["status"] == "completed"
+    if over: break
+    family = [c.p.pid, *(front := kids(c.p.pid)), *(hands := kids(front[0]))]; end = time.time() + 20
+    while time.time() < end and not (ours := kids(hands[0])): time.sleep(.005)
+    hit += len(ours)
+    for x in ours: stop_at_once(x)
+    time.sleep(.2)
+    for x in family[::-1]: stop_at_once(x)
+    c.p.wait(); time.sleep(.5); c.start()
+j = c.wait()[slow[1]]; d = differs(whole, state(c, slow[1])); check(f"a sync that is stopped together with the server goes on where it was ({hit} programs ended first)", j["status"] == "completed" and not d and hit, (j["status"], d[:3], j["output"][-900:]))
 print("      seconds of work, by server:", {s: round(sum(t), 1) for s, t in took.items()})
 print(f"{good} ok, {bad} failed"); sys.exit(bool(bad))

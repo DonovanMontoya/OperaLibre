@@ -259,6 +259,10 @@ pub fn end_group(pid: u32) needs { VolumeSys } {
 /// When a process began, so a reused number is not mistaken for it. Empty when it cannot be told.
 pub fn started_at(pid: u32) -> str needs { VolumeSys, std.sys.Fs } { if process_facts(pid.to_u64()) is .Some(p) { p.began.clone() } else { "" } }
 
+/// Waits before a program's failure is believed. When everything is stopped at once, as the launcher does it on Windows, a
+/// program may be gone a little before this process. It has not failed then, and nothing may be written down that says so.
+pub fn wait_and_see() needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.seconds(1)) }
+
 /// Ends what an earlier process left running, if `pid` is still the program that began at `began`.
 pub fn end_left_behind(pid: str, began: str) needs { VolumeSys, std.sys.Fs } {
     let n: Option<u32> = try std.num.parse_u32(pid)

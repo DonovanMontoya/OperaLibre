@@ -284,6 +284,19 @@ pub fn sweep_unfinished(root: str, folder: str, data: str, again: bool) needs { 
         }
     }
     for e in std.sys.Fs.list(folder) ?? [] { if e.name.starts_with(ARCHIVE_PREFIX) && (e.name.ends_with(".zip") || e.name.ends_with(".m4a")) { let _ = try std.sys.Fs.remove("$folder/${e.name}") } }
+    sweep_halves(data)
+    for e in std.sys.Fs.list(data) ?? [] { if e.kind == std.sys.FileKind.Dir { sweep_halves("$data/${e.name}") } }
+}
+/// A file is written beside its place first. Whoever was killed just then left that behind.
+priv fn sweep_halves(dir: str) needs { VolumeSys, std.sys.Fs } {
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if e.kind != std.sys.FileKind.File || !e.name.starts_with(".") { continue }
+        let parts = e.name.split(".blood-tmp-")
+        if parts.len() < 2 { continue }
+        let pid: Option<u64> = try std.num.parse_u64(parts[parts.len() - 1].split("-")[0])
+        // This process has written nothing yet. In a container it often has the number of the one before.
+        if pid is .Some(p) { if p == std.os.current_pid().to_u64() || !is_there(p) { let _ = try std.sys.Fs.remove("$dir/${e.name}") } }
+    }
 }
 
 /// Whether an upload may start, asked before any of it is read. Answers where to put it.

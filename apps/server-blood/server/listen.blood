@@ -77,7 +77,7 @@ priv fn run_tool(b: Bench, program: str, args: Vec<str>, seconds: u64) -> Ending
                 }
             }
             match move (try std.sys.IoChild.close(move child)) {
-                .Ok(o) => { let (ok, how) = exit_words(o.status); Ending.Done { ok, how, err: if ok { "" } else { last_lines(o.stderr) } } },
+                .Ok(o) => { let (ok, how) = exit_words(o.status); if !ok { wait_and_see() }; Ending.Done { ok, how, err: if ok { "" } else { last_lines(o.stderr) } } },
                 .Err(e) => .NotStarted(e.kind.message()),
             }
         },
@@ -98,8 +98,8 @@ pub fn Bench.tool(b: Bench, script: Vec<str>, args: Vec<str>, what: str) needs {
 }
 
 /// What a program wrote, which is then removed.
-pub fn take_output(path: str, what: str) -> str needs { std.sys.Fs } fails { Trouble } {
-    if !(std.sys.Fs.exists(path) ?? true) { fail Trouble { why: "$what stopped without writing a result. The alignment runtime may have crashed." } }
+pub fn take_output(path: str, what: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    if !(std.sys.Fs.exists(path) ?? true) { wait_and_see(); fail Trouble { why: "$what stopped without writing a result. The alignment runtime may have crashed." } }
     let text: Option<str> = try std.sys.Fs.read_text(path)
     let _ = try std.sys.Fs.remove(path)
     let .Some(t) = text else { fail Trouble { why: "$what wrote a result that could not be read." } }
@@ -230,6 +230,7 @@ priv fn answer_of(mut c: std.sys.IoChild, mut said: std.bytes.Bytes, b: Bench, a
     }
     // It ended, or is about to.
     let state = try std.sys.IoChild.wait_within(mut c, 2000000000)
+    wait_and_see()
     if state is .Ok(over) { if over is .Some(e) { let (ok, how) = exit_words(e); return Reply.Gone { ok, how } } }
     Reply.Gone { ok: false, how: "signal: 9 (SIGKILL)" }
 }
