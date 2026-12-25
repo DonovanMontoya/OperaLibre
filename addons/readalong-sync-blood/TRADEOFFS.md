@@ -34,20 +34,39 @@ The demo's excerpt from Alice, read for LibriVox (127 s, 460 words; 2026-12-23, 
 Where the voice sets in was measured from the loudness. Between pauses there is nothing to measure against; there the two differ
 by 30 ms in the middle and by 0.5 s at most.
 
-## A whole book on a real server
+## A small book on a real server
 
 `tools/verify_server.py` makes a book of three chapters with known times, installs an add-on and lets a server sync it
-(2026-12-23, 93 s of sound, one run each on a busy machine):
+(2026-12-25, 93 s of sound, two runs each):
 
 | | Blood server, this add-on | Rust server, today's add-on |
 |---|---|---|
 | Sentences found | 19 of 19 | 19 of 19 |
-| Error in the middle of the list | 200 ms | 300 ms |
+| Error in the middle of the list | 200 ms | 225 ms |
 | Worst error | 300 ms | 840 ms |
-| Time | 8.8 s | 50 s |
+| Time | 3.6 s | 11.1 s |
 
-A part of the error is the silence with which the voice begins each sentence. The Rust server works with this add-on as it is:
-the same places, 7.4 s.
+A part of the error is the silence with which the voice begins each sentence. Until 2026-12-25 this table said 50 s for today's add-on. That was the
+test's fault: it installed the add-on as a link, with which `recognize.mjs` does nothing, and the server used Whisper instead.
+
+## A whole book read by people
+
+*Alice in Wonderland* as several readers recorded it for LibriVox (12 chapters, 2 hours 59 minutes) with Project Gutenberg's EPUB, in one file with
+chapters (`BOOK=` of `verify_server.py`, 2026-12-25, one run each):
+
+| | Blood server, this add-on | Rust server, this add-on | Rust server, today's add-on |
+|---|---|---|---|
+| Time | 6 min 31 s | 6 min 53 s | 14 min 57 s |
+| Sentences with a place | 1,775 | the same 1,775 | 1,778 |
+| Memory of the add-on's largest process | 217 MB | 217 MB | 828 MB |
+
+With this add-on both servers made the same map, to the last digit. 1,764 sentences are in its map and in the one of today's add-on, 30 ms apart in the middle and under 220 ms for 19 of 20. 56 are over a second apart. There
+`tools/compare_maps.py` let a third program hear the sound, echogarden's Whisper `small.en`: **41 times it heard the sentence where this add-on puts it, never
+where today's does,** and 15 times neither or nothing, mostly headings and a song. Most of the 41 are at the beginning
+of a chapter, where the reader first tells about LibriVox: today's spreads the chapter's first sentences over that.
+
+Both leave the first 48 seconds without places. A sync begins with the first sentence that is heard word for word, and this reader changes the
+first three a little.
 
 ## Lining up a text with its sound
 
@@ -113,13 +132,15 @@ models there, lets it hear 26 recordings, line up four and use Whisper, and comp
 What differs between the systems is in `recognizer/system.blood`.
 
 Both add-ons in turns on GitHub's machines (`tools/race.py`, 683 s of speech, two rounds, starting anew for each recording, 2026-12-25), as many times
-faster than speech:
+as fast as speech. A second number is another run on another machine:
 
 | | This program | Today's |
 |---|---|---|
-| Linux on x64 | 88 | 36 |
-| Linux on ARM (Neoverse) | 61 | 25 |
-| Mac with Intel | 17 | 6 |
+| Linux on x64 | 56 to 88 | 21 to 36 |
+| Linux on ARM (Neoverse) | 59 to 61 | 24 to 25 |
+| Windows on x64 | 45 | 14 |
+| Mac with Apple silicon | 44 | 23 |
+| Mac with Intel | 17 to 18 | 6 |
 
 ARM managed only 12 until its products were written for the instruction it has for bytes. Processors without that, such as the Raspberry Pi 4's, still
 work the old way, and nobody has measured one.
@@ -130,7 +151,7 @@ Measurements from before that date were made with all of them unless they say ot
 
 ## Not tested well, or not at all
 
-- **Two minutes of one reader** are all the human speech it has heard, and the longest book that was synced had three chapters of half a minute.
+- **One narrated book in English** is all the human speech it has heard, read clearly and without music. No other language was tried with a person's voice.
 - The larger model (0.6B) heard synthetic speech only: 4,532 of 4,722 known words, today's 4,528, with 701 MB of memory instead of
   1,045 for 20 s clips. No sync was led by it.
 - One word's end time differs for a reason nobody has found, and the differences in 15 s pieces were not followed up.
