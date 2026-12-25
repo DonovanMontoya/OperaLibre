@@ -1,4 +1,5 @@
-/// MP4 and M4B: `moov` is loaded whole, audio is never read.
+/// MP4 and M4B. The index of a long book is many megabytes, of which only the start of each part is read, and all of what
+/// chapters and tags need. Audio is never read.
 namespace tags
 
 priv struct Track {
@@ -7,7 +8,7 @@ priv struct Track {
     timescale: u64 = 0
     duration: u64 = 0
     chapter_ids: Vec<u64> = []
-    /// Where each sample table's payload sits in `moov`; an empty range is a missing table.
+    /// Where each sample table's payload sits in the file; an empty range is a missing table.
     sizes: (u64, u64) = nowhere()
     runs: (u64, u64) = nowhere()
     times: (u64, u64) = nowhere()
@@ -20,6 +21,8 @@ priv fn nowhere() -> (u64, u64) { (0, 0) }
 priv struct Movie {
     tracks: Vec<Track>
     atoms: u64
+    /// Where `moov` ends.
+    end: u64
     list: (u64, u64)
     items: (u64, u64)
 }
@@ -37,7 +40,7 @@ priv fn atom_size(d: [u8], at: u64, left: u64) -> (u64, u64) fails { Damaged } {
     (size, header)
 }
 
-pub fn read_mp4(input: Input, mut found: Found) needs { std.sys.Fs } fails { Damaged } {
+pub fn read_mp4(mut input: Input, mut found: Found) needs { std.sys.Fs } fails { Damaged } {
     let at: u64 = 0
     let count: u64 = 0
     while at < input.len {
@@ -47,8 +50,8 @@ pub fn read_mp4(input: Input, mut found: Found) needs { std.sys.Fs } fails { Dam
         if head.len() < 8 { fail Damaged {} }
         let (size, header) = atom_size(head, 0, input.len - at)?
         if has(head, 4, b"moov") {
-            let moov = input.bytes(at + header, size - header)?
-            read_moov(input, moov, mut found)?
+            if size - header > CONTAINER_BYTES { fail Damaged {} }
+            read_moov(mut input, at + header, at + size, mut found)?
             return
         }
         at += size
@@ -56,12 +59,13 @@ pub fn read_mp4(input: Input, mut found: Found) needs { std.sys.Fs } fails { Dam
     fail Damaged {}
 }
 
-priv fn read_moov(input: Input, d: [u8], mut found: Found) needs { std.sys.Fs } fails { Damaged } {
-    let m = Movie { tracks: [], atoms: 0, list: (0, 0), items: (0, 0) }
-    walk(d, 0, d.len(), 0, .None, false, mut m)?
+priv fn read_moov(mut input: Input, from: u64, to: u64, mut found: Found) needs { std.sys.Fs } fails { Damaged } {
+    let m = Movie { tracks: [], atoms: 0, end: to, list: (0, 0), items: (0, 0) }
+    walk(mut input, from, to, 0, .None, false, mut m)?
     if m.items.1 > m.items.0 {
-        if m.items.1 - m.items.0 > TAG_BYTES { fail Damaged {} }
-        read_items(d, m.items.0, m.items.1, mut found)?
+        let size = m.items.1 - m.items.0
+        if size > TAG_BYTES { fail Damaged {} }
+        read_items(input.bytes(m.items.0, size)?, 0, size, mut found)?
     }
     for t in m.tracks {
         if t.audio && t.timescale > 0 {
@@ -70,69 +74,76 @@ priv fn read_moov(input: Input, d: [u8], mut found: Found) needs { std.sys.Fs } 
             break
         }
     }
-    found.chapters = chapter_track(input, d, m)?
-    if found.chapters.len() == 0 && m.list.1 > m.list.0 { found.chapters = chapter_list(d[m.list.0..m.list.1]) }
+    found.chapters = chapter_track(mut input, m)?
+    if found.chapters.len() == 0 && m.list.1 > m.list.0 { found.chapters = chapter_list(input.bytes(m.list.0, m.list.1 - m.list.0)?) }
 }
 
 /// Visits the atoms in `from..to`, noting tracks, their tables and the tag list.
-priv fn walk(d: [u8], from: u64, to: u64, depth: u64, track: Option<u64>, in_udta: bool, mut m: Movie) fails { Damaged } {
+priv fn walk(mut input: Input, from: u64, to: u64, depth: u64, track: Option<u64>, in_udta: bool, mut m: Movie) needs { std.sys.Fs } fails { Damaged } {
     if depth > 32 { fail Damaged {} }
     let at = from
     while at < to {
         m.atoms += 1
         if m.atoms > MAX_ITEMS { fail Damaged {} }
-        let (size, header) = atom_size(d, at, to - at)?
+        let d = input.bytes(at, std.num.min(m.end - at, 16))?
+        let (size, header) = atom_size(d, 0, to - at)?
         let body = at + header
         let end = at + size
-        if has(d, at + 4, b"cmov") { fail Damaged {} }
-        if has(d, at + 4, b"trak") {
+        if has(d, 4, b"cmov") { fail Damaged {} }
+        if has(d, 4, b"trak") {
             m.tracks.push(Track {})
-            walk(d, body, end, depth + 1, .Some(m.tracks.len() - 1), false, mut m)?
-        } else if has(d, at + 4, b"mdia") || has(d, at + 4, b"minf") || has(d, at + 4, b"stbl") || has(d, at + 4, b"tref") {
-            walk(d, body, end, depth + 1, track, false, mut m)?
-        } else if has(d, at + 4, b"udta") {
-            walk(d, body, end, depth + 1, track, true, mut m)?
-        } else if has(d, at + 4, b"meta") {
+            walk(mut input, body, end, depth + 1, .Some(m.tracks.len() - 1), false, mut m)?
+        } else if has(d, 4, b"mdia") || has(d, 4, b"minf") || has(d, 4, b"stbl") || has(d, 4, b"tref") {
+            walk(mut input, body, end, depth + 1, track, false, mut m)?
+        } else if has(d, 4, b"udta") {
+            walk(mut input, body, end, depth + 1, track, true, mut m)?
+        } else if has(d, 4, b"meta") {
             if end - body < 4 { fail Damaged {} }
-            walk(d, body + 4, end, depth + 1, track, false, mut m)?
-        } else if has(d, at + 4, b"ilst") {
+            walk(mut input, body + 4, end, depth + 1, track, false, mut m)?
+        } else if has(d, 4, b"ilst") {
             if track is .None && m.items.1 == 0 { m.items = (body, end) }
-        } else if has(d, at + 4, b"chpl") {
+        } else if has(d, 4, b"chpl") {
             if track is .None && in_udta && depth == 1 && m.list.1 == 0 { m.list = (body, end) }
-        } else if track is .Some(i) { note_table(d, at + 4, body, end, mut m.tracks[i])? }
+        } else if track is .Some(i) { note_table(mut input, d, body, end, mut m.tracks[i])? }
         at = end
     }
 }
 
-/// Records one atom of a track.
-priv fn note_table(d: [u8], kind: u64, body: u64, end: u64, mut t: Track) fails { Damaged } {
-    let b = d[body..end]
-    let long = b.len() > 0 && b[0] == 1
-    if has(d, kind, b"tkhd") {
+/// Records one atom of a track. Its name is in `head`.
+priv fn note_table(mut input: Input, head: [u8], body: u64, end: u64, mut t: Track) needs { std.sys.Fs } fails { Damaged } {
+    if has(head, 4, b"stsc") { t.runs = (body, end); return }
+    if has(head, 4, b"stts") { t.times = (body, end); return }
+    if has(head, 4, b"stco") || has(head, 4, b"co64") {
+        t.wide = has(head, 4, b"co64")
+        t.offsets = (body, end)
+        return
+    }
+    if has(head, 4, b"chap") {
+        let len = end - body
+        if len % 4 != 0 || len / 4 > MAX_ITEMS { fail Damaged {} }
+        let ids = input.bytes(body, len)?
+        for i in 0..len / 4 { t.chapter_ids.push(be32(ids, i * 4)?) }
+        return
+    }
+    let (id, clock, kind, sizes) = (has(head, 4, b"tkhd"), has(head, 4, b"mdhd"), has(head, 4, b"hdlr"), has(head, 4, b"stsz"))
+    if !id && !clock && !kind && !sizes { return }
+    let b = input.bytes(body, std.num.min(end - body, 32))?
+    let long = b.len() > 0 && b.view_of()[0] == 1
+    if id {
         t.id = be32(b, if long { 20 } else { 12 })?
-    } else if has(d, kind, b"mdhd") {
+    } else if clock {
         t.timescale = be32(b, if long { 20 } else { 12 })?
         t.duration = if long { be64(b, 24)? } else { be32(b, 16)? }
-    } else if has(d, kind, b"hdlr") {
+    } else if kind {
         t.audio = has(b, 8, b"soun")
-    } else if has(d, kind, b"chap") {
-        if b.len() % 4 != 0 || b.len() / 4 > MAX_ITEMS { fail Damaged {} }
-        for i in 0..b.len() / 4 { t.chapter_ids.push(be32(b, i * 4)?) }
-    } else if has(d, kind, b"stsz") {
-        if be32(b, 4)? == 0 && be32(b, 8)? * 4 + 12 > b.len() { fail Damaged {} }
+    } else {
+        if be32(b, 4)? == 0 && be32(b, 8)? * 4 + 12 > end - body { fail Damaged {} }
         t.sizes = (body, end)
-    } else if has(d, kind, b"stsc") {
-        t.runs = (body, end)
-    } else if has(d, kind, b"stts") {
-        t.times = (body, end)
-    } else if has(d, kind, b"stco") || has(d, kind, b"co64") {
-        t.wide = has(d, kind, b"co64")
-        t.offsets = (body, end)
     }
 }
 
 /// QuickTime chapters: a text track another track points at.
-priv fn chapter_track(input: Input, d: [u8], m: Movie) -> Vec<Chapter> needs { std.sys.Fs } fails { Damaged } {
+priv fn chapter_track(mut input: Input, m: Movie) -> Vec<Chapter> needs { std.sys.Fs } fails { Damaged } {
     let chapters: Vec<Chapter> = []
     let target = for from in m.tracks {
         let hit = for i in 0..m.tracks.len() { if from.chapter_ids.contains(m.tracks[i].id) { break Option<u64>.Some(i) } } else { Option<u64>.None }
@@ -141,8 +152,10 @@ priv fn chapter_track(input: Input, d: [u8], m: Movie) -> Vec<Chapter> needs { s
     let .Some(index) = target else { return chapters }
     let t = m.tracks[index]
     if t.timescale == 0 || t.sizes.1 == 0 || t.runs.1 == 0 || t.times.1 == 0 || t.offsets.1 == 0 { fail Damaged {} }
-    if be32(d, t.sizes.0 + 8)? > MAX_ITEMS { fail Damaged {} }
-    let .Some(samples) = m4b.samples(d[t.sizes.0..t.sizes.1], d[t.runs.0..t.runs.1], d[t.times.0..t.times.1], d[t.offsets.0..t.offsets.1], t.wide, .Scan(MAX_ITEMS)) else { fail Damaged {} }
+    if be32(input.bytes(t.sizes.0, std.num.min(t.sizes.1 - t.sizes.0, 12))?, 8)? > MAX_ITEMS { fail Damaged {} }
+    let (sizes, runs) = (input.bytes(t.sizes.0, t.sizes.1 - t.sizes.0)?, input.bytes(t.runs.0, t.runs.1 - t.runs.0)?)
+    let (times, offsets) = (input.bytes(t.times.0, t.times.1 - t.times.0)?, input.bytes(t.offsets.0, t.offsets.1 - t.offsets.0)?)
+    let .Some(samples) = m4b.samples(sizes, runs, times, offsets, t.wide, .Scan(MAX_ITEMS)) else { fail Damaged {} }
     let kept: u64 = 0
     for s in samples {
         let len = be16(input.bytes(s.offset, 2)?, 0)?

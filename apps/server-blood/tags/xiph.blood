@@ -43,7 +43,7 @@ priv fn read_picture(d: [u8], mut found: Found) {
     let _ = parsed
 }
 
-pub fn read_flac(input: Input, start: u64, mut found: Found) needs { std.sys.Fs } fails { Damaged } {
+pub fn read_flac(mut input: Input, start: u64, mut found: Found) needs { std.sys.Fs } fails { Damaged } {
     let at = start + 4
     let total: u64 = 0
     let comments = false
@@ -73,19 +73,21 @@ pub fn read_flac(input: Input, start: u64, mut found: Found) needs { std.sys.Fs 
 }
 
 /// Position of the last page's header, searched for in the file's tail.
-priv fn last_position(input: Input) -> u64 needs { std.sys.Fs } fails { Damaged } {
-    let span = std.num.min(input.len, 131072)
-    let tail = input.bytes(input.len - span, span)?
-    let d = tail.view_of()
-    let at = d.len()
-    while at >= 14 {
-        at -= 1
-        if has(d, at, b"OggS") && d.len() - at >= 27 { return le64(d, at + 6)? }
+priv fn last_position(mut input: Input) -> u64 needs { std.sys.Fs } fails { Damaged } {
+    for most in [GLANCE, 131072] {
+        let span = std.num.min(input.len, most)
+        let tail = input.bytes(input.len - span, span)?
+        let d = tail.view_of()
+        let at = d.len()
+        while at >= 14 {
+            at -= 1
+            if has(d, at, b"OggS") && d.len() - at >= 27 { return le64(d, at + 6)? }
+        }
     }
     fail Damaged {}
 }
 
-pub fn read_ogg(input: Input, mut found: Found) needs { std.sys.Fs } fails { Damaged } {
+pub fn read_ogg(mut input: Input, mut found: Found) needs { std.sys.Fs } fails { Damaged } {
     let at: u64 = 0
     let packets: Vec<std.bytes.Bytes> = []
     let packet = std.bytes.Bytes.new()
@@ -116,7 +118,7 @@ pub fn read_ogg(input: Input, mut found: Found) needs { std.sys.Fs } fails { Dam
     if opus && !has(packets[1], 0, b"OpusTags") { fail Damaged {} }
     if !opus && !has(packets[1], 0, b"\x03vorbis") { fail Damaged {} }
     read_comments(packets[1].view_of()[if opus { 8u64 } else { 7u64 }..], mut found)?
-    let position = last_position(input)?
+    let position = last_position(mut input)?
     let samples = if position > first { position - first } else { 0 }
     let rate: u64 = 48000
     if opus {

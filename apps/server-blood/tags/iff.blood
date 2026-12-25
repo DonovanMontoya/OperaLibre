@@ -94,7 +94,7 @@ priv fn aiff_millis(comm: [u8], stored: u64, packed: bool) -> u64 fails { Damage
 }
 
 /// Reads a WAV, or an AIFF when `big`.
-pub fn read_iff(input: Input, big: bool, mut found: Found) needs { std.sys.Fs } fails { Damaged } {
+pub fn read_iff(mut input: Input, big: bool, mut found: Found) needs { std.sys.Fs } fails { Damaged } {
     let form = input.bytes(8, 4)?
     let packed = has(form, 0, "AIFC")
     if !(if big { packed || has(form, 0, "AIFF") } else { has(form, 0, "WAVE") }) { fail Damaged {} }
@@ -175,7 +175,7 @@ pub fn read_iff(input: Input, big: bool, mut found: Found) needs { std.sys.Fs } 
 
 /// The 128-byte tag old MP3 tools put at the end. Answers whether there is one, adding its fields
 /// when `wanted`.
-pub fn read_id3v1(input: Input, wanted: bool, mut found: Found) -> bool needs { std.sys.Fs } fails { Damaged } {
+pub fn read_id3v1(mut input: Input, wanted: bool, mut found: Found) -> bool needs { std.sys.Fs } fails { Damaged } {
     if input.len < 128 { return false }
     let tag = input.bytes(input.len - 128, 128)?
     if !has(tag, 0, b"TAG") { return false }

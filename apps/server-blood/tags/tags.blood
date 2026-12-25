@@ -40,10 +40,25 @@ pub struct Found {
     pub chapters: Vec<Chapter>
 }
 
-/// The file being read, and its length.
+/// The file being read, its length, and what was read last: a piece on the way through, and the end, where old tags sit.
+/// A tag is many small things, and on a network drive each read takes as long as a large one.
 pub struct Input {
     pub fd: view std.os.Fd
     pub len: u64
+    piece: Piece
+    tail: Piece
+}
+priv struct Piece { from: u64, bytes: std.bytes.Bytes }
+priv const PIECE: u64 = 16384
+/// What is read of a place where more is only seldom needed.
+priv const GLANCE: u64 = 8192
+
+priv fn Piece.empty() -> Piece { Piece { from: 0, bytes: std.bytes.Bytes.new() } }
+priv fn Piece.part(p: Piece, at: u64, len: u64) -> Option<std.bytes.Bytes> {
+    if at < p.from || at - p.from > p.bytes.len() || len > p.bytes.len() - (at - p.from) { return .None }
+    let out = std.bytes.Bytes.with_capacity(len)
+    out.push_bytes(p.bytes.view_of()[at - p.from..at - p.from + len])
+    .Some(out)
 }
 
 /// Why a file was given up on.
@@ -74,8 +89,18 @@ priv fn Found.settle(mut f: Found) {
 priv fn less(a: u64, b: u64) -> u64 { a - std.num.min(a, b) }
 
 /// Exactly `len` bytes at `at`.
-pub fn Input.bytes(i: Input, at: u64, len: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Damaged } {
+pub fn Input.bytes(mut i: Input, at: u64, len: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Damaged } {
     if at > i.len || len > i.len - at || len > CONTAINER_BYTES { fail Damaged {} }
+    if len > GLANCE { return i.fetch(at, len)? }
+    if i.len - at <= PIECE {
+        if i.tail.bytes.len() == 0 { i.tail = Piece { from: less(i.len, PIECE), bytes: i.fetch(less(i.len, PIECE), std.num.min(i.len, PIECE))? } }
+        return i.tail.part(at, len) ?? fail Damaged {}
+    }
+    if i.piece.part(at, len) is .Some(b) { return b }
+    i.piece = Piece { from: at, bytes: i.fetch(at, PIECE)? }
+    i.piece.part(at, len) ?? fail Damaged {}
+}
+priv fn Input.fetch(i: Input, at: u64, len: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Damaged } {
     let out = std.bytes.Bytes.with_capacity(len)
     let got = try { std.sys.Fs.read_at(i.fd, at, len, mut out)? } catch { std.sys.IoError { .. } => fail Damaged {} }
     if got != len { fail Damaged {} }
@@ -138,43 +163,43 @@ pub fn read(fd: std.os.Fd, len: u64) -> Option<Found> needs { std.sys.Fs } {
 
 priv fn read_any(fd: std.os.Fd, len: u64) -> Option<Found> needs { std.sys.Fs } {
     try {
-        let input = Input { fd, len }
+        let input = Input { fd, len, piece: Piece.empty(), tail: Piece.empty() }
         let head = input.bytes(0, std.num.min(len, 12))?
         let found = Found.new()
         if has(head, 4, b"ftyp") {
-            read_mp4(input, mut found)?
+            read_mp4(mut input, mut found)?
             return .Some(found)
         }
         if has(head, 0, b"RIFF") || has(head, 0, b"FORM") {
-            read_iff(input, has(head, 0, b"FORM"), mut found)?
+            read_iff(mut input, has(head, 0, b"FORM"), mut found)?
             return .Some(found)
         }
-        let at = read_id3(input, mut found)?
+        let at = read_id3(mut input, mut found)?
         let next = input.bytes(at, std.num.min(len - at, 4))?
         if has(next, 0, b"fLaC") {
             // A FLAC file's own comments win over an ID3 tag someone put in front.
             found.items = []
             found.pictures = []
             found.chapters = []
-            read_flac(input, at, mut found)?
+            read_flac(mut input, at, mut found)?
         } else if has(next, 0, b"OggS") {
-            read_ogg(input, mut found)?
+            read_ogg(mut input, mut found)?
         } else {
             // A tag of another kind may stand between ID3 tags and the audio.
             let front = Found.new()
-            at = read_ape_front(input, at, at == 0, mut front)?
+            at = read_ape_front(mut input, at, at == 0, mut front)?
             let plain = at == 0 || front.items.len() > 0
-            let old = read_id3v1(input, plain, mut found)?
-            if is_adts(input, at) {
+            let old = read_id3v1(mut input, plain, mut found)?
+            if is_adts(mut input, at) {
                 found.chapters = []
                 // As the crate counts it: the tags' contents without their own 10-byte headers.
-                read_adts(input, at, less(input.len - at + 10 * id3_count(input)?, if old { 128u64 } else { 0u64 }), mut found)?
+                read_adts(mut input, at, less(input.len - at + 10 * id3_count(mut input)?, if old { 128u64 } else { 0u64 }), mut found)?
             } else {
                 let last = Found.new()
-                let end = read_ape_back(input, less(input.len, if old { 128u64 } else { 0u64 }), plain, mut last)?
+                let end = read_ape_back(mut input, less(input.len, if old { 128u64 } else { 0u64 }), plain, mut last)?
                 // An ID3 tag of either kind comes first, then the one at the end.
                 if plain && !old { found.items = if last.items.len() > 0 { last.items } else { front.items } }
-                read_mpeg_length(input, at, end, mut found)?
+                read_mpeg_length(mut input, at, end, mut found)?
             }
         }
         .Some(found)

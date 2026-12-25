@@ -79,7 +79,7 @@ priv const APE_KEYS: [(str, str); 70] = [
 priv const MOST_APE: u64 = 16777216
 
 /// Reads the tag whose items begin at `at`. `size` counts them and the 32 bytes after them.
-priv fn ape_items(input: Input, at: u64, size: u64, count: u64, wanted: bool, mut found: Found) needs { std.sys.Fs } fails { Damaged } {
+priv fn ape_items(mut input: Input, at: u64, size: u64, count: u64, wanted: bool, mut found: Found) needs { std.sys.Fs } fails { Damaged } {
     if size > MOST_APE { fail Damaged {} }
     let body = input.bytes(at, std.num.min(size, input.len - at))?
     let d = body.view_of()
@@ -127,7 +127,7 @@ priv fn ape_items(input: Input, at: u64, size: u64, count: u64, wanted: bool, mu
 }
 
 /// How large a tag's items and end mark are, from its mark at `at`. `.None` when there is no tag.
-priv fn ape_mark(input: Input, at: u64) -> Option<(u64, u64, u64)> needs { std.sys.Fs } fails { Damaged } {
+priv fn ape_mark(mut input: Input, at: u64) -> Option<(u64, u64, u64)> needs { std.sys.Fs } fails { Damaged } {
     if input.len < 32 || at > input.len - 32 { return .None }
     let mark = input.bytes(at, 32)?
     if !has(mark, 0, b"APETAGEX") { return .None }
@@ -139,18 +139,18 @@ priv fn ape_mark(input: Input, at: u64) -> Option<(u64, u64, u64)> needs { std.s
 }
 
 /// Reads a tag at `at`, in front of the audio. Answers where what follows it begins.
-pub fn read_ape_front(input: Input, at: u64, wanted: bool, mut found: Found) -> u64 needs { std.sys.Fs } fails { Damaged } {
-    let .Some(m) = ape_mark(input, at)? else { return at }
-    ape_items(input, at + 32, m.2 - (if m.2 > m.0 { 32u64 } else { 0u64 }), m.1, wanted, mut found)?
+pub fn read_ape_front(mut input: Input, at: u64, wanted: bool, mut found: Found) -> u64 needs { std.sys.Fs } fails { Damaged } {
+    let .Some(m) = ape_mark(mut input, at)? else { return at }
+    ape_items(mut input, at + 32, m.2 - (if m.2 > m.0 { 32u64 } else { 0u64 }), m.1, wanted, mut found)?
     std.num.min(at + 32 + m.0, input.len)
 }
 
 /// Reads a tag that ends at `end`. Answers where the audio before it ends.
-pub fn read_ape_back(input: Input, end: u64, wanted: bool, mut found: Found) -> u64 needs { std.sys.Fs } fails { Damaged } {
+pub fn read_ape_back(mut input: Input, end: u64, wanted: bool, mut found: Found) -> u64 needs { std.sys.Fs } fails { Damaged } {
     if end < 32 { return end }
-    let .Some(m) = ape_mark(input, end - 32)? else { return end }
+    let .Some(m) = ape_mark(mut input, end - 32)? else { return end }
     if m.0 > end { fail Damaged {} }
-    ape_items(input, end - m.0, m.0, m.1, wanted, mut found)?
+    ape_items(mut input, end - m.0, m.0, m.1, wanted, mut found)?
     if m.2 > end { fail Damaged {} }
     end - m.2
 }

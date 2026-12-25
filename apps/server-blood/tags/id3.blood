@@ -27,7 +27,7 @@ priv fn unpadded(d: [u8]) -> std.bytes.Bytes {
 }
 
 /// How many tags are at the front.
-pub fn id3_count(input: Input) -> u64 needs { std.sys.Fs } fails { Damaged } {
+pub fn id3_count(mut input: Input) -> u64 needs { std.sys.Fs } fails { Damaged } {
     let (at, n) = (0u64, 0u64)
     while input.len - at >= 10 {
         let head = input.bytes(at, 10)?
@@ -40,7 +40,7 @@ pub fn id3_count(input: Input) -> u64 needs { std.sys.Fs } fails { Damaged } {
 }
 
 /// Reads every tag at the front and answers where the audio starts.
-pub fn read_id3(input: Input, mut found: Found) -> u64 needs { std.sys.Fs } fails { Damaged } {
+pub fn read_id3(mut input: Input, mut found: Found) -> u64 needs { std.sys.Fs } fails { Damaged } {
     let at: u64 = 0
     let frames: Vec<Frame> = []
     for turn in 0..MAX_ITEMS {
@@ -369,8 +369,15 @@ priv fn mpeg_header(h: u64) -> Option<Mpeg> {
 
 /// Length from the encoder's frame count, or from the bitrate between the first and last frames.
 /// `end` is where tags after the audio begin.
-pub fn read_mpeg_length(input: Input, start: u64, end: u64, mut found: Found) needs { std.sys.Fs } fails { Damaged } {
-    let window = input.bytes(start, std.num.min(input.len - start, 262144))?
+pub fn read_mpeg_length(mut input: Input, start: u64, end: u64, mut found: Found) needs { std.sys.Fs } fails { Damaged } {
+    // Nearly always the audio begins at once.
+    if read_mpeg_within(mut input, start, end, std.num.min(input.len - start, GLANCE), mut found)? { return }
+    if !read_mpeg_within(mut input, start, end, std.num.min(input.len - start, 262144), mut found)? { fail Damaged {} }
+}
+
+/// The same, with only `reach` bytes to find the first frame in. False when that is too little.
+priv fn read_mpeg_within(mut input: Input, start: u64, end: u64, reach: u64, mut found: Found) -> bool needs { std.sys.Fs } fails { Damaged } {
+    let window = input.bytes(start, reach)?
     let d = window.view_of()
     let first: Option<(u64, Mpeg)> = .None
     for i in 0..d.len() {
@@ -385,34 +392,39 @@ pub fn read_mpeg_length(input: Input, start: u64, end: u64, mut found: Found) ne
             break
         }
     }
-    let .Some((offset, h)) = first else { fail Damaged {} }
+    let .Some((offset, h)) = first else { return false }
     let info = offset + h.side
+    // The encoder's counts have to be in sight too, if the file goes on.
+    if info + 18 > reach && reach == GLANCE { return false }
     let counted = has(d, info, b"Xing") || has(d, info, b"Info")
     if counted && be32(d, info + 4)? & 3 == 3 {
         let frames = be32(d, info + 8)?
         if frames > 0 && be32(d, info + 12)? > 0 {
             found.millis = rounded(h.samples * 1000 * frames, h.rate)
-            return
+            return true
         }
     } else if has(d, info, b"VBRI") {
         let frames = be32(d, info + 14)?
         if frames > 0 && be32(d, info + 10)? > 0 {
             found.millis = rounded(h.samples * 1000 * frames, h.rate)
-            return
+            return true
         }
     }
-    if end <= start { return }
-    let span = std.num.min(end - start, 65536)
-    let tail = input.bytes(end - span, span)?
-    let at = span
-    while at > 0 {
-        at -= 1
-        if span - at < 4 { continue }
-        let .Some(last) = mpeg_header(be32(tail, at)?) else { continue }
-        if last.kind == h.kind {
-            let stop = end - span + at + last.len
-            if stop > start + offset { found.millis = rounded((stop - start - offset) * 8, h.kbps) }
-            return
+    if end <= start { return true }
+    for most in [GLANCE, 65536] {
+        let span = std.num.min(end - start, most)
+        let tail = input.bytes(end - span, span)?
+        let at = span
+        while at > 0 {
+            at -= 1
+            if span - at < 4 { continue }
+            let .Some(last) = mpeg_header(be32(tail, at)?) else { continue }
+            if last.kind == h.kind {
+                let stop = end - span + at + last.len
+                if stop > start + offset { found.millis = rounded((stop - start - offset) * 8, h.kbps) }
+                return true
+            }
         }
     }
+    true
 }
