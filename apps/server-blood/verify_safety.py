@@ -29,7 +29,13 @@ class Server:
         sys.exit(f"{s.kind} did not start: {(s.home / 'log').read_text()[-900:]}")
     def stop(s):
         if s.p.poll() is None: s.p.terminate(); s.p.wait(20)
-    def ask(s, m, p, b=None, tok=None, h={}):
+    def ask(s, *a, **k):
+        # Rust may refuse by the head alone. Windows drops that answer now and then when the body still comes. Blood reads it first.
+        for _ in range(4 if s.kind == "rust" else 0):
+            try: return s.once(*a, **k)
+            except ConnectionAbortedError: pass
+        return s.once(*a, **k)
+    def once(s, m, p, b=None, tok=None, h={}):
         c = http.client.HTTPConnection("127.0.0.1", s.port, timeout=60); t = tok if tok is not None else s.tok; b = json.dumps(b) if isinstance(b, (dict, list)) else b
         c.request(m, p, b, {k: v for k, v in {**({"Content-Type": "application/json"} if b is not None else {}), **({"Authorization": f"Bearer {t}"} if t else {}), **h}.items() if v is not None}); x = c.getresponse(); d = x.read(); c.close()
         try: return x.status, json.loads(d), d
