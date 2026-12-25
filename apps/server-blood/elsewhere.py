@@ -55,7 +55,9 @@ class Connection(http.client.HTTPConnection):
     def getresponse(self):
         for _ in range(4 if self.port in self.ports else 0):
             try: return super().getresponse()
-            except (ConnectionAbortedError, ConnectionResetError): self.close(); print("asked Rust again:", *self.asked[0][:2], flush=True)
+            # It hung up without an answer, as it does at some damaged books. That is the result.
+            except http.client.RemoteDisconnected: raise
+            except (ConnectionAbortedError, ConnectionResetError) as e: self.close(); print("asked Rust again:", *self.asked[0][:2], "after", type(e).__name__, flush=True)
             with contextlib.suppress(ConnectionError): super().request(*self.asked[0], **self.asked[1])
         return super().getresponse()
 
