@@ -63,12 +63,12 @@ else:
 # Whoever sets a limit still gets the build that suits the processor: on x64 the other one rounds in its own way.
 out = T / "few.json"; p = subprocess.run([*WITH, str(rec), "transcribe", str(sounds / "two_rms.wav"), str(out), "--model=parakeet-tdt-110m"], env={**env, "BLOOD_THREADS": "1"}, timeout=600); few = json.loads(out.read_text(encoding="utf8")) if p.returncode == 0 and out.exists() else []
 check("a limit on threads changes nothing that is heard", list(leaves(few)) == list(leaves(heard["hear two_rms.wav"])), len(few))
-if sys.platform == "linux":
-    # A stand-in for the quick build says whether it was chosen, and with which limit.
+if sys.platform == "linux" and not WITH:
+    # A stand-in for the quick build says whether it was chosen, and with which limit. A processor that cannot run it keeps to the other one.
+    has = set(pathlib.Path("/proc/cpuinfo").read_text().split()); able = {"avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "abm"} <= has or {"asimddp", "asimdrdm", "atomics", "crc32"} <= has
     two = T / "two"; two.mkdir(); shutil.copy(rec, two / "recognizer"); (two / "recognizer-quick").write_text('#!/bin/sh\necho "$BLOOD_THREADS $*"\n'); (two / "recognizer-quick").chmod(0o755)
-    said = [subprocess.run([str(two / "recognizer"), "plan", "x"], env={**env, **more}, capture_output=True, text=True, timeout=60).stdout.strip() for more in ({"BLOOD_THREADS": "3"}, {})]
-    check("the quick build is chosen with a limit and without", said[0] == "3 plan x" and re.fullmatch(r"\d+ plan x", said[1]), said)
-
+    said = [subprocess.run([str(two / "recognizer"), "nonsense"], env={**env, **more}, capture_output=True, text=True, timeout=60).stdout.strip() for more in ({"BLOOD_THREADS": "3"}, {})]
+    check(f"the quick build is {'chosen' if able else 'left alone'}, with a limit on threads and without", said[0] == "3 nonsense" and re.fullmatch(r"\d+ nonsense", said[1]) if able else said == ["", ""], said)
 
 # As the servers use it: one program for many recordings, that leaves when it has nothing to do.
 def serve(idle): return subprocess.Popen([*WITH, str(rec), "serve", "--model=parakeet-tdt-110m", f"--idle={idle}"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf8")
