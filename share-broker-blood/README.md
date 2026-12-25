@@ -13,7 +13,7 @@ in Cloudflare's runtime (`workerd`) on a computer.
 | `broker/room.blood` | one room: entering, resuming, sending, looking, the preview, giving it up |
 | `broker/claims.blood` | what is signed and later believed; the owner's and the recipient's secrets |
 | `broker/links.blood` | the two files that let a link open the app |
-| `broker/page.blood` | the page a gift's link opens in a browser |
+| `broker/page.blood` | the page a gift's link opens in a browser, made by `page.mjs` from the one in TypeScript |
 | `broker/reader.blood` | reads JSON as JavaScript does, as stretches of the text |
 | `broker/main.blood` | the functions the Worker calls |
 | `host/index.js`, `host/broker.js` | what a Worker needs in JavaScript |
@@ -31,6 +31,7 @@ node test/both.mjs OUT            # the same requests to both brokers: answers a
 test/today.sh OUT                 # the tests of share-broker/ against this one
 node test/worker.mjs OUT WORKERD  # both in Cloudflare's runtime; each goes on with the other's rooms
 node test/speed.mjs OUT           # processor time per request
+python3 test/faults.py            # plants faults and tells which ones both.mjs misses; two hours
 BROKER_WORKER=OUT python apps/server-blood/verify_sending.py …   # whole gifts through it
 ```
 `WORKERD` is the program in the npm package `@cloudflare/workerd-linux-64`. No test reaches the internet.

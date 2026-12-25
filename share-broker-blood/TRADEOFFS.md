@@ -44,12 +44,14 @@ None of this is felt: Cloudflare allows 10 ms of processor time per request on i
   afresh. None has been seen.
 
 ## How it was tested
-- `test/both.mjs`: 350,000 requests, seven seeds, and in each round every limit from both sides. Status, headers, body and
+- `test/both.mjs`: 470,000 requests, ten seeds, and in each round every limit from both sides. Status, headers, body and
   everything stored were the same after each. The requests hold broken JSON, wrong types, the same name twice, bodies that
   are not UTF-8, and claims with odd content and the right signature. They reach every line of today's broker but the
   clearing of two caches, three checks that repeat an earlier one, and the page's script.
-- 29 faults planted in the Blood one at a time: 26 were noticed. The other three change nothing that anybody could see. Five of
-  the 26 had slipped past chance, which is why the comparison has a fixed part with the limits.
+- Would that comparison notice a mistake? `test/faults.py` planted 713 small faults in the Blood, one at a time: every comparison,
+  `and`, `or`, `true`, `false` and number changed once. 629 were noticed. Of the other 84, 33 were gaps in the comparison,
+  which has these cases now and finds nothing wrong with them. The last 51 were looked at one by one: another check covers them,
+  or they concern something neither broker ever stores or sends, or half a surrogate pair, whose case is described above.
 - `test/today.sh`: the 32 tests of `share-broker/` that need no browser pass.
 - `test/worker.mjs`: 67 requests in `workerd` 1.20261223.1 with storage on disk, then each broker went on with the other's rooms.
 - `verify_sending.py` with `BROKER_WORKER=OUT`: whole gifts through it with both servers, 43 checks: resuming, forged requests,

@@ -1,5 +1,6 @@
 /// The page a gift's link opens in a browser. It is told nothing of the request, so nothing private can stand in it. What a
-/// browser runs has to be JavaScript, and it is to the letter what the broker in TypeScript sends (`src/gift-landing.ts`).
+/// browser runs has to be JavaScript, and it is to the letter what the broker in TypeScript sends. Made by `page.mjs` from
+/// that one; do not edit it here.
 namespace broker
 
 priv const HEAD: str = r##"<!doctype html>
@@ -113,14 +114,18 @@ priv const SCRIPT: str = r##""use strict";
 });"##
 priv const END: str = r##"</script></body></html>"##
 
-/// Only this script and this style may run, known by their SHA-256, and neither may talk to anybody. The test below tells what
-/// belongs here after a change.
-priv const POLICY: str = "default-src 'none'; script-src 'sha256-ukxfJUc/1PaRytmz4AyYnQOZEuolk+uCuOeG1aGqvDY='; script-src-attr 'none'; style-src 'sha256-P5KI59iKVa/vrGRzEKv8ukXtChKo5BN7aUlPNSHMZsg='; style-src-attr 'none'; connect-src 'none'; img-src 'none'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; worker-src 'none'; manifest-src 'none'"
+/// Only this script and this style may run, known by their SHA-256, and neither may talk to anybody.
+priv const POLICY: str = r##"default-src 'none'; script-src 'sha256-ukxfJUc/1PaRytmz4AyYnQOZEuolk+uCuOeG1aGqvDY='; script-src-attr 'none'; style-src 'sha256-P5KI59iKVa/vrGRzEKv8ukXtChKo5BN7aUlPNSHMZsg='; style-src-attr 'none'; connect-src 'none'; img-src 'none'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; worker-src 'none'; manifest-src 'none'"##
 
 pub fn page() -> Answer {
-    let a = plain(200).with("content-type", "text/html; charset=utf-8").with("cache-control", "no-store, max-age=0").with("content-security-policy", POLICY)
-    a = (move a).with("referrer-policy", "no-referrer").with("x-content-type-options", "nosniff").with("x-frame-options", "DENY").with("x-robots-tag", "noindex, nofollow, noarchive, nosnippet")
-    a = (move a).with("permissions-policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
+    let a = plain(200).with("content-security-policy", POLICY)
+    a = (move a).with("cache-control", r##"no-store, max-age=0"##)
+    a = (move a).with("content-type", r##"text/html; charset=utf-8"##)
+    a = (move a).with("permissions-policy", r##"camera=(), microphone=(), geolocation=(), payment=(), usb=()"##)
+    a = (move a).with("referrer-policy", r##"no-referrer"##)
+    a = (move a).with("x-content-type-options", r##"nosniff"##)
+    a = (move a).with("x-frame-options", r##"DENY"##)
+    a = (move a).with("x-robots-tag", r##"noindex, nofollow, noarchive, nosnippet"##)
     a.body = .Some("$HEAD$STYLE$MIDDLE$SCRIPT$END")
     a
 }
