@@ -18,6 +18,11 @@ def few_files(most):
     import resource; return {"preexec_fn": lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (256, most or resource.getrlimit(resource.RLIMIT_NOFILE)[1]))}
 def everyone(pid): return [pid] + [x for k in kids(pid) for x in everyone(k)]
 def spent(): return sum(map(busy, everyone(p.pid)))
+def small():
+    """A socket for somebody who takes nothing. It holds little."""
+    s = socket.socket()
+    if sys.platform == "darwin": s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8192)
+    return s
 def held(): return sum(map(opened, everyone(p.pid)))
 def start(most=0):
     p = subprocess.Popen([exe], env={"PATH": MEDIA, "HOME": str(work), "OPERALIBRE_SERVER_CONFIG": str(work / "server.config")}, stderr=subprocess.PIPE, text=True, **few_files(most))
@@ -83,13 +88,13 @@ try:
         k = http.client.HTTPConnection("127.0.0.1", port, timeout=5); k.request("GET", "/api/health"); check("100 idle clients do not block others", k.getresponse().status == 200)
     except Exception as e: check("100 idle clients do not block others", False, repr(e))
     [s.close() for s in idle + extra]; time.sleep(.5); usual = held()
-    # Both ends are here, and what players have not taken yet fills the memory a Mac has for all its connections: 130 used up the
-    # 113 MB of a small one, and then nobody gets an answer. More than 115 was too many for the server itself once.
+    # Both ends are here, and what players have not taken yet fills the memory a Mac has for all its connections, 113 MB on a small
+    # one, of which 67 are gone by now. Then nobody gets an answer. More than 115 was too many for the server itself once.
     paused, players = [], 60 if sys.platform == "darwin" else 400
     def network(): return sum(int(x) for x in re.findall(r"(\d+) KB allocated to network", subprocess.run(["netstat", "-m"], capture_output=True, text=True).stdout)) / 1024
     for i in range(players):
         if sys.platform == "darwin" and i in (0, 1, 5, 20, 40): time.sleep(.5); print(f"     {i} paused players: {network():.0f} MB of network memory", flush=True)
-        s = socket.create_connection(("127.0.0.1", port)); s.sendall(f"GET {BOOK} HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer {TOKEN}\r\n\r\n".encode()); paused.append(s)
+        s = small(); s.settimeout(None); s.connect(("127.0.0.1", port)); s.sendall(f"GET {BOOK} HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer {TOKEN}\r\n\r\n".encode()); paused.append(s)
     time.sleep(1); c0 = spent(); t0 = time.time()
     try: x, b = get(BOOK)
     except TimeoutError: print(subprocess.run(["netstat", "-m"], capture_output=True, text=True).stdout[:1500]); raise
@@ -124,12 +129,12 @@ if os.name != "nt":
         b, took = timely("/api/health"); check("with more idle clients than files, another is served", b'"ok"' in b if isinstance(b, bytes) else False, (b, took)); time.sleep(1.2)
         b, took = timely(BOOK); check("and gets a book", b == data and took < 3, (b[:80], took)); [s.close() for s in idle]; time.sleep(.5); paused = []
         for _ in range(300):
-            s = socket.socket(); s.setblocking(False); s.connect_ex(("127.0.0.1", port)); paused.append(s)
+            s = small(); s.setblocking(False); s.connect_ex(("127.0.0.1", port)); paused.append(s)
         for s in paused:
             try: select.select([], [s], [], 1); s.send(f"GET {BOOK} HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer {TOKEN}\r\n\r\n".encode())
             except OSError: pass
         time.sleep(1); c0 = spent(); time.sleep(2); used = spent() - c0
         check("more players than files cost no CPU while they wait", used < .5, f"{used:.2f}s in 2s"); [s.close() for s in paused]; time.sleep(.5)
-        b, took = timely(BOOK); check("once they are gone it serves again", b == data and took < 3, (b[:80], took)); check("still running with few files", p.poll() is None)
+        b, took = timely(BOOK); check("once they are gone it serves again", b == data and took < 3, (b[:80], took, sys.platform == "darwin" and subprocess.run(["netstat", "-m"], capture_output=True, text=True).stdout[-600:])); check("still running with few files", p.poll() is None)
     finally: p.kill(); p.wait()
 print(f"{good} ok, {bad} failed"); sys.exit(bad > 0)
