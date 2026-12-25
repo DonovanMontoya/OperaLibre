@@ -427,11 +427,13 @@ jobs:
           path: apps/web/android/app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
 
+  # GitHub often has no arm64 Mac to give and cancels the job after 15 minutes.
+  # Intel Macs are easier to get, and nothing in these jobs depends on arm64.
   apple:
     needs: changes
     if: needs.changes.outputs.apple == 'true'
     name: Apple build and policies
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -511,7 +513,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.carplay == 'true'
     name: iOS simulator tests
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -544,7 +546,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.bookplayer == 'true'
     name: BookPlayer compatibility
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
