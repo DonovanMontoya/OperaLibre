@@ -12,7 +12,9 @@ programs took turns on a busy machine.
 |---|---|---|
 | Words heard in 30 s pieces | 2,410 | the same 2,410; two times differ |
 | Words in 15 s pieces, one thread | 2,409 | 2,408 of them the same |
-| Times faster than the recording, 4 threads | 60 to 71 | 26 to 37 |
+| Times faster than the recording, 4 threads (222 s, four rounds in turns, 2026-12-25) | 54 | 26 to 30 |
+| Processor time for that | 13 s | 30 to 35 s |
+| The same with all 12 threads, as it was by mistake | 60 to 71 | |
 | Times faster, 1 thread | 18 to 21 | 14 to 18 |
 | Memory for a recording of 222 s | 212 MB | 490 MB |
 | `check`: loading and one second of silence | 0.09 to 0.15 s | 2.1 to 3.3 s |
