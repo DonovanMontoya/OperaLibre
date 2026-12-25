@@ -359,6 +359,12 @@ export type Progress = {
   /** Local ownership; a fetched recording identifier must never be inherited. */
   localRecordingId?: string;
   localWriterId?: string;
+  /**
+   * The unanswered deliberate seek this position follows: the edit that made it
+   * and where it aimed. Kept with the position because localStorage can refuse
+   * the seek's own record while IndexedDB still takes the checkpoint.
+   */
+  unansweredSeek?: { editId: string; targetBookPosition: number | null };
   /** Explicit reader choice; null/undefined means infer completion from position. */
   finishedOverride?: boolean | null;
 };
