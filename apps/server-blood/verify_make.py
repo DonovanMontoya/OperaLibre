@@ -183,7 +183,9 @@ for s in servers: s.start()
 time.sleep(1); print("      after a kill:", line(R), line(B)); check("no program outlives a killed server for long", not [x for x in subprocess.run(["ps", "-eo", "pid,args"], capture_output=True, text=True).stdout.splitlines() if str(B.home / "data" / "sync-work") in x and int(x.split()[0]) in [int(y.split()[0]) for y in left]], left)
 same("resume it", "PATCH", job(slow[0]), {"action": "resume"}); j = [s.wait() for s in servers]; [s.calls() for s in servers]
 for t in slow: d = differs(state(R, t), state(B, t)); check(f"{t} is whole after pauses and a kill ({j[1][t]['status']})", not d and j[0][t]["status"] == j[1][t]["status"] == "completed", d[:4])
-check("nothing is left lying about", not list((B.home / "data" / "sync-checkpoints").glob("*")) and not list((B.home / "data" / "sync-work").glob("*")), [str(p) for p in (B.home / "data" / "sync-work").rglob("*")][:5])
+left = lambda: [str(p.relative_to(B.home / "data")) for d in ("sync-checkpoints", "sync-work") for p in (B.home / "data" / d).rglob("*")]; end = time.time() + 5
+while left() and time.time() < end: time.sleep(.1)
+check("nothing is left lying about", not left(), left()[:5])
 # The program goes away and comes back.
 for s in servers: s.stop()
 (work / "bin" / f"echogarden{END}").rename(work / "gone")

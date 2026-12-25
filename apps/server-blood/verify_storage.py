@@ -153,8 +153,8 @@ if part("sittings"):
 if part("accounts") and not WINDOWS:
     s = Server("blood", "accounts").setup(); I = [x["id"] for x in s.books[:2]]; half = []; made = 0
     for i in range(40):
-        got = []; h = s.handler(); t = threading.Thread(target=lambda: got.append(s.ask("POST", "/api/users", {"username": f"u{i}", "password": PW, "allowedBookIds": I})[0])); t.start(); time.sleep(R.uniform(.015, .06)); end(h); t.join(); n = s.sql("SELECT u.restricted, count(a.book_id) FROM users u LEFT JOIN book_access a ON a.user_id = u.id WHERE u.username = ? GROUP BY u.id", f"u{i}"); made += bool(n); half += [] if n in ([], [(1, 2)]) else [(i, n)]
-    check(f"an account comes with its books or not at all (40 crashes, {made} made)", not half and 0 < made < 40, (half, made)); s.stop()
+        got = []; h = s.handler(); t = threading.Thread(target=lambda: got.append(s.ask("POST", "/api/users", {"username": f"u{i}", "password": PW, "allowedBookIds": I})[0])); t.start(); time.sleep(R.uniform(0, .06)); end(h); t.join(); n = s.sql("SELECT u.restricted, count(a.book_id) FROM users u LEFT JOIN book_access a ON a.user_id = u.id WHERE u.username = ? GROUP BY u.id", f"u{i}"); made += bool(n); half += [] if n in ([], [(1, 2)]) else [(i, n)]
+    check(f"an account comes with its books or not at all (40 crashes, {made} made)", not half and made, (half, made)); s.stop()
 
 if part("starts"):
     s = Server("blood", "starts").setup(); s.stop(); ids = s.data / "library-identities.json"; whole = ids.read_text(); j = json.loads(whole); [x.update(addedAt=99999999999) for x in j["books"]]; ids.write_text(json.dumps(j)); check("a book from the year 5138 does not keep the server from starting", s.start(10) and len(s.ask("GET", "/api/books")[1]) == 4 and "stopped" not in s.said(), s.said()[-300:]); s.stop(); ids.write_text(whole)

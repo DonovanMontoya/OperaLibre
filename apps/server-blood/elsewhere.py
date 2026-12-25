@@ -5,7 +5,7 @@ named ones, one after another. `verify_tags.py` makes TAGGED_FILES.
 
 On Linux with BLOOD_WITH=wine a Blood server that ends in .exe is run by Wine, next to a Rust server that is Linux's own.
 BLOOD_TOOLS then names a folder with ffmpeg.exe, ffprobe.exe and t64.exe from `distlib`, and BLOOD_PYTHON a Python for Windows."""
-import contextlib, io, os, pathlib, runpy, shutil, signal, sqlite3, subprocess, sys, tempfile, time, zipfile
+import contextlib, errno, io, os, pathlib, runpy, shutil, signal, socket, sqlite3, subprocess, sys, tempfile, time, zipfile
 
 WINDOWS, WITH = os.name == "nt", os.environ.get("BLOOD_WITH", "").split()
 # What a Windows program does not start without, whatever else a suite keeps from it.
@@ -79,6 +79,18 @@ PATCHED = {"libro": "RB", "notes": "RB", "make": "RBO8R"}
 if not (WINDOWS or WITH): SUITES["kept"] = "B"  # It writes to the database of a running server, which Windows does not let it.
 
 
+def patient(connect):
+    """A Mac has 16,384 ports for connections and keeps each for half a minute after its end. The suites open more than that."""
+    def do(*args, **more):
+        for _ in range(120):
+            try: return connect(*args, **more)
+            except OSError as e:
+                if e.errno != errno.EADDRNOTAVAIL: raise
+                time.sleep(.5)
+        return connect(*args, **more)
+    return do
+
+
 def running(programs):
     """The servers under test that run now."""
     if sys.platform == "linux": return []
@@ -132,6 +144,7 @@ if __name__ == "__main__":
         os.environ["BLOOD_LIBATION"] = wrapped(here / "fake_libation.py", pathlib.Path(tempfile.mkdtemp(prefix="opl-tool-")) / "fake_libation.exe")
         if WINDOWS: signal.SIGKILL = signal.SIGTERM  # Which ends a program at once there.
     subprocess.Popen, os.symlink, sqlite3.connect = Popen, symlink, connect
+    if sys.platform == "darwin": socket.create_connection = patient(socket.create_connection)
     sys.argv = sys.argv[1:]; sys.path.insert(0, str(here))
     try: runpy.run_path(str(here / sys.argv[0]), run_name="__main__")
     except TimeoutError: stuck(*map(os.path.abspath, sys.argv[1:])); raise
