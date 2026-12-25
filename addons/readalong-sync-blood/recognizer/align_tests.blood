@@ -12,7 +12,7 @@ priv fn tokens_of(text: str) -> Vec<Token> { let out: Vec<Token> = []; for w in 
 /// Which written words are still joined with what was heard, once those joined by chance are left out.
 priv fn joined_for(written: str, words: Vec<Word>, total: f64) -> str {
     let (heard, times): (Vec<Token>, Vec<Time>) = ([], [])
-    take_apart(words, 0.0f64, mut heard, mut times)
+    take_apart(words, false, 0.0f64, mut heard, mut times)
     let text = tokens_of(written)
     let out = ""
     for p in without_chance(text, heard, times, pairs(text, heard), total) { out = "$out ${text[p.written].text}" }
@@ -52,7 +52,7 @@ test "words that were understood hold on to the text around them" {
     let words = said_from(1.0f64, "la brume couvrait")
     for w in said_from(8.0f64, "maison blanche dormait encore") { words.push(Word { text: w.text.clone(), start: w.start, end: w.end }) }
     let (heard, times): (Vec<Token>, Vec<Time>) = ([], [])
-    take_apart(words, 0.0f64, mut heard, mut times)
+    take_apart(words, false, 0.0f64, mut heard, mut times)
     let text = tokens_of(STORY)
     let sure = certain(text, heard, times, pairs(text, heard), 11.0f64)
     assert sure.len() == 7
@@ -65,4 +65,15 @@ test "words that were understood hold on to the text around them" {
     // Nobody takes eleven seconds for four words, or says them all in half a second.
     assert spread_out(tokens_of("mama kocht suppe"), times, [], 0.6f64, 11.0f64, sound.view_of()).len() == 0
     assert spread_out(text, times, [], 0.6f64, 11.0f64, sound[0..8000]).len() == 0
+}
+
+test "what is heard in place of a number is that number" {
+    let (heard, times): (Vec<Token>, Vec<Time>) = ([], [])
+    take_apart(said_from(0.0f64, "les deux pièces"), false, 0.0f64, mut heard, mut times)
+    for (text, kept) in [("les 2 pièces", true), ("les pièces", false), ("les belles pièces", false)] {
+        let says = to_look_for(tokens_of(text), heard, times, pairs(tokens_of(text), heard), 0.6f64, 3.0f64)
+        // Another word may or may not have been said, but for "2" something was.
+        for s in says { if s.text == "deux" { assert s.maybe != kept } }
+        assert says.len() == 3
+    }
 }

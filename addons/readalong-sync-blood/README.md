@@ -58,7 +58,8 @@ ends with `--overwrite`. The folder of the add-on's ffmpeg comes first on PATH.
 ## Alignment
 echogarden reads the text aloud with eSpeak and compares the two sounds. `align` listens instead:
 1. The recogniser hears the words, each to the nearest 80 ms and about 70 ms late.
-2. `match.blood` lays them beside the text, both taken apart into spoken words ("1887" is three). A word or two that match only by
+2. `match.blood` lays them beside the text, both taken apart into spoken words ("1887" is three). How a number is said in other
+   languages than English is not known here: there "2" stays "2", and what was heard in its place ("deux") is taken for it. A word or two that match only by
    chance are let go: those that leave the text beside them no time to be read, when without them it fits. Whisper now and then
    hears nothing for ten seconds or more, or writes the same words over and over at one moment, and goes on with an "and" that is
    not the next one in the text.
@@ -139,7 +140,7 @@ add-on does. Addresses, sizes and SHA-256 are the ones in `recognize.mjs`, in `m
 - A file grows as `NAME.part` and gets its name when its SHA-256 is right. A broken line is taken up again up to four times in a row, and
   by the next call. A part stays when the network failed, and goes when its bytes are wrong or the disk is full.
 - The folder is locked while one process fetches. Others wait and then find the files there.
-- The small model comes as an archive. Only the files in it are pinned, `tar` and `bzip2` take them out, and it starts anew each time. An installed add-on has them.
+- The small model comes as an archive, pinned like the files in it, so only the right one is ever unpacked. `tar` and `bzip2` do that. An installed add-on has the files.
 - Whisper comes from whisper.cpp's own authors (`huggingface.co/ggerganov/whisper.cpp`, one fixed revision, MIT), when a server first asks for a size.
   Sizes and SHA-256 are those that page publishes. echogarden fetches archives of the same files without checking them.
 - The model for graphics cards is refused, because this program cannot use it.

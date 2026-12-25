@@ -2,7 +2,8 @@ namespace recognizer
 
 priv fn words_in(t: str) -> str { let s = read_script(t); let out: Vec<str> = []; for w in s.words { out.push(t[w.from..w.to].clone()) }; std.text.join(out, "|") }
 priv fn sentences_in(t: str) -> str { let s = read_script(t); let out: Vec<str> = []; for x in s.sentences { out.push(t[x.place.from..x.place.to].trim().clone()) }; std.text.join(out, "|") }
-priv fn said(w: str) -> str { std.text.join(spoken(w), " ") }
+priv fn said(w: str) -> str { std.text.join(spoken(w, true), " ") }
+priv fn abroad(w: str) -> str { std.text.join(spoken(w, false), " ") }
 
 test "words keep what belongs to them" {
     assert words_in("Mr. O'Brien's well-dressed clerk, at 5:30.") == "Mr.|O'Brien's|well|dressed|clerk|at|5:30"
@@ -46,6 +47,13 @@ test "scripts without spaces are taken sign by sign, on both sides alike" {
     assert said("海外のギャ") == "海 外 の ギ ャ" && said("30分ほど") == "thirty 分 ほ ど" && said("亚马逊abc河") == "亚 马 逊 abc 河"
     // What only looks like the end of a word is none.
     assert words_in("वैज्ञानिकों का") == "वैज्ञानिकों|का" && words_in("زمین‌های چوگان") == "زمین‌های|چوگان" && words_in("நான் வந்தேன்") == "நான்|வந்தேன்"
+}
+
+test "in other languages a number stays as it is written" {
+    assert abroad("1887") == "1887" && abroad("3.400,50") == "340050" && abroad("5:30") == "5 30" && abroad("12%") == "12 %" && abroad("5€") == "5 €" && abroad("€7") == "€ 7"
+    assert abroad("3e") == "3 e" && abroad("30分ほど") == "30 分 ほ ど" && abroad("Vol.") == "vol" && abroad("l'Été") == "lété" && abroad("...") == ""
+    assert abroad("เมื่อคุณ") == said("เมื่อคุณ") && abroad("quatre-vingt") == "quatrevingt"
+    assert letters_in("1887") == 16 && letters_in("€") == 6 && stands_for_words("7") && stands_for_words("%") && !stands_for_words("sieben") && !stands_for_words("")
 }
 
 test "letters are counted, not bytes" { assert letters_in("house") == 5 && letters_in("домик") == 5 && letters_in("大学") == 4 && letters_in("की") == 2 && letters_in("") == 0 }

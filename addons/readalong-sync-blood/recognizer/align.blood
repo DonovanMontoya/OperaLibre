@@ -29,11 +29,11 @@ priv fn weight(word: str) -> f64 { letters_in(word).to_f64() + 1.0f64 }
 priv fn length_of(ts: Vec<Token>, from: u64, to: u64) -> f64 { let n = 0.0f64; for i in from..to { n = n + weight(ts[i].text) }; n }
 
 /// The heard words taken apart into spoken ones, each with its part of the time.
-priv fn take_apart(words: Vec<Word>, late: f64, mut tokens: Vec<Token>, mut times: Vec<Time>) {
+priv fn take_apart(words: Vec<Word>, english: bool, late: f64, mut tokens: Vec<Token>, mut times: Vec<Time>) {
     let before = 0.0f64
     for i in 0..words.len() {
         let first = tokens.len()
-        for t in spoken(words[i].text) { tokens.push(Token { text: t.clone(), of: i }) }
+        for t in spoken(words[i].text, english) { tokens.push(Token { text: t.clone(), of: i }) }
         let start = std.num.max(before, words[i].start - late)
         let end = std.num.max(words[i].end - 0.02f64, start + 0.03f64)
         before = start
@@ -141,7 +141,9 @@ priv fn to_look_for(written: Vec<Token>, heard: Vec<Token>, times: Vec<Time>, jo
         let room = to - from + 0.3f64
         let letters = length_of(written, w, to_w)
         let misheard = to_h > h && letters > MISHEARD && fills(letters, room)
-        if !misheard { for i in h..to_h { out.push(Say { text: heard[i].text.clone(), start: times[i].start, end: times[i].end, from: times[i].start - reach, to: times[i].end + reach, loose: false, maybe: true, said: true, written: NO_TOKEN }) } }
+        // What was heard where a number is written is that number: "deux" for "2".
+        let made_up = !stands_for(written, w, to_w, length_of(heard, h, to_h))
+        if !misheard { for i in h..to_h { out.push(Say { text: heard[i].text.clone(), start: times[i].start, end: times[i].end, from: times[i].start - reach, to: times[i].end + reach, loose: false, maybe: made_up, said: true, written: NO_TOKEN }) } }
         if to_w > w && (to_h == h || misheard) {
             if (room < SEARCHED_SECONDS || fills(letters, room)) && letters * FASTEST < room {
                 let read = letters > MISHEARD && fills(letters, room)
@@ -156,6 +158,14 @@ priv fn to_look_for(written: Vec<Token>, heard: Vec<Token>, times: Vec<Time>, jo
     }
     loosen(mut out)
     out
+}
+
+/// Whether the tokens `w..to_w` have a number in them and may be what was heard as so many `letters`. How long a number takes to say is only guessed.
+priv fn stands_for(written: Vec<Token>, w: u64, to_w: u64, letters: f64) -> bool {
+    let size = length_of(written, w, to_w)
+    let number = false
+    for i in w..to_w { if is_number(written[i].text) { number = true } }
+    number && size < letters * 3.0f64 && letters < size * 3.0f64
 }
 
 /// "Down, down, down" of which two were heard: which two, only the sound can tell. A word beside one that may be missing
@@ -293,13 +303,13 @@ pub fn place(text: str, script: Script, words: Vec<Word>, trusted: bool, sound: 
     for i in 0..script.words.len() {
         let w = script.words[i]
         firsts.push(written.len())
-        for t in spoken(text[w.from..w.to]) { written.push(Token { text: t.clone(), of: i }) }
+        for t in spoken(text[w.from..w.to], sounds.english) { written.push(Token { text: t.clone(), of: i }) }
         if written.len() == firsts[i] { written.push(Token { text: "", of: i }) }
     }
     firsts.push(written.len())
     let heard: Vec<Token> = []
     let clocks: Vec<Time> = []
-    take_apart(without_babble(words), clock.late, mut heard, mut clocks)
+    take_apart(without_babble(words), sounds.english, clock.late, mut heard, mut clocks)
     let joined = without_chance(written, heard, clocks, pairs(written, heard), total)
     let sure = certain(written, heard, clocks, joined, total)
     let read = 0.0f64

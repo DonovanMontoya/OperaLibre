@@ -32,8 +32,9 @@ priv fn agree(a: str, b: str) -> i32 {
     full - (n * 40 / longest).to_i32()
 }
 
-/// Whether a spoken word is part of a number.
+/// Whether a spoken word is part of a number, or stands for one.
 pub fn is_number(w: str) -> bool {
+    if stands_for_words(w) { return true }
     if w.len() < 3 || w.len() > 9 { return false }
     for n in ONES { if w == n { return true } }
     for n in TENS { if w == n { return true } }

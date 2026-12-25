@@ -5,6 +5,7 @@ MODELS_FOLDER holds real copies of parakeet-tdt-110m and parakeet-tdt-0.6b-v2; t
 ships: it has no switch for tests. Instead this script gives itself a network and a view of the disk of its own, in which the
 two names lead to this script and its authority is the only one the system trusts. Nothing can leave the machine from there.
 Each CASE has its own folder and server, so several may run at once. The whisper case also runs with an empty MODELS_FOLDER.
+Set ARCHIVE to the small model's real archive (.tar.bz2) to see it unpacked.
 Set WHISPER to echogarden's packages folder to include successful transcription with a local tiny model."""
 import atexit, datetime, hashlib, json, os, pathlib, shutil, signal, socket, ssl, subprocess, sys, tempfile, threading, time, wave
 if os.environ.get('OPL_APART') != '1':
@@ -72,7 +73,7 @@ class Home:
     """A cache folder in which all of the larger model is there but `missing`."""
     def __init__(s, n, missing=('tokens.txt',), root=None):
         s.root = (root or T) / n; s.at = s.root / 'parakeet-tdt-0.6b-v2'; s.at.mkdir(parents=True); s.missing = missing
-        for f in BIG.iterdir():
+        for f in BIG.iterdir() if BIG.exists() else ():
             if f.name not in missing: (s.at / f.name).symlink_to(f)
         s.env = {'HOME': str(s.root), 'PATH': '/usr/bin', 'OPERALIBRE_READALONG_MODELS': str(s.root)}
     def start(s, id='parakeet-tdt-0.6b-v2'): return subprocess.Popen([rec, 'fetch', id, s.root], env=s.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -154,27 +155,22 @@ def planned():
     s = Server(give); p = subprocess.run([rec, 'x/recognizer', 'serve', '--model=parakeet-tdt-0.6b-v2'], env=h.env, input='', capture_output=True, text=True, timeout=100); check('serve fetches what it needs', p.returncode == 0 and h.whole(), p.stderr); s.close()
     (h.at / 'tokens.txt').unlink(); p = subprocess.run([rec, 'probe', 'parakeet-tdt-0.6b-v2', '--once'], env=h.env, capture_output=True, text=True, timeout=100); check('probe fetches nothing', p.returncode == 1 and 'is not installed' in p.stderr, p.stderr)
 def archive():
-    """The small model comes as an archive, and only what is in it is pinned."""
-    small = models / 'parakeet-tdt-110m'; root = 'sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8'; d = T / 'pack' / root; d.mkdir(parents=True)
-    def pack(n, change=None):
-        for f in small.iterdir():
-            if f.is_file(): (d / f.name).unlink(missing_ok=True); (d / f.name).symlink_to(f.resolve())
-        if change: change()
-        sh('tar', '-C', T / 'pack', '-h' if n != 'link' else '--no-same-owner', '--use-compress-program=bzip2 -1', '-cf', T / f'{n}.bz2', f'./{root}'); return T / f'{n}.bz2'
-    def act(f):
+    """The small model comes as an archive, pinned as a whole: only the right one is ever unpacked. ARCHIVE is a real copy of it."""
+    real = os.environ.get('ARCHIVE', ''); size = 108035095; ident = 'parakeet-tdt-110m'
+    def act(f, at_most=None):
         def a(q, t):
-            send(t, '200 OK', {'Content-Length': f.stat().st_size})
+            n = f.stat().st_size; at = start_of(q); send(t, '206 Partial Content' if at else '200 OK', {'Content-Length': n - at, **({'Content-Range': f'bytes {at}-{n - 1}/{n}'} if at else {})})
             with open(f, 'rb') as x:
-                while b := x.read(1 << 18): t.sendall(b)
+                x.seek(at); left = at_most if at_most and not at else n
+                while left > 0 and (b := x.read(min(left, 1 << 18))): t.sendall(b); left -= len(b)
         return a
-    def wrong(): (d / 'tokens.txt').unlink(); (d / 'tokens.txt').write_bytes(b'z' * 9953)
-    h = Home('archive'); at = h.root / 'parakeet-tdt-110m'; s = Server(act(pack('right')), host='github.com'); p = h.fetch(id='parakeet-tdt-110m'); check('the small model comes out of its archive', p.returncode == 0 and sorted(x.name for x in at.iterdir()) == ['decoder.int8.onnx', 'encoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt'] and hashlib.file_digest(open(at / 'encoder.int8.onnx', 'rb'), 'sha256').hexdigest().startswith('0f35509d'), (p.said, list(at.iterdir()))); s.close()
-    (at / 'tokens.txt').unlink(); s = Server(act(pack('wrong', wrong)), host='github.com'); p = h.fetch(id='parakeet-tdt-110m'); check('a wrong file in it is refused', p.returncode == 1 and 'pinned tokens.txt' in p.said and not (at / 'tokens.txt').exists() and not (at / '.fetch').exists(), (p.said, list(at.iterdir()))); s.close()
-    s = Server(lambda q, t: send(t, '200 OK', {'Content-Length': 9}, b'not a tar'), host='github.com'); p = h.fetch(id='parakeet-tdt-110m'); check('what is no archive is refused', p.returncode == 1 and 'Could not unpack' in p.said and not (at / '.fetch').exists(), p.said); s.close()
-    def endless():
-        (d / 'tokens.txt').unlink()
-        with open(d / 'tokens.txt', 'wb') as f: f.truncate(200 << 20)
-    s = Server(act(pack('endless', endless)), host='github.com'); p = h.fetch(id='parakeet-tdt-110m'); check('a file that unpacks to more than is wanted is refused', p.returncode == 1 and 'Could not unpack' in p.said and not (at / 'tokens.txt').exists() and not (at / '.fetch').exists(), p.said); s.close()
+    h = Home('archive'); at = h.root / ident; names = lambda: sorted(x.name for x in at.iterdir())
+    s = Server(lambda q, t: send(t, '200 OK', {'Content-Length': 9}, b'not a tar'), host='github.com'); p = h.fetch(id=ident); check('an archive of another size is refused unread', p.returncode == 1 and f'is not the pinned {size} bytes' in p.said and not (at / '.fetch').exists(), p.said); s.close()
+    with open(T / 'other.bz2', 'wb') as f: f.truncate(size)
+    s = Server(act(T / 'other.bz2'), host='github.com'); p = h.fetch(id=ident); check('one of the right size with other bytes is never unpacked, and goes', p.returncode == 1 and 'does not match its pinned SHA-256' in p.said and names() == [], (p.said, names())); s.close()
+    if not real: print('     ARCHIVE is not set: the right archive was not tried'); return
+    s = Server(act(pathlib.Path(real), 40_000_000), host='github.com'); p = h.fetch(id=ident); check('the small model comes out of its archive, also after a broken line', p.returncode == 0 and len(s.seen) == 2 and names() == ['decoder.int8.onnx', 'encoder.int8.onnx', 'joiner.int8.onnx', 'tokens.txt'] and hashlib.file_digest(open(at / 'encoder.int8.onnx', 'rb'), 'sha256').hexdigest().startswith('0f35509d'), (p.said, names()))
+    (at / 'tokens.txt').unlink(); shutil.copyfile(real, at / 'model.tar.bz2'); p = h.fetch(id=ident); check('an archive that a stopped process left is used', p.returncode == 0 and len(s.seen) == 2 and len(names()) == 4, (p.said, names())); s.close()
 
 def whisper():
     """Whisper fetches a missing model the first time a server requests it."""

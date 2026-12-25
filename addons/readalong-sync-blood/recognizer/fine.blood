@@ -195,6 +195,8 @@ pub fn sharpen(rows: [f32], bands: u64, zero: f64, doubt: f64, mut says: [Say], 
         steps.push(Step { part: QUIET, word: k, opens: false, closes: false, last: false, from, to })
         spelled.clear()
         sounds_of(says[k].text, mut sounds, mut spelled)
+        // Of a number in digits only its length is known: any speech will do.
+        if stands_for_words(says[k].text) { spelled.clear(); for _ in 0..letters_in(says[k].text) { spelled.push(sounds.number("?")) } }
         if spelled.len() == 0 { spelled.push(sounds.number("?")) }
         for i in 0..spelled.len() {
             for j in 0..manner.parts {
@@ -204,6 +206,7 @@ pub fn sharpen(rows: [f32], bands: u64, zero: f64, doubt: f64, mut says: [Say], 
         }
     }
     steps.push(Step { part: QUIET, word: says.len(), opens: false, closes: false, last: false, from: 0, to: n })
+    narrow(mut steps, MOST_PLACES)
     // Quiet reaches from where the word before may begin to where the next one may end.
     for i in 0..steps.len() - 1 { if steps[i].part == QUIET { steps[i].from = if i == 0 { 0 } else { steps[i - 1].from } } }
     let last = steps.len() - 1
@@ -236,6 +239,31 @@ pub fn sharpen(rows: [f32], bands: u64, zero: f64, doubt: f64, mut says: [Say], 
             if steps[s].closes { says[k].end = zero + way.ends[s].to_f64() / 100.0f64 }
         }
         if sounds.summing { sounds.sum(x.view_of(), path.view_of(), kinds, likes, steps, way) }
+    }
+}
+
+/// How many places all steps together may have to be tried in: a byte of memory each, and most of the time. Ordinary text needs half of it.
+priv const MOST_PLACES: u64 = 100_000_000
+/// No stretch is made shorter than this, in frames.
+priv const NARROWEST: u64 = 1000
+
+/// Where a long text may lie anywhere in a long stretch, its steps have too many places. Each then keeps only those around its share of it.
+priv fn narrow(mut steps: Vec<Step>, most: u64) {
+    let all: u64 = 0
+    for s in steps { all = all + (s.to - s.from + 1) }
+    if all <= most { return }
+    let i: u64 = 0
+    while i < steps.len() {
+        let first = i
+        let (from, to) = (steps[i].from, steps[i].to)
+        while i < steps.len() && steps[i].from == from && steps[i].to == to { i = i + 1 }
+        let wide = to - from
+        let kept = std.num.max((wide.to_f64() * most.to_f64() / all.to_f64()).to_u64(), NARROWEST)
+        if kept >= wide || i - first < 2 { continue }
+        for k in first..i {
+            steps[k].from = from + (wide - kept) * (k - first) / (i - first - 1)
+            steps[k].to = steps[k].from + kept
+        }
     }
 }
 

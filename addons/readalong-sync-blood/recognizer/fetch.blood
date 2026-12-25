@@ -12,8 +12,6 @@ priv struct Cut { why: str, again: bool }
 
 /// How many times in a row a download may break off without getting any further.
 priv const TRIES: u64 = 4
-/// The archive of the small model is 137 MB. Only the files in it are known, so this ends one that never does.
-priv const MOST_ARCHIVE: u64 = 209715200
 /// Room left over on the disk for everybody else.
 priv const SPARE: u64 = 67108864
 priv const BLOCK: u64 = 1048576
@@ -194,53 +192,32 @@ pub fn is_pinned(path: str, size: u64, sha256: str) -> bool needs { std.sys.Fs }
     sum == .Some(sha256.clone())
 }
 
-/// The small model is published as an archive only. The system's `tar` takes the files out, as today. This serves
-/// packaging and checkouts: an installed add-on has them.
+/// The small model is published as an archive only. It is pinned like every other file, so nothing but the right one is ever
+/// unpacked. The system's `tar` takes the files out. This serves packaging and checkouts: an installed add-on has them.
 priv fn from_archive(files: Vec<(str, u64, str)>, folder: str) needs { Host, http.Tls, http.HostLookup, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Wrong } {
     let missing = false
-    for f in files { if size_at("$folder/${f.0}") != .Some(f.1) { missing = true } }
+    let all: u64 = 0
+    for f in files { if size_at("$folder/${f.0}") != .Some(f.1) { missing = true }; all = all + f.1 }
     if !missing { return }
     // Under the lock nobody else is here, so what is left was left by a process that was stopped.
     let scratch = "$folder/.fetch"
     let _ = try std.sys.Fs.remove_tree(scratch)
+    let url = "$ARCHIVE.tar.bz2"
+    let archive = "$folder/model.tar.bz2"
+    if !is_pinned(archive, ARCHIVE_SIZE, ARCHIVE_SHA256) { fetch_file(url, archive, ARCHIVE_SIZE, ARCHIVE_SHA256)? }
+    defer { let _ = try std.sys.Fs.remove(archive) }
+    if !has_room(folder, all) { fail no_room(folder, all) }
     if (try std.sys.Fs.make_dir_all(scratch)) is .Err(e) { fail wrong("Could not make $scratch: ${e.kind.message()}") }
     defer { let _ = try std.sys.Fs.remove_tree(scratch) }
-    if !has_room(folder, MOST_ARCHIVE * 2) { fail no_room(folder, MOST_ARCHIVE * 2) }
-    let url = "$ARCHIVE.tar.bz2"
-    let archive = "$scratch/model.tar.bz2"
-    try { take_archive(url, archive)? } catch { Cut { why, .. } => fail wrong(why), _ => ? }
     let root = ARCHIVE[(ARCHIVE.rfind("/") ?? 0) + 1..]
-    // No file may come out larger than the largest that is wanted: a few bytes can unpack to a full disk.
-    let largest: u64 = 0
-    for f in files { largest = std.num.max(largest, f.1) }
-    let c = std.sys.command("sh")
-    for a in ["-c", "ulimit -f $0 && exec tar \"$@\"", "${largest / 512 + 1}", "--no-same-owner", "-xjf", archive.clone(), "-C", scratch.clone(), "--wildcards"] { std.sys.arg(mut c, a) }
-    // The names in it begin with "./" today; with or without, they come out in the same place.
-    for f in files { std.sys.arg(mut c, "*$root/${f.0}") }
+    let c = std.sys.command("tar")
+    for a in ["--no-same-owner", "-xjf", archive.clone(), "-C", scratch.clone()] { std.sys.arg(mut c, a) }
+    for f in files { std.sys.arg(mut c, "./$root/${f.0}") }
     let out = try { std.sys.Process.run_status(c)? } catch { std.sys.IoError { kind, .. } => fail wrong("Could not unpack $url: tar did not run: ${kind.message()}") }
     if !(out.status == std.sys.Exit.Code { code: 0 }) { fail wrong("Could not unpack $url: ${out.stderr}") }
     for f in files {
         let from = "$scratch/$root/${f.0}"
-        let s: Option<std.sys.Stat> = try std.sys.Fs.stat(from)
-        let plain = if s is .Some(x) { x.kind is .File } else { false }
-        if !plain || !is_pinned(from, f.1, f.2) { fail wrong("$url does not have the pinned ${f.0} in it.") }
+        if !is_pinned(from, f.1, f.2) { fail wrong("$url does not have the pinned ${f.0} in it.") }
         if (try std.sys.Fs.rename(from, "$folder/${f.0}")) is .Err(e) { fail cannot_write("$folder/${f.0}", e.kind) }
     }
-}
-
-priv fn take_archive(url: str, file: str) needs { http.Tls, http.HostLookup, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Wrong, Cut } {
-    let fd = match move (try std.sys.Fs.open(file, .CreateNew)) { .Ok(f) => move f, .Err(e) => fail cannot_write(file, e.kind) }
-    defer std.sys.close_quiet(move fd)
-    let stream = open_address(url, 0)?
-    let why: Option<str> = .None
-    let have: u64 = 0
-    while why is .None {
-        let more = try { stream.next_chunk()? } catch { _ => { why = .Some("$url was cut off."); .None } }
-        let .Some(c) = more else { break }
-        have = have + c.len()
-        if have > MOST_ARCHIVE { why = .Some("$url is larger than it can be.") }
-        else if (try std.sys.Fs.write_all(fd, c.view_of())) is .Err(e) { why = .Some(cannot_write(file, e.kind).why) }
-    }
-    http.HttpStream.close(move stream)
-    if why is .Some(w) { fail wrong(w) }
 }

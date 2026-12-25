@@ -64,8 +64,17 @@ priv fn sign_end(t: [u32], from: u64) -> u64 {
     }
     i
 }
-/// How long a word takes to say, in letters. A sign for a syllable takes as long as two.
-pub fn letters_in(word: str) -> u64 { let n: u64 = 0; for c0 in word.chars() { let c: u32 = c0; n = n + (if is_chinese(c) || (c >= 0xac00u32 && c <= 0xd7a3u32) { 2u64 } else if is_mark(c) { 0u64 } else { 1u64 }) }; n }
+/// Whether a word of `spoken` is a number or a sign that is read as words nobody wrote down.
+pub fn stands_for_words(w: str) -> bool { for c0 in w.chars() { let c: u32 = c0; return is_digit(c) || c == 37u32 || is_money(c) }; false }
+/// How long a word takes to say, in letters. A sign for a syllable takes as long as two, a digit as long as four, "%" or "€" as long as six.
+pub fn letters_in(word: str) -> u64 {
+    let n: u64 = 0
+    for c0 in word.chars() {
+        let c: u32 = c0
+        n = n + (if is_chinese(c) || (c >= 0xac00u32 && c <= 0xd7a3u32) { 2u64 } else if is_mark(c) { 0u64 } else if is_digit(c) { 4u64 } else if c == 37u32 || is_money(c) { 6u64 } else { 1u64 })
+    }
+    n
+}
 priv fn ends_sentence(c: u32) -> bool { c == 46u32 || c == 63u32 || c == 33u32 || c == 10u32 || c == 0x3002u32 || c == 0xff1fu32 || c == 0xff01u32 }
 /// What may follow the end of a sentence and still belongs to it.
 priv fn closes(c: u32) -> bool {
@@ -223,8 +232,10 @@ priv fn say_number(digits: str, year: bool, mut out: Vec<str>) {
     }
 }
 
-/// The words a written word is read as, in lower case and without its marks. Usually one: "1887" gives three.
-pub fn spoken(word: str) -> Vec<str> {
+/// The words a written word is read as, in lower case and without its marks. Usually one: "1887" gives three. How other languages
+/// than `english` say a number is not known here: there it stays "1887", as Whisper mostly writes it too, and the sound says the rest.
+pub fn spoken(word: str, english: bool) -> Vec<str> {
+    if !english { return plainly(word) }
     let out: Vec<str> = []
     let run = ""
     let digits = false
@@ -270,6 +281,34 @@ pub fn spoken(word: str) -> Vec<str> {
     if percent { out.push("percent") }
     // A full stop at the end of a number is no point.
     if out.len() > 1 { if out[out.len() - 1] == "point" { let _ = out.try_pop() } }
+    out
+}
+
+/// The same where only the marks go: "3.400,50 €" is "340050" and "€".
+priv fn plainly(word: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let run = ""
+    let digits = false
+    let alone = false
+    let led = false
+    for c0 in word.chars() {
+        let c: u32 = std.text.lower_char(c0)
+        let number = is_digit(c)
+        let sum = c == 37u32 || is_money(c)
+        if !number && !sum && !is_letter(c) && !std.text.is_alphanumeric(c0) {
+            // "3,5" is one number, "5:30" two.
+            if digits && c != 44u32 && c != 46u32 && run != "" { out.push(move run); run = "" }
+            continue
+        }
+        if is_mark(c) { continue }
+        let stands = sum || stands_alone(c)
+        if run != "" && !led && (stands || number != digits || (alone && !trails(c))) { out.push(move run); run = "" }
+        std.text.push_scalar(mut run, c)
+        digits = number
+        alone = stands || (alone && trails(c))
+        led = leads(c)
+    }
+    if run != "" { out.push(move run) }
     out
 }
 

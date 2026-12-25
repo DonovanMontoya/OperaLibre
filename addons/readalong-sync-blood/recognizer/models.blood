@@ -32,8 +32,10 @@ pub fn files_of(id: str) -> Vec<(str, u64, str)> {
 /// What a Whisper model is called here and as a folder: "whisper.cpp-base.en".
 pub const WHISPER_ID: str = "whisper.cpp-"
 
-/// Where the small model comes from: an archive with a folder of this name in it.
+/// Where the small model comes from: an archive with a folder of this name in it, and its size and SHA-256.
 pub const ARCHIVE: str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8"
+pub const ARCHIVE_SIZE: u64 = 108035095
+pub const ARCHIVE_SHA256: str = "f628312e9fdf8686374cb01a69425c41732529d540860311f16f37cbc32cfe9b"
 
 /// Where the files of a model that is not in an archive lie.
 pub fn base_of(id: str) -> str { if id == ACCURATE { "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/84b478d541cdbf0c296a7ab5f1e20a6f8f998114/" } else if id.starts_with(WHISPER_ID) { "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/" } else { "" } }
