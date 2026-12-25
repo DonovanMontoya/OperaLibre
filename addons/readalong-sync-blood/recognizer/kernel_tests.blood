@@ -29,14 +29,18 @@ test "the fast product equals the slow one for every shape and for the largest n
             let a: Vec<i16> = []
             for _ in 0..rows { for i in 0..stride { let b = next_byte(mut seed); a.push(if i >= k { 0i16 } else if extreme { 255i16 } else { b.to_i16() - 100i16 }) } }
             for zero in [0i32, 131i32, 255i32] {
-                let w = Weights { at: 3, rows: k, cols, zero, scale: 1.0f32, turned }
-                let out = Vec.filled<i32>(rows * cols, 0i32)
-                let none: Vec<i16> = []
-                multiply(a, stride, rows, data, w, none, mut out)
-                assert out == slow(a, stride, rows, data, w)
-                let again = Vec.filled<i32>(rows * cols, 0i32)
-                provide { std.tasks.PoolTasks } { multiply(a, stride, rows, data, w, w.unpacked(data), mut again) }
-                assert again == out
+                let w = Weights { at: 3, rows: k, cols, zero, scale: 1.0f32, turned, fours: false }
+                let right = slow(a, stride, rows, data, w)
+                for fours in [false, true] {
+                    w.fours = fours
+                    let out = Vec.filled<i32>(rows * cols, 0i32)
+                    let none: Vec<i16> = []
+                    multiply(a, stride, rows, data, w, none, mut out)
+                    assert out == right
+                    let again = Vec.filled<i32>(rows * cols, 0i32)
+                    provide { std.tasks.PoolTasks } { multiply(a, stride, rows, data, w, w.unpacked(data), mut again) }
+                    assert again == right
+                }
             }
         } }
     }

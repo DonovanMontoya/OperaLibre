@@ -27,6 +27,8 @@ pub struct Graph {
     /// The first outputs of the LSTM nodes, first to last.
     pub recurrent: Vec<str>
     pub notes: Map<str, str>
+    /// How its weights will be multiplied, see `Weights`.
+    pub fours: bool
 }
 
 priv fn damaged() -> Wrong { wrong("The speech model file is damaged.") }
@@ -136,8 +138,8 @@ priv fn read_node(mut g: Graph, d: [u8], m: Field) fails { Wrong } {
 }
 
 /// Reads a whole model file.
-pub fn read_graph(d: [u8]) -> Graph fails { Wrong } {
-    let g = Graph { tensors: [], names: Map.new(), sources: Map.new(), recurrent: [], notes: Map.new() }
+pub fn read_graph(d: [u8], fours: bool) -> Graph fails { Wrong } {
+    let g = Graph { tensors: [], names: Map.new(), sources: Map.new(), recurrent: [], notes: Map.new(), fours }
     let at: u64 = 0
     while next_field(d, mut at, d.len())? is .Some(f) {
         let i = f.from
@@ -203,6 +205,6 @@ pub fn Graph.step_of(g: Graph, name: str, kind: Kind) -> Weights fails { Wrong }
     if t.kind != kind || t.size != n || t.dims.len() < 2 || zero < 0 || zero > 255 || n == 0 || !(scale > 0.0f32) { fail damaged() }
     // A matrix is inputs by outputs. A convolution is outputs by inputs, and by the places of its window.
     let turned = t.dims.len() > 2
-    if turned { Weights { at: t.at, rows: n / t.dims[0], cols: t.dims[0], zero: zero.to_i32(), scale, turned } }
-    else { Weights { at: t.at, rows: t.dims[0], cols: t.dims[1], zero: zero.to_i32(), scale, turned } }
+    if turned { Weights { at: t.at, rows: n / t.dims[0], cols: t.dims[0], zero: zero.to_i32(), scale, turned, fours: g.fours } }
+    else { Weights { at: t.at, rows: t.dims[0], cols: t.dims[1], zero: zero.to_i32(), scale, turned, fours: g.fours } }
 }

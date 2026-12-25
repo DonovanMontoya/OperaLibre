@@ -1,0 +1,145 @@
+name: Blood read-along add-on on other systems
+
+# A test only: nothing built here is released.
+on:
+  pull_request:
+    paths:
+      - "addons/readalong-sync-blood/**"
+      - "script/ci/link_blood.py"
+      - ".github/workflows/blood-readalong.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-readalong-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  translate:
+    name: Translate, and hear on Linux on x64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Fetch Blood 0.0.19
+        run: |
+          mkdir "$RUNNER_TEMP/blood"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood.tar.gz" https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-linux-x86_64.tar.gz
+          echo "1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+          echo "BLOOD_STD_STORE=$RUNNER_TEMP/blood/std-store" >> "$GITHUB_ENV"
+      - name: Translate
+        working-directory: addons/readalong-sync-blood
+        run: |
+          blood --version
+          blood pkg fetch
+          mkdir "$RUNNER_TEMP/ir"
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc; do
+            blood build recognizer --release --emit ir --target $target -o "$RUNNER_TEMP/ir/$target-quick"
+            # Every Mac that runs macOS 15 has AVX2 or the dot product.
+            case $target in *apple*) ;; *) BLOOD_CPU=generic blood build recognizer --release --emit ir --target $target -o "$RUNNER_TEMP/ir/$target-any" ;; esac
+          done
+      - name: Hear the recordings
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg clang lld
+          bash addons/readalong-sync-blood/tools/make_audio.sh "$RUNNER_TEMP/sounds"
+          for b in quick any; do
+            mkdir "$RUNNER_TEMP/$b"
+            python3 script/ci/link_blood.py "$RUNNER_TEMP/ir/x86_64-unknown-linux-gnu-$b" "$RUNNER_TEMP/$b/recognizer" --two-steps
+            python3 -u addons/readalong-sync-blood/tools/verify_elsewhere.py "$RUNNER_TEMP/$b/recognizer" "$RUNNER_TEMP/sounds" "$RUNNER_TEMP/models" "$RUNNER_TEMP/sounds/answers-$b.json" --write
+          done
+          python3 -u addons/readalong-sync-blood/tools/verify_elsewhere.py "$RUNNER_TEMP/any/recognizer" "$RUNNER_TEMP/sounds" "$RUNNER_TEMP/models" "$RUNNER_TEMP/sounds/answers-quick.json" --alike
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: readalong-parts
+          path: |
+            ${{ runner.temp }}/ir
+            ${{ runner.temp }}/sounds
+          retention-days: 3
+
+  hear:
+    name: Hear the same on ${{ matrix.platform }}
+    needs: translate
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x64, runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu, builds: "any quick", ending: "" }
+          - { platform: linux-arm64, runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, builds: "any quick", ending: "" }
+          - { platform: macos-arm64, runner: macos-15, target: aarch64-apple-darwin, builds: "quick", ending: "" }
+          - { platform: macos-x64, runner: macos-15-intel, target: x86_64-apple-darwin, builds: "quick", ending: "" }
+          - { platform: windows-x64, runner: windows-latest, target: x86_64-pc-windows-msvc, builds: "any quick", ending: ".exe" }
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: readalong-parts
+          path: ${{ runner.temp }}/parts
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.13"
+      - name: Get ffmpeg
+        working-directory: ${{ runner.temp }}
+        run: |
+          case "${{ matrix.platform }}" in
+            macos-arm64) kind=darwin-arm64 sum=8923876afa8db5585022d7860ec7e589af192f441c56793971276d450ed3bbfa ;;
+            macos-x64) kind=darwin-x64 sum=929b375c1182d956c51f7ac25e0b2b0411fb01f6f407aa15c9758efeb4242106 ;;
+            windows-x64) kind=win32-x64 sum=8883a3dffbd0a16cf4ef95206ea05283f78908dbfb118f73c83f4951dcc06d77 ;;
+            *) kind='' ;;
+          esac
+          mkdir tools
+          if [ -z "$kind" ]; then sudo apt-get update && sudo apt-get install -y ffmpeg clang lld && cp "$(command -v ffmpeg)" tools/; else
+            curl -fsSL --retry 3 -o ffmpeg.gz "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-$kind.gz"
+            [ "$(openssl dgst -sha256 -r ffmpeg.gz | cut -d' ' -f1)" = "$sum" ]
+            gzip -dc ffmpeg.gz > "tools/ffmpeg${{ matrix.ending }}"
+            chmod +x "tools/ffmpeg${{ matrix.ending }}"
+          fi
+          echo "none" > tools/ffmpeg.LICENSE && echo "none" > tools/ffmpeg.README
+          python -c "import os; print(os.path.abspath('tools'))" >> "$GITHUB_PATH"
+      - name: Link
+        # Each in a folder of its own: the one for any processor starts the quick one when that is beside it.
+        run: |
+          for b in ${{ matrix.builds }}; do
+            mkdir "$RUNNER_TEMP/$b"
+            python script/ci/link_blood.py "$RUNNER_TEMP/parts/ir/${{ matrix.target }}-$b" "$RUNNER_TEMP/$b/recognizer${{ matrix.ending }}" --two-steps
+          done
+      - name: Hear
+        run: |
+          for b in ${{ matrix.builds }}; do
+            echo "== $b"
+            # Without AVX2 the numbers round in another way, on ARM they never do.
+            answers=quick
+            if [ "$b" = any ] && [ "$RUNNER_ARCH" = X64 ]; then answers=any; fi
+            python -u addons/readalong-sync-blood/tools/verify_elsewhere.py "$RUNNER_TEMP/$b/recognizer${{ matrix.ending }}" "$RUNNER_TEMP/parts/sounds" "$RUNNER_TEMP/models" "$RUNNER_TEMP/parts/sounds/answers-$answers.json"
+          done
+      - name: Package
+        run: |
+          quick=()
+          program="$RUNNER_TEMP/any/recognizer${{ matrix.ending }}"
+          case "${{ matrix.builds }}" in "any quick") quick=(--quick "$RUNNER_TEMP/quick/recognizer${{ matrix.ending }}") ;; quick) program="$RUNNER_TEMP/quick/recognizer${{ matrix.ending }}" ;; esac
+          python addons/readalong-sync-blood/tools/package_addon.py --program "$program" "${quick[@]}" --ffmpeg "$RUNNER_TEMP/tools" --license LICENSE.md --version 2.0.0 --platform ${{ matrix.platform }} --output "$RUNNER_TEMP/package" --models "$RUNNER_TEMP/models" --archive "$RUNNER_TEMP/package.zip"
+          cat "$RUNNER_TEMP/package/ADDON.json"
+          # As it is installed: the first program finds the quick one, the model and the ffmpeg beside itself.
+          python -u addons/readalong-sync-blood/tools/verify_elsewhere.py "$RUNNER_TEMP/package/recognizer${{ matrix.ending }}" "$RUNNER_TEMP/parts/sounds" "$RUNNER_TEMP/models" "$RUNNER_TEMP/parts/sounds/answers-quick.json" | grep "times as fast\|differ\|FAIL\|failed"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+      - name: Race with today's add-on
+        # For the numbers only; what they say depends on the machine that day.
+        continue-on-error: true
+        run: |
+          npm ci --prefix addons/readalong-sync
+          python -u addons/readalong-sync-blood/tools/race.py "$RUNNER_TEMP/parts/sounds" "$RUNNER_TEMP/models" 2 "$RUNNER_TEMP/package/recognizer${{ matrix.ending }}" addons/readalong-sync/recognize.mjs
