@@ -13,7 +13,7 @@ def server_package(engine, version, exe=None, mark=None, tag=""):
     name = f"{engine}-{version}{tag}.tar.gz"
     if name not in made:
         d = work / "made" / name; p = d / "pkg"; (p / "web").mkdir(parents=True); (p / "web/index.html").write_text(f"<title>web {engine} {version}</title>"); (p / "web/VERSION.txt").write_text(version + "\n"); (p / "VERSION.txt").write_text(version + "\n")
-        mark = engine if mark is None else mark; (p / "UPDATE.json").write_text(json.dumps({"schemaVersion": 1, "version": version, "platform": "linux-x64", **({"engine": mark} if mark == "blood" else {})}))
+        mark = engine if mark is None else mark; (p / "UPDATE.json").write_text(json.dumps({"schemaVersion": 1, "version": version, "platform": HERE, **({"engine": mark} if mark == "blood" else {})}))
         for n, x in (("operalibre-server", exe or (rust if engine == "rust" else blood)), ("operalibre-updater", launcher if engine == "rust" else blood_launcher)): (p / n).write_text(x) if x.startswith("#!") else shutil.copy2(x, p / n); (p / n).chmod(0o755)
         f = d / "p.tar.gz"
         with tarfile.open(f, "w:gz", compresslevel=1) as t: t.add(p, "pkg")
@@ -115,8 +115,8 @@ s.stop()
 # As a release does it: packages of the release's own script, and servers that go by the version they were built with.
 repo = here.parents[1]; own = re.search(r'VERSION: str = "([^"]+)"', (here / "server/version.blood").read_text())[1]
 def packed(e, version=own, kind=None, exe=None):
-    name = f"operalibre-{version}-{'combined' if e == 'rust' else 'blood'}-linux-x64"; d = work / "packed"; d.mkdir(exist_ok=True)
-    x = subprocess.run(["node", "script/package_release.mjs", "--kind", kind or {"rust": "combined", "blood": "blood"}[e], "--platform", "linux-x64", "--binary", exe or {"rust": rust, "blood": blood}[e], "--launcher", launcher if e == "rust" else blood_launcher, "--web", str(work / "page"), "--output", str(d / name), "--version", version], cwd=repo, capture_output=True, text=True)
+    name = f"operalibre-{version}-{'combined' if e == 'rust' else 'blood'}-{HERE}"; d = work / "packed"; d.mkdir(exist_ok=True)
+    x = subprocess.run(["node", "script/package_release.mjs", "--kind", kind or {"rust": "combined", "blood": "blood"}[e], "--platform", HERE, "--binary", exe or {"rust": rust, "blood": blood}[e], "--launcher", launcher if e == "rust" else blood_launcher, "--web", str(work / "page"), "--output", str(d / name), "--version", version], cwd=repo, capture_output=True, text=True)
     if x.returncode: return x.stderr
     f = d / f"{name}.tar.gz"; subprocess.run(["tar", "-C", str(d), "-czf", str(f), name], check=True); web.put(f.name, f)
     return package("server" if e == "rust" else "server-blood", f.name, None, version, sha=hashlib.sha256(f.read_bytes()).hexdigest(), size=f.stat().st_size, root=name)

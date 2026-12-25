@@ -8,6 +8,7 @@ import atexit, base64, gzip, hashlib, http.client, http.server, io, json, os, pa
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 rust, blood, work, launcher = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3]).resolve(), sys.argv[4]; work.mkdir(parents=True); PARTS = sys.argv[5:] or ["manifests", "archives", "web", "addon", "trial", "handoff"]; good = bad = 0; PW = "correct horse battery"; T0 = time.time()
+HERE = "linux-arm64" if os.uname().machine in ("aarch64", "arm64") else "linux-x64"  # What the releases call this machine.
 assert b"OPERALIBRE_TEST_UPDATE_KEYS" in pathlib.Path(rust).read_bytes(), "the patched Rust server is not patched"
 def check(n, ok, note=""):
     global good, bad; good += bool(ok); bad += not ok; print("ok  " if ok else "FAIL", f"{time.time() - T0:5.1f}s", n, "" if ok else str(note)[:1500], flush=True)
@@ -50,7 +51,7 @@ class Page(http.server.BaseHTTPRequestHandler):
         if how.get("length", size) > size: s.close_connection = True; s.connection.shutdown(socket.SHUT_RDWR)
 web = Release(); FEED, NIGHTLY = "latest/download/operalibre-manifest-v1.json", "download/nightly/operalibre-manifest-v1.json"
 def package(component, name, data, version="2.0.0", **k):
-    sha, size = (k.pop("sha"), k.pop("size")) if "sha" in k else (hashlib.sha256(data).hexdigest(), len(data)); return lambda at: {"component": component, "platform": "any" if component == "frontend" else "linux-x64", "version": version, "url": f"{at}{name}", "sha256": sha, "size": size, "format": "zip" if name.endswith(".zip") else "tar.gz", "root": "pkg", **k}
+    sha, size = (k.pop("sha"), k.pop("size")) if "sha" in k else (hashlib.sha256(data).hexdigest(), len(data)); return lambda at: {"component": component, "platform": "any" if component == "frontend" else HERE, "version": version, "url": f"{at}{name}", "sha256": sha, "size": size, "format": "zip" if name.endswith(".zip") else "tar.gz", "root": "pkg", **k}
 def manifest(version="2.0.0", packages=(), **k): return lambda at: {"type": "manifest", "schema": 1, "version": version, "published": "2026-12-01T00:00:00.000Z", "releaseUrl": "https://example.com/r", "notes": " Some notes\n", "packages": [p(at) for p in packages], **k}
 def offer(m, feed=FEED, keys=(A,), roots=(), **how): web.put(feed, lambda at: json.dumps(signed(json.dumps(m(at)), *keys, roots=roots)).encode(), **how)
 
@@ -279,7 +280,7 @@ def frontend():
     for layout in ("whole", "loose"): ss = pair(f"web-{layout}", layout); offer(manifest(packages=both([p]))); same(ss, f"{layout}: status", "GET", W); same(ss, f"{layout}: install", "POST", f"{W}/install"); same(ss, f"{layout}: the server", "GET", S); same(ss, f"{layout}: the add-on", "GET", D); [s.stop() for s in ss]
     ss = pair("web-other", "apart"); [(s.root / "VERSION.txt").write_text("1.0.1\n") for s in ss]; offer(manifest(packages=both([p]))); same(ss, "a program of another version than its folder", "GET", S); [(s.web / "VERSION.txt").unlink() for s in ss]; same(ss, "a web app without a version", "GET", f"{W}?refresh=true"); [(s.web / "index.html").unlink() for s in ss]; same(ss, "a web app without a page", "GET", f"{W}?refresh=true"); [s.stop() for s in ss]
 
-def addon_files(v="1.0.0", platform="linux-x64", **k): return [("pkg/ADDON.json", json.dumps({"schemaVersion": 1, "id": "readalong-sync", "version": v, "platform": platform, "protocolVersion": 1, "cli": "bin/node", "cliArgs": ["cli.mjs"], "ffmpeg": "bin/ffmpeg", "recognizer": "recognize.mjs", **k})), ("pkg/bin/node", f"#!/bin/sh\n# {v}\n"), ("pkg/bin/ffmpeg", "#!/bin/sh\n"), ("pkg/cli.mjs", ""), ("pkg/recognize.mjs", "")]
+def addon_files(v="1.0.0", platform=HERE, **k): return [("pkg/ADDON.json", json.dumps({"schemaVersion": 1, "id": "readalong-sync", "version": v, "platform": platform, "protocolVersion": 1, "cli": "bin/node", "cliArgs": ["cli.mjs"], "ffmpeg": "bin/ffmpeg", "recognizer": "recognize.mjs", **k})), ("pkg/bin/node", f"#!/bin/sh\n# {v}\n"), ("pkg/bin/ffmpeg", "#!/bin/sh\n"), ("pkg/cli.mjs", ""), ("pkg/recognize.mjs", "")]
 def give(v="1.0.0", files=None, version=None, **k): z = zipped(files or addon_files(v, **k)); web.put("a.zip", z); offer(manifest(packages=[package("readalong-sync", "a.zip", z, version or v, protocol=1)]))
 def addon():
     ss = pair("addon", "apart"); pids = [s.handler() for s in ss]; at = lambda s: s.root / "addons/readalong-sync"; kept = lambda s: sorted(re.sub(r"^\d{13}", "WHEN", str(p.relative_to(s.data / "update-backups"))) for p in (s.data / "update-backups").rglob("*"))
@@ -315,7 +316,7 @@ LAYOUT = os.environ.get("LAYOUT", "whole")  # `apart`: an update leaves the web 
 def handoff():
     """The whole way with the real updater, which is the Rust launcher's program: a Blood server replaced by another."""
     def program(v, exe=blood, engine="blood", updater=launcher, **k):
-        d = work / "made" / v; shutil.rmtree(d, True); p = d / "pkg"; (p / "web").mkdir(parents=True); (p / "web/index.html").write_text(f"<title>web {v}</title>"); (p / "VERSION.txt").write_text(v + "\n"); (p / "UPDATE.json").write_text(json.dumps({"schemaVersion": 1, "version": v, "platform": "linux-x64", **({"engine": engine} if engine else {})}))
+        d = work / "made" / v; shutil.rmtree(d, True); p = d / "pkg"; (p / "web").mkdir(parents=True); (p / "web/index.html").write_text(f"<title>web {v}</title>"); (p / "VERSION.txt").write_text(v + "\n"); (p / "UPDATE.json").write_text(json.dumps({"schemaVersion": 1, "version": v, "platform": HERE, **({"engine": engine} if engine else {})}))
         for n, x in (("operalibre-server", exe), ("operalibre-updater", updater)): (p / n).write_text(x) if x.startswith("#!") else shutil.copy2(x, p / n); (p / n).chmod(0o755)
         f = d / "p.tar.gz"
         with tarfile.open(f, "w:gz", compresslevel=1) as t: t.add(p, "pkg")

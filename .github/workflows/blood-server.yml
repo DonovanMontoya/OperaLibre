@@ -168,8 +168,8 @@ jobs:
           python -W ignore elsewhere.py all "../server/target/release/operalibre-server${{ matrix.ending }}" "$RUNNER_TEMP/blood-server${{ matrix.ending }}" "$RUNNER_TEMP/tags" "$RUNNER_TEMP/compare"
 
   gifts:
-    # The encryption of gifts is Blood's own, and other code on ARM. Elsewhere the tests lack a network of their own.
-    name: Send gifts on Linux on ARM
+    # The encryption of gifts is Blood's own, and other code on ARM. These tests need Linux, for a network of their own.
+    name: Gifts and updates on Linux on ARM
     needs: translate
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04-arm
@@ -194,6 +194,7 @@ jobs:
         with:
           workspaces: |
             apps/server
+            apps/launcher
             apps/server-blood/shield/rustls -> ../lib/target
             apps/server-blood/rtctest/rustpeer
           shared-key: blood-gifts-linux-arm64
@@ -207,6 +208,7 @@ jobs:
           python script/ci/link_blood.py "$RUNNER_TEMP/probes/rtcprobe" "$RUNNER_TEMP/rtc/rtcprobe"
           for part in libro gifts updates; do git apply "apps/server-blood/reference/rust-$part.patch"; done
           cargo build --release --locked --manifest-path apps/server/Cargo.toml --features operalibre-sharing/test-fixtures
+          cargo build --release --locked --manifest-path apps/launcher/Cargo.toml
           cargo build --release --locked --manifest-path apps/server-blood/rtctest/rustpeer/Cargo.toml
           cp apps/server-blood/rtctest/rustpeer/target/release/rustpeer "$RUNNER_TEMP/rtc/rustpeer/release/"
       - name: Get what the tests need
@@ -215,7 +217,7 @@ jobs:
           python -m pip install mutagen cryptography
           # Each test makes a network that holds only itself, as an ordinary user.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Send
+      - name: Send and update
         env:
           PYTHONUTF8: "1"
           FARS: rust
@@ -232,4 +234,6 @@ jobs:
           run gifts verify_gifts.py "${servers[@]}" "$RUNNER_TEMP/gifts"
           run sending verify_sending.py "${servers[@]}" "$RUNNER_TEMP/sending" alike https resume forged revoke crash rust_to_blood blood_to_rust blood_again relay limits
           run stopping verify_gift_stop.py "${servers[@]}" "$RUNNER_TEMP/stopping"
+          run updates verify_updates.py "${servers[@]:0:2}" "$RUNNER_TEMP/updates" "$PWD/../launcher/target/release/operalibre-launcher"
+          run switch verify_switch.py "${servers[@]:0:2}" "$RUNNER_TEMP/switch" "$PWD/../launcher/target/release/operalibre-launcher"
           exit $bad
