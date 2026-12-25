@@ -8,16 +8,13 @@ jobs:
   bench:
     name: Bench ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 50
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
           - { platform: linux-x64, runner: ubuntu-24.04 }
-          - { platform: linux-arm64, runner: ubuntu-24.04-arm }
           - { platform: macos-x64, runner: macos-15-intel }
-          - { platform: macos-arm64, runner: macos-15 }
-          - { platform: windows-x64, runner: windows-latest }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -30,13 +27,20 @@ jobs:
             apps/launcher
           shared-key: release-${{ matrix.platform }}
           save-if: false
-      - name: 16 codegen units
+      - name: Compare LTO settings with dependencies already built
         shell: bash
         run: |
-          time cargo build --release --locked --manifest-path apps/server/Cargo.toml --config 'profile.release.package.operalibre-server.codegen-units=16'
-          wc -c apps/server/target/release/operalibre-server*
-      - name: 1 codegen unit
-        shell: bash
-        run: |
-          time cargo build --release --locked --manifest-path apps/server/Cargo.toml
-          wc -c apps/server/target/release/operalibre-server*
+          manifest=apps/server/Cargo.toml
+          measure() {
+            label="$1"; shift
+            cargo build --release --locked --manifest-path "$manifest" "$@"
+            touch apps/server/src/main.rs
+            start=$SECONDS
+            cargo build --release --locked --manifest-path "$manifest" "$@"
+            echo "RESULT $label seconds=$((SECONDS - start)) bytes=$(wc -c < "$BINARY" | tr -d ' ')"
+          }
+          BINARY=apps/server/target/release/operalibre-server
+          if [[ "$RUNNER_OS" == Windows ]]; then BINARY="$BINARY.exe"; fi
+          measure lto-off-units-16 --config 'profile.release.lto="off"' --config 'profile.release.codegen-units=16'
+          measure lto-off-units-1 --config 'profile.release.lto="off"'
+          measure thin-units-1
