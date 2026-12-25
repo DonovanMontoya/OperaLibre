@@ -101,12 +101,14 @@ priv fn add_person(req: Req, me: User) -> Answer needs { Accounts, Store, std.sy
     let id = stable_id("user:$name:$now")
     let access = if n.is_owner { "direct" } else { asked ?? (if admin { "direct" } else { "approval" }) }
     let limited = !admin && n.allowed_book_ids is .Some(_)
-    let added = Store.write([Statement {
+    let hash = new_hash(n.password)?
+    let steps: Vec<Statement> = [Statement {
         text: "INSERT INTO users (id, username, password_hash, is_admin, is_owner, can_approve_libation_requests, libation_access, share_progress, announce_finishes, notify_finishes, created_at, restricted) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, 1, 1, ?8, ?9 WHERE NOT EXISTS (SELECT 1 FROM users WHERE username = ?2 COLLATE NOCASE)",
-        values: [text(id), text(name), text(new_hash(n.password)?), flag(admin), flag(n.is_owner), flag(n.is_owner || (me.is_owner && admin && n.can_approve_libation_requests)), text(access), text(now), flag(limited)],
-    }])?
-    if added == 0 { fail stop_with(400, "That username is already taken.") }
-    if limited { let _ = Store.write(grants(id, n.allowed_book_ids ?? []))? }
+        values: [text(id), text(name), text(hash), flag(admin), flag(n.is_owner), flag(n.is_owner || (me.is_owner && admin && n.can_approve_libation_requests)), text(access), text(now), flag(limited)],
+    }]
+    // Only for the account made here: its salted hash is like no other's.
+    if limited { for b in n.allowed_book_ids ?? [] { steps.push(Statement { text: "INSERT OR IGNORE INTO book_access (user_id, book_id) SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?1 AND password_hash = ?3)", values: [text(id), text(b), text(hash)] }) } }
+    if Store.write(steps)? == 0 { fail stop_with(400, "That username is already taken.") }
     public_answer(req, id)?
 }
 

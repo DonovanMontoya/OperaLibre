@@ -4,7 +4,8 @@ line of text saying which stretch of which file it is."""
 import hashlib, json, os, pathlib, random, sys, time
 ROOT = pathlib.Path(os.environ["FAKE_ROOT"]); NAME = pathlib.Path(sys.argv[0]).name; A = sys.argv[1:]
 def note(*x):
-    with open(pathlib.Path(os.environ["FAKE_HOME"]) / "calls", "a") as f: f.write(json.dumps(x, ensure_ascii=False) + "\n")
+    # A file each: on Windows two programs that add to one file at once lose lines.
+    d = pathlib.Path(os.environ["FAKE_HOME"]) / "called"; d.mkdir(exist_ok=True); n = f"{os.getpid()}-{os.urandom(8).hex()}"; (d / f"{n}.part").write_text(json.dumps(x, ensure_ascii=False)); (d / f"{n}.part").rename(d / n)
 def where(p):
     p = pathlib.Path(p)
     if p.suffix == ".wav": t, a, d = p.read_text().split("\t"); return t, float(a), float(d)

@@ -363,7 +363,7 @@ priv fn shelf_report(req: Req, me: User, id: str) -> Answer needs { Store, Catal
     if seconds > 0.0 { add_listening(me.id, today(.None), seconds)? }
     // Marking a book finished without a place is not finishing it by listening.
     let before = if at is .Some(_) { previous.clone() } else { Option<progress.Saved>.Some(saved.clone()) }
-    note_progress(me, b, progress.Checkpoint.from_app("audiobookshelf"), before, saved, seconds)
+    note_progress(me, b, progress.Checkpoint.from_app("audiobookshelf"), before, saved, seconds, req.again && at is .Some(_))
     json_answer(200, std.json.encode(shelf_progress(b, saved)), req)
 }
 

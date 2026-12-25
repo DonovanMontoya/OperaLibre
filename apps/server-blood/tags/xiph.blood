@@ -120,6 +120,7 @@ pub fn read_ogg(input: Input, mut found: Found) needs { std.sys.Fs } fails { Dam
     let samples = if position > first { position - first } else { 0 }
     let rate: u64 = 48000
     if opus {
+        if packets[0].len() < 12 { fail Damaged {} }
         let skip = packets[0].view_of()[10].to_u64() | (packets[0].view_of()[11].to_u64() << 8)
         samples = if samples > skip { samples - skip } else { 0 }
     } else { rate = le32(packets[0], 12)? }

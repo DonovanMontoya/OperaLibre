@@ -30,6 +30,10 @@ test "what lies in a folder is told from what is named like it" {
     assert lies_in("/books", "/")
     assert lies_in("D:/a", "D:/")
     assert !lies_in("E:/a", "D:/")
+    for x in [("/books", "C:/books"), ("books/new", "C:/srv/books/new"), ("c:books", "C:/srv/books"), ("D:books", "D:/books"), ("D:/books", "D:/books"), ("//nas/books", "//nas/books")] {
+        let got = in_windows_folder("C:/srv", x.0)
+        assert got == x.1
+    }
 }
 
 test "every zone's rule can be read" {

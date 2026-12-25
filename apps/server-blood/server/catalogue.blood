@@ -35,10 +35,14 @@ priv fn Shelved.heard(mut b: Shelved, a: Analysed) {
 pub struct Extras { pub files: Vec<library.Companion>, pub paths: Vec<str>, pub map: Option<FoundMap> = .None }
 
 /// What earlier scans learned about files beside books, so only changed ones are read again.
-priv struct Learned { documents: Map<str, library.Looked>, pictures: Map<str, str>, maps: Map<str, KnownMap> }
+priv struct Learned { documents: Map<str, library.Looked>, pictures: Map<str, str>, maps: Map<str, KnownMap>, odd: Vec<str> }
 
 pub shareable service Catalogue {
     fn ready() -> bool;
+    /// Whether the library was looked for and could not be read, so far.
+    fn missing() -> bool;
+    /// Says so without having looked.
+    fn go_without();
     fn scanning() -> bool;
     /// A copy of everything. Requests that run often use `shelf` instead.
     fn all() -> Vec<Shelved>;
@@ -65,8 +69,9 @@ pub shareable service Catalogue {
     fn graded(id: str, path: str, about: readalong.MapFacts, r: readalong.Report);
     /// Changes a book's stored edits and shows them at once. `.None` when the book is gone.
     fn edit(id: str, change: EditChange) -> Option<Shelved> fails { StoreError };
-    /// Replaces the database's contents and the library's identities together. No scan can come between.
-    fn replace(steps: Vec<Statement>, undo: Vec<Statement>, identities: str, works: history.Works, log: history.Log) -> Replaced;
+    /// Takes over a backup, database and library identities together. No scan and no other change comes between its safety
+    /// copy and its end.
+    fn restore(b: Backup, past: Past, session: str) -> Restored fails { Refused, StoreError, std.os.Errno };
 }
 
 priv linear struct Shelf { books: Option<std.sync.Shared<Vec<Shelved>>>, ready: bool }
@@ -141,10 +146,11 @@ priv const LISTING_WAIT_SECONDS: i64 = 30
 
 priv fn no_listings(stamp: str) -> Listings { Listings { stamp: stamp.clone(), sent: Map.new(), packed: Map.new(), bytes: 0 } }
 
-pub layer Catalogue.Live(root: str, data: str): Catalogue needs { Store, History, library.Caution, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+pub layer Catalogue.Live(root: str, data: str): Catalogue needs { std.sys.Stdio, std.os.Libc, Store, History, library.Caution, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let kept: std.sync.Mutex<Shelf> = std.sync.Mutex.new(Shelf { books: .None, ready: false })
     defer close_shelf(move kept)
     let version: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let tried: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
     let listings: std.sync.Mutex<Listings> = std.sync.Mutex.new(no_listings(""))
     let room: std.sync.Semaphore = std.sync.Semaphore.new(LISTINGS_AT_ONCE)
     // One scan at a time; requests keep reading the old shelf meanwhile.
@@ -154,6 +160,8 @@ pub layer Catalogue.Live(root: str, data: str): Catalogue needs { Store, History
     let busy: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
 
     fn ready() -> bool { kept.with { s => s.ready } }
+    fn missing() -> bool { tried.load(std.sync.Ordering.Acquire) && !kept.with { s => s.ready } }
+    fn go_without() { tried.store(true, std.sync.Ordering.Release) }
     fn scanning() -> bool { busy.load(std.sync.Ordering.Acquire) }
     fn all() -> Vec<Shelved> { copied(kept.with { s => s.share() }) }
     fn shelf() -> std.sync.Shared<Vec<Shelved>> { kept.with { s => s.share() } }
@@ -177,7 +185,7 @@ pub layer Catalogue.Live(root: str, data: str): Catalogue needs { Store, History
         let found = turn.with { mut count =>
             count += 1
             busy.store(true, std.sync.Ordering.Release)
-            defer busy.store(false, std.sync.Ordering.Release)
+            defer { tried.store(true, std.sync.Ordering.Release); busy.store(false, std.sync.Ordering.Release) }
             learned.with { mut l => scan_library(root, data, embedded_covers(kept.with { s => s.share() }), mut l)? }
         }
         let .Some(books) = found else { return false }
@@ -207,11 +215,14 @@ pub layer Catalogue.Live(root: str, data: str): Catalogue needs { Store, History
         } }
         let _ = version.fetch_add(1, std.sync.Ordering.AcqRel)
     }
-    fn replace(steps: Vec<Statement>, undo: Vec<Statement>, identities: str, works: history.Works, log: history.Log) -> Replaced {
+    fn restore(b: Backup, past: Past, session: str) -> Restored fails { Refused, StoreError, std.os.Errno } {
         turn.with { mut _count =>
-            let (old_works, old_log) = (History.works(), History.log())
-            let wrote = try History.replace(steps, works, log)
-            if wrote is .Err(e) { Replaced.Unchanged(e.message.clone()) } else if (try std.sys.Fs.write_atomic("$data/library-identities.json", identities)).is_ok() { Replaced.Done } else if (try History.replace(undo, old_works, old_log)).is_ok() { Replaced.Undone } else { Replaced.Stuck }
+            // The history waits for the store while it changes, so it is held first.
+            History.hold()
+            defer History.free()
+            Store.hold()
+            defer Store.free()
+            take_over_backup(data, b, past, session)?
         }
     }
     fn edit(id: str, change: EditChange) -> Option<Shelved> fails { StoreError } {
@@ -237,26 +248,32 @@ pub layer Catalogue.Live(root: str, data: str): Catalogue needs { Store, History
     }
 }
 
-priv fn scan_library(root: str, data: str, known: Map<str, Inside>, mut learned: Learned) -> Option<Vec<Shelved>> needs { Store, History, library.Caution, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { StoreError } {
+priv fn scan_library(root: str, data: str, known: Map<str, Inside>, mut learned: Learned) -> Option<Vec<Shelved>> needs { std.sys.Stdio, std.os.Libc, Store, History, library.Caution, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { StoreError } {
     let file = "$data/library-identities.json"
     defer library.Caution.done()
     try {
         let ids = if std.sys.Fs.exists(file)? { std.json.decode<library.Identities>(std.sys.Fs.read_text(file)?)? } else { library.Identities.new() }
         if ids.version != library.FORMAT { fail StoreError { message: "$file was written by a different version of OperaLibre" } }
+        let before = ids.books.clone()
         let base = whole_path(root)?
         let beside: Map<str, Vec<str>> = Map.new()
-        let books = library.scan(base, mut ids, unix_now(), mut beside)?
-        std.sys.Fs.write_atomic(file, std.json.encode(ids))?
+        let odd: Vec<str> = []
+        let books = library.scan(base, mut ids, unix_now(), mut beside, mut odd)?
+        // Said once, not at every scan.
+        for line in odd { if !learned.odd.contains(line) { std.sys.Stdio.eprintln("operalibre: $line") } }
+        // A full disk does not close the library, as long as there is nothing new to remember.
+        if (try std.sys.Fs.write_durable(file, std.json.encode(ids), .Stable)) is .Err(e) { if library.what_is_known(ids.books) != library.what_is_known(before) { fail std.sys.IoError { kind: e.kind, path: e.path.clone() } } }
         let .Some(found) = books else { return .None }
         let edits = all_edits()?
         let heard = analyses()?
         let out: Vec<Shelved> = []
         let fresh = nothing_learned()
+        fresh.odd = odd
         for b in found {
             let inside: Option<Cover> = .None
             // Unchanged files keep the cover already taken from them.
             let same = if known.get_view(b.id) is .Some(old) { if old.print == b.print { inside = old.cover.clone(); true } else { false } } else { false }
-            if !same { inside = embedded_cover("$data/covers", b) }
+            if !same { inside = embedded_cover("$data/covers", base, b) }
             let e = edits.get_cloned(b.id) ?? Edits.none()
             let extras = extras_of(b, e, base, inside, learned, mut fresh, mut beside)
             extras.map = map_of(b, base, data, beside.get_cloned(folder_of(b.paths[0]) ?? base) ?? [], learned.maps, mut fresh.maps)
@@ -301,9 +318,11 @@ priv struct BookView {
     @std.Json(raw: true) tracks: str
 }
 
+/// The last second that nanoseconds can count to, in the year 2262.
+priv const LAST_SECOND: u64 = 9223372036
 /// `2026-12-22T21:05:00Z`
 pub fn rfc3339(seconds: u64) -> str {
-    let t = std.time.Timestamp { ns: seconds.to_i64() * 1000000000 }
+    let t = std.time.Timestamp { ns: std.num.min(seconds, LAST_SECOND).to_i64() * 1000000000 }
     std.time.format_rfc3339(t)
 }
 
@@ -383,7 +402,7 @@ priv fn Shelved.with_report(b: Shelved, path: str, about: readalong.MapFacts, r:
     out
 }
 
-priv fn nothing_learned() -> Learned { Learned { documents: Map.new(), pictures: Map.new(), maps: Map.new() } }
+priv fn nothing_learned() -> Learned { Learned { documents: Map.new(), pictures: Map.new(), maps: Map.new(), odd: [] } }
 
 priv fn edition_of(b: Shelved) -> history.Edition {
     let k = apply_edits(b.book, b.edits)
@@ -409,7 +428,7 @@ priv fn reading_json(book: str, x: Extras) -> str {
 }
 
 /// Finds what sits beside a book and says what each file is.
-priv fn extras_of(b: library.Book, e: Edits, root: str, cover: Option<Cover>, before: Learned, mut now: Learned, mut beside: Map<str, Vec<str>>) -> Extras needs { library.Caution, std.sys.Fs } {
+priv fn extras_of(b: library.Book, e: Edits, root: str, cover: Option<Cover>, before: Learned, mut now: Learned, mut beside: Map<str, Vec<str>>) -> Extras needs { std.os.Libc, library.Caution, std.sys.Fs } {
     let out = Extras { files: [], paths: [] }
     let dir = folder_of(b.paths[0]) ?? root
     let names = if beside.get_cloned(dir) is .Some(n) { n } else {
@@ -422,7 +441,7 @@ priv fn extras_of(b: library.Book, e: Edits, root: str, cover: Option<Cover>, be
     let paired = if e.ebook_file_name is .Some(n) { if safe_name(n) == n { Option<str>.Some(n.clone()) } else { Option<str>.None } } else { Option<str>.None }
     for path in library.companions_of(b, title, root, names, paired) {
         if cover is .Some(c) { if library.is_picture(library.file_name(path)) && copies_cover(path, c, before, mut now) { continue } }
-        let c = library.companion(b.id, path, library.look_at(path, before.documents, mut now.documents), b.seconds)
+        let c = library.companion(b.id, path, library.look_at(root, path, before.documents, mut now.documents), b.seconds)
         // The one an administrator paired comes first and is the book, whatever it looks like.
         if c.extension == "epub" && (e.ebook_file_name ?? "") == c.file_name {
             c.kind = "book"
@@ -591,7 +610,7 @@ pub fn rescan_books(req: Req, user: User) -> Answer needs { Catalogue, Store, Hi
 }
 
 /// Everything under `/api/books/ID`. `.None` when no route has this path and method.
-pub fn book_route(root: str, data: str, limits: FileLimits, req: Req, user: User, path: str) -> Option<Answer> needs { VolumeSys, Notes, Syncs, Addon, Maps, Catalogue, Store, History, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError, std.os.Errno } {
+pub fn book_route(root: str, data: str, limits: FileLimits, req: Req, user: User, path: str) -> Option<Answer> needs { std.os.Libc, VolumeSys, Notes, Syncs, Addon, Maps, Catalogue, Store, History, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError, std.os.Errno } {
     let parts = path.split("/")
     let get = req.head.method == http.Method.Get || req.head.method == http.Method.Head
     let put = req.head.method == http.Method.Put

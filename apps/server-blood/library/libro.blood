@@ -57,13 +57,10 @@ pub fn libro_book(v: std.json.Value) -> Option<LibroBook> {
     .Some(whole)
 }
 
-pub fn libro_record(folder: str) -> Option<LibroBook> needs { std.sys.Fs } {
-    let path = "$folder/$LIBRO_RECORD"
-    try {
-        let s = std.sys.Fs.lstat(path)?
-        if s.kind != std.sys.FileKind.File || s.len > MOST_LIBRO { return .None }
-        libro_book(std.json.decode<std.json.Value>(std.sys.Fs.read_text(path)?)?)
-    } catch { _ => .None }
+pub fn libro_record(root: str, folder: str) -> Option<LibroBook> needs { std.os.Libc, std.sys.Fs } {
+    let .Some(text) = text_inside(root, "$folder/$LIBRO_RECORD", MOST_LIBRO) else { return .None }
+    let whole: Option<std.json.Value> = try std.json.decode<std.json.Value>(text)
+    if whole is .Some(v) { libro_book(v) } else { .None }
 }
 
 priv fn if_any(s: str) -> Option<str> { if s.len() > 0 { .Some(s.clone()) } else { .None } }

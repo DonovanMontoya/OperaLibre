@@ -2,5 +2,6 @@
 Package {
     name: "docprobe"
     entry: "docprobe.main"
-    deps: [Dep { name: "library", caps: [.Fs, .Random] }]
+    ffi: Ffi {}
+    deps: [Dep { name: "library", allow_ffi: true, caps: [.Fs, .Random] }]
 }

@@ -15,6 +15,8 @@ pub struct Item {
     pub key: str
     pub value: str
     pub description: str = ""
+    /// Takes the place of every earlier one with its key.
+    pub alone: bool = false
 }
 
 pub struct Picture {
@@ -52,11 +54,24 @@ pub fn Found.new() -> Found { Found { items: [], pictures: [], millis: 0, chapte
 
 pub fn Found.add(mut f: Found, key: str, value: str) { f.items.push(Item { key: key.clone(), value: value.clone() }) }
 
-/// Sets a field that may appear once.
-pub fn Found.set(mut f: Found, key: str, value: str) {
-    f.items.retain { item => item.key != key }
-    f.add(key, value)
+/// Sets a field that may appear once. The earlier ones go at the end, all together: a file may set one very often.
+pub fn Found.set(mut f: Found, key: str, value: str) { f.items.push(Item { key: key.clone(), value: value.clone(), alone: true }) }
+
+priv fn Found.settle(mut f: Found) {
+    let done: Set<str> = Set.new()
+    let keep: Vec<bool> = [true for _ in 0..f.items.len()]
+    for back in 0..f.items.len() {
+        let i = f.items.len() - 1 - back
+        if done.contains(f.items[i].key) { keep[i] = false } else if f.items[i].alone { let _ = done.insert(f.items[i].key.clone()); f.items[i].alone = false }
+    }
+    if done.len() == 0 { return }
+    let left: Vec<Item> = []
+    for i in 0..f.items.len() { if keep[i] { left.push(f.items[i].clone()) } }
+    f.items = left
 }
+
+/// `a - b`, or nothing when there is less than that.
+priv fn less(a: u64, b: u64) -> u64 { a - std.num.min(a, b) }
 
 /// Exactly `len` bytes at `at`.
 pub fn Input.bytes(i: Input, at: u64, len: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Damaged } {
@@ -113,6 +128,15 @@ pub fn utf16(d: [u8], big: bool) -> str {
 /// Tags, length and chapters of the file open as `fd`, or `.None` when it is not audio this
 /// server reads or is damaged.
 pub fn read(fd: std.os.Fd, len: u64) -> Option<Found> needs { std.sys.Fs } {
+    let found = read_any(fd, len)
+    if found is .Some(f) {
+        f.settle()
+        return .Some(f)
+    }
+    .None
+}
+
+priv fn read_any(fd: std.os.Fd, len: u64) -> Option<Found> needs { std.sys.Fs } {
     try {
         let input = Input { fd, len }
         let head = input.bytes(0, std.num.min(len, 12))?
@@ -144,10 +168,10 @@ pub fn read(fd: std.os.Fd, len: u64) -> Option<Found> needs { std.sys.Fs } {
             if is_adts(input, at) {
                 found.chapters = []
                 // As the crate counts it: the tags' contents without their own 10-byte headers.
-                read_adts(input, at, input.len - at + 10 * id3_count(input)? - (if old { 128u64 } else { 0u64 }), mut found)?
+                read_adts(input, at, less(input.len - at + 10 * id3_count(input)?, if old { 128u64 } else { 0u64 }), mut found)?
             } else {
                 let last = Found.new()
-                let end = read_ape_back(input, input.len - (if old { 128u64 } else { 0u64 }), plain, mut last)?
+                let end = read_ape_back(input, less(input.len, if old { 128u64 } else { 0u64 }), plain, mut last)?
                 // An ID3 tag of either kind comes first, then the one at the end.
                 if plain && !old { found.items = if last.items.len() > 0 { last.items } else { front.items } }
                 read_mpeg_length(input, at, end, mut found)?

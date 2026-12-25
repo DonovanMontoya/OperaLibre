@@ -21,9 +21,9 @@ priv fn first_word(s: str) -> (str, Option<str>) {
 }
 
 priv fn directive(line: str) -> (str, str) {
-    let s = line.clone()
-    while s.starts_with("\u{feff}") { s = s[3..].clone() }
-    let (key, rest) = first_word(s.trim().clone())
+    let at: u64 = 0
+    while line[at..].starts_with("\u{feff}") { at += 3 }
+    let (key, rest) = first_word(line[at..].trim().clone())
     (key, (rest ?? "").trim().clone())
 }
 
@@ -83,13 +83,18 @@ priv fn lines_of(text: str) -> Vec<str> {
 pub fn read_cue(text: str) -> Map<str, Vec<tags.Chapter>> fails { BadCue } {
     let files: Map<str, Vec<tags.Chapter>> = Map.new()
     let file: Option<str> = .None
+    // Those of the file being read, which join the others when the next one begins.
+    let list: Vec<tags.Chapter> = []
     let lines = [directive(l) for l in lines_of(text)]
     let i: u64 = 0
     while i < lines.len() {
         let (key, value) = lines[i].clone()
         i += 1
         if is(key, "FILE") {
-            file = .Some(file_named(value)?)
+            let next = file_named(value)?
+            if file is .Some(name) { if list.len() > 0 { files.insert(name.clone(), std.mem.replace(mut list, [])) } }
+            list = files.get_cloned(next) ?? []
+            file = .Some(next)
             continue
         }
         if !is(key, "TRACK") { continue }
@@ -116,8 +121,7 @@ pub fn read_cue(text: str) -> Map<str, Vec<tags.Chapter>> fails { BadCue } {
             }
         }
         let .Some(from) = start else { fail bad("TRACK $n has no INDEX 01") }
-        let .Some(name) = file else { fail bad("TRACK must follow FILE") }
-        let list = files.get_cloned(name) ?? []
+        if file is .None { fail bad("TRACK must follow FILE") }
         if list.len() >= 10000 { fail bad("Too many chapters in one audio file") }
         if list.len() > 0 {
             let last = list.len() - 1
@@ -125,8 +129,8 @@ pub fn read_cue(text: str) -> Map<str, Vec<tags.Chapter>> fails { BadCue } {
             list[last].end = .Some(from)
         }
         list.push(tags.Chapter { title: if title.len() == 0 { "Chapter $n" } else { title }, start: from, end: .None, source: SOURCE.clone() })
-        files.insert(name.clone(), list)
     }
+    if file is .Some(name) { if list.len() > 0 { files.insert(name.clone(), list) } }
     if files.len() == 0 { fail bad("The sheet has no AUDIO tracks") }
     files
 }
@@ -181,12 +185,13 @@ pub fn renamed_cue(text: str, saved: Map<str, str>) -> str fails { BadCue } {
 }
 
 /// Gives audio without chapters of its own those of the sheets beside it. A bad sheet is skipped.
-priv fn apply_cues(sheets: Vec<str>, folders: Vec<Folder>, mut infos: Vec<Vec<TrackInfo>>) needs { std.sys.Fs } {
+priv fn apply_cues(root: str, sheets: Vec<str>, folders: Vec<Folder>, mut infos: Vec<Vec<TrackInfo>>) needs { std.os.Libc, std.sys.Fs } {
     if sheets.len() == 0 { return }
     let at: Map<str, (u64, u64)> = Map.new()
     for f in 0..folders.len() { for t in 0..folders[f].files.len() { at.insert(folders[f].files[t].clone(), (f, t)) } }
     for path in sheets {
-        let read: Option<Map<str, Vec<tags.Chapter>>> = try { .Some(read_cue(load_cue(path)?)?) } catch { BadCue { .. } => .None }
+        let .Some(text) = text_inside(root, path, MAX_CUE) else { continue }
+        let read: Option<Map<str, Vec<tags.Chapter>>> = try read_cue(text)
         let .Some(files) = read else { continue }
         let dir = path[..path.len() - file_name(path).len()].clone()
         for name in files.keys() {

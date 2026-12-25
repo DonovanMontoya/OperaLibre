@@ -54,7 +54,8 @@ One client on the same machine; differences under about 20% are noise.
 - **Streams still playing are cut about 2 seconds after an update begins.** Rust gives them up to 30.
 - **A read-along sync that is running starts its current chapter again after an update.**
 - **Requests cross between two processes.** Blood cannot catch a trap, so request code runs apart from the
-  connections. A crash costs one request, not the server. Small requests now go straight from the
+  connections. A crash costs one request, not the server: reads go again, uploads still arriving go on, and other changes
+  under way at that moment answer 500. Small requests now go straight from the
   connection loop to the handler, so the price is no longer measurable.
 - **A handler crash clears failed sign-in counts and the job list.** Both live in its memory.
 - **A crash leaves no core dump.** The server turns them off, since they hold its memory and delay the restart. The log
@@ -128,6 +129,19 @@ One client on the same machine; differences under about 20% are noise.
 - **Only the places of a map's sentences are held in memory;** each chapter is read from the file. Later chapters take
   about 1 ms longer than when everything was held, and still less than in Rust.
 - **A whole map's tag is SHA-256, Rust's is SHA-1,** so a client that switches servers fetches it once more.
+- **An uploaded book needs its size twice on macOS and Windows** while it is unpacked. On Linux the space of what was read
+  is given back at once, so once is enough, as in Rust.
+- **Books whose name is not UTF-8, or more than 64 folders deep, are not shown.** The log says so. Rust shows them.
+- **Answers over 1 MB that wait in memory for slow readers may take 64 MB in each of the four loops.** More get 503, and
+  one that nobody reads for a minute is dropped. Pages of e-books seldom count: they go out from the book's own file.
+- **Two e-book pages at a time in each loop,** eight in all; more wait. Rust also allows eight, and four for one account.
+- **A crash of the request handler loses the sittings under way,** up to 15 minutes of each listener's history. The place and
+  the day's total are kept. In Rust only the end of the whole server does that.
+- **After a crash a finish is taken for the one already noted** when the same listener finished the same book within a day.
+- **A server that crashes ten times in a row while it reads the library starts without it,** so that it can be set right from
+  the settings or a backup. A rescan tries again.
+- **What must outlive a power cut is synced to the disk,** as in Rust, but a power cut can still take the last changes to the
+  database in both (`synchronous=NORMAL`).
 - **ffmpeg does the audio work,** as it does for Rust. There is no MP3 or AAC decoder in Blood.
 
 ## Where Rust is still better
@@ -142,8 +156,8 @@ One client on the same machine; differences under about 20% are noise.
 
 ## Where Blood is better
 
-- **Saving a place while another program has the database locked** waits up to 5 seconds and goes through. Rust answers 500 at
-  once.
+- **Saving a place while another program has the database locked** waits up to 5 seconds and goes through, and reads go on
+  meanwhile. Rust answers 500 at once.
 - **Downloading a book needs no second copy.** The ZIP is sent from the book's own files, so it needs no free space, starts
   as soon as each file has been read once for its checksum, and can go on where it was cut off. Rust writes the whole
   archive to disk first, refuses when there is no room, and always starts anew. Memory stays at 38 MB for all three
@@ -182,6 +196,7 @@ One client on the same machine; differences under about 20% are noise.
   with about 3,000 elements inside one another ends the whole Rust server; here it is answered or refused at once.
 - The same EPUB has the right characters. Rust has 444 HTML names wrong (`&oelig;` vanishes, `&Omega;` becomes `:`),
   damages pages that start with a byte order mark and a document type, and refuses EPUBs packed by the `zip` program.
+- **Long e-book pages travel packed**, as they lie in the EPUB: an 11 MB page as 1.1 MB. Rust unpacks them first.
 - A crash while reading a file is remembered, and the file is skipped after two.
 - With a 22 MB map: later chapters 2 to 3 ms (Rust 6), its index 0.7 ms (12), without word times 23 ms (44),
   packed 141 ms (789, though Rust's is 13% smaller), graded after 0.95 s (1.48).
@@ -212,24 +227,34 @@ One client on the same machine; differences under about 20% are noise.
   hid a scan that took 33 seconds until 2026-12-22.
 - **Two things at once.** Uploads, edits, scans, restores and conversions are mostly tested one at a time.
 - **A hung handler** (alive but stuck) is not noticed or restarted, and not tested.
-- **A full disk, a read-only disk or a power cut** during a write is not tested.
+- **A power cut or a read-only disk** is not tested, only that files are synced before they take their place. A full disk is, on
+  Linux (`verify_storage.py`).
+- **Weak in both servers:** a track that another program holds without sharing makes a whole scan fail on Windows. Books in
+  folders named `$RECYCLE.BIN`, `System Volume Information` or `@eaDir` are taken but never shown. A restore writes the
+  database and then the list of the library's ids, so a crash between the two leaves them apart. After a clock that ran
+  ahead, places from apps that do not say what they saw last are refused until it is that time.
 - **Measuring loudness two at a time** only happens with 8 or more cores; the single path has no test here.
-- **Security.** Blood's cryptography has not been audited. Sign-in and access rights were attacked once by a second AI
-  agent (2026-12-24): nine weaknesses, five of them serious, all fixed and kept as tests (`verify_safety.py`). It did not
-  get to upload names, unpacking archives, Libation, Libro.fm, backups, Windows or macOS. No person has reviewed it. Keep
-  it off the internet.
+- **Security.** Blood's cryptography has not been audited. Sign-in and access rights were attacked once by someone who did
+  not write them (2026-12-24): nine weaknesses, five of them serious, all fixed and kept as tests (`verify_safety.py`).
+  Files, archives, restores and updates were attacked the same way on that day: 14 weaknesses, eight of them serious, all
+  fixed and kept as tests (`verify_hostile.py`), after a million damaged files that found nothing more. Then what crashes, a
+  full disk and other programs do to the stored data: 11 weaknesses, four of them serious, kept in `verify_storage.py`. How
+  names and paths are treated on Windows was attacked on a real PC (2026-12-24): five weaknesses that Rust does not have, one
+  of them serious, all fixed. Not attacked: macOS, real Libation and made-up answers from outside services. Keep it off the
+  internet.
 - **Other systems.** This is used on Linux on x86-64. For Windows, macOS and Linux on ARM,
-  `.github/workflows/blood-server.yml` builds it and runs the comparisons with Rust that need nothing else
-  (`elsewhere.py`). On Linux on ARM all 24 pass. Libro.fm, notes and making maps joined later and have
-  not finished there yet. Not run there: gifts, updates, and use by a person.
+  `.github/workflows/blood-server.yml` builds it and runs the comparisons with Rust that need nothing else (`elsewhere.py`).
+  On 2026-12-24 nearly all of them passed: 27 of 28 on Linux on ARM, 27 of 28 on a Mac with Intel and 26 of 29 on Windows.
+  Four of the five failures were faults of the tests. The fifth was the 256 files a Mac lets a program open, settled below. A
+  Mac with Apple silicon has not finished a run since. Not run there: gifts, updates, and use by a person.
 - **Changing servers in Administration** is tested on Linux only, with the real servers and updater but a made-up release
-  (`verify_switch.py`, 56 checks): six changes with use on both sides, and packages that do not start. Not tried: a large
+  (`verify_switch.py`, 73 checks, and `verify_switch_service.py` as a systemd service): six changes with use on both sides, and packages that do not start. Not tried: a large
   real library, a gift on its way, Libation or a sync job under way, the one-line installer over a Blood installation, and
   any release that really has both. Nobody can use it before such a release exists.
 - **After a change that failed** the server, its web app and the version are the old ones again, but the small programs that
   start and stop it stay those of the failed package. Every update in OperaLibre does that, with either server.
 - **Changing servers on Windows.** Both now store the paths of imported Libro.fm downloads alike, and take a companion
-  file's id from the path as Windows writes it. That is not proven there yet. If `library_root` is written with `/`, or
+  file's id from the path as Windows writes it. The groups that check this pass there. If `library_root` is written with `/`, or
   begins with `\\?\` after a move, those ids can still differ from Rust's, and a phone fetches its e-books again.
 - **Libation** is only tested against a made-up one (`fake_libation.py`). No real Audible account, sign-in page
   or download has been tried, and the 100 and 1,000 download limits and the 10 minute sign-in limit are not
@@ -263,6 +288,15 @@ The web, phone and Mac apps, the launcher and the read-along add-on each have a 
 
 | Found | What it was | Fixed |
 |---|---|---|
+| 2026-12-24 | **A server that was ended in the first moments of its life could never start again.** It left a journal beside an empty database, or beside the one an older version's data was being moved into, and bsqlite refuses to go on with that. SQLite, and so Rust, throws it away. It happened in one of several runs of a test that ends the import at eight moments | So does this server now. `verify_storage.py` leaves such a journal, and ends 24 first starts at different moments |
+| 2026-12-24 | **On Windows a folder was told from another by its letters.** Moving the library to its own folder written in other letters was "complete", with the advice to remove the old one, which was the library. The data folder, the web app's and the watched one passed in the same way. Rust refuses them all | Folders are compared by their id on the disk, which also sees a second mount and a share of the same machine. `verify_move.py` |
+| 2026-12-24 | On a network folder of Windows every upload of a book failed: the received file was still open when its folder got its name | It is closed first |
+| 2026-12-24 | A library that could not be read was reported as still being looked for, so a launcher would have waited for ever | `/api/health` says so, as Rust does, `verify_storage.py` |
+| 2026-12-24 | On Windows `library_root = \Books` or `D:Books` never got ready, and connections to the server's own port that said nothing kept a new request handler waiting 2 seconds each | Read as Windows means them. Eight are heard at once, for half a second each |
+| 2026-12-24 | A book whose folder had become a link to another book since the scan: deleting it deleted the other one. Rust still does | Refused until the next scan, `verify_backup.py` |
+| 2026-12-24 | Found on a real Windows PC: a request that is refused by its head alone (no host, no length, too long) lost the answer when its rest came a moment later, 60 times out of 60. Rust always answers | Every refusal now waits up to 5 seconds until the client has stopped sending, `verify_safety.py` |
+| 2026-12-24 | Of two uploads with one new name at the same moment the slower got 500 on Windows, not 409. Nothing was lost | The name is looked at once more when it cannot be taken, `verify_files.py` |
+| 2026-12-24 | **On a Mac about 115 people playing at once used up all 256 files a program may have open there.** New connections then got no answer, and the server kept a processor busy asking for them. Rust has the same limit and does not raise it | The server asks for more at its start (10,240 on a Mac, 65,536 on Linux). From half of them on, a new connection takes the place of the one idle longest, or waits, so that some are left for the books. Before, running out also cut the link between the server's two processes for good. `verify_media.py` runs with 256 on every system but Windows |
 | 2026-12-23 | **A gift that was taken back could still arrive whole:** when it was taken back while being made or resumed, when its sender's account went, or when the broker was slow | Sending is stopped before anything is stored or asked, a stopped gift cannot start again, and no lock is held while a broker is asked. `verify_gift_stop.py` repeats the attacks |
 | 2026-12-24 | Saving a place was about 10% slower than in Rust, up to 25% on a busy machine | Its five statements are kept ready instead of being read and planned each time (`server/kept.blood`): 122 µs became 58 in the database alone. After any error they are made anew; `verify_kept.py`, 18 checks with another program locking, changing and packing the database |
 | 2026-12-23 | Memory rose for as long as the database grew, up to the 16 MB bsqlite keeps of it | 4 MB are kept. No request became measurably slower |
@@ -300,3 +334,16 @@ The web, phone and Mac apps, the launcher and the read-along add-on each have a 
 | 2026-12-24 | A sign-in with the old password during a reset left a session that stayed | A session only opens while the checked password is still the account's |
 | 2026-12-24 | A listener could open the e-book, extras and pages of a closed book if they knew its id | Checked before anything is looked up |
 | 2026-12-24 | Any number of passwords were checked at once, 19 MB each | Four at a time and twelve waiting, as in Rust |
+| 2026-12-24 | On a Mac, after one crash of the request handler, requests were never answered again, and a library move hung | Blood does not learn from a Mac which process is at the other end of a stream, so new streams passed for those of the crashed one. The Mac is now asked for the number (`LOCAL_PEERPID`), and an unknown one never counts as gone. Shown on Linux by leaving the number out |
+| 2026-12-24 | Files made on purpose could keep a scan busy for hours, fill the memory or stop the handler: tags with thousands of notes, archives with thousands of endings, lengths that lie | The work grows with the file and no faster, lengths are checked, `verify_hostile.py` |
+| 2026-12-24 | Someone who may write in the library could swap a folder for a link during a scan or a stream and get at files outside it | Each folder is opened from the one above it without following links (`library/inside.blood`): 41,522 swaps, nothing got out |
+| 2026-12-24 | A damaged or made-up backup could stop every later scan or write files outside the covers folder | Refused, or its odd numbers are bounded |
+| 2026-12-24 | Readers who never read their e-book pages could take 1.7 GB | Long pages go out from the book's own file, and what waits in memory has a limit |
+| 2026-12-24 | A crash cost the uploads that were arriving | They go on and are finished by the next handler |
+| 2026-12-24 | A crash or a nearly full disk during the first start with an older version's files left an empty server, and the next start deleted the old places | The import is made again until it is whole, and refused when the disk has no room for it, `verify_storage.py` |
+| 2026-12-24 | One change that the full disk refused broke every request that needs the database until the handler was restarted | The connection is replaced: reads go on, and changes work as soon as there is room |
+| 2026-12-24 | What listeners saved during a restore could end up nowhere (235 of 1,214 clips) | Changes wait from the safety copy to the end of the restore |
+| 2026-12-24 | A request asked again after a crash could finish a book twice, not at all, or be answered as refused | The second try says that it is one |
+| 2026-12-24 | While another program held the database, four waiting changes kept readers waiting for 20 s | They wait outside the lock: 0.0 s |
+| 2026-12-24 | A new account could be left without its books after a crash, and a library move forgot the sittings under way | One change for both; stored before the handler ends |
+| 2026-12-24 | A server that could never start tried for ever, so systemd saw no failure | It gives up with exit code 1, as Rust does |

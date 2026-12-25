@@ -69,6 +69,17 @@ new = [Server(k, "new", owner=False) for k in ("rust", "blood")]
 check("a page cannot claim a new server", [s.ask("POST", "/api/auth/setup", json.dumps(C), "", {"Content-Type": "text/plain", "Origin": "https://evil.example"})[0] for s in new] == [415, 415])
 N = new[1]
 for host in ("evil.example", f"evil.example:{N.port}", "127.0.0.1.evil.example", "127.evil.0.1", "localhost.evil.example", "", "192.168.1.5"): check(f"nor by a name that points here: {host!r}", N.ask("POST", "/api/auth/setup", C, "", {"Host": host, "Origin": f"http://{host}"})[0] in (400, 403))
+def late(head, more=b"x" * 3000):
+    """The answer that a client gets which sends the rest of its request a moment after the head."""
+    k = socket.create_connection(("127.0.0.1", N.port), 5); got = b""
+    try:
+        k.sendall(head); time.sleep(.03); k.sendall(more); time.sleep(.03); k.sendall(more)
+        while part := k.recv(4096): got += part
+    except OSError as e: return repr(e), got[:60]
+    finally: k.close()
+    return got.split(b" ", 2)[1].decode() if got.startswith(b"HTTP/1.1 ") else got[:60]
+for name, want, head in (("no host", "400", b"POST /api/auth/login HTTP/1.1\r\nHost: \r\nContent-Length: 6000\r\n\r\n"), ("no length", "411", b"POST /api/auth/login HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n"), ("too long a head", "431", b"GET / HTTP/1.1\r\nHost: a\r\nX: " + b"a" * 40000), ("too long a body", "413", b"POST /api/auth/login HTTP/1.1\r\nHost: a\r\nContent-Length: 900000000\r\n\r\n")):
+    got = [late(head) for _ in range(10)]; check(f"a refusal for {name} arrives while the client still sends", got == [want] * 10, got)
 check("its owner can", N.ask("POST", "/api/auth/setup", C, "", {"Host": f"LocalHost:{N.port}"})[0] == 200); [s.stop() for s in new]
 
 # Other users of the same computer.
@@ -88,7 +99,9 @@ for s in S:
         tries += len(got); outlived += any(t and s.ask("GET", "/api/auth/me", None, t)[0] == 200 for _, t in got)
     check(f"{s.kind}: no session outlives a reset ({tries} sign-ins during 25 resets)", outlived == 0, outlived)
 # Many guesses at once cost memory and time for everyone.
-out = []; T = [threading.Thread(target=lambda: out.append(B.ask("POST", "/api/auth/login", {"username": "ann", "password": "wrong wrong wrong"}, "", address())[0])) for _ in range(60)]; t0 = time.time(); [t.start() for t in T]; time.sleep(.02); t1 = time.time(); st = B.ask("GET", "/api/health")[0]; took = time.time() - t1; [t.join() for t in T]
+def guess():
+    c = http.client.HTTPConnection("127.0.0.1", B.port, timeout=60); c.connect(); h = {"Content-Type": "application/json", **address()}; ready.wait(); c.request("POST", "/api/auth/login", json.dumps({"username": "ann", "password": "wrong wrong wrong"}), h); out.append(c.getresponse().status); c.close()
+out = []; ready = threading.Barrier(61); T = [threading.Thread(target=guess) for _ in range(60)]; [t.start() for t in T]; ready.wait(); time.sleep(.02); t1 = time.time(); st = B.ask("GET", "/api/health")[0]; took = time.time() - t1; [t.join() for t in T]
 check(f"60 guesses at once: {out.count(401)} checked, {out.count(429)} refused, another request took {took * 1000:.0f} ms", set(out) == {401, 429} and out.count(429) >= 20 and st == 200 and took < 1, (out, took)); check("and the right password works after them", B.ask("POST", "/api/auth/login", C, "", address())[0] == 200)
 
 # What is not part of the web app, and what a log must not hold.

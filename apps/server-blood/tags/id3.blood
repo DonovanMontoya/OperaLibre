@@ -8,6 +8,8 @@ priv struct Frame {
     /// The description of a comment or user text; part of what makes a frame unique.
     about: str = ""
     lang: str = ""
+    /// Whether a later one like it takes its place.
+    once: bool = false
 }
 
 /// Four 7-bit bytes.
@@ -42,6 +44,8 @@ pub fn read_id3(input: Input, mut found: Found) -> u64 needs { std.sys.Fs } fail
     let at: u64 = 0
     let frames: Vec<Frame> = []
     for turn in 0..MAX_ITEMS {
+        // A tag that promises a footer may end where the file does.
+        if at > input.len { at = input.len }
         if input.len - at < 10 { break }
         let head = input.bytes(at, 10)?
         if !has(head, 0, b"ID3") { break }
@@ -49,11 +53,13 @@ pub fn read_id3(input: Input, mut found: Found) -> u64 needs { std.sys.Fs } fail
         if size > TAG_BYTES || at + size > TAG_BYTES { fail Damaged {} }
         let tag = input.bytes(at, size)?
         read_tag(tag, turn == 0, mut frames, mut found)?
+        // Each tag goes through the frames of all before it.
+        if frames.len() > 2 * MAX_ITEMS { fail Damaged {} }
         at += size
         if tag.view_of()[3] == 4 && tag.view_of()[5] & 16 != 0 { at += 10 }
     }
     for f in frames { add_fields(f, mut found) }
-    at
+    std.num.min(at, input.len)
 }
 
 priv fn read_tag(d: [u8], first: bool, mut frames: Vec<Frame>, mut found: Found) fails { Damaged } {
@@ -73,6 +79,7 @@ priv fn read_tag(d: [u8], first: bool, mut frames: Vec<Frame>, mut found: Found)
     let date = ""
     let time = ""
     read_frames(body.view_of()[skip..], version, version == 4 && flags & 128 != 0, 0, mut count, mut frames, mut found, first)?
+    settle(mut frames)
     // Version 2.3 splits a date over three frames.
     if version == 3 {
         for f in frames {
@@ -84,7 +91,7 @@ priv fn read_tag(d: [u8], first: bool, mut frames: Vec<Frame>, mut found: Found)
             let timed = dated && digits(time)
             if dated { year.push("-${date[2..4]}-${date[..2]}") }
             if timed { year.push("T${time[..2]}:${time[2..4]}") }
-            frames.push(Frame { id: "TDRC", text: year })
+            frames.push(Frame { id: "TDRC", text: year, once: true })
             if dated { remove_frame(mut frames, "TDAT") }
             if timed { remove_frame(mut frames, "TIME") }
         }
@@ -175,17 +182,26 @@ priv fn decode(encoding: u8, d: [u8], whole: bool) -> (str, u64) {
 
 priv fn rest(d: [u8], from: u64) -> [u8] from { d } { d[std.num.min(from, d.len())..] }
 
-/// Adds a frame at the end, dropping an older one with the same identity. An empty newcomer keeps
-/// the older text.
-priv fn put(mut frames: Vec<Frame>, move f: Frame) {
-    for i in 0..frames.len() {
-        if frames[i].id == f.id && frames[i].about == f.about && frames[i].lang == f.lang {
-            if f.text.len() == 0 { f.text = frames[i].text.clone() }
-            let _ = try frames.remove(i)
-            break
+/// Drops each frame that a later one with the same identity replaces. An empty newcomer keeps the older text.
+priv fn settle(mut frames: Vec<Frame>) {
+    let places: Map<str, u64> = Map.new()
+    let left: Vec<Frame> = []
+    let gone: Vec<bool> = []
+    for f in frames {
+        let now = f.clone()
+        if f.once {
+            let who = "${f.id} ${f.lang.len()} ${f.lang}${f.about}"
+            if places.get_cloned(who) is .Some(i) {
+                if now.text.len() == 0 { now.text = left[i].text.clone() }
+                gone[i] = true
+            }
+            places.insert(who, left.len())
         }
+        left.push(now)
+        gone.push(false)
     }
-    frames.push(move f)
+    frames = []
+    for i in 0..left.len() { if !gone[i] { frames.push(left[i].clone()) } }
 }
 
 priv fn read_frame(id: str, d: [u8], version: u8, depth: u64, mut count: u64, mut frames: Vec<Frame>, mut found: Found, chapters: bool) fails { Damaged } {
@@ -202,6 +218,7 @@ priv fn read_frame(id: str, d: [u8], version: u8, depth: u64, mut count: u64, mu
         let end = be32(d, nul + 5)?
         let inside: Vec<Frame> = []
         read_frames(d[nul + 17..], version, false, depth + 1, mut count, mut inside, mut found, false)?
+        settle(mut inside)
         if chapters && depth == 0 {
             let title = for f in inside { if f.id == "TIT2" { break f.text.clone() } } else { latin1(d[..nul]) }
             found.chapters.push(Chapter {
@@ -215,19 +232,19 @@ priv fn read_frame(id: str, d: [u8], version: u8, depth: u64, mut count: u64, mu
         if d.len() < 4 { return }
         let (about, used) = decode(d[0], rest(d, 4), false)
         let (text, _) = decode(d[0], rest(d, 4 + used), true)
-        put(mut frames, Frame { id: id.clone(), text, about, lang: latin1(d[1..4]) })
+        frames.push(Frame { id: id.clone(), text, about, lang: latin1(d[1..4]), once: true })
     } else if id == "TXXX" || id == "WXXX" {
         let (about, used) = decode(d[0], rest(d, 1), false)
         let (text, _) = decode(if id == "TXXX" { d[0] } else { 0 }, rest(d, 1 + used), true)
-        put(mut frames, Frame { id: id.clone(), text, about })
+        frames.push(Frame { id: id.clone(), text, about, once: true })
     } else if id == "TIPL" || id == "TMCL" || id == "TFLT" {
         ()
     } else if id.starts_with("T") {
         let (text, _) = decode(d[0], rest(d, 1), true)
-        put(mut frames, Frame { id: id.clone(), text })
+        frames.push(Frame { id: id.clone(), text, once: true })
     } else if id.starts_with("W") {
         let (text, _) = decode(0, d, false)
-        put(mut frames, Frame { id: id.clone(), text })
+        frames.push(Frame { id: id.clone(), text, once: true })
     }
 }
 

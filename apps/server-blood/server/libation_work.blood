@@ -711,10 +711,15 @@ priv fn decide_request(req: Req, me: User, id: str) -> Answer needs { Libation, 
     let r = change_doc<LibRequests, LibRequest>("libation-requests") { mut d =>
         let at = for i in 0..d.requests.len() { if d.requests[i].id == id { break i } } else { fail stop_with(404, "Download request not found.") }
         if d.requests[at].user_id == me.id { fail stop_with(403, "A requester cannot decide their own Libation request.") }
-        if d.requests[at].status != "pending" { fail stop_with(409, "This download request has already been decided.") }
-        d.requests[at].status = if yes { "approved" } else { "rejected" }
-        d.requests[at].decided_at = .Some(now.clone())
-        d.requests[at].decided_by = .Some(me.username.clone())
+        let decided = if yes { "approved" } else { "rejected" }
+        // An earlier try of this request may have been stored with only its answer lost.
+        let done = req.again && d.requests[at].status == decided && d.requests[at].decided_by == Option<str>.Some(me.username.clone())
+        if !done {
+            if d.requests[at].status != "pending" { fail stop_with(409, "This download request has already been decided.") }
+            d.requests[at].status = decided
+            d.requests[at].decided_at = .Some(now.clone())
+            d.requests[at].decided_by = .Some(me.username.clone())
+        }
         d.requests[at].clone()
     }?
     json_answer(200, std.json.encode(if yes { attach_request(r)? } else { r }), req)

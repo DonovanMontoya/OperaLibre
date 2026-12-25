@@ -1,13 +1,13 @@
 namespace docprobe
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Stdio } {
     try {
         let input = std.bytes.Bytes.new()
         while std.sys.Stdio.read_in(mut input)? > 0 {}
         for path in input.to_str()?.lines() {
             // Named first, so a crash says which file it was.
             std.sys.Stdio.write_out("$path ")?
-            let l = library.look_inside(path, std.sys.Fs.stat(path)?.len)
+            let l = library.look_inside(std.path.parent(path) ?? ".", path, std.sys.Fs.stat(path)?.len)
             std.sys.Stdio.write_out("${l.text} ${l.images} ${l.unreadable}\n")?
         }
         0

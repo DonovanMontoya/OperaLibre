@@ -100,7 +100,7 @@ k = raw(B, 50_000_000); k.sendall(b"x" * 3_000_000); check("a body goes to disk 
 front = kids(B.p.pid)[0]; hand = kids(front)[0]; print(f"     peak memory after moving 90 MB in and out: connections {peak(front)} MB, requests {peak(hand)} MB"); check("large files are never held in memory", peak(front) < 120 and peak(hand) < 200)
 f = form(("bookName", None, b"Slow"), ("files", "a.mp3", big)); k = raw(B, len(f)); k.sendall(f[:40_000_000]); lat = []
 for _ in range(50): t = time.time(); B.ask("GET", "/api/health"); lat.append(time.time() - t)
-check("others are served meanwhile", max(lat) < .5, max(lat)); os.kill(hand, signal.SIGKILL); time.sleep(.5); k.sendall(f[40_000_000:]); a = k.recv(4096); check("a crash during an upload fails it cleanly", a[:12] in (b"HTTP/1.1 500", b"HTTP/1.1 400"), a[:200]); k.close(); check("and leaves nothing", until(lambda: not staged()) and not (B.lib / "Slow").exists())
+check("others are served meanwhile", max(lat) < .5, max(lat)); os.kill(hand, signal.SIGKILL); time.sleep(.5); k.sendall(f[40_000_000:]); a = k.recv(4096); check("an upload lives through a crash", a[:12] == b"HTTP/1.1 200" and (B.lib / "Slow" / "a.mp3").read_bytes() == big, a[:200]); k.close(); check("and leaves nothing else", until(lambda: not staged()))
 names = []
 def up(i): names.append(B.ask("POST", "/api/library/upload", form(("bookName", None, f"P{i % 4}".encode()), ("files", "a.mp3", A)), H)[0])
 ts = [threading.Thread(target=up, args=(i,)) for i in range(8)]; [t.start() for t in ts]; [t.join() for t in ts]; check("eight at once, two for each name", sorted(names) == [200] * 4 + [409] * 4 and not staged(), names)

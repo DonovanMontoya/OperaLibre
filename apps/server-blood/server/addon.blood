@@ -50,7 +50,7 @@ priv fn switches(data: str) -> Switches needs { std.sys.Fs } {
 }
 
 priv fn keep_switches(data: str, s: Switches) needs { std.sys.Fs } fails { StoreError } {
-    if (try std.sys.Fs.write_atomic("$data/experimental-features.json", std.json.encode(s))) is .Err(_) { fail StoreError { message: "Could not save experimental feature settings" } }
+    if (try std.sys.Fs.write_durable("$data/experimental-features.json", std.json.encode(s), .Stable)) is .Err(_) { fail StoreError { message: "Could not save experimental feature settings" } }
 }
 
 /// A path below the add-on's folder. `.None` for one that leads out of it.
@@ -134,7 +134,7 @@ pub struct AddonShown {
     pub message: Option<str>
 }
 
-priv fn addon_shown(refresh: bool) -> str needs { Updates, Addon, std.sys.Fs, std.sys.Process } {
+priv fn addon_shown(refresh: bool) -> str needs { std.sys.Random, Updates, Addon, std.sys.Fs, std.sys.Process } {
     let s = Addon.settings()
     let w = switches(s.data)
     let out = AddonShown { id: "readalong-sync", installed: true, enabled: true, managed: false, can_toggle: false, installed_version: .None, latest_version: .None, update_available: false, can_install: false, package_bytes: .None, release_url: .None, cli_path: .None, message: .None }
@@ -168,7 +168,7 @@ priv fn gpu_shown() -> str needs { Addon, std.sys.Fs } {
 priv struct SwitchChange { enabled: bool }
 
 /// The add-on's page in Administration. `.None` when `path` is not part of it.
-pub fn addon_route(req: Req, me: User, path: str) -> Option<Answer> needs { Updates, Mover, Addon, Syncs, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Refused, StoreError } {
+pub fn addon_route(req: Req, me: User, path: str) -> Option<Answer> needs { std.sys.Random, Updates, Mover, Addon, Syncs, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Refused, StoreError } {
     let base = "/api/experimental-features/readalong-sync"
     let get = req.head.method == http.Method.Get || req.head.method == http.Method.Head
     let put = req.head.method == http.Method.Put
@@ -205,7 +205,7 @@ pub fn addon_route(req: Req, me: User, path: str) -> Option<Answer> needs { Upda
 }
 
 /// Installs the newest add-on in the place of the one there, or takes it away. The old one is kept.
-priv fn change_addon(req: Req, me: User, remove: bool) -> Answer needs { Updates, Mover, Addon, Syncs, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Refused, StoreError } {
+priv fn change_addon(req: Req, me: User, remove: bool) -> Answer needs { std.sys.Random, Updates, Mover, Addon, Syncs, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Refused, StoreError } {
     if !me.is_owner { fail stop_with(403, "Owner access is required.") }
     let words = if remove { "Could not remove the sync add-on" } else { "Could not install the sync add-on" }
     if remove { for j in Syncs.all() { if j.status == "queued" || j.status == "running" { fail stop_with(409, "A follow-along sync job is running. Wait for it to finish before removing the add-on.") } } }

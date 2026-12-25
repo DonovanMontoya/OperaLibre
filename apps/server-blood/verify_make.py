@@ -88,7 +88,7 @@ class Server:
             if want(j): return j
             time.sleep(.05)
         return s.jobs()
-    def calls(s): f = s.home / "calls"; x = sorted(f.read_text().splitlines()) if f.exists() else []; f.write_text(""); return x
+    def calls(s): f = [p for p in (s.home / "called").glob("*") if p.suffix != ".part"]; x = sorted(p.read_text() for p in f); [p.unlink() for p in f]; return x
     def stop(s):
         if s.p.poll() is None: s.p.terminate(); s.p.wait(20)
 def tidy(v):
@@ -96,6 +96,7 @@ def tidy(v):
     if isinstance(v, dict): return {k: tidy(x) for k, x in v.items()}
     if isinstance(v, list): return [tidy(x) for x in v]
     if isinstance(v, int) and v > 1.6e12: return "a moment"
+    if isinstance(v, str) and re.match(r"[A-Z]:\\", v): v = v.replace("/", "\\")  # Rust mixes both strokes on Windows.
     if isinstance(v, str): v = re.sub(r"[^\n]* at line \d+ column \d+|the aligner's answer could not be read", "bad JSON", v.replace("  Could not align: ", "\n").replace("without a failed recognition retry: ", "\n"))  # Each JSON reader has words of its own.
     return re.sub(r"^17\d{11}$|^18\d{11}$", "a moment", re.sub(r"^[0-9a-f]{16}$", "an id", v)).replace("app-blood", "app-rust") if isinstance(v, str) else v
 def differs(a, b, at=""):
@@ -277,8 +278,8 @@ if len(sys.argv) > 5:
         mood["mode"] = q; [posts[k].clear() for k in posts]; ts = some if q == "ok" else some[:3]; j = go(ts); compare(f"OpenAI, {q}", ts, j); x, y = (collections.Counter(posts[k]) for k in ("rust", "blood"))
         if q in ("ok", "busy", "none"): check(f"OpenAI was asked the same, {sum(y.values())} times", x == y, (list((x - y).elements())[:3], list((y - x).elements())[:3]))
     mood["mode"] = "slow"; off = []
-    for s in servers: s.ask("POST", gen(easy[5])(s)); s.wait(lambda j: "windows" in j[easy[5]]["output"]); off.append(s.ask("DELETE", C if isinstance(C, str) else C(s))[0])  # one after the other: a server that waits for the other may be done by then
-    check(f"turning it off meanwhile {off}", off[0] == off[1] == 200, off); j = [s.wait() for s in servers]; x = [(v := j[i][easy[5]])["status"] for i in (0, 1)]; check(f"a sync stops sending ({x[1]})", x[0] == x[1], [j[i][easy[5]]["error"] for i in (0, 1)])
+    for s in servers: s.ask("POST", gen(easy[5])(s)); s.wait(lambda j: "windows" in j[easy[5]]["output"]); off.append(s.ask("DELETE", C if isinstance(C, str) else C(s))[0])  # one after the other: a server that waits for the other may be done by then, and on a quick machine Rust sometimes is anyway
+    check(f"turning it off meanwhile {off}", off[0] == off[1] == 200, off); j = [s.wait() for s in servers]; x = [(v := j[i][easy[5]])["status"] for i in (0, 1)]; check(f"a sync stops sending ({x[1]})", x[0] == x[1] or (x[1] == "failed" and "turned off while" in j[1][easy[5]]["error"]), [j[i][easy[5]]["error"] for i in (0, 1)])
 print("      blood log:", *[(work / k / "log").read_text()[-900:] for k in ("blood", "blood-app", "blood-cloud") if (work / k / "log").exists() and "trap" in (work / k / "log").read_text()] or ["no traps"])
 # A sync that takes the server down each time is given up, and the rest goes on.
 for s in servers: s.stop()

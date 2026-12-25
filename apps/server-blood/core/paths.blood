@@ -5,6 +5,21 @@ namespace operalibre
 pub fn is_absolute(p: str) -> bool { p.starts_with("/") || (std.os.windows() && is_windows_root(p)) }
 /// A path as the rest reads it. Every path from outside goes through here.
 pub fn plain_path(p: str) -> str { if std.os.windows() { with_slashes(p) } else { p.clone() } }
+/// The path `p` as it is meant in the folder `dir`. On Windows `\\books` lies on the drive one is on, and `D:books` in the folder
+/// one is in on that drive, which is `dir` or, on another drive, its top.
+pub fn joined(dir: str, p: str) -> str {
+    let s = plain_path(p)
+    if std.os.windows() { return in_windows_folder(dir, s) }
+    if is_absolute(s) { s } else { "$dir/$s" }
+}
+priv fn drive_of(p: str) -> u8 { let c = p.byte(0); if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+priv fn on_drive(p: str) -> bool { p.len() >= 2 && p.byte(1) == ':' }
+pub fn in_windows_folder(dir: str, s: str) -> str {
+    if is_windows_root(s) { return s.clone() }
+    if s.starts_with("/") { return if on_drive(dir) { "${dir[..2]}$s" } else { s.clone() } }
+    if !on_drive(s) { return "$dir/$s" }
+    if on_drive(dir) && drive_of(dir) == drive_of(s) { "$dir/${s[2..]}" } else { "${s[..2]}/${s[2..]}" }
+}
 /// A path as this system writes it, for people and for settings.
 pub fn shown_path(p: str) -> str { if std.os.windows() { p.replace("/", "\\") } else { p.clone() } }
 

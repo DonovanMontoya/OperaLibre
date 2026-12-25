@@ -247,7 +247,8 @@ priv fn ranked(m: Map<str, Tally>) -> Vec<Named> {
 /// Splits a sitting at each multiple of `step` seconds of the listener's clock: (slice start, share).
 /// A sitting that did not move, or ran longer than a day, stays whole.
 priv fn slices(s: Session, step: i64) -> Vec<(i64, f64)> {
-    let shift = s.tz_offset_minutes * 60
+    // A restored backup may hold any number; no clock is a day away.
+    let shift = std.num.clamp(s.tz_offset_minutes, -1440i64, 1440i64) * 60
     let start = (s.started_at_ms / 1000).to_i64() + shift
     let end = (s.ended_at_ms / 1000).to_i64() + shift
     if end <= start || end - start > 86400 { return [(start, s.listened_seconds)] }

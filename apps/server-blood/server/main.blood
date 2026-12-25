@@ -15,8 +15,8 @@ pub fn main() -> u8 needs { std.sys.Signals, std.sys.TlsRoots, std.sys.Dns, std.
         let faults = Faults { on: std.sys.Env.var("OPERALIBRE_TEST_FAULTS") is .Some(_), file: std.sys.Env.var("OPERALIBRE_TEST_FAULT_FILE") ?? "", work: std.sys.Env.var("OPERALIBRE_TEST_FAULT_WORK") ?? "" }
         match work {
             // Held back before there are other threads, which take that over. Only the first process listens.
-            .Front => { let deaf = hold_back()?; defer { let _ = try std.sys.SignalWatcher.close(move deaf) }; provide { std.tasks.PoolTasks, VolumeSys } { return_memory(); front(c)? } },
-            .Handler { address, again } => { let deaf = hold_back()?; defer { let _ = try std.sys.SignalWatcher.close(move deaf) }; provide { std.tasks.PoolTasks, VolumeSys, TerminalSys, pty.PtySys, std.sys.ProcSys, shield.Lib } { return_memory(); handler(c, address, again, faults, file, written)?; 0 } },
+            .Front => { let deaf = hold_back()?; defer { let _ = try std.sys.SignalWatcher.close(move deaf) }; provide { std.tasks.PoolTasks, VolumeSys } { return_memory(); more_files(); front(c)? } },
+            .Handler { address, again, scans } => { let deaf = hold_back()?; defer { let _ = try std.sys.SignalWatcher.close(move deaf) }; provide { std.tasks.PoolTasks, VolumeSys, TerminalSys, pty.PtySys, std.sys.ProcSys, shield.Lib } { return_memory(); handler(c, address, again, scans, faults, file, written)?; 0 } },
             .Migrate(to) => {
                 provide { VolumeSys } { shut_folder(c.data)? }
                 let lock = std.sys.Fs.open("${c.data}/library-migration.lock", .Append)?
@@ -30,7 +30,7 @@ pub fn main() -> u8 needs { std.sys.Signals, std.sys.TlsRoots, std.sys.Dns, std.
                 let path = "${c.data}/operalibre.db"
                 if !(std.sys.Fs.exists(path) ?? false) { return stop("there is no database at ${shown_path(path)}") }
                 let db = provide { VolumeSys } { open_patiently(path)? }
-                let d = desk(move db)
+                let d = desk(path, move db)
                 provide { Store.Live(move d) } {
                     let past = stored_history()?
                     provide { History.Live(move past) } { std.sys.Stdio.write_out("Exported ${write_old_files(c)?} records from ${shown_path(path)} back to JSON in ${shown_path(c.data)}.\n")? }
@@ -57,7 +57,7 @@ priv fn stop(why: str) -> u8 needs { std.sys.Stdio } {
 /// Where the settings are, whether or not there is such a file.
 priv fn config_file() -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let cwd = whole_path(".")?
-    if std.sys.Env.var("OPERALIBRE_SERVER_CONFIG") is .Some(p) { if is_absolute(p) { plain_path(p) } else { "$cwd/${plain_path(p)}" } } else { "$cwd/server.config" }
+    if std.sys.Env.var("OPERALIBRE_SERVER_CONFIG") is .Some(p) { joined(cwd, p) } else { "$cwd/server.config" }
 }
 
 priv fn moving(c: Config, file: str, written: str, note: str) -> MoveSettings { MoveSettings { file: file.clone(), text: written.clone(), root: c.library.clone(), data: c.data.clone(), web: c.web.clone(), note: note.clone(), reserve: 104857600 } }
@@ -84,7 +84,7 @@ priv fn server_id(file: str) -> str needs { std.sys.Fs, std.sys.Random } fails {
     }
     let id = ""
     for b in std.sys.Random.bytes(16)? { std.text.push_hex_u64(mut id, b.to_u64(), 2) }
-    std.sys.Fs.write_atomic(file, id)?
+    std.sys.Fs.write_durable(file, id, .Stable)?
     id
 }
 
@@ -132,18 +132,20 @@ priv fn front(c: Config) -> u8 needs { VolumeSys, std.sys.Env, std.os.Libc, std.
         scope {
             let watch = fork { outlast_parent(); leaving.store(true, std.sync.Ordering.Release) }
             let tidy = fork { keep_tidy() }
-            let streams = fork { accept_links(meeting, word, up, linked)? }
+            // Several, so that one who comes and says nothing does not keep the others waiting.
+            let streams = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for _ in 0..(if std.os.windows() { 8u64 } else { 1 }) { streams.push_linear(fork { accept_links(meeting, word, up, linked) }) }
             let handler = fork {
                 let code = keep_handler(address, setup, up, linked, leaving)?
                 clear_away(folder)
-                std.sys.Process.exit(code)
+                std.sys.Process.exit(for_the_one_above(.Front, code))
             }
             while !up.load(std.sync.Ordering.Acquire) { std.sys.Clock.sleep(std.time.millis(5)) }
             std.sys.Stdio.eprintln("listening on ${if c.host.contains(":") { "[${c.host}]" } else { c.host.clone() }}:$port")
             provide { Relay.Live } { serve(listener) }
             std.tasks.Task.join_ok(move watch)
             std.tasks.Task.join_ok(move tidy)
-            let _ = std.tasks.Task.join(move streams)
+            Vec.drain_with(move streams) { move task => std.tasks.Task.join_ok(move task) }
             let _ = std.tasks.Task.join(move handler)
         }
     }
@@ -179,7 +181,7 @@ priv fn clear_meeting_places(data: str) needs { VolumeSys, std.sys.Fs, std.sys.E
 }
 
 /// Handles requests for the front that listens at `address`.
-priv fn handler(c: Config, address: str, again: bool, faults: Faults, file: str, written: str) needs { std.sys.Poll, std.sys.TlsRoots, std.sys.Dns, VolumeSys, shield.Lib, TerminalSys, pty.PtySys, std.sys.ProcSys, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { ConfigError, std.sys.IoError, std.os.Errno, std.crypto.Argon2Error, StoreError } {
+priv fn handler(c: Config, address: str, again: bool, scans: bool, faults: Faults, file: str, written: str) needs { std.sys.Poll, std.sys.TlsRoots, std.sys.Dns, VolumeSys, shield.Lib, TerminalSys, pty.PtySys, std.sys.ProcSys, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { ConfigError, std.sys.IoError, std.os.Errno, std.crypto.Argon2Error, StoreError } {
     let line = std.bytes.Bytes.new()
     while !std.text.from_utf8_lossy(line).ends_with("\n") { if std.sys.Stdio.read_in(mut line)? == 0 { return } }
     let setup = std.text.from_utf8_lossy(line).trim().clone().split(" ")
@@ -198,7 +200,7 @@ priv fn handler(c: Config, address: str, again: bool, faults: Faults, file: str,
     }
     let limits = FileLimits { upload: c.max_upload, download: c.max_download, folder: c.download_dir.clone(), reserve: c.download_reserve }
     shut_folder(c.download_dir)?
-    sweep_unfinished(c.library, c.download_dir, c.data)
+    sweep_unfinished(c.library, c.download_dir, c.data, again)
     let tools = find_tools(c.ffmpeg, c.ffprobe)
     let cli = if c.libation is .Some(p) { if is_program(p) { Option<str>.Some(p.clone()) } else { any_on_path(["libationcli", "LibationCli"]) } } else { any_on_path(["libationcli", "LibationCli"]) }
     let audible = LibSettings { cli, files: c.libation_files.clone(), root: c.library.clone(), hours: if c.libation_hours > 0 { .Some(c.libation_hours) } else { .None }, per_hour: c.libation_per_hour, accounts: "${c.data}/libation-accounts", limit: c.max_upload, reserve: c.download_reserve, env: own_environment() }
@@ -225,9 +227,10 @@ priv fn handler(c: Config, address: str, again: bool, faults: Faults, file: str,
     let stays = trial_was_kept(c.data, token)
     let outside = OutsideSettings { root: stand_in ?? "https://libro.fm/", stand_in: pretend, settle, every }
     let giving = GiftSettings { root: c.library.clone(), data: c.data.clone(), server_id: web.server_id.clone(), proxied: c.mode == Deployment.Proxy, most: std.num.min(c.max_download ?? gifts.MOST_ARCHIVE, gifts.MOST_ARCHIVE), folder: c.download_dir.clone(), reserve: c.download_reserve, at_once: c.downloads_at_once, cloudflare: if faults.on { std.sys.Env.var("OPERALIBRE_TEST_CLOUDFLARE") } else { Option<str>.None }, stand_in: faults.on }
-    if !again { take_over(c, path)? }
+    // Also after a crash: it may have ended an import, and what was not brought in is still only in the old files.
+    take_over(c, path)?
     let db = open_ready(path)?
-    let d = desk(move db)
+    let d = desk(path, move db)
     provide { Store.Live(move d) } {
     let past = stored_history()?
     provide { History.Live(move past), Accounts.Live(settings, move throttle, dummy), library.Caution.Live("${c.data}/scan-trouble.json", "${c.data}/scan-reading", again, faults.file), Catalogue.Live(c.library, c.data), Packing.Live(c.downloads_at_once, tools), Jobs.Live(), Libation.Live(audible), Outside.Live(outside), Gifts.Live(giving), Senders.Live(), Rest.Live(folder_of(address) ?? "/tmp", faults.work), Watched.Live(), Maps.Live(c.library, c.data), Addon.Live(addon), Syncs.Live(c.data), Voices.Live(), Mover.Live(relocation, move settled), Notes.Live(NotesAddress { anthropic: model_at.clone() }), Teller.Live(model_at), Cloud.Live(speech, own_speech), Updates.Live(updates), Trial.Live(token, c.data, stays), Handler.Live(c.library, web, limits) } {
@@ -258,8 +261,9 @@ priv fn handler(c: Config, address: str, again: bool, faults: Faults, file: str,
             let giving_up = fork { once_open(); keep_gifts_tidy(if faults.on { 1 } else { 30 }) }
             let watching = fork { once_open(); keep_watching_folder() }
             let buying = fork { once_open(); fetch_purchases(c.downloads_at_once) }
+            let looking = fork { if scans { keep_looking() } else { Catalogue.go_without() } }
             // Requests held over a restart need the library; on a first start clients may watch the scan.
-            if again { first_scan() }
+            if again && scans { first_scan() }
             let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
             for _ in 0..LINKS { tasks.push_linear(fork { stay_linked(address, faults) }) }
             if !again { first_scan() }
@@ -285,6 +289,7 @@ priv fn handler(c: Config, address: str, again: bool, faults: Faults, file: str,
             std.tasks.Task.join_ok(move giving_up)
             std.tasks.Task.join_ok(move sending)
             std.tasks.Task.join_ok(move buying)
+            std.tasks.Task.join_ok(move looking)
         }
     }
     }
@@ -332,6 +337,17 @@ priv fn open_patiently(path: str) -> bsqlite.Database needs { VolumeSys, std.sys
 priv fn first_scan() needs { VolumeSys, Catalogue, std.sys.Stdio } {
     defer give_back()
     if (try Catalogue.rescan()) is .Err(e) { std.sys.Stdio.eprintln("operalibre: could not scan the library: ${e.message}") }
+}
+
+/// Looks for a library that could not be read at the start, as when its disk comes later, until it is there.
+priv fn keep_looking() needs { VolumeSys, Catalogue, std.sys.Clock, std.sys.Stdio } {
+    let said: Option<str> = .None
+    while !std.tasks.scope_cancelled() {
+        std.sys.Clock.sleep(std.time.seconds(15))
+        if Catalogue.ready() { return }
+        if Catalogue.scanning() { continue }
+        if (try Catalogue.rescan()) is .Err(e) { if said != Option<str>.Some(e.message.clone()) { std.sys.Stdio.eprintln("operalibre: could not scan the library: ${e.message}"); said = .Some(e.message.clone()) } } else { give_back() }
+    }
 }
 
 priv fn stay_linked(address: str, faults: Faults) needs { Handler, std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock } {

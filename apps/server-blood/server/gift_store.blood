@@ -186,7 +186,7 @@ priv fn keep_resting(all: Vec<gifts.Retained>) needs { Gifts, Packing, std.sys.F
     let part = "$folder/index-stage-${std.sys.Clock.now()}"
     try {
         errdefer { let _ = try std.sys.Fs.remove(part) }
-        std.sys.Fs.write_atomic(part, std.json.encode(gifts.RetainedIndex { version: 1, records: all.clone() }))?
+        std.sys.Fs.write_durable(part, std.json.encode(gifts.RetainedIndex { version: 1, records: all.clone() }), .Stable)?
         Packing.copy_mode(384, part)
         std.sys.Fs.rename(part, "$folder/index.json")?
         std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(folder))?

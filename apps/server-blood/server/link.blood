@@ -126,7 +126,7 @@ pub fn send_request(fd: std.os.Fd, req: Req) needs { std.sys.Net } fails { Lost 
     let spool = req.spool ?? ""
     put_u64(mut out, req.peer.len())
     put_u64(mut out, req.rx.len())
-    put_u64(mut out, if req.asking { 1 } else { 0 })
+    put_u64(mut out, (if req.asking { 1u64 } else { 0u64 }) | (if req.again { 2u64 } else { 0u64 }))
     put_u64(mut out, req.body_len)
     put_u64(mut out, spool.len())
     out.push_bytes(req.rx)
@@ -303,7 +303,7 @@ pub shareable service Relay {
 /// that fails twice more with nothing else running is the culprit; once could be a crash of another
 /// cause. Only
 /// methods that are safe to repeat go again; anything else may already have happened.
-pub layer Relay.Live: Relay needs { Links, Gone, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
+pub layer Relay.Live: Relay needs { VolumeSys, Links, Gone, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
     let lane: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
     let running: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
 
@@ -314,12 +314,15 @@ pub layer Relay.Live: Relay needs { Links, Gone, std.sys.Net, std.sys.Fs, std.sy
         let end = if lost { Tried.Lost } else { attempt(req, mut out) }
         if end is .Lost {
             let method = req.head.method
-            if method == http.Method.Get || method == http.Method.Head || method == http.Method.Put {
+            // Asking whether a large body is welcome only makes a folder, which the next handler clears.
+            if req.asking || method == http.Method.Get || method == http.Method.Head || method == http.Method.Put {
+                let second = req.clone()
+                second.again = true
                 end = lane.with { mut count =>
                     count += 1
                     let again = Tried.Lost
                     for n in 0..TRIES {
-                        again = attempt(req, mut out)
+                        again = attempt(second, mut out)
                         if !(again is .Lost) || (n > 0 && running.load(std.sync.Ordering.Acquire) == 1) { break }
                     }
                     again
@@ -327,6 +330,8 @@ pub layer Relay.Live: Relay needs { Links, Gone, std.sys.Net, std.sys.Fs, std.sy
             }
         }
         match move out { .Some(found) => return move found, .None => () }
+        // Nobody else knows of its body any more.
+        if req.spool is .Some(path) { clear_away(folder_of(path) ?? "") }
         if end is .Absent { return error_answer(503, "The server is starting again. Try again in a moment.", req) }
         std.sys.Stdio.eprintln("operalibre: the request handler stopped during ${http.method_name(req.head.method)} ${req.shown_path()}")
         error_answer(500, "Internal server error.", req)
@@ -358,13 +363,13 @@ pub fn serve_link(fd: std.os.Fd, faults: Faults) needs { Handler, std.sys.Net, s
         let rx = part(head, 40, rx_end)
         let spool = std.text.from_utf8_lossy(head.view_of()[rx_end..spool_end])
         let peer = std.text.from_utf8_lossy(head.view_of()[spool_end..peer_end])
-        let asking = take_u64(head, 16) == 1
+        let (asking, again) = (take_u64(head, 16) & 1 == 1, take_u64(head, 16) & 2 == 2)
         let end = head_end(rx)
         let parsed = try { http.parse_head(rx, end, http.ConnLimits { max_head: MAX_HEAD, max_headers: 100 })? } catch { http.Rejected { .. } => fail Lost { during: "head" } }
         // Refusing a body that was not read ends the connection.
         if asking { parsed.keep_alive = false }
         let size = if asking { take_u64(head, 24) } else { rx.len() - end }
-        let req = Req { rx: move rx, head: parsed, body_at: end, body_len: size, peer, asking, spool: if spool.len() > 0 { .Some(spool) } else { .None } }
+        let req = Req { rx: move rx, head: parsed, body_at: end, body_len: size, peer, asking, again, spool: if spool.len() > 0 { .Some(spool) } else { .None } }
         faults.raise(req)
         let Answer { bytes, file, keep, go, body: rest, pieces } = move Handler.handle(req)
         let more = if rest is .Some(r) { r.len() } else { 0u64 }

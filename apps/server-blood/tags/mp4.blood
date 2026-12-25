@@ -200,7 +200,7 @@ priv fn read_items(d: [u8], from: u64, to: u64, mut found: Found) fails { Damage
             let (part, h) = atom_size(d, inner, end - inner)?
             if part < 16 { break }
             // Only the well-known type set is understood; `kind` 1 is UTF-8 and 2 is UTF-16.
-            if has(d, inner + 4, b"data") && d[inner + h] == 0 && part > 16 {
+            if has(d, inner + 4, b"data") && part > 16 && part >= h + 8 && d[inner + h] == 0 {
                 let kind = be32(d, inner + h)?
                 read_value(name, kind, d[inner + h + 8..inner + part], mut advisory, mut genres, mut found)
             }
@@ -223,7 +223,7 @@ priv fn read_value(name: str, kind: u64, data: [u8], mut advisory: Option<u8>, m
         return
     }
     if name == "rtng" {
-        if advisory is .None { if data[0] <= 2 { advisory = .Some(data[0]) } else if data[0] == 4 { advisory = .Some(1) } }
+        if advisory is .None && data.len() > 0 { if data[0] <= 2 { advisory = .Some(data[0]) } else if data[0] == 4 { advisory = .Some(1) } }
         return
     }
     if name == "trkn" || name == "disk" {

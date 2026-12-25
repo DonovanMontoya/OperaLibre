@@ -14,11 +14,21 @@ pub const WORKERS_PER_LOOP: u64 = 8
 priv const HEAD_TIMEOUT_NS: u64 = 30000000000
 priv const IDLE_TIMEOUT_NS: u64 = 75000000000
 priv const SWEEP_NS: u64 = 1000000000
+/// How long new connections wait once there are too many.
+priv const REST_NS: u64 = 100000000
+priv const GRACE_NS: u64 = 1000000000
 priv const SEND_CHUNK: u64 = 1048576
 /// Bytes one connection may send before the loop turns to the next one.
 priv const TURN_BYTES: u64 = 4194304
 /// How long a refused upload may go on sending before it is cut off.
 priv const LINGER_NS: u64 = 5000000000
+/// An answer in memory from this size counts among those that wait for slow readers.
+priv const HEAVY: u64 = 1048576
+/// What those may take up in one loop, and how long a reader may leave one untouched.
+priv const MOST_HEAVY: u64 = 67108864
+priv const STALL_NS: u64 = 60000000000
+/// Pages of e-books one loop has worked on at once. Each is unpacked and checked, and a reader may ask for hundreds.
+priv const PAGES: u64 = 2
 /// The largest buffer a connection keeps between answers.
 priv const KEEP_BUFFER: u64 = 65536
 priv const LISTENER: u64 = 4611686018427387904
@@ -38,6 +48,8 @@ pub struct Req {
     pub peer: str
     /// Whether this only asks if a large body, not read yet, is welcome.
     pub asking: bool = false
+    /// Whether the handler ended during an earlier try, which may have done all of it or a part.
+    pub again: bool = false
     /// The file a large body was put in.
     pub spool: Option<str> = .None
 }
@@ -110,6 +122,10 @@ priv linear struct Conn {
     link: Option<Link>
     asked: Option<Req>
     reply: std.bytes.Bytes
+    /// How long the answer now coming in will be.
+    coming: u64
+    /// Whether its request is for a page of an e-book.
+    page: bool
     sending: bool
     /// Whether the request being read was already told to go on.
     invited: bool
@@ -120,6 +136,8 @@ priv linear struct Conn {
     lingering: bool
     /// When an idle or incomplete request is given up; 0 for never.
     deadline: u64
+    /// Since when it could have sent a request.
+    since: u64
 }
 
 priv enum Step { Wait, Work, Close, Again }
@@ -169,12 +187,13 @@ pub fn head_end(rx: [u8]) -> u64 {
     0
 }
 
-/// Queues a refusal that ends the connection.
+/// Queues a refusal that ends the connection. A client that is still sending would lose it if that came at once.
 priv fn refuse(mut c: Conn, status: u16, message: str) {
     c.tx = refusal(status, message)
     c.tx_at = 0
     c.keep = false
     c.sending = true
+    c.lingering = true
 }
 
 /// Reads what the socket holds.
@@ -215,7 +234,6 @@ priv fn next_request(mut c: Conn) -> Option<Req> {
     let cover = head.method == http.Method.Post && target.len() > 6 && std.text.from_utf8_lossy(target).ends_with("/cover")
     if head.content_length > (if cover { MAX_COVER + 65536 } else { MAX_BODY }) {
         refuse(mut c, 413, "Request body is too large")
-        c.lingering = true
         return .None
     }
     let total = end + head.content_length
@@ -325,7 +343,14 @@ priv fn advance(mut c: Conn, sent: u64) needs { std.sys.Fs } {
 priv fn drive(mut c: Conn, mut out: Option<Req>, now: u64) -> Step needs { VolumeSys, std.sys.Fs, std.sys.Net } {
     loop {
         if c.sending {
-            match flush(mut c) { .Again => (), step => return step }
+            let before = c.tx_at
+            match flush(mut c) {
+                .Again => (),
+                step => {
+                    if c.tx.len() > HEAVY && (c.tx_at > before || c.deadline == 0) { c.deadline = now + STALL_NS }
+                    return step
+                },
+            }
             // An idle connection does not hold on to the listing it was sent.
             if c.tx.len() > KEEP_BUFFER { c.tx = std.bytes.Bytes.new() } else { c.tx.clear() }
             c.tx_at = 0
@@ -340,6 +365,7 @@ priv fn drive(mut c: Conn, mut out: Option<Req>, now: u64) -> Step needs { Volum
             c.rx.consume(c.used)
             c.used = 0
             c.deadline = now + IDLE_TIMEOUT_NS
+            c.since = now
             // The next request is seldom here yet, and the poller says when it is.
             if c.rx.len() == 0 {
                 c.rx = std.bytes.Bytes.new()
@@ -390,6 +416,32 @@ priv linear struct Loop {
     poll: std.sys.Poller
     conns: Vec<Option<Conn>>
     free: Vec<u64>
+    /// Pages being worked on, and the requests for more of them.
+    pages: u64
+    later: std.VecDeque<Later>
+    /// When new connections are looked for again; 0 while they are.
+    rests: u64
+    /// From so many open files on, a new connection takes the place of an idle one or waits. The rest is for the books they
+    /// ask for. `tight` once that was reached.
+    plenty: u64
+    tight: bool
+}
+
+priv struct Later { slot: u64, req: Req }
+
+/// Whether another `more` bytes of answers may wait in memory.
+priv fn Loop.has_room(l: Loop, more: u64) -> bool {
+    if more <= HEAVY { return true }
+    let held = more
+    for slot in l.conns { if slot is .Some(c) { let n = std.num.max(c.tx.len(), c.coming); if n > HEAVY { held += n } } }
+    held <= MOST_HEAVY
+}
+
+/// `/api/books/ID/companions/ID/entries/…`
+priv fn is_page(req: Req) -> bool {
+    let from = req.head.target.off.to_u64()
+    let path = req.rx.view_of()[from..from + req.head.path_len.to_u64()]
+    path.len() > 11 && matches_at(path, 0, "/api/books/") && find_in(path, 11, "/entries/") < path.len()
 }
 
 /// Seats a connection in an empty slot.
@@ -408,6 +460,7 @@ priv fn turn(mut l: Loop, jobs: std.sync.Channel<Job>, slot: u64) needs { Volume
     }
     let req: Option<Req> = .None
     let step = drive(mut c, mut req, now_ns())
+    if req is .Some(r) { c.page = is_page(r) }
     let raw = std.os.Fd.borrow(c.fd).raw_fd()
     let armed = match step {
         .Close => false,
@@ -429,6 +482,13 @@ priv fn turn(mut l: Loop, jobs: std.sync.Channel<Job>, slot: u64) needs { Volume
 
 /// Sends a request to the handler. The loop does it itself when it can, which saves waking two threads.
 priv fn ask(mut l: Loop, jobs: std.sync.Channel<Job>, slot: u64, req: Req) needs { VolumeSys, Relay, Links, Gone, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    if if l.conns[slot] is .Some(c) { c.page } else { false } {
+        if l.pages >= PAGES {
+            l.later.push_back(Later { slot, req: req.clone() })
+            return
+        }
+        l.pages += 1
+    }
     Relay.begin()
     while req.rx.len() <= DIRECT {
         let .Some(link) = Links.take_free() else { break }
@@ -472,6 +532,18 @@ priv fn hear(mut l: Loop, jobs: std.sync.Channel<Job>, slot: u64) needs { Volume
         if c.reply.len() < n {
             // Room for all of it, so that a long answer is not moved again and again as it grows.
             if n != std.u64.MAX && c.reply.len() <= FIRST_READ && n > FIRST_READ {
+                if !l.has_room(n) {
+                    let _ = try std.sys.Poll.deregister(mut l.poll, std.os.Fd.borrow(link.fd).raw_fd())
+                    Link.close(move link)
+                    Relay.end()
+                    c.asked = .None
+                    c.reply = std.bytes.Bytes.new()
+                    c.tx = crowded()
+                    c.tx_at = 0
+                    start_sending(mut l, jobs, slot, move c, false)
+                    return
+                }
+                c.coming = n
                 let whole = std.bytes.Bytes.with_capacity(n)
                 whole.push_bytes(c.reply)
                 c.reply = move whole
@@ -484,6 +556,7 @@ priv fn hear(mut l: Loop, jobs: std.sync.Channel<Job>, slot: u64) needs { Volume
     let _ = try std.sys.Poll.deregister(mut l.poll, std.os.Fd.borrow(link.fd).raw_fd())
     let asked = std.mem.replace(mut c.asked, .None)
     let reply = std.mem.replace(mut c.reply, std.bytes.Bytes.new())
+    c.coming = 0
     if size is .None {
         // The handler ended. Its other streams close a moment later; none of them is worth trying.
         Gone.add(link.pid)
@@ -515,14 +588,55 @@ priv fn start_sending(mut l: Loop, jobs: std.sync.Channel<Job>, slot: u64, move 
     }
     c.busy = false
     c.sending = true
+    let next: Option<Later> = .None
+    if c.page {
+        c.page = false
+        l.pages -= 1
+        next = l.later.pop_front()
+    }
     Loop.put(mut l, slot, move c)
     let _ = try std.sys.Poll.register(mut l.poll, fd, token(slot), std.sys.Interest.of(.Writable))
     turn(mut l, jobs, slot)
+    if next is .Some(n) { ask(mut l, jobs, n.slot, n.req) }
+}
+
+priv fn crowded() -> std.bytes.Bytes { refusal(503, "The server is busy. Try again in a moment.") }
+
+priv fn is_shortage(e: std.sys.IoError) -> bool { let code = http.errno_of(e); code == std.os.EMFILE || code == std.os.ENFILE || code == std.os.ENOBUFS || code == std.os.ENOMEM }
+
+/// About how many files this process has open: the system gives a new one the lowest free number.
+priv fn files_open() -> u64 needs { std.sys.Fs } {
+    match move (try std.sys.Fs.open("/dev/null", .Read)) {
+        .Ok(fd) => {
+            let n = std.os.Fd.borrow(fd).raw_fd().to_u64()
+            std.sys.close_quiet(move fd)
+            n
+        },
+        .Err(e) => if is_shortage(e) { std.u64.MAX } else { 0 },
+    }
+}
+
+/// Lets new connections wait a moment. They would wake this loop over and over.
+priv fn Loop.rest(mut l: Loop, listener: std.os.Fd) needs { std.sys.Poll, std.sys.Clock } {
+    let _ = try std.sys.Poll.deregister(mut l.poll, std.os.Fd.borrow(listener).raw_fd())
+    l.rests = now_ns() + REST_NS
 }
 
 priv fn accept_all(mut l: Loop, jobs: std.sync.Channel<Job>, listener: std.os.Fd) needs { VolumeSys, Relay, Links, Gone, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     for _ in 0..64u64 {
-        let .Some(fd) = (try std.sys.Net.accept_nonblocking(listener)).ok() else { return }
+        if l.tight {
+            l.tight = files_open() > l.plenty
+            if l.tight && !Loop.make_room(mut l) { Loop.rest(mut l, listener); return }
+        }
+        let fd = match move (try std.sys.Net.accept_nonblocking(listener)) {
+            .Ok(fd) => move fd,
+            .Err(e) => {
+                if http.errno_of(e) == std.os.EAGAIN { return }
+                if is_shortage(e) && !Loop.make_room(mut l) { Loop.rest(mut l, listener); return }
+                // Otherwise whoever that was is gone already, and the next may still be there.
+                continue
+            },
+        }
         let slot = if l.free.len() > 0 { l.free.pop() ?? 0 } else {
             l.conns.push_linear(.None)
             l.conns.len() - 1
@@ -532,11 +646,13 @@ priv fn accept_all(mut l: Loop, jobs: std.sync.Channel<Job>, listener: std.os.Fd
             l.free.push(slot)
             continue
         }
+        if std.os.Fd.borrow(fd).raw_fd().to_u64() > l.plenty { l.tight = true }
         let peer = peer_of(fd)
+        let now = now_ns()
         Loop.put(mut l, slot, Conn {
             peer,
             fd: move fd, rx: std.bytes.Bytes.new(), used: 0, tx: std.bytes.Bytes.new(), tx_at: 0, file: .None, pieces: [], begun: 0, held: .None,
-            keep: true, busy: false, link: .None, asked: .None, reply: std.bytes.Bytes.new(), sending: false, invited: false, asking: false, spool: .None, lingering: false, deadline: now_ns() + HEAD_TIMEOUT_NS,
+            keep: true, busy: false, link: .None, asked: .None, reply: std.bytes.Bytes.new(), coming: 0, page: false, sending: false, invited: false, asking: false, spool: .None, lingering: false, deadline: now + HEAD_TIMEOUT_NS, since: now,
         })
         turn(mut l, jobs, slot)
     }
@@ -615,7 +731,6 @@ priv fn start_spool(mut c: Conn, path: str, now: u64) needs { VolumeSys, std.sys
         .Err(_) => (),
     }
     refuse(mut c, 500, "Internal server error.")
-    c.lingering = true
 }
 
 /// Gives a finished answer to its connection and starts sending it.
@@ -638,6 +753,10 @@ priv fn deliver(mut l: Loop, jobs: std.sync.Channel<Job>, move d: Done) needs { 
             let Answer { bytes, file, keep, pieces, .. } = move answer
             c.pieces = pieces
             c.begun = 0
+            if !l.has_room(bytes.len()) {
+                bytes = crowded()
+                keep = false
+            }
             c.tx = move bytes
             c.tx_at = 0
             if c.pieces.len() > 0 {
@@ -652,24 +771,39 @@ priv fn deliver(mut l: Loop, jobs: std.sync.Channel<Job>, move d: Done) needs { 
 /// Closes connections that never finished a request or sat idle too long.
 priv fn sweep(mut l: Loop, now: u64) needs { VolumeSys, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     for slot in 0..l.conns.len() {
-        let expired = if l.conns[slot] is .Some(c) { !c.sending && c.deadline != 0 && c.deadline < now } else { false }
-        if !expired { continue }
-        match move std.mem.replace(mut l.conns[slot], .None) {
-            .Some(c) => {
-                let _ = try std.sys.Poll.deregister(mut l.poll, std.os.Fd.borrow(c.fd).raw_fd())
-                Conn.close(move c)
-                l.free.push(slot)
-            },
-            .None => (),
-        }
+        let expired = if l.conns[slot] is .Some(c) { (!c.sending || c.tx.len() > HEAVY) && c.deadline != 0 && c.deadline < now } else { false }
+        if expired { Loop.drop(mut l, slot) }
     }
+}
+
+priv fn Loop.drop(mut l: Loop, slot: u64) needs { VolumeSys, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    match move std.mem.replace(mut l.conns[slot], .None) {
+        .Some(c) => {
+            let _ = try std.sys.Poll.deregister(mut l.poll, std.os.Fd.borrow(c.fd).raw_fd())
+            Conn.close(move c)
+            l.free.push(slot)
+        },
+        .None => (),
+    }
+}
+
+/// Closes the connection that has waited longest for a request, for a new one to take its place. False if none waits.
+priv fn Loop.make_room(mut l: Loop) -> bool needs { VolumeSys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    // One that only just came gets a moment to ask, or those coming would push each other out.
+    let (oldest, since) = (l.conns.len(), std.num.max(now_ns(), GRACE_NS) - GRACE_NS)
+    for slot in 0..l.conns.len() {
+        if l.conns[slot] is .Some(c) { if !c.sending && !c.busy && c.spool is .None && c.since < since { oldest = slot; since = c.since } }
+    }
+    if oldest == l.conns.len() { return false }
+    Loop.drop(mut l, oldest)
+    true
 }
 
 priv fn event_loop(mut l: Loop, listener: std.os.Fd, jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>) needs { VolumeSys, Relay, Links, Gone, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let events: Vec<std.sys.PollEvent> = []
     let swept = now_ns()
     loop {
-        let _ = std.sys.Poll.wait(mut l.poll, mut events, .Some(SWEEP_NS))?
+        let _ = std.sys.Poll.wait(mut l.poll, mut events, .Some(if l.rests == 0 { SWEEP_NS } else { REST_NS }))?
         for e in events {
             if e.token.raw == LISTENER { accept_all(mut l, jobs, listener) } else if e.token == std.sys.WAKE_TOKEN { () } else if e.token.raw & ANSWERS != 0 { hear(mut l, jobs, e.token.raw - ANSWERS) } else { turn(mut l, jobs, e.token.raw) }
         }
@@ -677,6 +811,9 @@ priv fn event_loop(mut l: Loop, listener: std.os.Fd, jobs: std.sync.Channel<Job>
             match move done.try_recv() { .Ok(d) => deliver(mut l, jobs, move d), .Err(_) => break }
         }
         let now = now_ns()
+        if l.rests != 0 && l.rests <= now {
+            l.rests = if (try std.sys.Poll.register(mut l.poll, std.os.Fd.borrow(listener).raw_fd(), token(LISTENER), std.sys.Interest.of(.Readable))) is .Ok(_) { 0 } else { now + REST_NS }
+        }
         if now - swept >= SWEEP_NS {
             sweep(mut l, now)
             swept = now
@@ -694,7 +831,7 @@ priv fn run_loop(listener: std.os.Fd) needs { VolumeSys, Relay, Links, Gone, std
     defer std.sync.Channel.release(move jobs)
     let done = std.sync.Channel.new<Done>(0)
     defer close_done(move done)
-    let l = Loop { poll: move poll, conns: Vec.new_linear<Option<Conn>>(), free: [] }
+    let l = Loop { poll: move poll, conns: Vec.new_linear<Option<Conn>>(), free: [], pages: 0, later: std.VecDeque.new<Later>(), rests: 0, plenty: std.os.nofile_soft_limit() / 2, tight: false }
     defer Loop.close(move l)
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()

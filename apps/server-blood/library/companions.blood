@@ -84,11 +84,11 @@ priv fn others_among(entries: Vec<std.sys.DirEntry>) -> Vec<str> {
 }
 
 /// How much text and how many pictures a document holds.
-pub fn look_inside(path: str, size: u64) -> Look needs { std.sys.Fs } {
+pub fn look_inside(root: str, path: str, size: u64) -> Look needs { std.os.Libc, std.sys.Fs } {
     if size > MOST_DOCUMENT { return Look.lost() }
     let kind = extension(path)
     try {
-        let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        let fd = open_inside(root, path)?
         defer std.sys.close_quiet(move fd)
         if kind == "epub" {
             let e = read_epub(fd, size)?
@@ -108,7 +108,7 @@ pub fn look_inside(path: str, size: u64) -> Look needs { std.sys.Fs } {
 }
 
 /// Looks at `path`, unless it is as it was in `before`.
-pub fn look_at(path: str, before: Map<str, Looked>, mut now: Map<str, Looked>) -> Looked needs { std.sys.Fs, Caution } {
+pub fn look_at(root: str, path: str, before: Map<str, Looked>, mut now: Map<str, Looked>) -> Looked needs { std.os.Libc, std.sys.Fs, Caution } {
     if now.get_cloned(path) is .Some(seen) { return seen }
     let stat = try std.sys.Fs.lstat(path)
     let .Ok(s) = stat else { return Looked { size: 0, modified: 0, look: Look.lost() } }
@@ -116,7 +116,7 @@ pub fn look_at(path: str, before: Map<str, Looked>, mut now: Map<str, Looked>) -
     let found = Looked { size: s.len, modified: ms, look: Look { text: 0, images: 0, pages: .None, unreadable: false } }
     if is_document(file_name(path)) {
         let kept = if before.get_cloned(path) is .Some(b) { b.size == s.len && b.modified == ms } else { false }
-        if kept { if before.get_cloned(path) is .Some(b) { found = b } } else { found.look = if Caution.allows(path, s.len, ms) { look_inside(path, s.len) } else { Look.lost() } }
+        if kept { if before.get_cloned(path) is .Some(b) { found = b } } else { found.look = if Caution.allows(path, s.len, ms) { look_inside(root, path, s.len) } else { Look.lost() } }
     }
     now.insert(path.clone(), found.clone())
     found

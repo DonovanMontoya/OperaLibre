@@ -1,7 +1,7 @@
 """Drive a running Blood server over raw HTTP and check media responses against the file bytes.
 Usage: python3 -I verify_media.py SERVER_BINARY SCRATCH_DIR"""
-import http.client, json, os, shutil, pathlib, random, subprocess, sys, threading, time, hashlib, socket
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from processes import busy, opened
+import http.client, json, os, select, shutil, pathlib, random, subprocess, sys, threading, time, hashlib, socket
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from processes import busy, kids, opened
 # All a server under test may find on its path. With the rest there, it once ran the Libation installed on this machine.
 import atexit as _a, os as _o, shutil as _s, tempfile as _t
 MEDIA = _t.mkdtemp(prefix="opl-media."); _a.register(_s.rmtree, MEDIA, True); [_o.symlink(_s.which(q), f"{MEDIA}/{q}") for q in ("ffmpeg", "ffprobe") if _s.which(q)]
@@ -12,8 +12,17 @@ for n, t in (("link.m4b", lib / "book.m4b"), ("out.m4b", work / "secret.txt")):
     if not (lib / n).is_symlink(): (lib / n).symlink_to(t)
 shutil.rmtree(work / "media-data", ignore_errors=True)
 (work / "server.config").write_text(f"port = 0\nlibrary_root = {lib}\ndata_dir = {work / 'media-data'}\n")
-p = subprocess.Popen([exe], env={"PATH": MEDIA, "HOME": str(work), "OPERALIBRE_SERVER_CONFIG": str(work / "server.config")}, stderr=subprocess.PIPE, text=True)
-port = int(p.stderr.readline().rsplit(":", 1)[1]); good = bad = 0
+def few_files(most):
+    """256 open files is what a Mac starts a program with, which may ask for more."""
+    if os.name == "nt": return {}
+    import resource; return {"preexec_fn": lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (256, most or resource.getrlimit(resource.RLIMIT_NOFILE)[1]))}
+def everyone(pid): return [pid] + [x for k in kids(pid) for x in everyone(k)]
+def spent(): return sum(map(busy, everyone(p.pid)))
+def held(): return sum(map(opened, everyone(p.pid)))
+def start(most=0):
+    p = subprocess.Popen([exe], env={"PATH": MEDIA, "HOME": str(work), "OPERALIBRE_SERVER_CONFIG": str(work / "server.config")}, stderr=subprocess.PIPE, text=True, **few_files(most))
+    return p, int(p.stderr.readline().rsplit(":", 1)[1])
+p, port = start(); good = bad = 0
 def check(name, ok, note=""):
     global good, bad; good += bool(ok); bad += not ok
     if not ok: print("FAIL", name, note)
@@ -73,11 +82,11 @@ try:
     try:
         k = http.client.HTTPConnection("127.0.0.1", port, timeout=5); k.request("GET", "/api/health"); check("100 idle clients do not block others", k.getresponse().status == 200)
     except Exception as e: check("100 idle clients do not block others", False, repr(e))
-    [s.close() for s in idle + extra]; time.sleep(.5); usual = opened(p.pid) + 60 if os.name == "nt" else 0  # Each worker there keeps a few of its own.
+    [s.close() for s in idle + extra]; time.sleep(.5); usual = held()
     paused = []
     for _ in range(400):
         s = socket.create_connection(("127.0.0.1", port)); s.sendall(f"GET {BOOK} HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer {TOKEN}\r\n\r\n".encode()); paused.append(s)
-    time.sleep(1); c0 = busy(p.pid); t0 = time.time(); x, b = get(BOOK); took = time.time() - t0; time.sleep(2); used = busy(p.pid) - c0
+    time.sleep(1); c0 = spent(); t0 = time.time(); x, b = get(BOOK); took = time.time() - t0; time.sleep(2); used = spent() - c0
     check("400 paused players do not block others", b == data and took < 1, f"{took:.2f}s"); check("paused players cost no CPU", used < 0.3, f"{used:.2f}s in 2s")
     got = b""
     while len(got) < n: 
@@ -86,7 +95,34 @@ try:
         got += part
     check("a paused player resumes intact", got.split(b"\r\n\r\n", 1)[1] == data[:len(got.split(b"\r\n\r\n", 1)[1])] and len(got) >= n)
     [s.close() for s in paused]; time.sleep(.5)
-    time.sleep(.5); fds = opened(p.pid); check("no leaked descriptors", fds < 30 + usual, (fds, usual))
+    time.sleep(.5); fds = held(); check("no leaked descriptors", fds < usual + (60 if os.name == "nt" else 10), (fds, usual))  # Each worker on Windows keeps a few of its own.
     check("still running", p.poll() is None)
 finally: p.kill(); p.wait()
+if os.name != "nt":
+    # The same where it cannot have more files.
+    while True:
+        try: socket.create_connection(("127.0.0.1", port), 1).close(); time.sleep(.05)
+        except OSError: break
+    p, port = start(256)
+    try:
+        def timely(path):
+            k = http.client.HTTPConnection("127.0.0.1", port, timeout=10); t0 = time.time()
+            try: k.request("GET", path, headers={"Authorization": f"Bearer {TOKEN}"}); return k.getresponse().read(), time.time() - t0
+            except OSError as e: return repr(e), time.time() - t0
+            finally: k.close()
+        for _ in range(100):
+            if b'"ready":true' in timely("/api/health")[0]: break
+            time.sleep(.05)
+        idle = [socket.create_connection(("127.0.0.1", port), 10) for _ in range(100)]; time.sleep(1.2); idle += [socket.create_connection(("127.0.0.1", port), 10) for _ in range(250)]
+        b, took = timely("/api/health"); check("with more idle clients than files, another is served", b'"ok"' in b if isinstance(b, bytes) else False, (b, took)); time.sleep(1.2)
+        b, took = timely(BOOK); check("and gets a book", b == data and took < 3, (b[:80], took)); [s.close() for s in idle]; time.sleep(.5); paused = []
+        for _ in range(300):
+            s = socket.socket(); s.setblocking(False); s.connect_ex(("127.0.0.1", port)); paused.append(s)
+        for s in paused:
+            try: select.select([], [s], [], 1); s.send(f"GET {BOOK} HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer {TOKEN}\r\n\r\n".encode())
+            except OSError: pass
+        time.sleep(1); c0 = spent(); time.sleep(2); used = spent() - c0
+        check("more players than files cost no CPU while they wait", used < .5, f"{used:.2f}s in 2s"); [s.close() for s in paused]; time.sleep(.5)
+        b, took = timely(BOOK); check("once they are gone it serves again", b == data and took < 3, (b[:80], took)); check("still running with few files", p.poll() is None)
+    finally: p.kill(); p.wait()
 print(f"{good} ok, {bad} failed"); sys.exit(bad > 0)

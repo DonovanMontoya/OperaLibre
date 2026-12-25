@@ -37,7 +37,7 @@ priv fn read_kept<T: std.Json>(file: str, usual: str) -> T needs { std.sys.Fs } 
     try { std.json.decode<T>(std.sys.Fs.read_text(file)?)? } catch { _ => fail StoreError { message: "$file cannot be read" } }
 }
 
-priv fn keep<T: std.Json>(file: str, v: T) needs { std.sys.Fs } fails { StoreError } { if (try std.sys.Fs.write_atomic(file, std.json.encode(v))) is .Err(_) { fail StoreError { message: "$file could not be stored" } } }
+priv fn keep<T: std.Json>(file: str, v: T) needs { std.sys.Fs } fails { StoreError } { if (try std.sys.Fs.write_durable(file, std.json.encode(v), .Stable)) is .Err(_) { fail StoreError { message: "$file could not be stored" } } }
 
 priv fn plans(data: str) -> Vec<SyncPlan> needs { std.sys.Fs } fails { StoreError } { read_kept<Vec<SyncPlan>>("$data/sync-schedules.json", "[]")? }
 priv fn keep_plans(data: str, all: Vec<SyncPlan>) needs { std.sys.Fs } fails { StoreError } { keep("$data/sync-schedules.json", all)? }

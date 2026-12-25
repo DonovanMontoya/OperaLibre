@@ -231,37 +231,46 @@ priv fn vendor_summary(v: std.json.Value) -> Summary {
 
 priv fn either(a: Option<str>, b: Option<str>) -> Option<str> { if a is .Some(_) { a.clone() } else { b.clone() } }
 
-priv fn add_new(mut into: Summary, genres: Vec<str>, fields: Vec<Field>) {
-    for g in genres {
-        let known = for have in into.genres { if std.text.eq_ignore_ascii_case(have, g) { break true } } else { false }
-        if !known { into.genres.push(g.clone()) }
+/// A summary put together from others, the first of them counting most.
+priv struct Joined {
+    out: Summary
+    genres: Set<str>
+    fields: Set<str>
+}
+
+priv fn Joined.new() -> Joined { Joined { out: Summary {}, genres: Set.new(), fields: Set.new() } }
+
+/// Fills in what is missing so far.
+priv fn Joined.add(mut j: Joined, s: Summary) {
+    j.out.album = either(j.out.album, s.album)
+    j.out.subtitle = either(j.out.subtitle, s.subtitle)
+    j.out.publisher = either(j.out.publisher, s.publisher)
+    j.out.published_date = either(j.out.published_date, s.published_date)
+    j.out.description = either(j.out.description, s.description)
+    j.out.language = either(j.out.language, s.language)
+    j.out.series = either(j.out.series, s.series)
+    j.out.series_position = either(j.out.series_position, s.series_position)
+    for g in s.genres { if j.genres.insert(std.text.ascii_lower_str(g)) { j.out.genres.push(g.clone()) } }
+    for f in s.raw_fields {
+        let about = if f.description is .Some(d) { "\u{1}$d" } else { "" }
+        if j.fields.insert("${f.key.len()} ${f.value.len()} ${f.key}${f.value}$about") { j.out.raw_fields.push(f.clone()) }
     }
-    for f in fields { if !into.raw_fields.contains(f) { into.raw_fields.push(f.clone()) } }
 }
 
 /// `a`, with `b` filling what it lacks.
 pub fn merged(a: Summary, b: Summary) -> Summary {
-    let out = Summary {
-        album: either(a.album, b.album),
-        subtitle: either(a.subtitle, b.subtitle),
-        publisher: either(a.publisher, b.publisher),
-        published_date: either(a.published_date, b.published_date),
-        description: either(a.description, b.description),
-        language: either(a.language, b.language),
-        series: either(a.series, b.series),
-        series_position: either(a.series_position, b.series_position),
-    }
-    add_new(mut out, a.genres, a.raw_fields)
-    add_new(mut out, b.genres, b.raw_fields)
-    out
+    let j = Joined.new()
+    j.add(a)
+    j.add(b)
+    j.out
 }
 
 /// What a book says, from all of its tracks in order.
 pub fn book_summary(tracks: Vec<TrackInfo>) -> Summary {
-    let out = Summary {}
-    for t in tracks { out = merged(out, t.summary) }
-    if out.album is .None { out.album = for t in tracks { if t.title is .Some(_) { break t.title.clone() } } else { Option<str>.None } }
-    out
+    let j = Joined.new()
+    for t in tracks { j.add(t.summary) }
+    if j.out.album is .None { j.out.album = for t in tracks { if t.title is .Some(_) { break t.title.clone() } } else { Option<str>.None } }
+    j.out
 }
 
 /// A track's details from its tags. `name` is the file name, which may carry an id.

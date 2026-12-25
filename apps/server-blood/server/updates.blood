@@ -178,7 +178,7 @@ priv fn checked_manifest(s: UpdateSettings, raw: Vec<u8>) -> Manifest needs { st
         let before = root.version
         let m = open_manifest(raw, mut root)?
         if root.version > before {
-            if (try std.sys.Fs.write_atomic(file, std.json.encode(KeptRoots { rotations: root.rotations.clone() }))) is .Err(e) { fail no_update("Could not save the new update keys: ${e.kind.message()}") }
+            if (try std.sys.Fs.write_durable(file, std.json.encode(KeptRoots { rotations: root.rotations.clone() }), .Stable)) is .Err(e) { fail no_update("Could not save the new update keys: ${e.kind.message()}") }
         }
         m
     } catch { Untrusted { why } => fail no_update(why), NoUpdate { why, status } => fail NoUpdate { why, status } }
@@ -298,16 +298,14 @@ priv fn is_combined(s: UpdateSettings) -> bool needs { std.sys.Fs } fails { NoUp
     if s.web is .Some(w) { true_place(w) == true_place("${s.root}/web") } else { false }
 }
 
-priv fn check_writable(s: UpdateSettings) needs { std.sys.Fs, std.sys.Process } fails { NoUpdate } {
-    let probe = "${s.root}/.operalibre-update-probe-${std.sys.Process.pid()}"
-    match move (try std.sys.Fs.open(probe, .Truncate)) {
-        .Ok(fd) => { std.sys.close_quiet(move fd); drop_file(probe) },
-        .Err(_) => fail no_update("${s.root} is not writable by this server. If OperaLibre runs under the hardened systemd unit, add the install folder to ReadWritePaths to allow in-app updates."),
+priv fn check_writable(s: UpdateSettings) needs { std.sys.Fs, std.sys.Random } fails { NoUpdate } {
+    if no_room_for_files(s.root) is .Some(_) {
+        fail no_update("${s.root} is not writable by this server. If OperaLibre runs under the hardened systemd unit, add the install folder to ReadWritePaths to allow in-app updates.")
     }
 }
 
 /// Fails with the reason when this installation cannot be changed from here.
-pub fn check_managed(s: UpdateSettings) needs { Updates, std.sys.Fs, std.sys.Process } fails { NoUpdate } {
+pub fn check_managed(s: UpdateSettings) needs { Updates, std.sys.Fs, std.sys.Random } fails { NoUpdate } {
     let _ = is_combined(s)?
     if Updates.was_writable(false) { return }
     check_writable(s)?
@@ -349,7 +347,7 @@ priv fn target_of(m: Manifest, p: Option<Package>) -> Release fails { NoUpdate }
 priv fn own_data() -> Compatibility { Compatibility { database_schema: SCHEMA_VERSION, storage_version: STORAGE_VERSION } }
 
 /// Both servers work on the same live data, so changing always needs the signed promise that both can read it.
-priv fn other_server(s: UpdateSettings, m: Manifest, nightly: bool) -> Option<OtherServer> needs { Updates, std.sys.Fs, std.sys.Process } fails { NoUpdate } {
+priv fn other_server(s: UpdateSettings, m: Manifest, nightly: bool) -> Option<OtherServer> needs { std.sys.Random, Updates, std.sys.Fs, std.sys.Process } fails { NoUpdate } {
     let .Some(p) = m.package(OTHER_PACKAGE, platform(), .None, s.source.stand_in) else { return .None }
     let why: Option<str> = if m.misfit_other(my_release(s)?, target_of(m, .Some(p.clone()))?, nightly, own_data()) is .Some(w) { .Some(w.clone()) } else {
         let r = try check_managed(s)
@@ -358,7 +356,7 @@ priv fn other_server(s: UpdateSettings, m: Manifest, nightly: bool) -> Option<Ot
     .Some(OtherServer { engine: OTHER_ENGINE.clone(), version: p.version.clone(), can_switch: why is .None, message: why })
 }
 
-priv fn server_news(s: UpdateSettings, m: Manifest, nightly: bool) -> ServerNews needs { Updates, std.sys.Fs, std.sys.Process } fails { NoUpdate } {
+priv fn server_news(s: UpdateSettings, m: Manifest, nightly: bool) -> ServerNews needs { std.sys.Random, Updates, std.sys.Fs, std.sys.Process } fails { NoUpdate } {
     let mine = my_release(s)?
     let p = m.package(OWN_PACKAGE, platform(), .None, s.source.stand_in)
     let target = target_of(m, p)?
@@ -378,7 +376,7 @@ priv fn server_news(s: UpdateSettings, m: Manifest, nightly: bool) -> ServerNews
     }
 }
 
-priv fn see_server(refresh: bool) -> ServerNews needs { Updates, std.sys.Fs, std.sys.Process } fails { NoUpdate } {
+priv fn see_server(refresh: bool) -> ServerNews needs { std.sys.Random, Updates, std.sys.Fs, std.sys.Process } fails { NoUpdate } {
     let s = Updates.settings()
     let nightly = takes_nightly(s)?
     let known = if refresh { Option<ServerNews>.None } else { Updates.known_server(nightly) }
@@ -475,7 +473,7 @@ priv fn start_updater(s: UpdateSettings, at: str, combined: bool) needs { Volume
     match move std.sys.IoChild.detach(move child) { .Ok(_) => (), .Err(e) => { let std.sys.IoDetachError { child: left, .. } = move e; std.sys.IoChild.abort(move left); fail no_update("Could not let the updater run by itself.") } }
 }
 
-priv fn install_server(wish: UpdateWish) -> str needs { Updates, Syncs, VolumeSys, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { NoUpdate } {
+priv fn install_server(wish: UpdateWish) -> str needs { std.sys.Random, Updates, Syncs, VolumeSys, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { NoUpdate } {
     let s = Updates.settings()
     let nightly = takes_nightly(s)?
     if wish.channel is .Some(c) { if c != channel_word(nightly) { fail no_update("The selected channel changed. Check for updates again before installing.") } }
@@ -539,7 +537,7 @@ priv fn addon_offer(s: UpdateSettings) -> (Manifest, Result<Package, NoUpdate>) 
 }
 
 /// Fills in what the releases have to say about the add-on.
-pub fn offer_addon(mut out: AddonShown) needs { Updates, std.sys.Fs, std.sys.Process } {
+pub fn offer_addon(mut out: AddonShown) needs { std.sys.Random, Updates, std.sys.Fs, std.sys.Process } {
     let s = Updates.settings()
     let able = try check_managed(s)
     if able is .Err(e) { out.managed = false; out.can_toggle = false; out.message = .Some(e.why.clone()) }
@@ -561,7 +559,7 @@ pub fn offer_addon(mut out: AddonShown) needs { Updates, std.sys.Fs, std.sys.Pro
     }
 }
 
-pub fn install_addon() needs { Updates, Addon, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { NoUpdate } {
+pub fn install_addon() needs { std.sys.Random, Updates, Addon, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { NoUpdate } {
     let s = Updates.settings()
     let p = match addon_offer(s)?.1 { .Ok(x) => x.clone(), .Err(e) => fail e.clone() }
     let _ = is_combined(s)?
@@ -592,7 +590,7 @@ pub fn wants_fresh(req: Req) -> bool fails { Refused } {
 
 priv fn begun(version: str, restarting: bool, req: Req) -> Answer { json_answer(200, "{\"version\":${std.json.encode(version)},\"restarting\":$restarting}", req) }
 
-pub fn updates_route(req: Req, me: User, path: str) -> Option<Answer> needs { Updates, Mover, Syncs, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Refused, StoreError } {
+pub fn updates_route(req: Req, me: User, path: str) -> Option<Answer> needs { std.sys.Random, Updates, Mover, Syncs, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Refused, StoreError } {
     let m = req.head.method
     let get = m == http.Method.Get || m == http.Method.Head
     let post = m == http.Method.Post
@@ -630,7 +628,7 @@ pub fn updates_route(req: Req, me: User, path: str) -> Option<Answer> needs { Up
         if c.channel != "stable" && c.channel != "nightly" { fail stop_with(422, "The request body does not fit this route.") }
         if !Updates.claim(false) { fail stop_with(400, "Wait for the current update to finish before changing channels.") }
         defer Updates.give()
-        if (try std.sys.Fs.write_atomic("${s.data}/update-channel.json", std.json.encode(c))) is .Err(e) { fail stop_with(400, "Could not save the update channel: ${e.kind.message()}") }
+        if (try std.sys.Fs.write_durable("${s.data}/update-channel.json", std.json.encode(c), .Stable)) is .Err(e) { fail stop_with(400, "Could not save the update channel: ${e.kind.message()}") }
         Updates.forget()
         return .Some(json_answer(200, std.json.encode(c), req))
     }

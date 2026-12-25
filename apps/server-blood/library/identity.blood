@@ -88,6 +88,13 @@ pub fn Identities.new() -> Identities {
     Identities { version: FORMAT, books: [], fingerprint_cache: Map.new(), scan_counter: 0, manifests: Map.new(), pending_shrink: Map.new() }
 }
 
+/// What has to be remembered about the books, as text. The rest only counts scans or can be found out again.
+pub fn what_is_known(books: Vec<BookIdentity>) -> str {
+    let all = books.clone()
+    for i in 0..all.len() { all[i].last_seen_scan = 0 }
+    std.json.encode(all)
+}
+
 priv fn hex(d: [u8]) -> str {
     let out = ""
     for b in d { std.text.push_hex_u64(mut out, b.to_u64(), 2) }
@@ -245,7 +252,8 @@ priv fn new_id(taken: Set<str>) -> str needs { std.sys.Random } fails { std.os.E
 
 /// Matches a scan's groups to stored books, surest evidence first, and adds the rest.
 pub fn resolve(mut store: Identities, groups: Vec<Group>, now: u64) -> Vec<Resolved> needs { std.sys.Random } fails { std.os.Errno } {
-    let scan = store.scan_counter + 1
+    // A restored backup may hold any number.
+    let scan = std.u64.saturating_add(store.scan_counter, 1)
     let claimed: Vec<Option<u64>> = []
     let paths: Vec<str> = []
     let prints: Vec<str> = []
@@ -332,7 +340,7 @@ priv fn gone(b: BookIdentity, left: Set<str>, scanned: Set<str>) -> bool {
     true
 }
 
-priv fn recent(b: BookIdentity, scan: u64) -> bool { b.last_seen_scan != 0 && scan <= b.last_seen_scan + STALE_AFTER }
+priv fn recent(b: BookIdentity, scan: u64) -> bool { b.last_seen_scan != 0 && scan <= std.u64.saturating_add(b.last_seen_scan, STALE_AFTER) }
 
 priv fn resolve_tracks(mut b: BookIdentity, g: Group, mut taken: Set<str>) -> Vec<str> needs { std.sys.Random } fails { std.os.Errno } {
     let claimed: Vec<Option<u64>> = []

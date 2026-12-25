@@ -1,0 +1,184 @@
+"""What must not be lost: old files being brought in, places, sittings and accounts when a process dies, the disk fills up, another program
+holds the database, or a backup is restored meanwhile. Found by a second reader on 2026-12-24; each check once failed.
+Usage: python3 verify_storage.py RUST_SERVER BLOOD_SERVER SCRATCH_DIR [PART...]"""
+import atexit, http.client, json, os, pathlib, random, re, shutil, signal, socket, sqlite3, subprocess, sys, threading, time
+from processes import kids
+rust, blood, work = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), pathlib.Path(sys.argv[3]).resolve(); work.mkdir(parents=True, exist_ok=True); good = bad = 0; PW = "correct horse battery"; only = sys.argv[4:]
+LINUX, WINDOWS = sys.platform == "linux" and not os.environ.get("BLOOD_WITH"), os.environ.get("BLOOD_ON") == "windows"; R = random.Random(7)
+def check(n, ok, note=""):
+    global good, bad; good += bool(ok); bad += not ok; print("ok  " if ok else "FAIL", n, "" if ok else str(note)[:900], flush=True)
+def part(name): return not only or name in only
+def until(f, limit=20):
+    end = time.time() + limit
+    while time.time() < end:
+        try:
+            if v := f(): return v
+        except Exception: pass
+        time.sleep(.01)
+if not (work / "bin").exists():
+    (work / "bin").mkdir(); [(work / "bin" / q).symlink_to(shutil.which(q)) for q in ("ffmpeg", "ffprobe")]
+    for i in range(4): p = work / "books" / f"B{i}" / "1.mp3"; p.parent.mkdir(parents=True); subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", f"sine={300 + i}:d=600", "-b:a", "16k", str(p)], check=True)
+
+
+class Server:
+    def __init__(s, kind, name, data=None, ready=30, seed=None):
+        s.kind, s.home, s.tok = kind, work / f"{name}-{kind}", None; shutil.rmtree(s.home, True); s.home.mkdir(); s.lib = s.home / "library"; shutil.copytree(work / "books", s.lib); s.data = data or s.home / "data"
+        if seed: shutil.copytree(seed, s.data)
+        with socket.socket() as k: k.bind(("127.0.0.1", 0)); s.port = k.getsockname()[1]
+        s.conf = s.home / "server.config"; s.conf.write_text(f"port = {s.port}\nlibrary_root = {s.lib}\ndata_dir = {s.data}\nlibation_auto_refresh_hours = 0\n"); atexit.register(s.stop); s.db = s.data / "operalibre.db"
+        if ready: s.start(ready)
+    def spawn(s, pre=(), *more):
+        s.log = open(s.home / "log", "a"); s.p = subprocess.Popen([*pre, rust if s.kind == "rust" else blood, *more], env={"PATH": str(work / "bin"), "HOME": str(s.home), "OPERALIBRE_SERVER_CONFIG": str(s.conf), "OPERALIBRE_TEST_FAULTS": "1"}, cwd=s.home, stdin=subprocess.DEVNULL, stdout=s.log, stderr=s.log); return s
+    def ready(s, limit=30): return until(lambda: s.p.poll() is not None or s.ask("GET", "/api/health", timeout=3)[1]["ready"], limit) and s.p.poll() is None
+    def start(s, limit=30, pre=()): s.spawn(pre); return s.ready(limit)
+    def stop(s):
+        if s.p.poll() is None:
+            s.p.terminate()
+            try: s.p.wait(30)
+            except subprocess.TimeoutExpired: s.p.kill(); s.p.wait()
+    def ask(s, m, p, b=None, timeout=60):
+        c = http.client.HTTPConnection("127.0.0.1", s.port, timeout=timeout); b = json.dumps(b) if isinstance(b, (dict, list)) else b
+        c.request(m, p, b, {**({"Content-Type": "application/json"} if b is not None else {}), **({"Authorization": f"Bearer {s.tok}"} if s.tok else {})}); x = c.getresponse(); d = x.read(); c.close()
+        try: return x.status, json.loads(d)
+        except ValueError: return x.status, d
+    def setup(s): d = s.ask("POST", "/api/auth/setup", {"username": "ann", "password": PW})[1]; s.tok, s.uid = d["token"], d["user"]["id"]; s.books = s.ask("GET", "/api/books")[1]; return s
+    def login(s): st, d = s.ask("POST", "/api/auth/login", {"username": "ann", "password": PW}); s.tok = d["token"] if st == 200 else None; return st
+    def place(s, b, at, **k): return s.ask("PUT", f"/api/books/{b['id']}/progress", {"trackId": b["tracks"][0]["id"], "positionSeconds": at, **k})
+    def done(s, b, at): return s.ask("PUT", f"/api/books/{b['id']}/completion", {"finished": True, "trackId": b["tracks"][0]["id"], "positionSeconds": at})
+    def at(s, b): d = s.ask("GET", f"/api/books/{b['id']}/progress")[1]; return d["positionSeconds"] if isinstance(d, dict) and "positionSeconds" in d else d
+    def handler(s): return until(lambda: kids(kids(s.p.pid)[0])[0], 10)
+    def said(s): return (s.home / "log").read_text(errors="replace")
+    def sql(s, q, *a): d = sqlite3.connect(s.db, timeout=10); r = d.execute(q, a).fetchall(); d.commit(); d.close(); return r
+    def finishes(s, b): return [c["bookId"] for c in s.ask("GET", "/api/profile/completions")[1]].count(b["id"])
+def end(pid):
+    try: os.kill(pid, signal.SIGKILL)
+    except OSError: pass
+def in_small_disk(size, what):
+    """Runs a part of this file with a disk of that size at `small`, which only it can see."""
+    if not LINUX or not shutil.which("unshare"): print(f"     ({what}: needs a small disk, which only Linux gives without rights)"); return
+    small = work / "small"; small.mkdir(exist_ok=True)
+    r = subprocess.run(["unshare", "-Urnm", "sh", "-c", f'ip link set lo up; mount -t tmpfs -o size={size} none "$0" && exec "$@"', str(small), sys.executable, "-W", "ignore", __file__, rust, blood, str(work), what], capture_output=True, text=True)
+    if "mount:" in r.stderr or "unshare:" in r.stderr: print(f"     ({what}: this system lets nobody make a small disk)"); return
+    global good, bad; lines = [l for l in r.stdout.splitlines() if l[:4] in ("ok  ", "FAIL", "    ")]; print("\n".join(lines), flush=True); good += sum(l.startswith("ok") for l in lines); bad += sum(l.startswith("FAIL") for l in lines)
+    if r.returncode not in (0, 1) or not lines: check(f"{what} ran", False, r.stderr[-700:])
+def fill(d):
+    f = open(d / "filler", "ab", 0)
+    for size in (1 << 20, 4096, 1):
+        try:
+            while True: f.write(b"x" * size)
+        except OSError: pass
+    f.close()
+def old_files():
+    """The files of an installation from before the database, with 4,002 places."""
+    d = work / "old"
+    if d.exists(): return d
+    s = Server("rust", "older").setup(); s.place(s.books[0], 100); s.place(s.books[1], 200); s.stop(); s.spawn((), "--export-json").p.wait(60); [f.unlink() for f in s.data.glob("operalibre.db*")]
+    p = s.data / "progress.json"; all = json.loads(p.read_text()); v = next(iter(all.values())); all.update({f"user:{s.uid}:book:x{i}": {**v, "bookId": f"x{i}"} for i in range(4000)}); p.write_text(json.dumps(all)); shutil.copytree(s.data, d); return d
+def came_over(s): return s.login() == 200 and s.sql("SELECT count(*) FROM progress")[0][0] == 4002
+
+if part("import"):
+    old = old_files(); wrong = []
+    for i, wait in enumerate((0, 0, 0, .02, .05, .1, .2, .3)):
+        s = Server("blood", "import", ready=0, seed=old); s.spawn(); h = s.handler(); time.sleep(wait)
+        end(h); s.ready(); first = came_over(s); s.stop(); s.start(); again = came_over(s); s.stop(); wrong += [] if first and again else [(wait, first, again)]
+    check("an import that is cut short is made again", not wrong, wrong)
+    in_small_disk("40m", "import-room")
+if "import-room" in only:
+    old, small = old_files(), work / "small"; seen = {}
+    for room in range(500, 6001, 250):
+        d = small / "data"; shutil.rmtree(d, True); shutil.copytree(old, d); (small / "fill").unlink(missing_ok=True); v = os.statvfs(small); (small / "fill").write_bytes(b"x" * max(v.f_bavail * v.f_frsize - room * 1024, 0))
+        s = Server("blood", "room", data=d, ready=0); s.spawn(); up = s.ready(6); empty = up and s.ask("GET", "/api/auth/status", timeout=3)[1].get("setupRequired"); s.stop(); (small / "fill").unlink(); s.start(10); ok = came_over(s); s.stop(); seen[room] = (bool(up), empty, ok)
+    check(f"with too little room it waits, and is whole once there is some ({sum(not x[0] for x in seen.values())} of {len(seen)} sizes were too little)", all(ok and not empty for _, empty, ok in seen.values()), seen); check("and some sizes were, some not", len({x[0] for x in seen.values()}) == 2, seen)
+
+if part("full"): in_small_disk("24m", "full-disk")
+if "full-disk" in only:
+    small = work / "small"
+    for killed in (False, True):
+        shutil.rmtree(small / "data", True); s = Server("blood", "full", data=small / "data").setup(); b = s.books; s.place(b[0], 1); s.place(b[1], 1); fill(small); last, codes = 1, []
+        for i in range(2, 60):
+            st = s.place(b[0], i)[0]; codes.append(st); last = i if st == 200 else last
+        reads = [s.ask("GET", p)[0] for p in ("/api/books", f"/api/books/{b[0]['id']}/progress", "/api/auth/me", "/api/profile/stats")]; check(f"a full disk refuses changes ({codes.count(200)} still fitted) and answers reads", set(codes) <= {200, 500} and 500 in codes and set(reads) == {200} and s.at(b[0]) == last, (set(codes), reads, s.at(b[0]), last))
+        if killed: end(s.handler()); time.sleep(.3); r = [s.ask("GET", p)[0] for p in ("/api/auth/me", "/api/books")]; check("also after the handler ended", r[0] == 200 and r[1] in (200, 503) and s.at(b[0]) == last, r)
+        (small / "filler").unlink(); r = [s.place(b[1], i)[0] for i in range(2, 8)]; check("with room again changes are stored at once", set(r) == {200} and s.at(b[1]) == 7 and s.ask("POST", "/api/library/rescan")[0] == 200 and len(s.ask("GET", "/api/books")[1]) == 4, r); s.stop(); check("and the database is sound", s.sql("PRAGMA integrity_check")[0][0] == "ok" and s.start() and s.at(b[1]) == 7); s.stop()
+
+if part("restore"):
+    s = Server("blood", "restore").setup(); b = s.books; s.place(b[0], 5); raw = s.ask("GET", "/api/admin/backup")[1]; one = raw["data"]["progress"][0]; raw["data"]["progress"] += [{**one, "bookId": f"x{i}", "progress": {**one["progress"], "bookId": f"x{i}"}} for i in range(6000)]; body = json.dumps(raw); shelf = s.data / "restore-backups"; lost, kept, codes, moved = [], 0, {}, 0
+    for turn in range(6):
+        acks, stop, had = [], [], set(shelf.iterdir()) if shelf.exists() else set()
+        def save(k):
+            i = 0
+            while not stop:
+                i += 1; n = f"{turn:04x}{k:04x}{i:024x}"; st = s.ask("POST", f"/api/books/{b[k]['id']}/clips", {"id": n, "startSeconds": 1, "endSeconds": 9})[0]; codes[st] = codes.get(st, 0) + 1
+                if st == 200: acks.append(n)
+                time.sleep(.003)
+        T = [threading.Thread(target=save, args=(k,)) for k in range(4)]; [t.start() for t in T]; time.sleep(.15); st = s.ask("POST", "/api/admin/backup", body)[0]; time.sleep(.05); stop.append(1); [t.join() for t in T]; assert st == 200, st
+        new = [p for p in shelf.iterdir() if p not in had]; copy = {(c.get("clip") or c)["id"] for c in json.loads(new[0].read_text())["data"]["clips"]}; now = {x[0] for x in s.sql("SELECT id FROM clips")}; lost += [a for a in acks if a not in copy and a not in now]; kept += len(acks)
+    check(f"what is saved during a restore is in the copy or in the data ({kept} clips, 6 restores)", not lost and set(codes) == {200} and kept > 50, (len(lost), codes)); check("the restored places are there", s.sql("SELECT count(*) FROM progress")[0][0] == 6001); s.stop()
+
+if part("twice") and not WINDOWS:
+    s = Server("blood", "twice").setup(); b = s.books; said = s.place(b[0], 0)[1]; at = wrong = 0; stop = time.time() + 12
+    while time.time() < stop:
+        at += 1; got = []; h = s.handler(); t = threading.Thread(target=lambda: got.append(s.place(b[0], at, baseUpdatedAt=said["updatedAt"], updatedAtMs=int(time.time() * 1000)))); t.start(); time.sleep(R.uniform(.0003, .0025)); end(h); t.join(); now = s.at(b[0]); wrong += got[0][0] != 200 or got[0][1].get("accepted") != (now == at); said = s.ask("GET", f"/api/books/{b[0]['id']}/progress")[1]
+    seconds = s.sql("SELECT sum(seconds) FROM activity")[0][0]; check(f"a report that is asked again after a crash is answered as it was stored ({at} crashes)", not wrong and seconds <= at, (wrong, seconds, at)); s.stop()
+    # A long history widens the moment between the two writes.
+    log = {"sessions": [{"id": f"s{i}", "userId": "other", "bookId": f"b{i % 50}", "startedAtMs": 1700000000000 + i * 1000, "endedAtMs": 1700000100000 + i * 1000, "listenedSeconds": 50.0, "startPositionSeconds": 0.0, "endPositionSeconds": 50.0, "client": "web", "tzOffsetMinutes": 0, "startedOn": "2023-11-14"} for i in range(40000)], "completions": [], "finishSeen": {}}
+    s.sql("INSERT INTO documents VALUES ('reading-history', ?) ON CONFLICT (name) DO UPDATE SET payload = excluded.payload", json.dumps(log)); s.start(); s.login()
+    def during(call, q, *a):
+        """Makes the call and ends the handler as soon as the database answers `q` otherwise than before."""
+        c = sqlite3.connect(f"file:{s.db}?mode=ro", uri=True, isolation_level=None); was = c.execute(q, a).fetchone(); got = []; h = s.handler(); t = threading.Thread(target=lambda: got.append(call())); t.start(); stop = time.time() + 10
+        while c.execute(q, a).fetchone() == was and time.time() < stop: pass
+        end(h); t.join(); c.close(); s.ready(); return got[0][0]
+    P, H = "SELECT updated_at FROM progress WHERE book_id = ?", "SELECT length(payload) FROM documents WHERE name = 'reading-history'"
+    s.place(b[1], 598); n = [s.finishes(b[1])]; r = [during(lambda: s.place(b[2], 598), P, b[2]["id"]), during(lambda: s.done(b[3], 598), P, b[3]["id"])]; n += [s.finishes(b[2]), s.finishes(b[3])]; check("coming to the end counts once, also when it crashes between the place and the finish", r == [200, 200] and n == [1, 1, 1], (r, n))
+    r = during(lambda: s.done(b[0], 300), H); check("a finish stored just before a crash counts once", r == 200 and s.finishes(b[0]) == 1, (r, s.finishes(b[0]))); s.stop()
+
+if part("held"):
+    s = Server("blood", "held").setup(); b = s.books; s.place(b[0], 1); o = sqlite3.connect(s.db, isolation_level=None) if not WINDOWS else None
+    if o:
+        o.execute("BEGIN IMMEDIATE"); r = []; w = []; last = time.time() + 7
+        def write(i):
+            while time.time() < last: t = time.time(); st = s.place(b[i], 5)[0]; w.append((time.time() - t, st))
+        def read():
+            while time.time() < last: t = time.time(); st = s.ask("GET", f"/api/books/{b[0]['id']}")[0]; r.append((time.time() - t, st)); time.sleep(.05)
+        T = [threading.Thread(target=write, args=(i,)) for i in range(4)] + [threading.Thread(target=read)]; [t.start() for t in T]; time.sleep(3.5); o.execute("ROLLBACK"); time.sleep(.5); early = [x for x in w if x[1] == 200]; o.execute("BEGIN IMMEDIATE"); [t.join() for t in T]; o.execute("ROLLBACK"); o.close()
+        check(f"while another program holds the database, a book opens in {max(r)[0]:.2f} s", max(r)[0] < 1 and {x[1] for x in r} == {200}, max(r)); check("four players waiting for it are stored when it lets go", len(early) >= 4, w[:6]); check(f"none waits longer than 5 s ({max(w)[0]:.1f})", max(w)[0] < 5.6, max(w)); check("and saving works after it", s.place(b[0], 9)[0] == 200)
+    s.stop()
+
+if part("sittings"):
+    def sat(s): return [round(x["listenedSeconds"]) for x in s.ask("GET", "/api/profile/sessions")[1]]
+    s = Server("blood", "sittings").setup(); b = s.books[0]; [s.place(b, x) for x in (0, 5, 10, 15)]; to = s.home / "moved"; s.ask("POST", "/api/library/migration", {"destination": str(to), "confirmed": True}); until(lambda: s.ask("GET", "/api/library/migration")[1]["state"] == "complete", 60); s.ready(); check("a sitting under way outlives a move of the library", sat(s) == [15], sat(s)); s.stop()
+    s = Server("blood", "cut").setup(); to = s.home / "moved"; shutil.copytree(s.lib / "B0", to / "B0"); (to / "B0").chmod(0o700); (to / "B1").mkdir(mode=0o700); (to / "B1" / ".operalibre-move-part").write_bytes(b"half"); [(s.lib / x).chmod(0o755) for x in ("B0", "B1")]
+    st = s.ask("POST", "/api/library/migration", {"destination": str(to), "confirmed": True}); until(lambda: s.ask("GET", "/api/library/migration")[1]["state"] in ("complete", "failed"), 60); s.ready(); modes = [oct((to / x).stat().st_mode & 0o777) for x in ("B0", "B1")]; check("a move that was cut short goes on", st[0] == 202 and sorted(p.name for p in to.rglob("*")) == sorted(p.name for p in s.lib.rglob("*")) and (WINDOWS or modes == ["0o755"] * 2), (st, modes, sorted(map(str, to.rglob("*"))))); s.stop()
+
+if part("accounts") and not WINDOWS:
+    s = Server("blood", "accounts").setup(); I = [x["id"] for x in s.books[:2]]; half = []; made = 0
+    for i in range(40):
+        got = []; h = s.handler(); t = threading.Thread(target=lambda: got.append(s.ask("POST", "/api/users", {"username": f"u{i}", "password": PW, "allowedBookIds": I})[0])); t.start(); time.sleep(R.uniform(.015, .06)); end(h); t.join(); n = s.sql("SELECT u.restricted, count(a.book_id) FROM users u LEFT JOIN book_access a ON a.user_id = u.id WHERE u.username = ? GROUP BY u.id", f"u{i}"); made += bool(n); half += [] if n in ([], [(1, 2)]) else [(i, n)]
+    check(f"an account comes with its books or not at all (40 crashes, {made} made)", not half and 0 < made < 40, (half, made)); s.stop()
+
+if part("starts"):
+    s = Server("blood", "starts").setup(); s.stop(); ids = s.data / "library-identities.json"; whole = ids.read_text(); j = json.loads(whole); [x.update(addedAt=99999999999) for x in j["books"]]; ids.write_text(json.dumps(j)); check("a book from the year 5138 does not keep the server from starting", s.start(10) and len(s.ask("GET", "/api/books")[1]) == 4 and "stopped" not in s.said(), s.said()[-300:]); s.stop(); ids.write_text(whole)
+    was = s.sql("SELECT payload FROM documents WHERE name = 'reading-history'"); s.sql("INSERT INTO documents VALUES ('reading-history', '{\"sess') ON CONFLICT (name) DO UPDATE SET payload = excluded.payload"); s.spawn()
+    try: code = s.p.wait(15)
+    except subprocess.TimeoutExpired: code = "still trying"
+    check("one that cannot start says so and gives up", code == 1 and "reading-history cannot be read" in s.said(), (code, s.said()[-300:])); s.stop()
+    for k in ("rust", "blood"):
+        s = Server(k, "nowhere", ready=0); s.lib.rename(s.home / "away"); s.spawn(); told = lambda: [s.ask("GET", "/api/health", timeout=3)[1].get(x) for x in ("ready", "catalogueError")]
+        first = until(lambda: told()[1], 15) and told(); (s.home / "away").rename(s.lib); check(f"{k} says that it cannot find the library, and finds it later", first == [False, True] and s.ready(60) and told() == [True, False], (first, told())); s.stop()
+    # What is left when a first start is ended at once: a journal, and nothing or an empty file beside it.
+    for k in ("rust", "blood"):
+        for db in (None, b""):
+            s = Server(k, "cut", ready=0); s.data.mkdir(exist_ok=True); (s.data / "operalibre.db-journal").write_bytes(bytes.fromhex("d9d505f920a163d7") + b"\0" * 1016); db is not None and (s.data / "operalibre.db").write_bytes(db)
+            check(f"{k} starts over after a first start that was cut short, with {'an empty' if db is not None else 'no'} database", s.start(20) and s.ask("GET", "/api/auth/status")[1].get("setupRequired") is True, s.said()[-300:]); s.stop()
+    bad_starts = []
+    for i in range(24):
+        s = Server("blood", "cut", ready=0); s.spawn(); time.sleep(i * .004); s.p.kill(); s.p.wait(); time.sleep(.3)
+        if not (s.start(20) and s.ask("GET", "/api/auth/status")[1].get("setupRequired")): bad_starts.append((i, s.said()[-200:]))
+        s.stop()
+    check("a first start may be ended at any moment", not bad_starts, bad_starts[:3])
+    if LINUX and shutil.which("strace"):
+        s = Server("blood", "synced", ready=0); t = s.home / "trace"; s.spawn((shutil.which("strace"), "-f", "-y", "-o", str(t), "-e", "trace=fsync,fdatasync,rename,renameat,renameat2")); s.ready(); s.setup(); lines = t.read_text().splitlines(); loose = []
+        for name in ("library-identities.json", "server-id"):
+            put = [i for i, l in enumerate(lines) if "rename" in l and f"/{name}\"" in l]; loose += [name] if not put or not any("sync(" in l and f"/.{name}." in l for l in lines[max(put[0] - 40, 0):put[0]]) or not any("fsync(" in l and l.split("<")[1].split(">")[0] == str(s.data) for l in lines[put[0]:put[0] + 40]) else []
+        check("what a power cut must not empty is on the disk before it takes its place", not loose, (loose, [l[:200] for l in lines if "server-id" in l or "identities" in l][:8])); [os.kill(k, signal.SIGTERM) for k in kids(s.p.pid)]; s.p.wait(30)  # Stopped, strace would leave the server running.
+print(f"\n{good} ok, {bad} failed"); sys.exit(bad > 0)

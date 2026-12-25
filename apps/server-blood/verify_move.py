@@ -51,6 +51,9 @@ same("nothing moving", "GET", M)
 for s in servers:
     (s.home / "file").write_text(""); (s.home / "link").symlink_to(s.home); (s.home / "full").mkdir(); (s.home / "full" / "stranger.txt").write_text("x"); (s.home / "links").mkdir(); (s.home / "links" / "l").symlink_to("/etc/passwd"); (s.home / "shut").mkdir(); (s.home / "shut").chmod(0o555)
 for n, d in (("relative", "x/y"), ("empty", ""), ("inside itself", "library/sub"), ("itself", "library"), ("around it", "."), ("in the data folder", "data/x"), ("the data folder", "data"), ("around the settings", "conf"), ("a file", "file"), ("a link", "link"), ("no parent", "a/b/c"), ("not empty", "full"), ("a link in it", "links"), ("up", "full/.."), ("shut", "shut/x"), ("a line break", "new\nline"), ("spaces at the end", "new "), ("fine", "new"), ("fine, with a slash", "new/")): same(f"{n}", "POST", M + "/validate", lambda s: {"destination": d if n in ("relative", "empty") else str(s.home) + ("/" + d if d != "." else "")}, cut=n == "shut")
+# Where letters of any case are the same, so are these folders. Moving the library onto itself would end in deleting it.
+if (B.home / "LIBRARY").exists():
+    for d in ("LIBRARY", "LIBRARY/sub", "DATA", "DATA/x"): got = [s.ask("POST", M + "/validate", {"destination": str(s.home / d)})[0] for s in servers]; check(f"{d} is seen for what it is", got == [400, 400], got)
 same("no destination", "POST", M + "/validate", {}); same("not confirmed", "POST", M, lambda s: {"destination": str(s.home / "new")}); same("a bad place", "POST", M, lambda s: {"destination": str(s.home / "full"), "confirmed": True})
 # A move, with the server in use.
 before = {s.kind: tree(s.lib) for s in servers}; odd = {}

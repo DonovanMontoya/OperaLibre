@@ -435,6 +435,13 @@ pub fn accepted(b: Shape, c: Checkpoint, previous: Option<Saved>, saved: Saved) 
     (saved.position == position && saved.book_position == place) || (!c.intentional_seek && !c.intentional_regression && within_drift(saved, position, place))
 }
 
+/// Whether `saved` is the place this report asks for.
+pub fn holds(b: Shape, c: Checkpoint, saved: Saved) -> bool {
+    let .Some(track) = b.part(c.track_id) else { return false }
+    let position = in_track(c.position_seconds, track.seconds)
+    saved.track_id == c.track_id && saved.position == position && saved.book_position == b.checked_place(c.track_id, position, c.book_position_seconds)
+}
+
 /// Seconds listened between two places: no more than the clock allows at double speed.
 pub fn listened(b: Shape, previous: Option<Saved>, saved: Saved, seek: bool) -> f64 {
     let .Some(old) = previous else { return 0.0 }

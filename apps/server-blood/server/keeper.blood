@@ -12,10 +12,14 @@ priv const HANDLER: str = "handle-requests"
 /// What the two processes below exit with when they cannot start and have said why. Windows ends a program from outside with
 /// an exit code as well, mostly 1, and such a one has to be started again.
 priv const NO_START: u8 = 103
+/// Tells a handler to leave the library alone. After this many that ended before they took a request, its scan is the
+/// likeliest cause, and a server without books can still be set right.
+priv const NO_SCAN: str = "without-library"
+priv const SCANS: u64 = 10
 /// A process that ran this long has recovered.
 priv const STEADY_NS: u64 = 60000000000
 
-pub enum Role { Keeper, Sender, Migrate(str), Export, Front, Handler { address: str, again: bool }, Version, Unknown }
+pub enum Role { Keeper, Sender, Migrate(str), Export, Front, Handler { address: str, again: bool, scans: bool }, Version, Unknown }
 
 pub fn role() -> Role needs { std.sys.Env } {
     let .Some(name) = std.sys.Env.arg(0) else { return .Keeper }
@@ -24,7 +28,7 @@ pub fn role() -> Role needs { std.sys.Env } {
     if name == "--version" { return .Version }
     if name == "--migrate-library" { if std.sys.Env.arg(1) is .Some(to) { if to.len() > 0 && std.sys.Env.arg(2) is .None { return .Migrate(to.clone()) } }; return .Unknown }
     if name == FRONT { return .Front }
-    if name == HANDLER { if std.sys.Env.arg(1) is .Some(address) { return .Handler { address: address.clone(), again: std.sys.Env.arg(2) is .Some(_) } } }
+    if name == HANDLER { if std.sys.Env.arg(1) is .Some(address) { return .Handler { address: address.clone(), again: std.sys.Env.arg(2) is .Some(_), scans: std.sys.Env.arg(2) != Option<str>.Some(NO_SCAN) } } }
     .Unknown
 }
 
@@ -119,15 +123,21 @@ pub fn keep_handler(address: str, setup: str, up: std.sync.Atomic<bool>, linked:
         failures = if linked.load(std.sync.Ordering.Acquire) { 0 } else { failures + 1 }
         std.sys.Stdio.eprintln("operalibre: the request handler stopped (${describe(ended)}); starting it again")
         pause(failures)
-        args = [HANDLER, address.clone(), "again"]
+        if failures == SCANS { std.sys.Stdio.eprintln("operalibre: starting without the library, since reading it may be what fails. Rescan it to try again.") }
+        args = [HANDLER, address.clone(), if failures >= SCANS { NO_SCAN.clone() } else { "again" }]
     }
 }
 
 /// Passes each stream a handler opens to the workers.
-pub fn accept_links(listener: std.os.Fd, word: str, up: std.sync.Atomic<bool>, linked: std.sync.Atomic<bool>) needs { Links, Gone, std.os.Libc, std.sys.Net, std.sys.Clock } fails { std.os.Errno } {
+pub fn accept_links(listener: std.os.Fd, word: str, up: std.sync.Atomic<bool>, linked: std.sync.Atomic<bool>) needs { Links, Gone, std.os.Libc, std.sys.Net, std.sys.Clock } {
     while !std.tasks.scope_cancelled() {
         let pid: i32 = 0
-        let .Some(fd) = move meet(listener, word, mut pid)? else { continue }
+        let fd = match move (try meet(listener, word, mut pid)) {
+            .Ok(.Some(fd)) => move fd,
+            .Ok(.None) => { continue },
+            // With no file left for it, or its caller gone again, this one is lost. The next must still be heard.
+            .Err(_) => { std.sys.Clock.sleep(std.time.millis(50)); continue },
+        }
         offer(Link { fd: move fd, pid })
         linked.store(true, std.sync.Ordering.Release)
         up.store(true, std.sync.Ordering.Release)

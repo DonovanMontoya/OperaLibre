@@ -76,9 +76,9 @@ pub fn put_progress(req: Req, user: User, book: Shelved) -> Answer needs { Store
     require_track(book, c.track_id)?
     let now = unix_millis()
     let (previous, saved, seconds) = Store.note_place(user.id, book.id, Played { shape: book.shape.clone(), change: .Report { shape: book.shape.clone(), checkpoint: c.clone(), now }, sought: c.intentional_seek, day: today(c.tz_offset_minutes) }, now / 1000)?
-    note_progress(user, book, c, previous, saved, seconds)
+    note_progress(user, book, c, previous, saved, seconds, req.again)
     let body = saved.json()
-    body = "${body[..body.len() - 1]},\"accepted\":${progress.accepted(book.shape, c, previous, saved)}}"
+    body = "${body[..body.len() - 1]},\"accepted\":${progress.accepted(book.shape, c, previous, saved) || (req.again && progress.holds(book.shape, c, saved))}}"
     json_answer(200, body, req)
 }
 
@@ -112,7 +112,7 @@ pub fn put_completion(req: Req, user: User, book: Shelved) -> Answer needs { Sto
     }
     let now = unix_millis()
     let (previous, saved) = Store.change_place(user.id, book.id, .Finish { shape: book.shape.clone(), update: u.clone(), now }, now / 1000)?
-    if u.track_id is .Some(_) && u.finished && !was_at_end(book, previous) { let _ = try note_finish(user, book, sane_offset(u.tz_offset_minutes)) }
+    if u.track_id is .Some(_) && u.finished && finishes_now(user, book, previous, req.again) { let _ = try note_finish(user, book, sane_offset(u.tz_offset_minutes)) }
     json_answer(200, book.shape.standing(saved).json(), req)
 }
 

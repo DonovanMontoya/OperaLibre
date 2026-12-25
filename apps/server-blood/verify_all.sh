@@ -10,6 +10,8 @@ run() { name=$1; shift; while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-3}" ]; do sle
 run unit blood test
 run accounts python3 -I verify_accounts.py "$1" "$O/server" "$O/accounts"
 run safety python3 -W ignore verify_safety.py "$1" "$O/server" "$O/safety"
+run hostile python3 -W ignore verify_hostile.py "$1" "$O/server" "$O/hostile"
+run storage python3 -W ignore verify_storage.py "$1" "$O/server" "$O/storage"
 run library python3 verify_library.py "$1" "$O/server" "$O/tags" "$O/library"
 run progress python3 verify_progress.py "$1" "$O/server" "$O/tags" "$O/progress"
 run admin python3 verify_admin.py "$1" "$O/server" "$O/admin"
@@ -58,5 +60,5 @@ if [ -x build/rustpeer/release/rustpeer ]; then
   alone giftstop python3 verify_gift_stop.py "$7" "$O/server" "$O/giftprobe" "$O/giftstop"
 else echo "build/rustpeer is missing: rtc and sending were not tested" | tee "$O/rtc.log" "$O/giftstop.log" > "$O/sending.log"; bad=1; fi
 alone move python3 verify_move.py "$1" "$O/server" "$O/move"
-for n in tags kept crash unit accounts safety admin history year files backup cue ebooks zips documents shelf agents audio packets delivery libation libro follow sync notes legacy export zones serving make updates switch service gifts rtc sending giftstop move https library progress media; do echo "== $n: $(grep -vE '^ *$' "$O/$n.log" | tail -1 | cut -c1-200)"; grep -A3 '^FAIL' "$O/$n.log" | cut -c1-500 | head -12; done
+for n in tags kept crash unit accounts safety hostile storage admin history year files backup cue ebooks zips documents shelf agents audio packets delivery libation libro follow sync notes legacy export zones serving make updates switch service gifts rtc sending giftstop move https library progress media; do echo "== $n: $(grep -vE '^ *$' "$O/$n.log" | tail -1 | cut -c1-200)"; grep -A3 '^FAIL' "$O/$n.log" | cut -c1-500 | head -12; done
 exit "${bad:-0}"

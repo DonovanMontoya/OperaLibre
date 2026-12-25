@@ -185,7 +185,7 @@ priv fn clip_name(s: str) -> str {
 }
 
 /// One clip as an AAC file, cut from the tracks it crosses.
-pub fn clip_audio(req: Req, root: str, user: User, book_id: str, b: Option<Shelved>, id: str, limits: FileLimits) -> Answer needs { Store, Packing, std.sys.Fs, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+pub fn clip_audio(req: Req, root: str, user: User, book_id: str, b: Option<Shelved>, id: str, limits: FileLimits) -> Answer needs { std.os.Libc, Store, Packing, std.sys.Fs, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
     let .Some(tools) = Packing.tools() else { fail stop_with(404, "This server cannot export clip audio because ffmpeg is not installed.") }
     let .Some(clip) = find_clip(user.id, id)? else { fail stop_with(404, "Clip not found") }
     if clip.book_id != book_id { fail stop_with(404, "Clip not found") }
@@ -414,7 +414,7 @@ priv fn packet_ask(req: Req) -> PacketAsk fails { Refused } {
     a
 }
 
-pub fn packet_stream(req: Req, root: str, user: User, book: str, track: str) -> Answer needs { Catalogue, Packing, std.sys.Fs } fails { Refused, StoreError } {
+pub fn packet_stream(req: Req, root: str, user: User, book: str, track: str) -> Answer needs { std.os.Libc, Catalogue, Packing, std.sys.Fs } fails { Refused, StoreError } {
     let a = packet_ask(req)?
     if !user.may_open(book) { fail stop_with(404, "Book not found") }
     let whole = a.op == "bootstrap"

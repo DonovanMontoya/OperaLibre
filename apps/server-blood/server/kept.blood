@@ -4,12 +4,26 @@ namespace operalibre
 
 priv linear struct Handy { begin: bsqlite.Statement, read: bsqlite.Statement, put: bsqlite.Statement, hear: bsqlite.Statement, commit: bsqlite.Statement }
 
-pub linear struct Desk { db: bsqlite.Database, handy: Option<Handy> }
+/// `lost` says that the database is closed and `db` only stands in its place.
+pub linear struct Desk { path: str, db: bsqlite.Database, handy: Option<Handy>, lost: bool }
 
-pub fn desk(move db: bsqlite.Database) -> Desk { Desk { db: move db, handy: .None } }
+pub fn desk(path: str, move db: bsqlite.Database) -> Desk { Desk { path: path.clone(), db: move db, handy: .None, lost: false } }
+
+/// After a write that the disk refused, bsqlite never uses that connection again. A new one goes on from what is stored.
+pub fn mended(mut d: Desk) needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !d.lost && !d.db.is_poisoned() { return }
+    match move std.mem.replace(mut d.handy, .None) { .Some(h) => let_go(move h, mut d.db), .None => () }
+    if !d.lost {
+        // Closed first, since Windows lets nobody else in before.
+        bsqlite.Database.close(move std.mem.replace(mut d.db, move bsqlite.Database.open_memory_rw()?))
+        d.lost = true
+    }
+    bsqlite.Database.close(move std.mem.replace(mut d.db, move connect(d.path)?))
+    d.lost = false
+}
 
 pub fn close_desk(move d: Desk) needs { std.sys.Fs } {
-    let Desk { db, handy } = move d
+    let Desk { db, handy, .. } = move d
     match move handy { .Some(h) => let_go(move h, mut db), .None => () }
     bsqlite.Database.close(move db)
 }
@@ -54,15 +68,16 @@ priv fn once(mut s: bsqlite.Statement, mut db: bsqlite.Database, values: Vec<bsq
 
 /// Saves a place in a transaction of its own. After any failure the statements are given up and made anew the next time, so none
 /// that stopped halfway is ever used again.
-pub fn place_in_transaction(mut d: Desk, user: str, book: str, change: progress.Change, played: Option<Played>, now: u64) -> (Option<progress.Saved>, progress.Saved, f64) needs { std.sys.Fs } fails { StoreError } {
-    let h = match move std.mem.replace(mut d.handy, .None) { .Some(h) => move h, .None => match move (try make_ready(mut d.db)) { .Ok(h) => move h, .Err(e) => fail failure(e) } }
+pub fn place_in_transaction(mut d: Desk, user: str, book: str, change: progress.Change, played: Option<Played>, now: u64) -> Try<(Option<progress.Saved>, progress.Saved, f64)> needs { std.sys.Fs } {
+    if (try mended(mut d)) is .Err(e) { return no_luck(e) }
+    let h = match move std.mem.replace(mut d.handy, .None) { .Some(h) => move h, .None => match move (try make_ready(mut d.db)) { .Ok(h) => move h, .Err(e) => return no_luck(e) } }
     try {
         let out = save_place(mut h, mut d.db, user, book, change, played, now)?
         keep_handy(mut d, move h)
-        out
+        .Done(out)
     } catch {
-        StoreError { message } => { start_over(move h, mut d.db); fail StoreError { message } },
-        e => { start_over(move h, mut d.db); fail failure(e) },
+        StoreError { message } => { start_over(move h, mut d.db); .Failed(message) },
+        e => { start_over(move h, mut d.db); no_luck(e) },
     }
 }
 

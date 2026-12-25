@@ -348,6 +348,8 @@ priv fn check_header(b: Backup) fails { Refused } {
     if b.format_version != 1 { fail stop_with(400, "This backup format is not supported.") }
     if b.library_identities.version > library.FORMAT { fail stop_with(400, "This backup uses a newer library identity format. Update this server before restoring it.") }
     if !(for u in b.data.users.users { if u.is_owner { break true } } else { false }) { fail stop_with(400, "The backup has no owner account and would lock the server administration page.") }
+    // Files are named after these.
+    for k in b.library_identities.books { if !is_plain_name(k.book_id) || (for t in k.tracks { if !is_plain_name(t.track_id) { break true } } else { false }) { fail broken("the backup contains an invalid book id") } }
 }
 
 /// What the JSON reader alone would let through. These are the same failures as a wrong shape.
@@ -375,7 +377,27 @@ pub fn import_backup(req: Req, data: str, caller: Caller) -> Answer needs { Volu
     let log = typed<history.Log>(b.data, "reading-history")? ?? history.Log { sessions: [], completions: [], finish_seen: Map.new() }
     let works = typed<history.Works>(b.data, "works")? ?? history.Works { works: [], suggestions: [] }
     let _ = typed<Map<str, Edits>>(b.data, "metadata-overrides")?
+    let _ = typed<LibRequests>(b.data, "libation-requests")?
+    let _ = typed<LibRecord>(b.data, "libation-refreshes")?
+    let _ = typed<Map<str, str>>(b.data, "users-avatars")?
+    let _ = typed<u64>(b.data, "users-permissions-version")?
 
+    let done = Catalogue.restore(b, Past { works, log: log.clone() }, caller.session)?
+    let name = done.copy
+    let retained = done.retained
+    let scanned = (try Catalogue.rescan()).is_ok()
+    let warning = if scanned { "" } else { ",\"warning\":\"Server data was restored, but the audiobook library could not be rescanned. Check that the library is available, then run Rescan library.\"" }
+    json_answer(200, "{\"restoredAt\":\"${rfc3339(unix_now())}\",\"safetyBackup\":\"$name\",\"accounts\":${b.data.users.users.len()},\"progressRecords\":${b.data.progress.len()},\"readingSessions\":${log.sessions.len()},\"completions\":${log.completions.len()},\"sessionRetained\":$retained$warning}", req)
+}
+
+/// The history in a backup.
+pub struct Past { works: history.Works, log: history.Log }
+
+/// The name of the copy made of what was there before, and whether whoever restored is still signed in.
+pub struct Restored { copy: str, retained: bool }
+
+/// Puts a backup in the place of everything stored. Whoever calls this keeps all other changes waiting.
+pub fn take_over_backup(data: str, b: Backup, past: Past, session: str) -> Restored needs { Store, History, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
     // What is there now is kept beside the database, whatever happens next.
     let before = build_backup(data)?
     let suffix = ""
@@ -384,28 +406,22 @@ pub fn import_backup(req: Req, data: str, caller: Caller) -> Answer needs { Volu
     let shelf = "$data/restore-backups"
     try {
         if !std.sys.Fs.exists(shelf)? { std.sys.Fs.create_dir_mode(shelf, 448)? }
-        std.sys.Fs.write_atomic("$shelf/$name", printed(before)?)?
+        std.sys.Fs.write_durable("$shelf/$name", printed(before)?, .Stable)?
     } catch { std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" }, _ => ? }
 
     // Only the session doing this stays signed in, and only if its account is in the backup.
     let kept: Map<str, BackupSession> = Map.new()
-    if before.data.sessions.get_cloned(caller.session) is .Some(s) { if (for u in b.data.users.users { if u.id == s.user_id { break true } } else { false }) { kept.insert(caller.session.clone(), s) } }
-    let retained = kept.len() > 0
+    if before.data.sessions.get_cloned(session) is .Some(s) { if (for u in b.data.users.users { if u.id == s.user_id { break true } } else { false }) { kept.insert(session.clone(), s) } }
     let steps = replace_all(b.data, kept, false)?
     let undo = replace_all(before.data, before.data.sessions, true)?
-    match Catalogue.replace(steps, undo, std.json.encode(b.library_identities), works, log) {
-        .Done => (),
-        .Unchanged(why) => fail broken(why),
-        .Undone => fail stop_with(500, "Could not restore the library identity index; the database was returned to its previous state."),
-        .Stuck => fail stop_with(500, "Could not restore the library identity index, and automatic database rollback also failed. Use $name from the restore-backups directory."),
+    let (old_works, old_log) = (History.works(), History.with_open())
+    if (try History.replace(steps, past.works, past.log)) is .Err(e) { fail broken(e.message) }
+    if (try std.sys.Fs.write_durable("$data/library-identities.json", std.json.encode(b.library_identities), .Stable)) is .Err(_) {
+        if (try History.replace(undo, old_works, old_log)) is .Err(_) { fail stop_with(500, "Could not restore the library identity index, and automatic database rollback also failed. Use $name from the restore-backups directory.") }
+        fail stop_with(500, "Could not restore the library identity index; the database was returned to its previous state.")
     }
-    let scanned = (try Catalogue.rescan()).is_ok()
-    let warning = if scanned { "" } else { ",\"warning\":\"Server data was restored, but the audiobook library could not be rescanned. Check that the library is available, then run Rescan library.\"" }
-    json_answer(200, "{\"restoredAt\":\"${rfc3339(unix_now())}\",\"safetyBackup\":\"$name\",\"accounts\":${b.data.users.users.len()},\"progressRecords\":${b.data.progress.len()},\"readingSessions\":${log.sessions.len()},\"completions\":${log.completions.len()},\"sessionRetained\":$retained$warning}", req)
+    Restored { copy: name, retained: kept.len() > 0 }
 }
-
-/// How replacing everything went.
-pub enum Replaced { Done, Unchanged(str), Undone, Stuck }
 
 /// Deletes a book's files. Everything listeners have on it stays, for if it comes back.
 pub fn delete_book(req: Req, root: str, me: User, id: str) -> Answer needs { VolumeSys, Store, History, Catalogue, std.sys.Fs } fails { Refused, StoreError } {
@@ -422,6 +438,8 @@ pub fn delete_book(req: Req, root: str, me: User, id: str) -> Answer needs { Vol
         }
         let real = whole_path(path)?
         if real == base || !lies_in(real, base) { fail stop_with(403, "The book path is outside the managed library.") }
+        // A link has come in its place since the scan, and leads to another book.
+        if real != path { fail stop_with(409, "This book's folder has changed. Rescan the library and try again.") }
         let kind = std.sys.Fs.stat(real)?.kind
         let gone = if kind == std.sys.FileKind.Dir { try remove_folder(real) } else if kind == std.sys.FileKind.File { try std.sys.Fs.remove(real) } else { fail stop_with(400, "The downloaded book is not a regular file or folder.") }
         // Even a removal that failed half way must stop the book being shown as whole.

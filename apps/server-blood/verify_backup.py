@@ -90,6 +90,11 @@ def both(n, m, p, b=None):
     o = [(lambda a: (a[0], f(a[1]) if isinstance(a[1], list) else a[1]))(s.ask(m, p, b)) for s in servers]; g = gap(o[0][1], o[1][1]); check(f"{n} ({o[0][0]})", o[0][0] == o[1][0] and not g and where(R) == where(B), (o[0][0], o[1][0], g[:4], where(R) ^ where(B)))
 at = {v: q for q, v in folder.items()}
 both("delete a folder that holds another book", "DELETE", f"/api/books/{at['Nest/a.mp3']}/download"); both("delete a missing book", "DELETE", "/api/books/nope/download")
+# A link that came in a book's place since the scan leads to another book. The Rust server deletes that one.
+one, away, two = B.lib / "One", B.home / "One", B.lib / "Two"; one.rename(away); was = where(B)
+if os.name == "nt": import _winapi; _winapi.CreateJunction(str(two), str(one))
+else: one.symlink_to(two)
+got = B.ask("DELETE", f"/api/books/{at['One/a.mp3']}/download"); (os.rmdir if os.name == "nt" else os.unlink)(one); check("a book whose folder became a link is not deleted, and neither is where it leads", got[0] == 409 and where(B) == was, (got, was ^ where(B))); away.rename(one)
 keep = [s.ask("GET", f"/api/books/{at['One/a.mp3']}/progress")[1] for s in servers]
 both("delete a folder", "DELETE", f"/api/books/{at['One/a.mp3']}/download"); both("delete a single file", "DELETE", f"/api/books/{at['Solo.mp3']}/download"); both("delete the inner book", "DELETE", f"/api/books/{at['Nest/Inner/a.mp3']}/download"); check("the files are gone", where(B) == {"Two", "Two/a.mp3", "Nest", "Nest/a.mp3"}, where(B))
 for s in servers: (s.lib / "Back").mkdir(); (s.lib / "Back" / "a.mp3").write_bytes(audio + b"One")

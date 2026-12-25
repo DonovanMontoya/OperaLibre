@@ -72,7 +72,7 @@ def wrapped(script, at, name=None):
 
 
 # R is the Rust server, B the Blood one, T the folder with tagged files and O a folder of its own, which comes last if it is not named.
-SUITES = {**{n: "RB" for n in "accounts safety admin history year files backup cue ebooks zips shelf agents audio packets delivery export legacy sync libation move".split()},
+SUITES = {**{n: "RB" for n in "accounts safety hostile storage admin history year files backup cue ebooks zips shelf agents audio packets delivery export legacy sync libation move".split()},
           "library": "RBT", "progress": "RBT", "crash": "BT", "media": "B"}
 # These need a Rust server with the patches in `reference/`, which reach a stand-in instead of a service.
 PATCHED = {"libro": "RB", "notes": "RB", "make": "RBO8R"}
