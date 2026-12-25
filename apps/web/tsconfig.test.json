@@ -4,5 +4,5 @@
     "lib": ["DOM", "DOM.Iterable", "ES2024"],
     "types": ["node"]
   },
-  "include": ["src/vite-env.d.ts", "test/*.test.ts"]
+  "include": ["src/vite-env.d.ts", "test/*.test.ts", "test/tear/*.tear.ts"]
 }
