@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The library and player do less work in the background. The server can read its database while it is saving, looks up books faster, and keeps read-along timing maps ready instead of reading them again each time. The web app's first download is about 7% smaller, and the book list in Administration loads small covers as you need them. ([#703](https://github.com/DonovanMontoya/OperaLibre/pull/703))
+- EPUBs open in a new built-in reader. It turns pages in the right direction for right-to-left and vertical books, scales fixed-layout pages to fit the screen, shows pages that are a single image, and returns to your saved place. An offline book over the size limits shows a message that says so. ([#705](https://github.com/DonovanMontoya/OperaLibre/pull/705))
+- The server limits how much of a companion PDF it processes when it checks what the file is. It is also better at telling the book itself from an extra, so a long track list or booklet beside a long audiobook goes under Extras. ([#705](https://github.com/DonovanMontoya/OperaLibre/pull/705))
+- A book's page shows its cover right away, using the small one from the shelf or the copy saved on your device until the large one loads. The rating buttons on a finished book also appear at once. ([#718](https://github.com/DonovanMontoya/OperaLibre/pull/718))
+- The iOS app replaces its thin italic type. Titles and large numbers are upright and heavier, lists, buttons, labels, and settings use the iOS system font, and the launch screen matches. ([#719](https://github.com/DonovanMontoya/OperaLibre/pull/719))
+- In the web player, the pop-out button is now an icon in the top right corner of the Now Playing card. The row under the playback controls holds only the listening tools. ([#723](https://github.com/DonovanMontoya/OperaLibre/pull/723))
+
+### Fixed
+
+- Rewinding or restarting a book is kept when the device's local storage is full, including when you switch between CarPlay and the phone or rewind while offline. ([#721](https://github.com/DonovanMontoya/OperaLibre/pull/721), [#725](https://github.com/DonovanMontoya/OperaLibre/pull/725))
+- When the iOS app cannot load a track, the book stays on that track at your saved place instead of moving to the next one. Play tries the track again, skipping or seeking from the lock screen works on that track, and a second error no longer appears when the queue runs out. ([#724](https://github.com/DonovanMontoya/OperaLibre/pull/724))
+- On an iPhone or iPad held sideways, the Wrapped card on the Ledger page shows at full height. On an open iPhone Duo, opening a book from the Shelf in grid view keeps the letter headings above the covers. ([#714](https://github.com/DonovanMontoya/OperaLibre/pull/714))
+- On narrow phones, the sort menu shows its full value and Restart no longer loses its first letter in the Android player. In Folio on short phones, the next pieces stay inside their box. ([#714](https://github.com/DonovanMontoya/OperaLibre/pull/714))
+- While the web library first loads, the player says "Loading library…" instead of "An empty shelf". The headings in the web account menu match, Display has its arrow, and library search no longer shows a second clear icon in some WebKit browsers. ([#714](https://github.com/DonovanMontoya/OperaLibre/pull/714))
+- The read-along add-on uses parse5 8.1.1, which fixes a security advisory (GHSA-wp8c-jm64-5g84), and domutils 4.1.2, which fixes six more. ([#713](https://github.com/DonovanMontoya/OperaLibre/pull/713), [#716](https://github.com/DonovanMontoya/OperaLibre/pull/716))
+
 ## [0.5.9] - 2026-12-17
 
 ### Added
