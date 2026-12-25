@@ -39,16 +39,20 @@ jobs:
           blood pkg fetch
           mkdir "$RUNNER_TEMP/ir"
           for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc; do
-            # Every Mac that runs macOS 15 has AVX2, and ARM needs no second build.
+            blood build recognizer --release --emit ir --target $target -o "$RUNNER_TEMP/ir/$target-quick"
+            # Every Mac that runs macOS 15 has AVX2 or the dot product.
             case $target in *apple*) ;; *) BLOOD_CPU=generic blood build recognizer --release --emit ir --target $target -o "$RUNNER_TEMP/ir/$target-any" ;; esac
-            case $target in aarch64-unknown*) ;; *) blood build recognizer --release --emit ir --target $target -o "$RUNNER_TEMP/ir/$target-avx2" ;; esac
           done
       - name: Hear the recordings
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg clang lld
           bash addons/readalong-sync-blood/tools/make_audio.sh "$RUNNER_TEMP/sounds"
-          python3 script/ci/link_blood.py "$RUNNER_TEMP/ir/x86_64-unknown-linux-gnu-avx2" "$RUNNER_TEMP/recognizer"
-          python3 -u addons/readalong-sync-blood/tools/verify_elsewhere.py "$RUNNER_TEMP/recognizer" "$RUNNER_TEMP/sounds" "$RUNNER_TEMP/models" "$RUNNER_TEMP/sounds/answers.json" --write
+          for b in quick any; do
+            mkdir "$RUNNER_TEMP/$b"
+            python3 script/ci/link_blood.py "$RUNNER_TEMP/ir/x86_64-unknown-linux-gnu-$b" "$RUNNER_TEMP/$b/recognizer"
+            python3 -u addons/readalong-sync-blood/tools/verify_elsewhere.py "$RUNNER_TEMP/$b/recognizer" "$RUNNER_TEMP/sounds" "$RUNNER_TEMP/models" "$RUNNER_TEMP/sounds/answers-$b.json" --write
+          done
+          python3 -u addons/readalong-sync-blood/tools/verify_elsewhere.py "$RUNNER_TEMP/any/recognizer" "$RUNNER_TEMP/sounds" "$RUNNER_TEMP/models" "$RUNNER_TEMP/sounds/answers-quick.json" --alike
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: readalong-parts
@@ -66,11 +70,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: linux-x64, runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu, builds: "any avx2", ending: "" }
-          - { platform: linux-arm64, runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, builds: "any", ending: "" }
-          - { platform: macos-arm64, runner: macos-15, target: aarch64-apple-darwin, builds: "avx2", ending: "" }
-          - { platform: macos-x64, runner: macos-15-intel, target: x86_64-apple-darwin, builds: "avx2", ending: "" }
-          - { platform: windows-x64, runner: windows-latest, target: x86_64-pc-windows-msvc, builds: "any avx2", ending: ".exe" }
+          - { platform: linux-x64, runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu, builds: "any quick", ending: "" }
+          - { platform: linux-arm64, runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, builds: "any quick", ending: "" }
+          - { platform: macos-arm64, runner: macos-15, target: aarch64-apple-darwin, builds: "quick", ending: "" }
+          - { platform: macos-x64, runner: macos-15-intel, target: x86_64-apple-darwin, builds: "quick", ending: "" }
+          - { platform: windows-x64, runner: windows-latest, target: x86_64-pc-windows-msvc, builds: "any quick", ending: ".exe" }
     defaults:
       run:
         shell: bash
@@ -116,14 +120,25 @@ jobs:
         run: |
           for b in ${{ matrix.builds }}; do
             echo "== $b"
-            python -u addons/readalong-sync-blood/tools/verify_elsewhere.py "$RUNNER_TEMP/$b/recognizer${{ matrix.ending }}" "$RUNNER_TEMP/parts/sounds" "$RUNNER_TEMP/models" "$RUNNER_TEMP/parts/sounds/answers.json"
+            # Without AVX2 the numbers round in another way, on ARM they never do.
+            case "$b ${{ matrix.platform }}" in "any "*-x64) answers=answers-any.json ;; *) answers=answers-quick.json ;; esac
+            python -u addons/readalong-sync-blood/tools/verify_elsewhere.py "$RUNNER_TEMP/$b/recognizer${{ matrix.ending }}" "$RUNNER_TEMP/parts/sounds" "$RUNNER_TEMP/models" "$RUNNER_TEMP/parts/sounds/$answers"
           done
       - name: Package
         run: |
           quick=()
           program="$RUNNER_TEMP/any/recognizer${{ matrix.ending }}"
-          case "${{ matrix.builds }}" in "any avx2") quick=(--quick "$RUNNER_TEMP/avx2/recognizer${{ matrix.ending }}") ;; avx2) program="$RUNNER_TEMP/avx2/recognizer${{ matrix.ending }}" ;; esac
+          case "${{ matrix.builds }}" in "any quick") quick=(--quick "$RUNNER_TEMP/quick/recognizer${{ matrix.ending }}") ;; quick) program="$RUNNER_TEMP/quick/recognizer${{ matrix.ending }}" ;; esac
           python addons/readalong-sync-blood/tools/package_addon.py --program "$program" "${quick[@]}" --ffmpeg "$RUNNER_TEMP/tools" --license LICENSE.md --version 2.0.0 --platform ${{ matrix.platform }} --output "$RUNNER_TEMP/package" --models "$RUNNER_TEMP/models" --archive "$RUNNER_TEMP/package.zip"
           cat "$RUNNER_TEMP/package/ADDON.json"
           # As it is installed: the first program finds the quick one, the model and the ffmpeg beside itself.
-          python -u addons/readalong-sync-blood/tools/verify_elsewhere.py "$RUNNER_TEMP/package/recognizer${{ matrix.ending }}" "$RUNNER_TEMP/parts/sounds" "$RUNNER_TEMP/models" "$RUNNER_TEMP/parts/sounds/answers.json" | grep "times as fast\|differ\|FAIL\|failed"
+          python -u addons/readalong-sync-blood/tools/verify_elsewhere.py "$RUNNER_TEMP/package/recognizer${{ matrix.ending }}" "$RUNNER_TEMP/parts/sounds" "$RUNNER_TEMP/models" "$RUNNER_TEMP/parts/sounds/answers-quick.json" | grep "times as fast\|differ\|FAIL\|failed"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+      - name: Race with today's add-on
+        # For the numbers only; what they say depends on the machine that day.
+        continue-on-error: true
+        run: |
+          npm ci --prefix addons/readalong-sync
+          python -u addons/readalong-sync-blood/tools/race.py "$RUNNER_TEMP/parts/sounds" "$RUNNER_TEMP/models" 2 "$RUNNER_TEMP/package/recognizer${{ matrix.ending }}" addons/readalong-sync/recognize.mjs

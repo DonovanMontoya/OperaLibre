@@ -12,6 +12,9 @@ said = [l.partition(": ") for l in (folder / "MANIFEST.txt").read_text().splitli
 flags = shlex.split(of("cflags")[0]); own = shlex.split((of("native-cflags") or [""])[0])
 target = [f for f in flags if f.startswith("--target=")]
 INTEL_MAC = any("=x86_64-apple" in t for t in target)
+# A build for any PC may not use the instruction that multiplies and adds in one step. LLVM then asks C's library for every
+# single number, which made the speech recogniser five times as slow. Two steps round once more and are one instruction each.
+TWO_STEPS = any("=x86_64" in t for t in target) and not any(f.startswith("-march=") for f in flags)
 # For Intel Macs LLVM can't write a table that points into another part ("unsupported relocation with subtraction
 # expression"), so there the linker makes one part of them all before it compiles them.
 WHOLE = ["-flto=full"] if INTEL_MAC else []
@@ -31,6 +34,8 @@ def one(f, how):
     if INTEL_MAC and f.suffix == ".ll":
         # Under these names an Intel Mac keeps what they were before 2007, with another layout. Apple's headers ask for these.
         text = re.sub(r"@(stat|lstat|fstat|fstatat)\(", r'@"\1$INODE64"(', f.read_text(encoding="utf-8")); f = work / f.name; f.write_text(text, encoding="utf-8")
+    if TWO_STEPS and f.suffix == ".ll" and "@llvm.fma.v8f32" in (text := f.read_text(encoding="utf-8")):
+        f = work / f.name; f.write_text(text.replace("@llvm.fma.v8f32", "@llvm.fmuladd.v8f32"), encoding="utf-8")
     subprocess.run([CC, "-c", *how, str(f), "-o", str(o)], check=True)
     return o.as_posix()
 

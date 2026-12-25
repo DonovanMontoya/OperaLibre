@@ -25,17 +25,19 @@ pub shareable extern service Host {
 
 priv const LIMIT: str = "BLOOD_THREADS"
 
-/// Where the package has a second build of this program beside it, for processors with AVX2. The products of matrices take a
-/// seventh of the time with it. ARM has nothing of the kind: one build does for all there.
-priv const QUICK: str = "recognizer-avx2"
+/// Where the package has a second build of this program beside it, for processors that can do more: AVX2 on x64, which halves the
+/// time, or the dot product of bytes on ARM.
+priv const QUICK: str = "recognizer-quick"
 
-/// Whether this processor can run that: all of what compilers call `x86-64-v3`.
+/// Whether this processor can run that: all of what compilers call `x86-64-v3`, or `armv8.2-a+dotprod+lse`.
 priv fn is_quick() -> bool needs { Host, std.sys.Fs } {
     if std.os.target() is .Windows { return Host.IsProcessorFeaturePresent(40) != 0 }
     if std.os.target() is .Linux {
-        for line in text_at("/proc/cpuinfo").split("\n") { if after(line, "flags") is .Some(rest) {
+        let arm = std.os.host_cpu() is .Aarch64
+        let needed: Vec<str> = if arm { ["asimddp", "asimdrdm", "atomics", "crc32"] } else { ["avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "abm"] }
+        for line in text_at("/proc/cpuinfo").split("\n") { if after(line, if arm { "Features" } else { "flags" }) is .Some(rest) {
             let has = rest.split(" ")
-            return for f in ["avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "abm"] { if !has.contains(f) { break false } } else { true }
+            return for f in needed { if !has.contains(f) { break false } } else { true }
         } }
     }
     false

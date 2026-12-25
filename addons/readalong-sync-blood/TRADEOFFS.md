@@ -91,8 +91,8 @@ are unsure, at worst 43 of 66 words the same in French; over 18 runs both find 3
 
 ## Where the reference is still better
 
-- **On x64 without AVX2** this program takes seven times as long as with it, about 33 s for 222 s of speech on this laptop. The package has two
-  builds for that and starts the right one. ONNX Runtime has code for such processors.
+- **On x64 without AVX2** this program takes twice as long as with it (29 times as fast as speech instead of 57 on this laptop; until 2026-12-25 it
+  was 8). The package has two builds and starts the right one. ONNX Runtime has code of its own for such processors, and nobody has compared the two on one.
 - It can use a graphics card. Whisper `small` was never tried here.
 
 ## Other systems
