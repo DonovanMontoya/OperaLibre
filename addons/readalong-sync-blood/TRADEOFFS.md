@@ -71,6 +71,10 @@ Other languages, 59 volunteers of LibriVox reading German, Spanish, French, Poli
 | Words off by more than 1 s | 0.4% | 0.6% |
 | Three minutes of sound | 10 to 12 s, 0.3 GB | 3 to 5 s, 0.4 GB |
 
+150 random cases (2026-12-25): pieces of 3 to 90 s of those readings and of the English ones, with up to three things done to the sound or the text: noise, a
+very quiet or clipped recording, silence, foreign speech, unread or missing text, everything twice, typing errors, emoji, other file formats. Of the words whose time is known this program
+puts 10,039 of 10,406 within half a second, echogarden 7,917. It does clearly better in 59 cases and worse in 6. Neither crashed.
+
 Those languages are still spelled from their letters. This program is the slower one there: it has to hear the words first, and echogarden does not.
 
 ## Whisper and the language
@@ -94,7 +98,8 @@ are unsure, at worst 43 of 66 words the same in French; over 18 runs both find 3
 - **Lining up hears the recording again only when it has to.** `serve` leaves the words of its last six sounds in the server's scratch folder,
   with a hash for each tenth of a second. `align` takes them only when every tenth is the same, and otherwise listens itself. That
   works with the small model only. A 386 s chapter: 11.7 s instead of 19.8, with today's add-on 61 s, one run each.
-- A text that nobody reads, and silence, give an empty timeline. echogarden spreads the text over the sound.
+- Silence, and a text far too long or too short for the speech, give an empty timeline. echogarden spreads the text over the sound. Another text of the right
+  length is spread here too, except in English: it cannot be told from a language that Whisper hears badly.
 - An opening quote belongs to its own sentence, and "St." or "No. 7" do not end one.
 
 - **The text network adds exactly.** The reference clips some sums at 16 bits on processors without VNNI. A word's time
@@ -105,6 +110,7 @@ are unsure, at worst 43 of 66 words the same in French; over 18 runs both find 3
 
 - It runs on processors without AVX2, on ARM, on Macs and on Windows. This program needs Linux on x64 with AVX2.
 - It can use a graphics card. Whisper `small` was never tried here.
+- Hindi and Persian, which Whisper `base` hardly understands: there the sentences lie several seconds off, with echogarden mostly within two.
 
 ## Not tested well, or not at all
 
@@ -125,7 +131,7 @@ are unsure, at worst 43 of 66 words the same in French; over 18 runs both find 3
 | Installed | 219 MB | 825 MB |
 
 - Every model is pinned by size and SHA-256, Whisper too, by the hashes whisper.cpp's authors publish. Today's add-on fetches Whisper
-  without checking it. `verify_fetch.py` tries 66 things with made-up servers.
+  without checking it. `verify_fetch.py` tries about 70 things with made-up servers.
 - The small model and Whisper `tiny` were also fetched from the real addresses (2026-12-23). That showed what the made-up
   server had not: the real archive names its files differently, and nothing came out of it. Of the 0.6B model only the
   published hashes were compared.

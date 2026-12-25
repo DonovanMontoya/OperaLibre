@@ -38,3 +38,14 @@ test "numbers as they are read" {
     assert said("Mr.") == "mister" && said("don't") == "dont" && said("O'Brien") == "obrien" && said("...") == ""
     assert said("99999999999999999999999") .starts_with("nine nine") && said("007") == "zero zero seven" && said("0") == "zero"
 }
+
+test "scripts without spaces are taken sign by sign, on both sides alike" {
+    // A vowel written before its letter, and the tones and vowels on it, stay with the letter.
+    assert words_in("เมื่อคุณโทร") == "เมื่|อ|คุ|ณ|โท|ร"
+    assert said("เมื่อคุณ") == "เมื อ คุ ณ"
+    assert said("海外のギャ") == "海 外 の ギ ャ" && said("30分ほど") == "thirty 分 ほ ど" && said("亚马逊abc河") == "亚 马 逊 abc 河"
+    // What only looks like the end of a word is none.
+    assert words_in("वैज्ञानिकों का") == "वैज्ञानिकों|का" && words_in("زمین‌های چوگان") == "زمین‌های|چوگان" && words_in("நான் வந்தேன்") == "நான்|வந்தேன்"
+}
+
+test "letters are counted, not bytes" { assert letters_in("house") == 5 && letters_in("домик") == 5 && letters_in("大学") == 4 && letters_in("की") == 2 && letters_in("") == 0 }

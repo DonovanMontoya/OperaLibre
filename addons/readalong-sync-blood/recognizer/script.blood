@@ -26,14 +26,46 @@ priv const SHORT_BEFORE_NUMBER: [str; 4] = ["no", "nos", "p", "art"]
 priv fn sign(c: u32) -> std.text.Char { std.text.Char.check(c) ?? std.text.Char(32u32) }
 
 priv fn is_digit(c: u32) -> bool { c >= 48u32 && c <= 57u32 }
-priv fn is_mark(c: u32) -> bool { (c >= 0x300u32 && c <= 0x36fu32) || (c >= 0x64bu32 && c <= 0x65fu32) || (c >= 0x591u32 && c <= 0x5c7u32) || (c >= 0x93cu32 && c <= 0x94du32) || c == 0x200du32 }
+/// A sign that only changes the letter before it, and the two that join letters without being seen.
+priv fn is_mark(c: u32) -> bool {
+    (c >= 0x300u32 && c <= 0x36fu32) || (c >= 0x64bu32 && c <= 0x65fu32) || (c >= 0x591u32 && c <= 0x5c7u32) || c == 0x200cu32 || c == 0x200du32
+        // Of the scripts of India the dot below and the one that takes the vowel away.
+        || (c >= 0x900u32 && c <= 0xd7fu32 && (c & 0x7fu32 == 0x3cu32 || c & 0x7fu32 == 0x4du32)) || c == 0xdcau32
+        // Tones of Thai and Lao, and what is written below in Khmer and Burmese.
+        || (c >= 0xe47u32 && c <= 0xe4eu32) || (c >= 0xec8u32 && c <= 0xeceu32) || (c >= 0x17c6u32 && c <= 0x17d3u32) || (c >= 0x1036u32 && c <= 0x103au32)
+}
 priv fn is_letter(c: u32) -> bool { std.text.is_alphabetic(sign(c)) || is_mark(c) }
 priv fn is_wordy(c: u32) -> bool { std.text.is_alphanumeric(sign(c)) || is_mark(c) || c == 95u32 }
 priv fn is_apostrophe(c: u32) -> bool { c == 39u32 || c == 0x2019u32 || c == 0x2018u32 }
 priv fn is_money(c: u32) -> bool { c == 36u32 || c == 0xa3u32 || c == 0xa5u32 || c == 0xa2u32 || (c >= 0x20a0u32 && c <= 0x20bfu32) }
 priv fn is_capital(c: u32) -> bool { std.text.lower_char(sign(c)) != c }
-/// Scripts written without spaces: every sign is a word of its own.
-pub fn stands_alone(c: u32) -> bool { (c >= 0x3040u32 && c <= 0x30ffu32) || (c >= 0x3400u32 && c <= 0x9fffu32) || (c >= 0xf900u32 && c <= 0xfaffu32) || (c >= 0x20000u32 && c <= 0x3ffffu32) }
+/// Chinese signs, one for a whole syllable, and Japanese ones for a short syllable.
+priv fn is_chinese(c: u32) -> bool { (c >= 0x3400u32 && c <= 0x9fffu32) || (c >= 0xf900u32 && c <= 0xfaffu32) || (c >= 0x20000u32 && c <= 0x3ffffu32) }
+priv fn is_kana(c: u32) -> bool { c >= 0x3040u32 && c <= 0x30ffu32 }
+/// A vowel of Thai or Lao that is written before the letter it follows.
+priv fn leads(c: u32) -> bool { (c >= 0xe40u32 && c <= 0xe44u32) || (c >= 0xec0u32 && c <= 0xec4u32) }
+/// A vowel of Thai, Lao, Khmer or Burmese that belongs to the letter before it.
+priv fn trails(c: u32) -> bool {
+    (c >= 0xe30u32 && c <= 0xe3au32) || c == 0xe45u32 || (c >= 0xeb0u32 && c <= 0xebcu32) || (c >= 0x17b4u32 && c <= 0x17d3u32) || (c >= 0x102bu32 && c <= 0x103eu32) || (c >= 0x1056u32 && c <= 0x1059u32)
+}
+/// Scripts written without spaces: every sign is a word of its own, together with the vowels around it.
+pub fn stands_alone(c: u32) -> bool {
+    is_chinese(c) || is_kana(c) || (((c >= 0xe01u32 && c <= 0xe46u32) || (c >= 0xe81u32 && c <= 0xec6u32) || (c >= 0x1780u32 && c <= 0x17b3u32) || (c >= 0x1000u32 && c <= 0x103fu32) || (c >= 0x1050u32 && c <= 0x108fu32)) && !trails(c))
+}
+/// Where the sign that starts at `from` ends.
+priv fn sign_end(t: [u32], from: u64) -> u64 {
+    let i = from
+    while leads(at(t, i)) { i = i + 1 }
+    if stands_alone(at(t, i)) || i == from { i = i + 1 }
+    while trails(at(t, i)) || is_mark(at(t, i)) {
+        // These two put the next letter below this one.
+        if (t[i] == 0x17d2u32 || t[i] == 0x1039u32) && stands_alone(at(t, i + 1)) { i = i + 1 }
+        i = i + 1
+    }
+    i
+}
+/// How long a word takes to say, in letters. A sign for a syllable takes as long as two.
+pub fn letters_in(word: str) -> u64 { let n: u64 = 0; for c0 in word.chars() { let c: u32 = c0; n = n + (if is_chinese(c) || (c >= 0xac00u32 && c <= 0xd7a3u32) { 2u64 } else if is_mark(c) { 0u64 } else { 1u64 }) }; n }
 priv fn ends_sentence(c: u32) -> bool { c == 46u32 || c == 63u32 || c == 33u32 || c == 10u32 || c == 0x3002u32 || c == 0xff1fu32 || c == 0xff01u32 }
 /// What may follow the end of a sentence and still belongs to it.
 priv fn closes(c: u32) -> bool {
@@ -69,7 +101,7 @@ priv fn is_short(t: [u32], from: u64, to: u64, before_capital: bool) -> bool {
 
 /// Where the word that starts at `from` ends.
 priv fn word_end(t: [u32], from: u64, after_capital: bool) -> u64 {
-    if stands_alone(t[from]) { return from + 1 }
+    if stands_alone(t[from]) { return sign_end(t, from) }
     let i = from + 1
     while i < t.len() {
         let c = t[i]
@@ -202,6 +234,9 @@ pub fn spoken(word: str) -> Vec<str> {
     let nth = ""
     let grouped = word.contains(",")
     let clock = word.contains(":")
+    // Whether `run` is a sign that stands alone, and whether it waits for the letter that follows its vowel.
+    let alone = false
+    let led = false
     for c0 in word.chars() {
         let c: u32 = std.text.lower_char(c0)
         if is_digit(c) {
@@ -221,7 +256,12 @@ pub fn spoken(word: str) -> Vec<str> {
         if c == 0xa3u32 { money = "pounds" }
         if c == 0x20acu32 { money = "euros" }
         if is_letter(c) && !is_mark(c) || (std.text.is_alphanumeric(c0) && !is_digit(c)) {
-            if digits { std.text.push_scalar(mut nth, c) } else { std.text.push_scalar(mut run, c) }
+            let stands = stands_alone(c)
+            if run != "" && !led && (stands || (alone && !trails(c))) { out.push(move run); run = "" }
+            alone = stands || (alone && trails(c))
+            led = leads(c)
+            if digits && !stands { std.text.push_scalar(mut nth, c) } else { std.text.push_scalar(mut run, c) }
+            if stands { digits = false }
         }
     }
     if run != "" { if digits { say_run(run, !grouped && !clock && !point && money == "", point && money == "", mut out) } else { out.push(as_said(run)) } }

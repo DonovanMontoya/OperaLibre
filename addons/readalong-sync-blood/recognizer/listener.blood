@@ -76,6 +76,16 @@ pub fn only_active(xs: [f32], parts: Vec<Active>) -> Vec<f32> {
     out
 }
 
+/// A recording so quiet that its speech would be taken for silence is made louder first. Any other is left as it is.
+pub fn loud_enough(xs: [f32]) -> Vec<f32> {
+    let peak = 0.0f32
+    for x in xs { peak = std.num.max(peak, x.abs()) }
+    let out = xs.to_vec()
+    if peak > 0.0001f32 && peak < QUIET_PEAK { let by = 0.5f32 / peak; for i in 0..out.len() { out[i] = out[i] * by } }
+    out
+}
+priv const QUIET_PEAK: f32 = 0.1f32
+
 /// Makes the highest peak 3 dB below the top, by no more than 30 dB, and leaves out what is silent at the end.
 pub fn level_out(mut xs: Vec<f32>) {
     let peak = 0.00001f64
@@ -402,16 +412,19 @@ priv fn median(a0: f32, b0: f32, c0: f32, d0: f32, e: f32) -> f32 {
 priv struct Timed { piece: u64, text: str, start: f64, end: f64 }
 
 /// What Whisper makes of a recording at 16 kHz: the text, and its words with their times. `language` is a number of
-/// `LANGUAGES`.
-pub fn Whisper.write_down(w: Whisper, d: [u8], sound: [f32], language: u64) -> (str, Vec<Word>) needs { Crew, std.tasks.Tasks } fails { Wrong } {
+/// `LANGUAGES`. `read`: the text that is read, when it is known. Then what is written without spaces
+/// is given in as short pieces as were heard, not as one word.
+pub fn Whisper.write_down(w: Whisper, d: [u8], sound: [f32], language: u64, read: Option<str>) -> (str, Vec<Word>) needs { Crew, std.tasks.Tasks } fails { Wrong } {
     let parts = active_parts(sound)
     let xs = only_active(sound, parts)
     level_out(mut xs)
     let m = w.marks()
     let unwanted = w.unwanted(d)
+    // Of itself it writes Hindi in Latin or Arabic letters, in which no word of the text is found.
+    if read is .Some(t) { let used = scripts_of(t, 20); if used.len() > 0 { for i in 0..m.end { for s in scripts_of(w.text_of(d, i), 1) { if !used.contains(s) { unwanted.push(i); break } } } } }
     let heads = w.looking()?
     let dice = Dice.new()
-    let before: Vec<u64> = []
+    let before: Vec<u64> = if read is .Some(t) { w.hint(d, t) } else { [] }
     let all: Vec<Timed> = []
     let at: u64 = 0
     while at < xs.len() {
@@ -446,9 +459,52 @@ pub fn Whisper.write_down(w: Whisper, d: [u8], sound: [f32], language: u64) -> (
     all.retain { h => h.piece < m.end }
     let text = std.bytes.Bytes.new()
     for h in all { let (a, b) = w.sizes.pieces[h.piece]; text.push_bytes(d[a..b]) }
-    let out = w.join_pieces(d, all)
+    let out = w.join_pieces(d, all, read is .Some(_))
     for i in 0..out.len() { let (start, end) = put_back(out[i].start, out[i].end, parts); out[i].start = start; out[i].end = end }
     (std.text.from_utf8_lossy(text.view_of()).trim().clone(), move out)
+}
+
+/// The scripts of which a text holds more than one letter in `few`, each as a number.
+priv fn scripts_of(t: str, few: u64) -> Vec<u32> {
+    let counts: Vec<(u32, u64)> = []
+    let all: u64 = 0
+    for c0 in t.chars() {
+        let c: u32 = c0
+        if !std.text.is_alphabetic(c0) { continue }
+        let script = if c < 0x250u32 || (c >= 0x1e00u32 && c < 0x1f00u32) { 0u32 } else if c >= 0x3000u32 && c < 0xa000u32 { 0x30u32 } else if c >= 0xac00u32 && c < 0xd800u32 { 0xacu32 } else if c >= 0x1f00u32 && c < 0x2000u32 { 3u32 } else if c >= 0x700u32 && c < 0x780u32 { 6u32 } else { c / 256u32 }
+        all = all + 1
+        let known = false
+        for i in 0..counts.len() { if counts[i].0 == script { counts[i].1 = counts[i].1 + 1; known = true; break } }
+        if !known { counts.push((script, 1u64)) }
+    }
+    let out: Vec<u32> = []
+    for k in counts { if k.1 * few >= all { out.push(k.0) } }
+    out
+}
+
+/// A sentence for Whisper to go on from, as pieces, so that it writes what it hears with the signs of `text`. Left to itself it
+/// writes Chinese with the signs of Taiwan.
+priv fn Whisper.hint(w: Whisper, d: [u8], text: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let line = ""
+    for c0 in text.chars() {
+        let c: u32 = c0
+        // Signs as written in China only: zhè, men, shuō, guó, shí.
+        if c == 0x8fd9u32 || c == 0x4eecu32 || c == 0x8bf4u32 || c == 0x56fdu32 || c == 0x65f6u32 { line = "这是一个故事。"; break }
+    }
+    let t: [u8] = line
+    let at: u64 = 0
+    while at < t.len() {
+        let (best, long) = (0u64, 0u64)
+        for i in 0..w.marks().end {
+            let (a, b) = w.sizes.pieces[i]
+            if b - a > long && at + (b - a) <= t.len() && d[a] == t[at] && d[a..b] == t[at..at + (b - a)] { best = i; long = b - a }
+        }
+        if long == 0 { return [] }
+        out.push(best)
+        at = at + long
+    }
+    out
 }
 
 /// Whether a piece of text begins or ends where a word does.
@@ -460,12 +516,12 @@ priv fn first_sign(t: str) -> u32 { for c in t.chars() { return c }; 0u32 }
 priv fn last_sign(t: str) -> u32 { let out: u32 = 0; for c0 in t.chars() { let c: u32 = c0; out = c }; out }
 
 /// Pieces to words. A full stop at the end of one is a word of its own, but not one inside.
-priv fn Whisper.join_pieces(w: Whisper, d: [u8], all: Vec<Timed>) -> Vec<Word> {
+priv fn Whisper.join_pieces(w: Whisper, d: [u8], all: Vec<Timed>, fine: bool) -> Vec<Word> {
     let out: Vec<Word> = []
     let i: u64 = 0
     while i < all.len() {
         let end = i + 1
-        while end < all.len() && all[end].text != "" && !parts_words(first_sign(all[end].text)) && !parts_words(last_sign(all[end - 1].text)) { end = end + 1 }
+        while end < all.len() && all[end].text != "" && !parts_words(first_sign(all[end].text)) && !parts_words(last_sign(all[end - 1].text)) && !(fine && stands_alone(first_sign(all[end].text)) && !leads(last_sign(all[end - 1].text))) { end = end + 1 }
         let stop = end - i > 1 && all[end - 1].text == "." && (end == all.len() || all[std.num.min(end, all.len() - 1)].text.starts_with(" "))
         for (from, to) in (if stop { [(i, end - 1), (end - 1, end)] } else { [(i, end), (end, end)] }) {
             if from == to { continue }

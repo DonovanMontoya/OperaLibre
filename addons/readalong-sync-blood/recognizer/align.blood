@@ -25,7 +25,7 @@ priv const NO_TOKEN: u64 = 0xffff_ffff_ffff
 
 /// Letters that count for how long a word takes to say, and a stretch of them.
 @inline
-priv fn weight(word: str) -> f64 { word.len().to_f64() + 1.0f64 }
+priv fn weight(word: str) -> f64 { letters_in(word).to_f64() + 1.0f64 }
 priv fn length_of(ts: Vec<Token>, from: u64, to: u64) -> f64 { let n = 0.0f64; for i in from..to { n = n + weight(ts[i].text) }; n }
 
 /// The heard words taken apart into spoken ones, each with its part of the time.
@@ -234,25 +234,53 @@ priv fn along(said: [Say], at: f64, opening: bool) -> f64 {
 /// Seconds that are looked at together. Longer recordings are taken in parts, so that memory does not grow with them.
 priv const PART_SECONDS: f64 = 300.0f64
 
-/// What to look for when the words were not understood: all of the text, spread over the stretches in which someone speaks.
-priv fn spread_out(written: Vec<Token>, sound: [f32]) -> Vec<Say> {
+/// The pairs that stand in a run too long for chance.
+priv fn certain(written: Vec<Token>, heard: Vec<Token>, times: Vec<Time>, joined: Vec<Pair>, total: f64) -> Vec<Pair> {
+    let out: Vec<Pair> = []
+    for r in runs_of(written, heard, times, joined, total) { if r.letters >= CHANCE_LETTERS { for k in r.first..r.last { out.push(joined[k]) } } }
+    out
+}
+
+/// What to look for when few words were understood: those of `sure`, and all other text spread over the stretches between them in
+/// which someone speaks.
+priv fn spread_out(written: Vec<Token>, times: Vec<Time>, sure: Vec<Pair>, reach: f64, total: f64, sound: [f32]) -> Vec<Say> {
     let out: Vec<Say> = []
     let parts = active_parts(sound)
+    let w: u64 = 0
+    let from = 0.0f64
+    for k in 0..sure.len() + 1 {
+        let last = k == sure.len()
+        let to_w = if last { written.len() } else { sure[k].written }
+        spread(written, w, to_w, parts, from, if last { total } else { times[sure[k].heard].start }, mut out)
+        if last { break }
+        let t = times[sure[k].heard]
+        out.push(Say { text: written[to_w].text.clone(), start: t.start, end: t.end, from: t.start - reach, to: t.end + reach, loose: false, maybe: false, said: true, written: to_w })
+        w = to_w + 1
+        from = t.end
+    }
+    out
+}
+
+/// Spreads the tokens `w..to_w` over what is spoken from `from` to `to`, unless that is too short for them or far too long.
+priv fn spread(written: Vec<Token>, w: u64, to_w: u64, all: Vec<Active>, from: f64, to: f64, mut out: Vec<Say>) {
+    let parts: Vec<Active> = []
     let speech = 0.0f64
-    for p in parts { speech = speech + (p.end - p.start) }
-    let letters = length_of(written, 0, written.len())
-    if letters * FASTEST > speech { return out }
+    for p in all {
+        let (start, end) = (std.num.max(p.start, from), std.num.min(p.end, to))
+        if end > start { parts.push(Active { start, end }); speech = speech + (end - start) }
+    }
+    let letters = length_of(written, w, to_w)
+    if parts.len() == 0 || letters * FASTEST > speech || letters * SLOWEST * 2.0f64 < speech { return }
     let reach = std.num.clamp(speech * 0.15f64, 5.0f64, 30.0f64)
     let by = speech / letters
     let (part, begun, at) = (0u64, 0.0f64, 0.0f64)
-    for i in 0..written.len() {
+    for i in w..to_w {
         while part + 1 < parts.len() && at >= begun + (parts[part].end - parts[part].start) { begun = begun + (parts[part].end - parts[part].start); part = part + 1 }
         let start = parts[part].start + (at - begun)
         at = at + weight(written[i].text) * by
         let end = start + weight(written[i].text) * by
-        out.push(Say { text: written[i].text.clone(), start, end, from: start - reach, to: end + reach, loose: true, maybe: false, said: true, written: i })
+        out.push(Say { text: written[i].text.clone(), start, end, from: std.num.max(start - reach, from - 0.3f64), to: std.num.min(end + reach, to + 0.3f64), loose: true, maybe: false, said: true, written: i })
     }
-    out
 }
 
 /// The times of all written words, in order, or none when nothing of the text was heard. `sound` is at 16 kHz.
@@ -273,11 +301,12 @@ pub fn place(text: str, script: Script, words: Vec<Word>, trusted: bool, sound: 
     let clocks: Vec<Time> = []
     take_apart(without_babble(words), clock.late, mut heard, mut clocks)
     let joined = without_chance(written, heard, clocks, pairs(written, heard), total)
-    // Nothing of the text was heard, so nothing is known about it.
-    // A wrong text shares up to a fifth of its words with what was heard, by chance. The right one, badly understood,
-    // shared nearly half. So with less than a quarter nothing is said.
-    if !trusted && joined.len() * 4 < written.len() { return [] }
-    let says: Vec<Say> = if !trusted && joined.len() * 2 < written.len() { spread_out(written, sound) } else if joined.len() > 0 { to_look_for(written, heard, clocks, joined, clock.reach, total) } else { [] }
+    let sure = certain(written, heard, clocks, joined, total)
+    let read = 0.0f64
+    for p in sure { read = read + weight(written[p.written].text) }
+    // Of what was understood half is in the text, or half of the text is in it: the rest of the longer one was not read, or is not here.
+    let understood = joined.len() > 0 && (trusted || joined.len() * 2 >= written.len() || read * 2.0f64 >= length_of(heard, 0, heard.len()))
+    let says: Vec<Say> = if understood { to_look_for(written, heard, clocks, joined, clock.reach, total) } else if trusted { [] } else { spread_out(written, clocks, sure, clock.reach, total, sound) }
     if says.len() == 0 { return [] }
     let first: u64 = 0
     while first < says.len() {

@@ -20,7 +20,7 @@ priv const APART: i32 = -14
 /// How well two spoken words agree: `EQUAL` or more when they are the same, more for long ones, less the more their
 /// letters differ.
 priv fn agree(a: str, b: str) -> i32 {
-    let longest = std.num.max(a.len(), b.len())
+    let longest = std.num.max(letters_in(a), letters_in(b))
     let full = EQUAL + std.num.min(longest, 8u64).to_i32()
     if a == b { return full }
     // "Eighty" is no "eighteen" badly heard.

@@ -34,3 +34,15 @@ test "speech is told from silence" {
     assert parts.len() == 1 && parts[0].start > 0.75f64 && parts[0].start < 0.85f64 && parts[0].end >= 2.0f64
     assert active_parts(Vec.filled<f32>(16000, 0.0f32).view_of()).len() == 0
 }
+
+test "the scripts of a text" {
+    assert scripts_of("The end.", 20) == [0u32] && scripts_of("Я и ты, naïve", 3) == [4u32, 0u32] && scripts_of("... 17", 20).len() == 0
+    // A name or two in Latin letters do not make a text Latin.
+    assert scripts_of("यह एक कहानी है और वह भी एक कहानी थी BBC", 5) == [9u32]
+}
+
+test "only what is very quiet is made louder" {
+    let quiet: Vec<f32> = [0.0f32, 0.01f32, -0.02f32]
+    let loud: Vec<f32> = [0.0f32, 0.1f32, -0.2f32]
+    assert loud_enough(quiet.view_of())[2] == -0.5f32 && loud_enough(loud.view_of())[2] == -0.2f32 && loud_enough([0.0f32, 0.0f32])[1] == 0.0f32
+}

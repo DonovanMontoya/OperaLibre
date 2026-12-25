@@ -46,3 +46,23 @@ test "words all written at one moment were not said" {
 test "text fits the time it takes to read" {
     assert fills(100.0f64, 8.0f64) && !fills(100.0f64, 2.0f64) && !fills(100.0f64, 30.0f64)
 }
+
+test "words that were understood hold on to the text around them" {
+    // Two phrases were understood, the rest was not. What lies between them is spread between them.
+    let words = said_from(1.0f64, "la brume couvrait")
+    for w in said_from(8.0f64, "maison blanche dormait encore") { words.push(Word { text: w.text.clone(), start: w.start, end: w.end }) }
+    let (heard, times): (Vec<Token>, Vec<Time>) = ([], [])
+    take_apart(words, 0.0f64, mut heard, mut times)
+    let text = tokens_of(STORY)
+    let sure = certain(text, heard, times, pairs(text, heard), 11.0f64)
+    assert sure.len() == 7
+    let sound = Vec.filled<f32>(176000, 0.0f32)
+    for i in 0..sound.len() { sound[i] = if i / 20 % 2 == 0 { 0.3f32 } else { -0.3f32 } }
+    let says = spread_out(text, times, sure, 0.6f64, 11.0f64, sound.view_of())
+    assert says.len() == text.len()
+    for i in 1..says.len() { assert says[i].start >= says[i - 1].start - 0.001f64 }
+    for i in 6..text.len() - 4 { assert says[i].loose && says[i].from > 2.0f64 && says[i].to < 8.4f64 }
+    // Nobody takes eleven seconds for four words, or says them all in half a second.
+    assert spread_out(tokens_of("mama kocht suppe"), times, [], 0.6f64, 11.0f64, sound.view_of()).len() == 0
+    assert spread_out(text, times, [], 0.6f64, 11.0f64, sound[0..8000]).len() == 0
+}

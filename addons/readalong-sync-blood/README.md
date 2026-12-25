@@ -71,8 +71,9 @@ echogarden reads the text aloud with eSpeak and compares the two sounds. `align`
    time, and the server leaves it out.
 
 English is heard by Parakeet, other languages by Whisper `base` or else `tiny`. If less than half of the text is
-recognised there, all of it is laid along the stretches in which someone speaks, with step 3 alone. Below a quarter
-the text is taken for the wrong one and the timeline is empty. Without a Whisper model another language is refused. Without `--language` the text is looked at first and then the sound.
+recognised there, and less than half of what is recognised is in the text, the phrases that were understood stay where they were heard and all
+other text is laid along the stretches between them in which someone speaks, with step 3 alone. So a language Whisper knows badly, such as Hindi,
+still gets its times, only less exact ones. A text that no one could read in that time gives an empty timeline. Without a Whisper model another language is refused. Without `--language` the text is looked at first and then the sound.
 
 How far words begin from their known times (2026-12-25). "Before" is this program with rough spelling only:
 
@@ -103,7 +104,19 @@ and this program with Parakeet agree on a word, this program with Whisper is the
 `parakeet-tdt-0.6b-v3`, which hears 25 languages, was tried in Whisper's place on the same readings. It is a little better in German and Spanish, and
 no better on the whole: it takes some French for English or hears nothing for half a minute. It is 670 MB instead of 148 and needs 1.5 GB of memory instead of 0.3.
 
-When nothing of the text is heard the timeline is empty. echogarden spreads the text over the silence instead.
+32 languages, one clip of about 80 s each, seven sentences or so by as many people (FLEURS, 2026-12-25). Only the beginning and end of each sentence
+are known. A word is right when it lies within its own sentence:
+
+| | this program | echogarden |
+|---|---|---|
+| all words | **94%** | 88% |
+| sentences whose beginning and end are within 2 s, of 252 | **178** | 159 |
+| clearly ahead | English, Korean, Hebrew, Croatian, Japanese, Thai, Ukrainian | Hindi (74 and 92%), Persian (75 and 88%), Vietnamese (93 and 99%) |
+
+In the other 22 the two are within five of a hundred words of each other. Scripts without spaces are matched sign by sign. Whisper is kept to the script of the text, because of
+itself it writes Hindi in Latin or Arabic letters.
+
+When nothing is said the timeline is empty. echogarden spreads the text over the silence instead.
 Sentences are cut as echogarden cuts them but for two things: a quote that opens a sentence belongs to it, and "St.", "No. 7" and
 the like do not end one.
 

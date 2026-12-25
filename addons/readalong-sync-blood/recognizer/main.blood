@@ -147,8 +147,9 @@ priv fn align(named: Vec<str>, language: str, sums: str, m: Machine) needs { Hos
     let sound = to_16000(wave.samples.view_of(), wave.rate)
     let spoken_in = given ?? likeliest(sound.view_of())?
     let trusted = spoken_in == 0 && (find_model(FAST) is .Some(_))
+    if !trusted { sound = loud_enough(sound.view_of()) }
     let lately: Option<Vec<Word>> = if trusted && wave.rate == 16000 { heard_lately(named[0], sound.view_of(), m.piece_seconds) } else { .None }
-    let words: Vec<Word> = if script.words.len() == 0 { [] } else if trusted { if lately is .Some(ready) { ready } else { hear_english(sound.view_of(), m)? } } else { hear_other(sound.view_of(), spoken_in)? }
+    let words: Vec<Word> = if script.words.len() == 0 { [] } else if trusted { if lately is .Some(ready) { ready } else { hear_english(sound.view_of(), m)? } } else { hear_other(sound.view_of(), spoken_in, text)? }
     let sounds = Sounds.new(spoken_in == 0)
     if sums != "" { sounds.sum_up() }
     save(named[2], text_timeline(text, script, place(text, script, words, trusted, sound.view_of(), Ears.new(80), mut sounds)).view_of())?
@@ -174,11 +175,11 @@ priv fn hear_english(sound: [f32], m: Machine) -> Vec<Word> needs { Crew, std.ta
 }
 
 /// The same from Whisper: the better of the two models the server uses, or the other if only that is here.
-priv fn hear_other(sound: [f32], language: u64) -> Vec<Word> needs { Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, Host, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } fails { Wrong } {
+priv fn hear_other(sound: [f32], language: u64, text: str) -> Vec<Word> needs { Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Process, Host, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } fails { Wrong } {
     let path = find_whisper("base")? ?? (find_whisper("tiny")? ?? need_whisper("base")?)
     let file = map_file(path)?
     defer { let _ = try file.close() }
-    let (_, words) = Whisper.read(file.view_of())?.write_down(file.view_of(), sound, language)?
+    let (_, words) = Whisper.read(file.view_of())?.write_down(file.view_of(), sound, language, .Some(text.clone()))?
     words
 }
 
@@ -220,7 +221,7 @@ priv fn write_down(audio: str, output: str, id: str, language: str) needs { Crew
     if id.ends_with(".en") && spoken_in != 0 { fail wrong("The model '$id' hears English only, and this is ${LANGUAGES[spoken_in].1}.") }
     let file = map_file(path)?
     defer { let _ = try file.close() }
-    let (text, words) = Whisper.read(file.view_of())?.write_down(file.view_of(), sound.view_of(), spoken_in)?
+    let (text, words) = Whisper.read(file.view_of())?.write_down(file.view_of(), sound.view_of(), spoken_in, .None)?
     save(output, heard_timeline(text, words).view_of())?
 }
 
