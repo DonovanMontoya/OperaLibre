@@ -153,7 +153,10 @@ where the processor does, so on this laptop the build merely looked slow. Test i
 
 Since 2026-12-25 it also runs on Windows, Macs and Linux on ARM; until then nobody had tried. `.github/workflows/blood-readalong.yml` fetches the
 models there, lets it hear 26 recordings, line up four in English and one with Whisper, and compares every word and its times with Linux on x64.
-What differs between the systems is in `recognizer/system.blood`.
+What differs between the systems is in `recognizer/system.blood`. Then the Rust server of the same commit, with the add-on installed as a release would, syncs a small book there.
+
+Windows cannot put another program in the place of a running one, so there two processes run: the one the server started, and the one with the right number of
+threads. The first puts both in a job, so that the second ends too when the server ends the first.
 
 Both add-ons in turns on GitHub's machines (`tools/race.py`, 683 s of speech, two rounds, starting anew for each recording, 2026-12-25), as many times
 as fast as speech. A second number is another run on another machine:

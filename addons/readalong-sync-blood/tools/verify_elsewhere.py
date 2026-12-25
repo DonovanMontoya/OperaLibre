@@ -67,6 +67,9 @@ t = time.time(); code = p.wait(30); check(f"and leaves when nobody asks ({time.t
 own = T / "own"; own.mkdir(); shutil.copy(sounds / "one_slt.wav", own); here = set(os.listdir())
 p = serve(60); ask(p, json.dumps({"audio": str(own / "one_slt.wav"), "output": str(own / "o.json")})); check("it leaves the words it heard beside the sound, and nowhere else", len(list(own.iterdir())) == 3 and set(os.listdir()) == here, (os.listdir(own), set(os.listdir()) - here))
 ask(p, json.dumps({"audio": str(sounds / "one_slt.wav"), "output": str(T / "last.json")})); p.stdin.close(); t = time.time(); code = p.wait(30); check("and at once when the server closes the line", code == 0 and time.time() - t < 3, (code, time.time() - t))
+# Folders on people's computers have spaces and other letters in their names, and books are seldom WAV.
+odd = T / "Zoë's books 本"; odd.mkdir(); shutil.copy(sounds / "book.m4a", odd / "Größe.m4a"); shutil.copy(sounds / "one.txt", odd / "tekst ł.txt"); p = run("align", odd / "Größe.m4a", odd / "tekst ł.txt", odd / "ut ø.json", "--language=en")
+check("names with spaces and other letters", (odd / "ut ø.json").exists() and len(list(leaves(json.loads((odd / "ut ø.json").read_text(encoding="utf8"))))) == 60, p.stderr[-600:])
 # A server that gives up ends the one process it started. On Windows that one has a second at work, which holds the same line open.
 late = T / "late.json"; p = subprocess.Popen([*WITH, str(rec), str(rec), "align", str(sounds / "long.wav"), str(sounds / "two.txt"), str(late), "--language=en"], env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 time.sleep(.7); busy = p.poll() is None; p.kill(); t = time.time(); p.stdout.read(); p.wait(); took = time.time() - t; check("nothing goes on when the server ends it", busy and took < .5 and not late.exists(), (busy, took, late.exists()))

@@ -245,7 +245,8 @@ that is linked with `libcuda`.
 - `verify_align.py`: the form of the answers, and everything that can be wrong with sound, text and arguments.
 - `compare_whisper.py`: Whisper and the language beside echogarden's own answers (`ref_echogarden.sh`), word by word.
 - `verify_server.py SERVER ADDON_FOLDER [PACKAGES]`: a book synced by a real server, Blood or Rust, with an installed add-on. `BOOK=` takes a real one,
-  and `compare_maps.py` compares two of its maps, with Whisper as the judge where they are apart.
+  and `compare_maps.py` compares two of its maps, with Whisper as the judge where they are apart. `MADE=` keeps the book for a system whose ffmpeg cannot speak.
+- `verify_elsewhere.py`: the program on another system beside its answers on Linux x64, and how it behaves for a server. CI runs it on all five.
 - `verify_whisper.py`: damaged models, sound without speech, being stopped.
 - `whisper_tap.mjs` and `judge whisper`: scores and attention, number by number, beside whisper.cpp's.
 - `verify_fetch.py`: fetching from a made-up github.com and huggingface.co, and everything a server, a disk or a signal can do to it.

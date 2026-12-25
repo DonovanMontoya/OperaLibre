@@ -10,6 +10,9 @@ pub struct MacVolumeStat { bsize: u64, frsize: u64, blocks: u32, bfree: u32, bav
 /// `MEMORYSTATUSEX`.
 @repr(C)
 pub struct WinMemory { size: u32, load: u32, all: u64, free: u64, more: [u64; 5] }
+/// `JOBOBJECT_EXTENDED_LIMIT_INFORMATION`, 144 bytes.
+@repr(C)
+pub struct WinJob { process_time: u64, job_time: u64, flags: u32, least: u64, most: u64, processes: u32, processors: u64, priority: u32, schedule: u32, more: [u64; 10] }
 
 pub shareable extern service Host {
     @target(os: "linux", os: "macos") fn poll(mut waits: [u64], milliseconds: i32) -> i32 fails { std.os.Errno } = "poll"
@@ -21,6 +24,10 @@ pub shareable extern service Host {
     @target(os: "windows") fn GlobalMemoryStatusEx(mut out: WinMemory) -> i32 = "GlobalMemoryStatusEx"
     @target(os: "windows") fn GetStdHandle(which: u32) -> u64 = "GetStdHandle"
     @target(os: "windows") fn PeekNamedPipe(pipe: u64, into: u64, size: u32, got: u64, mut there: u32, left: u64) -> i32 = "PeekNamedPipe"
+    @target(os: "windows") fn GetCurrentProcess() -> u64 = "GetCurrentProcess"
+    @target(os: "windows") fn CreateJobObjectW(rights: u64, name: u64) -> u64 = "CreateJobObjectW"
+    @target(os: "windows") fn SetInformationJobObject(job: u64, what: i32, mut limits: WinJob, size: u32) -> i32 = "SetInformationJobObject"
+    @target(os: "windows") fn AssignProcessToJobObject(job: u64, process: u64) -> i32 = "AssignProcessToJobObject"
 }
 
 priv const LIMIT: str = "BLOOD_THREADS"
@@ -47,6 +54,17 @@ priv fn is_quick() -> bool needs { Host, std.sys.Fs } {
 /// with ARM has. Without it this would take a fifth longer than by pairs.
 pub fn by_fours() -> bool needs { Host, std.sys.Fs } { std.os.host_cpu() is .Aarch64 && (std.os.target() is .MacOs || is_quick()) }
 
+/// From here on, whatever this program starts ends with it on Windows, also when the server ends it. A job does that: only this
+/// program holds it, so it closes with the program and takes along all that is in it.
+priv fn end_together() needs { Host } {
+    if std.os.target() is .Windows {
+        let job = Host.CreateJobObjectW(0, 0)
+        // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, in the information of kind 9.
+        let limits = WinJob { process_time: 0, job_time: 0, flags: 0x2000, least: 0, most: 0, processes: 0, processors: 0, priority: 0, schedule: 0, more: [0; 10] }
+        if job != 0 && Host.SetInformationJobObject(job, 9, mut limits, 144) != 0 { let _ = Host.AssignProcessToJobObject(job, Host.GetCurrentProcess()) }
+    }
+}
+
 /// Starts this program once more, with at most `n` threads for its pool, and in the build that suits the processor. Blood's
 /// runtime reads that limit before anything of ours runs, and would take all processors, also those that somebody is
 /// listening with. Answers how the other one ended, which only Windows needs, or none when this one is to do the work.
@@ -67,6 +85,7 @@ pub fn again_with(n: u64, args: Vec<str>) -> Option<u8> needs { Host, std.sys.Fs
         let _ = try std.sys.exec_replace(me, line, env)
         return .None
     }
+    end_together()
     let c = std.sys.command(me)
     for a in args { std.sys.arg(mut c, a) }
     let env: Vec<str> = [std.text.from_utf8_lossy(b) for b in std.os.environ_bytes()]

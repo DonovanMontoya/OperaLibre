@@ -47,6 +47,7 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg clang lld
           bash addons/readalong-sync-blood/tools/make_audio.sh "$RUNNER_TEMP/sounds"
+          MADE="$RUNNER_TEMP/sounds/book" python3 addons/readalong-sync-blood/tools/verify_server.py - -
           for b in quick any; do
             mkdir "$RUNNER_TEMP/$b"
             python3 script/ci/link_blood.py "$RUNNER_TEMP/ir/x86_64-unknown-linux-gnu-$b" "$RUNNER_TEMP/$b/recognizer" --two-steps
@@ -130,10 +131,18 @@ jobs:
           quick=()
           program="$RUNNER_TEMP/any/recognizer${{ matrix.ending }}"
           case "${{ matrix.builds }}" in "any quick") quick=(--quick "$RUNNER_TEMP/quick/recognizer${{ matrix.ending }}") ;; quick) program="$RUNNER_TEMP/quick/recognizer${{ matrix.ending }}" ;; esac
-          python addons/readalong-sync-blood/tools/package_addon.py --program "$program" "${quick[@]}" --ffmpeg "$RUNNER_TEMP/tools" --license LICENSE.md --version 2.0.0 --platform ${{ matrix.platform }} --output "$RUNNER_TEMP/package" --models "$RUNNER_TEMP/models" --archive "$RUNNER_TEMP/package.zip"
-          cat "$RUNNER_TEMP/package/ADDON.json"
+          python addons/readalong-sync-blood/tools/package_addon.py --program "$program" "${quick[@]}" --ffmpeg "$RUNNER_TEMP/tools" --license LICENSE.md --version 2.0.0 --platform ${{ matrix.platform }} --output "$RUNNER_TEMP/Zoë's add-on" --models "$RUNNER_TEMP/models" --archive "$RUNNER_TEMP/package.zip"
+          cat "$RUNNER_TEMP/Zoë's add-on/ADDON.json"
           # As it is installed: the first program finds the quick one, the model and the ffmpeg beside itself.
-          python -u addons/readalong-sync-blood/tools/verify_elsewhere.py "$RUNNER_TEMP/package/recognizer${{ matrix.ending }}" "$RUNNER_TEMP/parts/sounds" "$RUNNER_TEMP/models" "$RUNNER_TEMP/parts/sounds/answers-quick.json" | grep "times as fast\|differ\|FAIL\|failed"
+          python -u addons/readalong-sync-blood/tools/verify_elsewhere.py "$RUNNER_TEMP/Zoë's add-on/recognizer${{ matrix.ending }}" "$RUNNER_TEMP/parts/sounds" "$RUNNER_TEMP/models" "$RUNNER_TEMP/parts/sounds/answers-quick.json" | grep "times as fast\|differ\|FAIL\|failed"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: apps/server
+      - name: Sync a book with today's server
+        run: |
+          cargo build --locked --manifest-path apps/server/Cargo.toml
+          MADE="$RUNNER_TEMP/parts/sounds/book" python -u addons/readalong-sync-blood/tools/verify_server.py "apps/server/target/debug/operalibre-server${{ matrix.ending }}" "$RUNNER_TEMP/Zoë's add-on"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 22
@@ -142,4 +151,4 @@ jobs:
         continue-on-error: true
         run: |
           npm ci --prefix addons/readalong-sync
-          python -u addons/readalong-sync-blood/tools/race.py "$RUNNER_TEMP/parts/sounds" "$RUNNER_TEMP/models" 2 "$RUNNER_TEMP/package/recognizer${{ matrix.ending }}" addons/readalong-sync/recognize.mjs
+          python -u addons/readalong-sync-blood/tools/race.py "$RUNNER_TEMP/parts/sounds" "$RUNNER_TEMP/models" 2 "$RUNNER_TEMP/Zoë's add-on/recognizer${{ matrix.ending }}" addons/readalong-sync/recognize.mjs
