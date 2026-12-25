@@ -131,7 +131,7 @@ try:
     if not real: print("     " + str(job.get("output")).strip().replace("\n", "\n     "))
     print(f"{marks[-1][2]:.0f} s of sound in {took:.1f} s, with fetching the larger model where the add-on wants it")
 finally:
-    p.terminate(); p.wait(30)
+    p.terminate(); p.wait(30); log.close()  # Windows deletes no file that is open.
     if bad: print((work / "log").read_text()[-3000:]); print("kept:", work)
     else: shutil.rmtree(work)
 print(f"{good} ok, {bad} failed"); sys.exit(bad > 0)
