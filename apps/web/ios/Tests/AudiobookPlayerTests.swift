@@ -329,6 +329,18 @@ final class AudiobookPlayerTests: XCTestCase {
             let checkpoint = try XCTUnwrap(engine.recoveryState(forScope: "no-server"))
             XCTAssertEqual(checkpoint.trackId, "track-0")
             XCTAssertEqual(checkpoint.positionSeconds, 7, accuracy: 0.01)
+
+            // The length of the track the queue went on to is not shown for the one that failed.
+            let nextLength = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                abs((queuePlayer?.currentItem?.duration.seconds ?? 0) - 3) < 0.05
+            }, object: nil)
+            wait(for: [nextLength], timeout: 5)
+            engine.pause()
+            XCTAssertNil(engine.status.durationSeconds)
+            let info = try XCTUnwrap(MPNowPlayingInfoCenter.default().nowPlayingInfo)
+            XCTAssertEqual(info[MPMediaItemPropertyTitle] as? String, "Track 0")
+            XCTAssertEqual(info[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? Double ?? -1, 7, accuracy: 0.01)
+            XCTAssertNil(info[MPMediaItemPropertyPlaybackDuration])
         }
 
         // Skipping back moves in the track that failed, not in the one the queue went on to.

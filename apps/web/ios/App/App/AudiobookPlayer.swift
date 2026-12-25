@@ -716,7 +716,7 @@ public final class AudiobookPlayer {
 
     var status: AudiobookPlayerStatus {
         let position = player == nil ? 0 : stablePlayerPosition()
-        let duration = finiteSeconds(player?.currentItem?.duration ?? .invalid)
+        let duration = activeItemDuration()
         return AudiobookPlayerStatus(
             isLoaded: player != nil,
             isPlaying: player?.timeControlStatus == .playing,
@@ -1740,8 +1740,7 @@ public final class AudiobookPlayer {
         if !force && uptime - lastCheckpointWrite < 2 { return nil }
         let position = positionSeconds ?? stablePlayerPosition()
         lastKnownPosition = position
-        let item = queuedItems.indices.contains(activeQueueIndex) ? queuedItems[activeQueueIndex] : nil
-        let duration = durationSeconds ?? finiteSeconds(item?.duration ?? .invalid)
+        let duration = durationSeconds ?? activeItemDuration()
         let checkpoint = NativeAudioCheckpoint(
             scopeKey: scopeKey,
             trackId: trackId,
@@ -1773,12 +1772,12 @@ public final class AudiobookPlayer {
     }
 
     private func updateNowPlayingInfo() {
-        guard let player, let item = player.currentItem else {
+        guard let player, player.currentItem != nil else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             monitor?.audiobookPlayerDidChangePlaybackState(self)
             return
         }
-        let itemDuration = finiteSeconds(item.duration)
+        let itemDuration = activeItemDuration()
         let itemPosition = failedItemPosition ?? finiteSeconds(player.currentTime())
         activeNowPlayingChapterIndex = nowPlayingChapterIndex(at: itemPosition)
         let chapter = activeNowPlayingChapter()
@@ -1862,7 +1861,7 @@ public final class AudiobookPlayer {
         if let item = player.currentItem, queuedItems.indices.contains(activeQueueIndex),
            queuedItems[activeQueueIndex] !== item { return }
         let position = stablePlayerPosition()
-        let duration = finiteSeconds(player.currentItem?.duration ?? .invalid)
+        let duration = activeItemDuration()
         emit("state", data: stateData(
             positionSeconds: position,
             durationSeconds: duration,
