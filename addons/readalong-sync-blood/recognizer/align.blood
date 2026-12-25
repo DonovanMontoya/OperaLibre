@@ -15,6 +15,10 @@ priv const PARAKEET: Clock = Clock { late: 0.07f64, doubt: 0.20f64, reach: 0.30f
 priv const WHISPER: Clock = Clock { late: 0.0f64, doubt: 0.20f64, reach: 0.60f64 }
 /// No one says a letter faster than this. Text that would need it was not read.
 priv const FASTEST: f64 = 0.035f64
+/// Few read slower than this, pauses and all.
+priv const SLOWEST: f64 = 0.13f64
+/// Text of this many letters for which something else was heard was misunderstood, when it fits the time.
+priv const MISHEARD: f64 = 25.0f64
 /// Longer stretches in which nothing was heard are not searched for the missing text.
 priv const SEARCHED_SECONDS: f64 = 30.0f64
 priv const NO_TOKEN: u64 = 0xffff_ffff_ffff
@@ -43,6 +47,84 @@ priv fn take_apart(words: Vec<Word>, late: f64, mut tokens: Vec<Token>, mut time
     }
 }
 
+/// Leaves out what a listener only seems to have heard: Whisper sometimes writes the same few words over and over, all at one moment.
+priv fn without_babble(words: Vec<Word>) -> Vec<Word> {
+    let out: Vec<Word> = []
+    let i: u64 = 0
+    while i < words.len() {
+        let first = i
+        while i < words.len() && words[i].start - words[first].start < BABBLE_SECONDS { i = i + 1 }
+        if i - first < BABBLE_WORDS { i = first + 1; out.push(Word { text: words[first].text.clone(), start: words[first].start, end: words[first].end }) }
+    }
+    out
+}
+/// No one says so many words in so short a time.
+priv const BABBLE_WORDS: u64 = 5
+priv const BABBLE_SECONDS: f64 = 0.1f64
+
+/// Whether text of so many letters takes about as long to read as there is time, so that it was read and not understood.
+priv fn fills(letters: f64, room: f64) -> bool { letters * FASTEST < room && room < letters * SLOWEST + 1.0f64 }
+
+/// Pairs `first..last` of words that follow each other on both sides without a long pause, the letters written and heard since the
+/// run before, and the time that takes.
+@derive(Copy)
+priv struct Run { first: u64, last: u64, letters: f64, missed: f64, made_up: f64, from: f64, to: f64 }
+
+/// The runs of `joined`, and one of nothing for what comes after the last.
+priv fn runs_of(written: Vec<Token>, heard: Vec<Token>, times: Vec<Time>, joined: Vec<Pair>, total: f64) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let (i, w, h) = (0u64, 0u64, 0u64)
+    while i <= joined.len() {
+        let first = i
+        while i + 1 < joined.len() && joined[i + 1].written == joined[i].written + 1 && joined[i + 1].heard == joined[i].heard + 1 && times[joined[i + 1].heard].start < times[joined[i].heard].end + PAUSE { i = i + 1 }
+        let end = first == joined.len()
+        let (to_w, to_h) = if end { (written.len(), heard.len()) } else { (joined[first].written, joined[first].heard) }
+        let from = if h > 0 { times[h - 1].end } else { 0.0f64 }
+        let to = if to_h < heard.len() { times[to_h].start } else { total }
+        i = i + 1
+        let last = if end { first } else { i }
+        let letters = if end { 0.0f64 } else { length_of(written, to_w, joined[last - 1].written + 1) }
+        out.push(Run { first, last, letters, missed: length_of(written, w, to_w), made_up: length_of(heard, h, to_h), from, to })
+        if !end { w = joined[last - 1].written + 1; h = joined[last - 1].heard + 1 }
+    }
+    out
+}
+
+/// Leaves out words that were joined by chance: a few letters alone that leave the text beside them no time, or that lie amid
+/// words made up for it, when without them the text fits the time. A listener that heard nothing for ten seconds goes on with "the",
+/// and that is not the first "the" it missed.
+priv fn without_chance(written: Vec<Token>, heard: Vec<Token>, times: Vec<Time>, given: Vec<Pair>, total: f64) -> Vec<Pair> {
+    let joined = given.clone()
+    while true {
+        let runs = runs_of(written, heard, times, joined, total)
+        let out: Vec<Pair> = []
+        let i: u64 = 0
+        while i + 1 < runs.len() {
+            let dropped: u64 = 0
+            let letters = runs[i].missed
+            let crowded = is_crowded(runs[i])
+            for k in i..std.num.min(i + MOST_CHANCES, runs.len() - 1) {
+                if runs[k].letters >= CHANCE_LETTERS { break }
+                let next = runs[k + 1]
+                letters = letters + runs[k].letters + next.missed
+                crowded = crowded || is_crowded(next) || (runs[k].made_up > 0.0f64 && next.made_up > 0.0f64 && std.num.min(runs[k].missed, next.missed) > runs[k].letters * 1.5f64)
+                if crowded && letters > MISHEARD && fills(letters, next.to - runs[i].from + 0.3f64) { dropped = k + 1 - i; break }
+            }
+            if dropped > 0 { i = i + dropped }
+            // The run after those left out is looked at the next time, with what they leave.
+            if i + 1 < runs.len() { for k in runs[i].first..runs[i].last { out.push(joined[k]) }; i = i + 1 }
+        }
+        if out.len() == joined.len() { break }
+        joined = move out
+    }
+    joined
+}
+priv fn is_crowded(r: Run) -> bool { r.missed * FASTEST > r.to - r.from + 0.3f64 }
+priv const MOST_CHANCES: u64 = 8
+/// In a pause as long as this a listener may have missed something, and gone on with a word that is not the next.
+priv const PAUSE: f64 = 1.0f64
+priv const CHANCE_LETTERS: f64 = 14.0f64
+
 /// What to look for in the sound, in order: the text where it was heard, what else was heard, and as a guess the text
 /// that was not heard but for which there is room.
 priv fn to_look_for(written: Vec<Token>, heard: Vec<Token>, times: Vec<Time>, joined: Vec<Pair>, reach: f64, total: f64) -> Vec<Say> {
@@ -53,14 +135,17 @@ priv fn to_look_for(written: Vec<Token>, heard: Vec<Token>, times: Vec<Time>, jo
         let last = k == joined.len()
         let to_w = if last { written.len() } else { joined[k].written }
         let to_h = if last { heard.len() } else { joined[k].heard }
-        for i in h..to_h { out.push(Say { text: heard[i].text.clone(), start: times[i].start, end: times[i].end, from: times[i].start - reach, to: times[i].end + reach, loose: false, maybe: true, said: true, written: NO_TOKEN }) }
-        if to_w > w && to_h == h {
-            let from = if h > 0 { times[h - 1].end } else { 0.0f64 }
-            let to = if h < heard.len() { times[h].start } else { total }
-            // The words beside the gap may have taken in some of what is missing.
-            let room = to - from + 0.3f64
-            if room < SEARCHED_SECONDS && length_of(written, w, to_w) * FASTEST < room {
-                for i in w..to_w { out.push(Say { text: written[i].text.clone(), start: from, end: from, from, to, loose: true, maybe: true, said: true, written: i }) }
+        let from = if h > 0 { times[h - 1].end } else { 0.0f64 }
+        let to = if to_h < heard.len() { times[to_h].start } else { total }
+        // The words beside the gap may have taken in some of what is missing.
+        let room = to - from + 0.3f64
+        let letters = length_of(written, w, to_w)
+        let misheard = to_h > h && letters > MISHEARD && fills(letters, room)
+        if !misheard { for i in h..to_h { out.push(Say { text: heard[i].text.clone(), start: times[i].start, end: times[i].end, from: times[i].start - reach, to: times[i].end + reach, loose: false, maybe: true, said: true, written: NO_TOKEN }) } }
+        if to_w > w && (to_h == h || misheard) {
+            if (room < SEARCHED_SECONDS || fills(letters, room)) && letters * FASTEST < room {
+                let read = letters > MISHEARD && fills(letters, room)
+                for i in w..to_w { out.push(Say { text: written[i].text.clone(), start: from, end: from, from, to, loose: true, maybe: !read, said: true, written: i }) }
             }
         }
         if !last {
@@ -186,8 +271,8 @@ pub fn place(text: str, script: Script, words: Vec<Word>, trusted: bool, sound: 
     firsts.push(written.len())
     let heard: Vec<Token> = []
     let clocks: Vec<Time> = []
-    take_apart(words, clock.late, mut heard, mut clocks)
-    let joined = pairs(written, heard)
+    take_apart(without_babble(words), clock.late, mut heard, mut clocks)
+    let joined = without_chance(written, heard, clocks, pairs(written, heard), total)
     // Nothing of the text was heard, so nothing is known about it.
     // A wrong text shares up to a fifth of its words with what was heard, by chance. The right one, badly understood,
     // shared nearly half. So with less than a quarter nothing is said.

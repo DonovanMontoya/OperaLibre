@@ -62,8 +62,16 @@ text and then places each word on the sound. Start of each word against known ti
 66 of the 71 are in two recordings where speech is missing from the text, or text is not read. The limits in this program
 were chosen on the same recordings, so other ones may do a little worse. On 1,586 words of a person, timed by hand and kept
 apart until the end, the middle error is 9 ms, 10 words are off by more than 0.1 s and one by more than 0.5 s.
-In twelve recordings in six other languages (832 words) the middle error is 10 ms, but 29 words are off by more than 0.5 s, most of them where
-Whisper misheard. Those languages are still spelled from their letters.
+Other languages, 59 volunteers of LibriVox reading German, Spanish, French, Polish and Portuguese, 24,795 words (README.md says how they were timed):
+
+| | This program, with Whisper `base` | echogarden |
+|---|---|---|
+| Error in the middle of the list | 20 ms | 30 ms |
+| Words off by more than 0.1 s | 6.8% | 14.7% |
+| Words off by more than 1 s | 0.4% | 0.6% |
+| Three minutes of sound | 10 to 12 s, 0.3 GB | 3 to 5 s, 0.4 GB |
+
+Those languages are still spelled from their letters. This program is the slower one there: it has to hear the words first, and echogarden does not.
 
 ## Whisper and the language
 

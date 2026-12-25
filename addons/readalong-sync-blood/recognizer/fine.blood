@@ -10,6 +10,8 @@ priv const DIMS: u64 = 24
 priv const PLAIN: u64 = 12
 
 priv const QUIET: u64 = 0
+/// A frame of which it is not known what is said in it.
+priv const UNKNOWN: u64 = 0xffff_ffff
 
 /// The sounds met so far. Sound 0 is no speech. `english`: the first ones are those of english.blood.
 pub struct Sounds { names: Map<str, u64>, english: bool, summing: bool, pub sums: Vec<f64> }
@@ -207,8 +209,10 @@ pub fn sharpen(rows: [f32], bands: u64, zero: f64, doubt: f64, mut says: [Say], 
     let last = steps.len() - 1
     steps[last].from = steps[last - 1].from
     let kinds = manner.number(sounds.names.len(), 0)
-    // At first every sound of a word is given an equal share of it.
-    let path = Vec.filled<u64>(n, 0)
+    // At first every sound of a word is given an equal share of it. Where a word may lie that was not heard, nothing is known: taken
+    // for quiet, its sounds would teach that quiet is like speech.
+    let path = Vec.filled<u64>(n, QUIET)
+    for s in says { if s.maybe || s.end <= s.start { for t in frame(s.from - zero, n)..frame(s.to - zero, n) { path[t] = UNKNOWN } } }
     let i: u64 = 0
     while i < steps.len() {
         if steps[i].part == QUIET { i = i + 1; continue }
@@ -261,8 +265,11 @@ priv fn learn(x: [f32], path: [u64], kinds: u64, english: bool) -> Likes {
     let mean = Vec.filled<f32>(kinds * DIMS, 0.0f32)
     let count = Vec.filled<f32>(kinds, 0.0f32)
     let spoken_frames = 1.0f32
+    let sure = 1.0f32
     for t in 0..n {
         let k = path[t]
+        if k == UNKNOWN { continue }
+        sure = sure + 1.0f32
         count[k] = count[k] + 1.0f32
         for d in 0..DIMS { mean[k * DIMS + d] = mean[k * DIMS + d] + x[t * DIMS + d] }
         if k != QUIET { spoken_frames = spoken_frames + 1.0f32 }
@@ -278,9 +285,9 @@ priv fn learn(x: [f32], path: [u64], kinds: u64, english: bool) -> Likes {
         mean[k * DIMS + d] = (mean[k * DIMS + d] + weight * before) / (count[k] + weight)
     } }
     let spread: [f32; 24] = [0.0f32; 24]
-    for t in 0..n { for d in 0..DIMS { let e = x[t * DIMS + d] - mean[path[t] * DIMS + d]; spread[d] = spread[d] + e * e } }
+    for t in 0..n { if path[t] != UNKNOWN { for d in 0..DIMS { let e = x[t * DIMS + d] - mean[path[t] * DIMS + d]; spread[d] = spread[d] + e * e } } }
     let sharp: Vec<f32> = []
-    for d in 0..DIMS { sharp.push(0.5f32 / (spread[d] / n.to_f32() + 0.000001f32)) }
+    for d in 0..DIMS { sharp.push(0.5f32 / (spread[d] / sure + 0.000001f32)) }
     let (open, stay): (Vec<f32>, Vec<f32>) = ([], [])
     for k in 0..kinds {
         let lasts = (if k < known { USUAL[k * ROW] } else if k == QUIET { QUIET_LASTS } else { LASTS }).to_f64()

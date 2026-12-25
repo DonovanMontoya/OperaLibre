@@ -58,9 +58,13 @@ ends with `--overwrite`. The folder of the add-on's ffmpeg comes first on PATH.
 ## Alignment
 echogarden reads the text aloud with eSpeak and compares the two sounds. `align` listens instead:
 1. The recogniser hears the words, each to the nearest 80 ms and about 70 ms late.
-2. `match.blood` lays them beside the text, both taken apart into spoken words ("1887" is three).
+2. `match.blood` lays them beside the text, both taken apart into spoken words ("1887" is three). A word or two that match only by
+   chance are let go: those that leave the text beside them no time to be read, when without them it fits. Whisper now and then
+   hears nothing for ten seconds or more, or writes the same words over and over at one moment, and goes on with an "and" that is
+   not the next one in the text.
 3. `fine.blood` spells the words in sounds, learns from this one recording what each sound is like, and lays them along it
-   to the hundredth of a second. Text that was not heard goes in as a guess where there is room, and the sound decides.
+   to the hundredth of a second. Text that was not heard goes in as a guess where there is room, and the sound decides. Text that
+   takes as long to read as there is time was read, also when something else was heard for it.
    English words are spelled as the CMU Pronouncing Dictionary says; what is not in it, and other languages, roughly from the letters.
    For English it is also known beforehand what each sound is usually like, so a short or rare one need not be learned from nothing.
 4. What is still missing gets the silence between its neighbours, at a normal reading speed. Where there is none it gets no
@@ -77,11 +81,27 @@ How far words begin from their known times (2026-12-25). "Before" is this progra
 | a person, timed by hand, never used for choosing anything | 1,586 | **9 ms**, before 16 | **45 ms**, before 101 | **10**, before 81 |
 | the same person, used for choosing the settings | 1,664 | 9 ms, before 16 | 42 ms, before 107 | 10, before 95 |
 | fourteen made recordings: noise, echo, haste, unread and foreign passages | 4,526 | 6 ms, before 8 | 26 ms, before 51 | 8, before 47 |
-| twelve made recordings in six other languages, heard by Whisper | 832 | 10 ms, before 11 | 364 ms, before 369 | |
 
 In all the English ones together two words are more than 0.5 s off. echogarden on the fourteen: 20 ms in the middle, 71 words more than 0.5 s off.
 `tools/make_english.py` makes `english.blood` out of the dictionary and of recordings, and `tools/english_readers.txt` names the 36
 LibriVox chapters it learned from. `align --sums=FILE` is what it asks of the program.
+
+Other languages, heard by Whisper `base`: readings of three minutes by 59 volunteers of LibriVox (Multilingual LibriSpeech), 24,795 words in German,
+Spanish, French, Polish and Portuguese. The Montreal Forced Aligner gave the times. It was not believed where Whisper and Parakeet, each by
+itself, both heard the words elsewhere (less than 1% of them), mostly where a reader says something that is not in the text:
+
+| | middle | 95% | more than 0.1 s off | more than 1 s off |
+|---|---|---|---|---|
+| this program | **20 ms** | **130 ms** | **6.8%** | **0.4%** |
+| this program before it let chance matches go | 20 ms | 230 ms | 9.6% | 2.2% |
+| echogarden | 30 ms | 290 ms | 14.7% | 0.6% |
+| 15 of the readers, never used for choosing anything: this program, before, echogarden | 20, 20, 30 ms | 143, 220, 300 ms | 8.1, 10.1, 14.3% | 0.3, 1.7, 0.5% |
+
+For 16 readers of Dutch and Italian that aligner is itself wrong too often to count by it (6 to 10%). Where two of echogarden, this program with Whisper
+and this program with Parakeet agree on a word, this program with Whisper is the odd one out for 0.3% of them or less, echogarden for 1.6 to 4%.
+
+`parakeet-tdt-0.6b-v3`, which hears 25 languages, was tried in Whisper's place on the same readings. It is a little better in German and Spanish, and
+no better on the whole: it takes some French for English or hears nothing for half a minute. It is 670 MB instead of 148 and needs 1.5 GB of memory instead of 0.3.
 
 When nothing of the text is heard the timeline is empty. echogarden spreads the text over the silence instead.
 Sentences are cut as echogarden cuts them but for two things: a quote that opens a sentence belongs to it, and "St.", "No. 7" and

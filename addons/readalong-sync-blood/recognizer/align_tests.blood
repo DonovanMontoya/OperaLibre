@@ -1,0 +1,48 @@
+namespace recognizer
+
+/// Words said one after the other from `from` on, a tenth of a second for each letter.
+priv fn said_from(from: f64, text: str) -> Vec<Word> {
+    let out: Vec<Word> = []
+    let at = from
+    for w in text.split(" ") { let start = at; at = at + w.len().to_f64() * 0.1f64; out.push(Word { text: w.clone(), start, end: at }) }
+    out
+}
+priv fn tokens_of(text: str) -> Vec<Token> { let out: Vec<Token> = []; for w in text.split(" ") { out.push(Token { text: w.clone(), of: out.len() }) }; out }
+
+/// Which written words are still joined with what was heard, once those joined by chance are left out.
+priv fn joined_for(written: str, words: Vec<Word>, total: f64) -> str {
+    let (heard, times): (Vec<Token>, Vec<Time>) = ([], [])
+    take_apart(words, 0.0f64, mut heard, mut times)
+    let text = tokens_of(written)
+    let out = ""
+    for p in without_chance(text, heard, times, pairs(text, heard), total) { out = "$out ${text[p.written].text}" }
+    out.trim().clone()
+}
+
+priv const STORY: str = "mama kocht suppe la brume couvrait lentement toute cette petite vallée sombre puis la grande maison blanche dormait encore"
+
+test "a short word heard after a long silence is not the first of its kind that was missed" {
+    // The listener was silent from the third word on, and went on with "la grande maison": its "la" fits both.
+    let words = said_from(0.0f64, "mama kocht suppe")
+    for w in said_from(7.8f64, "la") { words.push(Word { text: w.text.clone(), start: w.start, end: w.end }) }
+    for w in said_from(8.0f64, "blanche dormait encore") { words.push(Word { text: w.text.clone(), start: w.start, end: w.end }) }
+    assert joined_for(STORY, words, 11.0f64) == "mama kocht suppe blanche dormait encore"
+}
+
+test "text that was not read leaves its neighbours joined" {
+    // No time passes between the two, so nothing was read there.
+    assert joined_for(STORY, said_from(0.0f64, "mama kocht suppe la grande maison blanche dormait encore"), 6.0f64) == "mama kocht suppe la grande maison blanche dormait encore"
+}
+
+test "words all written at one moment were not said" {
+    let words = said_from(0.0f64, "eins zwei drei")
+    for i in 0..30 { words.push(Word { text: "und", start: 2.0f64 + i.to_f64() * 0.001f64, end: 2.03f64 }) }
+    for w in said_from(5.0f64, "vier fünf") { words.push(Word { text: w.text.clone(), start: w.start, end: w.end }) }
+    let kept = ""
+    for w in without_babble(words) { kept = "$kept ${w.text}" }
+    assert kept == " eins zwei drei vier fünf"
+}
+
+test "text fits the time it takes to read" {
+    assert fills(100.0f64, 8.0f64) && !fills(100.0f64, 2.0f64) && !fills(100.0f64, 30.0f64)
+}
