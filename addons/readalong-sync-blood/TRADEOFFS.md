@@ -52,18 +52,19 @@ test's fault: it installed the add-on as a link, with which `recognize.mjs` does
 ## A whole book read by people
 
 *Alice in Wonderland* as several readers recorded it for LibriVox (12 chapters, 2 hours 59 minutes) with Project Gutenberg's EPUB, in one file with
-chapters (`BOOK=` of `verify_server.py`, 2026-12-25, one run each):
+chapters (`BOOK=` of `verify_server.py`, 2026-12-25, one run each, Whisper `base.en` there for second opinions):
 
 | | Blood server, this add-on | Rust server, this add-on | Rust server, today's add-on |
 |---|---|---|---|
-| Time | 6 min 31 s | 6 min 53 s | 14 min 57 s |
+| Time | 8 min 39 s | 8 min 34 s | 14 min 57 s |
 | Sentences with a place | 1,775 | the same 1,775 | 1,778 |
-| Memory of the add-on's largest process | 217 MB | 217 MB | 828 MB |
+| Memory of the add-on's largest process | 309 MB | 309 MB | 828 MB |
 
-With this add-on both servers made the same map, to the last digit. 1,764 sentences are in its map and in the one of today's add-on, 30 ms apart in the middle and under 220 ms for 19 of 20. 56 are over a second apart. There
-`tools/compare_maps.py` let a third program hear the sound, echogarden's Whisper `small.en`: **41 times it heard the sentence where this add-on puts it, never
-where today's does,** and 15 times neither or nothing, mostly headings and a song. Most of the 41 are at the beginning
-of a chapter, where the reader first tells about LibriVox: today's spreads the chapter's first sentences over that.
+With this add-on both servers made the same map, to the last digit. 1,764 sentences are in it and in the one of today's add-on, 2 ms apart in the
+middle and under 220 ms for 19 of 20. 64 are over a second apart. There `tools/compare_maps.py` let a third program hear the sound, echogarden's Whisper
+`small.en`: **44 times it heard the sentence where this add-on puts it, 3 times where today's does,** and 17 times neither or nothing, mostly headings and
+a song. Most of the 44 are at the beginning of a chapter, where the reader first tells about LibriVox: today's spreads the chapter's first
+sentences over that. Without Whisper, as on a server that cannot fetch it, it is 41 to 0 of 56, in 6 min 31 s.
 
 Both leave the first 48 seconds without places. A sync begins with the first sentence that is heard word for word, and this reader changes the
 first three a little.
@@ -92,7 +93,11 @@ the middle error is 20 ms, the worst 0.76 s, and 3 words are off by more than 0.
 | Telling the language of 30 s | 0.3 s, 131 MB | 1.5 s, 350 MB |
 | Whisper `tiny.en`, 73 s | 2.3 s, 163 MB | 6.7 s, 553 MB |
 | Whisper `base.en`, 73 s | 5.0 s, 282 MB | 14.5 s, 681 MB |
+| Whisper `base.en`, five readers of 90 s, each | 4.4 to 5.3 s, 283 MB | 9.5 to 10.5 s, 692 MB |
+| Whisper `small.en`, the same | 14.9 to 16.9 s, 779 MB | 27.4 to 29.8 s, 1,276 MB |
 
+On those five readers `small.en` heard all of echogarden's 1,139 words, 1,113 of them within 20 ms, and in one recording the last 14 words too, which echogarden left
+out. `base.en` heard 1,164 of 1,167 the same.
 The language was the same in all 7 recordings. `tiny` and `tiny.en` heard the same words. `base` and `base.en` differ where they
 are unsure, at worst 43 of 66 words the same in French; over 18 runs both find 3,187 of 4,008 known words.
 
@@ -110,7 +115,7 @@ are unsure, at worst 43 of 66 words the same in French; over 18 runs both find 3
 
 ## Where the reference is still better
 
-- It can use a graphics card. Whisper `small` was never tried here.
+- It can use a graphics card.
 
 ## Older PCs
 
