@@ -256,7 +256,8 @@ export function freshestProgress(
 
 /** Preserve the causal baseline until this device's mutation is acknowledged. */
 export function pendingProgress(
-  progress: Progress, previous: Progress | null, serverUpdatedAt?: string, intentionalSeek = false
+  progress: Progress, previous: Progress | null, serverUpdatedAt?: string, intentionalSeek = false,
+  seekTarget?: number
 ): Progress {
   // Both candidates are server revisions. Device recording times must never
   // supply a causal base, even when the shelf displays a local checkpoint.
@@ -286,8 +287,12 @@ export function pendingProgress(
   } else {
     recording = newProgressRecording();
   }
+  const unansweredSeek = intentionalSeek
+    ? { editId: recording.editId!, targetBookPosition: seekTarget ?? null }
+    : previous?.syncStatus === "pending" ? previous.unansweredSeek : undefined;
   return {
     ...progress,
+    unansweredSeek,
     syncStatus: "pending",
     // A rejected checkpoint may know the new revision without its engine
     // having adopted that position. Automatic/native updates retain the old
@@ -334,6 +339,12 @@ export function progressNeedsSync(local: Progress | null, server: { updatedAt: s
     || progressTimestamp(local.updatedAt) > progressTimestamp(server.updatedAt);
 }
 
+/** Any reply to a seek, refusals included, settles it for the edits made since. */
+function withoutAnsweredSeek(local: Progress, attempted: Progress): Progress {
+  return local.unansweredSeek && local.unansweredSeek.editId === attempted.unansweredSeek?.editId
+    ? { ...local, unansweredSeek: undefined } : local;
+}
+
 /**
  * A successful earlier save advances the baseline of edits queued behind it,
  * not their position. The server's explicit `accepted` flag is the signal: it
@@ -341,7 +352,8 @@ export function progressNeedsSync(local: Progress | null, server: { updatedAt: s
  * tagged end is clamped), and the new revision is still the one queued edits
  * descend from.
  */
-export function rebasePendingProgress(local: Progress, attempted: Progress, saved: Progress): Progress {
+export function rebasePendingProgress(current: Progress, attempted: Progress, saved: Progress): Progress {
+  const local = withoutAnsweredSeek(current, attempted);
   if (saved.accepted !== true || local.syncStatus !== "pending" || local.baseUpdatedAt !== attempted.baseUpdatedAt
     || saved.trackId !== attempted.trackId) return local;
   const previousRecording = ownedProgressRecording(local);

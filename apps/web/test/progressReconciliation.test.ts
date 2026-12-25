@@ -2991,3 +2991,114 @@ for (const phoneListensAfter of [false, true]) {
     assert.deepEqual(c.acknowledged, phoneListensAfter ? [] : [rewoundAt]);
   });
 }
+
+/** A phone or CarPlay rewind made offline while localStorage refuses writes, then an app restart. */
+async function offlineRewindWithStorageFull(device: "phone" | "car", to: number, then?: "phone" | "car") {
+  const c = carCheckpointFixture({ bookPositionSeconds: to, updatedAt: Date.now() + 1000, intentionalRegression: true });
+  const { f } = c;
+  const server = revisionServer(f);
+  const online = f.dependencies["./api"].saveProgress;
+  f.dependencies["./api"].saveProgress = async (...args) => {
+    if (c.down.server) throw new TypeError("Failed to fetch");
+    return online(...args);
+  };
+  Object.assign(c.down, { localStorageWrites: true, server: true });
+  f.options.restoredProgressBookId.current = "book";
+  f.options.playbackTouchedRef.current = true;
+  const { car, sync } = c.open();
+  if (device === "car") await car.adoptCarPlaybackState();
+  else {
+    f.options.intentionalSeekGenerationRef.current.set("book", 1);
+    f.options.intentionalSeekTargetRef.current.set("book", to);
+    f.options.audioRef.current.currentTime = to;
+    await sync.persistProgress();
+  }
+  if (then === "phone") {
+    f.options.audioRef.current.currentTime = to + 10;
+    await sync.persistProgress();
+  } else if (then === "car") {
+    c.native().splice(0, 1, { bookId: "book", trackId: "track", positionSeconds: to + 10, bookPositionSeconds: to + 10,
+      durationSeconds: 7200, finished: false, intentionalRegression: false, baseUpdatedAt: f.server.updatedAt,
+      updatedAt: Date.now() + 5000 });
+    await car.adoptCarPlaybackState();
+  }
+  for (const name of ["intentionalSeekGenerationRef", "intentionalSeekTargetRef", "acknowledgedSeekGenerationRef"]) {
+    f.options[name].current = new Map();
+  }
+  f.options.playbackBaselineRef.current = null;
+  const restarted = c.open();
+  f.options.storeCanonicalServerProgress = restarted.sync.storeCanonicalServerProgress;
+  f.options.previousCheckpoint = restarted.sync.previousCheckpoint;
+  c.down.server = false;
+  return { ...c, server, restarted };
+}
+
+for (const device of ["phone", "car"] as const) {
+  for (const [to, then] of [[500, undefined], [0, undefined], [500, "phone"], [0, "car"]] as const) {
+    test(`a ${device} rewind to ${to} s made offline with storage full${then ? `, then ${then} listening,` : ""} is still deliberate when the shelf replays it`, async () => {
+      const { f, server } = await offlineRewindWithStorageFull(device, to, then);
+      await loadHook("useLibrary", f.dependencies)(f.options).loadBooks();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(server.get().bookPositionSeconds, then ? to + 10 : to);
+      assert.deepEqual(f.writes.map(({ options }) => [options.intentionalSeek, options.intentionalRegression]), [[true, true]]);
+    });
+  }
+}
+
+test("a rewind made offline with storage full is still deliberate when the player saves it after a restart", async () => {
+  const c = await offlineRewindWithStorageFull("phone", 500);
+  const { f, server, restarted } = c;
+  c.down.server = true;
+  // An offline restore resumes from the copy IndexedDB kept.
+  f.options.playbackBaselineRef.current = c.indexedDB.get("book");
+  f.options.audioRef.current.currentTime = 505;
+  await restarted.sync.persistProgress();
+  c.down.server = false;
+  f.options.audioRef.current.currentTime = 510;
+  await restarted.sync.persistProgress();
+  assert.equal(server.get().bookPositionSeconds, 510);
+  // Once answered, it does not mark later listening or a stray backward clock.
+  assert.equal(c.indexedDB.get("book")!.unansweredSeek, undefined);
+  f.options.audioRef.current.currentTime = 400;
+  await restarted.sync.persistProgress();
+  assert.equal(f.writes.at(-1)!.options.intentionalSeek, false);
+  assert.equal(server.get().bookPositionSeconds, 510);
+});
+
+for (const accepted of [true, false]) {
+  test(`${accepted ? "an accepted" : "a refused"} seek stops marking the listening saved while it was on its way`, () => {
+    const start = reliability.syncedProgress({ bookId: "book", trackId: "track", positionSeconds: 1000,
+      bookPositionSeconds: 1000, durationSeconds: 7200, updatedAt: "1790769600000" }, "2026-09-30T11:55:00Z");
+    const at = (seconds: number) => ({ ...start, positionSeconds: seconds, bookPositionSeconds: seconds,
+      updatedAt: "2026-09-30T12:00:00Z" });
+    const seek = reliability.pendingProgress(at(500), start, undefined, true, 500);
+    const listened = reliability.pendingProgress(at(510), seek);
+    const laterSeek = reliability.pendingProgress(at(300), seek, undefined, true, 300);
+    const saved = { ...(accepted ? seek : start), updatedAt: "1790769660000", accepted };
+    assert.deepEqual(listened.unansweredSeek, seek.unansweredSeek);
+    assert.equal(reliability.rebasePendingProgress(listened, seek, saved).unansweredSeek, undefined);
+    assert.equal(reliability.rebasePendingProgress(laterSeek, seek, saved).unansweredSeek?.targetBookPosition, 300);
+  });
+}
+
+test("a phone rewind the server refused does not mark the next save as deliberate", async () => {
+  const { f, open } = carCheckpointFixture(carSession);
+  const server = revisionServer(f);
+  const { sync } = open();
+  f.options.restoredProgressBookId.current = "book";
+  f.options.playbackTouchedRef.current = true;
+  f.options.acknowledgedServerPositionRef.current.set("book", 1000);
+  // Another device saves first, so the phone's rewind has an old base.
+  server.set({ ...f.server, positionSeconds: 1500, bookPositionSeconds: 1500, updatedAt: "1790769650000" });
+  f.options.intentionalSeekGenerationRef.current.set("book", 1);
+  f.options.intentionalSeekTargetRef.current.set("book", 500);
+  f.options.audioRef.current.currentTime = 500;
+  await sync.persistProgress();
+  f.options.intentionalSeekTargetRef.current.delete("book");
+  f.options.audioRef.current.currentTime = 505;
+  await sync.persistProgress();
+  assert.deepEqual(f.writes.map(({ progress, options }) =>
+    [progress.bookPositionSeconds, options.intentionalSeek, options.intentionalRegression]),
+  [[500, true, true], [505, false, false]]);
+  assert.equal(server.get().bookPositionSeconds, 1500);
+});
