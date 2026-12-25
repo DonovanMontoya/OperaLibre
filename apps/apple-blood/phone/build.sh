@@ -7,7 +7,7 @@
 set -euo pipefail
 [ "$(uname -sm)" = "Darwin arm64" ] || { echo "This needs a Mac with Apple's processor." >&2; exit 1; }
 command -v blood > /dev/null || { echo "Blood has to be on the PATH." >&2; exit 1; }
-here=$(cd "$(dirname "$0")" && pwd); mkdir -p "$1"; out=$(cd "$1" && pwd); repo=$(cd "$2" && pwd); web=$(cd "$3" && pwd); kind=${4:-simulator}
+here=$(cd "$(dirname "$0")" && pwd); out=${1:?missing OUT}; repo=$(cd "$2" && pwd); web=$(cd "$3" && pwd); kind=${4:-simulator}
 case $kind in
     simulator) target=ios-sim-arm64 sdk=iphonesimulator ;;
     phone|archive) target=ios-arm64 sdk=iphoneos ;;
@@ -15,10 +15,11 @@ case $kind in
 esac
 conf=Release; [ -n "${DEBUG:-}" ] && conf=Debug
 python3 "$here/../tools/names.py" --check "$here/app" "$repo/apps/web/ios/App"
+python3 "$here/tools/project.py" "$repo/apps/web/ios" "$web" "$out" "${BUILD:-1}"
+out=$(CDPATH= cd -P -- "$out" && pwd -P)
 export IPHONEOS_DEPLOYMENT_TARGET=17.0
 mkdir -p "$out/lib/$sdk"
 (cd "$here/.." && blood check && blood build phone/app --emit staticlib --target "$target" --opt s --emit-header "$out/lib/blood.h" -o "$out/lib/$sdk/libopera.a")
-python3 "$here/tools/project.py" "$repo/apps/web/ios" "$web" "$out" "${BUILD:-1}"
 [ -n "${ASIDE:-}" ] || python3 "$here/tools/verify_project.py" "$repo/apps/web/ios" "$out"
 sh "$repo/script/check_ios_export_compliance.sh" "$out/App/Info.plist"
 x=(xcodebuild -project "$out/OperaLibre.xcodeproj" -scheme App -configuration "$conf" -derivedDataPath "$out/derived")

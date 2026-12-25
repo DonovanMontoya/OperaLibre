@@ -55,10 +55,10 @@ pub fn main() -> u8 needs { std.sys.Host } {
 
 bundle Whole = { page.All, page.Vault, boxes.Links, boxes.Room, std.sys.Stdio }
 
-fn session(root: str, id: u64, phone: u64) needs { Whole } {
-    let a = page.App.open("$root/support", "$root/documents", "$root/caches", "$root/bundle")
-    let gifts = page.Gifts.new()
+fn session(root: str, id: u64, phone: u64) needs { Whole, sound.Protect } {
     let homes = page.Homes { documents: "$root/documents", caches: "$root/caches", library: "$root/library", temporary: "$root/tmp" }
+    let a = page.App.open("$root/support", homes, "$root/bundle")
+    let gifts = page.Gifts.new()
     let input = std.bytes.Bytes.new()
     let from: u64 = 0
     loop {
@@ -116,7 +116,7 @@ fn settle(mut a: page.App, mut gifts: page.Gifts, homes: page.Homes, id: u64, ph
         for o in out { match o {
             .Script(s) => say("js $s"),
             .Files(q) => a.hear(.Answered { asked: q.clone(), reply: page.file_call(homes, q) }),
-            .Slow(q) => { let r = if q.plugin == "LibroDevice" { page.libro_call(q, homes.documents) } else { gifts.only(a.page); gifts.call(q, homes.documents, a.page) }; a.hear(.Answered { asked: q.clone(), reply: r }) }
+            .Slow(q) => { let r = if q.plugin == "LibroDevice" { page.libro_call(q, homes.media()) } else { gifts.only(a.page); gifts.call(q, homes.documents, a.page) }; a.hear(.Answered { asked: q.clone(), reply: r }) }
             .Screen(q) => { say("screen ${q.plugin} ${q.method}"); a.hear(.Answered { asked: q.clone(), reply: .Done("") }) }
             .DrawCar => say("draw"),
             .ShowPlaying => say("show"),

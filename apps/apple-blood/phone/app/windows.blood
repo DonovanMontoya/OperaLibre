@@ -50,8 +50,9 @@ pub shareable extern service Road {
 /// One track in windows. `loader` tells whose questions are whose, for the last one's may still come.
 struct Window { packets: sound.Packets, loader: u64, turn: u64, asks: Vec<(u64, u64)> }
 struct Fetch { task: i64, ticket: u64, loader: u64, most: u64, kind: str, got: Vec<u8>, refused: str, object: u64 }
-enum WindowsDo { Pace(f64), End }
-struct Windows { all: Vec<Window>, todo: Vec<WindowsDo>, fetches: Vec<Fetch> }
+@derive(Copy) enum WindowsDo { Pace(f64), End }
+@derive(Copy) struct WindowJob { loader: u64, turn: u64, action: WindowsDo }
+struct Windows { all: Vec<Window>, todo: Vec<WindowJob>, fetches: Vec<Fetch> }
 
 const AHEAD: i64 = 4194304
 
@@ -80,23 +81,49 @@ fn windows_queue() -> std.ffi.Ptr<u8> needs { Door } {
 fn windows_begin(asset: Option<kit.Obj>, source: str, turn: u64) needs { Door } {
     let q = windows_queue()
     let loader = Av.loader(asset)
-    let key = kit.raw(loader)
+    // Keep the address unique until the queue has cancelled the loader's last fetch.
+    let key = kit.raw(kit.keep(loader))
+    if key == 0 { return }
     win({ mut w => w.all.push(Window { packets: sound.Packets.new(source, AHEAD), loader: key, turn, asks: [] }) })
     Av.set_loader(loader, thing("windows ear"), q)
 }
+
+/// The next deck may already be open when the queue runs. Address each order on the main thread.
+fn Windows.schedule(mut w: Windows, turn: u64, d: WindowsDo) -> bool {
+    let before = w.todo.len()
+    for x in w.all {
+        if x.turn == turn { w.todo.push(WindowJob { loader: x.loader, turn, action: d }) }
+    }
+    w.todo.len() > before
+}
+fn Windows.take_jobs(mut w: Windows) -> Vec<WindowJob> { std.mem.take(mut w.todo) }
+fn Windows.act(mut w: Windows, j: WindowJob) -> Option<Vec<sound.PacketDo>> {
+    for i in 0..w.all.len() {
+        if w.all[i].loader != j.loader || w.all[i].turn != j.turn { continue }
+        let out: Vec<sound.PacketDo> = []
+        match j.action {
+            .Pace(f) => w.all[i].packets.plays_at(f, mut out),
+            .End => w.all[i].packets.stop(mut out),
+        }
+        return .Some(out)
+    }
+    // Both end_packets and close_deck can have asked to end the same loader.
+    .None
+}
+fn Windows.finished(mut w: Windows, j: WindowJob) {
+    w.all.retain { x => x.loader != j.loader || x.turn != j.turn }
+}
 fn windows_do(d: WindowsDo) needs { Door } {
-    if win({ mut w => w.all.len() == 0 }) { return }
-    win({ mut w => w.todo.push(d.clone()) })
-    kit.Apple.soon(windows_queue(), 0, Ui.windows_at())
+    let turn = mem({ mut m => m.deck.turn })
+    if win({ mut w => w.schedule(turn, d) }) { kit.Apple.soon(windows_queue(), 0, Ui.windows_at()) }
 }
 fn windows_later() needs { Door } {
-    loop {
-        let d = win({ mut w => { let x: Option<WindowsDo> = if w.todo.len() > 0 { try w.todo.remove(0) } else { .None }; x } })
-        let .Some(x) = d else { return }
-        for loader in win({ mut w => [y.loader for y in w.all] }) {
-            let out: Vec<sound.PacketDo> = win({ mut w => { let o: Vec<sound.PacketDo> = []; for i in 0..w.all.len() { if w.all[i].loader == loader { match x { .Pace(f) => w.all[i].packets.plays_at(f, mut o), .End => w.all[i].packets.stop(mut o) } } }; o } })
-            windows_carry_out(loader, out)
-            if x is .End { win({ mut w => w.all = [y.clone() for y in w.all if y.loader != loader] }) }
+    for j in win({ mut w => w.take_jobs() }) {
+        let .Some(out) = win({ mut w => w.act(j) }) else { continue }
+        windows_carry_out(j.loader, out)
+        if j.action is .End {
+            win({ mut w => w.finished(j) })
+            kit.drop(kit.at(j.loader))
         }
     }
 }

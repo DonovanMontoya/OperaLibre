@@ -89,7 +89,10 @@ await send('!fold {"posture":"flat"}'); await send('!fold {"posture":"half-open"
 
 // Downloads: what the policy says is tested elsewhere.
 const B = P.BackgroundDownloads; same(await no(B.enqueueBook({ jobId: "b1" })), "A job ID, title, and at least one file are required.", "nothing to fetch"); same(await no(B.getStatus({})), "A job ID is required.", "no job");
-await B.enqueueBook({ jobId: "b1", title: "One", serverOrigin: "https://h.example", files: [{ url: "https://h.example/api/books/b1/tracks/a/stream?token=t", path: `file://${dir}/documents/device-library/b1/a.m4b`, label: "a", required: true }] });
+const enqueue = path => B.enqueueBook({ jobId: "b1", title: "One", serverOrigin: "https://h.example", files: [{ url: "https://h.example/api/books/b1/tracks/a/stream?token=t", path, label: "a", required: true }] });
+same(await no(enqueue(`file://${dir}/documents/device-library/b1/a.m4b`)), "A background download file is invalid.", "downloads do not write to the device library");
+await enqueue("file:///var/mobile/Containers/Data/Application/OLD/Documents/offline-media/server/book%201/a.m4b");
+ok(existsSync(join(dir, "documents/offline-media/server/book 1")) && !existsSync(join(dir, "documents/server")), "a relocated download keeps the server and book folders inside offline media");
 same(plain(await B.getActiveJobIds()), { jobIds: ["b1"] }, "active"); { const s = await B.getStatus({ jobId: "b1" }); ok(s.state === "running" && s.fraction === 0, "status", s); } await B.cancelBook({ jobId: "b1" }); same(plain(await B.getActiveJobIds()), { jobIds: [] }, "cancelled");
 
 // Libro.fm. LibroDeviceResponseTests.swift is among these.
@@ -99,6 +102,10 @@ for (const n of [3, 4, 5, 6]) same(await no(L({ action: "page", page: n })), "Un
 same(plain(await L({ action: "m4b", isbn: "9780000000001" })), { unavailable: true }, "no m4b"); same(await no(L({ action: "manifest", isbn: "../../x/yz" })), "Invalid book identifier.", "a bad number"); await L({ action: "rename", email: "ME@x.example", nickname: " Me " }); same((await L({ action: "status" })).accounts.map(plain), [{ email: "me@x.example", nickname: "Me" }], "renamed"); same(await no(L({ action: "rename", email: "me@x.example", nickname: "x".repeat(81) })), "Use a nickname of at most 80 characters without control characters.", "too long");
 await L({ action: "connect", email: "two@x.example", password: "s" }); same(await no(L({ action: "page", page: 1 })), "Choose a Libro.fm account.", "two accounts"); notes = []; await send("!asked"); ok(notes.every(n => /^asked https:\/\/libro\.fm\//.test(n)) && notes.some(n => n.includes("page=1 fixture-token")), "only Libro.fm sees the token"); await send("!locked 1"); same(await no(L({ action: "status" })), "Unlock this device to read the Libro.fm connection.", "locked"); await send("!locked 0");
 await send('!accounts {"email":"old@x.example","token":"t"}'); same((await L({ action: "status" })).email, "old@x.example", "the entry of older apps"); await L({ action: "disconnect", email: "old@x.example" }); same((await L({ action: "status" })).connected, false, "disconnected"); same(await no(L({ action: "extract", folder: "../x" })), "Invalid download folder.", "a bad folder");
+
+const folder = "libro-12345678-1234-1234-1234-123456789abc";
+const part = await F.writeFile({ ...D, path: `offline-media/${folder}/part-001.m4b`, data: "AAEC", recursive: true });
+same(plain(await L({ action: "extract", folder })), { files: [{ name: "part-001.m4b", path: part.uri }] }, "Libro.fm finds the downloaded part in offline media");
 
 // Gifts.
 const G = P.GiftImport, giftId = "gift_fixture_000001"; const epub = Buffer.from("book\n".repeat(500)), about = Buffer.from('{"version":1,"title":"Gift"}'); writeFileSync(join(dir, "make.py"), "import sys,zipfile\nz=zipfile.ZipFile(sys.argv[1],'w')\nz.write(sys.argv[2],'book.epub');z.write(sys.argv[3],'metadata.json');z.close()\n"); writeFileSync(join(dir, "e"), epub); writeFileSync(join(dir, "m"), about); execFileSync("python3", ["-I", join(dir, "make.py"), join(dir, "g.zip"), join(dir, "e"), join(dir, "m")]);

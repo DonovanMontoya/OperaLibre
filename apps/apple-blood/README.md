@@ -17,7 +17,7 @@ layer towards Apple is thin: what it hears it passes on in one line, and what it
 | `phone/loads` | download jobs and their policy | yes |
 | `phone/tabs` | tab bar, rail and fold: where everything goes | yes |
 | `phone/page` | every plugin as the web page sees it, files, gifts, Libro.fm, what `capacitor://localhost` answers | yes |
-| `phone/app` | AVPlayer, MediaPlayer, CarPlay, UIKit, WebKit, URLSession, Keychain | no |
+| `phone/app` | AVPlayer, MediaPlayer, CarPlay, UIKit, WebKit, URLSession, Keychain | loader queue tests only |
 | `phone/swift` | what iOS starts by a Swift name, and what has no Objective-C name | no; `support.c` and `held.c` yes |
 | `phone/trial`, `phone/unkind`, `mac/trial` | programs and stand-ins for the tests | yes |
 
@@ -27,8 +27,12 @@ today's Swift does not mention, so nothing but memory speaks for them. The roll 
 ## Tests on Linux
 
 `tools/run.sh` puts one command under a memory and processor cap. Two builds of this workspace must not run at once.
+Give each build tool a fresh output directory, including when upgrading from a version without output markers. Relative paths
+start where the command runs. On repeat builds `objects.sh` and `library.sh` check the directory against their previous file list.
+The iPhone project generator replaces its entire `App`, `ResumeWidget`, `Swift` and `OperaLibre.xcodeproj` folders and keeps `lib`.
 
-    tools/run.sh blood test mac/rules          # also shared/..., phone/sound, phone/car, phone/loads, phone/tabs, phone/page
+    python3 tools/test_outputs.py
+    tools/run.sh blood test                   # the whole workspace, including the phone's loader queue
     tools/run.sh blood build mac/trial -o out/mactrial && python3 mac/test/verify_mac.py out/mactrial
     tools/run.sh blood build phone/trial -o out/phonetrial && node phone/test/verify_page.mjs out/phonetrial
     python3 tools/harm.py phone/test/harm_sound.py      # breaks the code on purpose; the tests have to notice

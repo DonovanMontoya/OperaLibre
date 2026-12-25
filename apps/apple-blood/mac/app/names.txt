@@ -1,4 +1,4 @@
-33 classes, 98 messages, 41 C names, 5 protocols, 17 methods of our own
+33 classes, 99 messages, 41 C names, 5 protocols, 20 methods of our own
 class   NSAlert
 class   NSApplication
 class   NSArray   [not named in Swift]
@@ -90,6 +90,7 @@ message -[NSString UTF8String] o   [not named in Swift]
 message +[NSURL URLWithString:] oo   [not named in Swift]
 message +[NSURL fileURLWithPath:] oo
 message -[NSURL absoluteString] o   [not named in Swift]
+message -[NSURL isFileURL] B
 message -[NSURL path] o
 message +[NSURLRequest requestWithURL:] oo
 message -[NSURLRequest URL] o
@@ -178,7 +179,10 @@ protocol WKScriptMessageHandler
 protocol WKUIDelegate
 answers applicationDidFinishLaunching: v@:@
 answers applicationShouldTerminateAfterLastWindowClosed: B@:@
+answers applicationWillTerminate: v@:@
 answers download:decideDestinationUsingResponse:suggestedFilename:completionHandler: v@:@@@@?
+answers download:didFailWithError:resumeData: v@:@@@
+answers downloadDidFinish: v@:@
 answers operaCheckForUpdates: v@:@
 answers userContentController:didReceiveScriptMessage: v@:@@
 answers webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures: @@:@@@@

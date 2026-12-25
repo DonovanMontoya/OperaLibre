@@ -56,6 +56,7 @@ pub shareable extern service Mac {
     @objc("setCanCreateDirectories:") fn set_folders(o: Option<kit.Obj>, yes: bool); // NSSavePanel
     @objc("beginSheetModalForWindow:completionHandler:") fn save_over(o: Option<kit.Obj>, w: Option<kit.Obj>, done: Option<kit.Obj>); // NSSavePanel
     @objc("URL") fn chosen(o: Option<kit.Obj>) -> Option<kit.Obj>; // NSSavePanel
+    @objc("isFileURL") fn is_file(o: Option<kit.Obj>) -> bool; // NSURL
     @objc("openPanel") fn open_panel(cls: kit.Obj) -> Option<kit.Obj>; // +NSOpenPanel
     @objc("setAllowsMultipleSelection:") fn set_several(o: Option<kit.Obj>, yes: bool); // NSOpenPanel
     @objc("setCanChooseDirectories:") fn set_whole_folders(o: Option<kit.Obj>, yes: bool); // NSOpenPanel

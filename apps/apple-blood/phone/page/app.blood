@@ -68,9 +68,18 @@ pub struct App {
 
 pub bundle All = { car.Around, loads.Carrier, std.sys.Random }
 
-/// `support` is Application Support, `media` the folder of the books.
-pub fn App.open(support: str, media: str, caches: str, resources: str) -> App needs { All } {
-    let a = App { player: sound.Player.new(), car: car.Car.in_folder(support), days: car.Days.open(), loads: loads.Loads.new(media, caches), out: [], page: 0, listeners: [], held: [], launch: .None, resources: resources.clone(), calls: [], numbers: 0 }
+/// Downloads and Libro.fm share this folder. The rest of Documents stays in backups.
+pub fn Homes.media(h: Homes) -> str { "${h.documents}/${loads.MEDIA}" }
+
+fn Homes.downloads(h: Homes) -> loads.Loads needs { std.sys.Fs, sound.Protect } {
+    let root = h.media()
+    if (try std.sys.Fs.make_dir_all(root)) is .Ok(_) { sound.Protect.keep_out_of_backups(root) }
+    loads.Loads.new(root, h.caches)
+}
+
+/// `support` is Application Support.
+pub fn App.open(support: str, homes: Homes, resources: str) -> App needs { All, sound.Protect } {
+    let a = App { player: sound.Player.new(), car: car.Car.in_folder(support), days: car.Days.open(), loads: homes.downloads(), out: [], page: 0, listeners: [], held: [], launch: .None, resources: resources.clone(), calls: [], numbers: 0 }
     a.loads.launched()
     a.car.offer(a.player)
     a
