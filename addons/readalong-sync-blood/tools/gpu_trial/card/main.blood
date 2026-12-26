@@ -1,0 +1,58 @@
+namespace card
+@repr(C)
+pub struct Int { v: i32 }
+@repr(C)
+pub struct Word { v: u64 }
+@repr(C)
+pub struct Answer { v: [i32; 393216] }
+pub shareable extern service Cuda {
+    fn init(flags: u32) -> i32 = "cuInit"
+    fn device(mut out: Int, at: i32) -> i32 = "cuDeviceGet"
+    fn context(mut out: Word, flags: u32, device: i32) -> i32 = "cuCtxCreate_v2"
+    fn module(mut out: Word, text: std.ffi.CStr) -> i32 = "cuModuleLoadData"
+    fn function(mut out: Word, module: u64, name: std.ffi.CStr) -> i32 = "cuModuleGetFunction"
+    fn alloc(mut out: Word, bytes: u64) -> i32 = "cuMemAlloc_v2"
+    fn send(to: u64, from: [u8]) -> i32 = "cuMemcpyHtoD_v2"
+    fn fetch(mut to: Answer, from: u64, bytes: u64) -> i32 = "cuMemcpyDtoH_v2"
+    fn param(f: u64, at: i32, value: u32) -> i32 = "cuParamSeti"
+    fn param_size(f: u64, bytes: u32) -> i32 = "cuParamSetSize"
+    fn shape(f: u64, x: i32, y: i32, z: i32) -> i32 = "cuFuncSetBlockShape"
+    fn launch(f: u64, w: i32, h: i32) -> i32 = "cuLaunchGrid"
+    fn wait() -> i32 = "cuCtxSynchronize"
+}
+priv fn ok(r: i32, what: str) needs { std.sys.Stdio } { if r != 0 { std.sys.Stdio.eprintln("$what: cuda error $r") }; assert r == 0 }
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let text = std.sys.Fs.read(std.sys.Env.arg(0) ?? "") ?? []
+    let (rows, depth, cols) = (384u64, 1024u64, 1024u64)
+    provide { Cuda } {
+        let d = Int { v: 0i32 }
+        let h = Word { v: 0u64 }
+        ok(Cuda.init(0u32), "init"); ok(Cuda.device(mut d, 0i32), "device"); ok(Cuda.context(mut h, 4u32, d.v), "context")
+        provide { std.mem.Arena } { let t = try { std.ffi.CStr.from_str(try { text.view_of().to_str()?.clone() } catch { _ => "" })? } catch { _ => return 1 }; ok(Cuda.module(mut h, t), "module") }
+        let m = h.v
+        ok(Cuda.function(mut h, m, c"product"), "function")
+        let f = h.v
+        let mem: [u64; 3] = [0u64; 3]
+        for i in 0u64..3 { ok(Cuda.alloc(mut h, if i == 0 { rows * depth * 2 } else if i == 1 { depth * cols } else { rows * cols * 4 }), "memory"); mem[i] = h.v }
+        // Row r, place k holds a(r, k); weight k, column c holds w(k, c). Four rows or columns lie side by side.
+        let a = Vec.with_capacity<u8>(rows * depth * 2)
+        for p in 0..rows / 4 { for k in 0..depth { for i in 0u64..4 { let x = (input(p * 4 + i, k).to_i32() & 65535i32).to_u64(); a.push((x & 255).to_u8()); a.push((x >> 8).to_u8()) } } }
+        let w = Vec.with_capacity<u8>(depth * cols)
+        for p in 0..cols / 4 { for k in 0..depth { for i in 0u64..4 { w.push(weight(k, p * 4 + i).to_u8()) } } }
+        ok(Cuda.send(mem[1], w.view_of()), "weights")
+        let out = Answer { v: [0i32; 393216] }
+        for i in 0u64..3 { ok(Cuda.param(f, (i * 8).to_i32(), (mem[i] & 0xffff_ffff).to_u32()), "p"); ok(Cuda.param(f, (i * 8 + 4).to_i32(), (mem[i] >> 32).to_u32()), "p") }; ok(Cuda.param(f, 24i32, depth.to_u32()), "p"); ok(Cuda.param(f, 28i32, cols.to_u32()), "p"); ok(Cuda.param(f, 32i32, 117u32), "p"); ok(Cuda.param_size(f, 36u32), "p"); ok(Cuda.shape(f, 256i32, 1i32, 1i32), "shape")
+        let start: u64 = 0
+        for n in 0u64..20 {
+            if n == 10 { start = std.perf.now_ns() }
+            ok(Cuda.send(mem[0], a.view_of()), "inputs"); ok(Cuda.launch(f, (cols / 64).to_i32(), (rows / 64).to_i32()), "launch"); ok(Cuda.wait(), "wait"); ok(Cuda.fetch(mut out, mem[2], rows * cols * 4), "answer")
+        }
+        let took = (std.perf.now_ns() - start) / 10
+        let wrong: u64 = 0
+        for q in 0u64..5000 { let (r, c) = (q * 7919 % rows, q * 104729 % cols); let sum: i64 = 0; for k in 0..depth { sum = sum + input(r, k).to_i64() * (weight(k, c).to_i64() - 117) }; if out.v[r * cols + c].to_i64() != sum { wrong = wrong + 1 } }
+        std.sys.Stdio.eprintln("$rows by $depth by $cols: $wrong of 5000 sums wrong, ${took / 1000} us with transfers")
+    }
+    0
+}
+priv fn input(r: u64, k: u64) -> i16 { ((r * 2654435761 + k * 40503) / 77 % 511).to_i16() - 255i16 }
+priv fn weight(k: u64, c: u64) -> u64 { (k * 2246822519 + c * 3266489917) / 1009 % 256 }
