@@ -1,0 +1,93 @@
+/// `tools COMMAND ...`: what people and workflows run in a checkout of OperaLibre.
+namespace tools
+
+priv const USAGE: str = """
+    tools serve                  the server and the web app from this checkout, with your own server.config
+    tools testenv                the same with a made-up library, two people and made-up shops, signed in as the owner
+      --as reader                signed in as the reader
+      --login                    sign in as usual
+      --reset                    makes the test environment anew
+      Both take --blood (the server and web app written in Blood), --server FILE and --web FOLDER (built already).
+
+    tools invariants [FOLDER]    the repository's own rules
+    tools select                 which checks this change needs, for GITHUB_OUTPUT
+    tools retry [--dry-run]      starts runs again that failed only because GitHub had no machine
+    tools settings               looks at the settings on GitHub that no file holds
+
+    tools version check | set server X.Y.Z | set app X.Y.Z | build [N]
+    tools resolve-release        which tag and commit a release run builds, for GITHUB_OUTPUT
+    tools previous-release       where the changes of RELEASE_TAG begin
+    tools release-notes          writes what is new in RELEASE_TAG
+    tools package --kind frontend|combined|blood|update --version X.Y.Z --output FOLDER ...
+    tools manifest --assets FOLDER --version X.Y.Z --tag TAG --repository OWNER/NAME --notes FILE --output FILE ...
+    tools signing generate | sign-envelope | verify-manifest | sign
+    tools publish                puts release-assets/ on GitHub as RELEASE_TAG
+    tools package-addon --program FILE --ffmpeg FOLDER --license FILE --version X.Y.Z --platform NAME --output FOLDER ...
+
+    tools site build | serve [FOLDER] | map ... | library FOLDER        the website and what its demo is made of
+
+    tools stage-apk APK AAPT [OUTPUT] [GRADLE]
+    tools packaged-web | chapter-reader | gift-broker [--check] | gift-android NDK OUTPUT | file-picker [FOLDER]
+    tools performance run | compare
+    """
+
+pub fn main() -> u8 needs { std.sys.Signals, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.sys.Dns, std.sys.TlsRoots } {
+    let args = std.os.args()
+    let command = if args.len() > 0 { args[0].clone() } else { "" }
+    let rest: Vec<str> = if args.len() > 0 { args.slice(1, args.len()) } else { [] }
+    try {
+        if command == "site" && args.len() > 1 && args[1] == "serve" { provide { std.tasks.PoolTasks } { serve_site(args.slice(2, args.len()))? }; return 0 }
+        if command != "serve" && command != "testenv" { return run(command, rest)? }
+        // Before there are threads. One that does not hold these signals back would end the program.
+        let asked = listen_for_signals()?
+        defer { let _ = try std.sys.SignalWatcher.close(move asked) }
+        provide { std.tasks.PoolTasks } { run_checkout(rest, command == "testenv", asked)? }
+    } catch { Wrong { why } => { std.sys.Stdio.eprintln(why); 1 } }
+}
+
+priv fn run(command: str, args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } fails { Wrong } {
+    match command {
+        "invariants" => {
+            let bad = all_rules(if args.len() > 0 { args[0].clone() } else { folder_with(".git")? })?
+            for b in bad { std.sys.Stdio.eprintln("ERROR: $b") }
+            if bad.len() > 0 { return 1 }
+            say("All repository invariant checks passed.")
+        },
+        "select" => {
+            let picked = if set("GITHUB_EVENT_NAME") == Option<str>.Some("pull_request") { select_revision(needed("BASE_SHA")?, needed("HEAD_SHA")?)? } else { select(["everything"]) }
+            add_text(needed("GITHUB_OUTPUT")?, chosen(picked))?
+        },
+        "retry" => retry(args.contains("--dry-run"))?,
+        "settings" => {
+            let bad = try { check_settings()? } catch { Wrong { why } => fail wrong("Could not verify Actions settings: $why") }
+            if bad.len() > 0 { fail wrong(std.text.join(bad, "\n")) }
+            say("Actions settings and release secret locations passed. Secret values were not tested.")
+        },
+        "resolve-release" => resolve_release()?,
+        "previous-release" => previous_release()?,
+        "release-notes" => release_notes()?,
+        "signing" => signing(args)?,
+        "site" => site(args)?,
+        "version" | "package" | "manifest" | "publish" | "package-addon" | "stage-apk" | "packaged-web" | "chapter-reader" | "gift-broker" | "gift-android" | "file-picker" | "performance" => with_checkout(command, args, folder_with(SERVER_CRATE)?)?,
+        _ => { std.sys.Stdio.eprintln(USAGE); return 2 },
+    }
+    0
+}
+
+/// The commands that need files of the checkout they are run in.
+priv fn with_checkout(command: str, args: Vec<str>, root: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio } fails { Wrong } {
+    match command {
+        "version" => app_version(args, root)?,
+        "package" => pack(args, root)?,
+        "manifest" => write_manifest(args, root)?,
+        "publish" => publish("release-assets", "release/RELEASE_BODY.md", root)?,
+        "package-addon" => package_addon(args, root)?,
+        "stage-apk" => stage_apk(args, root)?,
+        "packaged-web" => packaged_web(root)?,
+        "chapter-reader" => chapter_reader(root)?,
+        "gift-broker" => gift_broker(args, root)?,
+        "gift-android" => gift_android(args, root)?,
+        "file-picker" => patch_file_picker(args, root)?,
+        _ => performance(args, root)?,
+    }
+}

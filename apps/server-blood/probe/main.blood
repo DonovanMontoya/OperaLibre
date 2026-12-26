@@ -17,6 +17,14 @@ priv fn answer_all() needs { std.sys.Stdio, std.sys.Random, std.sys.Fs } fails {
             let said: Vec<str> = []
             if z is .Some(zone) { for x in f[2].split(" ") { let n = std.num.parse_i64(x)?; said.push(if f[3] == "at" { "${zone.offset_at(n)}" } else if zone.on_day(n / 1440, n % 1440) is .Some(t) { "$t" } else { "none" }) } }
             if said.len() == 0 { "bad" } else { std.text.join(said, " ") }
+        } else if f[0] == "manifest" {
+            // manifest KEYS FILE: what an installation that was built with these keys makes of it.
+            let made: Result<str, operalibre.Untrusted> = try {
+                let root = operalibre.root_of(1, 1, f[1].split(" "))?
+                let bytes = try { std.sys.Fs.read(f[2])? } catch { _ => Vec.new() }
+                operalibre.open_manifest(bytes, mut root)?.version
+            }
+            match made { .Ok(v) => "takes $v", .Err(e) => "refuses: ${e.why}" }
         } else {
             "${operalibre.media_token(f[1])} ${operalibre.session_id(f[1])} ${operalibre.media_lookup_key(f[1])}"
         }

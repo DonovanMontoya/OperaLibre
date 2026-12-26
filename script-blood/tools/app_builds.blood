@@ -1,0 +1,191 @@
+/// Small steps around the phone apps and the web app: naming the APK, and building the parts written in Rust.
+namespace tools
+
+/// What stands in quotes after the word `name`.
+priv fn quoted_after(s: str, name: str, quote_mark: str) -> Option<str> {
+    let i: u64 = 0
+    while find(s, "$name$quote_mark", i) is .Some(k) {
+        i = k + 1
+        if !begins(s, k) { continue }
+        let from = k + name.len() + 1
+        if find(s, if quote_mark == "=" { "'" } else { "\"" }, from + 1) is .Some(to) { return .Some(s[from + 1..to].clone()) }
+    }
+    .None
+}
+/// The digits after "versionCode ".
+priv fn code_in(gradle: str) -> str {
+    let i: u64 = 0
+    while find(gradle, "versionCode ", i) is .Some(k) {
+        i = k + 12
+        let to = i
+        while to < gradle.len() && is_digit(gradle.byte(to)) { to += 1 }
+        if begins(gradle, k) && to > i { return gradle[i..to].clone() }
+    }
+    ""
+}
+
+/// The name an APK is published under. Its number and build are those of the app, whatever release it comes with.
+pub fn apk_name(badging: str, gradle: str) -> str fails { Wrong } {
+    let line = for l in badging.split("\n") { if l.starts_with("package: ") { break l.clone() } } else { "" }
+    let of = [quoted_after(line, "name", "=") ?? "", quoted_after(line, "versionName", "=") ?? "", quoted_after(line, "versionCode", "=") ?? ""]
+    if of[0] != "com.operalibre.mobile" { fail wrong("Unexpected APK package") }
+    let (version, code) = (of[1].clone(), of[2].clone())
+    if version_parts(version) is .None { fail wrong("Invalid APK version") }
+    if !all_digits(code) || code.starts_with("0") || code.len() > 12 { fail wrong("Invalid APK version code") }
+    let n: Option<u64> = try std.num.parse_u64(code)
+    let build = (n ?? 0) % 100
+    if n != Option<u64>.Some(android_code(version, build)?) { fail wrong("Invalid APK build number") }
+    if quoted_after(gradle, "versionName", " ") != Option<str>.Some(version.clone()) { fail wrong("APK version differs from source") }
+    if code_in(gradle) != code { fail wrong("APK build differs from source") }
+    "operalibre-app-$version-build.$build-android-unsigned.apk"
+}
+
+pub fn stage_apk(args: Vec<str>, root: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Wrong } {
+    if args.len() < 2 || args[0] == "" || args[1] == "" { fail wrong("Usage: tools stage-apk APK AAPT [OUTPUT] [GRADLE]") }
+    let badging = run_text(args[1], ["dump", "badging", args[0].clone()])?
+    let gradle = needed_text(if args.len() > 3 { args[3].clone() } else { "$root/apps/web/android/app/build.gradle" })?
+    let name = apk_name(badging, gradle)?
+    let out = if args.len() > 2 { args[2].clone() } else { "dist" }
+    make_folder(out)?
+    copy_plain(args[0], "$out/$name")?
+    say("Staged $name")
+}
+
+/// The web app for a release, which finds its server at the address it came from.
+pub fn packaged_web(root: str) needs { std.sys.Process, std.sys.ProcSys } fails { Wrong } {
+    let env = [e.clone() for e in std.sys.inherited_env() if !e.starts_with("OPERALIBRE_PACKAGED_BUILD=")]
+    env.push("OPERALIBRE_PACKAGED_BUILD=1")
+    run_in([if std.os.windows() { "npm.cmd" } else { "npm" }, "run", "build"], "$root/apps/web", env)?
+}
+
+// The gift broker, which the server brings along so that it can be put on Cloudflare without Node.
+
+priv fn setting_in(toml: str, name: str) -> str fails { Wrong } {
+    for line in toml.split("\n") {
+        if !line.starts_with(name) { continue }
+        let i = past(line, name.len(), "=")
+        if i is .Some(k) { if quoted(line, past_spaces(line, k), "\"", "\"", "\"") is .Some(q) { return q.0.clone() } }
+    }
+    fail wrong("share-broker/wrangler.toml has no $name")
+}
+
+pub fn gift_broker(args: Vec<str>, root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random } fails { Wrong } {
+    let settings = needed_text("$root/share-broker/wrangler.toml")?
+    let out = new_folder("operalibre-broker")?
+    defer { let _ = try std.sys.Fs.remove_tree(out) }
+    run_in(["node", "$root/node_modules/typescript/bin/tsc", "-p", "$root/share-broker/tsconfig.test.json", "--outDir", out.clone()], root, std.sys.inherited_env())?
+    let modules = std.json.object()
+    for name in names_in(out)? { if name.ends_with(".js") { modules.push(name, .Str { value: needed_text("$out/$name")?.replace("\r\n", "\n") }) } }
+    let all = modules.finish()
+    if (word(all, "index.js") ?? "") == "" { fail wrong("The broker build produced no index.js") }
+    let o = std.json.object()
+    o.push("name", .Str { value: setting_in(settings, "name")? })
+    o.push("compatibilityDate", .Str { value: setting_in(settings, "compatibility_date")? })
+    o.push("modules", all)
+    let built = "${std.json.encode_pretty_with(o.finish(), std.json.PrettyOptions { indent: 1, max_output: 67108864 })}\n"
+    let target = "$root/apps/server/src/share_broker_worker.json"
+    if !args.contains("--check") { return write_text(target, built)? }
+    if text_of(target) != Option<str>.Some(built) { fail wrong("apps/server/src/share_broker_worker.json is out of date. Run: tools gift-broker") }
+}
+
+// The parts of the apps written in Rust.
+
+priv fn rustup_which(name: str) -> str needs { std.sys.Process } fails { Wrong } { trimmed(run_text("rustup", ["which", name.clone()])?) }
+
+/// How a target is called: by the app, by Rust, and by the compiler of the Android kit.
+priv const ANDROID: [(str, str, str); 4] = [("arm64-v8a", "aarch64-linux-android", "aarch64-linux-android"), ("armeabi-v7a", "armv7-linux-androideabi", "armv7a-linux-androideabi"), ("x86", "i686-linux-android", "i686-linux-android"), ("x86_64", "x86_64-linux-android", "x86_64-linux-android")]
+
+pub fn gift_android(args: Vec<str>, root: str) needs { std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { Wrong } {
+    if args.len() != 2 { fail wrong("Usage: tools gift-android NDK OUTPUT") }
+    let crate = "$root/crates/gift-archive"
+    let kits = "${absolute(args[0])}/toolchains/llvm/prebuilt"
+    let host = if std.os.windows() { "windows-" } else if std.os.linux() { "linux-" } else { "darwin-" }
+    let kit = for n in names_in(kits)? { if n.starts_with(host) { break n.clone() } } else { "" }
+    if kit == "" { fail wrong("$kits has nothing for this computer.") }
+    let rustc = rustup_which("rustc")?
+    let env = std.sys.inherited_env()
+    for (abi, target, clang) in ANDROID {
+        run_in(["rustup", "target", "add", target.clone()], root, env)?
+        let own = [e.clone() for e in env if !e.starts_with("RUSTC=")]
+        own.push("RUSTC=$rustc")
+        own.push("CARGO_TARGET_${std.text.upper(target).replace("-", "_")}_LINKER=$kits/$kit/bin/${clang}24-clang${if std.os.windows() { ".cmd" } else { "" }}")
+        // Phones with pages of 16 KiB have to be able to load every part.
+        run_in(["cargo", "rustc", "--release", "--locked", "--features", "android-jni", "--target", target.clone(), "--target-dir", "$crate/target", "--", "-C", "link-arg=-Wl,-z,max-page-size=16384"], crate, own)?
+        make_folder("${args[1]}/$abi")?
+        copy_plain("$crate/target/$target/release/liboperalibre_gift_archive.so", "${args[1]}/$abi/liboperalibre_gift_archive.so")?
+    }
+}
+
+/// All files below a folder, by their path from there.
+priv fn all_below(folder: str) -> Vec<str> needs { std.sys.Fs } fails { Wrong } {
+    let out: Vec<str> = []
+    let all = match (try std.sys.Fs.list(folder)) { .Ok(l) => l, .Err(e) => fail wrong("$folder cannot be read: ${e.kind.message()}") }
+    for e in all { match e.kind { .File => out.push(e.name.clone()), .Dir => for n in all_below("$folder/${e.name}")? { out.push("${e.name}/$n") }, _ => {} } }
+    out
+}
+
+/// Reads chapters in the web app: a Rust crate as WebAssembly, in a file of TypeScript that needs no download.
+pub fn chapter_reader(root: str) needs { std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { Wrong } {
+    let (crate, target) = ("$root/crates/m4b-chapters", "wasm32-unknown-unknown")
+    let file = "$root/apps/web/src/generated/chapterWasm.ts"
+    // The first line says what the rest was made of, itself included, so that one cut short is made again. The script
+    // counts too, and both make the same file.
+    let sum = std.crypto.Sha256.new()
+    sum.update(std.bytes.of_str(needed_text("$root/script/build_chapter_reader.mjs")?))
+    let sources: Vec<str> = ["src/$n" for n in all_below("$crate/src")?]
+    sources.sort_by { a, b => a.cmp(b) }
+    let names: Vec<str> = ["Cargo.toml", "Cargo.lock"]
+    for s in sources { names.push(s.clone()) }
+    for n in names {
+        let bytes = match (try std.sys.Fs.read("$crate/$n")) { .Ok(b) => b, .Err(e) => fail wrong("$crate/$n cannot be read: ${e.kind.message()}") }
+        sum.update(std.bytes.of_str("[${std.json.encode(n)},${bytes.len()}]"))
+        sum.update(bytes)
+    }
+    let first_line = "// chapter-reader "
+    let now = text_of(file) ?? ""
+    if find_byte(now, '\n', 0) is .Some(cut) { let s = sum; s.update(std.bytes.of_str(now[cut + 1..])); if now[..cut] == "$first_line${hex(s.finish())}" { return } }
+
+    let (rustc, env) = (rustup_which("rustc")?, std.sys.inherited_env())
+    let library = trimmed(run_text(rustc, ["--print", "target-libdir", "--target", target.clone()])?)
+    if !(std.sys.Fs.exists(library) ?? false) { run_in(["rustup", "target", "add", target.clone()], root, env)? }
+    let own = [e.clone() for e in env if !e.starts_with("RUSTC=")]
+    own.push("RUSTC=$rustc")
+    run_in([rustup_which("cargo")?, "build", "--locked", "--release", "--target", target.clone(), "--target-dir", "target"], crate, own)?
+    let made = "$crate/target/$target/release/m4b_chapters.wasm"
+    let wasm = match (try std.sys.Fs.read(made)) { .Ok(b) => b, .Err(e) => fail wrong("$made cannot be read: ${e.kind.message()}") }
+    let source = "export default \"${std.enc.base64_str(wasm, .Standard)}\";\n"
+    sum.update(std.bytes.of_str(source))
+    make_folder(folder_of(file))?
+    // In one step, so that a build next to this one never sees half of it.
+    if (try std.sys.Fs.write_atomic(file, std.bytes.of_str("$first_line${hex(sum.finish())}\n$source"))) is .Err(e) { fail wrong("$file could not be written: ${e.kind.message()}") }
+}
+
+// The file picker of the iPhone app.
+
+priv const PICKER: str = "@capawesome/capacitor-file-picker"
+/// The release this was looked through for: it reads the date a file was changed, of files the user picked and of the
+/// app's own copies, and sends nothing to anybody. Apple wants that written down, and the package does not.
+priv const PICKER_VERSION: str = "8.1.1"
+priv const PICKER_CHANGES: [(str, str, str); 2] = [
+    ("Package.swift", "path: \"ios/Plugin\")", "path: \"ios/Plugin\",\n            resources: [.process(\"PrivacyInfo.xcprivacy\")])"),
+    ("CapawesomeCapacitorFilePicker.podspec", "  s.ios.deployment_target = '15.0'", "  s.resource_bundles = { 'CapawesomeCapacitorFilePickerPrivacy' => ['ios/Plugin/PrivacyInfo.xcprivacy'] }\n  s.ios.deployment_target = '15.0'"),
+]
+
+pub fn patch_file_picker(args: Vec<str>, root: str) needs { std.sys.Fs } fails { Wrong } {
+    let folder = if args.len() > 0 { args[0].clone() } else { "$root/node_modules/$PICKER" }
+    let about = json_file("$folder/package.json")?
+    if !says(about, "name", PICKER) || !says(about, "version", PICKER_VERSION) { fail wrong("Re-audit file-picker privacy usage and packaging before upgrading from $PICKER_VERSION") }
+    let wanted = needed_text("$root/script/file-picker/PrivacyInfo.xcprivacy")?
+    let place = "$folder/ios/Plugin/PrivacyInfo.xcprivacy"
+    if text_of(place) is .Some(t) { if t != wanted { fail wrong("Review the existing file-picker privacy manifest; refusing to overwrite it") } } else if std.sys.Fs.exists(place) ?? true { fail wrong("$place cannot be read.") }
+    // Nothing is written until everything fits.
+    let changed: Vec<(str, str)> = []
+    for (name, old, new) in PICKER_CHANGES {
+        let text = needed_text("$folder/$name")?
+        if text.contains(new) { continue }
+        if text.split(old).len() != 2 { fail wrong("Review file-picker privacy packaging: unexpected $name") }
+        changed.push(("$folder/$name", text.replace(old, new)))
+    }
+    write_text(place, wanted)?
+    for c in changed { write_text(c.0, c.1)? }
+}

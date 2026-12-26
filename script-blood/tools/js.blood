@@ -1,0 +1,88 @@
+/// What JavaScript does its own way. Files that the scripts write and these tools write are to be the same.
+namespace tools
+
+/// Blanks as `trim` and `\s` know them: also the mark some editors put at the start of a file.
+priv fn blank_at(s: str, i: u64) -> u64 {
+    let b = s.byte(i)
+    if b == ' ' || (b >= 9 && b <= 13) { return 1 }
+    if b < 194 { return 0 }
+    if at(s, i, "\u{A0}") { return 2 }
+    for c in ["\u{1680}", "\u{2028}", "\u{2029}", "\u{202F}", "\u{205F}", "\u{3000}", "\u{FEFF}"] { if at(s, i, c) { return 3 } }
+    if i + 2 < s.len() && b == 226 && s.byte(i + 1) == 128 && s.byte(i + 2) <= 138 { 3 } else { 0 }
+}
+pub fn trimmed_end(s: str) -> str {
+    let end = s.len()
+    loop {
+        let start = end
+        for n in [1u64, 2, 3] { if start == end && n <= end && blank_at(s, end - n) == n { start = end - n } }
+        if start == end { return s[..end].clone() }
+        end = start
+    }
+}
+pub fn trimmed(s: str) -> str {
+    let i: u64 = 0
+    while i < s.len() { let n = blank_at(s, i); if n == 0 { break }; i += n }
+    trimmed_end(s[i..].clone())
+}
+
+/// The beginning of `s`, at most `most` units of UTF-16 long. A character that would be cut in two is left out.
+pub fn first_units(s: str, most: u64) -> str {
+    let (i, n): (u64, u64) = (0, 0)
+    while i < s.len() {
+        let b = s.byte(i)
+        let (long, units): (u64, u64) = if b < 128 { (1, 1) } else if b < 224 { (2, 1) } else if b < 240 { (3, 1) } else { (4, 2) }
+        if n + units > most { return s[..i].clone() }
+        n += units
+        i += long
+    }
+    s.clone()
+}
+
+/// A part of an address, as `encodeURIComponent` writes it.
+pub fn as_part(s: str) -> str {
+    let out = ""
+    std.url.encode_component(mut out, s)
+    for kept in ["!", "'", "(", ")", "*"] { out = out.replace("%${std.text.upper(hex([kept.byte(0)]))}", kept) }
+    out
+}
+
+/// The time as `toISOString` gives it, "2026-09-27T06:00:00.000Z".
+pub fn iso_time(t: std.time.Timestamp) -> str {
+    let ms = "${(t.ns / 1000000 % 1000).to_u64() + 1000}"
+    "${std.time.format_rfc3339(std.time.Timestamp { ns: t.ns / 1000000000 * 1000000000 })[..19]}.${ms[1..]}Z"
+}
+
+// JSON of any shape. The library keeps the order and the way numbers are written.
+
+pub fn json_in(text: str, what: str) -> std.json.Value fails { Wrong } {
+    try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => fail wrong("$what is not JSON.") }
+}
+pub fn json_file(path: str) -> std.json.Value needs { std.sys.Fs } fails { Wrong } { json_in(needed_text(path)?, path)? }
+/// With two spaces a level and the end of the line, as the scripts write files.
+pub fn as_file(v: std.json.Value) -> str { "${std.json.encode_pretty(v)}\n" }
+
+pub fn member(v: std.json.Value, key: str) -> Option<std.json.Value> { let m: Option<std.json.Value> = try v.get(key); m }
+pub fn word(v: std.json.Value, key: str) -> Option<str> { if member(v, key) is .Some(m) { m.as_str() } else { .None } }
+/// Whether the text `s` stands at `key`.
+pub fn says(v: std.json.Value, key: str, s: str) -> bool { if word(v, key) is .Some(w) { w == s } else { false } }
+/// The whole number at `key`. "2.0" is one too.
+pub fn whole(v: std.json.Value, key: str) -> Option<u64> {
+    let .Some(m) = member(v, key) else { return .None }
+    let .Some(x) = m.as_f64() else { return .None }
+    if x < 0.0 || x > 9007199254740991.0 || x != std.f64.floor(x) { .None } else { .Some(x.to_u64()) }
+}
+pub fn items_of(v: std.json.Value) -> Vec<std.json.Value> { let out: Vec<std.json.Value> = []; if v is .List { items } { for i in 0..items.len() { out.push(items[i].clone()) } }; out }
+
+/// `v` with `key` set to something else, in its old place if it had one.
+pub fn with(v: std.json.Value, key: str, to: std.json.Value) -> std.json.Value {
+    let made = std.json.object()
+    let had = false
+    if v is .Object { keys, values } { for i in 0..keys.len() { if keys[i] == key { had = true; made.push(key, to) } else { made.push(keys[i], values[i]) } } }
+    if !had { made.push(key, to) }
+    made.finish()
+}
+pub fn list_of(all: Vec<std.json.Value>) -> std.json.Value {
+    let text = "[${std.text.join([std.json.encode(v) for v in all], ",")}]"
+    let r: Option<std.json.Value> = try std.json.Value.parse(text)
+    r ?? .Null
+}

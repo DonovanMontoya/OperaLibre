@@ -1,0 +1,166 @@
+/// Lays out the folder a release package is made of.
+namespace tools
+
+/// What `--version` prints on the server written in Blood, and nothing else holds.
+priv const BLOOD_MARK: str = "operalibre-blood-server/"
+priv const AT_ONCE: u64 = 1048576
+
+/// Copies a program, so that everybody may run it.
+pub fn copy_program(from: str, to: str) needs { std.sys.Fs } fails { Wrong } {
+    try {
+        let source = std.sys.Fs.open(from, .Read)?
+        defer std.sys.close_quiet(move source)
+        let target = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(to), .CreateNew, 493)?
+        defer std.sys.close_quiet(move target)
+        let some = std.bytes.Bytes.with_capacity(AT_ONCE)
+        let at: u64 = 0
+        loop {
+            some.clear()
+            let n = std.sys.Fs.read_at(source, at, AT_ONCE, mut some)?
+            if n == 0 { break }
+            std.sys.Fs.write_all(target, some.view_of())?
+            at += n
+        }
+    } catch { std.sys.IoError { kind, .. } => fail wrong("$from could not be copied to $to: ${kind.message()}") }
+}
+pub fn copy_plain(from: str, to: str) needs { std.sys.Fs } fails { Wrong } { if (try std.sys.Fs.copy_file(from, to)) is .Err(e) { fail wrong("$from could not be copied to $to: ${e.kind.message()}") } }
+
+/// Copies a folder with all that is in it. A link would lead nowhere on another computer, so there must be none.
+pub fn copy_folder(from: str, to: str) needs { std.sys.Fs } fails { Wrong } {
+    let s = match (try std.sys.Fs.stat(from)) { .Ok(s) => s, .Err(e) => fail wrong("$from cannot be read: ${e.kind.message()}") }
+    if !(s.kind is .Dir) { fail wrong("$from is not a folder.") }
+    if (try std.sys.Fs.create_dir_mode(to, (s.mode & 511).to_u32())) is .Err(e) { fail wrong("$to could not be made: ${e.kind.message()}") }
+    let all = match (try std.sys.Fs.list(from)) { .Ok(l) => l, .Err(e) => fail wrong("$from cannot be read: ${e.kind.message()}") }
+    for e in all {
+        match e.kind {
+            .Dir => copy_folder("$from/${e.name}", "$to/${e.name}")?,
+            .File => copy_plain("$from/${e.name}", "$to/${e.name}")?,
+            _ => fail wrong("$from/${e.name} is neither a file nor a folder."),
+        }
+    }
+}
+
+/// The version in the server written in Blood, or `.None` for any other program.
+priv fn blood_version(program: str) -> Option<str> needs { std.sys.Fs } fails { Wrong } {
+    let bytes = match (try std.sys.Fs.read(program)) { .Ok(b) => b, .Err(e) => fail wrong("$program cannot be read: ${e.kind.message()}") }
+    let mark = std.bytes.of_str(BLOOD_MARK)
+    let from: u64 = 0
+    loop {
+        let start = std.bytes.find(bytes, from, bytes.len(), mark) + mark.len()
+        if start > bytes.len() { return .None }
+        let end = start
+        while end < bytes.len() && end - start <= 80 && bytes[end] != ';' && bytes[end] != 0 { end += 1 }
+        if end > start && end - start <= 80 && end < bytes.len() && bytes[end] == ';' { return .Some(std.text.from_utf8_lossy(bytes[start..end])) }
+        from = start
+    }
+}
+
+priv struct Parts { binary: str, launcher: str, web: str, out: str, version: str, platform: str, engine: str, root: str }
+
+priv fn Parts.name(p: Parts, name: str) -> str { if p.platform.starts_with("windows") { "$name.exe" } else { name.clone() } }
+priv fn Parts.put(p: Parts, from: str, to: str) needs { std.sys.Fs } fails { Wrong } { copy_plain("${p.root}/$from", "${p.out}/$to")? }
+priv fn Parts.launch(p: Parts, to: str) needs { std.sys.Fs } fails { Wrong } { copy_program(p.launcher, "${p.out}/$to")? }
+
+/// What every kind of package with a server has: the server, what updates it, its web app and what it says about itself.
+priv fn Parts.common(p: Parts) needs { std.sys.Fs } fails { Wrong } {
+    copy_program(p.binary, "${p.out}/${p.name("operalibre-server")}")?
+    p.launch(p.name("operalibre-updater"))?
+    copy_folder(p.web, "${p.out}/web")?
+    write_text("${p.out}/VERSION.txt", "${p.version}\n")?
+    let about = std.json.object()
+    about.push("schemaVersion", std.json.Value.from_u64(1))
+    about.push("version", .Str { value: p.version.clone() })
+    about.push("platform", .Str { value: p.platform.clone() })
+    // An installation takes a package without this for the Rust server.
+    if p.engine != "" { about.push("engine", .Str { value: p.engine.clone() }) }
+    about.push("dataCompatibility", json_file("${p.root}/release/data-compatibility.json")?)
+    write_text("${p.out}/UPDATE.json", as_file(about.finish()))?
+}
+
+/// A program for the Dock that opens or stops the server.
+priv fn Parts.mac_app(p: Parts, name: str, id: str) needs { std.sys.Fs } fails { Wrong } {
+    let inside = "${p.out}/$name.app/Contents"
+    make_folder("$inside/MacOS")?
+    copy_program(p.launcher, "$inside/MacOS/operalibre-launcher")?
+    let about = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+          <key>CFBundleDisplayName</key>
+          <string>$name</string>
+          <key>CFBundleExecutable</key>
+          <string>operalibre-launcher</string>
+          <key>CFBundleIdentifier</key>
+          <string>com.donovanmontoya.operalibre.$id</string>
+          <key>CFBundleName</key>
+          <string>$name</string>
+          <key>CFBundlePackageType</key>
+          <string>APPL</string>
+          <key>CFBundleVersion</key>
+          <string>1</string>
+          <key>LSBackgroundOnly</key>
+          <true/>
+        </dict>
+        </plist>
+        """
+    write_text("$inside/Info.plist", "${about.trim()}\n")?
+}
+
+/// The one package for a platform, laid out as self-hosted media servers usually are. An update in the app takes the
+/// same one.
+priv fn Parts.combined(p: Parts) needs { std.sys.Fs } fails { Wrong } {
+    p.common()?
+    p.put("release/combined.config", "server.config")?
+    p.put("release/START-HERE-combined.txt", "START-HERE.txt")?
+    p.put("LICENSE.md", "LICENSE.md")?
+    make_folder("${p.out}/audiobooks")?
+    write_text("${p.out}/audiobooks/PUT_AUDIOBOOKS_HERE.txt", "Copy audiobook files or book folders here, then rescan the library.\n")?
+    make_folder("${p.out}/data")?
+    if p.platform.starts_with("windows") {
+        p.launch("Open OperaLibre.exe")?
+        p.launch("Stop OperaLibre.exe")?
+        // The server in a window of its own, for scripts and computers nobody sits at.
+        p.put("release/start.cmd", "start.cmd")?
+        return
+    }
+    if p.platform.starts_with("macos") {
+        p.mac_app("Open OperaLibre", "open")?
+        p.mac_app("Stop OperaLibre", "stop")?
+    } else {
+        p.launch("open-operalibre")?
+        p.launch("stop-operalibre")?
+        if p.platform.starts_with("linux") { p.launch("operalibre-service")?; copy_folder("${p.root}/release/systemd", "${p.out}/systemd")? }
+    }
+    copy_program("${p.root}/release/start.sh", "${p.out}/start.sh")?
+}
+
+/// Removes a folder, if it is there.
+pub fn remove_folder(folder: str) needs { std.sys.Fs } fails { Wrong } { if std.sys.Fs.exists(folder) ?? true { if (try std.sys.Fs.remove_tree(folder)) is .Err(e) { fail wrong("$folder could not be removed: ${e.kind.message()}") } } }
+priv fn clear(folder: str) needs { std.sys.Fs } fails { Wrong } {
+    remove_folder(folder)?
+    make_folder(folder)?
+}
+
+pub fn pack(args: Vec<str>, root: str) needs { std.sys.Fs } fails { Wrong } {
+    let o = options_in(args)?
+    let (kind, out, version) = (option(o, "kind")?, absolute(option(o, "output")?), option(o, "version")?)
+    if kind != "frontend" && kind != "combined" && kind != "blood" && kind != "update" { fail wrong("Unsupported package kind: $kind") }
+    if kind == "frontend" {
+        let web = option(o, "web")?
+        clear(out)?
+        copy_folder(web, "$out/web")?
+        copy_plain("$root/release/START-HERE-frontend.txt", "$out/START-HERE.txt")?
+        copy_plain("$root/LICENSE.md", "$out/LICENSE.md")?
+        return write_text("$out/VERSION.txt", "$version\n")?
+    }
+    let (platform, binary) = (option(o, "platform")?, option(o, "binary")?)
+    let built = blood_version(binary)?
+    if (built is .Some(_)) != (kind == "blood") { fail wrong(if built is .Some(_) { "The Blood server can only be packaged with --kind blood, not $kind." } else { "--kind blood needs the server written in Blood." }) }
+    // It compares its own version with VERSION.txt, and with another one it could be neither updated nor replaced.
+    if built is .Some(v) { if v != version { fail wrong("This Blood server was built as $v, not $version. Run apps/server-blood/set_version.sh $version and build it again.") } }
+    let p = Parts { binary, launcher: option(o, "launcher")?, web: option(o, "web")?, out: out.clone(), version, platform, engine: if kind == "blood" { "blood" } else { "" }, root: root.clone() }
+    clear(out)?
+    // The old servers' own kind of update, for as long as release/update-policy.json asks for it.
+    if kind == "update" { p.common()? } else { p.combined()? }
+}

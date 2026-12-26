@@ -1,0 +1,129 @@
+/// Writes what a release says about itself, for `signing` to sign. See docs/update-manifest.md.
+namespace tools
+
+priv const PLATFORMS: [str; 5] = ["linux-x64", "linux-arm64", "macos-x64", "macos-arm64", "windows-x64"]
+priv const MOST_NOTES: u64 = 20000
+/// `protocolVersion` in the ADDON.json of the read-along add-on.
+priv const ADDON_PROTOCOL: u64 = 1
+
+/// `--name value` pairs, as all of these commands take them.
+pub fn options_in(args: Vec<str>) -> Map<str, str> fails { Wrong } {
+    let out: Map<str, str> = Map.new()
+    for i in 0..(args.len() + 1) / 2 {
+        if !args[i * 2].starts_with("--") || i * 2 + 1 == args.len() { fail wrong("Expected --name value arguments, received: ${std.text.join(args, " ")}") }
+        out.insert(args[i * 2][2..].clone(), args[i * 2 + 1].clone())
+    }
+    out
+}
+pub fn option(all: Map<str, str>, name: str) -> str fails { Wrong } {
+    let v = all.get_cloned(name) ?? ""
+    if v == "" { fail wrong("Missing required --$name option.") }
+    v
+}
+
+/// The platform and format in "linux-x64.tar.gz".
+priv fn platform_in(rest: str) -> Option<(str, str)> { for p in PLATFORMS { for f in ["tar.gz", "zip"] { if rest == "$p.$f" { return .Some((p.clone(), f.clone())) } } }; .None }
+
+priv struct Described { component: str, platform: str, version: str, url: str, sha256: str, size: u64, format: str, root: str, protocol: Option<u64> }
+priv fn Described.json(d: Described) -> std.json.Value {
+    let o = std.json.object()
+    for m in [("component", d.component.clone()), ("platform", d.platform.clone()), ("version", d.version.clone()), ("url", d.url.clone()), ("sha256", d.sha256.clone())] { o.push(m.0, .Str { value: m.1.clone() }) }
+    o.push("size", std.json.Value.from_u64(d.size))
+    o.push("format", .Str { value: d.format.clone() })
+    o.push("root", .Str { value: d.root.clone() })
+    if d.protocol is .Some(n) { o.push("protocol", std.json.Value.from_u64(n)) }
+    o.finish()
+}
+
+/// Which server a package holds, by the UPDATE.json in it: "blood", or "" for the Rust server. One that cannot be read
+/// could not be installed either.
+priv fn engine_in(file: str, root: str, format: str) -> str needs { std.sys.Process } {
+    let read = if format == "zip" { try run_text("unzip", ["-p", file.clone(), "$root/UPDATE.json"]) } else { try run_text("tar", ["-xzOf", file.clone(), "$root/UPDATE.json"]) }
+    let .Ok(text) = read else { return "" }
+    let v: Option<std.json.Value> = try json_in(text, file)
+    let .Some(update) = v else { return "" }
+    if member(update, "engine") is .Some(e) { e.as_str() ?? "?" } else { "" }
+}
+
+/// Everything in the folder that an installation can fetch.
+priv fn packages_in(folder: str, version: str, base: str) -> Vec<Described> needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let out: Vec<Described> = []
+    let start = "operalibre-$version-"
+    for name in names_in(folder)? {
+        if !name.starts_with(start) { continue }
+        let rest = name[start.len()..].clone()
+        let found: Option<(str, str, str)> = .None
+        if rest == "frontend.zip" { found = .Some(("frontend", "any", "zip")) }
+        // The server written in Blood is a component of its own: every released Rust server installs what is called "server".
+        for kind in [("combined-", "server"), ("blood-", "server-blood")] { if rest.starts_with(kind.0) { if platform_in(rest[kind.0.len()..].clone()) is .Some(p) { found = .Some((kind.1.clone(), p.0.clone(), p.1.clone())) } } }
+        let .Some((component, platform, format)) = found else { continue }
+        let file = "$folder/$name"
+        let root = name[..name.len() - format.len() - 1].clone()
+        if component != "frontend" && engine_in(file, root, format) != (if component == "server-blood" { "blood" } else { "" }) { fail wrong("$name does not hold the server its name says, so it cannot be listed as $component.") }
+        let .Some(size) = size_of(file) else { fail wrong("$file is not a file.") }
+        out.push(Described { component, platform, version: version.clone(), url: "$base${as_part(name)}", sha256: sum_of(file)?, size, format, root, protocol: .None })
+    }
+    out
+}
+
+/// The add-on's packages, which stay with a release of their own. `release` is what GitHub says about that.
+priv fn addon_packages(release: std.json.Value) -> Vec<Described> fails { Wrong } {
+    let out: Vec<Described> = []
+    let start = "operalibre-readalong-sync-"
+    for a in items_of(member(release, "assets") ?? .Null) {
+        let name = word(a, "name") ?? ""
+        if !name.starts_with(start) || !name.ends_with(".zip") { continue }
+        let root = name[..name.len() - 4].clone()
+        let middle = root[start.len()..].clone()
+        for p in PLATFORMS {
+            if !middle.ends_with("-$p") || middle.len() == p.len() + 1 { continue }
+            let sum = std.text.lower(word(a, "digest") ?? "")
+            if !sum.starts_with("sha256:") || !is_sum(sum[7..].clone()) { fail wrong("$name has no SHA-256 digest in the release metadata.") }
+            let (address, size) = (word(a, "browser_download_url"), whole(a, "size"))
+            if address is .None || size is .None { fail wrong("$name has no address or size in the release metadata.") }
+            out.push(Described { component: "readalong-sync", platform: p.clone(), version: middle[..middle.len() - p.len() - 1].clone(), url: address ?? "", sha256: sum[7..].clone(), size: size ?? 0, format: "zip", root: root.clone(), protocol: .Some(ADDON_PROTOCOL) })
+        }
+    }
+    out
+}
+priv fn is_sum(s: str) -> bool { s.len() == 64 && (for i in 0..64u64 { let b = s.byte(i); if !is_digit(b) && !(b >= 'a' && b <= 'f') { break false } } else { true }) }
+
+/// A value that counts as one: not missing, `null`, "" or `false`.
+priv fn given_at(v: std.json.Value, key: str) -> Option<std.json.Value> { let m = member(v, key); if m is .Some(x) { if x.is_null() || x.as_str() == Option<str>.Some("") || x.as_bool() == Option<bool>.Some(false) { return .None } }; m }
+
+pub fn write_manifest(args: Vec<str>, root: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Wrong } {
+    let o = options_in(args)?
+    let (folder, version, tag, repository, notes_file, out) = (option(o, "assets")?, option(o, "version")?, option(o, "tag")?, option(o, "repository")?, option(o, "notes")?, option(o, "output")?)
+    let site = "https://github.com/$repository/releases"
+    let packages = packages_in(folder, version, "$site/download/${as_part(tag)}/")?
+    if !(for p in packages { if p.component == "server" { break true } } else { false }) { fail wrong("No server packages for $version in $folder.") }
+    if o.get_cloned("sync-release") is .Some(f) { if f != "" { for p in addon_packages(json_file(f)?)? { packages.push(p.clone()) } } }
+
+    let promise: Option<std.json.Value> = .None
+    if o.get_cloned("compatibility") is .Some(f) { if f != "" {
+        let c = json_file(f)?
+        if (whole(c, "databaseSchema") ?? 0) == 0 || (whole(c, "storageVersion") ?? 0) == 0 { fail wrong("Invalid data compatibility declaration.") }
+        promise = .Some(c)
+    } }
+    let back = o.get_cloned("stable-version") ?? ""
+    if version.contains("-nightly.") && (promise is .None || version_parts(back) is .None) { fail wrong("A nightly manifest requires data compatibility and its tested stable version.") }
+
+    let policy = json_file("$root/release/update-policy.json")?
+    let notes = needed_text(notes_file)?
+    let short = first_units(notes, MOST_NOTES)
+    let m = std.json.object()
+    m.push("type", .Str { value: "manifest" })
+    m.push("schema", std.json.Value.from_u64(1))
+    m.push("version", .Str { value: version.clone() })
+    m.push("published", .Str { value: iso_time(std.sys.Clock.wall()) })
+    if promise is .Some(c) { m.push("dataCompatibility", c) }
+    if back != "" { m.push("stableVersion", .Str { value: back.clone() }) }
+    m.push("releaseUrl", .Str { value: "$site/tag/${as_part(tag)}" })
+    m.push("notes", .Str { value: if short.len() < notes.len() { "$short…" } else { short } })
+    for k in ["notice", "redirect"] { if given_at(policy, k) is .Some(v) { m.push(k, v) } }
+    let bridges = member(policy, "bridges") ?? .Null
+    m.push("bridges", if bridges.is_null() { list_of([]) } else { bridges })
+    m.push("packages", list_of([p.json() for p in packages]))
+    write_text(out, as_file(m.finish()))?
+    say("Wrote a manifest for $version with ${packages.len()} packages.")
+}

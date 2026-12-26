@@ -1,0 +1,81 @@
+/// Which checks a pull request needs. What nobody thought about here runs all of them, and so does `main`.
+namespace tools
+
+pub const CHECKS: [str; 10] = ["android", "apple", "bookplayer", "carplay", "formal", "launcher", "playback", "server", "server_windows", "web"]
+priv const PLAIN: [str; 6] = ["README.md", "CHANGELOG.md", "AGENTS.md", "CONTRIBUTING.md", "LICENSE.md", "REVIEW.md"]
+/// The code that the model in `verification/` describes.
+priv const MODELLED: [str; 7] = ["apps/server/src/progress.rs", "apps/server/src/storage.rs", "apps/web/src/reliability.ts", "apps/web/src/useLibrary.ts", "apps/web/src/usePlaybackRestore.ts", "apps/web/src/useProgressSync.ts", "apps/web/src/usePlaybackControls.ts"]
+/// Where a change needs no more than these, the first that fits.
+priv const NEEDS: [(str, str); 11] = [
+    ("docs/", ""), ("verification/", "formal"), ("apps/server/", "server server_windows playback bookplayer web"), ("apps/launcher/", "launcher web"), ("apps/web/ios/", "apple carplay web"),
+    ("apps/web/android/", "android web"), ("apps/web/", "web playback android"), ("apps/macos/", "apple"), ("com-operalibre-site/", ""), ("addons/readalong-sync/", ""), ("share-broker/", "web server"),
+]
+
+pub fn select(paths: Vec<str>) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for p in paths {
+        if (for f in PLAIN { if f == p { break true } } else { false }) { continue }
+        if (for f in MODELLED { if f == p { break true } } else { false }) { out.insert("formal") }
+        if p == "Package.swift" || p == "Package.resolved" { out.insert("apple"); continue }
+        let known = for n in NEEDS { if p.starts_with(n.0) { for c in n.1.split(" ") { if c != "" { out.insert(c.clone()) } }; break true } } else { false }
+        if !known { let all: Set<str> = Set.new(); for c in CHECKS { all.insert(c.clone()) }; return all }
+    }
+    out
+}
+
+/// The package whose own version stands in this file.
+priv fn package_in(path: str) -> Option<str> {
+    for part in ["server", "launcher"] { for end in ["toml", "lock"] { if path == "apps/$part/Cargo.$end" { return .Some("operalibre-$part") } } }
+    .None
+}
+/// "1.20.3", without a nought in front.
+priv fn is_release(v: str) -> bool {
+    let parts = v.split(".")
+    parts.len() == 3 && (for p in parts { if p.len() == 0 || (p.len() > 1 && p.starts_with("0")) || !(for i in 0..p.len() { if !is_digit(p.byte(i)) { break false } } else { true }) { break false } } else { true })
+}
+
+/// Whether nothing but our own version differs, never one of a dependency.
+pub fn only_package_version(path: str, before: str, after: str) -> bool {
+    let .Some(name) = package_in(path) else { return false }
+    let read: Vec<Map<str, str>> = []
+    for content in [before.clone(), after.clone()] {
+        let t = match (try read_toml(content)) { .Ok(t) => t, .Err(_) => return false }
+        let own: Vec<str> = []
+        if path.ends_with(".toml") { if t.text(["package", "name"]) == Option<str>.Some(name.clone()) { own.push("package") } } else {
+            for i in 0..t.tables(["package"]) ?? 0 { if t.text(["package", "#$i", "name"]) == Option<str>.Some(name.clone()) { own.push(way(["package", "#$i"])) } }
+        }
+        if own.len() != 1 || !is_release(t.text([own[0].clone(), "version"]) ?? "") { return false }
+        let all = t.everything()
+        let _ = all.remove(way([own[0].clone(), "version"]))
+        read.push(all)
+    }
+    if read[0].len() != read[1].len() { return false }
+    let same = true
+    read[0].for_each { k, v => if read[1].get_cloned(k) != Option<str>.Some(v.clone()) { same = false } }
+    same
+}
+
+/// What the pull request changes, also when its base went on meanwhile.
+pub fn select_revision(base: str, head: str) -> Set<str> needs { std.sys.Process } fails { Wrong } {
+    let from = run_text("git", ["merge-base", base.clone(), head.clone()])?.trim().clone()
+    let changed: Vec<str> = []
+    for p in run_text("git", ["diff", "--name-only", "--no-renames", "-z", from.clone(), head.clone()])?.split("\0") {
+        if p == "" { continue }
+        if package_in(p) is .Some(_) {
+            // A manifest that came or went is a change like any other.
+            let before: Option<str> = try run_text("git", ["show", "$from:$p"])
+            let after: Option<str> = try run_text("git", ["show", "$head:$p"])
+            if before is .Some(b) { if after is .Some(a) { if only_package_version(p, b, a) { continue } } }
+        }
+        changed.push(p.clone())
+    }
+    select(changed)
+}
+
+/// What the workflow reads: a line for each check.
+pub fn chosen(selected: Set<str>) -> str {
+    let out = ""
+    for c in CHECKS { out.push("$c=${selected.contains(c)}\n") }
+    out.push("metadata_only=${selected.len() == 0}\n")
+    out
+}

@@ -1,0 +1,11 @@
+/// The repository's own tools in one program. The scripts in `script/` are the reference, and stay in use.
+Package {
+    name: "tools"
+    version: "0.1.0"
+    entry: "tools.main"
+    deps: [
+        Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    ffi: Ffi { symbols: [] }
+}

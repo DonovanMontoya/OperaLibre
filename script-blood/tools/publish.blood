@@ -1,0 +1,83 @@
+/// Puts a release on GitHub. Each step may have been done by a run that was cut off, so this can be started again.
+namespace tools
+
+@derive(std.Json, Copy)
+priv struct State { @std.Json(default: true) draft: bool, @std.Json(default: true) prerelease: bool }
+
+priv struct Shop { repository: str }
+priv fn Shop.gh(s: Shop, args: Vec<str>) needs { std.sys.Process } fails { Wrong } {
+    let all = args.clone()
+    all.push("--repo")
+    all.push(s.repository.clone())
+    let _ = run_text("gh", all)?
+}
+/// What GitHub has under this tag. Only when it says that there is nothing, there is nothing.
+priv fn Shop.release(s: Shop, tag: str) -> Option<State> needs { std.sys.Process } fails { Wrong } {
+    let text = match (try run_text("gh", ["api", "repos/${s.repository}/releases/tags/$tag"])) { .Ok(t) => t, .Err(e) => { if e.why.contains("(HTTP 404)") { return .None }; fail wrong(e.why) } }
+    let r: Option<State> = try std.json.decode<State>(text)
+    if r is .None { fail unexpected("releases/tags/$tag") }
+    r
+}
+priv fn command_with(start: Vec<str>, files: Vec<str>, end: Vec<str>) -> Vec<str> { let all = start.clone(); for f in files { all.push(f.clone()) }; for e in end { all.push(e.clone()) }; all }
+
+/// The tag has to name what was built. One that a failed run left behind counts when it does.
+priv fn put_tag(tag: str) -> str needs { std.sys.Process } fails { Wrong } {
+    let head = git(["rev-parse", "HEAD"])?
+    if git(["tag", "--list", tag.clone()])? == "" { let _ = git(["tag", tag.clone()])? } else if git(["rev-parse", "$tag^{commit}"])? != head { fail wrong("The release tag points at a different commit.") }
+    // The checkout has no credentials. This push alone uses those of `gh`.
+    let _ = git(["-c", "credential.helper=", "-c", "credential.https://github.com.helper=!gh auth git-credential", "push", "origin", "refs/tags/$tag"])?
+    head
+}
+
+priv fn publish_stable(s: Shop, tag: str, files: Vec<str>, notes: str) needs { std.sys.Process } fails { Wrong } {
+    let words: Vec<str> = ["--title", "OperaLibre $tag", "--notes-file", notes.clone()]
+    if s.release(tag)? is .Some(_) {
+        s.gh(command_with(["release", "upload", tag.clone()], files, ["--clobber"]))?
+        s.gh(command_with(["release", "edit", tag.clone()], [], words))?
+    } else { s.gh(command_with(command_with(["release", "create", tag.clone()], files, ["--verify-tag", "--latest"]), [], words))? }
+}
+
+/// A nightly stays a draft until all of it is there, and is never changed after that.
+priv fn publish_nightly(s: Shop, tag: str, files: Vec<str>, notes: str) needs { std.sys.Process } fails { Wrong } {
+    let there = s.release(tag)?
+    if there is .Some(r) { if !r.prerelease { fail wrong("A nightly tag already names a stable release.") }; if !r.draft { return } }
+    let words: Vec<str> = ["--title", "OperaLibre Nightly $tag", "--notes-file", notes.clone()]
+    if there is .None { s.gh(command_with(["release", "create", tag.clone(), "--verify-tag", "--draft", "--prerelease", "--latest=false"], [], words))? }
+    s.gh(command_with(["release", "upload", tag.clone()], files, ["--clobber"]))?
+    s.gh(command_with(["release", "edit", tag.clone(), "--draft=false", "--prerelease", "--latest=false"], [], words))?
+}
+
+/// Points installations at the nightly, with the very manifest that was published: one made again may differ.
+priv fn refresh_feed(s: Shop, tag: str, head: str, folder: str, root: str) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    s.gh(["release", "download", tag.clone(), "--pattern", MANIFEST, "--dir", folder.clone()])?
+    let m = verified_manifest(needed_text("$folder/$MANIFEST")?, root)?
+    if !says(m, "version", if tag.starts_with("v") { tag[1..].clone() } else { tag.clone() }) { fail wrong("The published nightly manifest has the wrong version.") }
+    match s.release("nightly")? {
+        .Some(f) => if f.draft || !f.prerelease { fail wrong("The nightly feed must be a published prerelease.") },
+        .None => s.gh(["release", "create", "nightly", "--target", head.clone(), "--prerelease", "--latest=false", "--title", "OperaLibre nightly update feed", "--notes", "The signed manifest points to the latest tested nightly web/server packages."])?,
+    }
+    s.gh(["release", "upload", "nightly", "$folder/$MANIFEST", "--clobber"])?
+}
+
+/// A new folder that nobody else can look into.
+pub fn new_folder(name: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { Wrong } {
+    let drawn = match (try std.sys.Random.bytes(8)) { .Ok(b) => b, .Err(_) => fail wrong("This computer gives no random numbers.") }
+    let at = "${std.sys.temp_dir()}/$name-${hex(drawn)}"
+    if (try std.sys.Fs.create_dir_mode(at, 448)) is .Err(e) { fail wrong("$at could not be made: ${e.kind.message()}") }
+    at
+}
+
+/// `folder` holds the packages, and `notes` what is written about them.
+pub fn publish(folder: str, notes: str, root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let s = Shop { repository: needed("GITHUB_REPOSITORY")? }
+    let (tag, channel) = (needed("RELEASE_TAG")?, set_text("RELEASE_CHANNEL"))
+    if channel != "stable" && channel != "nightly" { fail wrong("Unknown release channel.") }
+    // Without packages there is nothing to put a tag on.
+    let files: Vec<str> = ["$folder/$n" for n in names_in(folder)?]
+    let head = put_tag(tag)?
+    if channel == "stable" { return publish_stable(s, tag, files, notes)? }
+    publish_nightly(s, tag, files, notes)?
+    let place = new_folder("operalibre-nightly-feed")?
+    defer { let _ = try std.sys.Fs.remove_tree(place) }
+    refresh_feed(s, tag, head, place, root)?
+}

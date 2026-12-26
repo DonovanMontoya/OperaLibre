@@ -1,0 +1,180 @@
+/// Measures how fast the apps and the server are, and compares two such runs.
+namespace tools
+
+priv const SCOPES: [str; 5] = ["portable", "web", "server", "ios", "all"]
+
+/// The first line of what a program says, or `null` where it is not there.
+priv fn said_by(name: str, args: Vec<str>) -> std.json.Value needs { std.sys.Process } { let t: Option<str> = try run_text(name, args); if t is .Some(x) { .Str { value: trimmed(x) } } else { .Null } }
+
+/// The processor's name, as the system gives it.
+priv fn processor() -> str needs { std.sys.Fs, std.sys.Process } {
+    for line in (text_of("/proc/cpuinfo") ?? "").split("\n") { if line.starts_with("model name") { let cut: Option<std.text.Pair> = try std.text.split_once(line, ":"); if cut is .Some(p) { return trimmed(p.after) } } }
+    said_by("sysctl", ["-n", "machdep.cpu.brand_string"]).as_str() ?? "unknown"
+}
+priv fn system_release() -> str needs { std.sys.Fs, std.sys.Process } { if text_of("/proc/sys/kernel/osrelease") is .Some(t) { trimmed(t) } else { said_by("uname", ["-r"]).as_str() ?? "unknown" } }
+
+priv struct Record { file: str, facts: std.json.Value }
+priv fn Record.note(mut r: Record, key: str, value: std.json.Value) needs { std.sys.Fs } fails { Wrong } { r.facts = with(r.facts, key, value); write_text(r.file, std.json.encode_pretty(r.facts))? }
+
+/// The steps of a scope. Each is named, so that two runs can be compared.
+priv fn steps_of(scope: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let all = scope == "all" || scope == "portable"
+    if all || scope == "web" { out.push(("web-unit", "npm test -w @operalibre/web")); out.push(("web-browser", "npm run test:perf -w @operalibre/web")) }
+    if all || scope == "server" {
+        out.push(("server-contracts", "cargo test --locked --release --manifest-path apps/server/Cargo.toml http_tests:: -- --test-threads=1"))
+        out.push(("server", "cargo test --locked --release --manifest-path apps/server/Cargo.toml library_performance_baseline -- --ignored --nocapture --test-threads=1"))
+    }
+    if scope == "all" || scope == "ios" { out.push(("ios", "python3 script/performance/ios.py")) }
+    out
+}
+
+priv fn measure(args: Vec<str>, root: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio } fails { Wrong } {
+    let scope = if args.len() > 0 { args[0].clone() } else { "portable" }
+    let known = for s in SCOPES { if s == scope { break true } } else { false }
+    if !known || (args.len() > 1 && (args.len() != 3 || args[1] != "--label")) { fail wrong("Usage: tools performance run [portable|web|server|ios|all] [--label NAME]") }
+    let label = if args.len() == 3 { args[2].clone() } else { iso_time(std.sys.Clock.wall()).replace(":", "-").replace(".", "-") }
+    let fits = label != "" && label.byte(0) != '.' && (for i in 0..label.len() { let b = label.byte(i); if !is_letter(b) && !is_digit(b) && b != '_' && b != '.' && b != '-' { break false } } else { true })
+    if !fits { fail wrong("Invalid run label") }
+    let revision = trimmed(match (try run_text("git", ["-C", root.clone(), "rev-parse", "HEAD"])) { .Ok(t) => t, .Err(e) => fail wrong("Cannot record source revision: git: ${e.why}") })
+    if revision.len() < 40 || revision.len() > 64 || !(for i in 0..revision.len() { let b = revision.byte(i); if !is_digit(b) && !(b >= 'a' && b <= 'f') { break false } } else { true }) { fail wrong("Cannot record source revision: git: invalid revision") }
+    let out = "$root/output/performance/runs/$label"
+    make_folder(folder_of(out))?
+    // A run that others are compared with is never written over.
+    if (try std.sys.Fs.create_dir_mode(out, 511)) is .Err(e) { fail wrong("$out could not be made: ${e.kind.message()}") }
+
+    let facts = std.json.object()
+    facts.push("schema", std.json.Value.from_u64(1))
+    let machine = if std.os.uname_arch() == Option<std.os.CpuArch>.Some(.Aarch64) { "arm64" } else { "x64" }
+    let system = if std.os.windows() { "win32" } else if std.os.linux() { "linux" } else { "darwin" }
+    for f in [("scope", scope.clone()), ("label", label), ("startedAt", iso_time(std.sys.Clock.wall())), ("platform", system), ("arch", machine), ("os", system_release()), ("cpu", processor())] { facts.push(f.0, .Str { value: f.1.clone() }) }
+    facts.push("node", said_by("node", ["--version"]))
+    facts.push("playwright", .Str { value: word(json_file("$root/node_modules/@playwright/test/package.json")?, "version") ?? "" })
+    facts.push("books", .Str { value: set("PERF_BOOKS") ?? "web=1000,server=200" })
+    facts.push("checks", std.json.object().finish())
+    facts.push("revision", .Str { value: revision })
+    facts.push("xcode", said_by("xcodebuild", ["-version"]))
+    facts.push("rust", said_by("rustc", ["--version"]))
+    let r = Record { file: "$out/run.json", facts: facts.finish() }
+    r.note("schema", std.json.Value.from_u64(1))?
+
+    let env = [e.clone() for e in std.sys.inherited_env() if !e.starts_with("PERF_OUTPUT_DIR=") && !e.starts_with("PERF_SERVER_OUTPUT=")]
+    env.push("PERF_OUTPUT_DIR=$out")
+    env.push("PERF_SERVER_OUTPUT=$out/server.json")
+    for step in steps_of(scope) {
+        say("\n${step.0}: ${step.1}\nArtifacts: $out")
+        let ended = try run_in([w.clone() for w in step.1.split(" ")], root, env)
+        r.note("checks", with(member(r.facts, "checks") ?? .Null, step.0, .Str { value: if ended is .Ok(_) { "passed" } else { "failed" } }))?
+        if ended is .Err(e) { fail wrong(e.why) }
+    }
+    r.note("completedAt", .Str { value: iso_time(std.sys.Clock.wall()) })?
+    say("\nCompleted: $out")
+}
+
+// Comparing.
+
+priv struct Measured { run: std.json.Value, device: str, values: Vec<(str, f64)> }
+
+priv fn Measured.add(mut m: Measured, name: str, v: Option<std.json.Value>) {
+    let .Some(x) = v else { return }
+    let .Some(n) = x.as_f64() else { return }
+    for i in 0..m.values.len() { if m.values[i].0 == name { m.values[i].1 = n; return } }
+    m.values.push((name.clone(), n))
+}
+/// How something is written in the name of a measurement.
+priv fn shown(v: Option<std.json.Value>) -> str { if v is .Some(x) { x.as_str() ?? std.json.encode(x) } else { "undefined" } }
+priv fn sorted_numbers(v: Option<std.json.Value>) -> Vec<f64> { let all = [x.as_f64() ?? 0.0 for x in items_of(v ?? .Null)]; all.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }; all }
+
+/// What Playwright's tests attached, in all their groups.
+priv fn Measured.browser(mut m: Measured, suite: std.json.Value) needs { std.sys.Fs } fails { Wrong } {
+    for spec in items_of(member(suite, "specs") ?? .Null) { for t in items_of(member(spec, "tests") ?? .Null) { for result in items_of(member(t, "results") ?? .Null) { for a in items_of(member(result, "attachments") ?? .Null) {
+        if !says(a, "name", "measurements") { continue }
+        let body = word(a, "body") ?? ""
+        let bytes: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(body), .Standard)
+        let data = json_in(if body != "" { std.text.from_utf8_lossy(bytes ?? []) } else { needed_text(word(a, "path") ?? "")? }, "A measurement")?
+        let start = "browser/${shown(member(data, "books"))}/${shown(member(data, "project"))}"
+        for k in ["firstRowsMs", "playToClockMs", "shelfReadyMs", "clearSearchMs"] { m.add("$start/$k", member(data, k)) }
+        let searches = sorted_numbers(member(data, "searchTimesMs"))
+        if searches.len() < 4 { fail wrong("A measurement has too few searches.") }
+        m.add("$start/searchMedianMs", .Some(std.json.Value.from_f64((searches[2] + searches[3]) / 2.0)))
+        let frames = sorted_numbers(member(data, "playbackFramesMs"))
+        // The one that 95 of 100 stay below, counted from one.
+        if frames.len() > 0 { m.add("$start/frameP95Ms", .Some(std.json.Value.from_f64(frames[(frames.len() * 95 + 99) / 100 - 1]))) }
+    } } } }
+    for child in items_of(member(suite, "suites") ?? .Null) { m.browser(child)? }
+}
+
+priv fn measured_in(folder: str) -> Measured needs { std.sys.Fs } fails { Wrong } {
+    let run = json_file("$folder/run.json")?
+    let checks = member(run, "checks") ?? .Null
+    let passed = checks.len() > 0
+    if checks is .Object { keys, .. } { for i in 0..keys.len() { if !says(checks, keys[i], "passed") { passed = false } } }
+    if !passed || (word(run, "completedAt") ?? "") == "" { fail wrong("Run is incomplete or failed: $folder") }
+    let m = Measured { run, device: "", values: [] }
+    if text_of("$folder/server.json") is .Some(t) {
+        let server = json_in(t, "server.json")?
+        for s in items_of(member(server, "measurements") ?? .Null) { for k in ["medianMs", "p95Ms"] { m.add("server/${shown(member(server, "books"))}/${shown(member(s, "scenario"))}/$k", member(s, k)) } }
+    }
+    if text_of("$folder/browser-results.json") is .Some(t) { m.browser(json_in(t, "browser-results.json")?)? }
+    if text_of("$folder/ios/metrics.json") is .Some(t) {
+        let devices = items_of(member(json_file("$folder/ios/summary.json")?, "devicesAndConfigurations") ?? .Null)
+        if devices.len() == 0 { fail wrong("ios/summary.json names no device.") }
+        let d = member(devices[0], "device") ?? .Null
+        m.device = "${shown(member(d, "modelName"))}/${shown(member(d, "osVersion"))}/${shown(member(d, "architecture"))}"
+        for t in items_of(json_in(t, "ios/metrics.json")?) { for r in items_of(member(t, "testRuns") ?? .Null) { for x in items_of(member(r, "metrics") ?? .Null) {
+            let all = [n.as_f64() ?? 0.0 for n in items_of(member(x, "measurements") ?? .Null)]
+            let sum = 0.0
+            for n in all { sum += n }
+            if all.len() > 0 { m.add("ios/${shown(member(t, "testIdentifier"))}/${shown(member(x, "displayName"))} (${shown(member(x, "unitOfMeasurement"))})", .Some(std.json.Value.from_f64(sum / all.len().to_f64()))) }
+        } } }
+    }
+    m
+}
+
+/// How many places a text takes in a terminal, near enough for the names here.
+priv fn width_of(s: str) -> u64 { let n: u64 = 0; for i in 0..s.len() { if s.byte(i) & 192 != 128 { n += 1 } }; n }
+priv fn table(rows: Vec<Vec<str>>) -> str {
+    let wide: Vec<u64> = [0 for _ in rows[0]]
+    for r in rows { for i in 0..r.len() { wide[i] = std.num.max(wide[i], width_of(r[i]) + 2) } }
+    let lines: Vec<str> = []
+    for k in 0..rows.len() {
+        if k == 0 { lines.push(ruled(wide, "┌", "┬", "┐")) } else if k == 1 { lines.push(ruled(wide, "├", "┼", "┤")) }
+        let cells: Vec<str> = []
+        for i in 0..rows[k].len() { let c = " ${rows[k][i]}"; while width_of(c) < wide[i] { c.push(" ") }; cells.push(c) }
+        lines.push("│${std.text.join(cells, "│")}│")
+    }
+    lines.push(ruled(wide, "└", "┴", "┘"))
+    std.text.join(lines, "\n")
+}
+priv fn ruled(wide: Vec<u64>, left: str, middle: str, right: str) -> str {
+    let parts: Vec<str> = []
+    for w in wide { let s = ""; for _ in 0..w { s.push("─") }; parts.push(s) }
+    "$left${std.text.join(parts, middle)}$right"
+}
+
+priv fn compare_runs(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    if args.len() < 2 || args[0] == "" || args[1] == "" { fail wrong("Usage: tools performance compare BEFORE-FOLDER AFTER-FOLDER") }
+    let (before, after) = (measured_in(args[0])?, measured_in(args[1])?)
+    for key in ["platform", "arch", "os", "cpu", "node", "rust", "books", "playwright", "xcode"] {
+        let (a, b) = (shown(member(before.run, key)), shown(member(after.run, key)))
+        if a != b { fail wrong("Incomparable $key: $a vs $b") }
+    }
+    if before.device != "" && after.device != "" && before.device != after.device { fail wrong("Native simulator models or OS versions differ") }
+    let rows: Vec<Vec<str>> = [["(index)", "metric", "before", "after", "change"]]
+    for b in before.values { for a in after.values {
+        if a.0 != b.0 { continue }
+        let change = if b.1 == 0.0 { "n/a" } else { "${std.text.fmt_f64_fixed((a.1 - b.1) / std.f64.abs(b.1) * 100.0, 1)}%" }
+        rows.push(["${rows.len() - 1}", "'${b.0}'", "'${std.text.fmt_f64_fixed(b.1, 3)}'", "'${std.text.fmt_f64_fixed(a.1, 3)}'", "'$change'"])
+    } }
+    if rows.len() == 1 { fail wrong("No comparable timing measurements; inspect native .xcresult bundles in Xcode.") }
+    say(table(rows))
+    say("Negative changes mean lower values (time or memory). Repeat runs on an idle machine; these are observations, not pass/fail thresholds.")
+}
+
+pub fn performance(args: Vec<str>, root: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio } fails { Wrong } {
+    match if args.len() > 0 { args[0].clone() } else { "" } {
+        "run" => measure(args.slice(1, args.len()), root)?,
+        "compare" => compare_runs(args.slice(1, args.len()))?,
+        _ => fail wrong("Usage: tools performance run [portable|web|server|ios|all] [--label NAME] | compare BEFORE-FOLDER AFTER-FOLDER"),
+    }
+}

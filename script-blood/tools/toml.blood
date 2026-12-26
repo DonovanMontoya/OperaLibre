@@ -1,0 +1,237 @@
+/// Reads TOML into a flat list: the way to each value, and the value. That is all a comparison of two manifests needs.
+namespace tools
+
+pub struct BadToml { pub why: str }
+
+/// What a name in the file already is.
+@derive(Copy)
+priv enum Known { Implied, Table, Dotted, Tables(u64), Value }
+
+pub struct Toml { pub all: Map<str, str>, priv known: Map<str, Known> }
+
+/// The way to a value, as in `way(["package", "version"])`. The first of several tables is "#0".
+pub fn way(names: Vec<str>) -> str { std.text.join(names, "\u{1}") }
+
+pub fn Toml.get(t: Toml, names: Vec<str>) -> Option<str> { t.all.get_cloned(way(names)) }
+/// A string without its quotes.
+pub fn Toml.text(t: Toml, names: Vec<str>) -> Option<str> {
+    let v = t.get(names) ?? ""
+    if !v.starts_with("\"") { return .None }
+    let s: Option<str> = try std.json.decode<str>(v)
+    s
+}
+pub fn Toml.has(t: Toml, names: Vec<str>) -> bool { t.known.contains(way(names)) }
+/// How many tables there are under one name, or `.None` when it is something else.
+pub fn Toml.tables(t: Toml, names: Vec<str>) -> Option<u64> { if t.known.get_view(way(names)) is .Some(k) { if k is .Tables(n) { return .Some(n) } }; .None }
+
+priv struct Reader { s: str, i: u64, t: Toml }
+
+priv fn bad(r: Reader, what: str) -> BadToml { BadToml { why: "$what (line ${line_at(r.s, std.num.min(r.i, r.s.len()))})" } }
+priv fn Reader.sees(r: Reader, w: str) -> bool { at(r.s, r.i, w) }
+priv fn Reader.over(r: Reader) -> bool { r.i >= r.s.len() }
+priv fn Reader.blanks(mut r: Reader) { while r.i < r.s.len() && (r.s.byte(r.i) == ' ' || r.s.byte(r.i) == '\t') { r.i += 1 } }
+priv fn Reader.line_end(mut r: Reader) fails { BadToml } {
+    r.blanks()
+    if r.sees("#") { r.i = find_byte(r.s, '\n', r.i) ?? r.s.len() }
+    if r.sees("\r\n") { r.i += 2 } else if r.sees("\n") { r.i += 1 } else if !r.over() { fail bad(r, "Expected newline or end of document after a statement") }
+}
+/// Blanks, comments and line ends, as between the values of an array.
+priv fn Reader.space(mut r: Reader) { while !r.over() { if is_space(r.s.byte(r.i)) { r.i += 1 } else if r.sees("#") { r.i = find_byte(r.s, '\n', r.i) ?? r.s.len() } else { return } } }
+
+pub fn read_toml(s: str) -> Toml fails { BadToml } {
+    let r = Reader { s: s.clone(), i: 0, t: Toml { all: Map.new<str, str>(), known: Map.new<str, Known>() } }
+    let under = ""
+    loop {
+        r.space()
+        if r.over() { return r.t.clone() }
+        if r.sees("[[") { r.i += 2; under = begin_table(mut r, true)? } else if r.sees("[") { r.i += 1; under = begin_table(mut r, false)? } else { read_pair(mut r, under)? }
+        r.line_end()?
+    }
+}
+
+priv fn below(under: str, name: str) -> str { if under == "" { name.clone() } else { "$under\u{1}$name" } }
+
+/// Goes down one name of a header, and into the last of several tables.
+priv fn Reader.enter(mut r: Reader, under: str, name: str) -> str fails { BadToml } {
+    let at = below(under, name)
+    let k: Option<Known> = r.t.known.get_cloned(at)
+    if k is .None { r.t.known.insert(at.clone(), .Implied); return at }
+    if k is .Some(.Tables(n)) { return "$at\u{1}#${n - 1}" }
+    if k is .Some(.Value) { fail bad(r, "Cannot overwrite a value") }
+    at
+}
+
+priv fn begin_table(mut r: Reader, several: bool) -> str fails { BadToml } {
+    let names = read_names(mut r)?
+    r.blanks()
+    let close = if several { "]]" } else { "]" }
+    if !r.sees(close) { fail bad(r, "Expected '$close' at the end of a table declaration") }
+    r.i += close.len()
+    let under = ""
+    for k in 0..names.len() - 1 { under = r.enter(under, names[k])? }
+    let at = below(under, names[names.len() - 1])
+    let old: Option<Known> = r.t.known.get_cloned(at)
+    if several {
+        let n: u64 = if old is .Some(.Tables(k)) { k } else if old is .None { 0 } else { fail bad(r, "Cannot overwrite a value") }
+        r.t.known.insert(at.clone(), .Tables(n + 1))
+        r.t.known.insert("$at\u{1}#$n", .Table)
+        return "$at\u{1}#$n"
+    }
+    if !(old is .None) && !(old is .Some(.Implied)) { fail bad(r, "Cannot declare a table twice") }
+    r.t.known.insert(at.clone(), .Table)
+    at
+}
+
+priv fn read_names(mut r: Reader) -> Vec<str> fails { BadToml } {
+    let out: Vec<str> = []
+    loop {
+        r.blanks()
+        if r.sees("\"") || r.sees("'") { out.push(read_string(mut r)?) } else {
+            let from = r.i
+            while !r.over() && (is_letter(r.s.byte(r.i)) || is_digit(r.s.byte(r.i)) || r.s.byte(r.i) == '_' || r.s.byte(r.i) == '-') { r.i += 1 }
+            if r.i == from { fail bad(r, "Invalid key") }
+            out.push(r.s[from..r.i].clone())
+        }
+        r.blanks()
+        if !r.sees(".") { return out }
+        r.i += 1
+    }
+}
+
+priv fn read_pair(mut r: Reader, under: str) fails { BadToml } {
+    let names = read_names(mut r)?
+    if !r.sees("=") { fail bad(r, "Expected '=' after a key in a key/value pair") }
+    r.i += 1
+    r.blanks()
+    let at = under.clone()
+    for k in 0..names.len() - 1 {
+        at = below(at, names[k])
+        let old: Option<Known> = r.t.known.get_cloned(at)
+        if old is .None { r.t.known.insert(at.clone(), .Dotted) } else if !(old is .Some(.Dotted)) { fail bad(r, "Cannot redefine a namespace") }
+    }
+    at = below(at, names[names.len() - 1])
+    if r.t.known.contains(at) { fail bad(r, "Cannot overwrite a value") }
+    r.t.known.insert(at.clone(), .Value)
+    read_value(mut r, at)?
+}
+
+priv fn read_value(mut r: Reader, at: str) fails { BadToml } {
+    if r.sees("\"") || r.sees("'") { let s = read_string(mut r)?; r.t.all.insert(at.clone(), std.json.encode(s)); return }
+    if r.sees("[") {
+        r.i += 1
+        let n: u64 = 0
+        loop {
+            r.space()
+            if r.sees("]") { r.i += 1; r.t.all.insert(at.clone(), "[$n]"); return }
+            read_value(mut r, "$at\u{1}#$n")?
+            n += 1
+            r.space()
+            if r.sees(",") { r.i += 1 } else if !r.sees("]") { fail bad(r, "Unclosed array") }
+        }
+    }
+    if r.sees("{") {
+        r.i += 1
+        r.t.all.insert(at.clone(), "{}")
+        r.blanks()
+        if r.sees("}") { r.i += 1; return }
+        loop {
+            read_pair(mut r, at)?
+            r.blanks()
+            if r.sees("}") { r.i += 1; return }
+            if !r.sees(",") { fail bad(r, "Unclosed inline table") }
+            r.i += 1
+            r.blanks()
+        }
+    }
+    let from = r.i
+    while !r.over() && !is_space(r.s.byte(r.i)) && !(r.sees(",") || r.sees("]") || r.sees("}") || r.sees("#")) { r.i += 1 }
+    // A date may have its time after a blank.
+    if r.i - from == 10 && r.s.byte(from + 4) == '-' && r.sees(" ") && r.i + 1 < r.s.len() && is_digit(r.s.byte(r.i + 1)) { r.i += 1; while !r.over() && !is_space(r.s.byte(r.i)) && !(r.sees(",") || r.sees("]") || r.sees("}") || r.sees("#")) { r.i += 1 } }
+    let .Some(v) = plain_value(r.s[from..r.i].clone()) else { fail bad(r, "Invalid value") }
+    r.t.all.insert(at.clone(), v)
+}
+
+/// A number, a truth value or a date, written the same way however the file writes it.
+priv fn plain_value(s: str) -> Option<str> {
+    if s == "true" || s == "false" { return .Some(s.clone()) }
+    if s.len() == 0 { return .None }
+    let bare = s.replace("_", "")
+    if s.starts_with("_") || s.ends_with("_") || s.contains("__") { return .None }
+    for (mark, base) in [("0x", 16u64), ("0o", 8), ("0b", 2)] {
+        if !bare.starts_with(mark) || bare.len() == 2 { continue }
+        let n: u64 = 0
+        for i in 2..bare.len() {
+            let b = std.text.ascii_lower(bare.byte(i))
+            let d: u64 = if is_digit(b) { (b - '0').to_u64() } else if b >= 'a' && b <= 'f' { (b - 'a').to_u64() + 10 } else { 99 }
+            if d >= base || n > 1152921504606846975 { return .None }
+            n = n * base + d
+        }
+        return .Some("$n")
+    }
+    let unsigned = if bare.starts_with("+") || bare.starts_with("-") { bare[1..].clone() } else { bare.clone() }
+    if unsigned.len() == 0 { return .None }
+    let digits = for i in 0..unsigned.len() { if !is_digit(unsigned.byte(i)) { break false } } else { true }
+    if digits { if unsigned.len() > 1 && unsigned.starts_with("0") { return .None }; return .Some(if bare.starts_with("-") && unsigned != "0" { bare } else { unsigned }) }
+    if unsigned == "inf" || unsigned == "nan" { return .Some(bare) }
+    if !is_digit(unsigned.byte(0)) { return .None }
+    // Dates and times hold a "-" or ":" in fixed places.
+    if (s.len() >= 10 && s.byte(4) == '-' && s.byte(7) == '-') || (s.len() >= 8 && s.byte(2) == ':') { return .Some(std.text.ascii_lower_str(s)) }
+    let f: Option<f64> = try std.num.parse_f64(bare)
+    if f is .Some(x) { .Some("${x}f") } else { .None }
+}
+
+priv fn read_string(mut r: Reader) -> str fails { BadToml } {
+    let q = r.s[r.i..r.i + 1].clone()
+    let long = r.sees("$q$q$q")
+    r.i += if long { 3 } else { 1 }
+    if long { if r.sees("\r\n") { r.i += 2 } else if r.sees("\n") { r.i += 1 } }
+    let out = std.bytes.Bytes.new()
+    loop {
+        if r.over() { fail bad(r, "Unterminated string") }
+        if long && r.sees("$q$q$q") {
+            r.i += 3
+            // Up to two more belong to the text.
+            for _ in 0..2u64 { if r.sees(q) { out.push_str(q); r.i += 1 } }
+            break
+        }
+        if !long && r.sees(q) { r.i += 1; break }
+        let b = r.s.byte(r.i)
+        if !long && b == '\n' { fail bad(r, "Illegal character in a string") }
+        if q == "'" || b != '\\' { out.push_byte(b); r.i += 1; continue }
+        read_escape(mut r, long, mut out)?
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn read_escape(mut r: Reader, long: bool, mut out: std.bytes.Bytes) fails { BadToml } {
+    r.i += 1
+    if r.over() { fail bad(r, "Unterminated string") }
+    let c = r.s.byte(r.i)
+    if long && is_space(c) {
+        let rest = past_spaces(r.s, r.i)
+        if find_byte(r.s[r.i..rest], '\n', 0) is .None { fail bad(r, "Unescaped '\\' in a string") }
+        r.i = rest
+        return
+    }
+    let digits: u64 = if c == 'u' { 4 } else if c == 'U' { 8 } else { 0 }
+    if digits > 0 {
+        if r.i + 1 + digits > r.s.len() || !r.s.is_char_boundary(r.i + 1 + digits) { fail bad(r, "Invalid hex value") }
+        let n = hex_value(r.s[r.i + 1..r.i + 1 + digits]) ?? 0xD800
+        if n > 0x10FFFF || (n >= 0xD800 && n < 0xE000) { fail bad(r, "Escaped character is not a Unicode scalar value") }
+        let one = ""
+        std.text.push_char(mut one, std.text.Char(n.to_u32()))
+        out.push_str(one)
+        r.i += 1 + digits
+        return
+    }
+    let known: Option<u8> = if c == 'b' { .Some(8) } else if c == 't' { .Some(9) } else if c == 'n' { .Some(10) } else if c == 'f' { .Some(12) } else if c == 'r' { .Some(13) } else if c == '"' || c == '\\' { .Some(c) } else { .None }
+    let .Some(b) = known else { fail bad(r, "Unescaped '\\' in a string") }
+    out.push_byte(b)
+    r.i += 1
+}
+/// Every table and value there is, to compare two files by.
+pub fn Toml.everything(t: Toml) -> Map<str, str> {
+    let out = t.all.clone()
+    t.known.for_each { k, what => match what { .Tables(n) => { out.insert(k.clone(), "tables $n"); }, .Value => {}, _ => { out.insert(k.clone(), "table"); } } }
+    out
+}

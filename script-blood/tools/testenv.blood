@@ -1,0 +1,289 @@
+/// A server with a made-up library, two people and made-up shops, kept between runs until it is made anew.
+namespace tools
+
+priv const SERVER_PORT: u16 = 4957
+priv const WEB_PORT: u16 = 5197
+/// "localhost" and not "127.0.0.1": a browser shares its cookies between the ports of one name, so the test sign-in
+/// stays apart from a real server on 127.0.0.1.
+priv const WEB_URL: str = "http://localhost:5197"
+priv const PASSWORD: str = "operalibre-test"
+/// Lies in every folder made here, so that none but these is ever emptied. Its name and text differ from the folder's own
+/// name, which a folder above could pass for.
+priv const MARKER: str = "operalibre-testenv.marker"
+priv const MARKER_TEXT: str = "OperaLibre test environment\n"
+priv const LOCK: str = "testenv.lock"
+
+pub struct Wish { reset: bool, login: bool, user: Option<str>, server: Option<str>, web: Option<str>, blood: bool }
+
+priv fn here() -> Server { Server { host: "127.0.0.1", port: SERVER_PORT } }
+pub fn quote(s: str) -> str { std.json.encode(s) }
+/// An empty text as `null`.
+priv fn or_null(s: str) -> str { if s == "" { "null" } else { quote(s) } }
+
+@derive(std.Json, Copy)
+priv struct Health { ready: Option<bool> }
+priv fn server_ready() -> bool needs { std.sys.Net } {
+    let r: Option<Reply> = try here().ask("GET", "/api/health", .None, "")
+    let .Some(said) = r else { return false }
+    let h: Option<Health> = try std.json.decode<Health>(said.body)
+    if h is .Some(x) { x.ready ?? false } else { false }
+}
+
+/// Asks, and gives up when the answer is a refusal.
+priv fn api(method: str, route: str, token: Option<str>, body: str) -> str needs { std.sys.Net } fails { Wrong } {
+    let r: Option<Reply> = try here().ask(method, route, token, body)
+    let .Some(said) = r else { fail wrong("$method $route: the server does not answer") }
+    if said.status < 200 || said.status > 299 { fail wrong("$method $route: ${said.status} ${said.body}") }
+    said.body
+}
+
+@derive(std.Json)
+priv struct Person { id: str, username: Option<str> }
+@derive(std.Json)
+priv struct SignedIn { token: str, user: Person }
+@derive(std.Json)
+priv struct Status { user: Option<Person> }
+@derive(std.Json)
+priv struct Book { id: str, title: str }
+@derive(std.Json)
+priv struct Listing { asin: str, title: str, @std.Json(rename: "profileId") profile: Option<str> }
+
+priv fn odd(route: str) -> Wrong { wrong("The answer to $route is not what it used to be.") }
+priv fn sign_in(name: str) -> SignedIn needs { std.sys.Net } fails { Wrong } {
+    let r: Option<SignedIn> = try std.json.decode<SignedIn>(api("POST", "/api/auth/login", .None, "{\"username\":${quote(name)},\"password\":${quote(PASSWORD)}}")?)
+    let .Some(s) = r else { fail odd("/api/auth/login") }
+    s
+}
+priv fn books(token: str) -> Vec<Book> needs { std.sys.Net } fails { Wrong } { let r: Option<Vec<Book>> = try std.json.decode<Vec<Book>>(api("GET", "/api/books", .Some(token.clone()), "")?); let .Some(b) = r else { fail odd("/api/books") }; b }
+
+/// Two short chapters of a quiet tone for each book, with the tags of a copied audiobook and the cover inside.
+priv fn build_library(home: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let all = shelf()
+    say("Generating ${all.len()} audiobooks…")
+    draw_covers([Cover { title: b.title.clone(), author: b.author.clone(), colour: b.colour.clone() } for b in all], "$home/covers", "%d.png", 0)?
+    let work: Vec<Vec<str>> = []
+    for i in 0..all.len() {
+        let b = all[i].clone()
+        let folder = "$home/library/${b.author}/${b.title}"
+        make_folder(folder)?
+        for chapter in 1..3u64 {
+            work.push([
+                "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=${180 + chapter * 40}:duration=${150 + (i * 37 + chapter * 23) % 120}", "-i", "$home/covers/$i.png",
+                "-map", "0:a", "-map", "1:v", "-af", "volume=0.05", "-ac", "1", "-ar", "22050", "-b:a", "24k", "-c:v", "png", "-disposition:v", "attached_pic", "-id3v2_version", "3",
+                "-metadata", "title=Chapter $chapter", "-metadata", "album=${b.title}", "-metadata", "artist=${b.author}", "-metadata", "album_artist=${b.author}", "-metadata", "composer=${b.narrator}",
+                "-metadata", "genre=${b.genre}", "-metadata", "track=$chapter/2", "$folder/0$chapter.mp3",
+            ])
+        }
+    }
+    let ends = std.tasks.par_map(work, { w => try run_text("ffmpeg", w) })
+    for e in ends { if e is .Err(why) { fail why.clone() } }
+}
+
+/// The shops behind Get books: a stand-in for Libation with two Audible accounts. Libro.fm's come later, one file for each person.
+priv fn build_stores(home: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let all = audible()
+    // The server shows covers from Libation's folder by these names.
+    draw_covers([Cover { title: b.title.clone(), author: b.authors.split(",")[0].clone(), colour: b.colour.clone() } for b in all], "$home/libation/Images", "fakeCover%02d_500x500.jpg", 1)?
+    let rows: Vec<str> = []
+    for i in 0..all.len() {
+        let b = all[i].clone()
+        let n = if i < 9 { "0${i + 1}" } else { "${i + 1}" }
+        rows.push(std.text.join([
+            "  {", "    \"Account\": ${quote(b.account)},", "    \"Locale\": ${if b.account == AUDIBLE_UK { "\"uk\"" } else { "\"us\"" }},", "    \"Audible Product Id\": \"B0FAKE00$n\",", "    \"Title\": ${quote(b.title)},",
+            "    \"Subtitle\": ${or_null(b.subtitle)},", "    \"Authors\": ${quote(b.authors)},", "    \"Narrators\": ${quote(b.narrators)},", "    \"Length In Minutes\": ${b.minutes},",
+            "    \"Description\": ${quote("A made-up Audible listing of ${b.title}.")},", "    \"Publisher\": ${quote(b.publisher)},", "    \"Book Liberated Status\": ${if b.had { "\"Liberated\"" } else { "\"NotLiberated\"" }},",
+            "    \"PDF Liberated Status\": null,", "    \"Content Type\": \"Product\",", "    \"Last Downloaded\": ${if b.had { "\"2026-09-01T12:00:00Z\"" } else { "null" }},", "    \"Is Audible Plus?\": ${b.plus},",
+            "    \"Cover Id\": \"fakeCover$n\",", "    \"Cover Id Large\": null", "  }",
+        ], "\n"))
+    }
+    write_text("$home/libation-export.json", "[\n${std.text.join(rows, ",\n")}\n]")?
+    // Every other command of Libation, a scan or a download, succeeds and does nothing.
+    write_with("$home/fake-libation.sh", """
+        #!/bin/sh
+        cmd="$$1"; shift
+        case "$$cmd" in
+          list-accounts)
+            printf '$AUDIBLE_US\\tRowan (US)\\tus\\tyes\\tyes\\n'
+            printf '$AUDIBLE_UK\\tHousehold (UK)\\tuk\\tyes\\tyes\\n'
+            ;;
+          export)
+            while [ $$# -gt 0 ]; do [ "$$1" = --path ] && out="$$2"; shift; done
+            cp '$home/libation-export.json' "$$out"
+            ;;
+        esac
+        exit 0
+
+        """, 493)?
+}
+
+priv fn write_libro(home: str, user: str) needs { std.sys.Fs } fails { Wrong } {
+    let accounts: Vec<str> = []
+    for a in LIBRO_ACCOUNTS {
+        let some: Vec<str> = []
+        for b in libro() {
+            if b.account != a.0 { continue }
+            some.push("{\"isbn\":${quote(b.isbn)},\"title\":${quote(b.title)},\"authors\":${std.json.encode(b.authors)},\"cover_url\":null,\"audiobook_info\":{\"narrators\":${std.json.encode(b.narrators)},\"duration\":${b.seconds}},\"description\":${quote("A made-up Libro.fm listing of ${b.title}.")},\"publisher\":${quote(b.publisher)},\"publication_date\":${quote(b.published)},\"series\":${or_null(b.series)},\"series_num\":${or_null(b.position)},\"genres\":[{\"name\":${quote(b.genre)}}]}")
+        }
+        accounts.push("{\"email\":${quote(a.0)},\"nickname\":${quote(a.1)},\"token\":\"test-token\",\"synced_at\":\"2026-10-15T09:00:00Z\",\"books\":[${std.text.join(some, ",")}]}")
+    }
+    let name = ""
+    for b in std.crypto.sha256(user) { std.text.push_hex_u64(mut name, b.to_u64(), 2) }
+    make_folder("$home/data/libro-accounts")?
+    write_text("$home/data/libro-accounts/$name.json", "[${std.text.join(accounts, ",")}]")?
+}
+
+priv fn write_config(home: str) needs { std.sys.Fs } fails { Wrong } {
+    write_text("$home/server.config", "deployment_mode = local\nhost = 127.0.0.1\nport = $SERVER_PORT\nlibrary_root = $home/library\ndata_dir = $home/data\nweb_dist_dir =\nlibation_auto_refresh_hours = 0\nlibation_cli_path = $home/fake-libation.sh\nlibation_files_dir = $home/libation\n")?
+}
+
+/// The two people, the series, and a few of the reader's wishes for the owner to decide on.
+priv fn seed(home: str) needs { std.sys.Net, std.sys.Clock, std.sys.Fs } fails { Wrong } {
+    let o: Option<SignedIn> = try std.json.decode<SignedIn>(api("POST", "/api/auth/setup", .None, "{\"username\":\"owner\",\"password\":${quote(PASSWORD)}}")?)
+    let .Some(owner) = o else { fail odd("/api/auth/setup") }
+    let me: Option<str> = .Some(owner.token.clone())
+    let r: Option<Person> = try std.json.decode<Person>(api("POST", "/api/users", me, "{\"username\":\"reader\",\"password\":${quote(PASSWORD)},\"libationAccess\":\"approval\"}")?)
+    let .Some(reader) = r else { fail odd("/api/users") }
+    let all = shelf()
+    let tried: u64 = 0
+    while books(owner.token)?.len() < all.len() { tried += 1; if tried == 600 { fail wrong("Timed out waiting for the library scan.") }; std.sys.Clock.sleep(std.time.millis(250)) }
+    let found = books(owner.token)?
+    for b in all {
+        if b.series == "" { continue }
+        for f in found {
+            if f.title != b.title { continue }
+            let _ = api("PUT", "/api/books/${as_part(f.id)}/metadata", me, "{\"title\":${quote(b.title)},\"author\":${quote(b.author)},\"narrator\":${quote(b.narrator)},\"description\":null,\"genres\":[${quote(b.genre)}],\"publishedDate\":null,\"publisher\":null,\"series\":${quote(b.series)},\"seriesPosition\":${quote(b.position)},\"asin\":null}")?
+            break
+        }
+    }
+    for id in [owner.user.id.clone(), reader.id.clone()] { write_libro(home, id)? }
+    let theirs: Option<str> = .Some(sign_in("reader")?.token)
+    let l: Option<Vec<Listing>> = try std.json.decode<Vec<Listing>>(api("GET", "/api/libation/books", theirs, "")?)
+    let .Some(listings) = l else { fail odd("/api/libation/books") }
+    for title in ["The Way of Kings", "Children of Time"] {
+        for one in listings { if one.title == title { let _ = api("POST", "/api/libation/requests/${as_part(one.asin)}", theirs, "{\"title\":${quote(title)},\"profileId\":${if one.profile is .Some(p) { quote(p) } else { "null" }}}")?; break } }
+    }
+    let _ = api("POST", "/api/auth/logout", theirs, "")?
+}
+
+/// The sign-in of an earlier run, for as long as the server knows it, so that they do not pile up.
+priv fn session(home: str, user: str) -> str needs { std.sys.Net, std.sys.Fs } fails { Wrong } {
+    let file = "$home/sessions.json"
+    let r: Option<Map<str, str>> = try std.json.decode<Map<str, str>>(text_of(file) ?? "{}")
+    let saved = r ?? Map.new()
+    if saved.get_cloned(user) is .Some(token) {
+        let said: Option<str> = try api("GET", "/api/auth/status", .Some(token.clone()), "")
+        let s: Option<Status> = try std.json.decode<Status>(said ?? "")
+        if s is .Some(x) { if x.user is .Some(p) { if p.username == Option<str>.Some(user.clone()) { return token } } }
+    }
+    let token = sign_in(user)?.token
+    saved.insert(user.clone(), token.clone())
+    write_with(file, std.json.encode(saved), 384)?
+    token
+}
+
+priv fn is_alive(pid: str) -> bool needs { std.sys.Process } {
+    let n: Option<u64> = try std.num.parse_u64(pid.trim())
+    let .Some(p) = n else { return false }
+    if p == 0 || p == std.sys.Process.pid().to_u64() { return false }
+    let r = try std.sys.Process.kill(p, 0)
+    r.is_ok()
+}
+
+/// One run at a time in a folder, from the first minutes on, when no server answers yet.
+priv fn take_lock(home: str) needs { std.sys.Net, std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let running = "A test environment is already running at $WEB_URL. Stop it first (Ctrl-C in its terminal)."
+    if server_ready() {
+        // Whoever ends a run the hard way leaves its server behind.
+        let left = (text_of("$home/server.pid") ?? "").trim().clone()
+        fail wrong(if is_alive(left) && !is_alive(text_of("$home/$LOCK") ?? "") { "The server of an earlier run is still there. Stop it with: kill $left" } else { running })
+    }
+    make_folder(home)?
+    // One left by a run that has ended is taken over.
+    if is_alive(text_of("$home/$LOCK") ?? "") { fail wrong(running) }
+    write_text("$home/$LOCK", "${std.sys.Process.pid()}")?
+}
+priv fn drop_lock(home: str) needs { std.sys.Fs, std.sys.Process } { if text_of("$home/$LOCK") == Option<str>.Some("${std.sys.Process.pid()}") { let _ = try std.sys.Fs.remove("$home/$LOCK") } }
+
+/// Makes the folder anew. One that was not made here is left alone.
+priv fn rebuild(home: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let there: Vec<str> = [e.name.clone() for e in std.sys.Fs.list(home) ?? [] if e.name != LOCK]
+    if there.len() > 0 && text_of("$home/$MARKER") != Option<str>.Some(MARKER_TEXT) { fail wrong("$home is not a test environment this script built, so it was left alone. Set OPERALIBRE_TESTENV_DIR to a new or empty folder.") }
+    for name in there { if (try std.sys.Fs.remove_tree("$home/$name")) is .Err(e) { fail wrong("$home/$name could not be removed: ${e.kind.message()}") } }
+    write_text("$home/$MARKER", MARKER_TEXT)?
+    build_library(home)?
+    build_stores(home)?
+    write_config(home)?
+}
+
+pub fn test_environment(root: str, w: Wish, asked: std.sys.SignalWatcher) -> u8 needs { std.sys.Signals, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let named = set("OPERALIBRE_TESTENV_DIR") ?? ""
+    let home = absolute(if named == "" { "${set("HOME") ?? ""}/.operalibre-testenv" } else { named })
+    take_lock(home)?
+    defer drop_lock(home)
+    // One whose making was never finished is made anew too.
+    let fresh = w.reset || !(std.sys.Fs.exists("$home/.ready") ?? false)
+    if fresh { rebuild(home)? }
+    let server = server_program(root, home, w)?
+    let web = web_folder(root, home, w)?
+    let env: Vec<str> = [e.clone() for e in std.sys.inherited_env() if !e.starts_with("OPERALIBRE_") && !e.starts_with("LIBATION_")]
+    env.push("OPERALIBRE_SERVER_CONFIG=$home/server.config")
+
+    let log = "$home/server.log"
+    let server_running = start("server", [server], home, env, false, .Some(log.clone()))?
+    let family = Vec.new_linear<Member>()
+    family.push_linear(move server_running)
+    let pid = family[0].child.pid()
+    let ready = try {
+        write_text("$home/server.pid", "$pid")?
+        wait_for_server(mut family, asked, log)?
+        if fresh {
+            say("Setting up accounts and stores…")
+            seed(home)?
+            write_text("$home/.ready", "")?
+        }
+        if w.login { Option<str>.None } else { Option<str>.Some(session(home, w.user ?? "owner")?) }
+    }
+    let token = match ready { .Ok(t) => t, .Err(e) => { see_off(move family); fail e } }
+    let said = """
+
+          Test environment: $WEB_URL
+          ${if w.login { "Sign in with either account:" } else { "Signed in as ${w.user ?? "owner"}." }}
+            owner  / $PASSWORD
+            reader / $PASSWORD   (asks the owner before getting Audible books)
+          Data: $home   Server log: $log
+          Ctrl-C stops it. --login signs in as usual; --reset rebuilds everything.
+
+        """
+    let .Some(folder) = web else {
+        if token is .Some(t) { env.push("OPERALIBRE_DEV_SESSION_TOKEN=$t") }
+        let vite = try { start("web dev server", ["node", vite_in(root)?, "--host", "localhost", "--port", "$WEB_PORT", "--strictPort", "--clearScreen", "false"], "$root/apps/web", env, false, .None)? }
+        match move vite { .Ok(m) => family.push_linear(move m), .Err(e) => { see_off(move family); fail e } }
+        say(said)
+        return watch(move family, asked)
+    }
+    let opened = try { open_front(WEB_PORT)? }
+    let listener = match move opened { .Ok(fd) => move fd, .Err(e) => { see_off(move family); fail e } }
+    say(said)
+    let f = Front { folder, to: .Some(here()) }
+    provide { Signed.Live(token) } {
+        scope {
+            let front = fork { serve(f, listener) }
+            let code = watch(move family, asked)
+            drop_lock(home)
+            // The front waits for visitors, and nothing but the end of the program ends that.
+            std.sys.Process.exit(code)
+            std.tasks.Task.cancel(move front)
+        }
+    }
+    std.sys.Net.close_quiet(move listener)
+    0
+}
+
+priv fn wait_for_server(mut family: Vec<Member>, asked: std.sys.SignalWatcher, log: str) needs { std.sys.Signals, std.sys.Net } fails { Wrong } {
+    for _ in 0..600u64 {
+        if server_ready() { return }
+        if (try family[0].child.try_wait()) is .Ok(.Some(_)) { fail wrong("The server could not start; see $log.") }
+        if (try std.sys.Signals.wait(asked, .Some(250000000))) is .Ok(.Some(_)) { fail wrong("Stopped.") }
+    }
+    fail wrong("Timed out waiting for the server.")
+}
