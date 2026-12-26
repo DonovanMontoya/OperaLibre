@@ -2,6 +2,11 @@ name: Select affected checks
 
 on:
   workflow_call:
+    inputs:
+      select-push:
+        description: Use the full push diff to select checks on main
+        type: boolean
+        default: false
     outputs:
       server:
         description: Whether to run server checks
@@ -78,6 +83,7 @@ jobs:
       - name: Select checks
         id: select
         env:
+          PUSH_BASE: ${{ inputs.select-push && github.event.before || '' }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 script/ci/select_checks.py
