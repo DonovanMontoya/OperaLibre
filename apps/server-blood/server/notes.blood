@@ -82,11 +82,12 @@ priv struct NotesState { runs: Vec<NotesRun>, working: str }
 priv fn no_notes() -> NotesState { NotesState { runs: [], working: "" } }
 priv fn NotesState.at(s: NotesState, id: str) -> Option<u64> { for i in 0..s.runs.len() { if s.runs[i].id == id { break Option<u64>.Some(i) } } else { .None } }
 
-pub layer Notes.Live(where: NotesAddress): Notes {
+pub layer Notes.Live(where: NotesAddress): Notes needs { Bell } {
     let state: std.sync.Mutex<NotesState> = std.sync.Mutex.new(no_notes())
     let still: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
     fn look(book: str) -> Option<NotesRun> { state.with { s => for r in s.runs { if r.book == book { break Option<NotesRun>.Some(r.clone()) } } else { Option<NotesRun>.None } } }
     fn add(book: str, total: u64, mode: str, id: str) -> bool {
+        defer Bell.ring()
         state.with { mut s =>
             for r in s.runs { if r.book == book && r.state == "running" { return false } }
             s.runs.retain { r => r.book != book }
@@ -94,7 +95,7 @@ pub layer Notes.Live(where: NotesAddress): Notes {
             true
         }
     }
-    fn freeze(on: bool) { still.store(on, std.sync.Ordering.Release) }
+    fn freeze(on: bool) { still.store(on, std.sync.Ordering.Release); Bell.ring() }
     fn take() -> Option<NotesRun> {
         state.with { mut s =>
             if still.load(std.sync.Ordering.Acquire) { return .None }
@@ -506,11 +507,11 @@ priv fn first_letters(s: str, most: u64) -> str {
 }
 
 /// Writes about one book at a time: transcribing is the heaviest thing a home server does.
-pub fn keep_noting(root: str, data: str, env: Vec<str>) needs { Rest, Notes, Teller, Maps, Store, Catalogue, Addon, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+pub fn keep_noting(root: str, data: str, env: Vec<str>) needs { Bell, Rest, Notes, Teller, Maps, Store, Catalogue, Addon, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     while !std.tasks.scope_cancelled() {
-        std.sys.Clock.sleep(std.time.millis(200))
-        if !Catalogue.ready() { continue }
-        let .Some(r) = Notes.take() else { continue }
+        let heard = Bell.rings()
+        let next = if Catalogue.ready() { Notes.take() } else { Option<NotesRun>.None }
+        let .Some(r) = next else { Bell.wait(heard); continue }
         try { if write_book(r, root, data, env)? is .Some(why) { Notes.close(r.id, "partial", .Some(why)) } else { Notes.close(r.id, "", .None) } } catch {
             NotesEnd { why } => if why is .Some(w) { Notes.close(r.id, "failed", .Some(w.clone())) } else { Notes.close(r.id, "", .None) },
             StoreError { message } => { std.sys.Stdio.eprintln("operalibre: chapter notes stopped: $message"); Notes.close(r.id, "failed", .Some("Internal server error.")) },
@@ -613,6 +614,6 @@ pub fn keep_notes_schedule(data: str, every: u64) needs { Notes, Store, Libation
             }
             Libation.give(NOTES_PLAN)
         }
-        for _ in 0..every { if std.tasks.scope_cancelled() { return }; std.sys.Clock.sleep(std.time.seconds(1)) }
+        rest(every)
     }
 }

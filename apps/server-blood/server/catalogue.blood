@@ -146,7 +146,17 @@ priv const LISTING_WAIT_SECONDS: i64 = 30
 
 priv fn no_listings(stamp: str) -> Listings { Listings { stamp: stamp.clone(), sent: Map.new(), packed: Map.new(), bytes: 0 } }
 
-pub layer Catalogue.Live(root: str, data: str): Catalogue needs { std.tasks.Tasks, library.Whereabouts, std.sys.Stdio, std.os.Libc, Store, History, library.Caution, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+/// Waits for the first look at the library. False when it is time to end instead.
+pub fn once_ready() -> bool needs { Bell, Catalogue } {
+    while !std.tasks.scope_cancelled() {
+        let heard = Bell.rings()
+        if Catalogue.ready() { return true }
+        Bell.wait(heard)
+    }
+    false
+}
+
+pub layer Catalogue.Live(root: str, data: str): Catalogue needs { Bell, std.tasks.Tasks, library.Whereabouts, std.sys.Stdio, std.os.Libc, Store, History, library.Caution, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let kept: std.sync.Mutex<Shelf> = std.sync.Mutex.new(Shelf { books: .None, ready: false })
     defer close_shelf(move kept)
     let version: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
@@ -195,6 +205,7 @@ pub layer Catalogue.Live(root: str, data: str): Catalogue needs { std.tasks.Task
         }
         let _ = version.fetch_add(1, std.sync.Ordering.AcqRel)
         let _ = trusted.fetch_add(1, std.sync.Ordering.AcqRel)
+        Bell.ring()
         true
     }
     fn scans() -> u64 { trusted.load(std.sync.Ordering.Acquire) }

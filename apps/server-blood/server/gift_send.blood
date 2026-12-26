@@ -505,17 +505,20 @@ priv fn resume_gifts(s: gifts.Setup) -> Resumed needs { Store, Catalogue, Gifts,
     out
 }
 
+priv const WITHDRAW_SECONDS: u64 = 30
+
 /// Looks after the processes that send: what arrived is forgotten, and so is what will not be sent on.
-pub fn keep_senders() needs { Store, Gifts, Senders, Packing, Libation, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
-    let turns: u64 = 0
+pub fn keep_senders() needs { Bell, Store, Gifts, Senders, Packing, Libation, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let swept = std.sys.Clock.now()
     while !std.tasks.scope_cancelled() {
-        turns += 1
-        // Every half minute, for what an account change could not store at the time.
-        if turns % 150 == 0 { withdraw_gone() }
+        let heard = Bell.rings()
+        // For what an account change could not store at the time.
+        if std.sys.Clock.now() - swept >= WITHDRAW_SECONDS * 1000000000 { withdraw_gone(); swept = std.sys.Clock.now() }
         for e in Senders.look() {
             if e.job.loose is .Some(path) { let _ = try std.sys.Fs.remove(path) }
             if e.delivered { if e.job.kept is .Some(id) { let _ = try drop_kept(id) } } else { std.sys.Stdio.eprintln("operalibre: sending a gift ended: ${e.why}") }
         }
-        std.sys.Clock.sleep(std.time.millis(200))
+        // While one is being sent, its process is looked after.
+        if Senders.count() > 0 { std.sys.Clock.sleep(std.time.millis(200)) } else { Bell.wait_for(heard, WITHDRAW_SECONDS) }
     }
 }

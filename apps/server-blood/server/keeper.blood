@@ -82,7 +82,7 @@ pub fn keep_front() -> u8 needs { std.sys.Signals, std.sys.Process, std.sys.Cloc
         let began = std.sys.Clock.now()
         let child = start([FRONT], "")?
         loop {
-            match (try std.sys.Signals.wait(asked, .Some(100000000))) {
+            match (try std.sys.Signals.wait(asked, .Some(1000000000))) {
                 .Ok(.Some(_)) => { see_off(move child, FRONT_LEAVES); return 0 },
                 .Ok(.None) => (),
                 .Err(_) => std.sys.Clock.sleep(std.time.millis(100)),
@@ -98,9 +98,26 @@ pub fn keep_front() -> u8 needs { std.sys.Signals, std.sys.Process, std.sys.Cloc
     }
 }
 
+/// Rings when a handler has ended. Nothing is ever sent on the stream kept for this, so reading it ends when its handler does.
+pub fn watch_handlers(ending: std.sync.Atomic<i32>) needs { Bell, Links, std.sys.Net } {
+    while !std.tasks.scope_cancelled() {
+        let heard = Bell.rings()
+        match move Links.take_watched() {
+            .Some(link) => {
+                let none = std.bytes.Bytes.new()
+                let _ = try std.sys.Net.recv_upto(link.fd, mut none, 1)
+                ending.store(link.pid, std.sync.Ordering.Release)
+                Link.close(move link)
+                Bell.ring()
+            },
+            .None => Bell.wait(heard),
+        }
+    }
+}
+
 /// Runs the request handler for as long as the front lives. Fails only if it never came up.
 /// Returns 0 when it is time to leave and the handler has left. `tools` is where the programs it may start lie.
-pub fn keep_handler(tools: Vec<str>, address: str, setup: str, up: std.sync.Atomic<bool>, linked: std.sync.Atomic<bool>, leaving: std.sync.Atomic<bool>) -> u8 needs { VolumeSys, Links, Gone, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn keep_handler(tools: Vec<str>, address: str, setup: str, up: std.sync.Atomic<bool>, linked: std.sync.Atomic<bool>, leaving: std.sync.Atomic<bool>, ending: std.sync.Atomic<i32>) -> u8 needs { Bell, VolumeSys, Links, Gone, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let failures: u64 = 0
     let args: Vec<str> = [HANDLER, address.clone()]
     loop {
@@ -110,8 +127,13 @@ pub fn keep_handler(tools: Vec<str>, address: str, setup: str, up: std.sync.Atom
         let pid = std.sys.IoChild.pid(child).to_i32()
         Gone.remove(pid)
         loop {
+            let heard = Bell.rings()
             if leaving.load(std.sync.Ordering.Acquire) { see_off(move child, HANDLER_LEAVES); return 0 }
-            if (try child.wait_within(50000000)) is .Ok(.None) { continue }
+            if (try child.try_wait()) is .Ok(.None) {
+                // Nobody rings for one that has no stream yet, and one that has lost its stream is about to end.
+                if !linked.load(std.sync.Ordering.Acquire) || ending.load(std.sync.Ordering.Acquire) == pid { std.sys.Clock.sleep(std.time.millis(10)) } else { Bell.wait(heard) }
+                continue
+            }
             break
         }
         let ended = std.sys.IoChild.wait(move child)?
@@ -130,7 +152,7 @@ pub fn keep_handler(tools: Vec<str>, address: str, setup: str, up: std.sync.Atom
 }
 
 /// Passes each stream a handler opens to the workers.
-pub fn accept_links(listener: std.os.Fd, word: str, up: std.sync.Atomic<bool>, linked: std.sync.Atomic<bool>) needs { Links, Gone, std.os.Libc, std.sys.Net, std.sys.Clock } {
+pub fn accept_links(listener: std.os.Fd, word: str, up: std.sync.Atomic<bool>, linked: std.sync.Atomic<bool>) needs { Bell, Links, Gone, std.os.Libc, std.sys.Net, std.sys.Clock } {
     while !std.tasks.scope_cancelled() {
         let pid: i32 = 0
         let fd = match move (try meet(listener, word, mut pid)) {
@@ -139,7 +161,9 @@ pub fn accept_links(listener: std.os.Fd, word: str, up: std.sync.Atomic<bool>, l
             // With no file left for it, or its caller gone again, this one is lost. The next must still be heard.
             .Err(_) => { std.sys.Clock.sleep(std.time.millis(50)); continue },
         }
-        offer(Link { fd: move fd, pid })
+        let link = Link { fd: move fd, pid }
+        // The first one tells when its handler ends.
+        if !linked.load(std.sync.Ordering.Acquire) { Links.watch(move link) } else { offer(move link) }
         linked.store(true, std.sync.Ordering.Release)
         up.store(true, std.sync.Ordering.Release)
     }

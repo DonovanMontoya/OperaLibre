@@ -138,7 +138,7 @@ priv fn read_queue(file: str) -> Vec<SyncRow> needs { std.sys.Fs, std.sys.Stdio 
 
 priv fn queue_file(data: str) -> str { "$data/sync-jobs.json" }
 
-pub layer Syncs.Live(data: str): Syncs needs { VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+pub layer Syncs.Live(data: str): Syncs needs { Bell, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let state: std.sync.Mutex<SyncState> = std.sync.Mutex.new(no_syncs())
     let still: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
 
@@ -147,6 +147,7 @@ pub layer Syncs.Live(data: str): Syncs needs { VolumeSys, std.sys.Fs, std.sys.Cl
     fn of(book: str) -> Option<JobStatus> { state.with { s => for r in s.rows { if is_unfinished(r.job) && r.job.target_id == Option<str>.Some(book.clone()) { break Option<JobStatus>.Some(r.job.clone()) } } else { Option<JobStatus>.None } } }
     fn busy() -> bool { state.with { s => for r in s.rows { if r.job.status == "running" || (r.job.status == "queued" && r.fresh) { break true } } else { false } } }
     fn add(books: Vec<str>, chapters: Vec<readalong.NamedChapter>, ids: Vec<str>) -> u64 fails { StoreError } {
+        defer Bell.ring()
         state.with { mut s =>
             let old = s.rows.clone()
             let n: u64 = 0
@@ -165,6 +166,7 @@ pub layer Syncs.Live(data: str): Syncs needs { VolumeSys, std.sys.Fs, std.sys.Cl
         }
     }
     fn control(id: str, action: str) -> JobStatus fails { Refused, StoreError } {
+        defer Bell.ring()
         state.with { mut s =>
             let old = s.rows.clone()
             s.control(id, action)?
@@ -174,6 +176,7 @@ pub layer Syncs.Live(data: str): Syncs needs { VolumeSys, std.sys.Fs, std.sys.Cl
         }
     }
     fn remove(id: str) fails { Refused, StoreError } {
+        defer Bell.ring()
         state.with { mut s =>
             let .Some(i) = s.at(id) else { fail stop_with(404, "Sync job not found") }
             if s.rows[i].job.status == "running" { fail stop_with(409, "Only queued, paused, or finished syncs can be removed.") }
@@ -184,7 +187,7 @@ pub layer Syncs.Live(data: str): Syncs needs { VolumeSys, std.sys.Fs, std.sys.Cl
     }
     fn unseen() -> Vec<JobStatus> { state.with { s => { let out: Vec<SyncRow> = [r.clone() for r in s.rows if !r.fresh && r.job.status == "queued"]; out.sort_by { a, b => a.job.order().cmp(b.job.order()) }; [r.job.clone() for r in out] } } }
     fn seen(id: str) { state.with { mut s => if s.at(id) is .Some(i) { s.rows[i].fresh = true; s.rows[i].job.progress = .Some(doing(WAITING)) } } }
-    fn freeze(on: bool) { still.store(on, std.sync.Ordering.Release) }
+    fn freeze(on: bool) { still.store(on, std.sync.Ordering.Release); Bell.ring() }
     fn is_running() -> bool { state.with { s => for r in s.rows { if r.job.status == "running" { break true } } else { false } } }
     fn take() -> Option<JobStatus> {
         state.with { mut s =>
@@ -213,6 +216,7 @@ pub layer Syncs.Live(data: str): Syncs needs { VolumeSys, std.sys.Fs, std.sys.Cl
         }
     }
     fn finish(id: str, ok: bool, error: Option<str>, about: SyncEnd) {
+        defer Bell.ring()
         state.with { mut s =>
             let .Some(i) = s.at(id) else { return }
             s.rows[i].fresh = true
@@ -229,7 +233,7 @@ pub layer Syncs.Live(data: str): Syncs needs { VolumeSys, std.sys.Fs, std.sys.Cl
         }
     }
     fn tidy() { state.with { mut s => { s.forget_old(); if (try s.store(queue_file(data))) is .Err(e) { std.sys.Stdio.eprintln("operalibre: ${e.message}") } } } }
-    fn restore() { let rows = read_queue(queue_file(data)); state.with { mut s => { s.rows = rows.clone(); for r in s.rows { s.last = std.num.max(s.last, r.job.asked_at()) } } } }
+    fn restore() { let rows = read_queue(queue_file(data)); state.with { mut s => { s.rows = rows.clone(); for r in s.rows { s.last = std.num.max(s.last, r.job.asked_at()) } } }; Bell.ring() }
     fn began(pid: u32) { state.with { mut s => s.running.push(pid) } }
     fn ended(pid: u32) { state.with { mut s => s.running.retain { p => p != pid } } }
     fn stop() { let left = state.with { s => s.running.clone() }; for p in left { end_group(p) } }

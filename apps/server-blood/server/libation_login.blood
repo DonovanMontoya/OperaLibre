@@ -109,9 +109,10 @@ priv fn sign_in_with(mut t: Terminal) -> str needs { pty.PtySys, Libation, std.s
 
 /// Runs the terminal for whoever is signing in. The job lock was taken for it, and is given back once Libation
 /// has stopped writing.
-pub fn keep_signing_in() needs { Libation, Store, TerminalSys, pty.PtySys, std.sys.ProcSys, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
+pub fn keep_signing_in() needs { Bell, Libation, Store, TerminalSys, pty.PtySys, std.sys.ProcSys, std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Stdio } {
     while !std.tasks.scope_cancelled() {
-        let .Some(ask) = Libation.login_take() else { std.sys.Clock.sleep(std.time.millis(50)); continue }
+        let heard = Bell.rings()
+        let .Some(ask) = Libation.login_take() else { Bell.wait(heard); continue }
         let set = Libation.settings()
         let (stage, word) = match move (try open_terminal(set.cli ?? "", ask.args, environment(set.env, [(FULL_REGIONS.clone(), "0")]))) {
             .Err(e) => ("failed", e.why.clone()),

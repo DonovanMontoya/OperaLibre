@@ -114,12 +114,13 @@ priv fn end_all_posted(move all: std.sync.Mutex<Vec<Posted>>) needs { std.sys.Pr
 /// What may not be sent: everything, or these gifts, each until no link to it can work any more.
 priv struct Barred { all: bool, gifts: Map<str, u64> }
 
-pub layer Senders.Live: Senders needs { std.sys.Process, std.sys.Clock } {
+pub layer Senders.Live: Senders needs { Bell, std.sys.Process, std.sys.Clock } {
     let rows: std.sync.Mutex<Vec<Posted>> = std.sync.Mutex.new(Vec.new_linear<Posted>())
     // Read and written only while `rows` is held.
     let barred: std.sync.Mutex<Barred> = std.sync.Mutex.new(Barred { all: false, gifts: Map.new() })
     defer end_all_posted(move rows)
     fn start(job: SendJob) -> bool {
+        defer Bell.ring()
         rows.with { mut all =>
             let shut = barred.with { b => b.all || b.gifts.contains(job.digest) }
             if shut { return false }

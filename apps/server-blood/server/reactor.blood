@@ -16,6 +16,8 @@ priv const IDLE_TIMEOUT_NS: u64 = 75000000000
 priv const SWEEP_NS: u64 = 1000000000
 /// How long new connections wait once there are too many.
 priv const REST_NS: u64 = 100000000
+/// Without connections there is nothing to sweep.
+priv const EMPTY_NS: u64 = 60000000000
 priv const GRACE_NS: u64 = 1000000000
 priv const SEND_CHUNK: u64 = 1048576
 /// Bytes one connection may send before the loop turns to the next one.
@@ -803,7 +805,7 @@ priv fn event_loop(mut l: Loop, listener: std.os.Fd, jobs: std.sync.Channel<Job>
     let events: Vec<std.sys.PollEvent> = []
     let swept = now_ns()
     loop {
-        let _ = std.sys.Poll.wait(mut l.poll, mut events, .Some(if l.rests == 0 { SWEEP_NS } else { REST_NS }))?
+        let _ = std.sys.Poll.wait(mut l.poll, mut events, .Some(if l.rests != 0 { REST_NS } else if l.free.len() == l.conns.len() { EMPTY_NS } else { SWEEP_NS }))?
         for e in events {
             if e.token.raw == LISTENER { accept_all(mut l, jobs, listener) } else if e.token == std.sys.WAKE_TOKEN { () } else if e.token.raw & ANSWERS != 0 { hear(mut l, jobs, e.token.raw - ANSWERS) } else { turn(mut l, jobs, e.token.raw) }
         }

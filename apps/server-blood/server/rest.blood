@@ -7,6 +7,8 @@ namespace operalibre
 
 pub const RESTING: str = "This work stopped the server three times in a row, so it is paused. It is tried again every ten minutes."
 priv const MOST_DEATHS: u64 = 3
+/// Seconds before work goes on that was under way when the handler died.
+priv const AFTER_DEATH: u64 = 1
 
 pub shareable service Rest {
     /// Notes that `work` begins. False while it has to rest.
@@ -20,8 +22,10 @@ pub layer Rest.Live(folder: str, fault: str): Rest needs { std.sys.Fs, std.sys.C
     fn begin(work: str) -> bool {
         let note = "$folder/at-$work"
         let (deaths, when) = noted(note)
-        let rest: u64 = if fault.len() > 0 { 6 } else { 600 }
-        if deaths >= MOST_DEATHS && unix_now() < when + rest { return false }
+        let long: u64 = if fault.len() > 0 { 6 } else { 600 }
+        if deaths >= MOST_DEATHS && unix_now() < when + long { return false }
+        // The requests that waited for a new handler come first, or this could take it from them as well.
+        if deaths > 0 { rest(AFTER_DEATH) }
         if deaths == MOST_DEATHS { std.sys.Stdio.eprintln("operalibre: trying \"$work\" again after a rest") }
         jot_down(note, "${deaths + 1} ${unix_now()}")
         if fault == work || (fault.ends_with("-") && work.starts_with(fault)) { assert false }

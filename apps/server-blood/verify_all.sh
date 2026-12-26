@@ -7,7 +7,7 @@ blood check && blood build operalibre.main -o "$O/server" && blood build tagprob
 python3 verify_tags.py "$O/tagprobe" "$2" "$O/tags" > "$O/tags.log" 2>&1 || bad=1
 declare -A job
 run() { name=$1; shift; while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-3}" ]; do sleep .2; done; timeout 1500 "$@" > "$O/$name.log" 2>&1 & job[$name]=$!; }
-run unit blood test
+run unit blood test --timeout 120
 run accounts python3 -I verify_accounts.py "$1" "$O/server" "$O/accounts"
 run safety python3 -W ignore verify_safety.py "$1" "$O/server" "$O/safety"
 run hostile python3 -W ignore verify_hostile.py "$1" "$O/server" "$O/hostile"
@@ -46,6 +46,7 @@ alone crash python3 verify_crash.py "$O/server" "$O/tags" "$O/crash"
 alone follow python3 verify_follow.py "$O/followprobe" "$4" "$O/follow" 4000
 alone serving python3 verify_serving.py "$O/server" "$O/serving"
 alone make python3 verify_make.py "$1" "$O/server" "$O/make" 8 "$3"
+alone idle python3 verify_idle.py "$1" "$O/server" "$O/idle"
 alone updates python3 verify_updates.py "$5" "$O/server" "$O/updates" "$6"
 (cd ../launcher-blood && blood build launcher.main -o "$O/launcher") || bad=1
 alone switch python3 verify_switch.py "$5" "$O/server" "$O/switch" "$6" "$O/launcher"
@@ -60,5 +61,5 @@ if [ -x build/rustpeer/release/rustpeer ]; then
   alone giftstop python3 verify_gift_stop.py "$7" "$O/server" "$O/giftprobe" "$O/giftstop"
 else echo "build/rustpeer is missing: rtc and sending were not tested" | tee "$O/rtc.log" "$O/giftstop.log" > "$O/sending.log"; bad=1; fi
 alone move python3 verify_move.py "$1" "$O/server" "$O/move"
-for n in tags kept crash unit accounts safety hostile storage admin history year files backup cue ebooks zips documents shelf agents audio packets delivery libation libro follow sync notes legacy export zones serving make updates switch service gifts rtc sending giftstop move https library progress media; do echo "== $n: $(grep -vE '^ *$' "$O/$n.log" | tail -1 | cut -c1-200)"; grep -A3 '^FAIL' "$O/$n.log" | cut -c1-500 | head -12; done
+for n in tags kept crash idle unit accounts safety hostile storage admin history year files backup cue ebooks zips documents shelf agents audio packets delivery libation libro follow sync notes legacy export zones serving make updates switch service gifts rtc sending giftstop move https library progress media; do echo "== $n: $(grep -vE '^ *$' "$O/$n.log" | tail -1 | cut -c1-200)"; grep -A3 '^FAIL' "$O/$n.log" | cut -c1-500 | head -12; done
 exit "${bad:-0}"

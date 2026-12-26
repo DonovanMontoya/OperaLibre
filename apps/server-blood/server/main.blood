@@ -15,7 +15,7 @@ pub fn main() -> u8 needs { std.sys.Signals, std.sys.TlsRoots, std.sys.Dns, std.
         let faults = Faults { on: std.sys.Env.var("OPERALIBRE_TEST_FAULTS") is .Some(_), file: std.sys.Env.var("OPERALIBRE_TEST_FAULT_FILE") ?? "", work: std.sys.Env.var("OPERALIBRE_TEST_FAULT_WORK") ?? "" }
         match work {
             // Held back before there are other threads, which take that over. Only the first process listens.
-            .Front => { let deaf = hold_back()?; defer { let _ = try std.sys.SignalWatcher.close(move deaf) }; provide { std.tasks.PoolTasks, VolumeSys } { return_memory(); more_files(); front(c)? } },
+            .Front => { let deaf = hold_back()?; defer { let _ = try std.sys.SignalWatcher.close(move deaf) }; provide { std.tasks.PoolTasks, VolumeSys } { return_memory(); more_files(); front(c, faults)? } },
             .Handler { address, again, scans } => { let deaf = hold_back()?; defer { let _ = try std.sys.SignalWatcher.close(move deaf) }; provide { std.tasks.PoolTasks, VolumeSys, TerminalSys, pty.PtySys, std.sys.ProcSys, shield.Lib, library.Whereabouts } { return_memory(); handler(c, address, again, scans, faults, file, written)?; 0 } },
             .Migrate(to) => {
                 provide { VolumeSys } { shut_folder(c.data)? }
@@ -24,7 +24,7 @@ pub fn main() -> u8 needs { std.sys.Signals, std.sys.TlsRoots, std.sys.Dns, std.
                 if (try std.sys.Fs.lock(lock, .ExclusiveNonBlocking)) is .Err(_) { return stop("Stop OperaLibre and any other library migration before trying again") }
                 let s = moving(c, file, written, "")
                 let at_first = mover_start(.None)
-                provide { VolumeSys } { provide { Mover.Live(s, move at_first) } { move_offline(s, to) } }
+                provide { VolumeSys } { provide { Bell.Live(longest_sleep(false)) } { provide { Mover.Live(s, move at_first) } { move_offline(s, to) } } }
             },
             .Export => {
                 let path = "${c.data}/operalibre.db"
@@ -114,7 +114,7 @@ priv fn what_it_starts(c: Config) -> Vec<str> needs { std.sys.Fs, std.sys.Env, s
 }
 
 /// Owns the connections. Handles no request itself.
-priv fn front(c: Config) -> u8 needs { VolumeSys, std.sys.Env, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { ConfigError, std.sys.IoError, std.os.Errno } {
+priv fn front(c: Config, faults: Faults) -> u8 needs { VolumeSys, std.sys.Env, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { ConfigError, std.sys.IoError, std.os.Errno } {
     // Held as long as connections are, so that the library is not moved by another process meanwhile.
     shut_folder(c.data)?
     let lock = std.sys.Fs.open("${c.data}/library-migration.lock", .Append)?
@@ -138,15 +138,17 @@ priv fn front(c: Config) -> u8 needs { VolumeSys, std.sys.Env, std.os.Libc, std.
     let up: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
     let linked: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
     let leaving: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
-    provide { Gone.Live, Links.Live } {
+    let ending: std.sync.Atomic<i32> = std.sync.Atomic.new(0i32)
+    provide { Bell.Live(longest_sleep(faults.on)), Gone.Live, Links.Live } {
         scope {
-            let watch = fork { outlast_parent(); leaving.store(true, std.sync.Ordering.Release) }
+            let watch = fork { outlast_parent(); leaving.store(true, std.sync.Ordering.Release); Bell.ring() }
+            let watching = fork { watch_handlers(ending) }
             let tidy = fork { keep_tidy() }
             // Several, so that one who comes and says nothing does not keep the others waiting.
             let streams = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
             for _ in 0..(if std.os.windows() { 8u64 } else { 1 }) { streams.push_linear(fork { accept_links(meeting, word, up, linked) }) }
             let handler = fork {
-                let code = keep_handler(tools, address, setup, up, linked, leaving)?
+                let code = keep_handler(tools, address, setup, up, linked, leaving, ending)?
                 clear_away(folder)
                 std.sys.Process.exit(for_the_one_above(.Front, code))
             }
@@ -154,6 +156,7 @@ priv fn front(c: Config) -> u8 needs { VolumeSys, std.sys.Env, std.os.Libc, std.
             std.sys.Stdio.eprintln("listening on ${if c.host.contains(":") { "[${c.host}]" } else { c.host.clone() }}:$port")
             provide { Relay.Live } { serve(listener) }
             std.tasks.Task.join_ok(move watch)
+            std.tasks.Task.join_ok(move watching)
             std.tasks.Task.join_ok(move tidy)
             Vec.drain_with(move streams) { move task => std.tasks.Task.join_ok(move task) }
             let _ = std.tasks.Task.join(move handler)
@@ -244,7 +247,7 @@ priv fn handler(c: Config, address: str, again: bool, scans: bool, faults: Fault
     let d = desk(path, move db)
     provide { Store.Live(move d) } {
     let past = stored_history()?
-    provide { History.Live(move past), Accounts.Live(settings, move throttle, dummy), library.Caution.Live("${c.data}/scan-trouble.json", "${c.data}/scan-reading", again, faults.file), Catalogue.Live(c.library, c.data), Packing.Live(c.downloads_at_once, tools), Jobs.Live(), Libation.Live(audible), Outside.Live(outside), Gifts.Live(giving), Senders.Live(), Rest.Live(folder_of(address) ?? "/tmp", faults.work), Watched.Live(), Maps.Live(c.library, c.data), Addon.Live(addon), Syncs.Live(c.data), Voices.Live(), Mover.Live(relocation, move settled), Notes.Live(NotesAddress { anthropic: model_at.clone() }), Teller.Live(model_at), Cloud.Live(speech, own_speech), Updates.Live(updates), Trial.Live(token, c.data, stays), Handler.Live(c.library, web, limits) } {
+    provide { Bell.Live(longest_sleep(faults.on)), History.Live(move past), Accounts.Live(settings, move throttle, dummy), library.Caution.Live("${c.data}/scan-trouble.json", "${c.data}/scan-reading", again, faults.file), Catalogue.Live(c.library, c.data), Packing.Live(c.downloads_at_once, tools), Jobs.Live(), Libation.Live(audible), Outside.Live(outside), Gifts.Live(giving), Senders.Live(), Rest.Live(folder_of(address) ?? "/tmp", faults.work), Watched.Live(), Maps.Live(c.library, c.data), Addon.Live(addon), Syncs.Live(c.data), Voices.Live(), Mover.Live(relocation, move settled), Notes.Live(NotesAddress { anthropic: model_at.clone() }), Teller.Live(model_at), Cloud.Live(speech, own_speech), Updates.Live(updates), Trial.Live(token, c.data, stays), Handler.Live(c.library, web, limits) } {
         // During an update's trial both wait for the commit, which does them.
         if stays { prepare_libation(); Syncs.restore() }
         // The token is only useful, and only printed, while no account exists.
@@ -276,7 +279,8 @@ priv fn handler(c: Config, address: str, again: bool, scans: bool, faults: Fault
             // Requests held over a restart need the library; on a first start clients may watch the scan.
             if again && scans { first_scan() }
             let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-            for _ in 0..LINKS { tasks.push_linear(fork { stay_linked(address, faults) }) }
+            // One carries no requests: when it ends, this process has.
+            for _ in 0..LINKS + 1 { tasks.push_linear(fork { stay_linked(address, faults) }) }
             if !again { first_scan() }
             Vec.drain_with(move tasks) { move task => std.tasks.Task.join_ok(move task) }
             std.tasks.Task.join_ok(move watch)
@@ -308,7 +312,7 @@ priv fn handler(c: Config, address: str, again: bool, scans: bool, faults: Fault
 
 priv fn keep_tidy() needs { VolumeSys, std.sys.Clock } {
     while !std.tasks.scope_cancelled() {
-        std.sys.Clock.sleep(std.time.seconds(20))
+        rest(20)
         give_back()
     }
 }
@@ -316,7 +320,7 @@ priv fn keep_tidy() needs { VolumeSys, std.sys.Clock } {
 /// Stores sittings a minute or so after they end.
 priv fn settle_quiet() needs { History, std.sys.Clock } {
     while !std.tasks.scope_cancelled() {
-        std.sys.Clock.sleep(std.time.seconds(60))
+        rest(60)
         let _ = try History.settle(.Some(unix_millis()))
     }
 }
@@ -354,7 +358,7 @@ priv fn first_scan() needs { VolumeSys, Catalogue, std.sys.Stdio } {
 priv fn keep_looking() needs { VolumeSys, Catalogue, std.sys.Clock, std.sys.Stdio } {
     let said: Option<str> = .None
     while !std.tasks.scope_cancelled() {
-        std.sys.Clock.sleep(std.time.seconds(15))
+        rest(15)
         if Catalogue.ready() { return }
         if Catalogue.scanning() { continue }
         if (try Catalogue.rescan()) is .Err(e) { if said != Option<str>.Some(e.message.clone()) { std.sys.Stdio.eprintln("operalibre: could not scan the library: ${e.message}"); said = .Some(e.message.clone()) } } else { give_back() }

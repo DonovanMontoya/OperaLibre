@@ -256,14 +256,14 @@ B = B
 if len(sys.argv) > 5:
     import http.server, threading, email.parser, email.policy
     for s in servers: s.stop()
-    posts = {"rust": [], "blood": []}; mood = {"mode": "ok"}
+    posts = {"rust": [], "blood": []}; came = {"rust": [], "blood": []}; mood = {"mode": "ok"}
     class Voice(http.server.BaseHTTPRequestHandler):
         """OpenAI's transcription service as far as these servers use it."""
         def log_message(self, *a): pass
         def do_POST(self):
             who = self.path.split("/")[1]; body = self.rfile.read(int(self.headers["content-length"])); m = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(b"content-type: " + self.headers["content-type"].encode() + b"\r\n\r\n" + body)
             f = [(p.get_param("name", header="content-disposition"), p.get_filename(), p.get_payload(decode=True)) for p in m.iter_parts()]; t, a, d = f[-1][2].decode().split("\t"); a, d = round(float(a), 2), round(float(d), 2); fields = [(n, x, v.decode()) for n, x, v in f[:-1]] + [f[-1][:2]]
-            posts[who].append(json.dumps([self.headers["authorization"], t, a, d, fields])); k = sum(json.loads(x)[1:4] == [t, a, d] for x in posts[who]); q = mood["mode"]
+            came[who].append(time.time()); posts[who].append(json.dumps([self.headers["authorization"], t, a, d, fields])); k = sum(json.loads(x)[1:4] == [t, a, d] for x in posts[who]); q = mood["mode"]
             r = random.Random(f"{t}{a}{d}"); words = [{"word": w if r.random() > .02 else "blah", "start": round(s - a, 2), "end": round(e - a, 2)} for w, s, e in json.loads((work / "books" / (t.split("/")[0] + ".json")).read_text())["speech"].get(t, []) if a <= s < a + d]
             st, o = (200, {"text": "", "words": words}); 
             if q == "busy" and k == 1: st, o = r.choice([429, 500, 503]), {"error": {"message": "slow down"}}
@@ -280,13 +280,20 @@ if len(sys.argv) > 5:
     for q in ("ok", "busy", "401", "400", "429", "odd", "none"):
         mood["mode"] = q; [posts[k].clear() for k in posts]; ts = some if q == "ok" else some[:3]; j = go(ts); compare(f"OpenAI, {q}", ts, j); x, y = (collections.Counter(posts[k]) for k in ("rust", "blood"))
         if q in ("ok", "busy", "none"): check(f"OpenAI was asked the same, {sum(y.values())} times", x == y, (list((x - y).elements())[:3], list((y - x).elements())[:3]))
-    mood["mode"] = "slow"; off = []
-    for s in servers: s.ask("POST", gen(easy[5])(s)); s.wait(lambda j: "windows" in j[easy[5]]["output"]); off.append(s.ask("DELETE", C if isinstance(C, str) else C(s))[0])  # one after the other: a server that waits for the other may be done by then, and on a quick machine Rust sometimes is anyway
-    check(f"turning it off meanwhile {off}", off[0] == off[1] == 200, off); j = [s.wait() for s in servers]; x = [(v := j[i][easy[5]])["status"] for i in (0, 1)]; check(f"a sync stops sending ({x[1]})", x[0] == x[1] or (x[1] == "failed" and "turned off while" in j[1][easy[5]]["error"]), [j[i][easy[5]]["error"] for i in (0, 1)])
+    mood["mode"] = "slow"; off, over = [], []
+    for s in servers: s.ask("POST", gen(easy[5])(s)); s.wait(lambda j: "windows" in j[easy[5]]["output"]); off.append(s.ask("DELETE", C if isinstance(C, str) else C(s))[0]); over.append(time.time())  # one after the other: a server that waits for the other may be done by then
+    check(f"turning it off meanwhile {off}", off[0] == off[1] == 200, off); j = [s.wait() for s in servers]; x = [j[i][easy[5]]["status"] for i in (0, 1)]; late = [sum(t > over[i] + .3 for t in came[k]) for i, k in enumerate(("rust", "blood"))]
+    # A quick server may have sent all of a small book by then. What counts is that nothing goes out afterwards.
+    check(f"a sync stops sending ({x[0]} and {x[1]})", late == [0, 0] and all(v["status"] == "completed" or "turned off while" in v["error"] for v in (j[0][easy[5]], j[1][easy[5]])), (late, [j[i][easy[5]]["error"] for i in (0, 1)]))
 print("      blood log:", *[(work / k / "log").read_text()[-900:] for k in ("blood", "blood-app", "blood-cloud") if (work / k / "log").exists() and "trap" in (work / k / "log").read_text()] or ["no traps"])
 # A sync that takes the server down each time is given up, and the rest goes on.
 for s in servers: s.stop()
-c = Server("blood-crash", blood); c.stop(); os.environ["X"] = ""; Server.fault = {"OPERALIBRE_TEST_FAULT_WORK": "sync-"}; c.start(); c.ask("POST", gen(slow[1])(c)); c.wait(lambda j: j[slow[1]]["status"] == "failed", 40); j = c.jobs()[slow[1]]; log = (c.home / "log").read_text(); check("a sync that crashes the server three times is given up", j["status"] == "failed" and "three times" in j["error"] and log.count("(a trap)") == 3 and c.ask("GET", "/api/books")[0] == 200, (j["status"], j["error"], log.count("(a trap)")))
+c = Server("blood-crash", blood); c.stop(); os.environ["X"] = ""; Server.fault = {"OPERALIBRE_TEST_FAULT_WORK": "sync-"}; c.start(); c.ask("POST", gen(slow[1])(c)); began = time.time(); meanwhile = collections.Counter()
+while (said := c.ask("GET", "/api/jobs?kind=sync-generate")) and time.time() - began < 40:
+    meanwhile[said[0]] += 1
+    if said[0] == 200 and any(j["status"] == "failed" for j in said[1]): break
+check(f"nobody else notices a sync that crashes the server ({sum(meanwhile.values())} answers)", set(meanwhile) == {200}, meanwhile)
+j = c.jobs()[slow[1]]; log = (c.home / "log").read_text(); check("a sync that crashes the server three times is given up", j["status"] == "failed" and "three times" in j["error"] and log.count("(a trap)") == 3 and c.ask("GET", "/api/books")[0] == 200, (j["status"], j["error"], log.count("(a trap)")))
 c.stop(); Server.fault = {}; c.start(); c.ask("POST", gen(slow[1])(c)); check("and works once that is over", c.wait()[slow[1]]["status"] == "completed")
 # Everything is stopped at once, as the launcher does on Windows. The programs that hear and align may end a little before the server.
 def stop_at_once(pid):

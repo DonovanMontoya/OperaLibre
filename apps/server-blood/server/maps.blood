@@ -467,11 +467,12 @@ priv fn grade_map(b: Shelved, m: FoundMap, root: str, data: str) -> Option<str> 
 }
 
 /// Grades maps that have no report, after each scan.
-pub fn keep_grading(root: str, data: str) needs { library.Whereabouts, std.os.Libc, Rest, Syncs, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+pub fn keep_grading(root: str, data: str) needs { Bell, library.Whereabouts, std.os.Libc, Rest, Syncs, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let seen: u64 = 0
     while !std.tasks.scope_cancelled() {
+        let heard = Bell.rings()
         let now = Catalogue.scans()
-        if now == seen { std.sys.Clock.sleep(std.time.millis(500)); continue }
+        if now == seen { Bell.wait(heard); continue }
         if !Rest.begin("grading") { std.sys.Clock.sleep(std.time.seconds(5)); continue }
         seen = now
         let ungraded = books_where { x => if x.extras.map is .Some(m) { !m.reported } else { false } }

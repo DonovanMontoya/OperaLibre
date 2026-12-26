@@ -394,11 +394,12 @@ priv fn fetch_many(job: str, p: Profile, name: str, ids: Vec<str>, mut failures:
 }
 
 /// Runs waiting jobs in the order they were asked for.
-pub fn keep_libation_busy() needs { Rest, Libation, Jobs, Catalogue, Store, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+pub fn keep_libation_busy() needs { Bell, Rest, Libation, Jobs, Catalogue, Store, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let kinds: Vec<str> = [LIB_SYNC.clone(), LIB_ONE.clone(), LIB_ALL.clone()]
     while !std.tasks.scope_cancelled() {
+        let heard = Bell.rings()
         let next = Jobs.waiting(kinds)
-        let .Some(kind) = next else { std.sys.Clock.sleep(std.time.millis(50)); continue }
+        let .Some(kind) = next else { Bell.wait(heard); continue }
         if !Catalogue.ready() || !hold("job", 1) { std.sys.Clock.sleep(std.time.millis(100)); continue }
         if Jobs.take(kind) is .Some((id, asked)) {
             if !Rest.begin(kind) { Jobs.finish(id, false, .None, .Some(RESTING.clone())); Libation.give("job"); continue }
@@ -522,8 +523,9 @@ priv fn open_book(g: GrantAsk) needs { Libation, Catalogue, Store, std.sys.Fs, s
 }
 
 /// Opens finished downloads to their readers.
-pub fn keep_granting() needs { Rest, Libation, Jobs, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+pub fn keep_granting() needs { Bell, Rest, Libation, Jobs, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     while !std.tasks.scope_cancelled() {
+        let heard = Bell.rings()
         for g in Libation.grants() {
             if g.after is .Some(d) {
                 if !is_over(d) { continue }
@@ -547,7 +549,7 @@ pub fn keep_granting() needs { Rest, Libation, Jobs, Catalogue, Store, std.sys.F
             let _ = if w.what == "pending" { try end_pending(w.id) } else if w.what == "bulk" { try change_doc<LibRecord, ()>("libation-refreshes") { mut d => if d.bulk_download_job_id == Option<str>.Some(last.clone()) { d.bulk_download_pending = false; d.bulk_download_job_id = .None } } } else { try end_request(w.id, last, good) }
             Libation.end_watch(w)
         }
-        std.sys.Clock.sleep(std.time.millis(50))
+        Bell.wait(heard)
     }
 }
 
@@ -556,11 +558,11 @@ priv fn end_request(id: str, job: str, good: bool) needs { Store } fails { Store
 }
 
 /// Takes up again what an earlier run of the server left unfinished, then refreshes on schedule.
-pub fn keep_refreshing() needs { Rest, Libation, Jobs, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+pub fn keep_refreshing() needs { Bell, Rest, Libation, Jobs, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     let s = Libation.settings()
     let stuck = for r in lib_requests() ?? [] { if r.status == "approved" && r.job_id is .Some(_) { break true } } else { false }
     if stuck { let _ = try change_doc<LibRequests, ()>("libation-requests") { mut d => for i in 0..d.requests.len() { if d.requests[i].status == "approved" { d.requests[i].job_id = .None } } } }
-    while !Catalogue.ready() { if std.tasks.scope_cancelled() { return }; std.sys.Clock.sleep(std.time.millis(200)) }
+    if !once_ready() { return }
     // What was asked for is kept while Libation is away.
     if s.cli is .None { return }
     if Rest.begin("unfinished-downloads") {
@@ -582,11 +584,16 @@ pub fn keep_refreshing() needs { Rest, Libation, Jobs, Catalogue, Store, std.sys
             let id = new_job_id() ?? ""
             if Jobs.add(LIB_SYNC, .None, "", id) == id {
                 tried = .Some(std.sys.Clock.now())
-                while !is_over(id) { if std.tasks.scope_cancelled() { return }; std.sys.Clock.sleep(std.time.millis(200)) }
+                loop {
+                    let heard = Bell.rings()
+                    if std.tasks.scope_cancelled() { return }
+                    if is_over(id) { break }
+                    Bell.wait(heard)
+                }
                 failures = if (Jobs.look(id) ?? ("failed", Option<str>.None)).0 == "completed" { 0 } else { failures + 1 }
             }
         }
-        for _ in 0..pause { if std.tasks.scope_cancelled() { return }; std.sys.Clock.sleep(std.time.seconds(1)) }
+        rest(pause)
     }
 }
 

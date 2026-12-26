@@ -185,7 +185,7 @@ priv fn no_watches() -> Vec<Watch> { [] }
 priv fn no_accounts() -> Vec<LibAccount> { [] }
 priv fn empty_desk() -> LoginDesk { LoginDesk { ask: .None, stage: "", word: "", reply: .None, stop: false, session: .None } }
 
-pub layer Libation.Live(settings: LibSettings): Libation needs { VolumeSys, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+pub layer Libation.Live(settings: LibSettings): Libation needs { Bell, VolumeSys, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let locks: std.sync.Mutex<Set<str>> = std.sync.Mutex.new(no_locks())
     let exports: std.sync.Mutex<Map<str, KeptExport>> = std.sync.Mutex.new(no_exports())
     let accounts: std.sync.Mutex<Vec<LibAccount>> = std.sync.Mutex.new(no_accounts())
@@ -205,7 +205,7 @@ pub layer Libation.Live(settings: LibSettings): Libation needs { VolumeSys, std.
     fn forget_exports() { exports.with { mut m => for p in m.keys() { if m.get_cloned(p) is .Some(k) { m.insert(p.clone(), KeptExport { at: k.at, stale: true, what: k.what.clone() }) } } } }
     fn seen() -> Vec<LibAccount> { accounts.with { a => a.clone() } }
     fn set_seen(all: Vec<LibAccount>) { accounts.with { mut a => a = all.clone() } }
-    fn login_ask(ask: LoginAsk) { desk.with { mut d => { d.ask = .Some(ask.clone()); d.stage = "starting"; d.word = ""; d.reply = .None; d.stop = false } } }
+    fn login_ask(ask: LoginAsk) { desk.with { mut d => { d.ask = .Some(ask.clone()); d.stage = "starting"; d.word = ""; d.reply = .None; d.stop = false } }; Bell.ring() }
     fn login_take() -> Option<LoginAsk> { desk.with { mut d => { let a = d.ask.clone(); d.ask = .None; a } } }
     fn login_set(stage: str, word: str) { desk.with { mut d => { d.stage = stage.clone(); d.word = word.clone() } } }
     fn login_see() -> (str, str) { desk.with { d => (d.stage.clone(), d.word.clone()) } }
@@ -214,10 +214,10 @@ pub layer Libation.Live(settings: LibSettings): Libation needs { VolumeSys, std.
     fn login_wanted() -> (Option<str>, bool) { desk.with { d => (d.reply.clone(), d.stop) } }
     fn session() -> Option<LoginSession> { desk.with { d => d.session.clone() } }
     fn set_session(s: Option<LoginSession>) { desk.with { mut d => d.session = s.clone() } }
-    fn add_grant(g: GrantAsk) { asks.with { mut a => a.push(g.clone()) } }
+    fn add_grant(g: GrantAsk) { asks.with { mut a => a.push(g.clone()) }; Bell.ring() }
     fn grants() -> Vec<GrantAsk> { asks.with { a => a.clone() } }
     fn end_grant(job: str) { asks.with { mut a => a.retain { g => g.job != job } } }
-    fn add_watch(w: Watch) { watched.with { mut a => a.push(w.clone()) } }
+    fn add_watch(w: Watch) { watched.with { mut a => a.push(w.clone()) }; Bell.ring() }
     fn watches() -> Vec<Watch> { watched.with { a => a.clone() } }
     fn end_watch(w: Watch) { watched.with { mut a => a.retain { o => o != w } } }
 }

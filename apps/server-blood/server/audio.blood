@@ -128,12 +128,13 @@ priv fn measure_library(t: Tools, at_once: u64) needs { Catalogue, Store, std.sy
 }
 
 /// Measures after each scan.
-pub fn keep_measuring(tools: Option<Tools>) needs { Rest, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } {
+pub fn keep_measuring(tools: Option<Tools>) needs { Bell, Rest, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } {
     let .Some(t) = tools else { return }
     let seen: u64 = 0
     while !std.tasks.scope_cancelled() {
+        let heard = Bell.rings()
         let now = Catalogue.scans()
-        if now == seen { std.sys.Clock.sleep(std.time.millis(500)); continue }
+        if now == seen { Bell.wait(heard); continue }
         if !Rest.begin("loudness") { std.sys.Clock.sleep(std.time.seconds(5)); continue }
         seen = now
         try { measure_library(t, if std.os.cpu_count() >= 8 { 2 } else { 1 })? } catch {

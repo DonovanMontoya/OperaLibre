@@ -30,6 +30,9 @@ pub shareable service Links {
     fn take_free() -> Option<Link>;
     /// Closes what the handler `pid` left behind.
     fn forget(pid: i32);
+    /// Keeps a stream apart that is only there to tell when its handler ends.
+    fn watch(move link: Link);
+    fn take_watched() -> Option<Link>;
 }
 
 /// Takes out the streams of the handler `pid`.
@@ -54,9 +57,11 @@ priv fn close_links(move idle: std.sync.Mutex<Vec<Link>>) needs { std.sys.Net } 
 
 priv fn take_last(mut all: Vec<Link>) -> Option<Link> { try all.pop_linear() }
 
-pub layer Links.Live: Links needs { std.sys.Net } {
+pub layer Links.Live: Links needs { Bell, std.sys.Net } {
     let idle: std.sync.Mutex<Vec<Link>> = std.sync.Mutex.new(Vec.new_linear<Link>())
     defer close_links(move idle)
+    let watched: std.sync.Mutex<Vec<Link>> = std.sync.Mutex.new(Vec.new_linear<Link>())
+    defer close_links(move watched)
     let ready: std.sync.Semaphore = std.sync.Semaphore.new(0)
     let waiting: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
 
@@ -78,6 +83,8 @@ pub layer Links.Live: Links needs { std.sys.Net } {
             match move last { .Some(link) => return .Some(move link), .None => () }
         }
     }
+    fn watch(move link: Link) { watched.with { mut all => all.push_linear(move link) }; Bell.ring() }
+    fn take_watched() -> Option<Link> { watched.with { mut all => take_last(mut all) } }
     fn forget(pid: i32) {
         Vec.drain_with(idle.with { mut all => links_from(mut all, pid) }) { move link =>
             let _ = ready.try_acquire(1)

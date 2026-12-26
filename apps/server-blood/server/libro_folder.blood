@@ -342,11 +342,13 @@ priv fn look_once(job: str) needs { library.Whereabouts, std.os.Libc, Libation, 
 }
 
 /// Looks at the folder every so often, and when asked.
-pub fn keep_watching_folder() needs { library.Whereabouts, std.os.Libc, Rest, Libation, Outside, Watched, Packing, Jobs, Catalogue, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random } {
-    while !Catalogue.ready() { if std.tasks.scope_cancelled() { return }; std.sys.Clock.sleep(std.time.millis(100)) }
+pub fn keep_watching_folder() needs { Bell, library.Whereabouts, std.os.Libc, Rest, Libation, Outside, Watched, Packing, Jobs, Catalogue, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if !once_ready() { return }
     let last: Option<u64> = .None
     while !std.tasks.scope_cancelled() {
-        let due = if last is .Some(t) { std.sys.Clock.now() - t >= Outside.settings().every * 1000000000 } else { true }
+        let heard = Bell.rings()
+        let every = Outside.settings().every
+        let due = if last is .Some(t) { std.sys.Clock.now() - t >= every * 1000000000 } else { true }
         if due {
             last = .Some(std.sys.Clock.now())
             let s = try folder_settings()
@@ -361,6 +363,6 @@ pub fn keep_watching_folder() needs { library.Whereabouts, std.os.Libc, Rest, Li
             }
             Watched.fail_with(error)
             Jobs.finish(id, error is .None, .None, error)
-        } else { std.sys.Clock.sleep(std.time.millis(100)) }
+        } else { Bell.wait_for(heard, every) }
     }
 }

@@ -21,7 +21,7 @@ priv fn reads(file: str, token: str) -> bool needs { std.sys.Fs } { (try std.sys
 
 pub fn trial_was_kept(data: str, token: str) -> bool needs { std.sys.Fs } { token.len() == 0 || reads("$data/update-trial-committed", token) || reads("$data/update-trial-opened", token) }
 
-pub layer Trial.Live(token: str, data: str, kept: bool): Trial needs { Syncs, Libation, Packing, Store, VolumeSys, std.sys.Fs, std.sys.Stdio } {
+pub layer Trial.Live(token: str, data: str, kept: bool): Trial needs { Bell, Syncs, Libation, Packing, Store, VolumeSys, std.sys.Fs, std.sys.Stdio } {
     let open: std.sync.Atomic<bool> = std.sync.Atomic.new(kept)
     let one: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
     fn is_trial() -> bool { token.len() > 0 }
@@ -40,13 +40,20 @@ pub layer Trial.Live(token: str, data: str, kept: bool): Trial needs { Syncs, Li
             give_mode(record, 384)
             if (try std.sys.Fs.write_atomic("$data/update-trial-opened", token)) is .Err(e) { std.sys.Stdio.eprintln("operalibre: could not note that the update stays: ${e.kind.message()}") }
             open.store(true, std.sync.Ordering.Release)
+            Bell.ring()
             std.sys.Stdio.eprintln("operalibre: the updater committed this build")
         }
     }
 }
 
 /// Waits until this version stays. Returns at once on an ordinary start.
-pub fn once_open() needs { Trial, std.sys.Clock } { while !Trial.is_open() && !std.tasks.scope_cancelled() { std.sys.Clock.sleep(std.time.millis(50)) } }
+pub fn once_open() needs { Bell, Trial } {
+    while !std.tasks.scope_cancelled() {
+        let heard = Bell.rings()
+        if Trial.is_open() { return }
+        Bell.wait(heard)
+    }
+}
 
 pub fn commit_route(req: Req) -> Answer needs { Trial } fails { Refused, StoreError } {
     if req.head.method != http.Method.Post || !Trial.is_trial() { fail stop_with(404, "No update is waiting to be committed.") }
@@ -98,10 +105,10 @@ pub fn leave_note(folder: str) -> str { "$folder/leave" }
 priv const LONGEST_LEAVE: u64 = 25000000000
 
 /// Once an updater waits: lets the requests under way finish, then ends the server. The updater gives it 45 seconds.
-pub fn keep_leaving(folder: str) needs { Updates, History, Libation, Syncs, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+pub fn keep_leaving(folder: str) needs { Bell, Updates, History, Libation, Syncs, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     while !std.tasks.scope_cancelled() {
-        std.sys.Clock.sleep(std.time.millis(100))
-        if !Updates.is_leaving() { continue }
+        let heard = Bell.rings()
+        if !Updates.is_leaving() { Bell.wait(heard); continue }
         let began = std.sys.Clock.now()
         // One answer more has to reach the process with the connections: that the update began.
         std.sys.Clock.sleep(std.time.millis(300))

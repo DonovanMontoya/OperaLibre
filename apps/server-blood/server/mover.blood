@@ -37,12 +37,12 @@ pub fn mover_start(to: Option<str>) -> MoverState {
 }
 
 /// `was` is where the handler before this one moved the library to.
-pub layer Mover.Live(s: MoveSettings, move first: MoverState): Mover {
+pub layer Mover.Live(s: MoveSettings, move first: MoverState): Mover needs { Bell } {
     let now: std.sync.Mutex<MoverState> = std.sync.Mutex.new(move first)
     fn settings() -> MoveSettings { s.clone() }
     fn state() -> MoveState { now.with { m => m.state.clone() } }
     fn is_moving() -> bool { now.with { m => m.state is .Moving { .. } } }
-    fn begin(to: str) -> bool { now.with { mut m => if m.state is .Moving { .. } { false } else { m.state = .Moving { to: to.clone(), done: 0, total: 0 }; true } } }
+    fn begin(to: str) -> bool { defer Bell.ring(); now.with { mut m => if m.state is .Moving { .. } { false } else { m.state = .Moving { to: to.clone(), done: 0, total: 0 }; true } } }
     fn progress(done: u64, total: u64) { now.with { mut m => if m.state is .Moving { to, .. } { m.state = .Moving { to: to.clone(), done, total } } } }
     fn end(e: MoveState) { now.with { mut m => m.state = e.clone() } }
     fn enter() -> bool { now.with { mut m => if m.state is .Moving { .. } { false } else { m.writers += 1; true } } }
@@ -339,10 +339,10 @@ pub fn move_and_publish(s: MoveSettings, to: str) needs { Mover, VolumeSys, std.
 }
 
 /// Waits for a move to be asked for, does it, and has this process start anew.
-pub fn keep_moving() needs { History, Mover, Updates, Jobs, Syncs, Notes, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+pub fn keep_moving() needs { Bell, History, Mover, Updates, Jobs, Syncs, Notes, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     while !std.tasks.scope_cancelled() {
-        std.sys.Clock.sleep(std.time.millis(20))
-        let .Moving { to, .. } = Mover.state() else { continue }
+        let heard = Bell.rings()
+        let .Moving { to, .. } = Mover.state() else { Bell.wait(heard); continue }
         // Nothing new starts, and what works on the library's files may finish first.
         Jobs.freeze(true)
         Syncs.freeze(true)

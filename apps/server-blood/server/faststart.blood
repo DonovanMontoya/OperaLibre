@@ -285,9 +285,10 @@ priv fn convert_all(t: Tools, root: str, reserve: u64, id: str, r: FaststartRequ
 }
 
 /// Runs conversions, one at a time.
-pub fn keep_converting(root: str, reserve: u64) needs { library.Whereabouts, std.os.Libc, Catalogue, Store, Jobs, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+pub fn keep_converting(root: str, reserve: u64) needs { Bell, library.Whereabouts, std.os.Libc, Catalogue, Store, Jobs, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     while !std.tasks.scope_cancelled() {
-        let .Some((id, asked)) = Jobs.take(FASTSTART) else { std.sys.Clock.sleep(std.time.millis(200)); continue }
+        let heard = Bell.rings()
+        let .Some((id, asked)) = Jobs.take(FASTSTART) else { Bell.wait(heard); continue }
         let .Some(t) = Packing.tools() else { Jobs.finish(id, false, .None, .Some("ffmpeg was not found.")); continue }
         let r = (try std.json.decode<FaststartRequest>(asked)).ok() ?? FaststartRequest { book_id: .None, include_active: false }
         let end = try convert_all(t, root, reserve, id, r)

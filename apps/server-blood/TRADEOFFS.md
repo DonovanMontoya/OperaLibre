@@ -35,6 +35,9 @@ One client on the same machine; differences under about 20% are noise.
 | Move a library of 500 MB, in use (one run) | 5.4 s | 2.6 s | Blood |
 | The same, not in use (median of 12) | 1.7 s | 1.6 s | even; single runs vary from 0.7 to 3 s |
 | Program | 33 MB | 18 MB, 2 MB of it rustls | Blood |
+| Threads woken a second, nobody there (`verify_idle.py`, one minute) | 0.7 | 6.9 | Rust |
+| The same, one listener | 9.6 | 17.8 | Rust |
+| Processor, nobody there; one listener | 0.02 %; 0.13 % | 0.03 %; 0.23 % | Rust, slightly |
 
 "Listing, 8 at once" is not a fair race: Rust answers most of those with 429, Blood answers them all.
 
@@ -110,6 +113,11 @@ One client on the same machine; differences under about 20% are noise.
 - **Background work that crashes three times in a row rests for ten minutes** (`server/rest.blood`). It covers the
   watched folder, loudness, Libation jobs and granting access. Other background work is not covered: it either
   starts only when someone asks, or is very small.
+- **Background work that was under way in a crash waits a second before it goes on.** Without that it could crash the new
+  handler too before the requests that waited for it had their answer: a page asked for was then lost, three times in one test.
+- **Background work is woken by a bell** (`server/bell.blood`) that every change to jobs, books and settings rings. A change
+  that forgot to ring would be seen up to 30 seconds late. In tests it would never be, so that they find it. It takes two
+  threads more than before.
 - **Read-along maps are kept in memory ready to send.** The last two maps opened stay written out sentence by
   sentence. Later chapters come faster than from Rust; the first one is slower and it takes about twice the memory.
 - **A known address with the wrong method answers 404,** not 405 as Rust does. No client is known to depend on it.
@@ -158,7 +166,7 @@ One client on the same machine; differences under about 20% are noise.
 | What | Can Blood match it? |
 |---|---|
 | A fault in background work ends only that work, with nothing else interrupted | Partly. Blood's handler restarts up to three times, then that work is paused. Other requests survive a restart (`verify_crash.py`), so moving it to a process of its own would gain little |
-| Starts a finished download's follow-up at once | Close. Blood looks every 50 ms |
+| Sleeps while nobody is there | Almost: 7 threads woken a second, in Rust fewer than one. Blood's wait for a connection comes back after a second at the latest, and four loops and the process above them each have one. No setting changes that, so it would need a wait of our own |
 
 ## Where Blood is better
 
@@ -230,7 +238,7 @@ One client on the same machine; differences under about 20% are noise.
 - **Time.** The longest run is 70 minutes (2026-12-24): both servers side by side, 400 books, six listeners at once, a
   scan and a backup every two minutes, 234,000 requests each. Blood answered all of them and stayed between 42 and 56 MB
   with no more files or threads open at the end than at the start; Rust went from 90 to 292 MB. A run of days is missing.
-- **Speed in the normal checks.** `verify_all.sh` does not run `compare_speed.py`, and small test libraries
+- **Speed in the normal checks.** `verify_all.sh` runs `verify_idle.py` but not `compare_speed.py`, and small test libraries
   hid a scan that took 33 seconds until 2026-12-22.
 - **Two things at once.** Uploads, edits, scans, restores and conversions are mostly tested one at a time.
 - **No memory left:** a sign-in gets 500 then, and the server goes on. When a whole Windows PC had none left, the process with the
@@ -304,6 +312,7 @@ The web, phone and Mac apps, the launcher and the read-along add-on each have a 
 
 | Found | What it was | Fixed |
 |---|---|---|
+| 2026-12-25 | **The server was never quiet.** With nobody there it woke threads 407 times a second and used 2.2 % of a processor, day and night: about twenty loops looked for work every 50 to 200 ms. Rust sleeps. No comparison of speed or answers shows such a thing | They sleep until something happens: 7 times a second and 0.03 %. A finished download's follow-up now also starts at once. `verify_idle.py` measures it and is part of `verify_all.sh` |
 | 2026-12-24 | **A server that was ended in the first moments of its life could never start again.** It left a journal beside an empty database, or beside the one an older version's data was being moved into, and bsqlite refuses to go on with that. SQLite, and so Rust, throws it away. It happened in one of several runs of a test that ends the import at eight moments | So does this server now. `verify_storage.py` leaves such a journal, and ends 24 first starts at different moments |
 | 2026-12-25 | **A server that was stopped during a sync could keep a chapter as failed.** Stopped at once with its programs, as the launcher does it on Windows, the speech program may end a moment earlier, and the server still wrote down that the chapter could not be aligned. The finished map then missed that chapter. GitHub's Windows run showed it once | A failure is only believed a second later, when a server that is being stopped is gone. `verify_make.py` ends the programs just before the server. The same goes for a Libation download |
 | 2026-12-25 | A server that was killed while it wrote a file left the half of it beside the data for good. A Mac at GitHub showed it | Halves of processes that are gone are swept at the next start, `verify_storage.py` |

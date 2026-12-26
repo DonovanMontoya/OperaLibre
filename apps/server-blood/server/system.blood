@@ -533,7 +533,9 @@ priv fn visit(address: str) -> std.os.Fd needs { std.sys.Net, std.sys.Fs } fails
 pub fn meet(listener: std.os.Fd, word: str, mut pid: i32) -> Option<std.os.Fd> needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { std.os.Errno } {
     pid = 0
     if !std.os.windows() {
-        let fd = std.os.unix_accept(listener)?
+        // Not `std.os.unix_accept`: Blood would count this thread as working for as long as nobody comes, and look after its
+        // threads four times a second.
+        let fd = try { provide { std.sys.Unix.Live } { std.sys.Unix.accept(listener)? } } catch { std.sys.IoError { .. } => fail std.os.Errno { code: std.os.EIO } }
         // Blood asks a Mac only whose process it is. Which one is `LOCAL_PEERPID` of `SOL_LOCAL`.
         if std.os.target() is .MacOs { pid = (try std.os.get_option(fd, 0, 2)).ok() ?? 0 } else if (try std.os.unix_peer(fd)) is .Ok(p) { pid = p.pid() ?? 0 }
         return .Some(fd)

@@ -473,7 +473,7 @@ priv fn start_updater(s: UpdateSettings, at: str, combined: bool) needs { Volume
     match move std.sys.IoChild.detach(move child) { .Ok(_) => (), .Err(e) => { let std.sys.IoDetachError { child: left, .. } = move e; std.sys.IoChild.abort(move left); fail no_update("Could not let the updater run by itself.") } }
 }
 
-priv fn install_server(wish: UpdateWish) -> str needs { std.sys.Random, Updates, Syncs, VolumeSys, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { NoUpdate } {
+priv fn install_server(wish: UpdateWish) -> str needs { Bell, std.sys.Random, Updates, Syncs, VolumeSys, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { NoUpdate } {
     let s = Updates.settings()
     let nightly = takes_nightly(s)?
     if wish.channel is .Some(c) { if c != channel_word(nightly) { fail no_update("The selected channel changed. Check for updates again before installing.") } }
@@ -500,6 +500,7 @@ priv fn install_server(wish: UpdateWish) -> str needs { std.sys.Random, Updates,
     }
     if r is .Err(e) { Syncs.freeze(false); clear_away(staging); fail NoUpdate { why: e.why.clone(), status: e.status } }
     Updates.go()
+    Bell.ring()
     p.version.clone()
 }
 
@@ -590,7 +591,7 @@ pub fn wants_fresh(req: Req) -> bool fails { Refused } {
 
 priv fn begun(version: str, restarting: bool, req: Req) -> Answer { json_answer(200, "{\"version\":${std.json.encode(version)},\"restarting\":$restarting}", req) }
 
-pub fn updates_route(req: Req, me: User, path: str) -> Option<Answer> needs { std.sys.Random, Updates, Mover, Syncs, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Refused, StoreError } {
+pub fn updates_route(req: Req, me: User, path: str) -> Option<Answer> needs { Bell, std.sys.Random, Updates, Mover, Syncs, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Refused, StoreError } {
     let m = req.head.method
     let get = m == http.Method.Get || m == http.Method.Head
     let post = m == http.Method.Post

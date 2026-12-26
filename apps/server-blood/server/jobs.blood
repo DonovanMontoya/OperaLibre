@@ -88,22 +88,23 @@ pub fn new_job_id() -> str needs { std.sys.Random } fails { std.os.Errno } {
 }
 
 /// Kept with the newest first.
-pub layer Jobs.Live(): Jobs needs { std.sys.Clock } {
+pub layer Jobs.Live(): Jobs needs { Bell, std.sys.Clock } {
     let rows: std.sync.Mutex<Vec<JobRow>> = std.sync.Mutex.new(no_jobs())
     let still: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
 
     fn add(kind: str, target: Option<str>, asked: str, id: str) -> str {
+        defer Bell.ring()
         rows.with { mut all =>
             for r in all { if r.status.kind == kind && r.status.target_id == target && r.is_active() { return r.status.id.clone() } }
             new_row(mut all, kind, target, asked, id, false)
             id.clone()
         }
     }
-    fn add_alone(kind: str, target: Option<str>, id: str, running: bool) { rows.with { mut all => new_row(mut all, kind, target, "", id, running) } }
+    fn add_alone(kind: str, target: Option<str>, id: str, running: bool) { rows.with { mut all => new_row(mut all, kind, target, "", id, running) }; Bell.ring() }
     fn begin(id: str) { rows.with { mut all => for i in 0..all.len() { if all[i].status.id == id { all[i].status.status = "running"; all[i].status.running_at = .Some("${unix_millis()}") } } } }
     fn look(id: str) -> Option<(str, Option<str>)> { rows.with { all => for r in all { if r.status.id == id { break Option<(str, Option<str>)>.Some((r.status.status.clone(), r.status.error.clone())) } } else { Option<(str, Option<str>)>.None } } }
     fn waiting(kinds: Vec<str>) -> Option<str> { rows.with { all => { let found: Option<str> = .None; for r in all { if r.status.status == "queued" && kinds.contains(r.status.kind) { found = .Some(r.status.kind.clone()) } }; found } } }
-    fn freeze(on: bool) { still.store(on, std.sync.Ordering.Release) }
+    fn freeze(on: bool) { still.store(on, std.sync.Ordering.Release); Bell.ring() }
     fn running() -> u64 { rows.with { all => { let n: u64 = 0; for r in all { if r.status.status == "running" { n += 1 } }; n } } }
     fn take(kind: str) -> Option<(str, str)> {
         rows.with { mut all =>
@@ -123,6 +124,7 @@ pub layer Jobs.Live(): Jobs needs { std.sys.Clock } {
     fn step(id: str, p: JobProgress) { rows.with { mut all => for i in 0..all.len() { if all[i].status.id == id { all[i].status.progress = .Some(p.clone()) } } } }
     fn say(id: str, words: str) { rows.with { mut all => for i in 0..all.len() { if all[i].status.id == id { all[i].status.output = tail("${all[i].status.output}$words", MOST_OUTPUT) } } } }
     fn finish(id: str, ok: bool, code: Option<i64>, error: Option<str>) {
+        defer Bell.ring()
         rows.with { mut all => for i in 0..all.len() {
             if all[i].status.id != id { continue }
             all[i].status.status = if ok { "completed" } else { "failed" }

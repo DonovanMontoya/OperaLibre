@@ -388,14 +388,14 @@ pub fn sender_changed(req: Req, path: str) -> Option<(str, bool)> needs { Store 
 }
 
 /// With automatic recovery on, sends on what is kept and cleans up after gifts for a day after a start, as long as the owner leaves gifts on.
-pub fn keep_gifts_tidy(every: u64) needs { Store, Catalogue, Gifts, Senders, Packing, Libation, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+pub fn keep_gifts_tidy(every: u64) needs { Bell, Store, Catalogue, Gifts, Senders, Packing, Libation, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     if !gifts_on() { return }
     let began = std.sys.Clock.now()
-    while !Catalogue.ready() { if std.tasks.scope_cancelled() { return }; std.sys.Clock.sleep(std.time.millis(100)) }
+    if !once_ready() { return }
     while !std.tasks.scope_cancelled() && std.sys.Clock.now() - began < gifts.MOST_SECONDS * 1000000000 {
         let more = try { tidy_once()? } catch { _ => { std.sys.Stdio.eprintln("operalibre: cleaning up after gifts remains pending"); true } }
         if !more { return }
-        for _ in 0..every * 10 { if !std.tasks.scope_cancelled() { std.sys.Clock.sleep(std.time.millis(100)) } }
+        rest(every)
     }
 }
 
