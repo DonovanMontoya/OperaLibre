@@ -30,7 +30,7 @@ One client on the same machine; differences under about 20% are noise.
 | Stats page | 0.62 ms | 0.41 ms | Blood |
 | Small requests, 32 at once | 3,200/s | 6,000/s | Blood; about even in earlier runs |
 | Listing, 8 at once | 5.4 ms | 18 ms | Rust, see below |
-| Restore a backup with 22,680 days of listening over as many, on Linux and on Windows | 0.2 s | 0.4 to 0.5 s | Rust |
+| Restore a backup with 22,680 days of listening over as many, on Linux and on Windows | 0.2 s | 0.4 to 0.5 s | Rust, see below |
 | Stream 400 MB | 0.14 s | 0.12 s | about even |
 | Move a library of 500 MB, in use (one run) | 5.4 s | 2.6 s | Blood |
 | The same, not in use (median of 12) | 1.7 s | 1.6 s | even; single runs vary from 0.7 to 3 s |
@@ -40,6 +40,10 @@ One client on the same machine; differences under about 20% are noise.
 | Processor, nobody there; one listener | 0.02 %; 0.13 % | 0.03 %; 0.23 % | Rust, slightly |
 
 "Listing, 8 at once" is not a fair race: Rust answers most of those with 429, Blood answers them all.
+
+About 70 % of a restore is bsqlite deleting and writing rows: 5 µs for each row deleted and 6 for each written, where SQLite needs
+less than 0.1 and 1. Preparing the statement once, dropping the table and writing over the rows were tried on 2026-12-26; the best of them
+gained an eighth. Leaving out rows that did not change would, but a restore should not depend on what was there.
 
 ## Trade-offs made on purpose
 

@@ -445,11 +445,10 @@ pub fn take_over_backup(data: str, b: Backup, past: Past, session: str) -> Resto
     let kept: Map<str, BackupSession> = Map.new()
     if before.data.sessions.get_cloned(session) is .Some(s) { if (for u in b.data.users.users { if u.id == s.user_id { break true } } else { false }) { kept.insert(session.clone(), s) } }
     let steps = replace_all(b.data, kept, false)?
-    let undo = replace_all(before.data, before.data.sessions, true)?
     let (old_works, old_log) = (History.works(), History.with_open())
     if (try History.replace(steps, past.works, past.log)) is .Err(e) { fail broken(e.message) }
     if (try std.sys.Fs.write_durable("$data/library-identities.json", std.json.encode(b.library_identities), .Stable)) is .Err(_) {
-        if (try History.replace(undo, old_works, old_log)) is .Err(_) { fail stop_with(500, "Could not restore the library identity index, and automatic database rollback also failed. Use $name from the restore-backups directory.") }
+        try { History.replace(replace_all(before.data, before.data.sessions, true)?, old_works, old_log)? } catch { _ => fail stop_with(500, "Could not restore the library identity index, and automatic database rollback also failed. Use $name from the restore-backups directory.") }
         fail stop_with(500, "Could not restore the library identity index; the database was returned to its previous state.")
     }
     Restored { copy: name, retained: kept.len() > 0 }
