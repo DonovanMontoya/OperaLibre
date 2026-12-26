@@ -433,9 +433,18 @@ test('a paused player returning to the foreground adopts a rewind from another d
 test('offline pause survives tab closure and synchronizes after reconnect', async ({ page, context, server }) => {
   const book = await setup(page, server);
   await play(page);
-  // Wait for the tiny audio fixture to be buffered before disconnecting.
-  await expect.poll(() => page.locator('audio').evaluate((audio: HTMLAudioElement) =>
-    audio.buffered.length ? audio.buffered.end(audio.buffered.length - 1) : 0)).toBeGreaterThan(60);
+  // Visit where the 30-second skip below will land while still connected.
+  // Chromium can suspend the download partway through even this small file,
+  // so waiting for a longer buffer at the start may never finish.
+  const seek = page.getByRole('slider', { name: /^Playback position/ }).first();
+  await seek.fill('30');
+  await seek.press('Tab');
+  await expect.poll(() => position(page)).toBeGreaterThanOrEqual(29);
+  await expectBufferedSeek(page, 45);
+  await seek.fill('5');
+  await seek.press('Tab');
+  await expect.poll(() => position(page)).toBeLessThan(10);
+  await expect.poll(async () => (await server.progress(book.id))?.positionSeconds ?? 0).toBeLessThan(15);
   await context.setOffline(true);
   const saved = await seekAndPause(page);
   await page.close();
