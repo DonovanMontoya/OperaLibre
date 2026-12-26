@@ -1,0 +1,169 @@
+/// Which models there are, where they lie, and how one is opened.
+namespace recognizer
+
+pub const FAST: str = "parakeet-tdt-110m"
+pub const ACCURATE: str = "parakeet-tdt-0.6b-v2"
+pub const ACCURATE_GPU: str = "parakeet-tdt-0.6b-v2-gpu"
+
+/// The files of a model with their sizes and SHA-256. NVIDIA's releases under CC-BY-4.0, converted by the sherpa-onnx
+/// project. A file of another size is not used; the hash is checked when it is fetched.
+pub fn files_of(id: str) -> Vec<(str, u64, str)> {
+    if id == FAST { return [
+        ("encoder.int8.onnx", 131113202u64, "0f35509ddeb9b39002fb077d979a9fe74f06eb0bc4dd5c34f512f82e5111d657"),
+        ("decoder.int8.onnx", 3955863u64, "f7c331c5504c2e593c76ed22b728e3f554af6c4a383dde862e719ced08b1da19"),
+        ("joiner.int8.onnx", 1411403u64, "bf7dff69e9f2cdbe9943d70da358f38b361c115ba0105bae7e908e0d6ec782f6"),
+        ("tokens.txt", 9953u64, "450e56bd2f036fe5b6aa821865838cc5aa9d8b0106134ce9a9ba0664abe6cd10"),
+    ] }
+    if id == ACCURATE { return [
+        ("encoder.int8.onnx", 652282309u64, "92a10bd9c23936ea0566c29f963bc57c2a5df4261b6a8921c39abea66557ca8b"),
+        ("decoder.int8.onnx", 7257753u64, "4d097bae3bac5c96018d5293ba39f1b657296102b142affda40378f38b020f41"),
+        ("joiner.int8.onnx", 1739080u64, "77a29f3e5ac7d37074e0af465391b80f314015d5b97f0f90c6c7767f1d56f428"),
+        ("tokens.txt", 9384u64, "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d"),
+    ] }
+    // OpenAI's Whisper under the MIT licence, as whisper.cpp's authors publish it. The hashes are those their page names.
+    let whisper: [(str, u64, str); 6] = [
+        ("tiny", 77691713, "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21"), ("tiny.en", 77704715, "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f"),
+        ("base", 147951465, "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe"), ("base.en", 147964211, "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002"),
+        ("small", 487601967, "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"), ("small.en", 487614201, "c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d"),
+    ]
+    for w in whisper { if id == "$WHISPER_ID${w.0}" { return [("ggml-${w.0}.bin", w.1, w.2.clone())] } }
+    []
+}
+/// What a Whisper model is called here and as a folder: "whisper.cpp-base.en".
+pub const WHISPER_ID: str = "whisper.cpp-"
+
+/// Where the small model comes from: an archive with a folder of this name in it, and its size and SHA-256.
+pub const ARCHIVE: str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8"
+pub const ARCHIVE_SIZE: u64 = 108035095
+pub const ARCHIVE_SHA256: str = "f628312e9fdf8686374cb01a69425c41732529d540860311f16f37cbc32cfe9b"
+
+/// Where the files of a model that is not in an archive lie.
+pub fn base_of(id: str) -> str { if id == ACCURATE { "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/84b478d541cdbf0c296a7ab5f1e20a6f8f998114/" } else if id.starts_with(WHISPER_ID) { "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/" } else { "" } }
+
+/// How much later than it says a model's words are, in seconds. The larger one stamps each word one row early.
+pub fn late_of(id: str) -> f64 { if id == ACCURATE { 0.08f64 } else { 0.0f64 } }
+
+/// What follows `first` in `text`, when it begins with it.
+pub fn after(text: str, first: str) -> Option<str> { if text.starts_with(first) { .Some(text[first.len()..].clone()) } else { .None } }
+
+/// The folder this program lies in.
+pub fn own_folder() -> str needs { std.sys.Process } {
+    let me: Option<str> = try std.sys.Process.self_path()
+    if me is .Some(p) { (std.path.parent(p) ?? "/").clone() } else { "." }
+}
+
+priv fn setting(name: str) -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var(name) is .Some(v) { if v != "" { return .Some(v.clone()) } }
+    .None
+}
+
+/// Where the larger model and the speed measurement are kept, outside the add-on so that an update keeps them.
+pub fn cache_folder() -> str needs { std.sys.Env } {
+    if setting("OPERALIBRE_READALONG_MODELS") is .Some(p) { return p }
+    let home = setting("HOME") ?? "/"
+    if std.os.macos() { return "$home/Library/Application Support/OperaLibre/readalong-models" }
+    "${setting("XDG_DATA_HOME") ?? "$home/.local/share"}/operalibre/readalong-models"
+}
+
+/// The folder of a complete copy of the model.
+pub fn find_model(id: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let own = own_folder()
+    let files = files_of(id)
+    if files.len() == 0 { return .None }
+    for root in ["$own/models", "$own/../models", cache_folder()] {
+        let whole = true
+        for f in files { if size_at("$root/$id/${f.0}") != .Some(f.1) { whole = false } }
+        if whole { return .Some("$root/$id") }
+    }
+    .None
+}
+
+/// The folder of a model, or why it cannot be used here.
+pub fn need_model(id: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Wrong } {
+    known_model(id)?
+    let .Some(folder) = find_model(id) else { fail wrong("$id is not installed.") }
+    folder
+}
+
+pub fn known_model(id: str) fails { Wrong } {
+    if id == ACCURATE_GPU { fail wrong("$id needs a graphics card, and this recognizer runs on the processor only.") }
+    if files_of(id).len() == 0 { fail wrong("Unknown speech model: $id") }
+}
+
+/// The folder of a model, fetched into the cache first where it is missing. The second is whether that happened.
+pub fn ensure_model(id: str) -> (str, bool) needs { Host, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } fails { Wrong } {
+    known_model(id)?
+    if id.starts_with(WHISPER_ID) { fail wrong("$id does not recognize words by itself; it is for transcribe --engine=whisper.") }
+    if find_model(id) is .Some(folder) { return (folder, false) }
+    (fetch_model(id, cache_folder())?, true)
+}
+
+/// The file of a Whisper model, given as "tiny" or "base.en": beside the program, in the cache, or where echogarden put it. None
+/// when it is in none of these places.
+pub fn find_whisper(id: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let known = false
+    for k in ["tiny", "tiny.en", "base", "base.en", "small", "small.en"] { if id == k { known = true } }
+    if !known { fail wrong("Unknown Whisper model: $id") }
+    let own = own_folder()
+    let home = setting("HOME") ?? "/"
+    let theirs = if std.os.macos() { "$home/Library/Application Support/echogarden" } else { "$home/.local/share/echogarden" }
+    for p in ["$own/models/ggml-$id.bin", "$own/../models/ggml-$id.bin", "${cache_folder()}/ggml-$id.bin", "${cache_folder()}/$WHISPER_ID$id/ggml-$id.bin", "$theirs/packages/whisper.cpp-$id-20240405/ggml-$id.bin"] {
+        let s: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(p))
+        if s is .Some(_) { return .Some(p.clone()) }
+    }
+    .None
+}
+/// The same, fetched into the cache first where it is missing.
+pub fn need_whisper(id: str) -> str needs { Host, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } fails { Wrong } {
+    if find_whisper(id)? is .Some(p) { return p }
+    "${fetch_model("$WHISPER_ID$id", cache_folder())?}/ggml-$id.bin"
+}
+
+/// A model's word pieces, by number.
+priv fn read_pieces(text: str, count: u64) -> Vec<str> fails { Wrong } {
+    let out = Vec.filled<str>(count, "")
+    let known: u64 = 0
+    for line in text.split("\n") {
+        let found: Option<u64> = try line.rfind(" ")
+        let .Some(at) = found else { continue }
+        let n: Option<u64> = try std.num.parse_u64(line[at + 1..].trim())
+        if n is .Some(i) { if i < count { out[i] = line[..at].clone(); known = known + 1 } }
+    }
+    if known != count { fail wrong("The speech model names $known word pieces where $count were expected.") }
+    out
+}
+
+/// A model ready to listen. The encoder's weights stay in its mapped file, which every call is given.
+pub struct Model { pub encoder: Encoder, pub decoder: Decoder, pub ears: Ears, pieces: Vec<str>, hundredths: u64 }
+
+/// Hears several stretches of a sound, each by itself, and gives the words of each. A thread takes a whole stretch: sharing out every step of
+/// one stretch keeps threads waiting for each other. Where there are fewer stretches than threads, those left over help inside them.
+pub fn Model.hear(m: Model, file: [u8], samples: [f32], rate: u64, spans: Vec<Span>, mut kept: Kept) -> Vec<Vec<Word>> needs { Crew, std.tasks.Tasks } {
+    let out = Vec.filled<Vec<Word>>(spans.len(), [])
+    if spans.len() == 0 { return out }
+    let longest: u64 = 0
+    for s in spans { longest = std.num.max(longest, s.to - s.from) }
+    m.encoder.ready_places(file, std.num.max(1u64, encoded_rows(frames_of(longest * 16000 / rate + 1))), mut kept)
+    let ready: Kept = kept
+    let each = std.num.max(1u64, Crew.size() / spans.len())
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), 1) { i, mut words => provide { Hands(each) } { words[0] = m.words(file, samples[spans[i].from..spans[i].to], rate, ready) } }
+    out
+}
+
+pub fn Model.words(m: Model, file: [u8], samples: [f32], rate: u64, kept: Kept) -> Vec<Word> needs { Crew, std.tasks.Tasks } {
+    let sound = to_16000(samples, rate)
+    let picture = m.ears.hear(sound.view_of())
+    let rows = m.encoder.run(file, picture.view_of(), picture.len() / m.ears.bands, kept)
+    words_of(m.decoder.write(rows.view_of()), m.pieces, m.hundredths)
+}
+
+/// Joins the three files of a model.
+pub fn Model.join(ef: [u8], df: [u8], jf: [u8], tokens: str) -> Model needs { std.tasks.Tasks } fails { Wrong } {
+    let e = read_graph(ef)?
+    let encoder = Encoder.read(e, ef)?
+    let decoder = Decoder.read(read_graph(df)?, df, read_graph(jf)?, jf, encoder.width, e)?
+    let pieces = read_pieces(tokens, decoder.pieces)?
+    let bands = encoder.bands
+    let hundredths = decoder.shorter
+    Model { encoder: move encoder, decoder: move decoder, ears: Ears.new(bands), pieces: move pieces, hundredths }
+}

@@ -1,0 +1,161 @@
+/// Which heard word is which written word. Both are taken apart into spoken words ("1887" is three) and laid side by
+/// side so that as much as possible agrees, with words left out on either side where they must be.
+namespace recognizer
+
+/// One spoken word, and the written or heard word it comes from.
+pub struct Token { pub text: str, pub of: u64 }
+
+/// Two tokens that belong together.
+@derive(Copy)
+pub struct Pair { pub written: u64, pub heard: u64 }
+
+/// Bigger tables than this are cut at phrases that occur once on both sides.
+priv const CELLS: u64 = 12_000_000
+
+priv const EQUAL: i32 = 12
+priv const OPEN: i32 = -8
+priv const MORE: i32 = -1
+priv const APART: i32 = -14
+
+/// How well two spoken words agree: `EQUAL` or more when they are the same, more for long ones, less the more their
+/// letters differ.
+priv fn agree(a: str, b: str) -> i32 {
+    let longest = std.num.max(letters_in(a), letters_in(b))
+    let full = EQUAL + std.num.min(longest, 8u64).to_i32()
+    if a == b { return full }
+    // "Eighty" is no "eighteen" badly heard.
+    if longest < 3 || longest > 40 || is_number(a) || is_number(b) { return APART }
+    let far = longest / 2
+    let edits = std.text.damerau_levenshtein(a, b, far)
+    let .Some(n) = edits else { return APART }
+    if n * 2 > longest { return APART }
+    full - (n * 40 / longest).to_i32()
+}
+
+/// Whether a spoken word is part of a number, or stands for one.
+pub fn is_number(w: str) -> bool {
+    if stands_for_words(w) { return true }
+    if w.len() < 3 || w.len() > 9 { return false }
+    for n in ONES { if w == n { return true } }
+    for n in TENS { if w == n { return true } }
+    w == "hundred" || w == "thousand"
+}
+
+/// Joins written and heard tokens, first to last.
+pub fn pairs(written: Vec<Token>, heard: Vec<Token>) -> Vec<Pair> {
+    let out: Vec<Pair> = []
+    let w: u64 = 0
+    let h: u64 = 0
+    if written.len() * heard.len() > CELLS {
+        for a in anchors(written, heard) {
+            if a.written < w || a.heard < h { continue }
+            within(written, heard, w, a.written, h, a.heard, mut out)
+            out.push(a)
+            w = a.written + 1
+            h = a.heard + 1
+        }
+    }
+    within(written, heard, w, written.len(), h, heard.len(), mut out)
+    out
+}
+
+/// Places where five words in a row are the same and occur once in the text and once in the recording, as many as can
+/// be had in one order.
+priv fn anchors(written: Vec<Token>, heard: Vec<Token>) -> Vec<Pair> {
+    let there = runs(written)
+    let here = runs(heard)
+    let found: Vec<Pair> = []
+    for i in 0..written.len() {
+        if i + 5 > written.len() { break }
+        let key = run_at(written, i)
+        if (there.lookup_str(key) ?? 0xffff_ffff_ffff) != i { continue }
+        let at = here.lookup_str(key) ?? 0xffff_ffff_ffff
+        if at < heard.len() { found.push(Pair { written: i, heard: at }) }
+    }
+    // The longest chain that goes forward on both sides.
+    let ends: Vec<u64> = []
+    let before = Vec.filled<u64>(found.len(), 0xffff_ffff_ffff)
+    for i in 0..found.len() {
+        let low: u64 = 0
+        let high = ends.len()
+        while low < high { let middle = (low + high) / 2; if found[ends[middle]].heard < found[i].heard { low = middle + 1 } else { high = middle } }
+        if low > 0 { before[i] = ends[low - 1] }
+        if low == ends.len() { ends.push(i) } else { ends[low] = i }
+    }
+    let out: Vec<Pair> = []
+    if ends.len() == 0 { return out }
+    let i = ends[ends.len() - 1]
+    while i < found.len() { out.push(found[i]); i = before[i] }
+    out.reverse()
+    out
+}
+priv fn run_at(ts: Vec<Token>, i: u64) -> str { "${ts[i].text} ${ts[i + 1].text} ${ts[i + 2].text} ${ts[i + 3].text} ${ts[i + 4].text}" }
+/// Where every run of five starts, or a number past all when it occurs twice.
+priv fn runs(ts: Vec<Token>) -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new()
+    for i in 0..ts.len() {
+        if i + 5 > ts.len() { break }
+        let key = run_at(ts, i)
+        let seen = out.contains_str(key)
+        let _ = out.insert(move key, if seen { 0xffff_ffff_ffff } else { i })
+    }
+    out
+}
+
+/// The table for tokens `w0..w1` and `h0..h1`. A gap costs once to open and little to go on, so that what is left out
+/// is left out in one piece, and a stray "the" in the middle of it is not taken for a match.
+priv fn within(written: Vec<Token>, heard: Vec<Token>, w0: u64, w1: u64, h0: u64, h1: u64, mut out: Vec<Pair>) {
+    let n = w1 - w0
+    let m = h1 - h0
+    // Without a phrase in common in so much of both, nothing can be said about it.
+    if n == 0 || m == 0 || n * m > CELLS * 4 { return }
+    let wide = m + 1
+    let low: i32 = -1_000_000_000
+    // For each cell, the best score with the last two tokens joined, with a written one left out, or a heard one.
+    let joined = Vec.filled<i32>(wide, low)
+    let left = Vec.filled<i32>(wide, low)
+    let extra = Vec.filled<i32>(wide, low)
+    // Where each came from: two bits each.
+    let from = Vec.filled<u8>((n + 1) * wide, 0u8)
+    joined[0] = 0
+    for j in 1..wide { extra[j] = MORE * j.to_i32(); from[j] = if j > 1 { 32u8 } else { 0u8 } }
+    for i in 1..n + 1 {
+        let a = written[w0 + i - 1].text.clone()
+        let (dj, dl, de) = (joined[0], left[0], extra[0])
+        joined[0] = low
+        extra[0] = low
+        // What is missing at the beginning and the end is not opened: a window often holds more text than sound.
+        left[0] = MORE * i.to_i32()
+        from[i * wide] = if i > 1 { 4u8 } else { 0u8 }
+        for j in 1..wide {
+            let (uj, ul, ue) = (joined[j], left[j], extra[j])
+            let (best, which) = three(dj, dl, de)
+            let now = best + agree(a, heard[h0 + j - 1].text)
+            let open = if j == m { MORE } else { OPEN }
+            let (l, lw) = three(uj + open, ul + MORE, ue + open)
+            let last = if i == n { MORE } else { OPEN }
+            let (e, ew) = three(joined[j - 1] + last, left[j - 1] + last, extra[j - 1] + MORE)
+            joined[j] = now
+            left[j] = l
+            extra[j] = e
+            from[i * wide + j] = which | lw << 2 | ew << 4
+            dj = uj; dl = ul; de = ue
+        }
+    }
+    let (_, state) = three(joined[m], left[m], extra[m])
+    let (i, j) = (n, m)
+    let back: Vec<Pair> = []
+    while i > 0 || j > 0 {
+        let f = from[i * wide + j]
+        if state == 0u8 && i > 0 && j > 0 {
+            if agree(written[w0 + i - 1].text, heard[h0 + j - 1].text) > 0 { back.push(Pair { written: w0 + i - 1, heard: h0 + j - 1 }) }
+            state = f & 3u8; i = i - 1; j = j - 1
+        } else if (state == 1u8 && i > 0) || j == 0 { state = f >> 2 & 3u8; i = i - 1 }
+        else { state = f >> 4 & 3u8; j = j - 1 }
+    }
+    for k in 0..back.len() { out.push(back[back.len() - 1 - k]) }
+}
+
+/// The highest of three and which it is.
+@inline
+priv fn three(a: i32, b: i32, c: i32) -> (i32, u8) { if a >= b && a >= c { (a, 0u8) } else if b >= c { (b, 1u8) } else { (c, 2u8) } }

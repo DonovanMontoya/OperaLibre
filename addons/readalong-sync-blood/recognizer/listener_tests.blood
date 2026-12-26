@@ -1,0 +1,48 @@
+namespace recognizer
+
+test "the dice fall as the reference's do" {
+    let d = Dice.new()
+    let a = (d.next() * 4294967296.0f64).to_u64()
+    let b = (d.next() * 4294967296.0f64).to_u64()
+    assert a == 3344165684 && b == 4237554670
+}
+
+test "text that goes round in circles" {
+    assert repeats(1, [1, 1]) && !repeats(1, [1]) && !repeats(1, [])
+    assert repeats(8, [5, 6, 7, 8, 5, 6, 7]) && !repeats(9, [5, 6, 7, 8, 5, 6, 7])
+}
+
+test "the middle of five" {
+    for x in [[1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32], [5.0f32, 1.0f32, 4.0f32, 2.0f32, 3.0f32], [3.0f32, 5.0f32, 1.0f32, 2.0f32, 4.0f32], [2.0f32, 3.0f32, 5.0f32, 4.0f32, 1.0f32]] { assert median(x[0], x[1], x[2], x[3], x[4]) == 3.0f32 }
+}
+
+test "a moment without the silence is put back where it was" {
+    let parts: Vec<Active> = [Active { start: 1.0f64, end: 2.0f64 }, Active { start: 5.0f64, end: 7.0f64 }]
+    let (a, b) = put_back(1.5f64, 2.0f64, parts)
+    assert near(a, 5.5f64) && near(b, 6.0f64)
+    // Most of this one lies in the first part.
+    let (c, e) = put_back(0.2f64, 1.1f64, parts)
+    assert near(c, 1.2f64) && near(e, 2.0f64)
+    let (f, g) = put_back(9.0f64, 9.5f64, parts)
+    assert near(f, 7.0f64) && near(g, 7.0f64)
+}
+
+test "speech is told from silence" {
+    let xs = Vec.filled<f32>(48000, 0.0f32)
+    for i in 16000u64..32000 { xs[i] = if i / 20 % 2 == 0 { 0.3f32 } else { -0.3f32 } }
+    let parts = active_parts(xs.view_of())
+    assert parts.len() == 1 && parts[0].start > 0.75f64 && parts[0].start < 0.85f64 && parts[0].end >= 2.0f64
+    assert active_parts(Vec.filled<f32>(16000, 0.0f32).view_of()).len() == 0
+}
+
+test "the scripts of a text" {
+    assert scripts_of("The end.", 20) == [0u32] && scripts_of("Я и ты, naïve", 3) == [4u32, 0u32] && scripts_of("... 17", 20).len() == 0
+    // A name or two in Latin letters do not make a text Latin.
+    assert scripts_of("यह एक कहानी है और वह भी एक कहानी थी BBC", 5) == [9u32]
+}
+
+test "only what is very quiet is made louder" {
+    let quiet: Vec<f32> = [0.0f32, 0.01f32, -0.02f32]
+    let loud: Vec<f32> = [0.0f32, 0.1f32, -0.2f32]
+    assert loud_enough(quiet.view_of())[2] == -0.5f32 && loud_enough(loud.view_of())[2] == -0.2f32 && loud_enough([0.0f32, 0.0f32])[1] == 0.0f32
+}

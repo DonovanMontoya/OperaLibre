@@ -1,0 +1,38 @@
+namespace recognizer
+
+priv fn tokens(t: str) -> Vec<Token> { let out: Vec<Token> = []; for w in t.split(" ") { if w != "" { out.push(Token { text: w.clone(), of: out.len() }) } }; out }
+/// For every written word the number of the heard one, or a dot.
+priv fn joined(written: str, heard: str) -> str {
+    let w = tokens(written)
+    let out = Vec.filled<str>(w.len(), ".")
+    for p in pairs(w, tokens(heard)) { out[p.written] = "${p.heard}" }
+    std.text.join(out, " ")
+}
+
+test "words are joined with what was heard" {
+    assert joined("the cat sat on the mat", "the cat sat on the mat") == "0 1 2 3 4 5"
+    assert joined("the harbour was quiet", "the harbor was quiet") == "0 1 2 3"
+    assert joined("she sat down and wept", "she sat and wept") == "0 1 . 2 3"
+    assert joined("she sat and wept", "well now she sat and wept") == "2 3 4 5"
+    assert joined("", "a b") == "" && joined("a b", "") == ". ."
+}
+
+test "what is left out is left out in one piece" {
+    assert joined("he took the road to the north and the wind rose then the light moved", "he took the light moved") == "0 1 . . . . . . . . . . 2 3 4"
+}
+
+test "a number is not half another" { assert joined("in eighteen fifty", "in eighty fifty") == "0 . 2" }
+
+test "a text far longer than the table is anchored" {
+    let filler: Vec<str> = []
+    for i in 0u64..20000 { filler.push("x${i * 7919 % 10007}q$i") }
+    let said = "beyond the gate there was a light small and yellow and perfectly still where no light had any business to be"
+    let long = "${std.text.join(filler, " ")} $said ${std.text.join(filler, " ")}"
+    let more = tokens(said)
+    // Enough heard words for the table to be too large.
+    for i in 0u64..700 { more.push(Token { text: "zz$i", of: 21 + i }) }
+    let found = pairs(tokens(long), more)
+    assert found.len() >= 17 && found[0].written >= 20000 && found[0].written < 20021
+}
+
+test "one sign for another is no word badly heard" { assert joined("远 离 大 陆", "远 丽 大 陆") == "0 . 2 3" && joined("на не", "по не") == ". 1" }

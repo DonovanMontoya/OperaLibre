@@ -1,0 +1,538 @@
+/// OpenAI's Whisper: an encoder that turns thirty seconds of sound into 1500 rows, and a decoder that writes the text
+/// piece by piece while it looks at them. The steps are whisper.cpp's: it rounds what goes into a product
+/// to 16-bit floats, and so does this, because the pieces it is least sure of depend on that.
+namespace recognizer
+
+/// A step that multiplies by a table and adds an offset, which may be missing.
+priv struct Turn { by: Table, bias: Vec<f32> }
+priv struct Even { gain: Vec<f32>, offset: Vec<f32> }
+/// Looking: at the other rows, or from the text at the sound.
+priv struct Look { norm: Even, query: Turn, key: Turn, value: Turn, join: Turn }
+priv struct Block { own: Look, sound: Option<Look>, norm: Even, wide: Turn, narrow: Turn }
+
+pub struct Whisper {
+    pub sizes: Ggml
+    ear: WhisperEar
+    near: Turn, half: Turn, sound_places: Vec<f32>, ears: Vec<Block>, ears_out: Even
+    names: Table, text_places: Vec<f32>, hands: Vec<Block>, hands_out: Even
+}
+
+priv const HEAD: u64 = 64
+/// Columns in a panel of `float_panel`, and inputs it takes at once.
+priv const PANEL: u64 = 16
+priv const DEEP: u64 = 256
+
+priv fn turn_of(g: Ggml, d: [u8], name: str, inputs: u64, outputs: u64, offset: bool) -> Turn fails { Wrong } {
+    Turn { by: g.table("$name.weight", inputs, outputs)?, bias: if offset { g.numbers(d, "$name.bias", outputs)? } else { [] } }
+}
+priv fn even_of(g: Ggml, d: [u8], name: str) -> Even fails { Wrong } { Even { gain: g.numbers(d, "$name.weight", g.width)?, offset: g.numbers(d, "$name.bias", g.width)? } }
+priv fn look_of(g: Ggml, d: [u8], name: str) -> Look fails { Wrong } {
+    let w = g.width
+    Look { norm: even_of(g, d, "${name}_ln")?, query: turn_of(g, d, "$name.query", w, w, true)?, key: turn_of(g, d, "$name.key", w, w, false)?, value: turn_of(g, d, "$name.value", w, w, true)?, join: turn_of(g, d, "$name.out", w, w, true)? }
+}
+priv fn blocks_of(g: Ggml, d: [u8], name: str, count: u64, looks: bool) -> Vec<Block> fails { Wrong } {
+    let out: Vec<Block> = []
+    for i in 0..count {
+        let n = "$name.blocks.$i"
+        out.push(Block { own: look_of(g, d, "$n.attn")?, sound: if looks { .Some(look_of(g, d, "$n.cross_attn")?) } else { .None }, norm: even_of(g, d, "$n.mlp_ln")?, wide: turn_of(g, d, "$n.mlp.0", g.width, g.width * 4, true)?, narrow: turn_of(g, d, "$n.mlp.2", g.width * 4, g.width, true)? })
+    }
+    out
+}
+
+pub fn Whisper.read(d: [u8]) -> Whisper fails { Wrong } {
+    let g = read_ggml(d)?
+    let w = g.width
+    Whisper {
+        ear: WhisperEar.new(g)
+        near: turn_of(g, d, "encoder.conv1", g.bands * 3, w, true)?, half: turn_of(g, d, "encoder.conv2", w * 3, w, true)?
+        sound_places: g.numbers(d, "encoder.positional_embedding", g.frames * w)?, ears: blocks_of(g, d, "encoder", g.ears, false)?, ears_out: even_of(g, d, "encoder.ln_post")?
+        names: g.table("decoder.token_embedding.weight", w, g.vocab)?, text_places: g.numbers(d, "decoder.positional_embedding", g.places * w)?
+        hands: blocks_of(g, d, "decoder", g.hands, true)?, hands_out: even_of(g, d, "decoder.ln")?
+        sizes: move g
+    }
+}
+
+/// Eight 16-bit floats at byte `at` of the file.
+@inline(always)
+priv fn eight_at(d: [u8], at: u64) -> simd<f32, 8> { std.simd.f16x8.to_f32(std.simd.f16x8.load(d, at)) }
+
+/// To the nearest 16-bit float and back.
+@inline(always)
+priv fn rough(v: simd<f32, 8>) -> simd<f32, 8> { std.simd.f16x8.to_f32(std.simd.f32x8.to_f16(v)) }
+priv fn roughen(mut xs: [f32]) {
+    let i: u64 = 0
+    while i + 8 <= xs.len() { std.simd.f32x8.store_slice(rough(std.simd.f32x8.load_slice(xs, i)), mut xs, i); i = i + 8 }
+    assert i == xs.len()
+}
+
+/// Numbers that a table takes when its columns are laid in panels.
+priv fn Table.room(t: Table) -> u64 { (t.outputs + PANEL - 1) / PANEL * PANEL * t.inputs }
+
+/// Lays the table out for `float_panel`: sixteen outputs side by side, input after input.
+priv fn Table.spread(t: Table, d: [u8], mut shelf: [f32]) needs { std.tasks.Tasks } {
+    let size = PANEL * t.inputs
+    assert t.outputs % PANEL == 0 && t.inputs % 8 == 0
+    std.tasks.par_for_chunks_mut(mut shelf[0..t.room()], size * 4) { i, mut some =>
+        for p in 0..some.len() / size {
+            let panel = p * size
+            for j in 0..PANEL {
+                let row = t.at + ((i * 4 + p) * PANEL + j) * t.inputs * 2
+                let k: u64 = 0
+                while k < t.inputs {
+                    let v: [f32; 8] = std.simd.f32x8.to_array(eight_at(d, row + k * 2))
+                    for x in 0u64..8 { some[panel + (k + x) * PANEL + j] = v[x] }
+                    k = k + 8
+                }
+            }
+        }
+    }
+}
+
+/// `out = xs times the panels + bias` for rows of `inputs` numbers. Rounds `xs` first.
+priv fn put_through(mut xs: [f32], inputs: u64, panels: [f32], bias: Vec<f32>, outputs: u64, mut out: [f32]) {
+    roughen(mut xs)
+    let rows = xs.len() / inputs
+    let k: u64 = 0
+    while k < inputs {
+        let n = std.num.min(DEEP, inputs - k)
+        for p in 0..outputs / PANEL {
+            float_panel(xs[k..], inputs, rows, n, panels[(p * inputs + k) * PANEL..(p * inputs + k + n) * PANEL], mut out[p * PANEL..], outputs, k > 0)
+        }
+        k = k + n
+    }
+    if bias.len() > 0 { for r in 0..rows { add(bias.view_of(), mut out[r * outputs..(r + 1) * outputs]) } }
+}
+
+/// `to = to + xs`.
+priv fn add(xs: [f32], mut to: [f32]) {
+    assert xs.len() == to.len() && xs.len() % 8 == 0
+    let i: u64 = 0
+    while i < xs.len() { std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(to, i) + std.simd.f32x8.load_slice(xs, i), mut to, i); i = i + 8 }
+}
+
+/// Gives every row mean 0 and spread 1, then the learned gain and offset.
+priv fn Even.apply(e: Even, xs: [f32], mut out: [f32]) {
+    let n = e.gain.len()
+    let one = 1.0f32 / n.to_f32()
+    for r in 0..xs.len() / n {
+        let row = xs[r * n..(r + 1) * n]
+        let sum = std.simd.f32x8.splat(0.0f32)
+        let i: u64 = 0
+        while i < n { sum = sum + std.simd.f32x8.load_slice(row, i); i = i + 8 }
+        let mean = std.simd.f32x8.splat(std.simd.f32x8.reduce_add(sum) * one)
+        let squares = std.simd.f32x8.splat(0.0f32)
+        i = 0
+        while i < n { let v = std.simd.f32x8.load_slice(row, i) - mean; squares = squares + v * v; i = i + 8 }
+        let scale = std.simd.f32x8.splat(1.0f32 / (std.simd.f32x8.reduce_add(squares) * one + 0.00001f32).sqrt())
+        i = 0
+        while i < n {
+            std.simd.f32x8.store_slice((std.simd.f32x8.load_slice(row, i) - mean) * scale * std.simd.f32x8.load_slice(e.gain, i) + std.simd.f32x8.load_slice(e.offset, i), mut out, r * n + i)
+            i = i + 8
+        }
+    }
+}
+
+/// The bend between two steps (GELU, in the form with a tangent), from and to 16-bit floats as whisper.cpp's table has it.
+priv fn bend_soft(mut xs: [f32]) {
+    let ten = std.simd.f32x8.splat(10.0f32)
+    let zero = std.simd.f32x8.splat(0.0f32)
+    let i: u64 = 0
+    while i + 8 <= xs.len() {
+        let x = std.simd.f32x8.load_slice(xs, i)
+        let r = rough(x)
+        let t = hyperbolic(std.simd.f32x8.splat(0.79788456080286535588f32) * r * (std.simd.f32x8.splat(1.0f32) + std.simd.f32x8.splat(0.044715f32) * r * r))
+        let y = rough(std.simd.f32x8.splat(0.5f32) * r * (std.simd.f32x8.splat(1.0f32) + t))
+        std.simd.f32x8.store_slice(std.simd.f32x8.select(x >= ten, x, std.simd.f32x8.select(x <= zero - ten, zero, y)), mut xs, i)
+        i = i + 8
+    }
+    assert i == xs.len()
+}
+
+/// What the decoder looks at: for every layer the keys in panels, ready to be multiplied with a question, and the values
+/// in panels too, head by head.
+pub struct Heard { keys: Vec<Vec<f32>>, values: Vec<Vec<f32>> }
+
+/// Rows of `width` numbers, of which each head has 64, as panels whose columns are the rows: `keys[head][row / 16][64][16]`.
+priv fn as_columns(xs: [f32], width: u64, by: f32) -> Vec<f32> needs { std.tasks.Tasks } {
+    let rows = xs.len() / width
+    let size = (rows + PANEL - 1) / PANEL * PANEL * HEAD
+    let out = Vec.filled<f32>(size * (width / HEAD), 0.0f32)
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), size) { h, mut to =>
+        for r in 0..rows {
+            let from = xs[r * width + h * HEAD..r * width + (h + 1) * HEAD]
+            let at = r / PANEL * PANEL * HEAD + r % PANEL
+            for k in 0..HEAD { to[at + k * PANEL] = from[k] * by }
+        }
+    }
+    out
+}
+
+/// The same rows as panels whose rows they are: `values[head][column / 16][row][16]`.
+priv fn as_rows(xs: [f32], width: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+    let rows = xs.len() / width
+    let out = Vec.filled<f32>(xs.len(), 0.0f32)
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), rows * HEAD) { h, mut to =>
+        for p in 0..HEAD / PANEL { for r in 0..rows {
+            let from = xs[r * width + h * HEAD + p * PANEL..r * width + h * HEAD + (p + 1) * PANEL]
+            for k in 0..PANEL { to[(p * rows + r) * PANEL + k] = from[k] }
+        } }
+    }
+    out
+}
+
+/// Answers the questions of some rows: each head weighs all `count` keys and takes that share of their values. The
+/// weights before they become shares go to `seen`, head by head, when it has room.
+priv fn answer_rows(questions: [f32], width: u64, keys: [f32], values: [f32], count: u64, mut out: [f32], mut seen: [f32]) {
+    let rows = questions.len() / width
+    let wide = (count + PANEL - 1) / PANEL * PANEL
+    let one = Vec.filled<f32>(rows * HEAD, 0.0f32)
+    let weights = Vec.filled<f32>(rows * wide, 0.0f32)
+    for h in 0..width / HEAD {
+        for r in 0..rows { let from = questions[r * width + h * HEAD..r * width + (h + 1) * HEAD]; let to = r * HEAD; for k in 0..HEAD { one[to + k] = from[k] } }
+        roughen(mut one.view_of_mut())
+        let mine = keys[h * wide * HEAD..(h + 1) * wide * HEAD]
+        for p in 0..wide / PANEL { float_panel(one, HEAD, rows, HEAD, mine[p * PANEL * HEAD..(p + 1) * PANEL * HEAD], mut weights.slice_mut(p * PANEL, rows * wide), wide, false) }
+        if seen.len() > 0 { for r in 0..rows { let to = (h * rows + r) * count; let from = weights[r * wide..r * wide + count]; for i in 0..count { seen[to + i] = from[i] } } }
+        for r in 0..rows { softmax(mut weights.slice_mut(r * wide, r * wide + count)) }
+        roughen(mut weights.view_of_mut())
+        let theirs = values[h * count * HEAD..(h + 1) * count * HEAD]
+        let k: u64 = 0
+        while k < count {
+            let n = std.num.min(DEEP, count - k)
+            for p in 0..HEAD / PANEL { float_panel(weights[k..], wide, rows, n, theirs[(p * count + k) * PANEL..(p * count + k + n) * PANEL], mut out[h * HEAD + p * PANEL..], width, k > 0) }
+            k = k + n
+        }
+    }
+}
+
+/// `Even.apply` and `bend_soft` on all threads.
+priv fn Even.all(e: Even, xs: [f32], mut out: [f32]) needs { Crew, std.tasks.Tasks } {
+    let size = share(xs.len() / e.gain.len()) * e.gain.len()
+    std.tasks.par_for_chunks_mut(mut out, size) { i, mut part => e.apply(xs[i * size..i * size + part.len()], mut part) }
+}
+priv fn bend_all(mut xs: [f32], width: u64) needs { Crew, std.tasks.Tasks } {
+    let size = share(xs.len() / width) * width
+    std.tasks.par_for_chunks_mut(mut xs, size) { _, mut part => bend_soft(mut part) }
+}
+
+/// Rows of `inputs` numbers through one step, whose table is laid out on the shelf first.
+priv fn Turn.all(t: Turn, d: [u8], mut shelf: Vec<f32>, xs: [f32], mut out: [f32]) needs { Crew, std.tasks.Tasks } {
+    t.by.spread(d, mut shelf.view_of_mut())
+    let panels: [f32] = shelf
+    let (inputs, outputs) = (t.by.inputs, t.by.outputs)
+    let step = share(out.len() / outputs)
+    std.tasks.par_for_chunks_mut(mut out, step * outputs) { i, mut part =>
+        let mine = xs[i * step * inputs..(i * step + part.len() / outputs) * inputs].to_vec()
+        put_through(mut mine.view_of_mut(), inputs, panels, t.bias, outputs, mut part)
+    }
+}
+
+/// The step where rows bend themselves, added to `x`.
+priv fn Block.bend_rows(b: Block, d: [u8], mut shelf: Vec<f32>, mut x: Vec<f32>) needs { Crew, std.tasks.Tasks } {
+    let width = b.norm.gain.len()
+    let inner = Vec.filled<f32>(x.len() * 4, 0.0f32)
+    let even = Vec.filled<f32>(x.len(), 0.0f32)
+    b.norm.all(x.view_of(), mut even.view_of_mut())
+    b.wide.all(d, mut shelf, even.view_of(), mut inner.view_of_mut())
+    bend_all(mut inner.view_of_mut(), width * 4)
+    b.narrow.all(d, mut shelf, inner.view_of(), mut even.view_of_mut())
+    add(even.view_of(), mut x.view_of_mut())
+}
+
+/// Listens to thirty seconds. `picture` has 3000 rows of `bands` numbers.
+pub fn Whisper.listen(w: Whisper, d: [u8], picture: [f32]) -> Heard needs { Crew, std.tasks.Tasks } {
+    let (width, bands, frames) = (w.sizes.width, w.sizes.bands, w.sizes.frames)
+    let shelf = Vec.filled<f32>(std.num.max(w.half.by.room(), w.ears[0].wide.by.room()), 0.0f32)
+    let first = Vec.filled<f32>(frames * 2 * width, 0.0f32)
+    w.near.all(d, mut shelf, windows(picture, bands, 1).view_of(), mut first.view_of_mut())
+    bend_all(mut first.view_of_mut(), width)
+    let x = Vec.filled<f32>(frames * width, 0.0f32)
+    w.half.all(d, mut shelf, windows(first.view_of(), width, 2).view_of(), mut x.view_of_mut())
+    first = []
+    bend_all(mut x.view_of_mut(), width)
+    add(w.sound_places.view_of(), mut x.view_of_mut())
+    let (even, q, k, v) = (Vec.filled<f32>(x.len(), 0.0f32), Vec.filled<f32>(x.len(), 0.0f32), Vec.filled<f32>(x.len(), 0.0f32), Vec.filled<f32>(x.len(), 0.0f32))
+    for b in w.ears {
+        b.own.norm.all(x.view_of(), mut even.view_of_mut())
+        b.own.query.all(d, mut shelf, even.view_of(), mut q.view_of_mut())
+        b.own.key.all(d, mut shelf, even.view_of(), mut k.view_of_mut())
+        b.own.value.all(d, mut shelf, even.view_of(), mut v.view_of_mut())
+        roughen(mut k.view_of_mut())
+        roughen(mut v.view_of_mut())
+        let keys = as_columns(k.view_of(), width, 0.125f32)
+        let values = as_rows(v.view_of(), width)
+        let size = share(frames) * width
+        std.tasks.par_for_chunks_mut(mut even.view_of_mut(), size) { i, mut part =>
+            let none: Vec<f32> = []
+            answer_rows(q[i * size..i * size + part.len()], width, keys, values, frames, mut part, mut none.view_of_mut())
+        }
+        b.own.join.all(d, mut shelf, even.view_of(), mut q.view_of_mut())
+        add(q.view_of(), mut x.view_of_mut())
+        b.bend_rows(d, mut shelf, mut x)
+    }
+    w.ears_out.all(x.view_of(), mut even.view_of_mut())
+    let out = Heard { keys: [], values: [] }
+    for b in w.hands {
+        let .Some(l) = b.sound else { continue }
+        l.key.all(d, mut shelf, even.view_of(), mut k.view_of_mut())
+        l.value.all(d, mut shelf, even.view_of(), mut v.view_of_mut())
+        // whisper.cpp keeps these as 16-bit floats, the keys already made smaller by the fourth root of 64.
+        for i in 0..k.len() { k[i] = k[i] * QUARTER }
+        roughen(mut k.view_of_mut())
+        roughen(mut v.view_of_mut())
+        out.keys.push(as_columns(k.view_of(), width, 1.0f32))
+        out.values.push(as_rows(v.view_of(), width))
+    }
+    out
+}
+priv const QUARTER: f32 = 0.35355339059327373f32
+
+/// Every `step`th row with the ones before and after it, number by number: three in a row for each.
+priv fn windows(xs: [f32], width: u64, step: u64) -> Vec<f32> needs { Crew, std.tasks.Tasks } {
+    let rows = xs.len() / width
+    let out = Vec.filled<f32>(rows / step * width * 3, 0.0f32)
+    let many = share(rows / step)
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), many * width * 3) { i, mut part =>
+        for r in 0..part.len() / (width * 3) { for side in 0u64..3 {
+            let at = (i * many + r) * step + side
+            if at == 0 || at > rows { continue }
+            let from = xs[(at - 1) * width..at * width]
+            let to = r * width * 3 + side
+            for c in 0..width { part[to + c * 3] = from[c] }
+        } }
+    }
+    out
+}
+
+/// What was written so far, as the decoder remembers it: for each layer and head the keys and values of all pieces.
+pub struct Written { keys: Vec<Vec<f32>>, values: Vec<Vec<f32>>, count: u64 }
+pub fn Whisper.blank(w: Whisper) -> Written {
+    let out = Written { keys: [], values: [], count: 0 }
+    for _ in w.hands { out.keys.push(Vec.filled<f32>(w.sizes.places * w.sizes.width, 0.0f32)); out.values.push(Vec.filled<f32>(w.sizes.places * w.sizes.width, 0.0f32)) }
+    out
+}
+
+/// The sum of the products of a row of the file and `xs`.
+@inline
+priv fn dot_half(d: [u8], at: u64, xs: [f32]) -> f32 {
+    let row = d[at..at + xs.len() * 2]
+    let zero = std.simd.f32x8.splat(0.0f32)
+    let a = zero; let b = zero; let c = zero; let e = zero
+    let i: u64 = 0
+    while i + 32 <= xs.len() {
+        let x = xs[i..i + 32]
+        let y = row[i * 2..i * 2 + 64]
+        a = std.simd.f32x8.fma(eight_at(y, 0), std.simd.f32x8.load_slice(x, 0), a)
+        b = std.simd.f32x8.fma(eight_at(y, 16), std.simd.f32x8.load_slice(x, 8), b)
+        c = std.simd.f32x8.fma(eight_at(y, 32), std.simd.f32x8.load_slice(x, 16), c)
+        e = std.simd.f32x8.fma(eight_at(y, 48), std.simd.f32x8.load_slice(x, 24), e)
+        i = i + 32
+    }
+    std.simd.f32x8.reduce_add((a + b) + (c + e))
+}
+
+/// One row through a step, straight from the file: for a single row it does not pay to lay the table out.
+priv fn Turn.one(t: Turn, d: [u8], xs: [f32], mut out: [f32]) needs { std.tasks.Tasks } {
+    let mine = xs.to_vec()
+    roughen(mut mine.view_of_mut())
+    let from: [f32] = mine
+    // Small tables are done before other threads would be awake.
+    let step = if t.by.inputs * t.by.outputs > ALONE { (t.by.outputs + 15) / 16 } else { t.by.outputs }
+    std.tasks.par_for_chunks_mut(mut out, step) { i, mut part =>
+        for j in 0..part.len() { part[j] = dot_half(d, t.by.at + (i * step + j) * t.by.inputs * 2, from) + (if t.bias.len() > 0 { t.bias[i * step + j] } else { 0.0f32 }) }
+    }
+}
+priv const ALONE: u64 = 100_000
+
+/// Writes many pieces at once, for a prompt. Nothing is told about them: what follows is what counts.
+pub fn Whisper.write_pieces(w: Whisper, d: [u8], heard: Heard, mut so_far: Written, pieces: [u64]) needs { Crew, std.tasks.Tasks } {
+    let (width, frames, rows) = (w.sizes.width, w.sizes.frames, pieces.len())
+    if rows == 0 { return }
+    assert so_far.count == 0 && rows < w.sizes.places
+    let x = Vec.with_capacity<f32>(rows * width)
+    for p in pieces { assert p < w.sizes.vocab; for v in floats_at(d, w.names.at + p * width * 2, width, true) { x.push(v) } }
+    add(w.text_places[0..rows * width], mut x.view_of_mut())
+    let shelf = Vec.filled<f32>(w.hands[0].wide.by.room(), 0.0f32)
+    let (even, q) = (Vec.filled<f32>(x.len(), 0.0f32), Vec.filled<f32>(x.len(), 0.0f32))
+    let size = share(rows) * width
+    for l in 0..w.hands.len() {
+        let b = w.hands[l]
+        b.own.norm.all(x.view_of(), mut even.view_of_mut())
+        b.own.query.all(d, mut shelf, even.view_of(), mut q.view_of_mut())
+        b.own.key.all(d, mut shelf, even.view_of(), mut so_far.keys[l].slice_mut(0, rows * width))
+        b.own.value.all(d, mut shelf, even.view_of(), mut so_far.values[l].slice_mut(0, rows * width))
+        roughen(mut so_far.keys[l].slice_mut(0, rows * width))
+        roughen(mut so_far.values[l].slice_mut(0, rows * width))
+        let (keys, values): ([f32], [f32]) = (so_far.keys[l], so_far.values[l])
+        std.tasks.par_for_chunks_mut(mut even.view_of_mut(), width) { i, mut row => recall(q[i * width..(i + 1) * width], keys, values, i + 1, width, mut row) }
+        b.own.join.all(d, mut shelf, even.view_of(), mut q.view_of_mut())
+        add(q.view_of(), mut x.view_of_mut())
+        if b.sound is .Some(s) {
+            s.norm.all(x.view_of(), mut even.view_of_mut())
+            s.query.all(d, mut shelf, even.view_of(), mut q.view_of_mut())
+            for i in 0..q.len() { q[i] = q[i] * QUARTER }
+            std.tasks.par_for_chunks_mut(mut even.view_of_mut(), size) { i, mut part =>
+                let none: Vec<f32> = []
+                answer_rows(q[i * size..i * size + part.len()], width, heard.keys[l], heard.values[l], frames, mut part, mut none.view_of_mut())
+            }
+            s.join.all(d, mut shelf, even.view_of(), mut q.view_of_mut())
+            add(q.view_of(), mut x.view_of_mut())
+        }
+        b.bend_rows(d, mut shelf, mut x)
+    }
+    so_far.count = rows
+}
+
+/// Writes `piece` behind what is there, as if at place `at`. Returns the decoder's row for it. `seen` gets the weights each
+/// head of each layer gave each row of the sound.
+pub fn Whisper.write_piece(w: Whisper, d: [u8], heard: Heard, mut so_far: Written, piece: u64, at: u64, mut seen: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
+    let (width, frames) = (w.sizes.width, w.sizes.frames)
+    assert piece < w.sizes.vocab && at < w.sizes.places && so_far.count < w.sizes.places
+    let x = floats_at(d, w.names.at + piece * width * 2, width, true)
+    add(w.text_places[at * width..(at + 1) * width], mut x.view_of_mut())
+    let (even, q, out) = (Vec.filled<f32>(width, 0.0f32), Vec.filled<f32>(width, 0.0f32), Vec.filled<f32>(width, 0.0f32))
+    let inner = Vec.filled<f32>(width * 4, 0.0f32)
+    let n = so_far.count
+    for l in 0..w.hands.len() {
+        let b = w.hands[l]
+        b.own.norm.apply(x.view_of(), mut even.view_of_mut())
+        b.own.query.one(d, even.view_of(), mut q.view_of_mut())
+        b.own.key.one(d, even.view_of(), mut so_far.keys[l].slice_mut(n * width, (n + 1) * width))
+        b.own.value.one(d, even.view_of(), mut so_far.values[l].slice_mut(n * width, (n + 1) * width))
+        roughen(mut so_far.keys[l].slice_mut(n * width, (n + 1) * width))
+        roughen(mut so_far.values[l].slice_mut(n * width, (n + 1) * width))
+        recall(q.view_of(), so_far.keys[l].view_of(), so_far.values[l].view_of(), n + 1, width, mut out.view_of_mut())
+        b.own.join.one(d, out.view_of(), mut q.view_of_mut())
+        add(q.view_of(), mut x.view_of_mut())
+        if b.sound is .Some(s) {
+            s.norm.apply(x.view_of(), mut even.view_of_mut())
+            s.query.one(d, even.view_of(), mut q.view_of_mut())
+            for i in 0..width { q[i] = q[i] * QUARTER }
+            let size = w.sizes.heads * frames
+            answer_rows(q.view_of(), width, heard.keys[l].view_of(), heard.values[l].view_of(), frames, mut out.view_of_mut(), mut seen[l * size..(l + 1) * size])
+            s.join.one(d, out.view_of(), mut q.view_of_mut())
+            add(q.view_of(), mut x.view_of_mut())
+        }
+        b.norm.apply(x.view_of(), mut even.view_of_mut())
+        b.wide.one(d, even.view_of(), mut inner.view_of_mut())
+        bend_soft(mut inner.view_of_mut())
+        b.narrow.one(d, inner.view_of(), mut q.view_of_mut())
+        add(q.view_of(), mut x.view_of_mut())
+    }
+    so_far.count = n + 1
+    w.hands_out.apply(x.view_of(), mut even.view_of_mut())
+    even
+}
+
+/// A piece looks back at the `count` pieces up to itself.
+priv fn recall(q: [f32], keys: [f32], values: [f32], count: u64, width: u64, mut out: [f32]) {
+    // Whole eights, for rounding. The spare ones stay 0.
+    let weights = Vec.filled<f32>((count + 7) / 8 * 8, 0.0f32)
+    let zero = std.simd.f32x8.splat(0.0f32)
+    let asked = q.to_vec()
+    roughen(mut asked.view_of_mut())
+    for h in 0..width / HEAD {
+        let mine = asked[h * HEAD..(h + 1) * HEAD]
+        for r in 0..count {
+            let key = keys[r * width + h * HEAD..r * width + (h + 1) * HEAD]
+            let sum = zero
+            for i in 0u64..8 { sum = std.simd.f32x8.fma(std.simd.f32x8.load_slice(mine, i * 8), std.simd.f32x8.load_slice(key, i * 8), sum) }
+            weights[r] = std.simd.f32x8.reduce_add(sum) * 0.125f32
+        }
+        softmax(mut weights.slice_mut(0, count))
+        roughen(mut weights.view_of_mut())
+        for i in 0u64..8 {
+            let sum = zero
+            for r in 0..count { sum = std.simd.f32x8.fma(std.simd.f32x8.splat(weights[r]), std.simd.f32x8.load_slice(values, r * width + h * HEAD + i * 8), sum) }
+            std.simd.f32x8.store_slice(sum, mut out, h * HEAD + i * 8)
+        }
+    }
+}
+
+/// How likely each piece is to come next, given the decoder's last row.
+pub fn Whisper.scores(w: Whisper, d: [u8], row: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
+    let out = Vec.filled<f32>(w.sizes.vocab, 0.0f32)
+    Turn { by: w.names, bias: [] }.one(d, row, mut out.view_of_mut())
+    out
+}
+
+/// Whisper's own picture of sound: 80 pitches every 10 ms, on a scale where the loudest is the measure.
+pub struct WhisperEar { bands: u64, waves: Vec<f32>, from: Vec<u64>, by: Vec<Vec<f32>> }
+
+priv const SPAN: u64 = 400
+priv const TONES: u64 = 201
+
+pub fn WhisperEar.new(g: Ggml) -> WhisperEar {
+    // For every frequency the cosine and sine at each sample, the window already in them.
+    let waves = Vec.with_capacity<f32>(TONES * SPAN * 2)
+    let turn = 6.283185307179586f64 / SPAN.to_f64()
+    for k in 0..TONES { for i in 0..SPAN {
+        let window = 0.5f64 * (1.0f64 - std.f64.cos(turn * i.to_f64()))
+        let a = turn * (k * i % SPAN).to_f64()
+        waves.push((std.f64.cos(a) * window).to_f32())
+        waves.push((std.f64.sin(a) * window).to_f32())
+    } }
+    let from: Vec<u64> = []
+    let by: Vec<Vec<f32>> = []
+    for b in 0..g.bands {
+        let row = g.filters[b * TONES..(b + 1) * TONES]
+        let first: u64 = 0
+        while first < TONES && row[first] == 0.0f32 { first = first + 1 }
+        let last = TONES
+        while last > first && row[last - 1] == 0.0f32 { last = last - 1 }
+        from.push(first)
+        by.push(row[first..last].to_vec())
+    }
+    WhisperEar { bands: g.bands, waves: move waves, from: move from, by: move by }
+}
+
+/// 3000 rows for at most thirty seconds at 16 kHz; what is missing is silence.
+pub fn Whisper.picture(w: Whisper, sound: [f32]) -> Vec<f32> needs { Crew, std.tasks.Tasks } {
+    let e = w.ear
+    let bands = e.bands
+    let rows = w.sizes.frames * 2
+    let out = Vec.filled<f32>(rows * bands, -10.0f32)
+    // Rows in which there is any sound. The rest stay at the level of silence.
+    let full = std.num.min(rows, (sound.len() + SPAN / 2) / 160 + 1)
+    std.tasks.par_for_chunks_mut(mut out.slice_mut(0, full * bands), 48 * bands) { i, mut part =>
+        let count = part.len() / bands
+        let t: u64 = 0
+        while t < count { e.eight(sound, i * 48 + t, std.num.min(8u64, count - t), mut part[t * bands..]); t = t + 8 }
+    }
+    let top = -1.0e30f32
+    for x in out { if x > top { top = x } }
+    for i in 0..out.len() { out[i] = ((if out[i] < top - 8.0f32 { top - 8.0f32 } else { out[i] }) + 4.0f32) / 4.0f32 }
+    out
+}
+
+/// Rows `first..first + count`, no more than eight, side by side.
+priv fn WhisperEar.eight(e: WhisperEar, sound: [f32], first: u64, count: u64, mut rows: [f32]) {
+    let lanes: [f32; 3200] = [0.0f32; 3200]
+    for l in 0..count { for i in 0..SPAN {
+        // Before the beginning the sound is mirrored; whisper.cpp mirrors nothing at the end.
+        let at = (first + l) * 160 + i
+        let k = if at >= SPAN / 2 { at - SPAN / 2 } else { SPAN / 2 - at }
+        if k < sound.len() { lanes[i * 8 + l] = sound[k] }
+    } }
+    let power: [simd<f32, 8>; 201] = [std.simd.f32x8.splat(0.0f32); 201]
+    let used = e.from[e.bands - 1] + e.by[e.bands - 1].len()
+    for k in 0..std.num.min(used, TONES) {
+        let wave = e.waves[k * SPAN * 2..(k + 1) * SPAN * 2]
+        let re = std.simd.f32x8.splat(0.0f32)
+        let im = re
+        for i in 0..SPAN {
+            let x = std.simd.f32x8.load_slice(lanes, i * 8)
+            re = std.simd.f32x8.fma(x, std.simd.f32x8.splat(wave[i * 2]), re)
+            im = std.simd.f32x8.fma(x, std.simd.f32x8.splat(wave[i * 2 + 1]), im)
+        }
+        power[k] = re * re + im * im
+    }
+    for b in 0..e.bands {
+        let sum = std.simd.f32x8.splat(0.0f32)
+        for k in 0..e.by[b].len() { sum = sum + power[e.from[b] + k] * std.simd.f32x8.splat(e.by[b][k]) }
+        for l in 0..count {
+            let x = std.simd.f32x8.lane(sum, l)
+            rows[l * e.bands + b] = (std.f64.ln(if x > 1.0e-10f32 { x.to_f64() } else { 1.0e-10f64 }) * 0.4342944819032518f64).to_f32()
+        }
+    }
+}

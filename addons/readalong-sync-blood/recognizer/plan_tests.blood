@@ -1,0 +1,60 @@
+namespace recognizer
+
+priv fn cgroup_files(group: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/proc/self")?
+    std.sys.write_text("/proc/meminfo", "MemTotal:       16777216 kB\n")?
+    std.sys.write_text("/proc/self/cgroup", group)?
+    std.sys.Fs.make_dir_all("/sys/fs/cgroup")?
+}
+
+test "a container at the cgroup root gets the root quotas" {
+    provide { std.sys.MemFs } {
+        cgroup_files("0::/\n")?
+        std.sys.write_text("/sys/fs/cgroup/cpu.max", "250000 100000\n")?
+        std.sys.write_text("/sys/fs/cgroup/memory.max", "${3 * GIB - 1}\n")?
+        let m = machine_for_cores(16)
+        assert m.cores == 2 && m.threads == 1
+        assert m.memory == 3 * GIB - 1 && m.piece_seconds == 15
+        std.sys.write_text("/sys/fs/cgroup/memory.max", "${3 * GIB}\n")?
+        assert machine_for_cores(16).piece_seconds == 30
+    }
+}
+
+test "a nested cgroup inherits the tightest CPU and memory limits separately" {
+    provide { std.sys.MemFs } {
+        cgroup_files("0::/books/worker\n")?
+        std.sys.Fs.make_dir_all("/sys/fs/cgroup/books/worker")?
+        std.sys.write_text("/sys/fs/cgroup/books/worker/cpu.max", "400000 100000\n")?
+        std.sys.write_text("/sys/fs/cgroup/books/worker/memory.max", "max\n")?
+        std.sys.write_text("/sys/fs/cgroup/books/cpu.max", "300000 100000\n")?
+        std.sys.write_text("/sys/fs/cgroup/books/memory.max", "${6 * GIB}\n")?
+        std.sys.write_text("/sys/fs/cgroup/cpu.max", "max 100000\n")?
+        std.sys.write_text("/sys/fs/cgroup/memory.max", "${6 * GIB - 1}\n")?
+        let m = machine_for_cores(16)
+        assert m.cores == 3 && m.threads == 2
+        assert m.memory == 6 * GIB - 1
+        assert choose(true, m.memory, 90.0f64, true).1.is_none()
+        std.sys.write_text("/sys/fs/cgroup/cpu.max", "50000 100000\n")?
+        std.sys.write_text("/sys/fs/cgroup/memory.max", "max\n")?
+        let n = machine_for_cores(16)
+        assert n.cores == 1 && n.threads == 1
+        assert n.memory == 6 * GIB
+        assert choose(true, n.memory, 90.0f64, true).0 == .Some(ACCURATE.clone())
+    }
+}
+
+test "a tighter child or host limit still wins on a mixed cgroup system" {
+    provide { std.sys.MemFs } {
+        cgroup_files("1:cpu:/legacy\n0::/worker\n")?
+        std.sys.Fs.make_dir_all("/sys/fs/cgroup/worker")?
+        std.sys.write_text("/sys/fs/cgroup/worker/cpu.max", "300000 100000\n")?
+        std.sys.write_text("/sys/fs/cgroup/worker/memory.max", "${4 * GIB}\n")?
+        std.sys.write_text("/sys/fs/cgroup/cpu.max", "800000 100000\n")?
+        std.sys.write_text("/sys/fs/cgroup/memory.max", "${32 * GIB}\n")?
+        let m = machine_for_cores(16)
+        assert m.cores == 3 && m.memory == 4 * GIB
+        std.sys.write_text("/sys/fs/cgroup/worker/memory.max", "max\n")?
+        let n = machine_for_cores(2)
+        assert n.cores == 2 && n.memory == 16 * GIB
+    }
+}

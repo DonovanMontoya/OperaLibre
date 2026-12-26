@@ -1,0 +1,404 @@
+/// `align`: gives every word and sentence of a text its time in a recording, by hearing the recording first.
+namespace recognizer
+
+/// The time of a written word. `sure` is false when it was not heard and had to be placed between its neighbours.
+@derive(Copy)
+pub struct Time { pub start: f64, pub end: f64, pub sure: bool }
+
+/// A letter takes about this long to say. An unheard word gets no more, so that it does not fill a pause.
+priv const LETTER_SECONDS: f64 = 0.065f64
+
+/// How good a listener's times are: how much later than the truth, how far off as a rule, and how far off at most.
+@derive(Copy)
+priv struct Clock { late: f64, doubt: f64, reach: f64 }
+priv const PARAKEET: Clock = Clock { late: 0.07f64, doubt: 0.20f64, reach: 0.30f64 }
+priv const WHISPER: Clock = Clock { late: 0.0f64, doubt: 0.20f64, reach: 0.60f64 }
+/// No one says a letter faster than this. Text that would need it was not read.
+priv const FASTEST: f64 = 0.035f64
+/// Few read slower than this, pauses and all.
+priv const SLOWEST: f64 = 0.13f64
+/// Text of this many letters for which something else was heard was misunderstood, when it fits the time.
+priv const MISHEARD: f64 = 25.0f64
+/// Longer stretches in which nothing was heard are not searched for the missing text.
+priv const SEARCHED_SECONDS: f64 = 30.0f64
+priv const NO_TOKEN: u64 = 0xffff_ffff_ffff
+
+/// Letters that count for how long a word takes to say, and a stretch of them.
+@inline
+priv fn weight(word: str) -> f64 { letters_in(word).to_f64() + 1.0f64 }
+priv fn length_of(ts: Vec<Token>, from: u64, to: u64) -> f64 { let n = 0.0f64; for i in from..to { n = n + weight(ts[i].text) }; n }
+
+/// The heard words taken apart into spoken ones, each with its part of the time.
+priv fn take_apart(words: Vec<Word>, english: bool, late: f64, mut tokens: Vec<Token>, mut times: Vec<Time>) {
+    let before = 0.0f64
+    for i in 0..words.len() {
+        let first = tokens.len()
+        for t in spoken(words[i].text, english) { tokens.push(Token { text: t.clone(), of: i }) }
+        let start = std.num.max(before, words[i].start - late)
+        let end = std.num.max(words[i].end - 0.02f64, start + 0.03f64)
+        before = start
+        let all = length_of(tokens, first, tokens.len())
+        let done = 0.0f64
+        for k in first..tokens.len() {
+            let from = start + (end - start) * done / all
+            done = done + weight(tokens[k].text)
+            times.push(Time { start: from, end: start + (end - start) * done / all, sure: true })
+        }
+    }
+}
+
+/// Leaves out what a listener only seems to have heard: Whisper sometimes writes the same few words over and over, all at one moment.
+priv fn without_babble(words: Vec<Word>) -> Vec<Word> {
+    let out: Vec<Word> = []
+    let i: u64 = 0
+    while i < words.len() {
+        let first = i
+        while i < words.len() && words[i].start - words[first].start < BABBLE_SECONDS { i = i + 1 }
+        if i - first < BABBLE_WORDS { i = first + 1; out.push(Word { text: words[first].text.clone(), start: words[first].start, end: words[first].end }) }
+    }
+    out
+}
+/// No one says so many words in so short a time.
+priv const BABBLE_WORDS: u64 = 5
+priv const BABBLE_SECONDS: f64 = 0.1f64
+
+/// Whether text of so many letters takes about as long to read as there is time, so that it was read and not understood.
+priv fn fills(letters: f64, room: f64) -> bool { letters * FASTEST < room && room < letters * SLOWEST + 1.0f64 }
+
+/// Pairs `first..last` of words that follow each other on both sides without a long pause, the letters written and heard since the
+/// run before, and the time that takes.
+@derive(Copy)
+priv struct Run { first: u64, last: u64, letters: f64, missed: f64, made_up: f64, from: f64, to: f64 }
+
+/// The runs of `joined`, and one of nothing for what comes after the last.
+priv fn runs_of(written: Vec<Token>, heard: Vec<Token>, times: Vec<Time>, joined: Vec<Pair>, total: f64) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let (i, w, h) = (0u64, 0u64, 0u64)
+    while i <= joined.len() {
+        let first = i
+        while i + 1 < joined.len() && joined[i + 1].written == joined[i].written + 1 && joined[i + 1].heard == joined[i].heard + 1 && times[joined[i + 1].heard].start < times[joined[i].heard].end + PAUSE { i = i + 1 }
+        let end = first == joined.len()
+        let (to_w, to_h) = if end { (written.len(), heard.len()) } else { (joined[first].written, joined[first].heard) }
+        let from = if h > 0 { times[h - 1].end } else { 0.0f64 }
+        let to = if to_h < heard.len() { times[to_h].start } else { total }
+        i = i + 1
+        let last = if end { first } else { i }
+        let letters = if end { 0.0f64 } else { length_of(written, to_w, joined[last - 1].written + 1) }
+        out.push(Run { first, last, letters, missed: length_of(written, w, to_w), made_up: length_of(heard, h, to_h), from, to })
+        if !end { w = joined[last - 1].written + 1; h = joined[last - 1].heard + 1 }
+    }
+    out
+}
+
+/// Leaves out words that were joined by chance: a few letters alone that leave the text beside them no time, or that lie amid
+/// words made up for it, when without them the text fits the time. A listener that heard nothing for ten seconds goes on with "the",
+/// and that is not the first "the" it missed.
+priv fn without_chance(written: Vec<Token>, heard: Vec<Token>, times: Vec<Time>, given: Vec<Pair>, total: f64) -> Vec<Pair> {
+    let joined = given.clone()
+    while true {
+        let runs = runs_of(written, heard, times, joined, total)
+        let out: Vec<Pair> = []
+        let i: u64 = 0
+        while i + 1 < runs.len() {
+            let dropped: u64 = 0
+            let letters = runs[i].missed
+            let crowded = is_crowded(runs[i])
+            for k in i..std.num.min(i + MOST_CHANCES, runs.len() - 1) {
+                if runs[k].letters >= CHANCE_LETTERS { break }
+                let next = runs[k + 1]
+                letters = letters + runs[k].letters + next.missed
+                crowded = crowded || is_crowded(next) || (runs[k].made_up > 0.0f64 && next.made_up > 0.0f64 && std.num.min(runs[k].missed, next.missed) > runs[k].letters * 1.5f64)
+                if crowded && letters > MISHEARD && fills(letters, next.to - runs[i].from + 0.3f64) { dropped = k + 1 - i; break }
+            }
+            if dropped > 0 { i = i + dropped }
+            // The run after those left out is looked at the next time, with what they leave.
+            if i + 1 < runs.len() { for k in runs[i].first..runs[i].last { out.push(joined[k]) }; i = i + 1 }
+        }
+        if out.len() == joined.len() { break }
+        joined = move out
+    }
+    joined
+}
+priv fn is_crowded(r: Run) -> bool { r.missed * FASTEST > r.to - r.from + 0.3f64 }
+priv const MOST_CHANCES: u64 = 8
+/// In a pause as long as this a listener may have missed something, and gone on with a word that is not the next.
+priv const PAUSE: f64 = 1.0f64
+priv const CHANCE_LETTERS: f64 = 14.0f64
+
+/// What to look for in the sound, in order: the text where it was heard, what else was heard, and as a guess the text
+/// that was not heard but for which there is room.
+priv fn to_look_for(written: Vec<Token>, heard: Vec<Token>, times: Vec<Time>, joined: Vec<Pair>, reach: f64, total: f64) -> Vec<Say> {
+    let out: Vec<Say> = []
+    let w: u64 = 0
+    let h: u64 = 0
+    for k in 0..joined.len() + 1 {
+        let last = k == joined.len()
+        let to_w = if last { written.len() } else { joined[k].written }
+        let to_h = if last { heard.len() } else { joined[k].heard }
+        let from = if h > 0 { times[h - 1].end } else { 0.0f64 }
+        let to = if to_h < heard.len() { times[to_h].start } else { total }
+        // The words beside the gap may have taken in some of what is missing.
+        let room = to - from + 0.3f64
+        let letters = length_of(written, w, to_w)
+        let misheard = to_h > h && letters > MISHEARD && fills(letters, room)
+        // What was heard where a number is written is that number: "deux" for "2".
+        let made_up = !stands_for(written, w, to_w, length_of(heard, h, to_h))
+        if !misheard { for i in h..to_h { out.push(Say { text: heard[i].text.clone(), start: times[i].start, end: times[i].end, from: times[i].start - reach, to: times[i].end + reach, loose: false, maybe: made_up, said: true, written: NO_TOKEN }) } }
+        if to_w > w && (to_h == h || misheard) {
+            if (room < SEARCHED_SECONDS || fills(letters, room)) && letters * FASTEST < room {
+                let read = letters > MISHEARD && fills(letters, room)
+                for i in w..to_w { out.push(Say { text: written[i].text.clone(), start: from, end: from, from, to, loose: true, maybe: !read, said: true, written: i }) }
+            }
+        }
+        if !last {
+            out.push(Say { text: written[to_w].text.clone(), start: times[to_h].start, end: times[to_h].end, from: times[to_h].start - reach, to: times[to_h].end + reach, loose: false, maybe: false, said: true, written: to_w })
+            w = to_w + 1
+            h = to_h + 1
+        }
+    }
+    loosen(mut out)
+    out
+}
+
+/// Whether the tokens `w..to_w` have a number in them and may be what was heard as so many `letters`. How long a number takes to say is only guessed.
+priv fn stands_for(written: Vec<Token>, w: u64, to_w: u64, letters: f64) -> bool {
+    let size = length_of(written, w, to_w)
+    let number = false
+    for i in w..to_w { if is_number(written[i].text) { number = true } }
+    number && size < letters * 3.0f64 && letters < size * 3.0f64
+}
+
+/// "Down, down, down" of which two were heard: which two, only the sound can tell. A word beside one that may be missing
+/// is let go when it is the same word, and may then lie anywhere up to the next ones that are certain.
+priv fn loosen(mut says: Vec<Say>) {
+    let n = says.len()
+    for i in 0..n {
+        if !says[i].maybe { continue }
+        let k = i
+        while k > 0 && says[k - 1].text == says[i].text { k = k - 1; says[k].loose = true }
+        k = i + 1
+        while k < n && says[k].text == says[i].text { says[k].loose = true; k = k + 1 }
+    }
+    let i: u64 = 0
+    while i < n {
+        if !says[i].loose && !says[i].maybe { i = i + 1; continue }
+        let first = i
+        while i < n && (says[i].loose || says[i].maybe) { i = i + 1 }
+        // The certain ones on both sides count too.
+        let from = says[first].from
+        let to = says[first].to
+        for k in (if first > 0 { first - 1 } else { 0 })..std.num.min(i + 1, n) { from = std.num.min(from, says[k].from); to = std.num.max(to, says[k].to) }
+        for k in first..i { says[k].from = from; says[k].to = to }
+    }
+}
+
+/// Places the written tokens `w..to_w`, which were not found in the sound. `said` is what was found between the ones
+/// before and after them, and `from..to` the time between those.
+priv fn fill(written: Vec<Token>, w: u64, to_w: u64, said: [Say], from: f64, to: f64, mut out: Vec<Time>) {
+    let letters = length_of(written, w, to_w)
+    let spelled = 0.0f64
+    for s in said { spelled = spelled + weight(s.text) }
+    let number = false
+    for i in w..to_w { if is_number(written[i].text) { number = true } }
+    if said.len() > 0 && (number || (spelled < letters * 2.5f64 && letters < spelled * 2.5f64)) {
+        // Something else was said for them, of about their length: they are laid along it.
+        let done = 0.0f64
+        for i in w..to_w {
+            let start = along(said, done / letters * spelled, true)
+            done = done + weight(written[i].text)
+            out[i] = Time { start, end: along(said, done / letters * spelled, false), sure: true }
+        }
+        return
+    }
+    // Not said. They get the longest stretch in which nothing was heard, but no more than they need.
+    let (gap_from, gap_to) = (from, from)
+    let at = from
+    for i in 0..said.len() + 1 {
+        let until = if i < said.len() { said[i].start } else { to }
+        if until - at > gap_to - gap_from { gap_from = at; gap_to = until }
+        if i < said.len() { at = said[i].end }
+    }
+    let used = std.num.min(std.num.max(gap_to - gap_from, 0.0f64), letters * LETTER_SECONDS)
+    // Before the first heard word they lie right before it, elsewhere right after the last.
+    let begin = if w == 0 { gap_to - used } else { gap_from }
+    let done = 0.0f64
+    for i in w..to_w {
+        let start = begin + done * used / letters
+        done = done + weight(written[i].text)
+        out[i] = Time { start, end: begin + done * used / letters, sure: false }
+    }
+}
+
+/// The moment `at` letters into what was said. Between two words that is the start of the next, or the end of the last.
+priv fn along(said: [Say], at: f64, opening: bool) -> f64 {
+    let done = 0.0f64
+    for s in said {
+        let size = weight(s.text)
+        let edge = if opening { done + size - 0.01f64 } else { done + size + 0.01f64 }
+        if at < edge { return s.start + std.num.clamp((at - done) / size, 0.0f64, 1.0f64) * (s.end - s.start) }
+        done = done + size
+    }
+    said[said.len() - 1].end
+}
+
+/// Seconds that are looked at together. Longer recordings are taken in parts, so that memory does not grow with them.
+priv const PART_SECONDS: f64 = 300.0f64
+
+/// The pairs that stand in a run too long for chance.
+priv fn certain(written: Vec<Token>, heard: Vec<Token>, times: Vec<Time>, joined: Vec<Pair>, total: f64) -> Vec<Pair> {
+    let out: Vec<Pair> = []
+    for r in runs_of(written, heard, times, joined, total) { if r.letters >= CHANCE_LETTERS { for k in r.first..r.last { out.push(joined[k]) } } }
+    out
+}
+
+/// What to look for when few words were understood: those of `sure`, and all other text spread over the stretches between them in
+/// which someone speaks.
+priv fn spread_out(written: Vec<Token>, times: Vec<Time>, sure: Vec<Pair>, reach: f64, total: f64, sound: [f32]) -> Vec<Say> {
+    let out: Vec<Say> = []
+    let parts = active_parts(sound)
+    let w: u64 = 0
+    let from = 0.0f64
+    for k in 0..sure.len() + 1 {
+        let last = k == sure.len()
+        let to_w = if last { written.len() } else { sure[k].written }
+        spread(written, w, to_w, parts, from, if last { total } else { times[sure[k].heard].start }, mut out)
+        if last { break }
+        let t = times[sure[k].heard]
+        out.push(Say { text: written[to_w].text.clone(), start: t.start, end: t.end, from: t.start - reach, to: t.end + reach, loose: false, maybe: false, said: true, written: to_w })
+        w = to_w + 1
+        from = t.end
+    }
+    out
+}
+
+/// Spreads the tokens `w..to_w` over what is spoken from `from` to `to`, unless that is too short for them or far too long.
+priv fn spread(written: Vec<Token>, w: u64, to_w: u64, all: Vec<Active>, from: f64, to: f64, mut out: Vec<Say>) {
+    let parts: Vec<Active> = []
+    let speech = 0.0f64
+    for p in all {
+        let (start, end) = (std.num.max(p.start, from), std.num.min(p.end, to))
+        if end > start { parts.push(Active { start, end }); speech = speech + (end - start) }
+    }
+    let letters = length_of(written, w, to_w)
+    if parts.len() == 0 || letters * FASTEST > speech || letters * SLOWEST * 2.0f64 < speech { return }
+    let reach = std.num.clamp(speech * 0.15f64, 5.0f64, 30.0f64)
+    let by = speech / letters
+    let (part, begun, at) = (0u64, 0.0f64, 0.0f64)
+    for i in w..to_w {
+        while part + 1 < parts.len() && at >= begun + (parts[part].end - parts[part].start) { begun = begun + (parts[part].end - parts[part].start); part = part + 1 }
+        let start = parts[part].start + (at - begun)
+        at = at + weight(written[i].text) * by
+        let end = start + weight(written[i].text) * by
+        out.push(Say { text: written[i].text.clone(), start, end, from: std.num.max(start - reach, from - 0.3f64), to: std.num.min(end + reach, to + 0.3f64), loose: true, maybe: false, said: true, written: i })
+    }
+}
+
+/// The times of all written words, in order, or none when nothing of the text was heard. `sound` is at 16 kHz.
+/// `trusted`: the listener knows the language so well that text it did not hear was not read. `sounds` are those of the language.
+pub fn place(text: str, script: Script, words: Vec<Word>, trusted: bool, sound: [f32], ears: Ears, mut sounds: Sounds) -> Vec<Time> needs { Crew, std.tasks.Tasks } {
+    let total = sound.len().to_f64() / 16000.0f64
+    let clock = if trusted { PARAKEET } else { WHISPER }
+    let written: Vec<Token> = []
+    let firsts: Vec<u64> = []
+    for i in 0..script.words.len() {
+        let w = script.words[i]
+        firsts.push(written.len())
+        for t in spoken(text[w.from..w.to], sounds.english) { written.push(Token { text: t.clone(), of: i }) }
+        if written.len() == firsts[i] { written.push(Token { text: "", of: i }) }
+    }
+    firsts.push(written.len())
+    let heard: Vec<Token> = []
+    let clocks: Vec<Time> = []
+    take_apart(without_babble(words), sounds.english, clock.late, mut heard, mut clocks)
+    let joined = without_chance(written, heard, clocks, pairs(written, heard), total)
+    let sure = certain(written, heard, clocks, joined, total)
+    let read = 0.0f64
+    for p in sure { read = read + weight(written[p.written].text) }
+    // Of what was understood half is in the text, or half of the text is in it: the rest of the longer one was not read, or is not here.
+    let understood = joined.len() > 0 && (trusted || joined.len() * 2 >= written.len() || read * 2.0f64 >= length_of(heard, 0, heard.len()))
+    let says: Vec<Say> = if understood { to_look_for(written, heard, clocks, joined, clock.reach, total) } else if trusted { [] } else { spread_out(written, clocks, sure, clock.reach, total, sound) }
+    if says.len() == 0 { return [] }
+    let first: u64 = 0
+    while first < says.len() {
+        let zero = std.num.max(says[first].from, 0.0f64)
+        let last = first + 1
+        while last < says.len() && says[last].to < zero + PART_SECONDS { last = last + 1 }
+        let begin = whole(zero * 100.0f64) * 160
+        let end = std.num.min(sound.len(), whole((says[last - 1].to + 0.5f64) * 16000.0f64))
+        if end > begin { sharpen(ears.hear(sound[begin..end]).view_of(), ears.bands, begin.to_f64() / 16000.0f64, clock.doubt, mut says.slice_mut(first, last), mut sounds) }
+        first = last
+    }
+    says.retain { s => s.said }
+    let times = Vec.filled<Time>(written.len(), Time { start: 0.0f64, end: 0.0f64, sure: false })
+    // Written tokens that were found have their time. The others are laid between them.
+    let w: u64 = 0
+    let from: u64 = 0
+    for k in 0..says.len() + 1 {
+        let to_w = if k < says.len() { says[k].written } else { written.len() }
+        if to_w == NO_TOKEN { continue }
+        if to_w > w { fill(written, w, to_w, says[from..k], if from > 0 { says[from - 1].end } else { 0.0f64 }, if k < says.len() { says[k].start } else { total }, mut times) }
+        if k < says.len() { times[to_w] = Time { start: says[k].start, end: says[k].end, sure: true }; w = to_w + 1; from = k + 1 }
+    }
+    let out: Vec<Time> = []
+    let floor = 0.0f64
+    for i in 0..script.words.len() {
+        // A word that was read as several begins with the first and ends with the last. What was heard counts.
+        let start = -1.0f64
+        let end = -1.0f64
+        let sure = false
+        for k in firsts[i]..firsts[i + 1] {
+            let t = times[k]
+            if t.sure && !sure { sure = true; start = t.start; end = t.end }
+            else if t.sure == sure { if start < 0.0f64 { start = t.start }; end = t.end }
+        }
+        start = std.num.max(start, floor)
+        end = std.num.max(end, start)
+        floor = start
+        if i > 0 { let last = out.len() - 1; if out[last].end > start { out[last].end = start } }
+        // The server leaves out a word without length. One that was heard takes a little from the word before.
+        if sure && end <= start && i > 0 {
+            let last = out.len() - 1
+            if out[last].end >= start && start - out[last].start > SHORTEST_WORD * 2.0f64 { start = start - SHORTEST_WORD; out[last].end = start }
+        }
+        out.push(Time { start, end, sure })
+    }
+    out
+}
+priv const SHORTEST_WORD: f64 = 0.03f64
+
+/// The timeline of a text: paragraphs, sentences and words, with where the words lie.
+pub fn text_timeline(text: str, script: Script, times: Vec<Time>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if times.len() == 0 { out.push_str("[]"); return out }
+    out.push_str("[")
+    let first: u64 = 0
+    let open = false
+    for i in 0..script.sentences.len() {
+        let s = script.sentences[i]
+        if s.last == s.first { continue }
+        if !open {
+            let end = i
+            while end + 1 < script.sentences.len() && !script.sentences[end].ends { end = end + 1 }
+            let last = end
+            while script.sentences[last].last == script.sentences[last].first { last = last - 1 }
+            if first > 0 { out.push_str(",") }
+            put_entry(mut out, "segment", text[s.place.from..script.sentences[end].place.to], times[s.first].start, times[script.sentences[last].last - 1].end)
+            out.push_str(",\"timeline\":[")
+        } else { out.push_str(",") }
+        put_entry(mut out, "sentence", text[s.place.from..s.place.to], times[s.first].start, times[s.last - 1].end)
+        out.push_str(",\"timeline\":[")
+        for k in s.first..s.last {
+            if k > s.first { out.push_str(",") }
+            let w = script.words[k]
+            put_entry(mut out, "word", text[w.from..w.to], times[k].start, times[k].end)
+            out.push_str(",\"startOffsetUtf16\":${w.from16},\"endOffsetUtf16\":${w.to16}}")
+        }
+        out.push_str("]}")
+        first = first + 1
+        open = !s.ends && i + 1 < script.sentences.len()
+        if !open { out.push_str("]}") }
+    }
+    if open { out.push_str("]}") }
+    out.push_str("]")
+    out
+}

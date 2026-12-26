@@ -1,0 +1,582 @@
+/// What echogarden does around Whisper, step for step: leaves out silence, hears thirty seconds at a time, chooses the
+/// next word piece, and reads from where the decoder looked when each piece was said.
+namespace recognizer
+
+/// A stretch of the sound in which someone speaks, in seconds.
+@derive(Copy)
+pub struct Active { pub start: f64, pub end: f64 }
+
+/// A filter that lets high or low tones pass.
+priv struct Filter { b0: f64, b1: f64, b2: f64, a1: f64, a2: f64, x1: f64, x2: f64, y1: f64, y2: f64 }
+priv fn Filter.at(hz: f64, high: bool) -> Filter {
+    let theta = 3.141592653589793f64 * (hz / 8000.0f64)
+    // The reference takes its q of 0.7071 for decibels.
+    let alpha = std.f64.sin(theta) / (2.0f64 * std.f64.pow(10.0f64, 0.7071f64 / 20.0f64))
+    let c = std.f64.cos(theta)
+    let beta = if high { (1.0f64 + c) / 2.0f64 } else { (1.0f64 - c) / 2.0f64 }
+    let by = 1.0f64 / (1.0f64 + alpha)
+    Filter { b0: beta * by, b1: (if high { -2.0f64 } else { 2.0f64 }) * beta * by, b2: beta * by, a1: -2.0f64 * c * by, a2: (1.0f64 - alpha) * by, x1: 0.0f64, x2: 0.0f64, y1: 0.0f64, y2: 0.0f64 }
+}
+@inline
+priv fn Filter.next(mut f: Filter, x: f64) -> f64 {
+    let y = f.b0 * x + f.b1 * f.x1 + f.b2 * f.x2 - f.a1 * f.y1 - f.a2 * f.y2
+    f.x2 = f.x1; f.x1 = x; f.y2 = f.y1; f.y1 = y
+    y
+}
+
+/// Where someone speaks: where the sound is no more than 15 dB below its recent peak, and 0.2 s before that.
+pub fn active_parts(xs: [f32]) -> Vec<Active> {
+    let high = Filter.at(100.0f64, true)
+    let low = Filter.at(1000.0f64, false)
+    let floor = 0.000001f64
+    let power = floor
+    let peak = -60.0f64
+    let times: Vec<f64> = []
+    let loud: Vec<bool> = []
+    for i in 0..xs.len() {
+        let at = i.to_f64() / 16000.0f64
+        let y = low.next(high.next(xs[i].to_f64()))
+        let gap = y * y - power
+        power = power + gap * (if gap >= 0.0f64 { 400.0f64 / 16000.0f64 } else { 10.0f64 / 16000.0f64 })
+        if !(power > floor) { power = floor }
+        let level = 8.685889638065035f64 * std.f64.ln(power.sqrt())
+        if level >= -60.0f64 { peak = std.num.max(level, peak - 4.0f64 / 16000.0f64) }
+        let last = times.len()
+        if last > 0 { if at <= times[last - 1] + 0.01f64 { continue } }
+        times.push(at)
+        loud.push(level >= std.num.max(peak, -30.0f64) - 15.0f64)
+    }
+    let n = times.len()
+    let until = n
+    let i = n
+    let on = Vec.filled<bool>(n, false)
+    while i > 0 {
+        i = i - 1
+        on[i] = i >= until || loud[i]
+        if loud[i] { until = if i > 20 { i - 20 } else { 0 } }
+    }
+    let whole_time = xs.len().to_f64() / 16000.0f64
+    let out: Vec<Active> = []
+    for i in 0..n {
+        if !on[i] { continue }
+        let end = std.num.min(times[i] + 0.01f64, whole_time)
+        if i > 0 && on[i - 1] { let last = out.len() - 1; out[last].end = end } else { out.push(Active { start: times[i], end }) }
+    }
+    out
+}
+
+/// The active parts one after the other.
+pub fn only_active(xs: [f32], parts: Vec<Active>) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for p in parts {
+        let from = whole((p.start * 16000.0f64).floor())
+        let to = std.num.min(whole((p.end * 16000.0f64).floor()), xs.len())
+        for i in from..to { out.push(xs[i]) }
+    }
+    out
+}
+
+/// A recording so quiet that its speech would be taken for silence is made louder first. Any other is left as it is.
+pub fn loud_enough(xs: [f32]) -> Vec<f32> {
+    let peak = 0.0f32
+    for x in xs { peak = std.num.max(peak, x.abs()) }
+    let out = xs.to_vec()
+    if peak > 0.0001f32 && peak < QUIET_PEAK { let by = 0.5f32 / peak; for i in 0..out.len() { out[i] = out[i] * by } }
+    out
+}
+priv const QUIET_PEAK: f32 = 0.1f32
+
+/// Makes the highest peak 3 dB below the top, by no more than 30 dB, and leaves out what is silent at the end.
+pub fn level_out(mut xs: Vec<f32>) {
+    let peak = 0.00001f64
+    for x in xs { let a = x.to_f64().abs(); if a > peak { peak = a } }
+    let by = std.num.min(0.7079457843841379f64 / peak, 31.622776601683793f64)
+    for i in 0..xs.len() { xs[i] = (xs[i].to_f64() * by).to_f32() }
+    let n = xs.len()
+    while n > 0 && !(xs[n - 1].abs() > 0.01f32) { n = n - 1 }
+    xs.truncate(n)
+}
+
+/// A moment in the sound without its silence as the moment in the whole, for a word from `start` to `end`: where the
+/// most of the word lies.
+priv fn put_back(start: f64, end0: f64, parts: Vec<Active>) -> (f64, f64) {
+    let end = std.num.max(start, end0)
+    let offset = 0.0f64
+    let best = -1.0f64
+    let out = (0.0f64, 0.0f64)
+    for p in parts {
+        let long = p.end - p.start
+        let from = std.num.max(start, offset)
+        let to = std.num.min(end, offset + long)
+        if to - from >= 0.0f64 && to - from > best { best = to - from; out = (p.start + (from - offset), p.start + (to - offset)) }
+        offset = offset + long
+    }
+    if best < 0.0f64 && parts.len() > 0 { let last = parts[parts.len() - 1].end; return (last, last) }
+    out
+}
+
+/// How likely each language of `LANGUAGES` is, the likeliest first.
+pub fn Whisper.languages(w: Whisper, d: [u8], sound: [f32]) -> Vec<(u64, f64)> needs { Crew, std.tasks.Tasks } fails { Wrong } {
+    let xs = sound.to_vec()
+    level_out(mut xs)
+    xs = only_active(xs.view_of(), active_parts(xs.view_of()))
+    let sums = Vec.filled<f64>(LANGUAGES.len(), 0.0f64)
+    let out: Vec<(u64, f64)> = []
+    if xs.len() == 0 { return out }
+    let count = 0.0f64
+    let at: u64 = 0
+    while at < xs.len() {
+        let end = std.num.min(at + 480000, xs.len())
+        let heard = w.listen(d, w.picture(xs[at..end]).view_of())
+        let so_far = w.blank()
+        let view = w.no_view()
+        let row = w.write_piece(d, heard, mut so_far, START, 0, mut view.view_of_mut())
+        let scores = w.scores(d, row.view_of())
+        sane(scores.view_of())?
+        let some = scores[START + 1..START + 1 + LANGUAGES.len()].to_vec()
+        softmax(mut some.view_of_mut())
+        for i in 0..some.len() { sums[i] = sums[i] + some[i].to_f64() }
+        count = count + 1.0f64
+        if end - at < 480000 { break }
+        at = at + 400000
+    }
+    for i in 0..sums.len() { out.push((i, sums[i] / count)) }
+    out.sort_by { a, b => if a.1 > b.1 { .Less } else if a.1 < b.1 { .Greater } else { .Equal } }
+    out
+}
+
+/// Room for what a decoder step saw.
+priv fn Whisper.no_view(w: Whisper) -> Vec<f32> { Vec.filled<f32>(w.sizes.hands * w.sizes.heads * w.sizes.frames, 0.0f32) }
+
+/// The numbers of the special pieces in a model for all languages. One for English has them one lower, and no languages.
+priv const START: u64 = 50258
+priv struct Marks { end: u64, start: u64, before: u64, time: u64, english: bool }
+priv fn Whisper.marks(w: Whisper) -> Marks {
+    if w.sizes.vocab == 51864 { Marks { end: 50256, start: 50257, before: 50360, time: 50363, english: true } } else { Marks { end: 50257, start: START, before: 50361, time: 50364, english: false } }
+}
+priv const WRITE_DOWN: u64 = 50359
+
+/// A piece as text. One that is part of a sign gives the sign for "unknown".
+priv fn Whisper.text_of(w: Whisper, d: [u8], piece: u64) -> str {
+    if piece >= w.sizes.pieces.len() { return "" }
+    let (from, to) = w.sizes.pieces[piece]
+    std.text.from_utf8_lossy(d[from..to])
+}
+
+/// Neither space nor sign, letter nor digit: what controls, and marks that join a letter.
+priv fn is_hidden(c: u32) -> bool {
+    c < 32u32 || (c >= 0x7fu32 && c < 0xa0u32) || c == 0xadu32 || (c >= 0x200bu32 && c <= 0x200fu32) || (c >= 0x202au32 && c <= 0x202eu32) || is_mark(c)
+        || (c >= 0xe31u32 && c <= 0xe4eu32) || c == 0xbcdu32 || c == 0xccdu32 || c == 0x309au32 || c == 0xfe0fu32
+}
+priv fn is_space(c: u32) -> bool { std.text.is_whitespace(sign(c)) || c == 0xfeffu32 }
+/// A sign that is no punctuation: money, sums, arrows, pictures.
+priv fn is_symbol(c: u32) -> bool {
+    c == 36u32 || c == 43u32 || (c >= 60u32 && c <= 62u32) || c == 94u32 || c == 96u32 || c == 124u32 || c == 126u32
+        || (c >= 0xa2u32 && c <= 0xb8u32 && c != 0xa7u32 && c != 0xabu32 && c != 0xb6u32 && c != 0xb7u32) || c == 0xd7u32 || c == 0xf7u32
+        || (c >= 0x20a0u32 && c <= 0x20bfu32) || (c >= 0x2100u32 && c <= 0x2bffu32) || c >= 0xfffcu32
+}
+
+/// Signs a text may hold, as pieces of their own.
+priv const ALLOWED: [str; 17] = ["'", ",", ".", "?", "!", "،", "؟", "、", "，", "。", "？", "！", "¿", "¡", "·", "•", "・"]
+priv fn is_allowed(t: str, english: bool) -> bool { for i in 0..(if english { 5u64 } else { ALLOWED.len() }) { if t == ALLOWED[i] { return true } }; false }
+
+/// The pieces that are never written: signs only, and not among the allowed.
+pub fn Whisper.unwanted(w: Whisper, d: [u8]) -> Vec<u64> {
+    let m = w.marks()
+    let out: Vec<u64> = []
+    for i in 0..m.end {
+        let t = w.text_of(d, i)
+        if t == "" || is_allowed(t, m.english) { continue }
+        let signs = true
+        for c0 in t.chars() {
+            let c: u32 = c0
+            if !is_space(c) && (std.text.is_alphanumeric(c0) || is_hidden(c)) || (c == 0xfffdu32 && !m.english) { signs = false; break }
+        }
+        if signs { out.push(i) }
+    }
+    out
+}
+
+/// The reference's random numbers, from its fixed seed. It chooses among the five likeliest pieces with them, though at
+/// its low temperature that is nearly always the first.
+pub struct Dice { state: u32 }
+@overflow(wrap)
+pub fn Dice.new() -> Dice {
+    // 1234 through murmur3, and the offset of the generator.
+    let k = 1234u32 * 3432918353u32
+    k = (k << 15 | k >> 17) * 461845907u32
+    let h = (k << 13 | k >> 19) * 5u32 + 3864292196u32
+    h = h ^ 4u32
+    h = (h ^ h >> 16) * 2246822507u32
+    h = (h ^ h >> 13) * 3266489909u32
+    Dice { state: (h ^ h >> 16) + 3077908504u32 }
+}
+@overflow(wrap)
+pub fn Dice.next(mut d: Dice) -> f64 {
+    let s = d.state
+    s = s ^ s << 13
+    s = s ^ s >> 17
+    s = s ^ s << 5
+    d.state = s
+    s.to_f64() / 4294967296.0f64
+}
+
+/// A piece that was written, and what the decoder saw when it chose it: for each head that looks the weight of each row.
+priv struct Choice { piece: u64, seen: Vec<f32> }
+
+priv const NEVER: f32 = -1.0e30f32
+/// No more pieces than this for thirty seconds.
+priv const MOST_PIECES: u64 = 220
+
+priv fn best_of(xs: [f32]) -> u64 { let best: u64 = 0; for i in 1..xs.len() { if xs[i] > xs[best] { best = i } }; best }
+
+/// Whether the text would repeat itself if `piece` came next: the same four pieces again, or three rounds of any.
+priv fn repeats(piece: u64, texts: Vec<u64>) -> bool {
+    let n = std.num.min(texts.len(), 30u64) + 1
+    for cycle in 1..n / 2 + 1 {
+        let same: u64 = 0
+        while cycle + same < n && back(piece, texts, cycle + same) == back(piece, texts, same) { same = same + 1 }
+        if same >= 4 || same >= cycle * 2 { return true }
+    }
+    false
+}
+
+priv fn back(piece: u64, texts: Vec<u64>, i: u64) -> u64 { if i == 0 { piece } else { texts[texts.len() - i] } }
+
+/// Fails when a sum over the numbers is none: then a weight was no number, and everything after it is nonsense.
+priv fn sane(xs: [f32]) fails { Wrong } { let sum = 0.0f32; for x in xs { sum = sum + x * 0.0f32 }; if sum != 0.0f32 { fail broken() } }
+
+/// Writes down what was heard in one part. `final`: nothing follows.
+priv fn Whisper.write_part(w: Whisper, d: [u8], heard: Heard, prompt: Vec<u64>, final: bool, unwanted: Vec<u64>, heads: Vec<u64>, mut dice: Dice) -> Vec<Choice> needs { Crew, std.tasks.Tasks } fails { Wrong } {
+    let m = w.marks()
+    let so_far = w.blank()
+    let view = w.no_view()
+    let first = prompt.len() - 1
+    w.write_pieces(d, heard, mut so_far, prompt[0..first])
+    let row = w.write_piece(d, heard, mut so_far, prompt[first], first, mut view.view_of_mut())
+    let out: Vec<Choice> = []
+    let texts: Vec<u64> = []
+    let pairs_end: u64 = 0
+    let times: u64 = 0
+    for step in 0..MOST_PIECES {
+        if step > 0 {
+            // The reference counts one place too many here, and what Whisper writes depends on it a little.
+            row = w.write_piece(d, heard, mut so_far, out[step - 1].piece, prompt.len() + step, mut view.view_of_mut())
+        }
+        let seen = Vec.with_capacity<f32>(heads.len() * w.sizes.frames)
+        for h in heads { for x in view[h * w.sizes.frames..(h + 1) * w.sizes.frames] { seen.push(x) } }
+        // The first piece says that the part begins at its beginning.
+        if step == 0 { out.push(Choice { piece: m.time, seen: move seen }); continue }
+        let scores = w.scores(d, row.view_of())
+        sane(scores.view_of())?
+        if m.english { for i in m.start..m.time { scores[i] = NEVER } } else { scores[50256] = NEVER; for i in m.start..m.time { scores[i] = NEVER } }
+        if texts.len() == 0 { scores[m.end] = NEVER }
+        let last_time = out[step - 1].piece >= m.time
+        // Times come in pairs, one for the end of a stretch and the same for the beginning of the next.
+        if !(last_time && (step == 1 || out[step - 2].piece >= m.time)) {
+            let shares = scores.clone()
+            softmax(mut shares.view_of_mut())
+            let sum = 0.0f64
+            for i in m.time..shares.len() { sum = sum + shares[i].to_f64() }
+            if sum > shares[best_of(shares[0..m.time])].to_f64() {
+                times = times + 1
+                if last_time { let same = out[step - 1].piece; out.push(Choice { piece: same, seen: move seen }); pairs_end = out.len() }
+                else { out.push(Choice { piece: m.time + best_of(shares[m.time..]), seen: move seen }) }
+                continue
+            }
+        }
+        if texts.len() > 0 {
+            // The end is taken when it is nine times as likely as anything else.
+            let end = scores[m.end]
+            scores[m.end] = NEVER
+            let other = scores[best_of(scores[0..m.time])]
+            scores[m.end] = end
+            if end - other > 2.1972245773362196f32 { out.push(Choice { piece: m.end, seen: move seen }); break }
+        }
+        for i in unwanted { scores[i] = NEVER }
+        let top: Vec<u64> = []
+        for _ in 0u64..5 {
+            let best = best_of(scores[0..m.time])
+            top.push(best)
+            scores[best] = NEVER * 2.0f32
+        }
+        let kept: Vec<u64> = []
+        for t in top { if !repeats(t, texts) { kept.push(t) } }
+        let piece = if kept.len() == 0 { m.end } else { w.choose(d, kept, row.view_of(), mut dice, m.english) }
+        out.push(Choice { piece, seen: move seen })
+        if piece == m.end { break }
+        if piece < m.end { texts.push(piece) }
+    }
+    if times >= 2 && !final { out.truncate(pairs_end) }
+    out
+}
+
+/// One of a few pieces: a likely sign of punctuation before anything but a space, or else by chance.
+priv fn Whisper.choose(w: Whisper, d: [u8], top: Vec<u64>, row: [f32], mut dice: Dice, english: bool) -> u64 {
+    let mine = row.to_vec()
+    roughen(mut mine.view_of_mut())
+    let shares: Vec<f64> = []
+    for t in top { shares.push(dot_half(d, w.names.at + t * w.names.inputs * 2, mine.view_of()).to_f64()) }
+    let best = shares[0]
+    let sum = 0.0f64
+    for i in 0..shares.len() { shares[i] = std.f64.exp((shares[i] - best) * 10.0f64); sum = sum + shares[i] }
+    for i in 0..top.len() {
+        if top[i] == SPACE { break }
+        if shares[i] >= 0.2f64 * sum && is_allowed(w.text_of(d, top[i]).trim(), english) { return top[i] }
+    }
+    let at = dice.next() * sum
+    let so_far = 0.0f64
+    for i in 0..top.len() { so_far = so_far + shares[i]; if at < so_far { return top[i] } }
+    top[top.len() - 1]
+}
+priv const SPACE: u64 = 220
+
+/// The heads that look at the sound being said, as OpenAI found them for each model: layer times heads plus head.
+priv const TINY_EN: [u64; 8] = [6, 12, 17, 18, 19, 20, 21, 22]
+priv const TINY: [u64; 6] = [14, 18, 20, 21, 22, 23]
+priv const BASE_EN: [u64; 5] = [27, 39, 41, 45, 47]
+priv const BASE: [u64; 8] = [25, 34, 35, 39, 41, 42, 44, 46]
+priv const SMALL_EN: [u64; 19] = [78, 84, 87, 92, 98, 101, 103, 108, 112, 116, 118, 120, 121, 122, 123, 126, 131, 134, 136]
+priv const SMALL: [u64; 10] = [63, 69, 96, 100, 103, 104, 108, 115, 117, 125]
+priv fn Whisper.looking(w: Whisper) -> Vec<u64> fails { Wrong } {
+    let english = w.marks().english
+    let heads: [u64] = match w.sizes.hands { 4 => if english { TINY_EN } else { TINY }, 6 => if english { BASE_EN } else { BASE }, 12 => if english { SMALL_EN } else { SMALL }, _ => fail wrong("This Whisper model has a size the recognizer does not know.") }
+    for h in heads { if h >= w.sizes.hands * w.sizes.heads { fail broken() } }
+    heads.to_vec()
+}
+
+/// The row of the sound at which each choice begins: the way through all choices and `rows` rows on which the heads look
+/// most. The first begins at 0. None come back for no sound.
+priv fn begins(choices: Vec<Choice>, frames: u64, rows: u64) -> Vec<u64> {
+    let n = choices.len()
+    if n == 0 || rows == 0 { return [] }
+    let mean = Vec.filled<f32>(n * rows, 0.0f32)
+    let heads = choices[0].seen.len() / frames
+    let part = 1.0f32 / heads.to_f32()
+    let shares = Vec.filled<f32>(n * rows, 0.0f32)
+    for h in 0..heads {
+        let sum = 0.0f64
+        let squares = 0.0f64
+        for i in 0..n {
+            for k in 0..rows { shares[i * rows + k] = choices[i].seen[h * frames + k] }
+            softmax(mut shares.slice_mut(i * rows, (i + 1) * rows))
+            for k in 0..rows { let x = shares[i * rows + k].to_f64(); sum = sum + x; squares = squares + x * x }
+        }
+        let count = (n * rows).to_f64()
+        let middle = (sum / count).to_f32()
+        let by = (1.0f64 / ((squares / count).sqrt() + 0.0000000001f64)).to_f32() * part
+        for i in 0..n {
+            let row = shares[i * rows..(i + 1) * rows]
+            for k in 0..rows {
+                let x = if k < 2 || k + 2 >= rows { row[k] } else { median(row[k - 2], row[k - 1], row[k], row[k + 1], row[k + 2]) }
+                mean[i * rows + k] = mean[i * rows + k] + (x - middle) * by
+            }
+        }
+    }
+    // The least costly way: `cost[i][k]` for having reached row k with choice i.
+    let cost = Vec.filled<f32>(n * rows, 0.0f32)
+    for i in 0..n { for k in 0..rows {
+        if i == 0 && k == 0 { continue }
+        let up = if k > 0 { cost[i * rows + k - 1] } else { FAR }
+        let left = if i > 0 { cost[(i - 1) * rows + k] } else { FAR }
+        let both = if i > 0 && k > 0 { cost[(i - 1) * rows + k - 1] } else { FAR }
+        cost[i * rows + k] = std.num.min(std.num.min(up, left), both) - mean[i * rows + k]
+    } }
+    let firsts = Vec.filled<u64>(n, 0)
+    let i = n - 1
+    let k = rows - 1
+    while i > 0 || k > 0 {
+        firsts[i] = k
+        let up = if k > 0 { cost[i * rows + k - 1] } else { FAR }
+        let left = if i > 0 { cost[(i - 1) * rows + k] } else { FAR }
+        let both = if i > 0 && k > 0 { cost[(i - 1) * rows + k - 1] } else { FAR }
+        if i == 0 || (k > 0 && up <= left && up <= both) { k = k - 1 } else if k == 0 || left <= both { i = i - 1 } else { i = i - 1; k = k - 1 }
+    }
+    firsts[0] = 0
+    firsts
+}
+priv const FAR: f32 = 1.0e30f32
+
+/// The middle one of five.
+@inline
+priv fn median(a0: f32, b0: f32, c0: f32, d0: f32, e: f32) -> f32 {
+    let (a, b) = if b0 < a0 { (b0, a0) } else { (a0, b0) }
+    let (c, d) = if d0 < c0 { (d0, c0) } else { (c0, d0) }
+    let x = if a > c { a } else { c }
+    let y = if b < d { b } else { d }
+    let (low, high) = if x < y { (x, y) } else { (y, x) }
+    if e < low { low } else if e > high { high } else { e }
+}
+
+/// A piece with its time.
+priv struct Timed { piece: u64, text: str, start: f64, end: f64 }
+
+/// What Whisper makes of a recording at 16 kHz: the text, and its words with their times. `language` is a number of
+/// `LANGUAGES`. `read`: the text that is read, when it is known. Then what is written without spaces
+/// is given in as short pieces as were heard, not as one word.
+pub fn Whisper.write_down(w: Whisper, d: [u8], sound: [f32], language: u64, read: Option<str>) -> (str, Vec<Word>) needs { Crew, std.tasks.Tasks } fails { Wrong } {
+    let parts = active_parts(sound)
+    let xs = only_active(sound, parts)
+    level_out(mut xs)
+    let m = w.marks()
+    let unwanted = w.unwanted(d)
+    // Of itself it writes Hindi in Latin or Arabic letters, in which no word of the text is found.
+    if read is .Some(t) { let used = scripts_of(t, 20); if used.len() > 0 { for i in 0..m.end { for s in scripts_of(w.text_of(d, i), 1) { if !used.contains(s) { unwanted.push(i); break } } } } }
+    let heads = w.looking()?
+    let dice = Dice.new()
+    let before: Vec<u64> = if read is .Some(t) { w.hint(d, t) } else { [] }
+    let all: Vec<Timed> = []
+    let at: u64 = 0
+    while at < xs.len() {
+        let final = at + 480000 >= xs.len()
+        let heard = w.listen(d, w.picture(xs[at..std.num.min(at + 480000, xs.len())]).view_of())
+        let prompt: Vec<u64> = []
+        if before.len() > 0 { prompt.push(m.before); for p in before { prompt.push(p) } }
+        prompt.push(m.start)
+        if !m.english { prompt.push(m.start + 1 + language); prompt.push(WRITE_DOWN) }
+        let choices = w.write_part(d, heard, prompt, final, unwanted, heads, mut dice)?
+        let last = if choices.len() > 0 { choices[choices.len() - 1].piece } else { 0 }
+        let end = std.num.min(at + 480000, xs.len())
+        // A part that ends with a time is heard again from there on, but never from less than a second on: the reference can
+        // stand still here for ever.
+        if !final && last >= m.time { end = std.num.min(end, at + std.num.clamp((last - m.time) * 320, 16000u64, 480000u64)) }
+        let (from, to) = (at.to_f64() / 16000.0f64, end.to_f64() / 16000.0f64)
+        let rows = std.num.min(whole(((to - from) / 0.02f64).floor()), w.sizes.frames)
+        let starts = begins(choices, w.sizes.frames, rows)
+        before = []
+        let words = std.bytes.Bytes.new()
+        for i in 0..starts.len() {
+            let piece = choices[i].piece
+            let start = from + starts[i].to_f64() * 0.02f64
+            all.push(Timed { piece, text: if piece < m.end { w.text_of(d, piece) } else { "" }, start, end: if i + 1 < starts.len() { from + starts[i + 1].to_f64() * 0.02f64 } else { to } })
+        }
+        for c in choices { if c.piece < m.end { before.push(c.piece); let (a, b) = w.sizes.pieces[c.piece]; words.push_bytes(d[a..b]) } }
+        // Text that says the same over and over is no help for what follows.
+        let lower = std.text.lower(std.text.from_utf8_lossy(words.view_of()))
+        if lower.len().to_f64() >= 2.4f64 * std.num.max(std.compress.deflate.deflate(lower).len(), 1u64).to_f64() { before = [] }
+        at = end
+    }
+    all.retain { h => h.piece < m.end }
+    let text = std.bytes.Bytes.new()
+    for h in all { let (a, b) = w.sizes.pieces[h.piece]; text.push_bytes(d[a..b]) }
+    let out = w.join_pieces(d, all, read is .Some(_))
+    for i in 0..out.len() { let (start, end) = put_back(out[i].start, out[i].end, parts); out[i].start = start; out[i].end = end }
+    (std.text.from_utf8_lossy(text.view_of()).trim().clone(), move out)
+}
+
+/// The scripts of which a text holds more than one letter in `few`, each as a number.
+priv fn scripts_of(t: str, few: u64) -> Vec<u32> {
+    let counts: Vec<(u32, u64)> = []
+    let all: u64 = 0
+    for c0 in t.chars() {
+        let c: u32 = c0
+        if !std.text.is_alphabetic(c0) { continue }
+        let script = if c < 0x250u32 || (c >= 0x1e00u32 && c < 0x1f00u32) { 0u32 } else if c >= 0x3000u32 && c < 0xa000u32 { 0x30u32 } else if c >= 0xac00u32 && c < 0xd800u32 { 0xacu32 } else if c >= 0x1f00u32 && c < 0x2000u32 { 3u32 } else if c >= 0x700u32 && c < 0x780u32 { 6u32 } else { c / 256u32 }
+        all = all + 1
+        let known = false
+        for i in 0..counts.len() { if counts[i].0 == script { counts[i].1 = counts[i].1 + 1; known = true; break } }
+        if !known { counts.push((script, 1u64)) }
+    }
+    let out: Vec<u32> = []
+    for k in counts { if k.1 * few >= all { out.push(k.0) } }
+    out
+}
+
+/// A sentence for Whisper to go on from, as pieces, so that it writes what it hears with the signs of `text`. Left to itself it
+/// writes Chinese with the signs of Taiwan.
+priv fn Whisper.hint(w: Whisper, d: [u8], text: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let line = ""
+    for c0 in text.chars() {
+        let c: u32 = c0
+        // Signs as written in China only: zhè, men, shuō, guó, shí.
+        if c == 0x8fd9u32 || c == 0x4eecu32 || c == 0x8bf4u32 || c == 0x56fdu32 || c == 0x65f6u32 { line = "这是一个故事。"; break }
+    }
+    let t: [u8] = line
+    let at: u64 = 0
+    while at < t.len() {
+        let (best, long) = (0u64, 0u64)
+        for i in 0..w.marks().end {
+            let (a, b) = w.sizes.pieces[i]
+            if b - a > long && at + (b - a) <= t.len() && d[a] == t[at] && d[a..b] == t[at..at + (b - a)] { best = i; long = b - a }
+        }
+        if long == 0 { return [] }
+        out.push(best)
+        at = at + long
+    }
+    out
+}
+
+/// Whether a piece of text begins or ends where a word does.
+priv fn parts_words(c: u32) -> bool {
+    if c == 39u32 || c == 45u32 || c == 46u32 || c == 0xb7u32 || c == 0x2022u32 { return false }
+    is_space(c) || !(std.text.is_alphanumeric(sign(c)) || is_hidden(c) || is_symbol(c) || c == 0xfffdu32)
+}
+priv fn first_sign(t: str) -> u32 { for c in t.chars() { return c }; 0u32 }
+priv fn last_sign(t: str) -> u32 { let out: u32 = 0; for c0 in t.chars() { let c: u32 = c0; out = c }; out }
+
+/// Pieces to words. A full stop at the end of one is a word of its own, but not one inside.
+priv fn Whisper.join_pieces(w: Whisper, d: [u8], all: Vec<Timed>, fine: bool) -> Vec<Word> {
+    let out: Vec<Word> = []
+    let i: u64 = 0
+    while i < all.len() {
+        let end = i + 1
+        while end < all.len() && all[end].text != "" && !parts_words(first_sign(all[end].text)) && !parts_words(last_sign(all[end - 1].text)) && !(fine && stands_alone(first_sign(all[end].text)) && !leads(last_sign(all[end - 1].text))) { end = end + 1 }
+        let stop = end - i > 1 && all[end - 1].text == "." && (end == all.len() || all[std.num.min(end, all.len() - 1)].text.starts_with(" "))
+        for (from, to) in (if stop { [(i, end - 1), (end - 1, end)] } else { [(i, end), (end, end)] }) {
+            if from == to { continue }
+            let text = std.bytes.Bytes.new()
+            for k in from..to { let (a, b) = w.sizes.pieces[all[k].piece]; text.push_bytes(d[a..b]) }
+            out.push(Word { text: std.text.from_utf8_lossy(text.view_of()).trim().clone(), start: all[from].start, end: all[to - 1].end })
+        }
+        i = end
+    }
+    out
+}
+
+/// The timeline of what was written down: one paragraph, its sentences, and the words with their places in the text.
+pub fn heard_timeline(text: str, words: Vec<Word>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let script = read_script(text)
+    if words.len() == 0 { out.push_str("[]"); return out }
+    out.push_str("[")
+    put_entry(mut out, "segment", text, words[0].start, words[words.len() - 1].end)
+    out.push_str(",\"timeline\":[")
+    let at: u64 = 0
+    let units: u64 = 0
+    let next: u64 = 0
+    let sentence: u64 = 0
+    while next < words.len() {
+        // The words that begin before the next sentence does.
+        let until = if sentence + 1 < script.sentences.len() { script.sentences[sentence].place.to } else { text.len() }
+        let first = next
+        let places: Vec<(u64, u64)> = []
+        while next < words.len() {
+            let found: Option<u64> = try std.text.find_from(text, words[next].text, at)
+            let from = found ?? at
+            if from >= until && sentence + 1 < script.sentences.len() { break }
+            units = units + units_in(text[at..from])
+            let long = if found is .Some(_) { words[next].text.len() } else { 0 }
+            let wide = units_in(text[from..from + long])
+            places.push((units, units + wide))
+            units = units + wide
+            at = from + long
+            next = next + 1
+        }
+        if next > first {
+            if first > 0 { out.push_str(",") }
+            put_entry(mut out, "sentence", if script.sentences.len() == 0 { text } else { text[script.sentences[sentence].place.from..until] }, words[first].start, words[next - 1].end)
+            out.push_str(",\"timeline\":[")
+            for k in first..next {
+                if k > first { out.push_str(",") }
+                put_entry(mut out, "word", words[k].text, words[k].start, words[k].end)
+                out.push_str(",\"startOffsetUtf16\":${places[k - first].0},\"endOffsetUtf16\":${places[k - first].1}}")
+            }
+            out.push_str("]}")
+        }
+        sentence = sentence + 1
+    }
+    out.push_str("]}]")
+    out
+}
+priv fn units_in(t: str) -> u64 { let n: u64 = 0; for c0 in t.chars() { let c: u32 = c0; n = n + (if c < 0x10000u32 { 1u64 } else { 2u64 }) }; n }
