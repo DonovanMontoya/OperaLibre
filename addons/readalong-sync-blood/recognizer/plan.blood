@@ -32,13 +32,13 @@ priv fn number_after(text: str, name: str) -> Option<u64> {
 }
 
 /// The processors and memory this program may use: the machine's, or the limits of its container where there are any.
-pub fn machine() -> Machine needs { std.os.Libc, std.sys.Fs } {
-    machine_for_cores(std.os.cpu_count())
+pub fn machine() -> Machine needs { Host, std.os.Libc, std.sys.Fs } {
+    with_cgroup_limits(std.os.cpu_count(), all_memory() ?? 16 * GIB)
 }
 
-priv fn machine_for_cores(host_cores: u64) -> Machine needs { std.sys.Fs } {
+priv fn with_cgroup_limits(host_cores: u64, host_memory: u64) -> Machine needs { std.sys.Fs } {
     let cores = host_cores
-    let memory = (number_after(text_at("/proc/meminfo"), "MemTotal:") ?? 16 * 1048576) * 1024
+    let memory = host_memory
     for line in text_at("/proc/self/cgroup").lines() {
         let .Some(path) = after(line, "0::/") else { continue }
         let at = std.path.normalize("/$path")
@@ -88,10 +88,8 @@ priv struct Measured { key: str, speed: f64 }
 
 /// The speed is measured once per machine and then kept: a book taken up again after a restart must get the plan it
 /// started with. Without somewhere to keep it, the machine counts as an ordinary one.
-priv fn known_speed(folder: str, m: Machine) -> f64 needs { Host, Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random } fails { Wrong } {
-    let name = ""
-    for line in text_at("/proc/cpuinfo").split("\n") { if name == "" { if after(line, "model name") is .Some(rest) { name = (rest.trim().strip_prefix(": ") ?? rest).clone() } } }
-    let key = "blood-1|$name|${m.cores}|${m.threads}"
+priv fn known_speed(folder: str, m: Machine) -> f64 needs { std.sys.Clock, Host, Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let key = "blood-1|${processor_name()}|${m.cores}|${m.threads}"
     let home = cache_folder()
     let saved: Option<Measured> = try { .Some(std.json.decode<Measured>(std.sys.Fs.read_text("$home/calibration-blood.json")?)?) } catch { _ => .None }
     if saved is .Some(s) { if s.key == key && s.speed > 0.0f64 { return s.speed } }

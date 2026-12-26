@@ -10,9 +10,9 @@ priv const KC: u64 = 128
 priv const NC: u64 = 512
 
 /// Where a matrix of 8-bit weights lies in the model file, from byte `at` on: `rows` inputs by `cols` outputs, or the other way round when
-/// `turned`. The number a byte stands for is `(byte - zero) * scale`.
+/// `turned`. The number a byte stands for is `(byte - zero) * scale`. `fours` says which way they are unpacked and multiplied, see `by_fours`.
 @derive(Copy)
-pub struct Weights { pub at: u64, pub rows: u64, pub cols: u64, pub zero: i32, pub scale: f32, pub turned: bool }
+pub struct Weights { pub at: u64, pub rows: u64, pub cols: u64, pub zero: i32, pub scale: f32, pub turned: bool, pub fours: bool }
 
 /// Unpacks inputs `k0..k0 + n` of columns `j0..j0 + 16` as 16-bit numbers with the zero point taken off. Two inputs
 /// lie next to each other, the way `madd` reads them. Missing columns and a missing last input are zero.
@@ -41,12 +41,8 @@ priv fn pack_four(data: [u8], w: Weights, k0: u64, n: u64, j0: u64, mut out: [i1
 /// Eight bytes of `a` and of `b` in turn, a0 b0 a1 b1 and so on, each as 16 bits.
 @inline(always) @overflow(wrap)
 priv fn weave(a: [u8], b: [u8], at: u64) -> simd<i16, 16> {
-    let x: [u8] = a[at..at + 8]
-    let y: [u8] = b[at..at + 8]
-    let low = std.simd.u32x8.from_array([x[0].to_u32(), x[1].to_u32(), x[2].to_u32(), x[3].to_u32(), x[4].to_u32(), x[5].to_u32(), x[6].to_u32(), x[7].to_u32()])
-    let high = std.simd.u32x8.from_array([y[0].to_u32(), y[1].to_u32(), y[2].to_u32(), y[3].to_u32(), y[4].to_u32(), y[5].to_u32(), y[6].to_u32(), y[7].to_u32()])
     let bytes: [u8; 32] = [0u8; 32]
-    std.simd.u32x8.store(low | high * std.simd.u32x8.splat(65536u32), mut bytes, 0)
+    std.simd.u32x8.store(eight_of(a, at) | eight_of(b, at) * std.simd.u32x8.splat(65536u32), mut bytes, 0)
     std.simd.i16x16.load(bytes, 0)
 }
 
@@ -90,15 +86,22 @@ priv fn pack_any(data: [u8], w: Weights, k0: u64, n: u64, j0: u64, mut out: [i16
     }
 }
 
+/// Numbers in one unpacked panel of `n` inputs, by pairs or by fours.
+@inline
+priv fn panel_size(n: u64, fours: bool) -> u64 { if fours { (n + 3) / 4 * 32 + 32 } else { (n + 1) / 2 * 32 } }
+
 /// Numbers in the unpacked form of these weights.
-pub fn Weights.room(w: Weights) -> u64 { (w.rows + 1) / 2 * 2 * ((w.cols + NR - 1) / NR * NR) }
+pub fn Weights.room(w: Weights) -> u64 {
+    let rest = w.rows % KC
+    (w.rows / KC * panel_size(KC, w.fours) + if rest > 0 { panel_size(rest, w.fours) } else { 0 }) * ((w.cols + NR - 1) / NR)
+}
 
 /// All blocks of the weights unpacked, in the order `multiply` takes them, for weights used by many threads or many
 /// times in a row.
 pub fn Weights.unpack(w: Weights, data: [u8], mut out: [i16]) needs { std.tasks.Tasks } {
-    let wide = (w.cols + NR - 1) / NR * NR
+    let count = (w.cols + NR - 1) / NR
     let size = w.room()
-    std.tasks.par_for_chunks_mut(mut out[0..size], KC * wide) { i, mut block => pack_block(data, w, i * KC, std.num.min(KC, w.rows - i * KC), 0, wide / NR, mut block) }
+    std.tasks.par_for_chunks_mut(mut out[0..size], panel_size(KC, w.fours) * count) { i, mut block => pack_block(data, w, i * KC, std.num.min(KC, w.rows - i * KC), 0, count, mut block) }
 }
 
 pub fn Weights.unpacked(w: Weights, data: [u8]) -> Vec<i16> needs { std.tasks.Tasks } {
@@ -109,7 +112,8 @@ pub fn Weights.unpacked(w: Weights, data: [u8]) -> Vec<i16> needs { std.tasks.Ta
 
 /// `count` panels from column `j0` on.
 priv fn pack_block(data: [u8], w: Weights, k0: u64, n: u64, j0: u64, count: u64, mut out: [i16]) {
-    let size = (n + 1) / 2 * 32
+    let size = panel_size(n, w.fours)
+    if w.fours { for c in 0..count { pack_fours(data, w, k0, n, j0 + c * NR, mut out[c * size..(c + 1) * size]) }; return }
     let c: u64 = 0
     while c < count {
         let j = j0 + c * NR
@@ -124,37 +128,51 @@ priv fn pack_block(data: [u8], w: Weights, k0: u64, n: u64, j0: u64, count: u64,
 @overflow(wrap)
 pub fn multiply(a: [i16], stride: u64, rows: u64, data: [u8], w: Weights, ready: [i16], mut out: [i32]) {
     assert stride % 2 == 0 && stride >= w.rows && a.len() >= rows * stride && out.len() >= rows * w.cols
-    let room = if ready.len() == 0 { KC * std.num.min(NC, w.cols + NR) } else { 0 }
+    let fours = w.fours
+    let all = (w.cols + NR - 1) / NR
+    let room = if ready.len() == 0 { panel_size(KC, fours) * std.num.min(NC / NR, all) } else { 0 }
     let block = Vec.filled<i16>(room, 0i16)
     let inputs: [i16; 6144] = [0i16; 6144]
     let part: [i32; 96] = [0i32; 96]
-    let wide = (w.cols + NR - 1) / NR * NR
+    let off: [Off; 6] = [Off { low: 0u32, less: 0u32 }; 6]
     let k0: u64 = 0
     while k0 < w.rows {
         let n = std.num.min(KC, w.rows - k0)
         let pairs = (n + 1) / 2
+        let rounds = (n + 3) / 4
+        let size = panel_size(n, fours)
         let j0: u64 = 0
         while j0 < w.cols {
             let m = std.num.min(NC, w.cols - j0)
             let count = (m + NR - 1) / NR
             if ready.len() == 0 { pack_block(data, w, k0, n, j0, count, mut block.view_of_mut()) }
-            let columns: [i16] = if ready.len() == 0 { block } else { ready[k0 * wide + j0 * pairs * 2..] }
+            let columns: [i16] = if ready.len() == 0 { block } else { ready[k0 / KC * panel_size(KC, fours) * all + j0 / NR * size..] }
             // A single row, as the text network has them, takes four panels at a time instead.
             let r: u64 = 0
             if rows == 1 && count % 4 == 0 && j0 + m == j0 + count * NR {
-                repeat_pairs(a[k0..k0 + pairs * 2], 0, 16, mut inputs)
+                if fours { off[0] = repeat_fours(a[k0..k0 + n], w.zero, 0, 1, mut inputs) } else { repeat_pairs(a[k0..k0 + pairs * 2], 0, 16, mut inputs) }
                 let c: u64 = 0
-                while c < count { line(inputs, columns[c * pairs * 32..(c + 4) * pairs * 32], pairs, mut out[j0 + c * NR..j0 + c * NR + 64], k0 > 0); c = c + 4 }
+                while c < count {
+                    let four = columns[c * size..(c + 4) * size]
+                    let j = j0 + c * NR
+                    if fours { line_fours(inputs, four, rounds, off[0], mut out[j..j + 64], k0 > 0) } else { line(inputs, four, pairs, mut out[j..j + 64], k0 > 0) }
+                    c = c + 4
+                }
                 r = 1
             }
             while r < rows {
                 let h = std.num.min(6, rows - r)
-                for i in 0u64..6 { if i < h { repeat_pairs(a[(r + i) * stride + k0..(r + i) * stride + k0 + pairs * 2], i, 96, mut inputs) } }
+                for i in 0..h {
+                    let from = (r + i) * stride + k0
+                    if fours { off[i] = repeat_fours(a[from..from + n], w.zero, i, 6, mut inputs) } else { repeat_pairs(a[from..from + pairs * 2], i, 96, mut inputs) }
+                }
                 for c in 0..count {
                     let j = j0 + c * NR
-                    let panel = columns[c * pairs * 32..(c + 1) * pairs * 32]
-                    if h == 6 && j + NR <= w.cols { six(inputs, panel, pairs, mut out[r * w.cols + j..], w.cols, k0 > 0) } else {
-                        six(inputs, panel, pairs, mut part, NR, false)
+                    let panel = columns[c * size..(c + 1) * size]
+                    if h == 6 && j + NR <= w.cols {
+                        if fours { six_fours(inputs, panel, rounds, off, mut out[r * w.cols + j..], w.cols, k0 > 0) } else { six(inputs, panel, pairs, mut out[r * w.cols + j..], w.cols, k0 > 0) }
+                    } else {
+                        if fours { six_fours(inputs, panel, rounds, off, mut part, NR, false) } else { six(inputs, panel, pairs, mut part, NR, false) }
                         for i in 0..h { for x in 0..std.num.min(NR, w.cols - j) {
                             let at = (r + i) * w.cols + j + x
                             out[at] = if k0 > 0 { out[at] + part[i * NR + x] } else { part[i * NR + x] }

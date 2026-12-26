@@ -3,6 +3,6 @@ Package {
     name: "recognizer"
     version: "0.1.0"
     entry: "recognizer.main"
-    ffi: Ffi { symbols: ["execv", "poll", "read", "setenv", "statvfs"] }
+    ffi: Ffi { symbols: ["poll", "statvfs", "sysctlbyname", "GetDiskFreeSpaceExW", "IsProcessorFeaturePresent", "GlobalMemoryStatusEx", "GetStdHandle", "PeekNamedPipe", "GetCurrentProcess", "CreateJobObjectW", "SetInformationJobObject", "AssignProcessToJobObject"] }
     deps: [Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }, Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
 }

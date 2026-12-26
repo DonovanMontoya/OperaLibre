@@ -27,7 +27,7 @@ priv fn signed_weights(g: Graph, file: [u8], inputs: Vec<str>, at: u64, scale_at
     let t = g.tensors[i]
     if t.kind != Kind.Signed || t.dims.len() != 3 || t.dims[0] != 1 || t.dims[2] != size * 4 || t.size != t.count()? || zero.whole != 0 || !(scale.number > 0.0f32) { fail damaged() }
     let moved = moved_up(file[t.at..t.at + t.size])
-    let w = Weights { at: 0, rows: t.dims[1], cols: size * 4, zero: 128, scale: scale.number, turned: false }
+    let w = Weights { at: 0, rows: t.dims[1], cols: size * 4, zero: 128, scale: scale.number, turned: false, fours: g.fours }
     (w, w.unpacked(moved.view_of()))
 }
 
@@ -38,7 +38,7 @@ priv fn joiner_step(j: Graph, file: [u8], node: str, bias: str) -> (Linear, Vec<
     if !j.is_signed(node) { let l = step(j, file, node, bias)?; let ready = l.w.unpacked(file); return (move l, move ready) }
     let w = j.step_of(node, .Signed)?
     let moved = moved_up(file[w.at..w.at + w.rows * w.cols])
-    let here = Weights { at: 0, rows: w.rows, cols: w.cols, zero: w.zero, scale: w.scale, turned: w.turned }
+    let here = Weights { at: 0, rows: w.rows, cols: w.cols, zero: w.zero, scale: w.scale, turned: w.turned, fours: w.fours }
     (Linear { w: here, bias: offsets(j, file, bias, w.cols)? }, here.unpacked(moved.view_of()))
 }
 

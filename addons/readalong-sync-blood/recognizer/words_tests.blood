@@ -120,7 +120,7 @@ test "a damaged model file is refused, never followed" {
     for _ in 0..2000 {
         let bad = good.clone()
         for _ in 0..3 { let at = next_byte(mut seed).to_u64() % bad.len(); bad[at] = next_byte(mut seed) }
-        let g = try read_graph(bad.view_of())
+        let g = try read_graph(bad.view_of(), false)
         if g is .Ok(x) { for t in x.tensors { let _ = try t.floats(bad.view_of()) } }
     }
 }

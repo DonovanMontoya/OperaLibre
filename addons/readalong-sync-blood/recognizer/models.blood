@@ -46,10 +46,16 @@ pub fn late_of(id: str) -> f64 { if id == ACCURATE { 0.08f64 } else { 0.0f64 } }
 /// What follows `first` in `text`, when it begins with it.
 pub fn after(text: str, first: str) -> Option<str> { if text.starts_with(first) { .Some(text[first.len()..].clone()) } else { .None } }
 
+/// The folder a file lies in, if it has one. Windows writes `\\` where others write `/`.
+pub fn folder_of(path: str) -> Option<str> {
+    let plain = if std.os.windows() { path.replace("\\", "/") } else { path.clone() }
+    try { .Some(std.path.parent(plain)?.clone()) } catch { _ => .None }
+}
+
 /// The folder this program lies in.
 pub fn own_folder() -> str needs { std.sys.Process } {
     let me: Option<str> = try std.sys.Process.self_path()
-    if me is .Some(p) { (std.path.parent(p) ?? "/").clone() } else { "." }
+    if me is .Some(p) { folder_of(p) ?? "/" } else { "." }
 }
 
 priv fn setting(name: str) -> Option<str> needs { std.sys.Env } {
@@ -57,10 +63,13 @@ priv fn setting(name: str) -> Option<str> needs { std.sys.Env } {
     .None
 }
 
+priv fn home_folder() -> str needs { std.sys.Env } { (if std.os.windows() { setting("USERPROFILE") } else { setting("HOME") }) ?? "/" }
+
 /// Where the larger model and the speed measurement are kept, outside the add-on so that an update keeps them.
 pub fn cache_folder() -> str needs { std.sys.Env } {
     if setting("OPERALIBRE_READALONG_MODELS") is .Some(p) { return p }
-    let home = setting("HOME") ?? "/"
+    let home = home_folder()
+    if std.os.windows() { return "${setting("LOCALAPPDATA") ?? "$home/AppData/Local"}/OperaLibre/readalong-models" }
     if std.os.macos() { return "$home/Library/Application Support/OperaLibre/readalong-models" }
     "${setting("XDG_DATA_HOME") ?? "$home/.local/share"}/operalibre/readalong-models"
 }
@@ -105,8 +114,8 @@ pub fn find_whisper(id: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std
     for k in ["tiny", "tiny.en", "base", "base.en", "small", "small.en"] { if id == k { known = true } }
     if !known { fail wrong("Unknown Whisper model: $id") }
     let own = own_folder()
-    let home = setting("HOME") ?? "/"
-    let theirs = if std.os.macos() { "$home/Library/Application Support/echogarden" } else { "$home/.local/share/echogarden" }
+    let home = home_folder()
+    let theirs = if std.os.windows() { "${setting("LOCALAPPDATA") ?? "$home/AppData/Local"}/echogarden" } else if std.os.macos() { "$home/Library/Application Support/echogarden" } else { "$home/.local/share/echogarden" }
     for p in ["$own/models/ggml-$id.bin", "$own/../models/ggml-$id.bin", "${cache_folder()}/ggml-$id.bin", "${cache_folder()}/$WHISPER_ID$id/ggml-$id.bin", "$theirs/packages/whisper.cpp-$id-20240405/ggml-$id.bin"] {
         let s: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(p))
         if s is .Some(_) { return .Some(p.clone()) }
@@ -157,11 +166,11 @@ pub fn Model.words(m: Model, file: [u8], samples: [f32], rate: u64, kept: Kept) 
     words_of(m.decoder.write(rows.view_of()), m.pieces, m.hundredths)
 }
 
-/// Joins the three files of a model.
-pub fn Model.join(ef: [u8], df: [u8], jf: [u8], tokens: str) -> Model needs { std.tasks.Tasks } fails { Wrong } {
-    let e = read_graph(ef)?
+/// Joins the three files of a model. `fours` says how its weights will be multiplied.
+pub fn Model.join(fours: bool, ef: [u8], df: [u8], jf: [u8], tokens: str) -> Model needs { std.tasks.Tasks } fails { Wrong } {
+    let e = read_graph(ef, fours)?
     let encoder = Encoder.read(e, ef)?
-    let decoder = Decoder.read(read_graph(df)?, df, read_graph(jf)?, jf, encoder.width, e)?
+    let decoder = Decoder.read(read_graph(df, fours)?, df, read_graph(jf, fours)?, jf, encoder.width, e)?
     let pieces = read_pieces(tokens, decoder.pieces)?
     let bands = encoder.bands
     let hundredths = decoder.shorter

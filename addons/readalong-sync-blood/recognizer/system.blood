@@ -1,0 +1,191 @@
+/// What differs between Linux, macOS and Windows. Where a system has nothing of the kind, that is said here.
+namespace recognizer
+
+/// `struct statvfs` on 64-bit Linux.
+@repr(C)
+pub struct VolumeStat { bsize: u64, frsize: u64, blocks: u64, bfree: u64, bavail: u64, files: u64, ffree: u64, favail: u64, fsid: u64, flag: u64, namemax: u64, a: u64, b: u64, c: u64 }
+/// `struct statvfs` on macOS, which counts in 32 bits.
+@repr(C)
+pub struct MacVolumeStat { bsize: u64, frsize: u64, blocks: u32, bfree: u32, bavail: u32, files: u32, ffree: u32, favail: u32, fsid: u64, flag: u64, namemax: u64 }
+/// `MEMORYSTATUSEX`.
+@repr(C)
+pub struct WinMemory { size: u32, load: u32, all: u64, free: u64, more: [u64; 5] }
+/// `JOBOBJECT_EXTENDED_LIMIT_INFORMATION`, 144 bytes.
+@repr(C)
+pub struct WinJob { process_time: u64, job_time: u64, flags: u32, least: u64, most: u64, processes: u32, processors: u64, priority: u32, schedule: u32, more: [u64; 10] }
+
+pub shareable extern service Host {
+    @target(os: "linux", os: "macos") fn poll(mut waits: [u64], milliseconds: i32) -> i32 fails { std.os.Errno } = "poll"
+    @target(os: "linux") fn statvfs(path: std.ffi.CStr, mut out: VolumeStat) -> i32 fails { std.os.Errno } = "statvfs"
+    @target(os: "macos") fn mac_statvfs(path: std.ffi.CStr, mut out: MacVolumeStat) -> i32 fails { std.os.Errno } = "statvfs"
+    @target(os: "macos") fn sysctlbyname(name: std.ffi.CStr, @ptr mut out: [u8], mut size: u64, new: u64, len: u64) -> i32 = "sysctlbyname"
+    @target(os: "windows") fn GetDiskFreeSpaceExW(@ptr path: [u16], mut free: u64, mut all: u64, mut left: u64) -> i32 = "GetDiskFreeSpaceExW"
+    @target(os: "windows") fn IsProcessorFeaturePresent(what: u32) -> i32 = "IsProcessorFeaturePresent"
+    @target(os: "windows") fn GlobalMemoryStatusEx(mut out: WinMemory) -> i32 = "GlobalMemoryStatusEx"
+    @target(os: "windows") fn GetStdHandle(which: u32) -> u64 = "GetStdHandle"
+    @target(os: "windows") fn PeekNamedPipe(pipe: u64, into: u64, size: u32, got: u64, mut there: u32, left: u64) -> i32 = "PeekNamedPipe"
+    @target(os: "windows") fn GetCurrentProcess() -> u64 = "GetCurrentProcess"
+    @target(os: "windows") fn CreateJobObjectW(rights: u64, name: u64) -> u64 = "CreateJobObjectW"
+    @target(os: "windows") fn SetInformationJobObject(job: u64, what: i32, mut limits: WinJob, size: u32) -> i32 = "SetInformationJobObject"
+    @target(os: "windows") fn AssignProcessToJobObject(job: u64, process: u64) -> i32 = "AssignProcessToJobObject"
+}
+
+priv const LIMIT: str = "BLOOD_THREADS"
+/// Set for the program that was started once more, so that it does not do the same.
+priv const AGAIN: str = "OPERALIBRE_RECOGNIZER_AGAIN"
+
+/// Where the package has a second build of this program beside it, for processors that can do more: AVX2 on x64, which halves the
+/// time, or the dot product of bytes on ARM.
+priv const QUICK: str = "recognizer-quick"
+
+/// Whether this processor can run that: all of what compilers call `x86-64-v3`, or `armv8.2-a+dotprod+lse`.
+priv fn is_quick() -> bool needs { Host, std.sys.Fs } {
+    if std.os.target() is .Windows { return Host.IsProcessorFeaturePresent(40) != 0 }
+    if std.os.target() is .Linux {
+        let arm = std.os.host_cpu() is .Aarch64
+        let needed: Vec<str> = if arm { ["asimddp", "asimdrdm", "atomics", "crc32"] } else { ["avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "abm"] }
+        for line in text_at("/proc/cpuinfo").split("\n") { if after(line, if arm { "Features" } else { "flags" }) is .Some(rest) {
+            let has = rest.split(" ")
+            return for f in needed { if !has.contains(f) { break false } } else { true }
+        } }
+    }
+    false
+}
+
+/// Whether weights are multiplied by fours (`fours.blood`): on ARM, where the processor has the instruction for it. Every Mac
+/// with ARM has. Without it this would take a fifth longer than by pairs.
+pub fn by_fours() -> bool needs { Host, std.sys.Fs } { std.os.host_cpu() is .Aarch64 && (std.os.target() is .MacOs || is_quick()) }
+
+/// From here on, whatever this program starts ends with it on Windows, also when the server ends it. A job does that: only this
+/// program holds it, so it closes with the program and takes along all that is in it.
+priv fn end_together() needs { Host } {
+    if std.os.target() is .Windows {
+        let job = Host.CreateJobObjectW(0, 0)
+        // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, in the information of kind 9.
+        let limits = WinJob { process_time: 0, job_time: 0, flags: 0x2000, least: 0, most: 0, processes: 0, processors: 0, priority: 0, schedule: 0, more: [0; 10] }
+        if job != 0 && Host.SetInformationJobObject(job, 9, mut limits, 144) != 0 { let _ = Host.AssignProcessToJobObject(job, Host.GetCurrentProcess()) }
+    }
+}
+
+/// Starts this program once more, with at most `n` threads for its pool, and in the build that suits the processor. Blood's
+/// runtime reads that limit before anything of ours runs, and would take all processors, also those that somebody is
+/// listening with. A limit that somebody set stays. Answers how the other one ended, which only Windows needs, or none when this one is to do the work.
+pub fn again_with(n: u64, args: Vec<str>) -> Option<u8> needs { Host, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.ProcSys } {
+    if std.sys.Env.var(AGAIN) is .Some(_) { return .None }
+    let limited = (std.sys.Env.var(LIMIT) ?? "") != ""
+    let .Ok(me) = (try std.sys.Process.self_path()) else { return .None }
+    let quick = "${own_folder()}/${program(QUICK)}"
+    if size_at(quick) is .Some(_) && is_quick() { me = quick } else if limited { return .None }
+    let more: Vec<(str, str)> = [(AGAIN, "1")]
+    if !limited { more.push((LIMIT, "$n")) }
+    if !std.os.windows() {
+        let all = std.sys.Env.vars_bytes()
+        for m in more {
+            let (key, value) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+            key.push_str(m.0)
+            value.push_str(m.1)
+            all.push(std.sys.EnvEntryBytes { key: move key, value: move value })
+        }
+        let .Ok(env) = (try std.sys.EnvMap.from_entries_in(std.sys.EnvCase.host(), move all)) else { return .None }
+        let line: Vec<str> = [me.clone()]
+        for a in args { line.push(a.clone()) }
+        let _ = try std.sys.exec_replace(me, line, env)
+        return .None
+    }
+    end_together()
+    let c = std.sys.command(me)
+    for a in args { std.sys.arg(mut c, a) }
+    let env: Vec<str> = [std.text.from_utf8_lossy(b) for b in std.os.environ_bytes()]
+    for m in more { env.push("${m.0}=${m.1}") }
+    c.env = .Some(env)
+    let .Ok(child) = move (try std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: false })) else { return .None }
+    match (try std.sys.IoChild.wait(move child)) { .Ok(e) => if e is .Code { code } { .Some(code) } else { .Some(1) }, .Err(_) => .Some(1) }
+}
+
+/// The machine's memory in bytes, where it says.
+pub fn all_memory() -> Option<u64> needs { Host, std.sys.Fs } {
+    if std.os.target() is .Windows {
+        let m = WinMemory { size: 64, load: 0, all: 0, free: 0, more: [0; 5] }
+        return if Host.GlobalMemoryStatusEx(mut m) != 0 { .Some(m.all) } else { .None }
+    }
+    if std.os.target() is .MacOs {
+        let bytes: [u8; 8] = [0; 8]
+        let size: u64 = 8
+        if Host.sysctlbyname(c"hw.memsize", mut bytes[..], mut size, 0, 0) != 0 { return .None }
+        let n: u64 = 0
+        for i in 0u64..8 { n = n | (bytes[i].to_u64() << (i * 8)) }
+        return .Some(n)
+    }
+    if number_after(text_at("/proc/meminfo"), "MemTotal:") is .Some(kb) { .Some(kb * 1024) } else { .None }
+}
+
+/// What kind of processor this is. A measured speed is only good for the same one.
+pub fn processor_name() -> str needs { Host, std.sys.Fs, std.sys.Env } {
+    if std.os.target() is .Windows { return std.sys.Env.var("PROCESSOR_IDENTIFIER") ?? "" }
+    if std.os.target() is .MacOs {
+        let bytes: [u8; 256] = [0; 256]
+        let size: u64 = 256
+        if Host.sysctlbyname(c"machdep.cpu.brand_string", mut bytes[..], mut size, 0, 0) != 0 { return "" }
+        let end: u64 = 0
+        while end < 256 && bytes[end] != 0 { end += 1 }
+        return std.text.from_utf8_lossy(bytes[..end])
+    }
+    for line in text_at("/proc/cpuinfo").split("\n") {
+        // Processors on ARM have numbers for names.
+        for kind in ["model name", "CPU part"] { if after(line, kind) is .Some(rest) { return (rest.trim().strip_prefix(": ") ?? rest).trim().clone() } }
+    }
+    ""
+}
+
+/// Bytes this user may still write beside `path`.
+pub fn free_space(path: str) -> Option<u64> needs { Host } {
+    if std.os.target() is .Windows {
+        let wide = std.utf16.utf8_to_utf16(path)
+        wide.push(0)
+        let (free, all, left) = (0u64, 0u64, 0u64)
+        return if Host.GetDiskFreeSpaceExW(wide[..], mut free, mut all, mut left) != 0 { .Some(free) } else { .None }
+    }
+    if std.os.target() is .MacOs {
+        let s = MacVolumeStat { bsize: 0, frsize: 0, blocks: 0, bfree: 0, bavail: 0, files: 0, ffree: 0, favail: 0, fsid: 0, flag: 0, namemax: 0 }
+        return try { provide { std.mem.Arena } { let _ = Host.mac_statvfs(std.ffi.CStr.from_str(path)?, mut s)? }; .Some(s.bavail.to_u64() * s.frsize) } catch { _ => .None }
+    }
+    if std.os.target() is .Linux {
+        let s = VolumeStat { bsize: 0, frsize: 0, blocks: 0, bfree: 0, bavail: 0, files: 0, ffree: 0, favail: 0, fsid: 0, flag: 0, namemax: 0, a: 0, b: 0, c: 0 }
+        return try { provide { std.mem.Arena } { let _ = Host.statvfs(std.ffi.CStr.from_str(path)?, mut s)? }; .Some(s.bavail * s.frsize) } catch { _ => .None }
+    }
+    .None
+}
+
+/// Whether something can be read from the standard input within `seconds`, or it has ended.
+pub fn hears_within(seconds: f64) -> bool needs { Host, std.sys.Clock } {
+    let limit = std.num.min((seconds * 1000.0f64).to_u64(), 2147483647u64)
+    if std.os.target() is .Windows {
+        // A pipe there cannot be waited for with a limit, only looked into. When that fails it has ended, or is no pipe.
+        let pipe = Host.GetStdHandle(4294967286u32)
+        let began = std.sys.Clock.now()
+        loop {
+            let there: u32 = 0
+            if Host.PeekNamedPipe(pipe, 0, 0, 0, mut there, 0) == 0 || there > 0 { return true }
+            if std.sys.Clock.now() - began >= limit * 1000000 { return false }
+            std.sys.Clock.sleep(std.time.millis(10))
+        }
+    }
+    if std.os.target() is .Linux | .MacOs {
+        loop {
+            // POLLIN on descriptor 0: that in the low half, the events above it.
+            let waits: [u64; 1] = [1u64 << 32]
+            let ready = try { Host.poll(mut waits, limit.to_i32())? } catch { std.os.Errno { code } => if code == std.os.EINTR { -1i32 } else { 0i32 } }
+            if ready >= 0 { return ready > 0 }
+        }
+    }
+    true
+}
+
+/// The system's own `tar`. Windows has one that reads names like `C:\model`; Git brings another and puts it first, which takes
+/// `C:` for another computer.
+pub fn unpacker() -> str needs { std.sys.Env } {
+    if std.os.windows() { "${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32\\tar.exe" } else { "tar" }
+}
+
+/// A program's file name here.
+pub fn program(name: str) -> str { if std.os.windows() { "$name.exe" } else { name.clone() } }

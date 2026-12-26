@@ -16,6 +16,7 @@ servers need no change. `addon-shim.mjs` is for an add-on that keeps Node: shipp
 | `ggml.blood`, `whisper.blood` | reads whisper.cpp's model files; Whisper's encoder and decoder |
 | `listener.blood` | what echogarden does around Whisper: silence, choosing pieces, times, words |
 | `kernel.blood` | the matrix products, 8-bit and 32-bit |
+| `fours.blood` | the 8-bit product for ARM, which has an instruction for bytes |
 | `vector.blood` | rounding, normalising, softmax and the curved functions |
 | `words.blood`, `wave.blood` | cutting, words, timeline JSON; WAV and resampling |
 | `script.blood`, `language.blood` | the text: words, sentences, numbers as they are read, its language |
@@ -149,6 +150,11 @@ add-on does. Addresses, sizes and SHA-256 are the ones in `recognize.mjs`, in `m
 `tools/package_addon.py` makes it, without Node: the program, ffmpeg with its licence, the small model, notices, `ADDON.json`. It fails when the packaged
 program cannot start or cannot hear. The same files give the same archive, byte for byte. The program needs glibc 2.34 (Debian 12, Ubuntu 22.04).
 
+For Linux and Windows the package holds two builds: `recognizer`, made with `BLOOD_CPU=generic`, runs everywhere and starts `recognizer-quick`
+beside it where the processor has AVX2 or, on ARM, the dot product of bytes. Every Mac has them and needs that one only. Everything but
+`recognizer-quick` for Linux on x64 is translated there (`blood build recognizer --release --emit ir --target ...`) and linked on the system itself by
+`script/ci/link_blood.py FOLDER OUT --two-steps`. Without that option the build for older PCs works, but needs longer than the speech lasts.
+
 ## Whisper
 echogarden 3.4.0 runs Whisper with whisper.cpp and its GGML files, not with ONNX. Those files are read where echogarden put them
 (`~/.local/share/echogarden/packages`), or from the models folder as `ggml-<id>.bin`; nothing is written there. Kept as they are,
@@ -171,6 +177,10 @@ the reference does, down to the order of its sums. What that took, none of it do
 One difference is kept. The reference's text network multiplies with an instruction that clips sums at 16 bits on
 processors without VNNI. This program gives the exact sum. `tools/lstm_overflow.py` shows it.
 
+Without AVX2 there is no instruction that multiplies and adds in one step, and asking C's library for it, number by number, took
+three times as long, on a truly old processor surely more. `script/ci/link_blood.py` lets that build take two steps, so it rounds in its own way. Of
+4,765 words 18 are others and 374 have another time, and it hears as many of the 4,632 known ones rightly (4,419).
+
 ## Speed
 - Pieces of 30 s are heard side by side, a thread for each. Sharing out every step of one piece cost a seventh of the time in waiting.
   So more threads need more memory, about 50 MB each.
@@ -179,6 +189,8 @@ processors without VNNI. This program gives the exact sum. `tools/lstm_overflow.
 - Weights stay in the mapped file and are unpacked one matrix at a time into a buffer all threads share.
 - LLVM 19 takes `sum + madd(a, b)` apart and loses the one instruction for it. The small arrays in `six` and `line`
   prevent that. After any change there: `objdump -d` must show 12 `vpmaddwd` in `six` and no `vpmovsxwd`.
+- ARM multiplies bytes in fours instead (`fours.blood`). There every sum of `six_fours` needs a name of its own: with small
+  arrays its loop has 73 instructions, with names 41, 24 of them `udot`.
 - In a hot loop, cut out what one round reads and index into that. A check on every load made the program half as fast.
 - `blood check` accepts code that the build refuses (a struct holding a slice, kept in a `Vec`): build before trusting it.
 
@@ -232,7 +244,9 @@ that is linked with `libcuda`.
 - `bench.py`: time and memory beside echogarden, in turns.
 - `verify_align.py`: the form of the answers, and everything that can be wrong with sound, text and arguments.
 - `compare_whisper.py`: Whisper and the language beside echogarden's own answers (`ref_echogarden.sh`), word by word.
-- `verify_server.py SERVER ADDON_FOLDER [PACKAGES]`: a book synced by a real server, Blood or Rust, with an installed add-on.
+- `verify_server.py SERVER ADDON_FOLDER [PACKAGES]`: a book synced by a real server, Blood or Rust, with an installed add-on. `BOOK=` takes a real one,
+  and `compare_maps.py` compares two of its maps, with Whisper as the judge where they are apart. `MADE=` keeps the book for a system whose ffmpeg cannot speak.
+- `verify_elsewhere.py`: the program on another system beside its answers on Linux x64, and how it behaves for a server. CI runs it on all five.
 - `verify_whisper.py`: damaged models, sound without speech, being stopped.
 - `whisper_tap.mjs` and `judge whisper`: scores and attention, number by number, beside whisper.cpp's.
 - `verify_fetch.py`: fetching from a made-up github.com and huggingface.co, and everything a server, a disk or a signal can do to it.

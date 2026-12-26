@@ -49,8 +49,8 @@ pub fn Shelf.clear(mut s: Shelf) needs { std.sys.Fs } { for f in s.files { let _
 /// Leaves the words of a sound beside its file. Only where the answer goes to the same folder: that is how a server does
 /// it, and nobody else's folder gets files it did not ask for. Not being able to is no failure.
 pub fn Shelf.remember(mut s: Shelf, audio: str, output: str, sound: [f32], piece_seconds: u64, pieces: Vec<Vec<Word>>) needs { std.sys.Fs, std.sys.Process } {
-    let folder = std.path.parent(audio) ?? "."
-    if !s.on || (std.path.parent(output) ?? ".") != folder { return }
+    let folder = folder_of(audio) ?? "."
+    if !s.on || (folder_of(output) ?? ".") != folder { return }
     let bytes = plain_bytes(sound)
     let tenths = std.text.with_capacity(sound.len() / TENTH * 16)
     for i in 0..sound.len() / TENTH { std.text.push_hex_u64(mut tenths, tenth_at(bytes.view_of(), i * TENTH), 16) }
@@ -65,7 +65,7 @@ pub fn Shelf.remember(mut s: Shelf, audio: str, output: str, sound: [f32], piece
 
 /// The words of `sound`, when all of it was heard a moment ago, and `.None` otherwise.
 pub fn heard_lately(audio: str, sound: [f32], piece_seconds: u64) -> Option<Vec<Word>> needs { std.sys.Fs } {
-    let folder = std.path.parent(audio) ?? "."
+    let folder = folder_of(audio) ?? "."
     let old: Vec<Lately> = []
     for e in std.sys.Fs.list(folder) ?? [] {
         if !e.name.starts_with(MARK) || e.name.ends_with(".part") { continue }
