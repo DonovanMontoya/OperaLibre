@@ -576,6 +576,8 @@ jobs:
           repository: TortugaPower/BookPlayer
           ref: 154895b90b5b3612b77972923bd1d22fde49fffa
           path: .bookplayer-contract
+          sparse-checkout: /BookPlayer/AudiobookShelf/
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - name: Test BookPlayer Foundation URLs and response decoding over HTTP
