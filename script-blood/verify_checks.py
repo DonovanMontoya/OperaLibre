@@ -123,7 +123,7 @@ def history():
         same += out[0].read_text() == out[1].read_text(); picked.add(out[0].read_text())
     note("select, for what was merged", same == len(commits) and len(picked) > 2, f"{same} of {len(commits)} the same, {len(picked)} different answers")
     out = work / "c.txt"; subprocess.run([TOOLS, "select"], env={**os.environ, "GITHUB_EVENT_NAME": "push", "GITHUB_OUTPUT": str(out)}, check=True)
-    note("select, on main", out.read_text().count("=true") == 10 and "metadata_only=false" in out.read_text())
+    note("select, on main", out.read_text().count("=true") == len(select_checks.CHECKS) and "metadata_only=false" in out.read_text())
     # The rules on old trees: each has other files and, before a rule was there, breaks it.
     same, found = 0, 0; trees = commits[::8] + git("log", "--first-parent", "--format=%H", "--skip=60", "-240", MAIN).split()[::60]
     for commit in trees:

@@ -1,14 +1,14 @@
 /// Which checks a pull request needs. What nobody thought about here runs all of them, and so does `main`.
 namespace tools
 
-pub const CHECKS: [str; 10] = ["android", "apple", "bookplayer", "carplay", "formal", "launcher", "playback", "server", "server_windows", "web"]
+pub const CHECKS: [str; 12] = ["android", "apple", "bookplayer", "carplay", "formal", "launcher", "mac_host", "playback", "server", "server_windows", "web", "web_lifecycle"]
 priv const PLAIN: [str; 6] = ["README.md", "CHANGELOG.md", "AGENTS.md", "CONTRIBUTING.md", "LICENSE.md", "REVIEW.md"]
 /// The code that the model in `verification/` describes.
 priv const MODELLED: [str; 7] = ["apps/server/src/progress.rs", "apps/server/src/storage.rs", "apps/web/src/reliability.ts", "apps/web/src/useLibrary.ts", "apps/web/src/usePlaybackRestore.ts", "apps/web/src/useProgressSync.ts", "apps/web/src/usePlaybackControls.ts"]
 /// Where a change needs no more than these, the first that fits.
 priv const NEEDS: [(str, str); 11] = [
     ("docs/", ""), ("verification/", "formal"), ("apps/server/", "server server_windows playback bookplayer web"), ("apps/launcher/", "launcher web"), ("apps/web/ios/", "apple carplay web"),
-    ("apps/web/android/", "android web"), ("apps/web/", "web playback android"), ("apps/macos/", "apple"), ("com-operalibre-site/", ""), ("addons/readalong-sync/", ""), ("share-broker/", "web server"),
+    ("apps/web/android/", "android web"), ("apps/web/", "web web_lifecycle playback android"), ("apps/macos/", "apple mac_host"), ("com-operalibre-site/", ""), ("addons/readalong-sync/", ""), ("share-broker/", "web server"),
 ]
 
 pub fn select(paths: Vec<str>) -> Set<str> {
@@ -16,7 +16,7 @@ pub fn select(paths: Vec<str>) -> Set<str> {
     for p in paths {
         if (for f in PLAIN { if f == p { break true } } else { false }) { continue }
         if (for f in MODELLED { if f == p { break true } } else { false }) { out.insert("formal") }
-        if p == "Package.swift" || p == "Package.resolved" { out.insert("apple"); continue }
+        if p == "Package.swift" || p == "Package.resolved" { out.insert("apple"); out.insert("mac_host"); continue }
         let known = for n in NEEDS { if p.starts_with(n.0) { for c in n.1.split(" ") { if c != "" { out.insert(c.clone()) } }; break true } } else { false }
         if !known { let all: Set<str> = Set.new(); for c in CHECKS { all.insert(c.clone()) }; return all }
     }
