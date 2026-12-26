@@ -221,13 +221,14 @@ impl FragmentedAudio {
         let run = self.run(first);
         let uniform = std::ptr::eq(run, self.run(end - 1));
         let mut table = Vec::with_capacity((end - first) * 8);
-        for sample in first..end {
+        let sizes = &audio.sizes[first..end];
+        for (sample, size) in (first..).zip(sizes) {
             if !uniform {
                 table.extend_from_slice(&self.run(sample).delta.to_be_bytes());
             }
-            table.extend_from_slice(&u32::from(audio.sizes[sample]).to_be_bytes());
+            table.extend_from_slice(&u32::from(*size).to_be_bytes());
         }
-        let payload: u32 = audio.sizes[first..end].iter().map(|n| u32::from(*n)).sum();
+        let payload: u32 = sizes.iter().map(|n| u32::from(*n)).sum();
         let sequence = full_atom(b"mfhd", 0, 0, &[&(fragment as u32 + 1).to_be_bytes()])?;
         // Offsets count from this `moof`; the packet duration is the default.
         let track = full_atom(
