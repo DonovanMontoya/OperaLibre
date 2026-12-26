@@ -358,17 +358,24 @@ impl ProgressStore {
     pub(crate) async fn summaries_for_users(
         &self,
         user_ids: &HashSet<String>,
+        book_id: Option<&str>,
     ) -> Result<HashMap<String, Progress>, ApiError> {
         if user_ids.is_empty() {
             return Ok(HashMap::new());
         }
         let user_ids: Vec<String> = user_ids.iter().cloned().collect();
+        let book_id = book_id.map(str::to_owned);
         self.db
             .read(move |connection| {
                 let mut found = HashMap::new();
-                let mut statement = connection.prepare_cached(PROGRESS_SUMMARIES)?;
+                let mut statement = if book_id.is_some() {
+                    connection.prepare_cached(&format!("{PROGRESS_SUMMARIES} AND book_id = ?2"))?
+                } else {
+                    connection.prepare_cached(PROGRESS_SUMMARIES)?
+                };
                 for user_id in user_ids {
-                    let rows = statement.query_map(params![user_id], |row| {
+                    let keys = std::iter::once(user_id.as_str()).chain(book_id.as_deref());
+                    let rows = statement.query_map(rusqlite::params_from_iter(keys), |row| {
                         let book_id: String = row.get("book_id")?;
                         Ok((book_id.clone(), progress_from_row(row, book_id)?))
                     })?;
