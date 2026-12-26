@@ -8,6 +8,12 @@ Audiobook server (`apps/server`, Rust), web/Capacitor frontend (`apps/web`, iOS/
 - Never modify live `data/`, `server.config`, or user libraries; use `npm run testenv` or a scratch `OPERALIBRE_SERVER_CONFIG`.
 - Do not push or open PRs unless asked; keep scratch files outside the checkout.
 
+## Sharing compute
+
+- For browser fixture work, use `npm run test:lifecycle:browser -- <spec> --workers=2` during iteration. Run `npm run test:lifecycle` for changes that need the real server or both projects.
+- When agents share a machine, assign one owner per expensive build or suite. Report the revision, local changes, command and result before handing off so others can reuse matching results. Checkpoint findings before long runs.
+- For bulk CI log analysis, reuse a client, cache completed job IDs outside the checkout, and start with one request at a time when memory is tight. Resume missing jobs after an interruption.
+
 ## Checks
 
 - Server/launcher: `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (`--manifest-path apps/server/Cargo.toml`)

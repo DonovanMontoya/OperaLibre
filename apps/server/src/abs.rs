@@ -477,7 +477,7 @@ async fn progress_for_user(
     state: &AppState,
     auth: &AuthUser,
 ) -> Result<Vec<AbsMediaProgress>, ApiError> {
-    let saved = state.progress.list_for_user(&auth.id).await?;
+    let saved = state.progress.summaries_for_user(&auth.id).await?;
     let library = state.library.read().await;
     Ok(library
         .books
