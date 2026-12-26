@@ -832,8 +832,8 @@ pub(crate) async fn enrich_books_with_progress(
         .collect())
 }
 
-/// Audiobookshelf items need only the current reader's progress. Keep all
-/// their editions in scope so a finish outside the page can still carry over.
+/// Audiobookshelf items need only the current reader's progress. Include
+/// linked editions so a finish outside the page can still carry over.
 /// The native catalogue also includes progress from other sharing readers.
 #[derive(Default)]
 pub(crate) struct ReaderProgress {
@@ -855,7 +855,7 @@ impl ReaderProgress {
         state: &AppState,
         auth: &AuthUser,
         sharers: &[(String, String)],
-        book_ids: impl ExactSizeIterator<Item = &'a str>,
+        book_ids: impl ExactSizeIterator<Item = &'a str> + Clone,
     ) -> Result<Self, ApiError> {
         if book_ids.len() == 0 {
             return Ok(Self::default());
@@ -865,8 +865,36 @@ impl ReaderProgress {
             .map(|(id, _)| id.clone())
             .chain(std::iter::once(auth.id.clone()))
             .collect();
-        let saved_progress = state.progress.summaries_for_users(&user_ids).await?;
-        let works = state.works.read().await;
+
+        // A lone edition can use the (user_id, book_id) key. Check every
+        // matching work, as FinishedWorks does, even if a restore linked a
+        // book to more than one work.
+        let mut single = None;
+        if book_ids.len() == 1
+            && let Some(id) = book_ids.clone().next()
+        {
+            let works = state.works.read().await;
+            let linked = works
+                .works
+                .iter()
+                .any(|work| work.book_ids.len() > 1 && work.book_ids.iter().any(|book| book == id));
+            if !linked {
+                single = Some((id, state.works.stamp()));
+            }
+        }
+        // Never hold the works lock across SQL. A link or restore during the
+        // narrow read can introduce a sibling, so retry once without a filter.
+        let (saved_progress, works) = loop {
+            let saved = state
+                .progress
+                .summaries_for_users(&user_ids, single.map(|(id, _)| id))
+                .await?;
+            let works = state.works.read().await;
+            if single.is_none_or(|(_, stamp)| state.works.stamp() == stamp) {
+                break (saved, works);
+            }
+            single = None;
+        };
         let history = state.reading_history.read().await;
         let finished_works = if saved_progress.is_empty() && history.completions.is_empty() {
             FinishedWorks::default()

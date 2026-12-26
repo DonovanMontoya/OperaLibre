@@ -118,6 +118,53 @@ async fn linked_redownload_shows_finished_without_reusing_the_old_playback_posit
 }
 
 #[tokio::test]
+async fn a_single_book_read_rechecks_edition_links_after_a_restore() {
+    let server = TestServer::start(2).await;
+    let owner = server.setup_owner().await;
+    let state = &server.state;
+    let auth = AuthUser::from(&state.users.read().await.users[0]);
+    let mut restored = state.works.read().await.clone();
+    let requested = restored.works[0].book_ids[0].clone();
+    let original = &restored.works[1].book_ids[0];
+    let marked = server
+        .send_json(
+            "PUT",
+            &format!("/api/books/{original}/completion"),
+            &owner,
+            serde_json::json!({"finished": true}),
+        )
+        .await;
+    assert_eq!(marked.status, StatusCode::OK);
+    let book = state.library.read().await.book(&requested).unwrap().clone();
+    let selected = [&book];
+    let load = || ReaderProgress::load(state, &auth, &selected);
+    assert!(load().await.unwrap().for_book(&book).is_none());
+
+    // Pause a lookup at the database gate, then publish a second matching
+    // work without removing the first mapping, as can happen on restore.
+    let gate = state.database.quiesce_state().await;
+    let pending = load();
+    tokio::pin!(pending);
+    tokio::select! {
+        biased;
+        _ = &mut pending => panic!("lookup passed the restore gate"),
+        _ = std::future::ready(()) => {}
+    }
+    restored.works[1].book_ids.push(requested);
+    tokio::time::timeout(Duration::from_secs(5), state.works.adopt_restored(restored))
+        .await
+        .expect("the pending read must have released the works lock");
+    drop(gate);
+
+    // Both the interrupted read and a fresh lookup see the other finish.
+    for result in [pending.await, load().await] {
+        let progress = result.unwrap().for_book(&book).unwrap();
+        assert_eq!(progress.status, BookProgressStatus::Finished);
+        assert_eq!(progress.book_position_seconds, 0.0);
+    }
+}
+
+#[tokio::test]
 async fn marking_finished_changes_status_without_inventing_a_read_date() {
     let server = TestServer::start(1).await;
     let token = server.setup_owner().await;
