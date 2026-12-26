@@ -1,6 +1,6 @@
 #!/bin/bash
 # Checks, tests and builds the web app, then compares it with React's build in a browser.
-# Usage: ./verify_all.sh REACT_DIST NODE_MODULES CHROMIUM OUT
+# Usage: [SERVERS=RUST_SERVER,BLOOD_SERVER] ./verify_all.sh REACT_DIST NODE_MODULES CHROMIUM OUT
 set -eo pipefail
 cd "$(dirname "$0")"
 blood check
@@ -18,6 +18,9 @@ for f in verify_*.mjs; do
       args=(--no-warnings --experimental-strip-types --import ./ts_hooks.mjs "$f" "$work/ruleprobe" - 100 1 2 3 4 5 6 7) ;;
     verify_progress_store.mjs) args=("$f" "$2" "$3") ;;
     verify_*_hosts.mjs) args=(--test "$f") ;;
+    verify_served.mjs)
+      if [ -z "$SERVERS" ]; then echo "$f: left out, SERVERS names no server"; continue; fi
+      args=("$f" "$1" "$4" "$2" "$3") ;;
     *) args=("$f" "$1" "$4" "$2" "$3") ;;
   esac
   node "${args[@]}" > "$4.$f.log" 2>&1 || bad=1
