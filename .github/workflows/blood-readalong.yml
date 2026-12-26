@@ -36,6 +36,7 @@ jobs:
         working-directory: addons/readalong-sync-blood
         run: |
           blood --version
+          python3 tools/card_programs.py --check
           blood pkg fetch
           mkdir "$RUNNER_TEMP/ir"
           for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc; do
@@ -45,7 +46,7 @@ jobs:
           done
       - name: Hear the recordings
         run: |
-          sudo apt-get update && sudo apt-get install -y ffmpeg clang lld
+          sudo apt-get update && sudo apt-get install -y ffmpeg clang lld libvulkan-dev mesa-vulkan-drivers
           bash addons/readalong-sync-blood/tools/make_audio.sh "$RUNNER_TEMP/sounds"
           MADE="$RUNNER_TEMP/sounds/book" python3 addons/readalong-sync-blood/tools/verify_server.py - -
           for b in quick any; do
@@ -54,6 +55,9 @@ jobs:
             python3 -u addons/readalong-sync-blood/tools/verify_elsewhere.py "$RUNNER_TEMP/$b/recognizer" "$RUNNER_TEMP/sounds" "$RUNNER_TEMP/models" "$RUNNER_TEMP/sounds/answers-$b.json" --write
           done
           python3 -u addons/readalong-sync-blood/tools/verify_elsewhere.py "$RUNNER_TEMP/any/recognizer" "$RUNNER_TEMP/sounds" "$RUNNER_TEMP/models" "$RUNNER_TEMP/sounds/answers-quick.json" --alike
+      - name: Hear them on a graphics card
+        # No machine here has one, so Mesa plays it with the processor.
+        run: python3 -u addons/readalong-sync-blood/tools/verify_card.py "$RUNNER_TEMP/quick/recognizer" "$RUNNER_TEMP/models" "$RUNNER_TEMP/sounds/long.wav"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: readalong-parts

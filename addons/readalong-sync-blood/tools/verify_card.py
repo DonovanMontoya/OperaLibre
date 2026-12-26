@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""verify_card.py RECOGNIZER MODELS SPEECH.wav [layout|answers|faults|lasting]...   the graphics card part of the recogniser, on a machine that need
+not have a card. MODELS holds parakeet-tdt-110m and, for one more answer, whisper.cpp-tiny. SPEECH.wav is English, a minute or more.
+
+layout   what recognizer/card.c says of Vulkan's structures, against Khronos' own header (Debian's libvulkan-dev, or VULKAN=folder)
+answers  the trial and the words from the card that the processor plays (Debian's mesa-vulkan-drivers)
+faults   drivers that are missing, crash, never answer or fail in the middle: the words come all the same, from the processor
+lasting  a driver that takes the program down each time, and a card that serves each time
+
+Without a part all four are done in turn. They do not need each other, so they may also run side by side."""
+import concurrent.futures, difflib, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
+if len(sys.argv) < 4: sys.exit("Usage: verify_card.py RECOGNIZER MODELS SPEECH.wav [layout|answers|faults|lasting]...")
+HERE = pathlib.Path(__file__).resolve().parent.parent; bad = 0
+rec, models, speech = (pathlib.Path(a).resolve() for a in sys.argv[1:4]); only = sys.argv[4:] or ["layout", "answers", "faults", "lasting"]; tmp = pathlib.Path(tempfile.mkdtemp(prefix="opl-card-"))
+FAST, TINY = "parakeet-tdt-110m", "whisper.cpp-tiny"
+
+
+def check(what, ok, more=""):
+    global bad; bad += not ok; print(("ok   " if ok else "FAIL ") + what, more, flush=True)
+
+
+def home(name):
+    """A folder of its own for each test: the models, and whatever is kept beside them."""
+    d = tmp / name; d.mkdir()
+    for m in (FAST, TINY):
+        if (models / m).is_dir(): (d / m).symlink_to(models / m)
+    return d
+
+
+def run(d, *args, setting="", fault="", limit=100):
+    env = {"HOME": str(d), "PATH": "/usr/bin", "OPERALIBRE_READALONG_MODELS": str(d), "OPERALIBRE_RECOGNIZER_CARD": setting}
+    if fault: env |= {"LD_LIBRARY_PATH": str(tmp / "fake"), "FAULT": fault, "REAL_VULKAN": real}
+    t = time.time(); p = subprocess.run([rec, *map(str, args)], env=env, capture_output=True, text=True, timeout=limit); p.took = time.time() - t; return p
+
+
+def hear(d, model=FAST, **more):
+    o = d / "o.json"; o.unlink(missing_ok=True)
+    p = run(d, "transcribe", speech, o, *([f"--model={model}"] if model == FAST else ["--engine=whisper", "--whisper.model=tiny", "--language=en"]), **more)
+    p.out = o.read_text(encoding="utf-8") if o.exists() else ""; return p
+
+
+def words(text):
+    out = []
+    def go(x):
+        if isinstance(x, list): [go(i) for i in x]
+        elif x.get("type") == "word": out.append((re.sub(r"\W", "", x["text"].lower()), x["startTime"]))
+        else: go(x.get("timeline", []))
+    go(json.loads(text)); return out
+
+
+def noted(d, model=FAST): f = d / f"card-{model}.json"; return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+
+
+real = next((l.split("=> ")[1] for l in subprocess.run(["/sbin/ldconfig", "-p"], capture_output=True, text=True).stdout.splitlines() if "libvulkan.so.1 " in l and ("x86-64" in l or "AArch64" in l)), "")
+if "layout" in only:
+    source = (HERE / "recognizer/card.c").read_text(encoding="utf-8"); own = source[source.index("typedef struct { int32_t sType"):source.index("// Every function of Vulkan's")]
+    lines = ["#include <stdio.h>", f'#include "{HERE}/recognizer/card.c"', "int main(void) {"]
+    for body, name in re.findall(r"^typedef struct \{ (.*?) \} (Vk\w+);$", own, re.M):
+        # Fields that stand for others that are not used here carry other names, and are only measured by the whole.
+        fields = [f for part in body.split(";") for f in re.findall(r"(\w+)(?:\[\w+\])*\s*(?:,|$)", part.strip()) if f not in ("before", "after", "align", "sparseProperties")]
+        lines.append(f'  printf("{name} %zu\\n", sizeof({name}));')
+        lines += [f'  printf("{name}.{f} %zu %zu\\n", offsetof({name}, {f}), sizeof((({name} *)0)->{f}));' for f in fields]
+    enum = source[source.index("enum { VK_SUCCESS"):]; names = re.findall(r"(VK_\w+) = ", enum[:enum.index("};")])
+    lines += [f'  printf("{n} %lld\\n", (long long){n});' for n in names] + ["}"]
+    (tmp / "say.c").write_text("\n".join(lines)); (tmp / "none.c").write_text("#include <stdint.h>\nconst uint32_t *const opl_card_programs[1]; const uint32_t opl_card_program_sizes[1], opl_card_program_count;\n"); said = []
+    for more in ([], ["-DOPL_CARD_CHECK", *([f"-I{os.environ['VULKAN']}"] if "VULKAN" in os.environ else [])]):
+        subprocess.run([os.environ.get("CC", "cc"), "-w", *more, str(tmp / "say.c"), str(tmp / "none.c"), "-o", str(tmp / "say"), "-ldl"], check=True); said.append(subprocess.run([str(tmp / "say")], capture_output=True, text=True, check=True).stdout.splitlines())
+    off = [f"{a} / {b}" for a, b in zip(*said) if a != b]
+    check("structures and numbers as Khronos has them", len(said[0]) == len(said[1]) > 200 and not off, f"{len(said[0])} compared {'; '.join(off[:5])}")
+
+if "answers" in only:
+    def heard(model):
+        d = home(f"answers-{model}"); t = json.loads(run(d, "probe", model, "--provider=card", setting="software").stdout); return model, t, hear(d, model, setting="off"), hear(d, model, setting="software")
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        for model, t, ours, theirs in pool.map(heard, [m for m in (FAST, TINY) if (models / m).is_dir()]):
+            check(f"{model}: the trial says that the card serves", t["why"] == "" and t["card"] != "" and t["there"] > 0 < t["here"], json.dumps(t))
+            a, b = words(ours.out), words(theirs.out); same = [(i + n, j + n) for i, j, size in difflib.SequenceMatcher(None, [w for w, _ in a], [w for w, _ in b], autojunk=False).get_matching_blocks() for n in range(size)]
+            late = max((abs(a[i][1] - b[j][1]) for i, j in same), default=9.0)
+            check(f"{model}: the same words at the same times", len(a) > 100 and len(same) >= 0.97 * max(len(a), len(b)) and late < 0.25 and ours.out != "", f"{len(same)} of {len(a)} and {len(b)}, at most {late:.2f} s apart")
+
+if {"faults", "lasting"} & {*only}:
+    (tmp / "fake").mkdir(); subprocess.run([os.environ.get("CC", "cc"), "-w", "-shared", "-fPIC", str(HERE / "tools/fake_vulkan.c"), "-o", str(tmp / "fake/libvulkan.so.1"), "-ldl"], check=True)
+    right = hear(home("right"), setting="off").out; assert right
+
+if "faults" in only:
+    # What the trial says of a driver, and that the words come from the processor.
+    def refused(name, fault, why, longest=60):
+        d = home(name); p = hear(d, fault=fault); t = noted(d); return name, p.returncode == 0 and p.out == right and re.search(why, t.get("why", "")) and p.took < longest, f"{p.took:.1f} s, noted: {t.get('why')}"
+    # A card that was tried before and is used now, until it fails: the same words, and a note.
+    def failing(name, fault, why):
+        d = home(name); name_ = json.loads(run(d, "probe", FAST, "--provider=card", fault="card").stdout)["card"]
+        (d / f"card-{FAST}.json").write_text(json.dumps({"program": PROGRAM, "card": name_, "ready": 0.1, "there": 0.1, "here": 99.0, "why": "", "at": time.time(), "begun": 0}))
+        p = hear(d, fault=fault); t = noted(d); return name, p.returncode == 0 and p.out == right and t["card"] == "failed" and re.search(why, t["why"]), f"{p.took:.1f} s, noted: {t.get('why')}"
+    PROGRAM = re.search(r'TRIAL: str = "([^"]+)"', (HERE / "recognizer/card_use.blood").read_text(encoding="utf-8"))[1]
+    jobs = [(refused, "no card but the processor's", "none", "no card"), (refused, "a driver that crashes", "crash", "did not survive"), (refused, "a driver that never answers", "hang", "did not survive", 30),
+            (refused, "a card without memory", "card,room=3", "vkAllocateMemory -2"), (refused, "a card that is lost in the trial", "card,lost=12", "vkQueueSubmit -4"), (refused, "a card that leaves out every 40th program", "card,skip=40", "off by|no number"),
+            (failing, "a card that is lost while it is used", "card,lost=30", "vkQueueSubmit -4"), (failing, "a card that stops answering while it is used", "card,late=30", "vkWaitForFences 2"), (failing, "a card whose memory is taken when it is used", "card,room=2", "vkAllocateMemory -2")]
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        for what, ok, more in pool.map(lambda j: j[0](*j[1:]), jobs): check(what, bool(ok), more)
+
+if "lasting" in only:
+    tried = json.loads(run(home("tried"), "probe", FAST, "--provider=card", fault="card").stdout) | {"there": 0.1, "here": 99.0}
+    def begin(name, begun): d = home(name); (d / f"card-{FAST}.json").write_text(json.dumps(tried | {"begun": begun})); return d
+    # A driver that takes the program down each time: after the first and the fifth it is noted, and the sixth sound is heard without it.
+    def dying(begun): d = begin(f"dies-{begun}", begun); return hear(d, fault="card,die=10").returncode, noted(d)["begun"], d
+    # A card that serves is used again and again.
+    def serving(begun): d = begin("serves", begun); return hear(d, fault="card"), noted(d), d
+    with concurrent.futures.ThreadPoolExecutor(3) as pool: first, fifth, served = pool.submit(dying, 0), pool.submit(dying, 4), pool.submit(serving, 3)
+    (a, one, _), (b, five, d), (q, n, _) = first.result(), fifth.result(), served.result(); p = hear(d, fault="card,die=10")
+    check("a driver that takes the program down is given up", a < 0 > b and (one, five) == (1, 5) and p.returncode == 0 and p.out == right and noted(d)["card"] == "failed", f"{a}, {b}, begun {one} and {five}, then {p.returncode}, noted: {noted(d).get('why')}")
+    check("a card that serves is used, and stays noted as one", q.returncode == 0 and q.out not in ("", right) and n["why"] == "" and n["begun"] == 0, f"{q.took:.1f} s")
+shutil.rmtree(tmp); sys.exit(bool(bad))
