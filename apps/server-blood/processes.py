@@ -7,7 +7,7 @@ if not (PROC / "self").exists(): import psutil
 
 def ask(pid, f, gone=None):
     try: return f(psutil.Process(pid))
-    except psutil.Error: return gone
+    except (psutil.Error, SystemError): return gone  # On a Mac, SystemError for one that is just ending.
 
 
 def kids(pid):
@@ -63,7 +63,7 @@ def running(*words):
             except OSError: continue
             if line and all(w in line for w in words): out.append(int(p.name))
         return out
-    return [p.pid for p in psutil.process_iter(["cmdline"]) if all(w in "\0".join(p.info["cmdline"] or []) for w in words)]
+    return [p for p in psutil.pids() if (line := "\0".join(ask(p, lambda q: q.cmdline(), []))) and all(w in line for w in words)]
 
 
 def clear(folder, patience=30):
