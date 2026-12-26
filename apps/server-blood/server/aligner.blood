@@ -65,17 +65,22 @@ priv fn Ear.retry_failed(e: Ear, t: Trouble) needs { Syncs } { e.say("  Continui
 
 priv fn shifted(words: Vec<readalong.HeardWord>, by: f64) -> Vec<readalong.HeardWord> { [readalong.HeardWord { text: w.text.clone(), from: w.from + by, to: w.to + by } for w in words] }
 
+/// A word as the tools write it.
+@derive(std.Json)
+priv struct KeptWord { @std.Json(rename: "type") kind: str, text: str, @std.Json(rename: "startTime") start_time: f64, @std.Json(rename: "endTime") end_time: f64 }
+
 /// Has `audio` recognized with `model`. `mark` names its result file.
 priv fn hear_audio(b: Bench, h: Hearing, audio: str, mark: str, model: str) -> Vec<readalong.HeardWord> needs { Cloud, Voices, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Trouble, Paused } {
     if h.cloud { return Cloud.hear(b.job, still_cloud()?, audio, h.language)? }
-    let out = "${b.folder}/recognition-$mark.json"
+    let name = "recognition-$mark.json"
+    let out = "${b.folder}/$name"
     let served = if b.run.recognizer is .Some(script) { if voice_of(model) is .Some(v) { b.hear_with(script, v, model == h.model, audio, out)?; true } else { false } } else { false }
     if !served {
         let args: Vec<str> = ["transcribe", audio.clone(), out.clone(), "--engine=whisper", "--whisper.model=$model"]
         if h.language is .Some(l) { args.push("--language=$l") }
         b.tool(b.run.args, args, "Speech recognition")?
     }
-    try { readalong.heard_words(readalong.read_timeline(take_output(out, "Speech recognition")?)?) } catch { readalong.BadTimeline { why } => fail Trouble { why }, _ => ? }
+    try { readalong.heard_words(readalong.read_timeline(b.take(name, "Speech recognition")?)?) } catch { readalong.BadTimeline { why } => fail Trouble { why }, _ => ? }
 }
 
 priv fn Ear.listen(e: Ear, audio: str, mark: str, model: str) -> Vec<readalong.HeardWord> needs { Cloud, Voices, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Trouble, Paused } { hear_audio(e.b, e.h, audio, mark, model)? }
@@ -117,7 +122,9 @@ priv fn Ear.best_heard(mut e: Ear, audio: str, base: f64, heard: Option<Vec<read
         drop_file(half)
         for h in shifted(got, from) { if (h.from < middle) == left { halves.push(h.clone()) } }
     }
-    if readalong.anchor_count(halves, text) > readalong.anchor_count(words, text) { halves } else { words }
+    if readalong.anchor_count(halves, text) <= readalong.anchor_count(words, text) { return words }
+    if e.b.kept is .Some(_) { e.b.keep("recognition-$n-$w.json", std.json.encode([KeptWord { kind: "word", text: h.text.clone(), start_time: h.from, end_time: h.to } for h in halves])) }
+    halves
 }
 
 /// Blanks text the narrator left out, between two places. Answers how much that was.
@@ -156,7 +163,7 @@ priv fn Ear.pass(e: Ear, audio: str, s: readalong.Script, later: f64, n: u64, w:
     if e.h.language is .Some(l) { args.push("--language=$l") }
     let what = "Alignment of `$label`"
     e.b.tool(e.b.run.args, args, what)?
-    let entries = try { readalong.read_timeline(take_output(out, what)?)? } catch { readalong.BadTimeline { why } => fail Trouble { why }, _ => ? }
+    let entries = try { readalong.read_timeline(e.b.take("alignment-$n-$w.json", what)?)? } catch { readalong.BadTimeline { why } => fail Trouble { why }, _ => ? }
     drop_file(from)
     if cut { drop_file(sound) }
     readalong.time_short_sentences(mut entries, script.text, words)

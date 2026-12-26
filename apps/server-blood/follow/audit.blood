@@ -1,0 +1,339 @@
+/// Holds a map against what another recognizer heard. That is agreement between two programs, not the truth of a human ear.
+/// The reference is made from the frozen plan and the audio alone, never from a map or from what the server heard. Phrases of
+/// eight words that are in the book once tell where in the text a word is; speech without one stays unverified.
+namespace follow
+
+/// The clocks of a reference are estimates. The exact result is kept as well, and half a second is still a fault.
+pub const BOUNDARY: f64 = 0.15
+pub const ONSET_LIMIT: f64 = 0.5
+priv const PHRASE: u64 = 8
+priv const MODEL: str = "small.en"
+
+pub struct RefWord { pub text: str, pub from: f64, pub to: f64 }
+
+/// The words in a recognizer's answer, however deep they lie, that have a sound clock.
+pub fn words_in(v: std.json.Value, l: Letters) -> Vec<RefWord> { let out: Vec<RefWord> = []; collect(v, l, mut out); out }
+priv fn collect(v: view std.json.Value, l: Letters, mut out: Vec<RefWord>) {
+    if v.is_object() { if v.get_view("timeline") is .Some(t) { collect(t, l, mut out) }; return }
+    for i in 0..v.len() {
+        let .Some(e) = v.at_view(i) else { continue }
+        if word(e, "type") != Option<str>.Some("word") { collect(e, l, mut out); continue }
+        let .Some(r) = both(number(e, "startTime"), number(e, "endTime")) else { continue }
+        if !(r.0 >= 0.0 && r.0 < r.1) { continue }
+        for w in l.words(word(e, "text") ?? "", true) { out.push(RefWord { text: w.clone(), from: r.0, to: r.1 }) }
+    }
+}
+
+/// A word of the reference whose place in the book is certain.
+@derive(std.Json)
+pub struct Check {
+    @std.Json(rename_all: "camelCase") pub at: f64
+    pub reference_start: f64
+    pub reference_end: f64
+    pub section: u64
+    pub href: str
+    pub token: u64
+    pub phrase: str
+    @std.Json(default: true) pub sentence_correct: bool
+    @std.Json(default: true) pub reader_correct: Option<bool>
+    @std.Json(default: true) pub bounded_reader_correct: Option<bool>
+    @std.Json(default: true) pub reader_wrong_chapter: bool
+    @std.Json(default: true) pub wrong_chapter: bool
+    @std.Json(default: true) pub word_start_error: Option<f64>
+}
+
+/// The words of each section of the book, as numbers.
+pub struct Pages { hrefs: Vec<str>, words: Vec<Vec<u64>>, runs: readalong.Runs }
+pub fn Pages.of(sections: Vec<Page>, l: Letters) -> Pages {
+    let runs = readalong.Runs.new()
+    let words: Vec<Vec<u64>> = []
+    for s in sections { words.push([runs.word(w) for w in l.words(s.text, true)]) }
+    Pages { hrefs: [s.href.clone() for s in sections], words, runs }
+}
+
+/// The words of the reference that can be checked. A word that two phrases put in different places is left out.
+pub fn checks_of(heard: Vec<RefWord>, mut p: Pages, offset: f64) -> Vec<Check> {
+    let mine = p.runs.of([p.runs.word(w.text) for w in heard], PHRASE)
+    let wanted: Map<u64, bool> = Map.new()
+    for r in mine { wanted.insert(r, true) }
+    // Where each phrase is, when it is in the book once.
+    let places: Map<u64, Option<(u64, u64)>> = Map.new()
+    for s in 0..p.words.len() {
+        let theirs = p.runs.of(p.words[s], PHRASE)
+        for t in 0..theirs.len() { if wanted.contains(theirs[t]) { places.insert(theirs[t], if places.contains(theirs[t]) { .None } else { .Some((s, t)) }) } }
+    }
+    let found: Vec<Option<(u64, u64)>> = [.None for _ in heard]
+    let evidence: Vec<u64> = [0 for _ in heard]
+    let torn: Vec<bool> = [false for _ in heard]
+    for i in 0..mine.len() {
+        let .Some((s, t)) = places.get_cloned(mine[i]) ?? Option<(u64, u64)>.None else { continue }
+        for k in 0..PHRASE {
+            let here = (s, t + k)
+            if found[i + k] is .Some(old) { if old != here { torn[i + k] = true } } else { found[i + k] = .Some(here); evidence[i + k] = i }
+        }
+    }
+    let out: Vec<Check> = []
+    for i in 0..heard.len() {
+        let .Some((s, t)) = found[i] else { continue }
+        if torn[i] { continue }
+        let w = heard[i]
+        out.push(Check { at: offset + (w.from + w.to) / 2.0, reference_start: offset + w.from, reference_end: offset + w.to, section: s, href: p.hrefs[s].clone(), token: t, phrase: std.text.join([heard[evidence[i] + k].text.clone() for k in 0..PHRASE], " "), sentence_correct: false, reader_correct: .None, bounded_reader_correct: .None, reader_wrong_chapter: false, wrong_chapter: false, word_start_error: .None })
+    }
+    out
+}
+
+priv fn in_gap(m: Heard, at: f64) -> bool { for g in m.gaps() { if g.start_seconds >= 0.0 && g.end_seconds > g.start_seconds && at >= g.start_seconds && at < g.end_seconds { break true } } else { false } }
+
+/// The sentence the reader shows at `at`: `findActiveFragmentIndex` in `apps/web/src/readalong.ts`, and `sentence_at` in
+/// `apps/web-blood/rules/readalong.blood`. `verify_corpus.py` compares it with the first.
+pub fn shown_at(m: Heard, at: f64) -> Option<u64> {
+    if in_gap(m, at) { return .None }
+    let (low, high) = (0u64, m.fragments.len())
+    while low < high { let mid = (low + high - 1) / 2; if m.fragments[mid].start_seconds <= at { low = mid + 1 } else { high = mid } }
+    if low == 0 { return .None }
+    let until = m.fragments[low - 1].end_seconds
+    if low < m.fragments.len() { until = std.num.min(m.fragments[low].start_seconds, until + 5.0) }
+    if at < until { .Some(low - 1) } else { .None }
+}
+
+/// A place in the book: a section, and words `from` up to `to` of it.
+priv struct Spot { section: u64, from: u64, to: u64 }
+priv fn Spot.holds(s: Spot, c: Check) -> bool { s.section == c.section && s.from <= c.token && c.token < s.to }
+
+/// Where each sentence of the map can be in the book. Sentences that are there more than once are placed by their neighbours,
+/// as the reader has to do it; never by the reference.
+priv fn spots_of(m: Heard, mut p: Pages, l: Letters) -> Vec<Vec<Spot>> {
+    let out: Vec<Vec<Spot>> = []
+    for f in m.fragments {
+        let needle = [p.runs.word(w) for w in l.words(f.text, true)]
+        let here: Vec<Spot> = []
+        for s in 0..p.words.len() {
+            if p.hrefs[s] != f.href || needle.len() == 0 || needle.len() > p.words[s].len() { continue }
+            for at in 0..p.words[s].len() - needle.len() + 1 {
+                if p.words[s][at] == needle[0] { if (for k in 1..needle.len() { if p.words[s][at + k] != needle[k] { break false } } else { true }) { here.push(Spot { section: s, from: at, to: at + needle.len() }) } }
+            }
+        }
+        out.push(here)
+    }
+    let after: Vec<Option<Spot>> = [.None for _ in out]
+    let next: Option<Spot> = .None
+    for n in 0..out.len() { let i = out.len() - 1 - n; after[i] = next.clone(); if out[i].len() == 1 { next = .Some(out[i][0].clone()) } }
+    let before: Option<Spot> = .None
+    for i in 0..out.len() {
+        if out[i].len() > 1 {
+            out[i] = [s.clone() for s in out[i] if (if before is .Some(b) { (s.section, s.from) >= (b.section, b.to) } else { true }) && (if after[i] is .Some(a) { (s.section, s.to) <= (a.section, a.from) } else { true })]
+        }
+        if out[i].len() == 1 { before = .Some(out[i][0].clone()) }
+    }
+    out
+}
+
+/// How far the map's clock for the word of `c` is off, when the word's sentence is certain, also when another is shown.
+priv fn onset_error(m: Heard, spots: Vec<Vec<Spot>>, c: Check, l: Letters) -> Option<f64> {
+    let its: Vec<u64> = [i for i in 0..spots.len() if spots[i].len() == 1 && spots[i][0].holds(c)]
+    if its.len() != 1 { return .None }
+    let f = m.fragments[its[0]]
+    for w in f.words {
+        if w.len() != 4 || w[2] < 0.0 || w[3] < 0.0 { continue }
+        let (a, b) = (readalong.byte_at(f.text, w[2].to_u64()), readalong.byte_at(f.text, (w[2] + w[3]).to_u64()))
+        let at = spots[its[0]][0].from + l.words(f.text[..a].clone(), true).len()
+        if at <= c.token && c.token < at + l.words(f.text[a..b].clone(), true).len() { return .Some(std.f64.abs(w[0] - c.reference_start)) }
+    }
+    .None
+}
+
+/// What came of one stretch.
+@derive(std.Json)
+pub struct Score {
+    @std.Json(rename_all: "camelCase") pub index: u64
+    pub status: str
+    @std.Json(default: true, omit_empty: true) pub reader_correct: Option<u64>
+    @std.Json(default: true) pub reader_agreement: Option<f64>
+    @std.Json(default: true, omit_empty: true) pub bounded_reader_correct: Option<u64>
+    @std.Json(default: true) pub bounded_reader_agreement: Option<f64>
+    @std.Json(default: true) pub boundary_tolerance_seconds: Option<f64>
+    @std.Json(default: true) pub eligible: u64
+    @std.Json(default: true) pub correct: u64
+    @std.Json(default: true) pub sentence_agreement: Option<f64>
+    @std.Json(default: true) pub wrong_chapter_checks: u64
+    @std.Json(default: true) pub reader_wrong_chapter_checks: u64
+    @std.Json(default: true) pub timed_word_checks: u64
+    @std.Json(default: true) pub timed_word_coverage: Option<f64>
+    @std.Json(default: true) pub word_start_median_seconds: Option<f64>
+    @std.Json(default: true, rename: "wordStartP95Seconds") pub word_start_p95: Option<f64>
+    @std.Json(default: true) pub checks: Vec<Check>
+    @std.Json(default: true) pub structural_errors: Vec<str>
+    @std.Json(default: true) pub recognized_words: u64
+    @std.Json(default: true) pub reference_coverage: Option<f64>
+}
+priv fn nothing(index: u64, status: str) -> std.json.Value { object_of([("index", count(index)), ("status", text(status))]) }
+priv fn part(a: u64, b: u64) -> Option<f64> { if b > 0 { .Some(a.to_f64() / b.to_f64()) } else { .None } }
+
+pub fn scored(index: u64, m: Heard, given: Vec<Check>, mut p: Pages, l: Letters) -> Score {
+    let spots = spots_of(m, mut p, l)
+    let checks = given.clone()
+    let (right, reader, near, wrong, reader_wrong): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+    let errors: Vec<f64> = []
+    for i in 0..checks.len() {
+        let c = checks[i].clone()
+        let now = [k for k in 0..m.fragments.len() if m.fragments[k].start_seconds <= c.at && c.at < m.fragments[k].end_seconds]
+        c.sentence_correct = now.len() == 1 && spots[now[0]].len() == 1 && spots[now[0]][0].holds(c)
+        c.wrong_chapter = for k in now { if m.fragments[k].href != c.href { break true } } else { false }
+        c.word_start_error = onset_error(m, spots, c, l)
+        let shown = shown_at(m, c.at)
+        c.reader_correct = .Some(if shown is .Some(k) { spots[k].len() == 1 && spots[k][0].holds(c) } else { false })
+        c.reader_wrong_chapter = if shown is .Some(k) { m.fragments[k].href != c.href } else { false }
+        let lost = for g in m.gaps() { if g.start_seconds <= c.at && c.at < g.end_seconds { break true } } else { false }
+        c.bounded_reader_correct = .Some(!lost && (for off in [0.0 - BOUNDARY, 0.0, BOUNDARY] { if shown_at(m, c.at + off) is .Some(k) { if spots[k].len() == 1 && spots[k][0].holds(c) { break true } } } else { false }))
+        if c.sentence_correct { right += 1 }
+        if c.reader_correct ?? false { reader += 1 }
+        if c.bounded_reader_correct ?? false { near += 1 }
+        if c.wrong_chapter { wrong += 1 }
+        if c.reader_wrong_chapter { reader_wrong += 1 }
+        if c.word_start_error is .Some(e) { errors.push(e) }
+        checks[i] = c
+    }
+    errors.sort_by { a, b => if a < b { Ordering.Less } else if a > b { Ordering.Greater } else { Ordering.Equal } }
+    let n = checks.len()
+    let late: Option<f64> = if errors.len() > 0 { .Some(errors[std.num.min(errors.len() - 1, std.f64.ceil(errors.len().to_f64() * 0.95).to_u64() - 1)]) } else { .None }
+    let on_time = errors.len().to_f64() >= n.to_f64() * 0.9 && (late ?? 9.0) <= ONSET_LIMIT
+    let good = (part(near, n) ?? 0.0) >= ENOUGH && on_time && wrong == 0 && reader_wrong == 0
+    Score { index, status: if n < 20 { "insufficient-reference" } else if good { "passed" } else { "failed" }, reader_correct: .Some(reader), reader_agreement: part(reader, n), bounded_reader_correct: .Some(near), bounded_reader_agreement: part(near, n), boundary_tolerance_seconds: .Some(BOUNDARY),
+        eligible: n, correct: right, sentence_agreement: part(right, n), wrong_chapter_checks: wrong, reader_wrong_chapter_checks: reader_wrong, timed_word_checks: errors.len(), timed_word_coverage: part(errors.len(), n), word_start_median_seconds: if errors.len() > 0 { .Some(errors[errors.len() / 2]) } else { .None }, word_start_p95: late, checks, structural_errors: [], recognized_words: 0, reference_coverage: .None }
+}
+
+// The reference.
+
+/// Has a stronger model write down a minute from the middle of every planned stretch.
+pub fn reference(plan_file: str, out: str, t: Tools, ids: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let plan = json_in(plan_file)?
+    let some = named_books(plan, ids)?
+    new_folder(out)?
+    let report = object_of([("kind", text("independent-ASR-reference")), ("model", text(MODEL)), ("planSha256", text(digest_of(plan_file)?)), ("auditSha256", member(made_with()?, "follow") ?? .Null), ("books", list_of([]))])
+    save("$out/report.json", report)?
+    let rows: Vec<std.json.Value> = []
+    for b in some {
+        let id = needed(b, "id")?
+        let manifest = needed(b, "scopeManifest")?
+        let row = with(object_of([("id", text(id)), ("inputSha256", text(digest_of("${folder_of(manifest)}/input.json")?))]), audio_digests(b)?)
+        rows.push(with(row, [("scopes", list_of([]))]))
+        let folder = "$out/$id"
+        new_folder(folder)?
+        let scopes = read_scopes(manifest)?
+        let done: Vec<std.json.Value> = []
+        for i in planned_scopes(b)? {
+            if i >= scopes.len() { fail wrong("The book has no chapter $i.") }
+            let (from, to) = range_at(member(b, "audioSamples") ?? .Null, "$i") ?? scopes[i].range() ?? (0.0, 0.0)
+            // Away from both ends, where speech may be cut off. A long stretch has the joint of two of the server's windows there.
+            let long = std.num.min(60.0, std.num.max(0.0, to - from - 10.0))
+            if long < 15.0 { continue }
+            let start = (from + to - long) / 2.0
+            let (wav, target) = ("$folder/$i.wav", "$folder/$i.json")
+            let clip = member(member(b, "audioClips") ?? .Null, "$i")
+            let (audio, at) = if clip is .Some(c) { (needed(c, "path")?, start - (number(c, "start") ?? 0.0)) } else { (needed(b, "audio")?, start) }
+            run(t.ffmpeg, ["-nostdin", "-v", "error", "-ss", "$at", "-i", audio, "-t", "$long", "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", wav.clone()], .None, 1800)?
+            run(t.cli, ["transcribe", wav.clone(), target.clone(), "--engine=whisper", "--whisper.model=$MODEL", "--language=en", "--overwrite"], .Some("$folder/$i.log"), 1800)?
+            done.push(object_of([("index", count(i)), ("start", real(start)), ("duration", real(long)), ("wavSha256", text(digest_of(wav)?)), ("referenceSha256", text(digest_of(target)?))]))
+            rows[rows.len() - 1] = with(row, [("scopes", list_of(done))])
+            save("$out/report.json", with(report, [("books", list_of(rows))]))?
+        }
+    }
+}
+
+// The comparison.
+
+/// The files called `name` in a folder called `parent`, anywhere below `root`.
+priv fn found_below(all: Vec<str>, parent: str, name: str) -> Vec<str> { [p.clone() for p in all if p.ends_with("/$parent/$name")] }
+
+priv fn book_with(all: Vec<std.json.Value>, id: str) -> Option<std.json.Value> { for b in all { if word(b, "id") == Option<str>.Some(id.clone()) { break .Some(b.clone()) } } else { Option<std.json.Value>.None } }
+
+priv fn compared(b: std.json.Value, refs: Vec<std.json.Value>, below_ref: Vec<str>, below_run: Vec<str>, l: Letters, mut row: std.json.Value) -> Option<str> needs { std.sys.Fs } fails { Wrong } {
+    let id = needed(b, "id")?
+    if word(b, "status") != Option<str>.Some("planned") { return .Some("blocked-plan") }
+    let source = "${folder_of(needed(b, "scopeManifest")?)}/input.json"
+    let sections = read_input(source)?.sections
+    let .Some(r) = book_with(refs, id) else { return .Some("missing-reference") }
+    if (word(r, "inputSha256") ?? "") != "" && word(r, "inputSha256") != Option<str>.Some(digest_of(source)?) { return .Some("changed-reference-input") }
+    if (word(r, "audioSha256") ?? "") != "" {
+        let sums = object_of(audio_digests(b)?)
+        let (old, new) = (member(r, "clipSha256") ?? .Null, member(sums, "clipSha256") ?? .Null)
+        if word(r, "audioSha256") != word(sums, "audioSha256") || (old.len() > 0 && std.json.encode(old) != std.json.encode(new)) { return .Some("changed-reference-audio") }
+    }
+    let scopes = read_scopes(needed(b, "scopeManifest")?)?
+    let pages = Pages.of(sections, l)
+    let done: Vec<std.json.Value> = []
+    let (eligible, right, reader, near, all_pass): (u64, u64, u64, u64, bool) = (0, 0, 0, 0, true)
+    for i in planned_scopes(b)? {
+        let its: Option<std.json.Value> = for s in list_at(r, "scopes") { if number(s, "index") == Option<f64>.Some(i.to_f64()) { break .Some(s.clone()) } } else { Option<std.json.Value>.None }
+        let (maps, heard) = (found_below(below_run, id, "scope-$i.json"), found_below(below_ref, id, "$i.json"))
+        let why = if its is .None { "missing-reference-scope" } else if maps.len() != 1 { "missing-or-ambiguous-map" } else if heard.len() != 1 || word(its ?? .Null, "referenceSha256") != Option<str>.Some(digest_of(heard[0])?) { "missing-or-changed-reference" } else { "" }
+        if why != "" { done.push(nothing(i, why)); all_pass = false; row = with(row, [("scopes", list_of(done))]); continue }
+        if i >= scopes.len() { fail wrong("The book has no chapter $i.") }
+        let raw = words_in(json_in(heard[0])?, l)
+        let checks = checks_of(raw, mut pages, number(its ?? .Null, "start") ?? 0.0)
+        let m = read_map(maps[0])?
+        let s = scopes[i].clone()
+        if range_at(member(b, "audioSamples") ?? .Null, "$i") is .Some(x) { s.audio_range = .Some([x.0, x.1]) }
+        let own = scored(i, m, checks, mut pages, l)
+        own.structural_errors = faults_of(m, s, l)
+        if own.structural_errors.len() > 0 { own.status = "invalid-map" }
+        own.recognized_words = raw.len()
+        let known = checks.len().to_f64() / std.num.max(1u64, raw.len()).to_f64()
+        own.reference_coverage = .Some(known)
+        if own.status == "passed" && known < 0.5 { own.status = "insufficient-reference" }
+        if own.status != "passed" { all_pass = false }
+        eligible += own.eligible
+        right += own.correct
+        reader += own.reader_correct ?? 0
+        near += own.bounded_reader_correct ?? 0
+        done.push(value_of(own))
+        row = with(row, [("scopes", list_of(done))])
+    }
+    row = with(row, [("eligible", count(eligible)), ("correct", count(right)), ("readerCorrect", count(reader)), ("readerAgreement", maybe_real(part(reader, eligible))), ("boundedReaderCorrect", count(near)), ("boundedReaderAgreement", maybe_real(part(near, eligible))), ("sentenceAgreement", maybe_real(part(right, eligible)))])
+    .Some(if done.len() > 0 && all_pass { "passed" } else { "needs-review" })
+}
+
+/// Holds every map of a run against the reference, and writes a report as JSON and one to read.
+pub fn compare(plan_file: str, reference: str, run: str, out: str) -> std.json.Value needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let to_read = "${if ending_of(out).len() > 0 { out[..out.len() - ending_of(out).len()].clone() } else { out }}.md"
+    if is_there(out) || is_there(to_read) { fail wrong("Choose a new report path") }
+    let plan = json_in(plan_file)?
+    let refs = json_in("$reference/report.json")?
+    let sum = digest_of(plan_file)?
+    if word(refs, "planSha256") != Option<str>.Some(sum.clone()) { fail wrong("Reference belongs to another plan") }
+    let l = Letters.new()
+    let (below_ref, below_run) = (all_below(reference), all_below(run))
+    let rows: Vec<std.json.Value> = []
+    for b in list_at(plan, "books") {
+        let row = object_of([("id", member(b, "id") ?? .Null), ("title", member(b, "title") ?? .Null), ("scopes", list_of([]))])
+        let state = try { compared(b, list_at(refs, "books"), below_ref, below_run, l, mut row)? } catch { Wrong { why } => { row = with(row, [("error", text(why))]); .Some("audit-error") } }
+        rows.push(with(row, [("status", text(state ?? "audit-error"))]))
+    }
+    let result = object_of([("kind", text("automated-independent-ASR-agreement")), ("auditSha256", member(made_with()?, "follow") ?? .Null), ("boundaryToleranceSeconds", real(BOUNDARY)), ("wordOnsetP95LimitSeconds", real(ONSET_LIMIT)), ("planSha256", text(sum)), ("limitation", text("Shared recognizer family; not human ground truth or a population accuracy guarantee.")), ("books", list_of(rows))])
+    save(out, result)?
+    write_text(to_read, readable(result))?
+    result
+}
+
+priv fn percent(x: Option<f64>) -> str { if x is .Some(n) { "${std.text.fmt_f64_fixed_ties_even(n * 100.0, 1)}%" } else { "unverified" } }
+priv fn milliseconds(x: Option<f64>) -> str { if x is .Some(n) { "${std.text.fmt_f64_fixed_ties_even(n * 1000.0, 0)} ms" } else { "unverified" } }
+priv fn cell(s: str) -> str { s.replace("|", "\\|").replace("\n", " ") }
+priv fn tally(v: std.json.Value, key: str) -> u64 { (number(v, key) ?? 0.0).to_u64() }
+
+pub fn readable(result: std.json.Value) -> str {
+    let books = list_at(result, "books")
+    let good = [1u64 for b in books if word(b, "status") == Option<str>.Some("passed")].len()
+    let lines: Vec<str> = ["# Private library follow-along audit", "", "$good/${books.len()} books pass every sampled scope.", "",
+        "Automated agreement with independent ASR references; not human ground truth, whole-book coverage, or a guarantee for unseen books. Unrecognized speech remains unverified.", "",
+        "Boundary budget: ${milliseconds(number(result, "boundaryToleranceSeconds"))}. Word-onset p95 limit: ${milliseconds(number(result, "wordOnsetP95LimitSeconds"))}. Wrong-chapter checks fail regardless of aggregate accuracy.", "",
+        "| Book | Result | Checked words | Exact reader agreement | Within boundary budget |", "| --- | --- | ---: | ---: | ---: |"]
+    for b in books { lines.push("| ${cell(word(b, "title") ?? "None")} | ${word(b, "status") ?? ""} | ${tally(b, "eligible")} | ${percent(number(b, "readerAgreement"))} | ${percent(number(b, "boundedReaderAgreement"))} |") }
+    for s in ["", "## Sample details", "", "Reference coverage is the proportion of recognized words located by unique EPUB phrases. It is not the proportion of the entire book verified. All planned samples are listed, including missing ones.", "",
+        "| Book / scope | Result | Reference coverage | Word clocks checked | Word-onset p95 | Wrong chapters (map / reader) |", "| --- | --- | ---: | ---: | ---: | ---: |"] { lines.push(s.clone()) }
+    for b in books {
+        let title = cell(word(b, "title") ?? "None")
+        if word(b, "error") is .Some(why) { lines.push("| $title | ${cell(why)} | — | — | — | — |") }
+        for s in list_at(b, "scopes") { lines.push("| $title / ${tally(s, "index")} | ${word(s, "status") ?? ""} | ${percent(number(s, "referenceCoverage"))} | ${percent(number(s, "timedWordCoverage"))} | ${milliseconds(number(s, "wordStartP95Seconds"))} | ${tally(s, "wrongChapterChecks")} / ${tally(s, "readerWrongChapterChecks")} |") }
+    }
+    "${std.text.join(lines, "\n")}\n"
+}

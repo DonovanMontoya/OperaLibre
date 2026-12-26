@@ -1,0 +1,9 @@
+/// Checks read-along maps against real books that must stay private: the tools of `script/follow-along`, with the server's
+/// own matching built in.
+Package {
+    name: "follow"
+    version: "0.1.0"
+    entry: "follow.main"
+    ffi: Ffi {}
+    deps: [Dep { name: "operalibre", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }, Dep { name: "library", allow_ffi: true, caps: [.Fs, .Random, .Scheduler] }, Dep { name: "readalong", caps: [.Fs, .Random, .Scheduler] }, Dep { name: "xml", caps: [] }]
+}

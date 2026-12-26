@@ -16,8 +16,11 @@ priv const REPLY: str = "@operalibre-recognizer "
 priv const IDLE_SECONDS: u64 = 30
 priv const TICK: u64 = 100000000
 
-/// Where a sync works, and with what.
-pub struct Bench { pub job: str, pub run: Runtime, pub folder: str, pub env: Vec<str>, pub ahead: bool }
+/// Where a sync works, and with what. What was recognized and aligned stays in `kept`, for the checks in `follow/`.
+pub struct Bench { pub job: str, pub run: Runtime, pub folder: str, pub env: Vec<str>, pub ahead: bool, pub kept: Option<str> }
+/// Takes what a tool wrote into the working folder.
+pub fn Bench.take(b: Bench, name: str, what: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Trouble } { let t = take_output("${b.folder}/$name", what)?; b.keep(name, t); t }
+pub fn Bench.keep(b: Bench, name: str, text: str) needs { std.sys.Fs } { if b.kept is .Some(folder) { let _ = try std.sys.Fs.write_atomic("$folder/$name", text) } }
 
 priv enum Ending { NotStarted(str), Late, Paused, Done { ok: bool, how: str, err: str } }
 

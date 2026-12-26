@@ -174,11 +174,14 @@ priv fn gaps_between(seconds: Option<f64>, scopes: Vec<readalong.Scope>) -> Vec<
     out
 }
 
-/// Times one chapter's audio against `s`.
-priv fn Ear.chapter(mut e: Ear, t: Task, i: u64, s: readalong.Script, stage: Stage) -> Aligned needs { Cloud, Voices, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Trouble, Paused } {
+priv fn Task.time(t: Task, mut e: Ear, i: u64, s: readalong.Script, stage: Stage) -> Aligned needs { Cloud, Voices, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Trouble, Paused } {
     let c = t.scopes[i]
-    let source = t.book.paths[c.track].clone()
-    let (from, end) = if c.range is .Some(r) { (r.0, Option<f64>.Some(r.1)) } else { (0.0f64, t.tracks[c.track].seconds) }
+    e.chapter(c, t.book.paths[c.track], t.tracks[c.track].seconds, i, s, stage)?
+}
+
+/// Times one chapter's audio against `s`. `source` is its file, which is `seconds` long.
+priv fn Ear.chapter(mut e: Ear, c: readalong.Scope, source: str, seconds: Option<f64>, i: u64, s: readalong.Script, stage: Stage) -> Aligned needs { Cloud, Voices, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Trouble, Paused } {
+    let (from, end) = if c.range is .Some(r) { (r.0, Option<f64>.Some(r.1)) } else { (0.0f64, seconds) }
     let known = end is .Some(_)
     let to = end ?? 0.0
     let tool = e.b.run.ffmpeg.clone()
@@ -193,6 +196,19 @@ priv fn Ear.chapter(mut e: Ear, t: Task, i: u64, s: readalong.Script, stage: Sta
     }
     if got.sentences.len() == 0 && library.trimmed(s.text).len() > 0 { fail Trouble { why: "Alignment of `${c.label}` produced no usable sentence fragments." } }
     got
+}
+
+/// The map of one stretch of a book, as a sync makes and stores it, but apart from any library. For the checks in `follow/`.
+pub fn map_of_stretch(b: Bench, book: library.Epub, c: readalong.Scope, audio: str, seconds: Option<f64>, n: u64, total: u64) -> str needs { Cloud, Voices, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Trouble, Paused } {
+    let s = readalong.script_of([book.sections[i].clone() for i in c.from..c.to])
+    let m = MadeMap { version: 2, mapping_revision: readalong.MAP_REVISION, generator: .Some("echogarden"), generated_at: .None, precision: .Some("sentence"), fragments: [], recovery_gaps: [] }
+    if library.trimmed(s.text).len() > 0 {
+        let e = ear_of(b, hearing_for(book.language))
+        let got = e.chapter(c, audio, seconds, n, s, Stage { base: 0.0, span: 1.0, step: c.label.clone(), done: n, total })?
+        m.fragments = got.sentences.clone()
+        m.recovery_gaps = got.gaps.clone()
+    }
+    std.json.encode(m)
 }
 
 priv fn run_book(b: Shelved, job: JobStatus, run: Runtime, root: str, data: str, folder: str, env: Vec<str>, ahead: bool) -> Made needs { library.Whereabouts, std.os.Libc, Cloud, Voices, VolumeSys, Syncs, Catalogue, Addon, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Trouble, Paused, Hopeless, Refused } {
@@ -214,7 +230,7 @@ priv fn run_book(b: Shelved, job: JobStatus, run: Runtime, root: str, data: str,
         Syncs.say(id, "Re-running ${labels_of(job.chapters)}; the rest of the map stays as it is.\n")
     }
     let chosen = b.edits.sync_language.clone()
-    let e = ear_of(Bench { job: id.clone(), run: run.clone(), folder: folder.clone(), env: env.clone(), ahead }, hearing_for(if chosen is .Some(_) { chosen } else { t.text.language.clone() }))
+    let e = ear_of(Bench { job: id.clone(), run: run.clone(), folder: folder.clone(), env: env.clone(), ahead, kept: .None }, hearing_for(if chosen is .Some(_) { chosen } else { t.text.language.clone() }))
     if Cloud.key() is .Some(_) { e.h = Hearing { model: CLOUD_MODEL, retry: CLOUD_MODEL, language: e.h.language.clone(), cloud: true } }
     if run.recognizer is .Some(script) && !e.h.cloud {
         Syncs.step(id, part_of("Preparing speech recognition", 0.02))
@@ -262,7 +278,7 @@ priv fn each_chapter(t: Task, mut e: Ear, mut c: Checkpoint, selected: Vec<u64>,
         e.say("Aligning ${i + 1} of ${t.scopes.len()}: $label (this can take a while)...\n")
         let o = readalong.no_outcome()
         try {
-            let got = e.chapter(t, i, s, stage)?
+            let got = t.time(mut e, i, s, stage)?
             e.say("  Matched ${got.sentences.len()} sentences.\n")
             for f in got.sentences { c.fragments.push(f.clone()) }
             for g in got.gaps { c.recovery_gaps.push(g.clone()) }
@@ -397,7 +413,7 @@ priv fn try_fix(t: Task, e: Ear, i: u64, cause: str, grade: str, mut c: Checkpoi
     Syncs.step(t.id, stage.at(0.0))
     let from = t.scopes[other ?? i]
     let s = t.script(from.from, from.to)
-    let got: Option<Aligned> = try { .Some(ear.chapter(t, i, s, stage)?) } catch {
+    let got: Option<Aligned> = try { .Some(t.time(mut ear, i, s, stage)?) } catch {
         Paused {} => { rest_here(t.id)?; fail Paused {} },
         Trouble { why } => { e.say("  That failed too: $why\n"); .None },
     }
@@ -522,7 +538,7 @@ priv fn no_end() -> SyncEnd { SyncEnd { failed: [], cause: .None, heard: .None }
 priv fn sync_one(j: JobStatus, run: Runtime, root: str, data: str, env: Vec<str>, ahead: bool) needs { library.Whereabouts, std.os.Libc, Cloud, Voices, VolumeSys, Syncs, Addon, Libation, Catalogue, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     let id = j.id.clone()
     let folder = "$data/sync-work/run-$id"
-    let bench = Bench { job: id.clone(), run: run.clone(), folder: folder.clone(), env: env.clone(), ahead }
+    let bench = Bench { job: id.clone(), run: run.clone(), folder: folder.clone(), env: env.clone(), ahead, kept: .None }
     try {
         let b = syncable(j.target_id ?? "")?
         Syncs.step(id, part_of("Reading the ebook", 0.0))

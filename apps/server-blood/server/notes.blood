@@ -435,7 +435,7 @@ priv fn write_book(r: NotesRun, root: str, data: str, env: Vec<str>) -> Option<s
     let folder = "$data/sync-work/run-notes-${r.id}"
     if (try std.sys.Fs.make_dir_all(folder)) is .Err(_) { fail NotesEnd { why: .Some("Could not create a work folder") } }
     defer { clear_away(folder) }
-    let bench = Bench { job: "notes-${r.id}", run: if tools is .Some(t) { t.clone() } else { Runtime { cli: "", args: [], ffmpeg: .None, recognizer: .None } }, folder: folder.clone(), env: env.clone(), ahead: false }
+    let bench = Bench { job: "notes-${r.id}", run: if tools is .Some(t) { t.clone() } else { Runtime { cli: "", args: [], ffmpeg: .None, recognizer: .None } }, folder: folder.clone(), env: env.clone(), ahead: false, kept: .None }
     let (missed, first) = (0u64, "")
     let prior: Vec<(str, str)> = []
     for i in 0..plans.len() {

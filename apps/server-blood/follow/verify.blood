@@ -1,0 +1,67 @@
+/// The whole library: every planned stretch is timed and held against a reference, and failures are kept.
+namespace follow
+
+/// What the books that are done came to, and the next one to take.
+priv struct Shift { next: u64, rows: Vec<std.json.Value> }
+
+priv fn one_book(plan_file: str, id: str, title: std.json.Value, out: str, fresh: bool, t: Tools) -> std.json.Value needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, operalibre.Cloud, operalibre.Voices, operalibre.VolumeSys, operalibre.Syncs } {
+    let row = object_of([("id", text(id)), ("title", title.clone())])
+    // The reference comes first, so that it cannot know the map.
+    if fresh { if (try reference(plan_file, "$out/reference/$id", t, [id.clone()])) is .Err(e) { row = with(row, [("referenceError", text(e.why))]) } }
+    match (try run_plan(plan_file, "$out/maps/$id", t, [id.clone()], .None)) {
+        .Ok(r) => with(row, [("generation", list_at(r, "books")[0].clone())]),
+        .Err(e) => with(row, [("generationError", text(e.why))]),
+    }
+}
+
+priv fn Shift.keep(mut s: Shift, row: std.json.Value, out: str, report: std.json.Value) needs { std.sys.Fs } { s.rows.push(row.clone()); let _ = try save("$out/progress.json", with(report, [("books", list_of(s.rows))])) }
+
+/// Takes one book after the other until none is left.
+priv fn work_through(shift: std.sync.Mutex<Shift>, books: Vec<std.json.Value>, plan_file: str, out: str, fresh: bool, t: Tools, report: std.json.Value) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, operalibre.Cloud, operalibre.Voices, operalibre.VolumeSys, operalibre.Syncs } {
+    loop {
+        let i = shift.with { mut s => s.next += 1; s.next - 1 }
+        if i >= books.len() { return }
+        let row = one_book(plan_file, word(books[i], "id") ?? "", member(books[i], "title") ?? .Null, out, fresh, t)
+        shift.with { mut s => s.keep(row, out, report) }
+        say("${word(row, "title") ?? "None"}: recorded")
+    }
+}
+
+pub fn verify(plan_file: str, out: str, t: Tools, given: Option<str>, workers: u64) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, operalibre.Cloud, operalibre.Voices, operalibre.VolumeSys, operalibre.Syncs } fails { Wrong } {
+    let books = list_at(json_in(plan_file)?, "books")
+    let ids: Vec<str> = []
+    for b in books { let id = needed(b, "id")?; if ids.contains(id) { fail wrong("Plan needs nonempty unique book IDs") }; ids.push(id) }
+    if ids.len() == 0 { fail wrong("Plan needs nonempty unique book IDs") }
+    let sum = digest_of(plan_file)?
+    if given is .Some(r) { if word(json_in("$r/report.json")?, "planSha256") != Option<str>.Some(sum.clone()) { fail wrong("Reference belongs to another plan") } }
+    new_folder(out)?
+    new_folder("$out/maps")?
+    if given is .None { new_folder("$out/reference")? }
+    let report = object_of([("startedAt", now()), ("planSha256", text(sum)), ("source", made_with()?), ("books", list_of([]))])
+    save("$out/progress.json", report)?
+    let shift: std.sync.Mutex<Shift> = std.sync.Mutex.new(Shift { next: 0, rows: [] })
+    scope {
+        let hands = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..std.num.min(workers, ids.len()) { hands.push_linear(fork {
+            work_through(shift, books, plan_file, out, given is .None, t, report)
+        }) }
+        Vec.drain_with(move hands) { move h => std.tasks.Task.join_ok(move h) }
+    }
+    let Shift { rows, .. } = std.sync.Mutex.into_inner(move shift)
+    if given is .None {
+        let all: Vec<std.json.Value> = []
+        for id in ids { if is_there("$out/reference/$id/report.json") { for b in list_at(json_in("$out/reference/$id/report.json")?, "books") { all.push(b.clone()) } } }
+        save("$out/reference/report.json", object_of([("kind", text("independent-ASR-reference")), ("model", text(MODEL)), ("planSha256", text(sum)), ("books", list_of(all))]))?
+    }
+    report = with(report, [("books", list_of(rows))])
+    // Half a set of maps does not make up for a run that broke off.
+    let whole_run = for r in rows { let s = word(member(r, "generation") ?? .Null, "status") ?? ""; if (s != "passed" && s != "unverified") || member(r, "referenceError") is .Some(_) { break false } } else { true }
+    let (state, why) = match (try compare(plan_file, given ?? "$out/reference", "$out/maps", "$out/audit.json")) {
+        .Ok(a) => (if whole_run && (for b in list_at(a, "books") { if word(b, "status") != Option<str>.Some("passed") { break false } } else { true }) { "passed" } else { "needs-review" }, Option<str>.None),
+        .Err(e) => ("needs-review", Option<str>.Some(e.why.clone())),
+    }
+    report = with(report, [("completedAt", now()), ("status", text(state))])
+    if why is .Some(w) { report = with(report, [("auditError", text(w))]) }
+    save("$out/progress.json", report)?
+    state == "passed"
+}

@@ -1,0 +1,38 @@
+/// Words as Python's `casefold` and `\w` see them, so that plans and labels made with the scripts keep their meaning.
+namespace follow
+
+/// Letters whose folded form is not their small letter: the letter itself, and then what it becomes.
+priv const FOLDS: str = "İi̇ µμ ßss ŉʼn ſs ǰǰ ͅι ΐΐ ΰΰ ςσ ϐβ ϑθ ϕφ ϖπ ϰκ ϱρ ϵε ևեւ ᲀв ᲁд ᲂо ᲃс ᲄт ᲅт ᲆъ ᲇѣ ᲈꙋ ẖẖ ẗẗ ẘẘ ẙẙ ẚaʾ ẛṡ ẞss ὐὐ ὒὒ ὔὔ ὖὖ ᾀἀι ᾁἁι ᾂἂι ᾃἃι ᾄἄι ᾅἅι ᾆἆι ᾇἇι ᾈἀι ᾉἁι ᾊἂι ᾋἃι ᾌἄι ᾍἅι ᾎἆι ᾏἇι ᾐἠι ᾑἡι ᾒἢι ᾓἣι ᾔἤι ᾕἥι ᾖἦι ᾗἧι ᾘἠι ᾙἡι ᾚἢι ᾛἣι ᾜἤι ᾝἥι ᾞἦι ᾟἧι ᾠὠι ᾡὡι ᾢὢι ᾣὣι ᾤὤι ᾥὥι ᾦὦι ᾧὧι ᾨὠι ᾩὡι ᾪὢι ᾫὣι ᾬὤι ᾭὥι ᾮὦι ᾯὧι ᾲὰι ᾳαι ᾴάι ᾶᾶ ᾷᾶι ᾼαι ιι ῂὴι ῃηι ῄήι ῆῆ ῇῆι ῌηι ῒῒ ΐΐ ῖῖ ῗῗ ῢῢ ΰΰ ῤῤ ῦῦ ῧῧ ῲὼι ῳωι ῴώι ῶῶ ῷῶι ῼωι ﬀff ﬁfi ﬂfl ﬃffi ﬄffl ﬅst ﬆst ﬓմն ﬔմե ﬕմի ﬖվն ﬗմխ"
+
+priv fn folds() -> Map<u32, str> {
+    let out: Map<u32, str> = Map.new()
+    for f in FOLDS.split(" ") { let c = std.text.scalar_at(f, 0); out.insert(c, f[library.char_len(c)..].clone()) }
+    out
+}
+/// Cherokee folds the other way, to its capitals.
+priv fn cherokee(c: u32) -> Option<u32> { if c >= 0xAB70 && c <= 0xABBF { .Some(c - 0x97D0) } else if c >= 0x13F8 && c <= 0x13FD { .Some(c - 8) } else if c >= 0x13A0 && c <= 0x13F5 { .Some(c) } else { .None } }
+
+pub struct Letters { folds: Map<u32, str> }
+pub fn Letters.new() -> Letters { Letters { folds: folds() } }
+
+/// The words of `s`, folded. An apostrophe parts two words, unless `joined`: then it is as if it were not there.
+pub fn Letters.words(l: Letters, s: str, joined: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let now = ""
+    for c in std.text.chars(s) {
+        if c < 128 {
+            let b = c.to_u8()
+            if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' { now.push_byte(b) } else if b >= 'A' && b <= 'Z' { now.push_byte(b + 32) } else if (b != '\'' || !joined) && now.len() > 0 { out.push(now); now = "" }
+            continue
+        }
+        if c == 0x2019 && joined { continue }
+        if l.folds.get_view(c) is .Some(f) { for x in std.text.chars(f) { put(mut out, mut now, x) } } else { put(mut out, mut now, cherokee(c) ?? small_letter(c)) }
+    }
+    if now.len() > 0 { out.push(now) }
+    out
+}
+priv fn put(mut out: Vec<str>, mut now: str, c: u32) { if is_word_letter(c) { now.push_scalar(c) } else if now.len() > 0 { out.push(now.clone()); now = "" } }
+priv fn small_letter(c: u32) -> u32 { std.text.lower_char(std.text.Char(c)) }
+/// Accents that stand by themselves are no letters. Vowels of Korean written in parts are, though they take no room of their own.
+priv fn is_word_letter(c: u32) -> bool { std.text.is_alphanumeric(std.text.Char(c)) && (std.text.char_width(std.text.Char(c)) > 0 || (c >= 0x1160 && c <= 0x11FF) || (c >= 0xD7B0 && c <= 0xD7FF)) }
+pub fn Letters.plain(l: Letters, s: str) -> str { std.text.join(l.words(s, false), " ") }

@@ -176,12 +176,13 @@ priv fn Runs.joined(mut r: Runs, a: Vec<u64>, b: Vec<u64>, shift: u64) -> Vec<u6
     out
 }
 
-/// The runs of 3, 4, 5 or 10 words that start at each word.
+/// The runs of 3, 4, 5, 8 or 10 words that start at each word.
 pub fn Runs.of(mut r: Runs, w: Vec<u64>, n: u64) -> Vec<u64> {
     let two = r.joined(w, w, 1)
     if n == 3 { return r.joined(two, w, 2) }
     let four = r.joined(two, two, 2)
     if n == 4 { return four }
+    if n == 8 { return r.joined(four, four, 4) }
     let five = r.joined(four, w, 4)
     if n == 5 { five } else { r.joined(five, five, 5) }
 }

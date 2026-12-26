@@ -174,7 +174,8 @@ priv fn read_again(root: str, path: str, before: Option<CachedPrint>) -> Option<
     } catch { std.sys.IoError { .. } => .None }
 }
 priv fn milliseconds(s: std.sys.Stat) -> u64 { if s.modified.ns > 0 { (s.modified.ns / 1000000).to_u64() } else { 0 } }
-priv fn info_of(fd: std.os.Fd, size: u64, path: str) -> TrackInfo needs { std.sys.Fs } {
+/// What an open audio file says about itself.
+pub fn info_of(fd: std.os.Fd, size: u64, path: str) -> TrackInfo needs { std.sys.Fs } {
     if tags.read(fd, size) is .Some(found) { describe(found, file_name(path)) } else { TrackInfo { summary: Summary {} } }
 }
 
