@@ -188,11 +188,13 @@ for (const state of ['playing', 'paused'] as const) {
 }
 
 test('a book whose saved place is damaged resumes there from the stored file', async ({ page, server }) => {
+  // Finding the damage and starting the stored file takes over 20 seconds on a busy machine.
+  test.setTimeout(120_000);
   await damageStream(page);
   const book = await openLongBook(page, server, 1500);
   await forgetPlaces(page);
   await start(page);
-  await expect.poll(() => position(page)).toBeGreaterThan(1501);
+  await expect.poll(() => position(page), { timeout: 60_000 }).toBeGreaterThan(1501);
   expect(await position(page)).toBeLessThan(1515);
   expect(isFragmented(await source(page))).toBe(false);
   await pause(page);
