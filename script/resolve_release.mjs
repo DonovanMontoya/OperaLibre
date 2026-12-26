@@ -14,6 +14,7 @@ const NOT_IN_NIGHTLY = [
   /^com-operalibre-site\//,
   /^docs\//,
   /^verification\//,
+  /^script\/ci\/[^/]+\.py$/,
   // The release workflows hold packaging steps, so they still count.
   /^\.github\/(?!workflows\/(build-release|release)\.yml$)/,
   /^(AGENTS|CHANGELOG|CONTRIBUTING|README)\.md$/
