@@ -54,8 +54,15 @@ test('the cover grid draws only the covers near the reader, in whole rows', asyn
   await expect(last).toHaveCount(0);
 
   // Tabbing back from below the shelf lands on the last cover.
-  await page.locator('.shelf-page-entry').last().focus();
-  await expect(page.locator('.book-row:focus')).toHaveCount(1);
+  await page.locator('.book-list').evaluate(list => {
+    const below = document.createElement('button');
+    below.textContent = 'Below the shelf';
+    list.after(below);
+    below.focus({ preventScroll: true });
+  });
+  await expect(last).toHaveCount(0);
+  await page.keyboard.press('Shift+Tab');
+  await expect(last).toBeFocused();
 });
 
 test('changing to covers partway down a long shelf keeps the scroll position and draws at once', async ({ page }) => {
