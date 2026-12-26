@@ -32,6 +32,9 @@ if 'sound' in only:
         s = sound('s.wav', s); p, q = tell(s), hear(s); check(f'{what}: an answer', p.returncode == q.returncode == 0 and isinstance(p.out, list) and isinstance(q.out, list), f'{len(p.out or [])} languages, {len(q.out or [])} paragraphs, {q.took:.1f}s')
     s = sound('s.wav', b''.join(struct.pack('<h', int(r.gauss(0, 3000))) for _ in range(16000 * 65))); p, q = tell(s), hear(s); check('65 seconds of noise: an answer in time', p.returncode == q.returncode == 0 and q.took < 60, f'{q.took:.1f}s')
     s = sound('s.wav', b''.join(struct.pack('<h', 20000 if i // 40 % 2 else -20000) for i in range(16000 * 35))); q = hear(s); check('35 seconds of a loud tone', q.returncode == 0 and q.took < 60, f'{q.took:.1f}s')
+    many = lambda q: sum(len(s['timeline']) for g in q.out for s in g['timeline']) if q.out else 0; full = many(hear(short, '--language=en'))
+    for by in (.3, .1, .01):
+        n = many(hear(sound('s.wav', b''.join(struct.pack('<h', round(x * by)) for x, in struct.iter_unpack('<h', speech))), '--language=en')); check(f'speech at {by} of its volume: as many words', full > 20 and abs(n - full) <= full * .1, f'{n} for {full}')
     p = hear(short, '--language=tlh'); check('a language no one knows', p.returncode == 1 and "language identifier 'tlh'" in p.stderr)
     p = hear(short, '--language=de'); check('English heard as German: an answer', p.returncode == 0)
     p = hear(short, '--x'); check('no language given: it is found', p.returncode == 0 and len(p.out) == 1)

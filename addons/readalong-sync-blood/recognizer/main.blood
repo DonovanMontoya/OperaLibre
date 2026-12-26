@@ -221,7 +221,7 @@ priv fn write_down(audio: str, output: str, id: str, language: str) needs { Crew
     if id.ends_with(".en") && spoken_in != 0 { fail wrong("The model '$id' hears English only, and this is ${LANGUAGES[spoken_in].1}.") }
     let file = map_file(path)?
     defer { let _ = try file.close() }
-    let (text, words) = Whisper.read(file.view_of())?.write_down(file.view_of(), sound.view_of(), spoken_in, .None)?
+    let (text, words) = Whisper.read(file.view_of())?.write_down(file.view_of(), loud_enough(sound.view_of()).view_of(), spoken_in, .None)?
     save(output, heard_timeline(text, words).view_of())?
 }
 
