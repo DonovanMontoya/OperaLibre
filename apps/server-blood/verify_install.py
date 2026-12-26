@@ -49,6 +49,7 @@ def make_package(version, name=None, leave=()):
     put("open-operalibre", OPEN, 0o755); put("stop-operalibre", STOP, 0o755); put("start.sh", "#!/bin/sh\n", 0o755); put("web/index.html", f"<p>{version}"); put("web/assets/app.js", "1")
     put("VERSION.txt", version + "\n"); put("server.config", (root / "release/combined.config").read_text()); put("START-HERE.txt", "hello\n"); put("audiobooks/PUT_AUDIOBOOKS_HERE.txt", "here\n"); (at / "data").mkdir(); put(".hidden", "x"); put("systemd/a.service", "x")
     for p in leave: shutil.rmtree(at / p) if (at / p).is_dir() else (at / p).unlink()
+    for p in (at, *at.rglob("*")): p.is_dir() and p.chmod(0o755)  # As in a release, whatever new folders get here.
     out = files / "download" / version; out.mkdir(parents=True, exist_ok=True); subprocess.run(["tar", "--owner=0", "--group=0", "-czf", out / f"{top}.tar.gz", "-C", at.parent, top], check=True); return top
 class Page(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"

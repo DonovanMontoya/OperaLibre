@@ -124,6 +124,7 @@ priv fn unpacked(h: Home, s: operalibre.UpdateSource, p: operalibre.Package) -> 
         operalibre.fetch_file(s, p.url, p.size, p.sha256, file)?
         say("Release signature and digest verified.")
         for f in library.unpack_tar(file, "$work/new", operalibre.MOST_UNPACKED)? { make_program("$work/new/$f") }
+        as_released("$work/new")
     } catch { operalibre.NoUpdate { why, .. } | library.BadArchive { why } => fail stop("$why Nothing was installed."), Stop { why, .. } => fail stop(why) }
     let _ = clear(file)
     let at = "$work/new/${p.root}"

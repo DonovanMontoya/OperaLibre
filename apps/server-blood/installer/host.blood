@@ -19,6 +19,14 @@ pub fn shut(folder: str) needs { HostSys } { give_mode(folder, 448) }
 /// Whoever may read it may run it, too.
 pub fn make_program(path: str) needs { HostSys, std.sys.Fs } { if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(s) { let mode = s.mode.to_u32() & 511; give_mode(path, mode | ((mode & 292) >> 2)) } }
 
+/// Leaves a new folder and all in it as `tar` would: a release has them at 755, and what the system gives to new ones can be more.
+pub fn as_released(folder: str) needs { HostSys, std.sys.Fs } {
+    let .Ok(s) = (try std.sys.Fs.stat(folder)) else { return }
+    if s.kind != std.sys.FileKind.Dir { return }
+    give_mode(folder, s.mode.to_u32() & 493)
+    for n in names_in(folder) { as_released("$folder/$n") }
+}
+
 pub fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$line\n")) }
 
 /// What is there, links followed.
