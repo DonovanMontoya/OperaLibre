@@ -30,6 +30,7 @@ priv const NOT_SHIPPED: [str; 5] = ["Package.swift", "AGENTS.md", "CHANGELOG.md"
 priv const SHIPPING: [str; 2] = [".github/workflows/build-release.yml", ".github/workflows/release.yml"]
 
 priv fn is_shipped(path: str) -> bool {
+    if path == "" { return false }
     for p in ELSEWHERE { if path.starts_with(p) { return false } }
     for p in NOT_SHIPPED { if path == p { return false } }
     if folder_of(path) == "script/ci" && path.ends_with(".py") && name_of(path) != ".py" { return false }
@@ -40,7 +41,7 @@ priv fn changes_nightly(c: Compared) -> bool {
     if c.status == Option<str>.Some("identical") { return false }
     let files = c.files ?? []
     if files.len() == 0 || files.len() >= MOST_FILES { return true }
-    for f in files { if is_shipped(f.name) || (f.before is .Some(b) && b != "" && is_shipped(b)) { return true } }
+    for f in files { if is_shipped(f.name) || (f.before is .Some(b) && is_shipped(b)) { return true } }
     false
 }
 
@@ -111,8 +112,11 @@ pub fn release_plan(a: Asked) -> str needs { std.sys.Env, std.sys.Process } fail
     // The next number follows the highest release, also where GitHub's "latest" names an older one.
     let highest: Option<str> = .None
     for r in all { if !r.draft && !r.prerelease && is_stable(r.tag) { if highest is .None || compare_stable(r.tag, highest ?? "") > 0 { highest = .Some(r.tag.clone()) } } }
-    let latest = if highest is .Some(_) { release_at("releases/latest")?.tag } else { "" }
-    if latest != "" && !is_stable(latest) { fail wrong("GitHub's latest release must be a stable server release.") }
+    let latest = ""
+    if highest is .Some(_) {
+        latest = release_at("releases/latest")?.tag
+        if !is_stable(latest) { fail wrong("GitHub's latest release must be a stable server release.") }
+    }
     let tag = release_tag(a, highest)?
     let from = if a.source_sha != "" { a.source_sha.clone() } else { a.sha.clone() }
     let there = false

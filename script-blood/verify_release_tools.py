@@ -181,6 +181,9 @@ def plan(rng):
                                          "published_at": some("2026-09-26T06:00:00Z", "2026-09-27T06:00:00Z", "2026-09-27T06:00:00.5+02:00", None) if rng.random() < .3 else f"2026-09-{rng.randrange(10, 30)}T06:00:00Z", "assets": assets()}
         releases = [release(t) for t in [stable] * (rng.random() < .85) + [nightly] * (rng.random() < .7) + ["nightly"] * (rng.random() < .7) + [a_tag(rng, day) for _ in range(rng.randrange(4))]]
         if rng.random() < .1 and releases: rng.choice(releases)["prerelease"] ^= True
+        # What the schedule does: the feed names the newest nightly, and the files that changed since decide.
+        scheduled = rng.random() < .3
+        if scheduled: releases = [release(stable, False)] + [{**release(t, True), "draft": False, "published_at": "2026-10-01T06:00:00Z", "assets": [{"name": NIGHTLY_FEED, "digest": "sha256:a", "state": "uploaded"}]} for t in (nightly, "nightly")]
         rng.shuffle(releases)
         wanted = some(None, None, None, "", stable, "v" + stable, f" {stable} ", "0.5.0", a_tag(rng, day))
         source, sha = some(None, None, None, None, "", nightly, a_tag(rng, day)), some("f" * 40, "e" * 40, "main-sha")
@@ -201,9 +204,9 @@ def plan(rng):
             for to in {sha, pinned or sha}: files[key_of(f"repos/o/r/compare/{r['tag_name']}...{to}")] = json.dumps(comparison)
         env = {"GITHUB_REPOSITORY": "o/r", "RELEASE_EVENT": some("repository_dispatch", "repository_dispatch", "workflow_dispatch", "", None), "GITHUB_EVENT_NAME": some("workflow_dispatch", "repository_dispatch"),
                "RELEASE_CHANNEL": some("stable", "stable", "nightly", "nightly", "", None, "weekly"), "GITHUB_REF": some(*["refs/heads/main"] * 12, "refs/heads/x", None), "GITHUB_SHA": sha,
-               "REQUESTED_TAG": wanted, "GITHUB_RUN_NUMBER": number, "SOURCE_NIGHTLY": source, "SOURCE_SHA": pinned}
+               "REQUESTED_TAG": wanted, "GITHUB_RUN_NUMBER": number, "SOURCE_NIGHTLY": source, "SOURCE_SHA": pinned, **({"RELEASE_EVENT": "repository_dispatch", "GITHUB_REF": "refs/heads/main", "REQUESTED_TAG": "", "SOURCE_SHA": None} if scheduled else {})}
         a, b = both([NODE, root / "script/resolve_release.mjs"], [TOOLS, "resolve-release"], env, root, files, rng.randrange(1, 6) if rng.random() < .1 else "")
-        f.case(a, b, about=json.dumps({**env, "releases": releases, "tags": tags})[:1500])
+        f.case(a, b, about=json.dumps({**env, "latest": json.loads(files[key_of("repos/o/r/releases/latest")]), "releases": releases, "tags": tags})[:1500])
     f.end()
 
 
