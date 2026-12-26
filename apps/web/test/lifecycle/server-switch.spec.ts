@@ -148,7 +148,11 @@ for (const [reason, from, arrives, arrivalVersion] of [
     fake.lastResult = 'Failed: The update failed and OperaLibre restored the previous version';
     await toggle(page).click();
     await expect(page.getByText('The server is restarting', { exact: false })).toBeVisible();
-    await page.clock.runFor(130_000);
+    // Two minutes without the other server. The page then asks for the reason, and that request has a timeout of its own:
+    // moving the clock on while it is under way would end it.
+    let givenUp = false;
+    page.on('request', request => { givenUp ||= new URL(request.url()).pathname === '/api/update'; });
+    while (!givenUp) await page.clock.runFor(1_000);
     await expect(page.getByText('The server did not change over. Failed: The update failed', { exact: false })).toBeVisible();
     await expect(toggle(page)).toHaveAttribute('aria-checked', String(from === 'blood'));
     await expect(toggle(page)).toBeEnabled();
