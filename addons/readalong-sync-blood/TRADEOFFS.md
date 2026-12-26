@@ -100,6 +100,7 @@ are unsure, at worst 43 of 66 words the same in French; over 18 runs both find 3
   works with the small model only. A 386 s chapter: 11.7 s instead of 19.8, with today's add-on 61 s, one run each.
 - Silence, and a text far too long or too short for the speech, give an empty timeline. echogarden spreads the text over the sound. Another text of the right
   length is spread here too, except in English: it cannot be told from a language that Whisper hears badly.
+- A sentence of which nothing was heard, and which nobody could have read in the time there is, gets no length, and the server leaves it out. echogarden gives it slivers.
 - An opening quote belongs to its own sentence, and "St." or "No. 7" do not end one.
 
 - **The text network adds exactly.** The reference clips some sums at 16 bits on processors without VNNI. A word's time
