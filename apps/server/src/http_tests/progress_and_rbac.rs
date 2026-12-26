@@ -1156,9 +1156,16 @@ async fn wrapped_shows_only_the_signed_in_readers_year() {
         .await
         .unwrap();
 
-    let mine = server
-        .get("/api/profile/wrapped?year=2026&tzOffsetMinutes=0", &owner)
-        .await;
+    // One sitting cannot produce a pull ranking. The rest of the story
+    // should be available even while the database readers are busy.
+    let guard = server.state.database.quiesce_state().await;
+    let mine = tokio::time::timeout(
+        Duration::from_secs(5),
+        server.get("/api/profile/wrapped?year=2026&tzOffsetMinutes=0", &owner),
+    )
+    .await
+    .expect("one sitting needs no ratings, clips or requests");
+    drop(guard);
     assert_eq!(mine.status, StatusCode::OK, "{}", mine.text());
     let mine = mine.json();
     assert_eq!(mine["totalSeconds"], 5_400.0);
