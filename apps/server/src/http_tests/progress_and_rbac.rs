@@ -28,15 +28,15 @@ async fn linked_redownload_shows_finished_without_reusing_the_old_playback_posit
         .as_str()
         .unwrap();
 
-    let marked = server
-        .send_json(
-            "PUT",
-            &format!("/api/books/{first}/completion"),
-            &owner,
-            serde_json::json!({"finished": true}),
-        )
-        .await;
-    assert_eq!(marked.status, StatusCode::OK, "{}", marked.text());
+    for (path, body) in [
+        ("completion", serde_json::json!({"finished": true})),
+        ("rating", serde_json::json!({"rating": "liked"})),
+    ] {
+        let response = server
+            .send_json("PUT", &format!("/api/books/{first}/{path}"), &owner, body)
+            .await;
+        assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    }
     let linked = server
         .send_json(
             "POST",
@@ -77,6 +77,13 @@ async fn linked_redownload_shows_finished_without_reusing_the_old_playback_posit
         .json();
     assert!(other_view["progress"].is_null());
     assert_eq!(other_view["sharedProgress"][0]["status"], "finished");
+    assert_eq!(other_view["sharedProgress"][0]["rating"], "liked");
+    let page = server
+        .get(&format!("/api/books?limit=1&cursor={first}"), &reader)
+        .await
+        .json();
+    assert_eq!(page[0]["id"], replacement);
+    assert_eq!(page[0]["sharedProgress"], other_view["sharedProgress"]);
 
     // The original edition is outside this Audiobookshelf page. Its finish
     // still belongs to the owner and must not become the other reader's.
