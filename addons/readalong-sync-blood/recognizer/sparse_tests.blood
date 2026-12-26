@@ -148,3 +148,10 @@ test "the pieces of a long stretch answer for every word once and reach into eac
     s.in_pieces(says, 10000, true, mut out)
     assert out.len() == 1
 }
+
+test "an option that is no length or share is turned away" {
+    for said in ["-6", "0", "nan", "inf", "-inf", "1e300", "six", ""] {
+        assert try { amount(said, 1.0f64, 30.0f64, "why")? } catch { Wrong { .. } => -1.0f64 } == -1.0f64
+    }
+    assert try { amount("6", 1.0f64, 30.0f64, "why")? } catch { Wrong { .. } => -1.0f64 } == 6.0f64
+}
