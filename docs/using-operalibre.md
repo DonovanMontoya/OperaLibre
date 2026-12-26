@@ -312,6 +312,12 @@ A Linux server with an NVIDIA graphics card can run the larger English model on 
 
 Each sync first tries the card with a short test. If the test fails, the book is recognized on the processor as usual and the sync's output says what was missing. Other languages, macOS, and Windows do not use a graphics card.
 
+#### Optional: quick alignment
+
+Quick alignment listens to parts of an English book, learns the narrator's sounds from them, and places the rest of the text by those sounds. It listens again wherever that does not fit. In a test with a 7.75-hour audiobook, a sync took 43 seconds instead of 20 minutes, and fewer than 1 word in 1,000 was more than half a second away from where a full sync put it. Other narrators can come out less exact. It is off until an owner turns it on: open **Administration → Experiments → Follow along** and, under **Speech recognition**, tick **Quick alignment for English books** below **On this server**. The option appears only when the installed add-on can do it, and it can be changed only while no book is queued or syncing.
+
+A chapter is listened to in full, as usual, when quick alignment is not sure of its answer, when the chapter is shorter than two minutes, when the server has too little memory for the recording (about 0.4 GB for each hour in one piece), or when you re-run chapters from the chapter grades. The sync's output says which way each chapter went. Books in other languages and syncs that use OpenAI never use it.
+
 #### Optional: speech recognition with OpenAI
 
 By default, follow-along sync runs entirely on your server. An owner who prefers can instead have OpenAI's speech recognition transcribe the narration, using their own OpenAI API key. While it is on, short clips of each book's narration are sent to OpenAI as the book syncs and billed to that key, under OpenAI's terms. Book text, accounts, and listening history stay on the server, and matching the audio to the text still runs locally, so the follow-along add-on is still required.
