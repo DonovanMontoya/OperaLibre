@@ -40,5 +40,5 @@ jobs:
       - name: Start both images with compose.yaml
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg
-          docker pull -q ghcr.io/donovanmontoya/operalibre:latest
+          for _ in 1 2 3; do docker pull -q ghcr.io/donovanmontoya/operalibre:latest && break; sleep 30; done
           python3 apps/server-blood/verify_image.py operalibre-blood ghcr.io/donovanmontoya/operalibre:latest "$RUNNER_TEMP/image"

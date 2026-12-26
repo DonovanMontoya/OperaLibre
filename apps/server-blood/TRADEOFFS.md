@@ -340,6 +340,7 @@ What is better, worse and not tested about them is in their own files: `installe
 
 | Found | What it was | Fixed |
 |---|---|---|
+| 2026-12-26 | The programs for Windows needed Microsoft's Visual C++ runtime, which a new Windows does not have. Every machine they were tried on had it, so no test noticed. It was found on the read-along add-on | They hold what they need of it, and `script/ci/link_blood.py` makes no program that asks for it |
 | 2026-12-26 | **A book in two works, as a restored backup can have it, was finished in the list and not on its own page.** One book asked for alone looked only at the first of them | Every work with the book counts, `verify_backup.py` |
 | 2026-12-26 | `HEAD /api/users` got 404. It was the only one of 148 addresses, with six methods each, that Rust has and Blood lacked | Answered. `verify_routes.py` asks both servers for every address the Rust source names |
 | 2026-12-26 | Lists for Audiobookshelf apps and assistants also read the places, volumes and ratings of everybody who shares, and showed none of it. Rust did the same until #757 and #760 | Only the listener's own places are read |
