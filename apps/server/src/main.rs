@@ -72,6 +72,7 @@ use walkdir::WalkDir;
 mod abs;
 mod activity;
 mod agent;
+mod allocator;
 mod app;
 mod auth;
 mod backup;
@@ -183,8 +184,15 @@ use util::*;
 use works::*;
 use wrapped::*;
 
+fn main() -> anyhow::Result<()> {
+    // Before the runtime exists: `#[tokio::main]` starts its worker threads
+    // ahead of the first line of the function it wraps.
+    allocator::return_large_frees();
+    run_server()
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn run_server() -> anyhow::Result<()> {
     init_tracing();
 
     let destination = library_migration::destination_arg()?;
