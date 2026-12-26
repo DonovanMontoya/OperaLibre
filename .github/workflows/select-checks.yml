@@ -15,6 +15,9 @@ on:
       web:
         description: Whether to run web checks
         value: ${{ jobs.changes.outputs.web }}
+      web_lifecycle:
+        description: Whether to run browser lifecycle tests against Vite fixtures
+        value: ${{ jobs.changes.outputs.web_lifecycle }}
       playback:
         description: Whether to run playback checks
         value: ${{ jobs.changes.outputs.playback }}
@@ -24,6 +27,9 @@ on:
       apple:
         description: Whether to run apple checks
         value: ${{ jobs.changes.outputs.apple }}
+      mac_host:
+        description: Whether to build and test the root macOS Swift package
+        value: ${{ jobs.changes.outputs.mac_host }}
       carplay:
         description: Whether to run carplay checks
         value: ${{ jobs.changes.outputs.carplay }}
@@ -49,9 +55,11 @@ jobs:
       server_windows: ${{ steps.select.outputs.server_windows }}
       launcher: ${{ steps.select.outputs.launcher }}
       web: ${{ steps.select.outputs.web }}
+      web_lifecycle: ${{ steps.select.outputs.web_lifecycle }}
       playback: ${{ steps.select.outputs.playback }}
       android: ${{ steps.select.outputs.android }}
       apple: ${{ steps.select.outputs.apple }}
+      mac_host: ${{ steps.select.outputs.mac_host }}
       carplay: ${{ steps.select.outputs.carplay }}
       bookplayer: ${{ steps.select.outputs.bookplayer }}
       formal: ${{ steps.select.outputs.formal }}
