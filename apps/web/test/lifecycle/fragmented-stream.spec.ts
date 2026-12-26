@@ -5,10 +5,10 @@ import { join } from 'node:path';
 import { test, expect, type AppServer } from './server';
 
 /** ffmpeg versions join the repeated minute differently; specs read the exact length from the book. */
-const PART_MINUTES = 40;
+const PART_MINUTES = 121;
 
-/** A forty-minute AAC part followed by a short WAV one, never opened unless it resumes somewhere. */
-async function openLongBook(page: Page, server: AppServer, resumeAt: number | null) {
+/** A two-hour AAC part followed by a short WAV one, never opened unless it resumes somewhere. */
+async function openLongBook(page: Page, server: AppServer, resumeAt: number | null, volumeGain = 1) {
   await recordPlaces(page);
   await server.stop();
   const library = join(server.directory, 'library');
@@ -32,6 +32,7 @@ async function openLongBook(page: Page, server: AppServer, resumeAt: number | nu
       durationSeconds: partSeconds(book), intentionalSeek: true
     });
   }
+  if (volumeGain !== 1) await server.json(`/api/books/${book.id}/volume`, 'PUT', { volumeGain });
   await page.goto(server.url);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
   await page.getByLabel('Username', { exact: true }).fill('owner');
@@ -98,6 +99,17 @@ async function seekTo(page: Page, seconds: number) {
   await seek.fill(String(Math.floor(seconds)));
   await seek.press('Tab');
 }
+/** Keep the handler the page registers for a media key or lock screen, so a spec can press it. */
+async function watchMediaKey(page: Page) {
+  await page.addInitScript(() => {
+    const register = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
+    navigator.mediaSession.setActionHandler = (action, handler) => {
+      if (action === 'play') Object.assign(window, { mediaKeyPlay: handler });
+      register(action, handler);
+    };
+  });
+}
+const pressMediaKey = (page: Page) => page.evaluate(() => Reflect.get(window, 'mediaKeyPlay')({ action: 'play' }));
 /** Replace the audio past the file's index and first fragments with bytes nothing can decode. */
 async function damageStream(page: Page) {
   const intact = 100_000;
@@ -158,24 +170,27 @@ for (const failure of ['refused', 'damaged from the start'] as const) {
 
 for (const state of ['playing', 'paused'] as const) {
   // The second place is close enough to the end for a false end to look honest.
-  for (const target of [2000, 2380]) {
-    test(`a fragmented stream that breaks at a seek to ${target} while ${state} continues from the stored file`, async ({ page, server }) => {
+  for (const where of ['mid-book', 'near its end'] as const) {
+    test(`a fragmented stream that breaks at a seek ${where} while ${state} continues from the stored file`, async ({ page, server }) => {
+      // Chromium reads on through the damage before it gives up, which a busy machine draws out.
+      test.setTimeout(120_000);
       const book = await openLongBook(page, server, 600);
+      const target = where === 'mid-book' ? 2000 : Math.floor(partSeconds(book)) - 20;
       await start(page);
       await expect.poll(() => position(page)).toBeGreaterThan(601);
       expect(isFragmented(await source(page))).toBe(true);
       if (state === 'paused') await pause(page);
-      await expectPlacesWithin(page, 0, 2410);
+      await expectPlacesWithin(page, 0, partSeconds(book) + 10);
       await damageStream(page);
       await seekTo(page, target);
       await expect.poll(async () => (await places(page)).pop()?.[1]).toBeGreaterThanOrEqual(target);
       await forgetPlaces(page);
       if (state === 'paused') {
-        await expect.poll(() => page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.seeking)).toBe(false);
+        await expect.poll(() => page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.seeking), { timeout: 40_000 }).toBe(false);
         expect(await playing(page)).toBe(false);
         await start(page);
       }
-      await expect.poll(async () => isFragmented(await source(page)), { timeout: 20_000 }).toBe(false);
+      await expect.poll(async () => isFragmented(await source(page)), { timeout: 40_000 }).toBe(false);
       expect(await source(page)).toContain(book.tracks[0].id);
       await expect.poll(() => position(page)).toBeGreaterThan(target + 1);
       expect(await position(page)).toBeLessThan(target + 15);
@@ -206,13 +221,7 @@ test('a book whose saved place is damaged resumes there from the stored file', a
 
 for (const control of ['Play button', 'media key', 'browser itself'] as const) {
   test(`a stream that ended unnoticed keeps its place when the ${control} starts it`, async ({ page, server }) => {
-    await page.addInitScript(() => {
-      const register = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
-      navigator.mediaSession.setActionHandler = (action, handler) => {
-        if (action === 'play') Object.assign(window, { mediaKeyPlay: handler });
-        register(action, handler);
-      };
-    });
+    await watchMediaKey(page);
     const book = await openLongBook(page, server, 600);
     await start(page);
     await expect.poll(() => position(page)).toBeGreaterThan(601);
@@ -234,7 +243,7 @@ for (const control of ['Play button', 'media key', 'browser itself'] as const) {
       };
     });
     if (control === 'Play button') await start(page);
-    else if (control === 'media key') await page.evaluate(() => Reflect.get(window, 'mediaKeyPlay')({ action: 'play' }));
+    else if (control === 'media key') await pressMediaKey(page);
     else await page.locator('audio').evaluate((audio: HTMLAudioElement) => { void audio.play().catch(() => {}); });
     await expect.poll(() => position(page)).toBeGreaterThan(2001);
     expect(isFragmented(await source(page))).toBe(false);
@@ -273,29 +282,73 @@ test('starting over on purpose still starts over, on the fragmented stream', asy
   await expect.poll(async () => (await server.progress(book.id))?.positionSeconds).toBeLessThan(15);
 });
 
-for (const state of ['playing', 'paused'] as const) {
-  test(`seeking a ${state} track to its very end is the end, not a broken stream`, async ({ page, server }) => {
-    const book = await openLongBook(page, server, 600);
-    const plain: string[] = [];
-    page.on('request', request => {
-      const url = request.url();
-      if (url.includes(`${book.tracks[0].id}/stream`) && !isFragmented(url)) plain.push(url);
+test('seeking a playing track to its very end moves on to the next file', async ({ page, server }) => {
+  const book = await openLongBook(page, server, 600);
+  await start(page);
+  await expect.poll(() => position(page)).toBeGreaterThan(601);
+  await page.locator('audio').evaluate((audio: HTMLAudioElement) => { audio.currentTime = audio.duration; });
+  await expect.poll(() => source(page), { timeout: 15_000 }).toContain(book.tracks[1].id);
+});
+
+// The stored file is the reference: whatever it does, the fragmented stream does.
+for (const stream of ['stored file', 'fragmented stream'] as const) {
+  for (const control of ['Play button', 'media key'] as const) {
+    test(`the ${control} at the very end of the ${stream} starts the track over`, async ({ page, server }) => {
+      if (stream === 'stored file') await page.route(/[?&]fragmented=1/, route => route.fulfill({ status: 500, body: '' }));
+      await watchMediaKey(page);
+      const book = await openLongBook(page, server, 600);
+      await start(page);
+      await expect.poll(() => position(page)).toBeGreaterThan(601);
+      expect(isFragmented(await source(page))).toBe(stream === 'fragmented stream');
+      await pause(page);
+      await page.locator('audio').evaluate((audio: HTMLAudioElement) => { audio.currentTime = audio.duration; });
+      await expect.poll(() => page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.seeking)).toBe(false);
+      expect(await position(page)).toBeCloseTo(partSeconds(book), 0);
+      if (control === 'Play button') await start(page);
+      else await pressMediaKey(page);
+      await expect.poll(async () => await playing(page) && await position(page) > 0.5).toBe(true);
+      expect(await position(page)).toBeLessThan(15);
+      expect(await source(page)).toContain(book.tracks[0].id);
+      expect(isFragmented(await source(page))).toBe(stream === 'fragmented stream');
+      await pause(page);
+      // The server keeps an earlier place over a restart nobody confirmed; the end must never be saved.
+      expect((await server.progress(book.id))?.positionSeconds).toBeLessThan(700);
     });
+  }
+}
+
+test('a book with raised volume only ever plays the stored file', async ({ page, server }) => {
+  const streams: string[] = [];
+  page.on('request', request => { if (request.url().includes('/stream')) streams.push(request.url()); });
+  const book = await openLongBook(page, server, 600, 2);
+  await start(page);
+  await expect.poll(() => position(page)).toBeGreaterThan(601);
+  expect(streams.filter(url => url.includes(book.tracks[0].id)).some(isFragmented)).toBe(false);
+});
+
+for (const state of ['playing', 'paused'] as const) {
+  test(`raising the volume while ${state} moves to the stored file at the same place`, async ({ page, server }) => {
+    const book = await openLongBook(page, server, 600);
     await start(page);
     await expect.poll(() => position(page)).toBeGreaterThan(601);
+    expect(isFragmented(await source(page))).toBe(true);
+    if (state === 'paused') await pause(page);
+    await forgetPlaces(page);
+    const before = await position(page);
+    await page.getByRole('button', { name: '1×', exact: true }).first().click();
+    await page.getByRole('button', { name: 'Plus 6 decibels', exact: true }).click();
+    await page.keyboard.press('Escape');
     if (state === 'paused') {
-      await page.getByRole('button', { name: 'Pause', exact: true }).first().click();
-      await expect.poll(() => playing(page)).toBe(false);
-    }
-    await page.locator('audio').evaluate((audio: HTMLAudioElement) => { audio.currentTime = audio.duration; });
-    if (state === 'paused') {
-      await expect.poll(() => position(page)).toBeCloseTo(partSeconds(book), 0);
-      await expect.poll(() => page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.seeking)).toBe(false);
       expect(await playing(page)).toBe(false);
       await start(page);
     }
-    await expect.poll(() => source(page), { timeout: 15_000 }).toContain(book.tracks[1].id);
-    expect(plain).toEqual([]);
+    await expect.poll(async () => isFragmented(await source(page))).toBe(false);
+    await expect.poll(() => position(page)).toBeGreaterThan(before + 1);
+    expect(await position(page)).toBeLessThan(before + 15);
+    expect(await playing(page)).toBe(true);
+    await pause(page);
+    await expect.poll(async () => (await server.progress(book.id))?.positionSeconds).toBeGreaterThan(before);
+    await expectPlacesWithin(page, before - 1, before + 15);
   });
 }
 

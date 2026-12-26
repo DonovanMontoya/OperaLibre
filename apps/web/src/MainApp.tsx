@@ -938,20 +938,21 @@ export function MainApp({
   // checkpoint resolves. Keep that placeholder from starting a second stream.
   const awaitingTrack = !native && playbackBook && playbackBook.tracks.length > 1
     && restoredPlaybackBookId !== playbackBook.id;
-  const streamsFragmented = (track: Track) => {
+  const streamsFragmented = (track: Track, book: Book | null) => {
     if (!isOperaLibre || native || demoMode || !track.streamUrl || plainStreamTrackIds.has(track.id)) return false;
     // Decided once per track: a library refresh that corrects its length must
     // not swap the source, and with it the clock, under a playing book.
     const decided = fragmentedStreamChoices.current.get(track.id);
     if (decided !== undefined) return decided;
-    const suits = trackSuitsFragmentedStream(track) && browserPlaysFragmentedStreams();
+    const boosted = !!book && (bookGains[book.id] ?? BOOK_GAIN_DEFAULT) > BOOK_GAIN_DEFAULT;
+    const suits = !boosted && trackSuitsFragmentedStream(track) && browserPlaysFragmentedStreams();
     fragmentedStreamChoices.current.set(track.id, suits);
     return suits;
   };
-  const trackStreamUrl = (track: Track) =>
-    mediaUrl(streamsFragmented(track) ? fragmentedStreamPath(track.streamUrl) : track.streamUrl);
+  const trackStreamUrl = (track: Track, book: Book | null) =>
+    mediaUrl(streamsFragmented(track, book) ? fragmentedStreamPath(track.streamUrl) : track.streamUrl);
   const streamUrl =
-    !currentTrack || offlineSourcePending || awaitingTrack ? "" : offlineSourceUrl ?? trackStreamUrl(currentTrack);
+    !currentTrack || offlineSourcePending || awaitingTrack ? "" : offlineSourceUrl ?? trackStreamUrl(currentTrack, playbackBook);
   const nativeAttachmentSource = nativeAudio && nativeAudioQueueReady
     ? nativeQueueEntryUrl(nativeAudioQueueRef.current, streamUrl)
     : streamUrl;
@@ -1167,6 +1168,7 @@ export function MainApp({
     gainSyncRef,
     flushProgressSaveQueue,
     lastKnownProgressFor,
+    leaveFragmentedStream: (audio) => { fallBackToPlainStream(audio, true); },
     storeCanonicalServerProgress,
     intentionalSeekGenerationRef,
     intentionalSeekTargetRef,
@@ -1246,7 +1248,8 @@ export function MainApp({
     resume: boolean,
     place = audio.readyState >= HTMLMediaElement.HAVE_METADATA ? trustedMediaClock(audio) : position
   ) {
-    if (!currentTrack || !streamUrl || offlineSourceUrl || !streamsFragmented(currentTrack)) return false;
+    if (audio.src && audio.src === abandonedSourceRef.current) return true;
+    if (!currentTrack || !streamUrl || offlineSourceUrl || !streamsFragmented(currentTrack, playbackBook)) return false;
     if (!pendingSeekRef.current) {
       setPendingSeek({ trackId: currentTrack.id, positionSeconds: place });
       setPosition(place);
@@ -2217,7 +2220,7 @@ export function MainApp({
   // Only explicit Play starts a request alongside the live progress read.
   // Keep an existing player active during the check, but no empty placeholder.
   const preparedAudio = preparingTrack && preparingTrack.id !== currentTrackKey && isOperaLibre && !demoMode && !native
-    ? <audio key={preparingTrack.id} ref={prepareAudio} src={trackStreamUrl(preparingTrack)} preload="metadata" />
+    ? <audio key={preparingTrack.id} ref={prepareAudio} src={trackStreamUrl(preparingTrack, selectedBook)} preload="metadata" />
     : null;
 
   return (
@@ -2254,7 +2257,6 @@ export function MainApp({
         onLoadedMetadata={(event) => { if (!recoverLostPlace(event.currentTarget)) onLoadedMetadata(); }}
         onError={() => {
           const broken = audioRef.current;
-          if (broken?.src && broken.src === abandonedSourceRef.current) return;
           if (broken && fallBackToPlainStream(broken, !broken.paused)) return;
           const code = audioRef.current?.error?.code;
           const rejected = code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED;
@@ -2311,6 +2313,7 @@ export function MainApp({
           autoResumePlayEventPendingRef.current = false;
           markPlaybackTouched(false, undefined, !automaticResume);
           engageGainChain(audioRef.current);
+          if (event.currentTarget.src === abandonedSourceRef.current) return;
           if (nativeAudio) {
             nativePlaybackPlayingRef.current = true;
             // Native's synthetic play event reflects AVPlayer already playing.

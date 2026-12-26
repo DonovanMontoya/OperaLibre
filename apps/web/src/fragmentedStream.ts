@@ -3,10 +3,10 @@ import type { Track } from "./types";
 /**
  * An ordinary M4B lists every packet in the file up front, and the browser
  * downloads that whole list before the first sound. The list grows with the
- * length of the file, so shorter tracks have too little of it to be worth a
- * second way of playing them.
+ * length of the file: over a slow connection two hours cost about seven
+ * seconds. Shorter waits are not worth a second way of playing a track.
  */
-export const FRAGMENTED_STREAM_MIN_SECONDS = 30 * 60;
+export const FRAGMENTED_STREAM_MIN_SECONDS = 2 * 60 * 60;
 
 /**
  * Only desktop Chromium has been checked to keep every position and sample
@@ -28,6 +28,10 @@ export function trackSuitsFragmentedStream(track: Pick<Track, "fileName" | "dura
 /** The server sends the stored file for anything it cannot fragment, and so does an older server. */
 export function fragmentedStreamPath(streamPath: string): string {
   return `${streamPath}${streamPath.includes("?") ? "&" : "?"}fragmented=1`;
+}
+
+export function isFragmentedStream(source: string): boolean {
+  return /[?&]fragmented=1\b/.test(source);
 }
 
 type MediaClock = Pick<HTMLAudioElement, "currentTime" | "duration" | "ended" | "paused" | "seeking" | "src">;
@@ -55,13 +59,22 @@ export function placeAskedFor(audio: MediaClock, position: number) {
  */
 export function lostListeningPlace(audio: MediaClock): ListeningPlace | null {
   const place = listeningPlaces.get(audio);
-  if (!place || !/[?&]fragmented=1\b/.test(audio.src)) return null;
+  if (!place || !isFragmentedStream(audio.src)) return null;
   const clock = audio.currentTime;
   // Playing again after the real end does start over.
   const restarted = clock < RESTART_WINDOW_SECONDS && place.position - clock > 1 && !(place.position >= audio.duration);
   const cutShort = !audio.seeking && (audio.ended || clock >= audio.duration)
     && audio.duration - place.position > END_REPORT_GAP_SECONDS;
   return restarted || cutShort ? place : null;
+}
+
+/**
+ * Play on a track that stands at its very end starts it over. An element does
+ * that by itself, except that Chromium does not count a paused fragmented track
+ * moved there as ended, and would finish it instead.
+ */
+export function playStartsOver(audio: MediaClock): boolean {
+  return isFragmentedStream(audio.src) && audio.paused && !audio.seeking && audio.currentTime >= audio.duration;
 }
 
 /** The position to show and save: the clock, unless it has lost the listener's place. */

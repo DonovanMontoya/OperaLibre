@@ -5,7 +5,7 @@ import { BOOK_GAIN_DEFAULT, bookGainFromDb, type createBookGainSync } from "./bo
 import { carPlaybackOwnsEngine } from "./carPlay";
 import { ownsPendingPlay, playbackEventOwnsPendingPlay } from "./playbackPending";
 import { pauseNativeAudio, playNativeAudio, seekNativeAudio } from "./nativeAudio";
-import { placeAskedFor, trustedMediaClock } from "./fragmentedStream";
+import { isFragmentedStream, placeAskedFor, playStartsOver, trustedMediaClock } from "./fragmentedStream";
 import { haptic } from "./native";
 import type { ClipPreviewFlag } from "./clips";
 import type { AuthUser, Book, Chapter, Progress, Track } from "./types";
@@ -71,6 +71,7 @@ export function usePlaybackControls({
   gainSyncRef,
   flushProgressSaveQueue,
   lastKnownProgressFor,
+  leaveFragmentedStream,
   storeCanonicalServerProgress,
   intentionalSeekGenerationRef,
   intentionalSeekTargetRef,
@@ -147,6 +148,8 @@ export function usePlaybackControls({
   gainSyncRef: RefObject<ReturnType<typeof createBookGainSync> | null>;
   flushProgressSaveQueue: () => Promise<void>;
   lastKnownProgressFor: (book: Book) => Progress | null;
+  /** Swap a playing fragmented stream for the stored file at the same place. */
+  leaveFragmentedStream: (audio: HTMLAudioElement) => void;
   storeCanonicalServerProgress: (book: Book, saved: Progress) => void;
   intentionalSeekGenerationRef: RefObject<Map<string, number>>;
   intentionalSeekTargetRef: RefObject<Map<string, number>>;
@@ -316,6 +319,13 @@ export function usePlaybackControls({
     if (!gainChain().isAttachedTo(audio)) {
       if (gain <= BOOK_GAIN_DEFAULT) return;
       if (!streamCanBeBoosted(audio.currentSrc || streamUrl)) return;
+      // Web Audio drops a few milliseconds from the start of a fragmented
+      // stream more often than from the stored file, so only the stored file is
+      // boosted. A paused element changes over when it next plays.
+      if (isFragmentedStream(audio.src)) {
+        if (!audio.paused) leaveFragmentedStream(audio);
+        return;
+      }
       if (!gainChain().attach(audio)) return;
     }
     gainChain().resume();
@@ -362,6 +372,7 @@ export function usePlaybackControls({
     autoResumePlayEventPendingRef.current = !interruptRestore;
     engageGainChain(audio);
     if (!nativeAudio) {
+      if (playStartsOver(audio)) setPlaybackPosition(audio, 0);
       audio.play().catch(() => {
         if (!ownsPendingPlay(
           pendingRequest,
