@@ -2,7 +2,7 @@
 same files, settings and words. A small stand-in on 127.0.0.1 has the release; the script reaches it through a made-up `curl`.
 Nothing of this computer is changed: every run has a home folder of its own, sees no Libation and finds no `sudo` but a made-up one.
 Usage: python3 verify_install.py INSTALLER SCRATCH_DIR [CASES=120] [SEED]"""
-import base64, collections, difflib, hashlib, http.server, json, os, pathlib, pty, random, re, select, shutil, signal, subprocess, sys, tarfile, threading, time
+import base64, collections, difflib, hashlib, http.server, itertools, json, os, pathlib, pty, random, re, select, shutil, signal, subprocess, sys, tarfile, threading, time
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 # In a network of its own, where nothing else answers: without settings a server is looked for at the usual port.
@@ -42,7 +42,7 @@ cd "$(dirname "$0")"; [ -f data/operalibre-server.pid ] || exit 0
 kill "$(cat data/operalibre-server.pid)"; rm data/operalibre-server.pid
 '''
 files = work / "release"; files.mkdir()
-def make_package(version, name=None, leave=()):
+def make_package(version, name=None, leave=(), modes={}):
     top = f"operalibre-{version}-combined-{HERE}"; at = work / "make" / top; shutil.rmtree(at.parent, ignore_errors=True); at.mkdir(parents=True)
     def put(p, text, mode=0o644): f = at / p; f.parent.mkdir(parents=True, exist_ok=True); f.write_text(text); f.chmod(mode)
     put("operalibre-server", SERVER + f"# {version}\n", 0o755); put("operalibre-updater", "#!/bin/sh\n", 0o755); put("operalibre-service", "#!/bin/sh\n", 0o755)
@@ -50,6 +50,7 @@ def make_package(version, name=None, leave=()):
     put("VERSION.txt", version + "\n"); put("server.config", (root / "release/combined.config").read_text()); put("START-HERE.txt", "hello\n"); put("audiobooks/PUT_AUDIOBOOKS_HERE.txt", "here\n"); (at / "data").mkdir(); put(".hidden", "x"); put("systemd/a.service", "x")
     for p in leave: shutil.rmtree(at / p) if (at / p).is_dir() else (at / p).unlink()
     for p in (at, *at.rglob("*")): p.is_dir() and p.chmod(0o755)  # As in a release, whatever new folders get here.
+    for p, mode in modes.items(): (at / p).chmod(mode)
     out = files / "download" / version; out.mkdir(parents=True, exist_ok=True); subprocess.run(["tar", "--owner=0", "--group=0", "-czf", out / f"{top}.tar.gz", "-C", at.parent, top], check=True); return top
 class Page(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -64,8 +65,8 @@ class Page(http.server.BaseHTTPRequestHandler):
             except OSError: pass  # The program was ended.
         else: s.wfile.write(data)
 slow = []; asked = collections.Counter(); web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page); threading.Thread(target=web.serve_forever, daemon=True).start(); AT = f"http://127.0.0.1:{web.server_address[1]}/"
-def offer(version, k=KEY, says=None, spoil=False, platform=HERE, latest=False, leave=()):
-    top = make_package(version, leave=leave); f = files / "download" / version / f"{top}.tar.gz"; data = f.read_bytes()
+def offer(version, k=KEY, says=None, spoil=False, platform=HERE, latest=False, leave=(), modes={}):
+    top = make_package(version, leave=leave, modes=modes); f = files / "download" / version / f"{top}.tar.gz"; data = f.read_bytes()
     entry = {"component": "server", "platform": platform, "version": version, "url": f"{AT}download/{version}/{f.name}", "sha256": hashlib.sha256(data).hexdigest(), "size": len(data), "format": "tar.gz", "root": top}
     if platform != HERE: entry["url"] = entry["url"].replace(HERE, platform)
     other = {**entry, "platform": "macos-arm64", "url": entry["url"].replace(HERE, "macos-arm64")}
@@ -73,7 +74,7 @@ def offer(version, k=KEY, says=None, spoil=False, platform=HERE, latest=False, l
     (f.parent / "operalibre-manifest-v1.json").write_text(signed(payload, k)); (f.parent / "SHA256SUMS.txt").write_text(f"{'0' * 64}  other.tar.gz\n{hashlib.sha256(data).hexdigest()}  {f.name}\n")
     if spoil: f.write_bytes(data[:-9] + bytes([data[-9] ^ 1]) + data[-8:])
     if latest: (files / "latest.json").write_text(json.dumps({"url": "x", "tag_name": version, "name": "n"})); shutil.copytree(f.parent, files / "latest/download", dirs_exist_ok=True)
-offer("2.0.0", latest=True); offer("1.0.0"); offer("3.0.0-nightly.20261201.4"); offer("4.0.1", k=STRANGER); offer("4.0.2", says="4.0.9"); offer("4.0.3", spoil=True); offer("4.0.4", platform="linux-riscv")
+offer("2.0.0", latest=True); offer("1.0.0"); offer("3.0.0-nightly.20261201.4", modes={"web": 0o750, "web/assets": 0o700, "systemd": 0o775, "audiobooks": 0o711}); offer("4.0.1", k=STRANGER); offer("4.0.2", says="4.0.9"); offer("4.0.3", spoil=True); offer("4.0.4", platform="linux-riscv")
 
 
 # Libation: a `.deb` with the program, and one that is damaged.
@@ -286,12 +287,16 @@ def on_purpose(c, a, p, x, y):
 
 times, reasons = {"old": [], "new": []}, collections.Counter()
 for n in range(CASES): compare(n, *case(n))
+# The release whose folders have other permissions comes up too seldom above.
+def usual(there, **more): return {**case(0)[0], "there": there, "place": "OperaLibre", "said": "1.0.0\n", "config": True, "lines": [], "no config": False, "runs": False, "port": next(ports), "umask": "022", "icu": "file", "manager": "", "who": "me", "has libation": "", **more}
+for there, umask in itertools.product(("nothing", "empty", "combined", "server"), ("022", "002", "077")):
+    compare(f"-{there}-{umask}", usual(there, said="1.5.0-nightly.20260901.1\n", umask=umask, here=".", libation="good"), ["--version", "3.0.0-nightly.20261201.4", "--yes", "--no-start", "--no-libation"], {}, None)
 check(f"{CASES} installations and updates end the same: {dict(reasons)}", bad == 0)
 
 
 # What only the program promises: an end at any moment leaves the old version or the new one whole, and nothing on the way.
 def alone(name, args, there="combined", more={}, inside=False):
-    c = {**case(0)[0], "there": there, "place": "OperaLibre", "said": "1.0.0\n", "config": True, "lines": [], "no config": False, "runs": False, "port": next(ports), "umask": "022", "icu": "file", "manager": "", "who": "me", "has libation": "", **more}
+    c = usual(there, **more)
     at = work / name; home = at / "home"; home.mkdir(parents=True); computer(at, c); before(c, home); d = home / "OperaLibre"
     if there != "nothing": (d / "operalibre-server").write_text(SERVER + "# 1.0.0\n"); (d / "web/index.html").write_text("<p>1.0.0")
     e = {"PATH": str(at / "bin"), "HOME": str(home), "TMPDIR": str(at), "LANG": "C.UTF-8", "OPERALIBRE_TEST_FAULTS": "1", "OPERALIBRE_TEST_UPDATES": AT, "OPERALIBRE_TEST_UPDATE_KEYS": PUB}

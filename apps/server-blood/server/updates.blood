@@ -352,7 +352,7 @@ priv fn unpacked(p: Package, staging: str, most: u64, most_out: u64) -> str need
     Updates.fetch(p, file, most)?
     try {
         if (try std.sys.Fs.make_dir_all(out)) is .Err(e) { fail no_update("Could not make $out: ${e.kind.message()}") }
-        if p.format == "zip" { library.unpack_zip(file, out, most_out)? } else { for f in library.unpack_tar(file, out, most_out)? { give_mode("$out/$f", 493) } }
+        if p.format == "zip" { library.unpack_zip(file, out, most_out)? } else { for f in library.unpack_tar(file, out, most_out)? { if f.runs() { give_mode("$out/${f.name}", 493) } } }
     } catch { library.BadArchive { why } => fail no_update(why), NoUpdate { why, status } => fail NoUpdate { why, status } }
     // It is not needed any more, and the add-on's is large.
     drop_file(file)

@@ -123,8 +123,7 @@ priv fn unpacked(h: Home, s: operalibre.UpdateSource, p: operalibre.Package) -> 
         if p.size > operalibre.MOST_SERVER { fail stop("The package is larger than this installer accepts. Nothing was installed.") }
         operalibre.fetch_file(s, p.url, p.size, p.sha256, file)?
         say("Release signature and digest verified.")
-        for f in library.unpack_tar(file, "$work/new", operalibre.MOST_UNPACKED)? { make_program("$work/new/$f") }
-        as_released("$work/new")
+        as_released("$work/new", library.unpack_tar(file, "$work/new", operalibre.MOST_UNPACKED)?)
     } catch { operalibre.NoUpdate { why, .. } | library.BadArchive { why } => fail stop("$why Nothing was installed."), Stop { why, .. } => fail stop(why) }
     let _ = clear(file)
     let at = "$work/new/${p.root}"

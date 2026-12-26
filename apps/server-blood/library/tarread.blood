@@ -151,13 +151,18 @@ priv fn landing_file(into: str, name: str) -> std.os.Fd needs { std.sys.Fs } fai
     }
 }
 
-/// Unpacks the archive at `file` into the folder `into`, at most `most` bytes of files. Answers which files may be run.
-pub fn unpack_tar(file: str, into: str, most: u64) -> Vec<str> needs { std.sys.Fs } fails { BadArchive } {
+/// A file or folder that came out of an archive, with the permissions it has in there.
+pub struct Landed { pub name: str, pub folder: bool, pub mode: u32 }
+pub fn Landed.runs(l: Landed) -> bool { !l.folder && l.mode & 73 != 0 }
+
+/// Unpacks the archive at `file` into the folder `into`, at most `most` bytes of files. Answers what came out, in order.
+/// Everything has the permissions of a new file or folder; the archive's own are for the caller to give.
+pub fn unpack_tar(file: str, into: str, most: u64) -> Vec<Landed> needs { std.sys.Fs } fails { BadArchive } {
     let fd = match move (try std.sys.Fs.open(file, .Read)) { .Ok(f) => move f, .Err(e) => fail bad_archive(e.kind.message()) }
     defer std.sys.close_quiet(move fd)
     // Headers count as well here, so that a file of nothing but headers comes to an end.
     let f = Flow { at: 0, done: false, decoder: std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: most + 134217728 }), plain: [], pos: 0 }
-    let runs: Vec<str> = []
+    let all: Vec<Landed> = []
     let total: u64 = 0
     let (name, link, facts): (Option<Vec<u8>>, bool, Option<Vec<u8>>) = (.None, false, .None)
     loop {
@@ -165,7 +170,7 @@ pub fn unpack_tar(file: str, into: str, most: u64) -> Vec<str> needs { std.sys.F
         let h = block.view_of()
         if h.len == 0 || !(for b in h { if b != 0 { break true } } else { false }) {
             if name is .Some(_) || link || facts is .Some(_) { fail bad_archive(CUT) }
-            return runs
+            return all
         }
         let sum: u64 = 256
         for i in 0..512u64 { if i < 148 || i >= 156 { sum += h[i].to_u64() } }
@@ -196,17 +201,18 @@ pub fn unpack_tar(file: str, into: str, most: u64) -> Vec<str> needs { std.sys.F
         let to = landing(raw)?
         if size > most || total > most - size { fail bad_archive(TOO_LARGE) }
         total += size
+        // What is wrong with a folder's permissions does not matter to the server.
+        let mode = match (try tar_number(h, 100, 8)) { .Ok(m) => (m & 511).to_u32(), .Err(e) => if kind == '5' { 493 } else { fail e } }
         if kind == '5' {
             if (try std.sys.Fs.make_dir_all("$into/$to")) is .Err(e) { fail bad_archive("$to: ${e.kind.message()}") }
             f.skip(fd, size)?
         } else {
-            let mode = tar_number(h, 100, 8)?
             let out = landing_file(into, to)?
             let r = try f.pour(fd, size, out)
             landed(move out)
             r?
-            if mode & 73 != 0 { runs.push(to) }
         }
+        all.push(Landed { name: to, folder: kind == '5', mode })
         f.skip(fd, (512 - size % 512) % 512)?
     }
 }
