@@ -188,9 +188,29 @@ priv fn loosen(mut says: Vec<Say>) {
         let from = says[first].from
         let to = says[first].to
         for k in (if first > 0 { first - 1 } else { 0 })..std.num.min(i + 1, n) { from = std.num.min(from, says[k].from); to = std.num.max(to, says[k].to) }
-        for k in first..i { says[k].from = from; says[k].to = to }
+        if to - from < PART_SECONDS { for k in first..i { says[k].from = from; says[k].to = to } } else { share_out(mut says, first, i, from, to) }
     }
 }
+
+/// So much was missed that it cannot be looked at together. Each of the words `first..last` is looked for around its place if all were read
+/// at one pace from `from` to `to`, so that those of a part still keep their order.
+priv fn share_out(mut says: Vec<Say>, first: u64, last: u64, from: f64, to: f64) {
+    let all = 0.0f64
+    for k in first..last { all = all + weight(says[k].text) }
+    let reach = std.num.min((to - from) * 0.15f64, FARTHEST)
+    let done = 0.0f64
+    for k in first..last {
+        let start = from + (to - from) * done / all
+        done = done + weight(says[k].text)
+        let end = from + (to - from) * done / all
+        says[k].from = std.num.max(start - reach, from)
+        says[k].to = std.num.min(end + reach, to)
+        // What was not heard had no time of its own.
+        if says[k].end <= says[k].start { says[k].start = start; says[k].end = end }
+    }
+}
+/// How far a word may be from where an even pace has it.
+priv const FARTHEST: f64 = 60.0f64
 
 /// Places the written tokens `w..to_w`, which were not found in the sound. `said` is what was found between the ones
 /// before and after them, and `from..to` the time between those.
@@ -198,9 +218,10 @@ priv fn fill(written: Vec<Token>, w: u64, to_w: u64, said: [Say], from: f64, to:
     let letters = length_of(written, w, to_w)
     let spelled = 0.0f64
     for s in said { spelled = spelled + weight(s.text) }
-    let number = false
-    for i in w..to_w { if is_number(written[i].text) { number = true } }
-    if said.len() > 0 && (number || (spelled < letters * 2.5f64 && letters < spelled * 2.5f64)) {
+    // A number may be read in several ways: "97" as "quatre-vingt-dix-sept", "1850" as "one thousand eight hundred and fifty".
+    let numbers = 0.0f64
+    for i in w..to_w { if is_number(written[i].text) { numbers = numbers + weight(written[i].text) } }
+    if said.len() > 0 && spelled < letters * 2.5f64 + numbers * 1.5f64 && letters - numbers < spelled * 2.5f64 {
         // Something else was said for them, of about their length: they are laid along it.
         let done = 0.0f64
         for i in w..to_w {
@@ -243,6 +264,22 @@ priv fn along(said: [Say], at: f64, opening: bool) -> f64 {
 
 /// Seconds that are looked at together. Longer recordings are taken in parts, so that memory does not grow with them.
 priv const PART_SECONDS: f64 = 300.0f64
+
+/// Where the part after `first..last` begins. When the next word may lie amid the last ones, those were placed without knowing of it: they
+/// are taken `before` they were, and the next part goes on right after the word that is sure to come before.
+priv fn seam(mut says: Vec<Say>, first: u64, last: u64, before: Vec<Time>) -> u64 {
+    if last == says.len() || says[last - 1].to - says[last].from < OVERLAP { return last }
+    let next = last
+    while next > first && says[next - 1].end > says[last].from { next = next - 1 }
+    if next == first { return last }
+    for k in next..last { let t = before[k - first]; says[k].start = t.start; says[k].end = t.end; says[k].said = t.sure }
+    let end = says[next - 1].end
+    let k = next
+    while k < says.len() && says[k].from < end { says[k].from = end; k = k + 1 }
+    next
+}
+/// Words that were heard are looked for in a second or so, and need none of this.
+priv const OVERLAP: f64 = 3.0f64
 
 /// The pairs that stand in a run too long for chance.
 priv fn certain(written: Vec<Token>, heard: Vec<Token>, times: Vec<Time>, joined: Vec<Pair>, total: f64) -> Vec<Pair> {
@@ -325,8 +362,9 @@ pub fn place(text: str, script: Script, words: Vec<Word>, trusted: bool, sound: 
         while last < says.len() && says[last].to < zero + PART_SECONDS { last = last + 1 }
         let begin = whole(zero * 100.0f64) * 160
         let end = std.num.min(sound.len(), whole((says[last - 1].to + 0.5f64) * 16000.0f64))
+        let before: Vec<Time> = [Time { start: s.start, end: s.end, sure: s.said } for s in says[first..last]]
         if end > begin { sharpen(ears.hear(sound[begin..end]).view_of(), ears.bands, begin.to_f64() / 16000.0f64, clock.doubt, mut says.slice_mut(first, last), mut sounds) }
-        first = last
+        first = seam(mut says, first, last, before)
     }
     says.retain { s => s.said }
     let times = Vec.filled<Time>(written.len(), Time { start: 0.0f64, end: 0.0f64, sure: false })
@@ -362,7 +400,22 @@ pub fn place(text: str, script: Script, words: Vec<Word>, trusted: bool, sound: 
         }
         out.push(Time { start, end, sure })
     }
+    leave_out(text, script, mut out)
     out
+}
+
+/// Sentences of which nothing was heard and which nobody could have read in the time there is were not read. They get no length, and
+/// the server leaves them out. Words of a sentence that was heard in part keep what little they have.
+priv fn leave_out(text: str, script: Script, mut times: Vec<Time>) {
+    for s in script.sentences {
+        if s.last == s.first { continue }
+        let letters = 0.0f64
+        let heard = false
+        for k in s.first..s.last { letters = letters + weight(text[script.words[k].from..script.words[k].to]); heard = heard || times[k].sure }
+        let start = times[s.first].start
+        if heard || letters * FASTEST <= times[s.last - 1].end - start + 0.3f64 { continue }
+        for k in s.first..s.last { times[k].start = start; times[k].end = start }
+    }
 }
 priv const SHORTEST_WORD: f64 = 0.03f64
 

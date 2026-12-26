@@ -7,6 +7,9 @@ namespace recognizer
 priv const TENTH: u64 = 1600
 /// Sounds remembered at a time. A window may be followed by two of its halves and the window after it.
 priv const HELD: u64 = 6
+/// Files that are looked into at most, when several programs left some, and how long one may be.
+priv const MOST_LOOKED: u64 = 24
+priv const LARGEST: u64 = 33554432
 priv const MARK: str = ".heard-"
 /// Changes with whatever makes the same sound give other words.
 priv const EDITION: str = "$FAST 1"
@@ -67,8 +70,12 @@ pub fn Shelf.remember(mut s: Shelf, audio: str, output: str, sound: [f32], piece
 pub fn heard_lately(audio: str, sound: [f32], piece_seconds: u64) -> Option<Vec<Word>> needs { std.sys.Fs } {
     let folder = folder_of(audio) ?? "."
     let old: Vec<Lately> = []
+    let looked: u64 = 0
     for e in std.sys.Fs.list(folder) ?? [] {
-        if !e.name.starts_with(MARK) || e.name.ends_with(".part") { continue }
+        if !e.name.starts_with(MARK) || e.name.ends_with(".part") || looked == MOST_LOOKED { continue }
+        // Ours are ordinary files, also where a link has the name, and have a few megabytes for hours of speech.
+        if (size_at("$folder/${e.name}") ?? LARGEST + 1) > LARGEST { continue }
+        looked = looked + 1
         let h: Option<Lately> = try { .Some(std.json.decode<Lately>(std.sys.Fs.read_text("$folder/${e.name}")?)?) } catch { _ => .None }
         if h is .Some(x) { if x.edition == EDITION && x.piece_seconds == piece_seconds && x.samples >= sound.len() && x.tenths.len() == x.samples / TENTH * 16 { old.push(x.clone()) } }
     }
