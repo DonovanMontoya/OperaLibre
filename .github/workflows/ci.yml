@@ -260,7 +260,7 @@ jobs:
 
   web-lifecycle:
     needs: changes
-    if: needs.changes.outputs.web == 'true'
+    if: needs.changes.outputs.web_lifecycle == 'true'
     name: Web browser lifecycle (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     strategy:
@@ -449,10 +449,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build
+      - name: Build macOS host
+        if: needs.changes.outputs.mac_host == 'true'
         run: swift build
 
       - name: Test macOS release signatures and frontend rollback
+        if: needs.changes.outputs.mac_host == 'true'
         run: swift test
 
       - name: Test iOS export compliance declaration
@@ -621,7 +623,7 @@ jobs:
           results = json.loads(os.environ['RESULTS'])
           assert results['changes']['result'] == 'success', 'Change selection failed'
           for name, job in results.items():
-              output_key = 'web' if name == 'web-lifecycle' else name.replace('-', '_')
+              output_key = name.replace('-', '_')
               selected = results['changes']['outputs'].get(output_key) == 'true'
               allowed = ('success',) if selected or name == 'changes' else ('success', 'skipped')
               assert job['result'] in allowed, f'{name}: {job["result"]}'
