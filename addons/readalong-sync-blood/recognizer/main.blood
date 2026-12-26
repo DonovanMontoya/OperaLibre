@@ -121,7 +121,7 @@ priv fn align(named: Vec<str>, language: str, sums: str, m: Machine) needs { Hos
     let spoken_in = given ?? likeliest(sound.view_of())?
     let trusted = spoken_in == 0 && (find_model(FAST) is .Some(_))
     if !trusted { sound = loud_enough(sound.view_of()) }
-    let lately: Option<Vec<Word>> = if trusted && wave.rate == 16000 { heard_lately(named[0], sound.view_of(), m.piece_seconds) } else { .None }
+    let lately: Option<Vec<Word>> = if trusted && wave.rate == 16000 { heard_lately(named[0], named[2], sound.view_of(), m.piece_seconds) } else { .None }
     let words: Vec<Word> = if script.words.len() == 0 { [] } else if trusted { if lately is .Some(ready) { ready } else { hear_english(sound.view_of(), m)? } } else { hear_other(sound.view_of(), spoken_in, text)? }
     let sounds = Sounds.new(spoken_in == 0)
     if sums != "" { sounds.sum_up() }
