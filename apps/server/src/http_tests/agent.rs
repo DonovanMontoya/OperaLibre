@@ -602,7 +602,7 @@ async fn achievements_and_series_follow_what_the_listener_finished() {
         .await;
     assert_eq!(marked.status, StatusCode::OK, "{}", marked.text());
 
-    let secret = create_agent(&server, &owner, &["library", "progress", "history"]).await;
+    let secret = create_agent(&server, &owner, &["library", "progress"]).await;
     let (failed, found) = call_agent_tool(
         &server,
         &secret,
@@ -624,8 +624,14 @@ async fn achievements_and_series_follow_what_the_listener_finished() {
     assert_eq!(series["finished"], 1);
     assert_eq!(series["next"]["title"], "Caliban's War");
 
-    let (failed, found) =
-        call_agent_tool(&server, &secret, "get_achievements", serde_json::json!({})).await;
+    let history_only = create_agent(&server, &owner, &["history"]).await;
+    let (failed, found) = call_agent_tool(
+        &server,
+        &history_only,
+        "get_achievements",
+        serde_json::json!({}),
+    )
+    .await;
     assert!(!failed, "{found}");
     let achievement = |id: &str| {
         found["achievements"]
