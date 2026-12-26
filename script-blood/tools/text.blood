@@ -1,0 +1,93 @@
+/// Looking through text, byte by byte. The files are UTF-8, and every byte of a longer character counts as part of a word.
+namespace tools
+
+pub fn is_space(b: u8) -> bool { b == ' ' || (b >= 9 && b <= 13) }
+pub fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+pub fn is_small(b: u8) -> bool { b >= 'a' && b <= 'z' }
+pub fn is_letter(b: u8) -> bool { is_small(b) || (b >= 'A' && b <= 'Z') }
+pub fn is_word(b: u8) -> bool { is_letter(b) || is_digit(b) || b == '_' || b >= 128 }
+
+/// Whether `s` goes on with `word` at `i`.
+pub fn at(s: str, i: u64, word: str) -> bool {
+    if i + word.len() > s.len() { return false }
+    for k in 0..word.len() { if s.byte(i + k) != word.byte(k) { return false } }
+    true
+}
+/// Whether the word at `i` is `word` and ends there.
+pub fn at_word(s: str, i: u64, word: str) -> bool { at(s, i, word) && (i + word.len() == s.len() || !is_word(s.byte(i + word.len()))) }
+/// Whether no word goes on into `i`.
+pub fn begins(s: str, i: u64) -> bool { i == 0 || !is_word(s.byte(i - 1)) }
+
+pub fn past_spaces(s: str, i: u64) -> u64 { let j = i; while j < s.len() && is_space(s.byte(j)) { j += 1 }; j }
+
+/// Past `word` with blanks before it, or `.None`.
+pub fn past(s: str, i: u64, word: str) -> Option<u64> { let j = past_spaces(s, i); if at(s, j, word) { .Some(j + word.len()) } else { .None } }
+
+pub fn find(s: str, word: str, from: u64) -> Option<u64> {
+    if word.len() == 0 { return .None }
+    let first = word.byte(0)
+    let i = from
+    while i + word.len() <= s.len() { if s.byte(i) == first && at(s, i, word) { return .Some(i) }; i += 1 }
+    .None
+}
+pub fn find_byte(s: str, b: u8, from: u64) -> Option<u64> { let i = from; while i < s.len() { if s.byte(i) == b { return .Some(i) }; i += 1 }; .None }
+
+/// The lines without their ends. A line ends wherever Python says so, or the numbers of the later ones would differ.
+pub fn lines_of(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let (from, i): (u64, u64) = (0, 0)
+    while i < s.len() {
+        let b = s.byte(i)
+        let long: u64 = if b == '\r' && i + 1 < s.len() && s.byte(i + 1) == '\n' { 2 } else if (b >= 10 && b <= 13) || (b >= 28 && b <= 30) { 1 } else if at(s, i, "\u{85}") { 2 } else if at(s, i, "\u{2028}") || at(s, i, "\u{2029}") { 3 } else { 0 }
+        if long == 0 { i += 1; continue }
+        out.push(s[from..i].clone())
+        i += long
+        from = i
+    }
+    if from < s.len() { out.push(s[from..].clone()) }
+    out
+}
+pub fn line_at(s: str, i: u64) -> u64 { let n: u64 = 1; for k in 0..i { if s.byte(k) == '\n' { n += 1 } }; n }
+
+/// Where `word` stands for the last time before `end`.
+pub fn find_last(s: str, word: str, end: u64) -> Option<u64> { let i = end; while i > 0 { i -= 1; if i + word.len() <= end && at(s, i, word) { return .Some(i) } }; .None }
+
+/// What stands at `i` between `begin` and `end` and holds none of `without`, and where it is over.
+pub fn quoted(s: str, i: u64, begin: str, without: str, end: str) -> Option<(str, u64)> {
+    if !at(s, i, begin) { return .None }
+    let from = i + begin.len()
+    let to = from
+    while to < s.len() && find_byte(without, s.byte(to), 0) is .None { to += 1 }
+    if to > from && at(s, to, end) { .Some((s[from..to].clone(), to + end.len())) } else { .None }
+}
+
+// Paths, with "/" between the parts.
+
+pub fn folder_of(p: str) -> str { let cut: Option<u64> = .None; for i in 0..p.len() { if p.byte(i) == '/' { cut = .Some(i) } }; if cut is .Some(c) { p[..c].clone() } else { "" } }
+pub fn name_of(p: str) -> str { let from: u64 = 0; for i in 0..p.len() { if p.byte(i) == '/' { from = i + 1 } }; p[from..].clone() }
+/// ".ts" of "a/b.ts". A name that only begins with a dot has none.
+pub fn ending_of(p: str) -> str {
+    let name = name_of(p)
+    let cut: u64 = 0
+    for i in 0..name.len() { if name.byte(i) == '.' { cut = i } }
+    if cut == 0 || cut + 1 == name.len() { "" } else { name[cut..].clone() }
+}
+pub fn without_ending(p: str) -> str { p[..p.len() - ending_of(p).len()].clone() }
+pub fn joined(folder: str, name: str) -> str { if name.starts_with("/") || folder == "" { name.clone() } else { "$folder/$name" } }
+
+/// Takes out "." and what ".." goes back over, without a look at the disk.
+pub fn plain(p: str) -> str {
+    let root = p.starts_with("/")
+    let out: Vec<str> = []
+    for part in p.split("/") {
+        if part == "" || part == "." { continue }
+        if part == ".." && out.len() > 0 && out[out.len() - 1] != ".." { let _ = try out.pop(); continue }
+        if part == ".." && root { continue }
+        out.push(part.clone())
+    }
+    let all = std.text.join(out, "/")
+    if root { "/$all" } else if all == "" { "." } else { all }
+}
+
+/// Folders sort before files whose names go on, as "a/b" before "a.b".
+pub fn sort_paths(mut all: Vec<str>) { all.sort_by { a, b => a.replace("/", "\u{1}").cmp(b.replace("/", "\u{1}")) } }

@@ -1,0 +1,149 @@
+/// From word pieces to a timeline: where to cut long sound, how pieces join into words, and the JSON the server reads.
+namespace recognizer
+
+pub struct Word { pub text: str, pub start: f64, pub end: f64 }
+
+/// Whole numbers as JavaScript rounds them: halves go up.
+pub fn round_up(x: f64) -> f64 { (x + 0.5f64).floor() }
+pub fn whole(x: f64) -> u64 { if x <= 0.0f64 { 0 } else { x.to_u64() } }
+
+/// Cuts the sound into pieces of about `piece_seconds`, moving each cut to the quietest moment within two seconds so
+/// that it falls between words where it can. Returns every boundary, from 0 to the end.
+pub fn cuts(samples: [f32], rate: u64, piece_seconds: u64) -> Vec<u64> {
+    let n = samples.len()
+    let long = piece_seconds * rate
+    let count = std.num.max(1u64, (n + long - 1) / long)
+    let piece = n.to_f64() / count.to_f64()
+    let frame = std.num.max(1u64, whole(round_up(0.1f64 * rate.to_f64())))
+    let hop = std.num.max(1u64, whole(round_up(0.02f64 * rate.to_f64())))
+    let blocks = frame / hop
+    let reach = rate * 2
+    let out: Vec<u64> = [0u64]
+    for i in 1..count {
+        let nominal = whole(round_up(piece * i.to_f64()))
+        let from = std.num.max(out[i - 1] + frame, if nominal > reach { nominal - reach } else { 0 })
+        let to = if n > frame { std.num.min(n - frame, nominal + reach) } else { 0 }
+        let centre = if nominal > frame / 2 { nominal - frame / 2 } else { 0 }
+        let best = centre
+        if from <= to {
+            let steps = (to - from) / hop + 1
+            let energies: Vec<f64> = []
+            for b in 0..steps + blocks - 1 { energies.push(energy(samples, from + b * hop, from + (b + 1) * hop)) }
+            let quietest = 0.0f64
+            for s in 0..steps {
+                let at = from + s * hop
+                let sum = 0.0f64
+                for b in 0..blocks { sum = sum + energies[s + b] }
+                for k in at + blocks * hop..at + frame { let x = samples[k].to_f64(); sum = sum + x * x }
+                // Among equally quiet moments, the one nearest the even cut.
+                if s == 0 || sum < quietest || (sum == quietest && apart(at, centre) < apart(best, centre)) { quietest = sum; best = at }
+            }
+        }
+        out.push(best + frame / 2)
+    }
+    out.push(n)
+    out
+}
+
+priv fn apart(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+priv fn energy(xs: [f32], from: u64, to: u64) -> f64 {
+    let sum = 0.0f64
+    for k in from..to { let x = xs[k].to_f64(); sum = sum + x * x }
+    sum
+}
+
+/// Whether a piece of a word holds a letter or a digit, so that punctuation after a word does not stretch it.
+priv fn is_spoken(s: str) -> bool {
+    for c in s.chars() { if std.text.is_alphanumeric(c) { return true } }
+    false
+}
+
+/// Joins word pieces into words. A piece that opens a word starts with the mark U+2581. A word ends where its last
+/// spoken piece does. `seconds` is the length of one row of the encoder, in hundredths.
+pub fn words_of(said: Vec<Said>, pieces: Vec<str>, hundredths: u64) -> Vec<Word> {
+    let out: Vec<Word> = []
+    let open = false
+    for i in 0..said.len() {
+        let s = said[i]
+        let piece: str = pieces[s.piece].replace("▁", " ")
+        let start = (s.at * hundredths).to_f64() / 100.0f64
+        let end = if s.rows > 0 { start + (s.rows * hundredths).to_f64() / 100.0f64 } else if i + 1 < said.len() { (said[i + 1].at * hundredths).to_f64() / 100.0f64 } else { start + 0.08f64 }
+        if !open || piece.starts_with(" ") { out.push(Word { text: piece.trim().clone(), start, end }); open = true }
+        else {
+            let last = out.len() - 1
+            out[last].text = "${out[last].text}$piece"
+            if is_spoken(piece) { out[last].end = end }
+        }
+    }
+    out.retain { w => w.text != "" }
+    out
+}
+
+/// Sound heard on each side of a piece, so that its first and last words have company.
+priv const CONTEXT_SECONDS: f64 = 1.5f64
+/// Nothing shorter than this holds a word.
+priv const SHORTEST_SECONDS: f64 = 0.1f64
+
+/// Recognises `samples` piece by piece. Each piece gives a list of words with times from the start of the sound.
+/// `late` is added to every time, for a model whose clock runs early. `listen` turns one piece into words, and is given the one it gets
+/// next as well.
+pub fn hear_all(samples: [f32], rate: u64, piece_seconds: u64, late: f64, listen: ([f32], [f32], u64) -> Vec<Word> from {}) -> Vec<Vec<Word>> {
+    let bounds = cuts(samples, rate, piece_seconds)
+    let context = whole(round_up(CONTEXT_SECONDS * rate.to_f64()))
+    let pieces: Vec<(u64, u64, u64)> = []
+    for i in 0..bounds.len() - 1 {
+        let from = if bounds[i] > context { bounds[i] - context } else { 0 }
+        let to = std.num.min(samples.len(), bounds[i + 1] + context)
+        if to >= from && (to - from).to_f64() >= SHORTEST_SECONDS * rate.to_f64() { pieces.push((i, from, to)) }
+    }
+    let out: Vec<Vec<Word>> = []
+    for n in 0..pieces.len() {
+        let (i, from, to) = pieces[n]
+        let (start, end) = (bounds[i], bounds[i + 1])
+        let offset = from.to_f64() / rate.to_f64() + late
+        let last = i + 2 == bounds.len()
+        let kept: Vec<Word> = []
+        for w in listen(samples[from..to], if n + 1 < pieces.len() { samples[pieces[n + 1].1..pieces[n + 1].2] } else { samples[0..0] }, rate) {
+            let word = Word { text: w.text.clone(), start: w.start + offset, end: w.end + offset }
+            // A word heard in two overlapping pieces belongs to the one its middle is in.
+            let middle = (word.start + word.end) / 2.0f64 * rate.to_f64()
+            if (middle >= start.to_f64() || i == 0) && (middle < end.to_f64() || last) { kept.push(move word) }
+        }
+        if kept.len() > 0 { out.push(move kept) }
+    }
+    out
+}
+
+/// Seconds to the thousandth, written the way JavaScript writes numbers.
+pub fn seconds_text(x: f64) -> str {
+    let n = whole(round_up(x * 1000.0f64))
+    if n % 1000 == 0 { return "${n / 1000}" }
+    let rest = "${n % 1000 + 1000}"
+    let digits: view str = rest[1..4]
+    let end: u64 = 3
+    while end > 0 && digits.byte(end - 1) == 48u8 { end = end - 1 }
+    "${n / 1000}.${digits[0..end]}"
+}
+
+priv fn put_entry(mut out: std.bytes.Bytes, kind: str, text: str, start: f64, end: f64) {
+    out.push_str("{\"type\":\"$kind\",\"text\":")
+    out.push_str(std.json.encode(text))
+    out.push_str(",\"startTime\":${seconds_text(start)},\"endTime\":${seconds_text(end)}")
+}
+
+pub fn timeline(segments: Vec<Vec<Word>>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..segments.len() {
+        let s = segments[i]
+        if i > 0 { out.push_str(",") }
+        let text = ""
+        for k in 0..s.len() { text = if k == 0 { s[k].text.clone() } else { "$text ${s[k].text}" } }
+        put_entry(mut out, "segment", text, s[0].start, s[s.len() - 1].end)
+        out.push_str(",\"timeline\":[")
+        for k in 0..s.len() { if k > 0 { out.push_str(",") }; put_entry(mut out, "word", s[k].text, s[k].start, s[k].end); out.push_str("}") }
+        out.push_str("]}")
+    }
+    out.push_str("]")
+    out
+}

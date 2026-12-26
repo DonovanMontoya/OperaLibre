@@ -1,0 +1,232 @@
+/// Sharing a card of the year, as a picture or a short film of its entrance.
+namespace app
+
+const SHARE_PREVIEW: str = ".wrapped-share-preview canvas"
+/// The background's clock begins here, so that no card opens on an empty scene.
+const CLOCK_START: f64 = 6.0
+
+@derive(Copy, Eq)
+enum Doing { Nothing, Picture, Film }
+
+/// A drawing that waits for the widths of its texts.
+struct Sketch { on: str = "", w: f64 = 0.0, h: f64 = 0.0, t: f64 = 0.0, send: bool = false }
+
+struct Share {
+    open: bool = false
+    /// Places in `rules.CARDS`, and in `rules.LOOKS` from 1 on; look 0 is the card's own.
+    card: u64 = 0
+    look: u64 = 0
+    film: bool = false
+    music: bool = false
+    doing: Doing = .Nothing
+    /// Seconds left of the film.
+    left: f64 = 0.0
+    error: str = ""
+    /// When the entrance began; below 0 with the next frame.
+    began: f64 = -1.0
+    now: f64 = 0.0
+    lettered: bool = false
+    back: Backdrop = Backdrop {}
+    pen: rules.Pen = rules.Pen.new()
+    sketch: Sketch = Sketch {}
+    /// The kinds of film this browser makes, with sound and without.
+    kind_heard: str = ""
+    kind_plain: str = ""
+    /// Sound was let on for the film only.
+    lent: bool = false
+    cut: bool = false
+    trap: u32 = 0
+    filming: u32 = 0
+    sight: u32 = 0
+}
+
+@derive(Copy)
+enum ShareMsg { Close, Escape, Card(u32), Look(u32), Picture, Film, Music, Go, Lettered, Scene, Kinds, Widths, Sent, Filmed, Sight }
+
+fn App.open_share(mut a: App, mut p: dom.Page<Msg>, card: u64) {
+    a.story.paused = true
+    p.stop(a.story.keys)
+    p.stop(a.story.space)
+    a.story.share = Share { open: true, card, music: a.story.tune is .Some(_) && !a.story.muted, back: Backdrop { on: "*share" } }
+    a.story.share.trap = p.watch("hold", "{\"on\":\".wrapped-share\"}", .Story(.Sheet(.Escape)))
+    let letters: Vec<str> = [f.clone() for f in rules.CARD_FONTS]
+    let _ = stage(mut p, "fonts", ",\"all\":${quoted_all(letters)}", .Some(.Story(.Sheet(.Lettered))))
+    if a.story.shaders.len() > 0 { let _ = stage(mut p, "scene", ",\"on\":\"*share\",\"texts\":${a.story.shaders}", .Some(.Story(.Sheet(.Scene)))) }
+    let _ = stage(mut p, "records", ",\"lists\":[[\"video/mp4;codecs=avc1,mp4a.40.2\",\"video/mp4\",\"video/webm;codecs=vp9,opus\",\"video/webm;codecs=vp8,opus\",\"video/webm\"],[\"video/mp4;codecs=avc1\",\"video/mp4\",\"video/webm;codecs=vp9\",\"video/webm\"]]", .Some(.Story(.Sheet(.Kinds))))
+    a.share_look(true)
+    a.share_mood(mut p)
+}
+
+/// Puts the sheet away. The story goes on only when the listener closed it.
+fn App.close_share(mut a: App, mut p: dom.Page<Msg>) {
+    if !a.story.share.open { return }
+    p.stop(a.story.share.trap)
+    p.stop(a.story.share.filming)
+    p.stop(a.story.share.sight)
+    a.story.share = Share {}
+    let _ = stage(mut p, "gone", ",\"on\":\"*share\"", .None)
+}
+
+@inline(never)
+priv fn App.share_mood(mut a: App, mut p: dom.Page<Msg>) { if a.story.year is .Some(y) { let m = y.card_mood(a.story.share.card); a.set_mood(mut p, m) } }
+
+/// Dresses the card, when its look or its picture changed. Its entrance begins again.
+@inline(never)
+fn App.share_look(mut a: App, always: bool) {
+    if !a.story.share.open { return }
+    let .Some(y) = a.story.year else { return }
+    let (scene, palette) = y.look(a.story.share.card, a.story.share.look)
+    let picture = ""
+    if scene == "cover" { if y.best_book() is .Some(b) { if a.story.covers.get_cloned(b.book_id) is .Some { picture = "cover-${b.book_id}" } } }
+    if !always && picture == a.story.share.back.to.picture { return }
+    a.story.share.back.show(scene, palette, picture, true)
+    a.story.share.began = -1.0
+}
+
+fn App.share_frame(mut a: App, mut p: dom.Page<Msg>, now: f64) {
+    a.still = true
+    a.story.share.now = now
+    if !a.story.share.lettered || a.story.share.sketch.send { return }
+    if a.story.share.began < 0.0 { a.story.share.began = now }
+    let films = a.story.share.filming != 0
+    let t = (now - a.story.share.began) / 1000.0
+    if !films && t > rules.CARD_SECONDS { a.story.share.began = now; t = 0.0 }
+    a.sketch(mut p, Sketch { on: SHARE_PREVIEW, w: 720.0, h: 1280.0, t: if a.shell.calm && !films { 30.0 } else { t } })
+    if !films { return }
+    let left = rules.most(0.0, std.f64.ceil(rules.CARD_SECONDS - t))
+    if left != a.story.share.left { a.story.share.left = left; a.still = false }
+    if t >= rules.CARD_SECONDS { let _ = stage(mut p, "cut", "", .None) }
+}
+
+/// Draws the card at a moment of its entrance, once all widths it needs are known.
+priv fn App.sketch(mut a: App, mut p: dom.Page<Msg>, k: Sketch) {
+    let .Some(y) = a.story.year else { return }
+    let pen = std.mem.replace(mut a.story.share.pen, rules.Pen.new())
+    let palette = a.story.share.back.to.palette.clone()
+    let ready = a.story.share.back.ready
+    let pictures = a.story.covers.keys()
+    pen.start()
+    pen.act("save", [])
+    pen.act("scale", [k.w / rules.CARD_WIDTH, k.h / rules.CARD_HEIGHT])
+    if ready { pen.picture("*share", 0.0, 0.0, rules.CARD_WIDTH, rules.CARD_HEIGHT) } else { pen.plain_back(palette, k.t) }
+    pen.card(a.story.share.card, y, if a.user is .Some(u) { u.username.clone() } else { "" }, palette, pictures, k.t)
+    pen.act("restore", [])
+    let ops = pen.finish()
+    a.story.share.sketch = k.clone()
+    if pen.missing.len() > 0 {
+        let o = rules.Out.new()
+        o.open('[')
+        for m in pen.missing { o.open('['); o.text(m.0); o.text(m.1); o.close(']') }
+        o.close(']')
+        let _ = stage(mut p, "widths", ",\"texts\":${o.done()}", .Some(.Story(.Sheet(.Widths))))
+    } else {
+        if ready { a.story.share.back.clock = CLOCK_START + k.t; let now = a.story.share.now; let drawn = a.story.share.back.frame(now, 720.0, 1280.0, 1280.0 / 860.0, false); let _ = p.ask("stage", drawn, .None) }
+        let _ = stage(mut p, "paint", ",\"on\":${quoted(k.on)},\"w\":${rules.number(k.w)},\"h\":${rules.number(k.h)},\"ops\":$ops", .None)
+        if k.send { a.story.share.sketch.send = false; a.send_card(mut p, "*card", "png", "image/png") }
+    }
+    a.story.share.pen = pen
+}
+
+@inline(never)
+priv fn App.send_card(mut a: App, mut p: dom.Page<Msg>, from: str, ending: str, kind: str) {
+    let year = if a.story.year is .Some(y) { rules.number(y.year) } else { "" }
+    let o = rules.Out.new()
+    o.open('{'); o.field("act", "send"); o.field("from", from); o.field("file", "operalibre-wrapped-$year-${rules.CARDS[a.story.share.card].0}.$ending"); o.field("title", "My $year in audiobooks"); o.field("type", kind); o.close('}')
+    let _ = p.ask("stage", o.done(), .Some(.Story(.Sheet(.Sent))))
+}
+
+fn App.at_share(mut a: App, mut p: dom.Page<Msg>, m: ShareMsg, h: dom.Heard) {
+    if !a.story.share.open { return }
+    match m {
+        // A film is finished first.
+        .Escape | .Close => {
+            if a.story.share.filming != 0 { return }
+            a.close_share(mut p)
+            a.story.paused = false
+            a.watch_keys(mut p)
+            a.play_mood(mut p)
+        }
+        .Card(i) => { a.story.share.card = i.to_u64(); a.story.share.look = 0; a.share_look(true); a.share_mood(mut p) }
+        .Look(i) => { a.story.share.look = i.to_u64(); a.share_look(true) }
+        .Picture => a.story.share.film = false
+        .Film => a.story.share.film = true
+        .Music => a.story.share.music = h.text == "1"
+        .Lettered => { a.story.share.lettered = true; a.still = true }
+        .Scene => { a.story.share.back.ready = h.status == 1; a.still = true }
+        .Kinds => { let l = h.text.split("\n"); if l.len() > 1 { a.story.share.kind_heard = l[0].clone(); a.story.share.kind_plain = l[1].clone() } }
+        .Widths => {
+            a.still = true
+            let l = h.text.split(" ")
+            for i in 0..l.len() { a.story.share.pen.learn(i, rules.to_number(l[i])) }
+            let k = a.story.share.sketch.clone()
+            a.sketch(mut p, k)
+        }
+        .Go => {
+            if a.story.share.doing != Doing.Nothing { return }
+            a.story.share.error = ""
+            if !a.story.share.film {
+                a.story.share.doing = .Picture
+                // Everything has arrived by then.
+                a.sketch(mut p, Sketch { on: "*card", w: rules.CARD_WIDTH, h: rules.CARD_HEIGHT, t: 30.0, send: true })
+                return
+            }
+            let heard = a.story.share.music && a.story.tune is .Some(_)
+            let kind = if heard && a.story.share.kind_heard.len() > 0 { a.story.share.kind_heard.clone() } else { a.story.share.kind_plain.clone() }
+            if kind.len() == 0 { a.story.share.error = "This browser cannot record video."; return }
+            a.story.share.doing = .Film
+            a.story.share.left = rules.CARD_SECONDS
+            a.story.share.began = -1.0
+            a.story.share.cut = false
+            if heard && a.story.muted { a.story.share.lent = true; a.set_muted(mut p, false) }
+            a.story.share.sight = p.watch("window", "{\"event\":\"visibilitychange\",\"on\":\"document\"}", .Story(.Sheet(.Sight)))
+            a.story.share.filming = stage(mut p, "record", ",\"on\":\"$SHARE_PREVIEW\",\"name\":\"film\",\"type\":${quoted(kind)},\"bits\":6000000,\"heard\":${yes_no(heard)}", .Some(.Story(.Sheet(.Filmed))))
+        }
+        // A hidden page stops music and drawing, which would end up in the film.
+        .Sight => if !seen(h) && a.story.share.filming != 0 { a.story.share.cut = true; let _ = stage(mut p, "cut", "", .None) }
+        .Filmed => {
+            a.story.share.filming = 0
+            p.stop(a.story.share.sight)
+            if a.story.share.lent { a.story.share.lent = false; a.set_muted(mut p, true) }
+            let why = if h.status != 1 { if h.text.len() > 0 { h.text.clone() } else { "Could not share this card." } } else if a.story.share.cut { "Recording stopped when the app went to the background. Try again." } else if h.text == "0" { "The recording came out empty." } else { "" }
+            if why.len() > 0 { a.story.share.error = why; a.story.share.doing = .Nothing; return }
+            let mp4 = a.story.share.kind_plain.starts_with("video/mp4")
+            a.send_card(mut p, "film", if mp4 { "mp4" } else { "webm" }, if mp4 { "video/mp4" } else { "video/webm" })
+        }
+        .Sent => { a.story.share.doing = .Nothing; if h.status != 1 { a.story.share.error = if h.text.len() > 0 { h.text.clone() } else { "Could not share this card." } } }
+    }
+}
+
+fn App.draw_share(a: App, mut v: dom.View<Msg>) {
+    let s = a.story.share
+    let .Some(y) = a.story.year else { return }
+    let busy = s.doing != Doing.Nothing
+    let films = s.doing == Doing.Film
+    v.el("div", "wrapped-share") { mut v =>
+        v.attrs("role=dialog|aria-modal=true|aria-label=Share your Wrapped")
+        v.el("div", "wrapped-share-head") { mut v => v.words("h2", "", "Share"); v.el("button", "") { mut v => v.attr("aria-label", "Close sharing"); v.flag("disabled", films); plain(mut v, .Story(.Sheet(.Close))); icon(mut v, icon_x(), 20, true) } }
+        v.el("div", "wrapped-share-preview") { mut v =>
+            v.el("canvas", "") { mut v => v.attrs("width=720|height=1280|role=img"); v.attr("aria-label", "${rules.CARDS[s.card].1} card, ${if s.look == 0 { "Story" } else { rules.LOOKS[s.look - 1].1 }} look") }
+            if films { v.el("span", "wrapped-share-recording") { mut v => v.attr("role", "status"); v.text("Recording · ${rules.number(s.left)}s") } }
+        }
+        v.el("div", "wrapped-share-row") { mut v => v.attrs("role=group|aria-label=Card"); for i in y.cards() { v.el("button", "wrapped-share-chip") { mut v => v.attr("aria-pressed", yes_no(i == s.card)); v.flag("disabled", busy); plain(mut v, .Story(.Sheet(.Card(i.to_u32())))); v.text(rules.CARDS[i].1) } } }
+        v.el("div", "wrapped-share-row") { mut v => v.attrs("role=group|aria-label=Look"); for i in 0..rules.LOOKS.len() + 1 {
+            let c = rules.palette_of(y.look(s.card, i).1)
+            let name = if i == 0 { "Story" } else { rules.LOOKS[i - 1].1.clone() }
+            v.el("button", "wrapped-share-swatch") { mut v =>
+                v.attr("style", "background: linear-gradient(135deg, ${rules.colour_words(c.0)} 0%, ${rules.colour_words(c.1)} 55%, ${rules.colour_words(c.2)} 100%);")
+                v.attr("aria-pressed", yes_no(i == s.look)); v.attr("aria-label", name); v.attr("title", name); v.flag("disabled", busy)
+                plain(mut v, .Story(.Sheet(.Look(i.to_u32()))))
+            }
+        } }
+        v.el("div", "wrapped-share-actions") { mut v =>
+            v.el("div", "wrapped-share-format") { mut v =>
+                v.attrs("role=group|aria-label=Format")
+                v.el("button", "") { mut v => v.attr("aria-pressed", yes_no(!s.film)); v.flag("disabled", busy); plain(mut v, .Story(.Sheet(.Picture))); icon(mut v, icon_image(), 16, true); v.words("span", "", "Image") }
+                if s.kind_plain.len() > 0 { v.el("button", "") { mut v => v.attr("aria-pressed", yes_no(s.film)); v.flag("disabled", busy); plain(mut v, .Story(.Sheet(.Film))); icon(mut v, icon_video(), 16, true); v.words("span", "", "Video") } }
+            }
+            if s.film && a.story.tune is .Some(_) { v.el("label", "wrapped-share-music") { mut v => v.el("input", "") { mut v => v.attr("type", "checkbox"); v.checked(s.music); v.flag("disabled", busy); v.on("change", .Story(.Sheet(.Music))) }; v.words("span", "", "Music") } } else { v.skip() }
+            v.el("button", "wrapped-share-go") { mut v => v.flag("disabled", busy); plain(mut v, .Story(.Sheet(.Go))); icon(mut v, icon_share2(), 18, true); v.words("span", "", if s.doing == Doing.Picture { "Preparing…" } else if films { "Recording…" } else if s.film { "Record 9s video" } else { "Share image" }) }
+        }
+        if s.error.len() > 0 { v.el("p", "wrapped-share-error") { mut v => v.attr("role", "alert"); v.text(s.error) } }
+    }
+}

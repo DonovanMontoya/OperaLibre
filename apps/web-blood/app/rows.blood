@@ -1,0 +1,274 @@
+/// The shelf itself: its rows, tiles, headings and the strip of letters beside it.
+namespace app
+
+/// A list this long opens with its first screens, and a plain one only ever holds the pages near the window.
+const LONG: u64 = rules.STAGING_MIN_ROWS
+const PAGE: u64 = rules.FIRST_ROWS
+
+/// One plain list without headings.
+fn App.is_plain(a: App) -> bool { !a.env.is_native() && a.shown_view() != ShelfView.Grid && a.shelf.visible.len() >= LONG && !a.shelf.sort.groups() && !a.lettered() }
+fn App.is_paged(a: App) -> bool { a.is_plain() && !a.expanded() }
+
+fn App.make_leaves(mut a: App) {
+    let old = std.mem.replace(mut a.shelf.leaves, [])
+    if !a.is_paged() { return }
+    let n = a.shelf.visible.len()
+    let from: u64 = 0
+    let kind = if a.shelf.view == ShelfView.Compact { "compact" } else { "list" }
+    let same = a.shelf.leaves_for == kind
+    a.shelf.leaves_for = kind
+    while from < n {
+        let count = std.num.min(PAGE, n - from)
+        let k = from / PAGE
+        a.shelf.leaves.push(if same && k < old.len() && old[k].count == count { old[k] } else { Leaf { count } })
+        from += count
+    }
+}
+
+priv fn Leaf.shown(l: Leaf, i: u64) -> bool { i == 0 || l.near || l.focused }
+
+/// A number for all that rows depend on apart from the book and its place, so that they are only drawn again when it changes.
+fn App.settle_look(mut a: App) {
+    let x: u64 = match a.shown_view() { .List => 1, .Compact => 2, .Grid => 3 }
+    x = dom.stamp(x, a.library.version)
+    x = dom.stamp(x, (if a.library.offline { 1 } else { 0 }) + (if a.shelf.follows { 2 } else { 0 }))
+    if a.shelf.sort is .Series | .Tag { for c in a.label_name().chars() { x = dom.stamp(x, c.to_u64()) } }
+    a.shelf.look = x
+}
+
+fn App.settle_rows(mut a: App, mut p: dom.Page<Msg>) {
+    a.settle_look()
+    let plain = a.purchases.source == Source.Local && a.is_plain()
+    let rows = a.shelf.visible.len()
+    // The end of the list moves while rows are loaded, and whoever stands there wants to stay there.
+    if a.shelf.follow != 0 && (!plain || rows != a.shelf.follow_rows) { p.stop(a.shelf.follow); a.shelf.follow = 0 }
+    if plain && a.shelf.follow == 0 { a.shelf.follow_rows = rows; a.shelf.follow = p.watch("follow", "{\"on\":\".library-pane\",\"inside\":\".book-list\"}", .Shelf(.Painted)) }
+    if a.shelf.drawn || rows == 0 || a.is_paged() { return }
+    if rows < LONG { a.shelf.drawn = true; return }
+    if !a.shelf.staging { a.shelf.staging = true; let _ = p.ask("after", "{\"ms\":250,\"painted\":true}", .Some(.Shelf(.Painted))) }
+}
+
+priv fn App.headings(a: App) -> Vec<str> { let l: Vec<str> = []; for r in a.shelf.runs { if !l.contains(r.label) { l.push(r.label.clone()) } }; l }
+priv fn letter_name(l: str) -> str { if l == "#" { "Numbers and symbols" } else { l.clone() } }
+
+priv fn App.jump(mut a: App, mut p: dom.Page<Msg>, letter: str) {
+    if letter == a.shelf.jumped || !a.headings().contains(letter) { return }
+    a.shelf.jumped = letter.clone()
+    let _ = p.ask("scroll", "{\"on\":\".book-list\",\"to\":${quoted("[data-letter=\"$letter\"]")},\"block\":\"start\"}", .None)
+}
+
+fn App.at_rows(mut a: App, mut p: dom.Page<Msg>, m: ShelfMsg, h: dom.Heard) {
+    match m {
+        .Near(i) => {
+            let i = i.to_u64()
+            if i >= a.shelf.leaves.len() { return }
+            if h.x == 0.0 && h.h > 0.0 && a.shelf.leaves[i].shown(i) { a.shelf.leaves[i].height = h.h }
+            a.shelf.leaves[i].near = h.x == 1.0
+        }
+        .FirstLeaf => if h.h > 0.0 && a.shelf.leaves.len() > 0 { a.shelf.row_height = "${rules.number(h.h / a.shelf.leaves[0].count.to_f64())}px" }
+        .LeafFocus(i) | .LeafOpen(i) => {
+            let i = i.to_u64()
+            if i >= a.shelf.leaves.len() { return }
+            let shown = a.shelf.leaves[i].shown(i)
+            a.shelf.leaves[i].focused = true
+            if shown && !(m is .LeafOpen(_)) { return }
+            // Coming from below, the keyboard goes to the last book of the page.
+            let last = m is .LeafFocus(_) && h.mods & 32 != 0
+            let _ = p.ask("focus", "{\"on\":\".shelf-page:nth-child(${i + 1}) > section:${if last { "last" } else { "first" }}-child .book-row\",\"move\":true}", .None)
+        }
+        .LeafBlur(i) => if i.to_u64() < a.shelf.leaves.len() && h.mods & 64 == 0 { a.shelf.leaves[i.to_u64()].focused = false }
+        .End => { let _ = p.ask("scroll", "{\"on\":\".library-pane\",\"top\":1000000000}", .None) }
+        .Painted => { a.shelf.drawn = true; a.shelf.staging = false }
+        .InView(k) => {
+            let all = a.headings()
+            if k.to_u64() >= all.len() { return }
+            let l = all[k.to_u64()].clone()
+            let left: Vec<str> = [x.clone() for x in a.shelf.in_view if x != l]
+            if h.x == 1.0 { left.push(l) }
+            a.shelf.in_view = left
+        }
+        .Scrub => {
+            let all = rules.letter_index(a.headings(), a.shelf.reversed)
+            if h.h <= 0.0 { return }
+            let row = rules.between(0.0, std.f64.floor(h.y / h.h * all.len().to_f64()), all.len().to_f64() - 1.0)
+            a.jump(mut p, all[row.to_u64()])
+        }
+        .Lift => a.shelf.jumped = ""
+        .Jump(i) => { a.shelf.jumped = ""; let all = rules.letter_index(a.headings(), a.shelf.reversed); if i.to_u64() < all.len() { a.jump(mut p, all[i.to_u64()]) } }
+        _ => ()
+    }
+}
+
+fn App.draw_rows(a: App, mut v: dom.View<Msg>) {
+    if a.env.is_native() { a.draw_phone(mut v, .Rows); return }
+    let view = a.shown_view()
+    let lettered = a.lettered()
+    let staged = !a.shelf.drawn && a.shelf.visible.len() >= LONG && !a.is_paged()
+    let class = "book-list ${match view { .Grid => "is-grid", .Compact => "is-list is-compact", .List => "is-list" }} ${if lettered { "is-lettered" } else { "" }}"
+    v.el("div", class) { mut v =>
+        if a.is_plain() { v.on("keydown.prevent.plain=End", .Shelf(.End)) }
+        v.el("div", "book-leaf") { mut v =>
+            if a.shelf.row_height.len() > 0 { v.attr("style", "--shelf-page-row: ${a.shelf.row_height};") }
+            if a.is_paged() { a.draw_pages_of_rows(mut v) } else {
+                let room = if staged { PAGE } else { a.shelf.visible.len() }
+                for r in 0..a.shelf.runs.len() {
+                    if room == 0 && staged { break }
+                    let n = a.shelf.runs[r].to - a.shelf.runs[r].from
+                    let count = std.num.min(n, room)
+                    a.draw_run(mut v, r, if staged { count } else { n })
+                    if staged && !a.shelf.runs[r].folded { room -= count }
+                }
+            }
+        }
+        // The strip watches the sections, so it waits for all of them.
+        if lettered && !staged && a.shelf.runs.len() > 0 { a.draw_letters(mut v) }
+    }
+}
+
+priv fn App.draw_pages_of_rows(a: App, mut v: dom.View<Msg>) {
+    let from: u64 = 0
+    for i in 0..a.shelf.leaves.len() {
+        let l = a.shelf.leaves[i]
+        let n = i.to_u32()
+        v.one_of("div", "shelf-page", "${a.shelf.leaves_for}-$from-${l.count}") { mut v =>
+            v.on("focusin", .Shelf(.LeafFocus(n)))
+            v.on("focusout", .Shelf(.LeafBlur(n)))
+            if i == 0 { v.on("size", .Shelf(.FirstLeaf)) } else { v.on("near|.library-pane|1200px 0px", .Shelf(.Near(n))) }
+            if l.shown(i) { for r in from..from + l.count { a.draw_run(mut v, r, 1) } } else {
+                v.attr("style", if l.height > 0.0 { "height: ${rules.number(l.height)}px;" } else { "height: calc(${l.count} * var(--shelf-page-row, 100px));" })
+                v.el("button", "shelf-page-entry") { mut v => plain(mut v, .Shelf(.LeafOpen(n))); v.text("Show books ${from + 1} to ${from + l.count}") }
+            }
+        }
+        from += l.count
+    }
+}
+
+fn App.draw_run(a: App, mut v: dom.View<Msg>, at: u64, count: u64) {
+    let r = a.shelf.runs[at]
+    let first = a.shelf.visible[r.from]
+    let b = a.library.books[first]
+    let lettered = a.lettered()
+    let n = r.to - r.from
+    let sequence = match a.shelf.sort { .Series => rules.trim(b.metadata.series ?? "").len() > 0, .Tag => b.tags.len() > 0, _ => false }
+    v.one_of("section", "book-sort-run ${if r.folded { "is-collapsed" } else { "" }} ${if sequence { "is-sequence" } else { "" }}", "${if r.named { r.label.clone() } else { "book" }}-${b.id}") { mut v =>
+        if lettered {
+            v.attr("data-letter", r.label)
+            v.on("near||-80px 0px 0px 0px", .Shelf(.InView(at.to_u32())))
+            v.el("div", "book-letter") { mut v =>
+                v.attrs("role=heading|aria-level=2"); v.attr("aria-label", "${letter_name(r.label)}, ${rules.count_label(n.to_f64(), "book", .None)}")
+                v.words("strong", "", r.label); v.words("em", "", "$n")
+            }
+        } else if r.named {
+            v.el("div", "book-sort-group") { mut v =>
+                v.attrs("role=heading|aria-level=2")
+                v.el("button", "book-sort-group-toggle") { mut v =>
+                    v.attr("aria-expanded", yes_no(!r.folded)); plain(mut v, .Shelf(.Fold(at.to_u32())))
+                    glyph(mut v, icon_chevron_down(), 13, "2", "book-sort-group-chevron")
+                    v.words("span", "", a.shelf.sort.caption()); v.words("strong", "", r.label); v.words("em", "", rules.count_label(n.to_f64(), "book", .None))
+                }
+            }
+        }
+        if !r.folded { v.el("div", "book-run-books") { mut v => for k in r.from..r.from + count { if a.env.is_native() { a.draw_phone(mut v, .Row(k.to_u32())) } else { a.draw_row(mut v, k) } } } }
+    }
+}
+
+priv fn App.draw_row(a: App, mut v: dom.View<Msg>, k: u64) {
+    let at = a.shelf.visible[k]
+    let b = a.library.books[at]
+    let view = a.shown_view()
+    let (compact, grid) = (view == ShelfView.Compact, view == ShelfView.Grid)
+    let status = b.reading_status()
+    let selected = a.details.at == Option<u64>.Some(at)
+    let playing = a.player.book == Option<str>.Some(b.id.clone())
+    let mark = dom.stamp(a.shelf.look, at * 4 + (if selected { 1 } else { 0 }) + (if playing { 2 } else { 0 }))
+    mark = a.cover_mark(dom.stamp(mark, place_mark(b)), b.id)
+    // Its number shows only where there is no picture.
+    if !grid && (b.cover_art_url ?? "").len() == 0 { mark = dom.stamp(mark, k) }
+    v.part(b.id, mark) { mut v => v.el("button", "book-row ${if selected { "active" } else { "" }} ${if playing { "playing" } else { "" }} ${if status == rules.ReadingStatus.InProgress { "in-progress" } else { "" }} ${if a.library.offline { "offline-unavailable" } else { "" }} ") { mut v =>
+        v.attr("data-book-id", b.id)
+        v.on("click", .Shelf(.Pick(at.to_u32())))
+        if grid || (b.cover_art_url ?? "").len() > 0 { a.cover(mut v, at, true) } else { v.words("span", "index", if k < 9 { "0${k + 1}" } else { "${k + 1}" }) }
+        if a.is_demo() { v.el("span", "book-availability has-device-copy ") { mut v => v.attrs("role=img|aria-label=Available on this device|title=Available on this device"); glyph(mut v, icon_smartphone(), 13, "1.8", "device-availability-icon") } } else { v.el("span", "book-availability server-only ") { mut v =>
+            v.attrs("role=img|aria-label=Available from the server|title=Available from the server")
+            glyph(mut v, icon_cloud(), 13, "1.8", "server-availability-icon")
+        } }
+        v.el("span", "book-text") { mut v =>
+            v.words("strong", "", b.title)
+            let by = b.subtitle()
+            v.words("span", "", if by.len() > 0 { by } else { rules.count_label(b.track_count, "track", .None) })
+            if !compact { a.draw_facts(mut v, b, grid) }
+            a.draw_reading(mut v, b, compact || grid)
+            a.draw_progress(mut v, b, compact)
+            if !compact { a.draw_sharers(mut v, b, grid) }
+        }
+    } }
+}
+fn App.draw_sharers(_a: App, mut v: dom.View<Msg>, b: rules.Book, grid: bool) {
+    if b.shared_progress.len() == 0 { return }
+    if rules.summarize_shared(b.shared_progress) is .Some(s) {
+        v.el("span", if s.finished > 0 { "book-shared-readers has-finishers" } else { "book-shared-readers " }) { mut v =>
+            v.attr("title", s.detail); v.attr("aria-label", s.detail)
+            glyph(mut v, icon_users(), 11, "1.6", "")
+            v.text(if grid { "${s.finished + s.reading}" } else { s.label.clone() })
+        }
+    }
+}
+
+/// Its place in the series or reading order, and how long it is.
+fn App.draw_facts(a: App, mut v: dom.View<Msg>, b: rules.Book, grid: bool) {
+    if a.shelf.sort == Sort.Series { let n = b.metadata.series_position ?? ""; if n.len() > 0 { v.words("span", "book-sort-context", if grid { "Book $n" } else { "Book $n in series" }) } }
+    if a.shelf.sort == Sort.Tag { if a.sort_tag(b) is .Some(t) { let n = t.position ?? ""; if n.len() > 0 { v.words("span", "book-sort-context", if grid { "Book $n" } else { "Book $n in ${t.name}" }) } } }
+    if rules.duration_label(.Some(b.duration_seconds ?? b.length_of_tracks())) is .Some(d) { v.el("span", "book-runtime-tag") { mut v => glyph(mut v, icon_timer(), 11, "1.5", ""); v.text(d) } }
+}
+
+fn has_extras(b: rules.Book) -> bool { if b.companions is .Some(l) { for c in l { if c.kind == "image" || c.kind == "supplement" { return true } } }; false }
+
+fn App.draw_reading(a: App, mut v: dom.View<Msg>, b: rules.Book, bare: bool) {
+    let kind = a.reading_of(b)
+    if kind == rules.ReadingFilter.All && !has_extras(b) { return }
+    let (i, words, title) = match kind {
+        .FollowAlong => (icon_book_headphones(), "Follow along", "Synced ebook: text follows the audio")
+        .Ebook => (icon_book_open(), "Ebook", "Ebook included: read beside the audio")
+        .All => (icon_images(), "Extras", "Pictures or a supplement are included")
+    }
+    v.el("span", "book-readalong-tag ${if kind == rules.ReadingFilter.All { "extras " } else { "" }}${if bare { "is-glyph" } else { "" }}") { mut v =>
+        v.attr("title", title)
+        if bare { v.attr("aria-label", title) }
+        glyph(mut v, i, 11, "1.6", "")
+        if !bare { v.text(words) }
+    }
+}
+
+/// Dense rows shorten it, and say nothing of a book never opened; the whole wording stays on the tooltip.
+fn App.draw_progress(_a: App, mut v: dom.View<Msg>, b: rules.Book, compact: bool) {
+    let full = b.progress_label()
+    let label = if compact { b.compact_progress() ?? "" } else { full.clone() }
+    if label.len() == 0 { return }
+    v.el("span", "book-progress ${if b.progress is .Some(g) { g.status.clone() } else { "notStarted" }}") { mut v =>
+        if compact { v.attr("title", full); v.attr("aria-label", full) }
+        v.words("em", "", label)
+        if b.progress is .Some(g) { if g.status == "inProgress" { if g.percent_complete is .Some(x) { v.el("i", "") { mut v => v.attr("style", "width: ${rules.number(rules.between(0.0, x, 100.0))}%;") } } } }
+    }
+}
+
+fn App.draw_letters(a: App, mut v: dom.View<Msg>) {
+    let headings = a.headings()
+    let all = rules.letter_index(headings, a.shelf.reversed)
+    // The letter being read is the first that still has books below the top of the page.
+    let now = headings[0].clone()
+    for x in headings { if a.shelf.in_view.contains(x) { now = x.clone(); break } }
+    v.el("nav", "book-letter-index") { mut v =>
+        v.attr("aria-label", "Jump to a letter")
+        v.on("pointerdown.hold", .Shelf(.Scrub)); v.on("pointermove.pressed", .Shelf(.Scrub)); v.on("pointerup", .Shelf(.Lift)); v.on("pointercancel", .Shelf(.Lift))
+        for i in 0..all.len() {
+            let l = all[i]
+            v.one_of("button", "", l) { mut v =>
+                v.attr("data-jump", l); v.attr("aria-label", letter_name(l))
+                if l == now { v.attr("aria-current", "true") }
+                v.flag("disabled", !headings.contains(l))
+                plain(mut v, .Shelf(.Jump(i.to_u32())))
+                v.text(l)
+            }
+        }
+    }
+}

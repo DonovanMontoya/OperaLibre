@@ -1,0 +1,152 @@
+/// The pages the app serves, as they lie on disk. `FrontendUpdater.swift` wrote the same files under the same names, so
+/// either app can go on where the other stopped.
+///
+/// `Web` is what is served, `Web.previous` what it replaced. A release that never started carries a mark in its own
+/// folder; one that fails while it is marked is undone, and its key is noted so that it is not offered again.
+namespace macrules
+
+priv const STAGING: str = ".staging-"
+priv const STAMP: str = ".bundle-stamp"
+priv const PREVIOUS: str = "Web.previous"
+priv const MARK: str = ".unconfirmed-frontend"
+priv const REJECTED: str = ".rejected-frontend-releases"
+priv const TIMED_OUT: str = ".timed-out-frontend-releases"
+priv const STALE_NS: i64 = 3600000000000
+
+pub fn release_key(version: str, sha256: str) -> str { "$version ${std.text.ascii_lower_str(sha256.clone())}" }
+
+pub struct Rollback { pub root: str, pub rejected: bool }
+
+pub struct Updater {
+    pub bundled: str
+    pub managed: str
+    serving: Option<str>
+    installed: Option<str>
+    /// Timed out since the app was started. A second try in one launch does not count.
+    late: Vec<str>
+}
+
+pub fn Updater.new(bundled: str, managed: str) -> Updater { Updater { bundled: bundled.clone(), managed: managed.clone(), serving: .None, installed: .None, late: [] } }
+
+pub fn Updater.container(u: Updater) -> str { std.path.parent(u.managed) ?? "/" }
+pub fn Updater.previous(u: Updater) -> str { "${u.container()}/$PREVIOUS" }
+priv fn mark_in(root: str) -> str { "$root/$MARK" }
+
+priv fn version_at(root: str) -> str needs { std.sys.Fs } { words_in("$root/VERSION.txt") ?? "dev" }
+
+/// The release in `root` that has not shown yet that it starts.
+priv fn unproven_in(root: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(key) = words_in(mark_in(root)) else { return .None }
+    .Some(if key.len() == 0 { version_at(root) } else { key })
+}
+
+priv fn new_name() -> str needs { std.sys.Random } { try { std.Uuid.v4()?.text() } catch { _ => "again" } }
+
+priv fn Updater.fingerprint(u: Updater) -> Option<str> needs { std.sys.Fs } {
+    let page: Option<Vec<u8>> = try std.sys.Fs.read("${u.bundled}/index.html")
+    if page is .Some(b) { .Some("${version_at(u.bundled)}:${sha256_hex(b)}") } else { .None }
+}
+
+/// Decides what is served in this launch. A new app brings new pages, which then count for more than what was installed.
+pub fn Updater.settle(mut u: Updater) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let home = u.container()
+    sweep_staging(home)
+    // A way back that was cut short after its decision was noted is finished now.
+    if unproven_in(u.managed) is .Some(key) { if u.is_rejected(key) {
+        if u.replace_failed() == u.bundled && there(u.managed) { u.serving = .Some(u.bundled.clone()); return u.bundled.clone() }
+    } }
+    let print = u.fingerprint()
+    let known = words_in("$home/$STAMP")
+    if !there("${u.managed}/VERSION.txt") || print is .None || print != known {
+        if (try u.reset(home, print)) is .Err(_) { u.serving = .Some(u.bundled.clone()); return u.bundled.clone() }
+    }
+    u.serving = .Some(u.managed.clone())
+    u.managed.clone()
+}
+
+priv fn Updater.reset(u: Updater, home: str, print: Option<str>) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let staging = "$home/$STAGING${new_name()}"
+    let r = try {
+        std.sys.Fs.make_dir_all(staging)?
+        copy_tree(u.bundled, "$staging/web")?
+        if !there("$staging/web/index.html") { fail std.sys.IoError { kind: std.sys.IoKind.NotFound, path: "$staging/web/index.html" } }
+        drop_tree(u.managed)
+        move_new("$staging/web", u.managed)?
+    }
+    drop_tree(staging)
+    r?
+    drop_tree(u.previous())
+    if print is .Some(p) { let _ = try std.sys.Fs.write_atomic("$home/$STAMP", p) }
+}
+
+priv fn sweep_staging(home: str) needs { std.sys.Fs, std.sys.Clock } {
+    let all: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(home)
+    let now = std.sys.Clock.wall().ns
+    for e in all ?? [] {
+        if !e.name.starts_with(STAGING) { continue }
+        let st: Option<std.sys.Stat> = try std.sys.Fs.lstat("$home/${e.name}")
+        if st is .Some(s) { if s.modified.ns < now - STALE_NS { drop_tree("$home/${e.name}") } }
+    }
+}
+
+pub fn Updater.version(u: Updater) -> str needs { std.sys.Fs } { if u.installed is .Some(v) { v.clone() } else { version_at(u.serving ?? u.managed) } }
+pub fn Updater.serves_managed(u: Updater) -> bool { if u.serving is .Some(s) { s == u.managed } else { false } }
+
+/// Puts checked pages in place. They are marked first: pages that cannot be marked could never be undone.
+pub fn Updater.promote(mut u: Updater, staged: str, version: str, sha256: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(mark_in(staged), release_key(version, sha256))?
+    std.sys.Fs.make_dir_all(u.container())?
+    let had = there(u.managed)
+    if had { drop_tree(u.previous()); move_new(u.managed, u.previous())? }
+    if (try move_new(staged, u.managed)) is .Err(e) {
+        if had { let _ = try move_new(u.previous(), u.managed) }
+        fail std.sys.IoError { kind: e.kind, path: e.path.clone() }
+    }
+    u.installed = .Some(version.clone())
+}
+
+/// The release being served that has not proven itself, if there is one.
+pub fn Updater.unproven(u: Updater) -> Option<str> needs { std.sys.Fs } { if u.serves_managed() { unproven_in(u.managed) } else { .None } }
+
+/// A page of `loaded` has shown the app. An update installed while that page was starting stays unproven.
+pub fn Updater.confirm(u: Updater, loaded: Option<str>) needs { std.sys.Fs } {
+    if u.unproven() is .Some(key) { if loaded == Option<str>.Some(key.clone()) { let _ = try std.sys.Fs.remove(mark_in(u.managed)) } }
+}
+
+/// Undoes a release whose page failed. One that only took too long may have met a busy Mac: it is offered again, and
+/// held back when the same happens in a later launch.
+pub fn Updater.roll_back(mut u: Updater, late: bool, loaded: Option<str>) -> Option<Rollback> needs { std.sys.Fs, std.sys.Random } {
+    let .Some(key) = u.unproven() else { return .None }
+    if loaded != Option<str>.Some(key.clone()) { return .None }
+    let reject = !late || (keys_in("${u.container()}/$TIMED_OUT").contains(key) && !u.late.contains(key))
+    if late && !u.late.contains(key) { u.late.push(key.clone()) }
+    note_key(key, "${u.container()}/${if reject { REJECTED } else { TIMED_OUT }}")
+    u.installed = .None
+    let root = u.replace_failed()
+    u.serving = .Some(root.clone())
+    .Some(Rollback { root, rejected: reject })
+}
+
+/// Moves the failed pages away and answers what is served instead. What cannot be marked is not brought back.
+priv fn Updater.replace_failed(u: Updater) -> str needs { std.sys.Fs, std.sys.Random } {
+    let away = "${u.container()}/$STAGING${new_name()}"
+    let before = u.previous()
+    let usable = there("$before/index.html") && (try std.sys.Fs.write_atomic(mark_in(before), version_at(before))) is .Ok(_)
+    if (try move_new(u.managed, away)) is .Err(_) { return u.bundled.clone() }
+    let back = usable && (try move_new(before, u.managed)) is .Ok(_)
+    drop_tree(away)
+    if back { u.managed.clone() } else { u.bundled.clone() }
+}
+
+priv fn keys_in(list: str) -> Vec<str> needs { std.sys.Fs } {
+    let t: Option<str> = try std.sys.Fs.read_text(list)
+    [l.trim().clone() for l in (t ?? "").split("\n") if l.trim().len() > 0]
+}
+priv fn note_key(key: str, list: str) needs { std.sys.Fs } {
+    let all = keys_in(list)
+    if all.contains(key) { return }
+    all.push(key.clone())
+    let _ = try std.sys.Fs.write_atomic(list, "${std.text.join(all, "\n")}\n")
+}
+pub fn Updater.is_rejected(u: Updater, key: str) -> bool needs { std.sys.Fs } { keys_in("${u.container()}/$REJECTED").contains(key) }
+pub fn Updater.root(u: Updater) -> str { (u.serving ?? u.bundled).clone() }

@@ -1,0 +1,64 @@
+/// This side's certificate, new for every connection, and the little that is read from the other side's.
+namespace rtc
+
+pub struct Identity { pub der: Vec<u8>, priv key: [u8; 32], pub fingerprint: str }
+
+/// The certificate is only ever recognised by its hash. What else it says matters in one way: Chromium refuses one that
+/// is not meant for signing a handshake, which `tls` only writes below another. That other one has the same key, so
+/// what is shown is signed by itself, and is thrown away.
+pub fn Identity.new(mut dice: Dice, wall: std.time.Timestamp) -> Option<Identity> {
+    let key = dice.scalar()
+    let serial: [u8; 16] = [0; 16]
+    let random = dice.draw()
+    for i: u64 in 0..16 { serial[i] = random[i] }
+    // No sign bit, and not zero.
+    serial[0] = (serial[0] & 0x7f) | 1
+    let day: i64 = 86400 * 1000000000
+    let life = tls.CertValidity { not_before: std.time.Timestamp { ns: wall.ns - day }, not_after: std.time.Timestamp { ns: wall.ns + 30 * day } }
+    let der = try { let above = tls.cert_ca_p256(tls.CertAuthority { common_name: "WebRTC", key, serial, validity: life })?; tls.cert_leaf_p256("webrtc.invalid", life, above, key, key, serial)? } catch { _ => return .None }
+    let fingerprint = fingerprint_text(std.crypto.sha256(der))
+    .Some(Identity { der, key, fingerprint })
+}
+
+pub fn Identity.sign(i: Identity, digest: [u8; 32]) -> Vec<u8> { tls.ecdsa_p256_sign(i.key, digest) }
+pub fn Identity.wipe(mut i: Identity) { std.mem.volatile_zero(mut i.key) }
+
+/// A hash as SDP writes it: `AB:CD:..`.
+pub fn fingerprint_text(d: [u8; 32]) -> str {
+    let out = ""
+    for i: u64 in 0..32 {
+        if i > 0 { out.push(":") }
+        std.text.push_hex_u64_upper(mut out, d[i].to_u64(), 2)
+    }
+    out
+}
+
+priv const P256_KEY: [u8; 21] = [0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]
+
+/// The P-256 public key in a certificate, as an uncompressed point. The certificate itself is known by its hash, so
+/// its names, dates and signature say nothing worth checking.
+pub fn public_key(der: [u8]) -> Option<Vec<u8>> {
+    if der.len > 8192 { return .None }
+    try {
+        let all = tls.DerReader.new(der)
+        let whole = all.expect(der, 0x30)?
+        let outer = all.enter(whole)?
+        let signed = outer.expect(der, 0x30)?
+        let r = outer.enter(signed)?
+        if r.peek(der) == Option<u8>.Some(0xa0) { let _ = r.next(der)? }
+        // Serial number, signature kind, issuer, dates, subject.
+        let _ = r.expect(der, 0x02)?
+        for _ in 0..4u64 { let _ = r.expect(der, 0x30)? }
+        let info = r.expect(der, 0x30)?
+        let k = r.enter(info)?
+        let kind = k.expect(der, 0x30)?
+        if !std.bytes.eq(cut(der, kind.whole), P256_KEY) { return .None }
+        let bits = cut(der, k.expect(der, 0x03)?.body)
+        if bits.len != 66 || bits[0] != 0 { return .None }
+        let point = bits[1..]
+        if !tls.ec_point_valid(.P256, point) { return .None }
+        .Some(point.to_vec())
+    } catch { _ => .None }
+}
+
+priv fn cut(d: [u8], s: std.bytes.Span) -> [u8] from { d } { d[s.off.to_u64()..s.off.to_u64() + s.len.to_u64()] }

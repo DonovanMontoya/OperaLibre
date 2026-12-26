@@ -1,0 +1,265 @@
+/// The server: how its address is written, who signed in there, and what it can do.
+namespace rules
+
+priv fn is_private_number(h: str) -> Option<bool> {
+    let (n, k, count) = ([0u64; 4], 0u64, 0u64)
+    for i in 0..h.len() {
+        let b = h.byte(i)
+        if b == '.' { if count == 0 || k == 3 { return .None }; k += 1; count = 0; continue }
+        if b < '0' || b > '9' || count == 3 { return .None }
+        n[k] = n[k] * 10 + (b - '0').to_u64()
+        count += 1
+    }
+    if k != 3 || count == 0 { return .None }
+    for x in n { if x > 255 { return .None } }
+    // 100.64 to 100.127 is what private networks such as Tailscale give out.
+    .Some(n[0] == 10 || n[0] == 127 || (n[0] == 169 && n[1] == 254) || (n[0] == 172 && n[1] >= 16 && n[1] <= 31) || (n[0] == 192 && n[1] == 168) || (n[0] == 100 && n[1] >= 64 && n[1] <= 127))
+}
+
+/// Whether a host is one at home, where plain http will do.
+pub fn is_private_host(raw: str) -> bool {
+    let h = lower(raw)
+    let (from, to) = (0u64, h.len())
+    if to > 0 && h.byte(0) == '[' { from = 1 }
+    if to > from && h.byte(to - 1) == ']' { to -= 1 }
+    if to > from && h.byte(to - 1) == '.' { to -= 1 }
+    h = h[from..to].clone()
+    if h.len() == 0 { return false }
+    let long = has_text(h, ":")
+    if h == "localhost" || (!has_text(h, ".") && !long) { return true }
+    for end in [".local", ".lan", ".internal", ".home.arpa", ".localhost", ".ts.net"] { if h.ends_with(end) { return true } }
+    if is_private_number(h) is .Some(p) { return p }
+    if h.starts_with("::ffff:") && has_text(h, ".") { return is_private_number(h[7u64..h.len()].clone()) ?? false }
+    if h == "::1" || h == "::" { return true }
+    // fc00::/7 and fe80::/10
+    if h.len() < 5 || h.byte(4) != ':' || hex_value(h.byte(2)) > 15 || hex_value(h.byte(3)) > 15 || h.byte(0) != 'f' { return false }
+    h.byte(1) == 'c' || h.byte(1) == 'd' || (h.byte(1) == 'e' && hex_value(h.byte(2)) >= 8 && hex_value(h.byte(2)) <= 11)
+}
+
+priv fn without_slashes(s: str) -> str { let to = s.len(); while to > 0 && s.byte(to - 1) == '/' { to -= 1 }; s[0u64..to].clone() }
+
+/// An address as typed, in its one usual form: http at home and https elsewhere unless it says which, no slash at the end.
+/// What is no address stays as it is, for the reader to correct.
+pub fn server_address(raw: str) -> str {
+    let s = trim(raw).to_owned()
+    if s.len() == 0 { return s }
+    let low = plain_lower(s[0u64..s.floor_char_boundary(std.num.min(8, s.len()))].clone())
+    let named = low.starts_with("http://") || low.starts_with("https://")
+    let .Some(u) = web_url(if named { s.clone() } else { "http://$s" }, "") else { return without_slashes(s) }
+    if !named && !is_private_host(u.host) {
+        u.secure = true
+        // Under https another port is the usual one.
+        u.port = if u.port == "443" { "" } else if u.port.len() == 0 && has_port_80(s) { "80" } else { u.port }
+    }
+    "${u.origin()}${without_slashes(u.path)}"
+}
+
+/// Whether the host of an address without a scheme is followed by ":80", which http leaves out.
+priv fn has_port_80(s: str) -> bool { if web_url("https://$s", "") is .Some(u) { u.port == "80" } else { false } }
+
+/// Where a page asks for data: the page's own origin while a development server passes requests on to the one at one of
+/// `ports`, else the server's address.
+pub fn api_base(server: str, page: str, dev_port: str) -> str {
+    let .Some(s) = web_url(server_address(server), "") else { return server.clone() }
+    let .Some(p) = web_url(page, "") else { return server.clone() }
+    let port = if s.port.len() > 0 { s.port.clone() } else if s.secure { "443" } else { "80" }
+    let passes = port == "4920" || port == "4000" || (dev_port.len() > 0 && port == dev_port)
+    if p.port == "5173" && s.secure == p.secure && s.host == p.host && passes { p.origin() } else { server.clone() }
+}
+
+/// Whether the browser sends the session's cookie along with media by itself, so that no token spoils its cache.
+pub fn media_has_cookie(base: str, page: Option<str>, native: bool, kind: str) -> bool {
+    let origin = or_empty(page)
+    !native && kind == "operalibre" && origin.len() > 0 && origin != "null" && (base.len() == 0 || base == origin)
+}
+
+pub const NEEDS_HTTPS: str = "Public server addresses must use HTTPS. Use https://, or use a private LAN address for an HTTP server."
+
+/// The address to connect to, or the reason why not.
+pub fn safe_server_address(raw: str) -> Result<str, str> {
+    let s = server_address(raw)
+    if web_url(s, "") is .Some(u) { if !u.secure && !is_private_host(u.host) { return .Err(NEEDS_HTTPS) } }
+    .Ok(s)
+}
+
+/// An address stored before public servers needed https.
+pub fn upgraded_address(raw: str) -> str {
+    let s = server_address(raw)
+    if web_url(s, "") is .Some(u) { if !u.secure && !is_private_host(u.host) { u.secure = true; if u.port == "443" { u.port = "" }; return without_slashes(u.text()) } }
+    s
+}
+
+pub const SIGN_INS_KEY: str = "operalibre.credentials.v2"
+pub const FOLDED_SIGN_INS_KEY: str = "operalibre.credentials"
+pub const OLD_TOKEN_KEY: str = "operalibre.authToken"
+pub const OLD_MEDIA_TOKEN_KEY: str = "operalibre.mediaToken"
+
+/// A sign-in at one address. Empty means none.
+@derive(Eq, std.Json)
+pub struct SignIn { pub address: str, pub token: str, pub media_token: str }
+
+/// Sign-ins, each kept under the address that gave it and used only there: whatever an address says of itself never
+/// earns it another's token.
+pub struct Vault { all: Vec<SignIn>, pub migrated: bool }
+
+/// What the browser had stored under the four keys above.
+pub struct StoredSignIns { pub current: Option<str>, pub folded: Option<str>, pub old_token: Option<str>, pub old_media_token: Option<str> }
+
+priv fn read_sign_ins(text: str) -> Vec<SignIn> {
+    let out: Vec<SignIn> = []
+    let r = Reader.new(text)
+    if r.object() { while r.key() is .Some(k) {
+        let s = SignIn { address: k, token: "", media_token: "" }
+        if r.object() { while r.key() is .Some(f) { match f { "token" => s.token = r.text(), "mediaToken" => s.media_token = r.text(), _ => r.skip() } } }
+        put_sign_in(mut out, move s)
+    } }
+    if !r.ends() { out.clear() }
+    out
+}
+
+/// Puts one in the place of the address's last one, or takes that out when nothing is left of it.
+priv fn put_sign_in(mut all: Vec<SignIn>, move s: SignIn) {
+    let none = s.token.len() == 0 && s.media_token.len() == 0
+    for i in 0..all.len() { if all[i].address == s.address { if none { let _ = all.try_remove(i) } else { all[i] = move s }; return } }
+    if !none { all.push(move s) }
+}
+
+/// Opens a store already in the current format.
+pub fn Vault.read(text: str) -> Vault { Vault { all: read_sign_ins(text), migrated: false } }
+
+/// Opens the store. `keeps_token` says whether the token for the server's answers may be written down; the page keeps it
+/// in any case. `first_address` is where somebody signed in before there was a store. Write `Vault.write` before
+/// removing the three older keys, so that a page closed in between loses nothing.
+pub fn Vault.open(s: StoredSignIns, keeps_token: bool, first_address: str) -> Vault {
+    if s.current is .Some(text) { return Vault.read(text) }
+    let v = Vault { all: [], migrated: false }
+    if s.folded is .Some(text) {
+        // Those keys were in small letters, which hides whose path it was; only addresses without one are certain.
+        for old in read_sign_ins(text) { if web_url(old.address, "") is .Some(u) { if u.path == "/" { let c = old.clone(); c.address = server_address(old.address); put_sign_in(mut v.all, move c) } } }
+        return v
+    }
+    let one = SignIn { address: server_address(first_address), token: if keeps_token { or_empty(s.old_token) } else { "" }, media_token: or_empty(s.old_media_token) }
+    v.migrated = one.token.len() > 0 || one.media_token.len() > 0
+    put_sign_in(mut v.all, move one)
+    v
+}
+
+pub fn Vault.get(v: Vault, url: str) -> SignIn {
+    let at = server_address(url)
+    for s in v.all { if s.address == at { return s.clone() } }
+    SignIn { address: at, token: "", media_token: "" }
+}
+pub fn Vault.has(v: Vault, url: str) -> bool { let s = v.get(url); s.token.len() > 0 || s.media_token.len() > 0 }
+
+/// Changes one address's sign-in: none leaves a part as it is, and "" takes it away.
+pub fn Vault.update(mut v: Vault, url: str, token: Option<str>, media_token: Option<str>) {
+    let s = v.get(url)
+    if token is .Some(t) { s.token = t.clone() }
+    if media_token is .Some(t) { s.media_token = t.clone() }
+    put_sign_in(mut v.all, move s)
+}
+pub fn Vault.forget(mut v: Vault, url: str) { v.update(url, .Some(""), .Some("")) }
+pub fn Vault.forget_all(mut v: Vault) { v.all = [] }
+
+/// What to store after every change.
+pub fn Vault.write(v: Vault, keeps_token: bool) -> str {
+    let o = Out.new()
+    o.open('{')
+    for s in v.all {
+        let token = keeps_token && s.token.len() > 0
+        if !token && s.media_token.len() == 0 { continue }
+        o.key(s.address); o.open('{')
+        if token { o.field("token", s.token) }
+        if s.media_token.len() > 0 { o.field("mediaToken", s.media_token) }
+        o.close('}')
+    }
+    o.close('}')
+    o.done()
+}
+
+/// Addresses to try when the one in use stops answering: only those with a sign-in of their own, the first one first.
+pub fn Vault.others(v: Vault, active: str, original: str, aliases: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let known: Vec<str> = [server_address(active)]
+    for i in 0..aliases.len() + 1 {
+        let url = if i == 0 { original.clone() } else { aliases[i - 1].clone() }
+        let key = server_address(url)
+        if key.len() == 0 || known.contains(key) { continue }
+        known.push(key)
+        if v.has(url) { out.push(url) }
+    }
+    out
+}
+
+/// What a server says it is, without a sign-in: OperaLibre's `serverId` or Jellyfin's `Id`.
+pub fn read_server_id(text: [u8]) -> Option<str> {
+    let r = Reader.new(text)
+    let (own, theirs, named) = (Option<str>.None, Option<str>.None, false)
+    if r.object() { while r.key() is .Some(k) { match k { "serverId" => { named = r.kind() != "null"; own = r.maybe_text() }, "Id" => theirs = r.maybe_text(), _ => r.skip() } } }
+    if !r.ends() { return .None }
+    some_text(or_empty(if named { own } else { theirs }))
+}
+
+pub const OTHER_SERVER: str = "That address belongs to a different server. To use it, sign out and connect to it as a new server."
+
+/// Whether an address names another server than the one connected to, so that two libraries never mix. Anybody can
+/// repeat an identity, so a match proves nothing, and a server without one passes.
+pub fn is_other_server(ours: Option<str>, reported: Option<str>) -> bool { said(ours) && said(reported) && ours != reported }
+
+@derive(Copy, Eq, std.Json)
+pub struct Capabilities {
+    @std.Json(rename_all: "camelCase") pub downloads: bool
+    pub book_archive: bool
+    pub progress_sync: bool
+    pub completion: bool
+    pub reading_files: bool
+    pub sentence_alignment: bool
+    /// Also what the device itself has counted.
+    pub statistics: bool
+    pub shared_activity: bool
+    pub clips: bool
+    pub imports: bool
+    pub administration: bool
+    pub metadata_editing: bool
+    pub uploads: bool
+}
+
+/// What this server and account allow, whatever the device can do.
+pub fn capabilities(kind: str, admin: bool, can_download: bool, local: bool, demo: bool) -> Capabilities {
+    let (connected, opera) = (!local && !demo, kind == "operalibre")
+    let (ours, managed) = (connected && opera, connected && opera && admin)
+    Capabilities {
+        downloads: connected && (opera || can_download), book_archive: ours, progress_sync: connected, completion: connected, reading_files: opera, sentence_alignment: (connected || demo) && opera, statistics: opera,
+        shared_activity: ours, clips: ours, imports: ours, administration: managed, metadata_editing: managed, uploads: managed,
+    }
+}
+
+/// What to forget of a server of a kind the app no longer speaks to.
+@derive(Copy, Eq)
+pub enum OldConnection { Keep, ForgetKind, ForgetAll }
+
+pub fn old_connection(kind: Option<str>, jellyfin: bool) -> OldConnection {
+    let .Some(k) = kind else { return .ForgetKind }
+    if k == "jellyfin" && jellyfin { .Keep } else if k == "operalibre" { .ForgetKind } else { .ForgetAll }
+}
+
+/// One part of a file's path made of a name the server chose. Nothing but plain characters, and never only dots, so no
+/// name points at the folder above.
+pub fn safe_segment(s: str) -> str {
+    let (out, dots) = ("", true)
+    for c in s.chars() {
+        let b: u8 = if c < 128 { c.to_u8() } else { 0 }
+        let good = (b >= '0' && b <= '9') || ((b | 32) >= 'a' && (b | 32) <= 'z') || b == '.' || b == '_' || b == '-'
+        if b != '.' { dots = false }
+        std.text.push_byte(mut out, if good { b } else { '_' })
+        if c > 0xFFFF { out.push("_") }
+    }
+    if !dots { return out }
+    let line = "_"
+    for _ in 1..std.num.max(out.len(), 1) { line.push("_") }
+    line
+}
+
+/// Whether a 404 says that an older server lacks the route. "Book not found" does not: the server may still be reading
+/// its shelves.
+pub fn is_missing_route(status: u32, message: str) -> bool { status == 404 && message != "Book not found" }

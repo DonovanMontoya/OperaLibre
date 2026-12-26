@@ -1,0 +1,400 @@
+/// The process that sends one gift. It is one of its own because everything it reads comes from outside: whatever a
+/// recipient, a broker or a stranger can make go wrong here ends this gift's attempt and nothing else.
+///
+/// What it needs, keys included, comes in one line on its standard input, which then stays open. When that closes, the
+/// server is gone or the gift was taken back, and this stops. On standard output it says which generation it is trying,
+/// so that after a crash the next one does not repeat a meeting that was already used.
+namespace operalibre
+
+pub const GIFT_SENDER: str = "send-gift"
+priv const PIECE_SIZE: u64 = 16384
+/// Pieces that may be on their way before the recipient has stored the first of them.
+priv const PIECES_AHEAD: u64 = 8
+/// The first generation and the sixteen times a broker lets a recipient begin again.
+priv const MOST_TRIES: u64 = 17
+priv const MOST_OFFER: u64 = 4096
+/// Between questions to the broker. Each is a connection of its own, so this asks half as often as the Rust server.
+priv const ASK_EVERY: u64 = 500000000
+/// How long a broker may be out of reach before sending stops. A refusal stops it at once.
+priv const BROKER_PATIENCE: u64 = 5000000000
+
+@derive(std.Json)
+pub struct SendServer { pub url: str, pub user: str, pub password: str }
+
+/// Never shown or logged.
+@derive(std.Json)
+pub struct SendTask {
+    pub origin: str
+    pub stand_in: bool
+    pub room: str
+    pub capability: gifts.Capability
+    pub archive: str
+    pub size: u64
+    pub sha256: str
+    pub gift: str
+    pub expires_at: u64
+    pub seed: Vec<u8>
+    pub key: Vec<u8>
+    pub relay_only: bool
+    pub servers: Vec<SendServer>
+    /// The generation an earlier process had begun with.
+    @std.Json(default: true) pub after: Option<u64>
+}
+
+priv struct SendFailed { why: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct SessionSaid { generation: u64 }
+@derive(std.Json)
+priv struct Signal { sequence: u64, kind: str, message: str }
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ResumeWish { offset: u64, @std.Json(rename: "prefixSha256") prefix: str }
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ReadySaid { challenge: str, @std.Json(default: true) resume: Option<ResumeWish> }
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct AnswerSaid { @std.Json(rename: "descriptionJson") description: str, proof: str }
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct StoredSaid { @std.Json(rename: "type") kind: str, offset: u64 }
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct VerifiedSaid { @std.Json(rename: "type") kind: str, size: u64, sha256: str }
+@derive(std.Json)
+priv struct AskSession { payload: str, signature: str }
+@derive(std.Json)
+priv struct AskPoll { payload: str, signature: str, after: u64, @std.Json(omit_empty: true) generation: Option<u64> }
+@derive(std.Json)
+priv struct AskSend { payload: str, signature: str, sequence: u64, kind: str, message: str, @std.Json(omit_empty: true) generation: Option<u64> }
+
+/// What the threads of this process tell each other.
+priv struct Lookout { stopped: std.sync.Atomic<bool>, newest: std.sync.Atomic<u64>, refused: std.sync.Atomic<bool>, sending: std.sync.Atomic<bool>, over: std.sync.Atomic<bool>, trying: std.sync.Atomic<u64> }
+
+/// The broker's answer to one request, or `.None` when it could not be reached.
+priv fn ask_room(t: SendTask, action: str, body: str) -> Option<(u16, str)> needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } { broker_answer(t.stand_in, "${t.origin}/$action/${t.room}", "", body, 2) }
+
+/// Runs until the gift has arrived, cannot arrive any more or is stopped. Answers the exit status.
+pub fn send_gift_alone() -> u8 needs { shield.Lib, std.tasks.Tasks, std.sys.TlsRoots, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process } {
+    let line = std.bytes.Bytes.new()
+    while line.len() < 1048576 && std.bytes.find_byte(line.view_of(), 0, line.len(), '\n') == line.len() { if ((try std.sys.Stdio.read_in(mut line)).ok() ?? 0u64) == 0 { return 3 } }
+    let t = try { std.json.decode<SendTask>(line.to_str()?)? } catch { _ => return 1 }
+    let spent = line.into_vec()
+    spent.zeroize()
+    if t.seed.len() != 32 || t.key.len() != 32 { return 1 }
+    let w = Lookout { stopped: std.sync.Atomic.new(false), newest: std.sync.Atomic.new(0), refused: std.sync.Atomic.new(false), sending: std.sync.Atomic.new(false), over: std.sync.Atomic.new(false), trying: std.sync.Atomic.new(0) }
+    let done = provide { http.DnsLookup, shield.Live } { provide { OneName } {
+        scope {
+            let parent = fork { stop_with_parent(w) }
+            let generations = fork { watch_generations(t, w) }
+            let leave = fork { watch_leave(t, w) }
+            let done = try { supervise(t, w)?; true } catch { SendFailed { why } => { say_why(why); false } }
+            w.over.store(true, std.sync.Ordering.Release)
+            // The first thread waits for its input to close, which it may never do now.
+            std.sys.Process.exit(if done { 0 } else if w.stopped.load(std.sync.Ordering.Acquire) { 3 } else { 1 })
+            std.tasks.Task.join_ok(move parent)
+            std.tasks.Task.join_ok(move generations)
+            std.tasks.Task.join_ok(move leave)
+            done
+        }
+    } }
+    if done { 0 } else { 1 }
+}
+
+/// Asks the servers on standard input for this machine's public address and for a relayed one, for at most ten seconds,
+/// and says which it got. For the owner's check, which connects to nobody.
+pub fn look_for_ways() -> u8 needs { std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let line = std.bytes.Bytes.new()
+    while line.len() < 65536 { if ((try std.sys.Stdio.read_in(mut line)).ok() ?? 0u64) == 0 { break } }
+    let all = try { std.json.decode<Vec<SendServer>>(line.to_str()?)? } catch { _ => return 1 }
+    let link = rtc.Link.open([rtc.ServerWish { url: s.url.clone(), user: s.user.clone(), password: s.password.clone() } for s in all], false, "operalibre-check", .None) catch { rtc.NoLink { .. } => return 1 }
+    defer rtc.Link.close(move link)
+    let (want_public, want_relay) = (false, false)
+    for s in all { if s.url.starts_with("turn:") { want_relay = true } else { want_public = true } }
+    let until = std.sys.Clock.now() + 10000000000
+    let (public, relay) = (false, false)
+    loop {
+        link.step(ASK_EVERY)
+        public = link.knows_public()
+        for c in link.candidates() { if c.kind == rtc.Kind.Relayed { relay = true } }
+        if link.is_gathered() || std.sys.Clock.now() > until || ((public || !want_public) && (relay || !want_relay)) { break }
+    }
+    let _ = try std.sys.Stdio.write_out("${if public { "public" } else { "" }} ${if relay { "relay" } else { "" }}\n")
+    0
+}
+
+/// For the server's log: what went wrong, in words that hold no address and no key.
+priv fn say_why(why: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("ended: $why\n") }
+
+priv fn stop_with_parent(w: Lookout) needs { std.sys.Stdio, std.sys.Clock, std.sys.Process } {
+    let rest = std.bytes.Bytes.new()
+    loop { rest.clear(); if ((try std.sys.Stdio.read_in(mut rest)).ok() ?? 0u64) == 0 { break } }
+    w.stopped.store(true, std.sync.Ordering.Release)
+    // Time to say goodbye, unless something hangs.
+    std.sys.Clock.sleep(std.time.seconds(4))
+    std.sys.Process.exit(3)
+}
+
+/// Keeps an eye on whether the recipient has begun again, which only the broker knows.
+priv fn watch_generations(t: SendTask, w: Lookout) needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let body = std.json.encode(AskSession { payload: t.capability.payload.clone(), signature: t.capability.signature.clone() })
+    let heard = std.sys.Clock.now()
+    while !w.over.load(std.sync.Ordering.Acquire) && !w.stopped.load(std.sync.Ordering.Acquire) {
+        let answer = ask_room(t, "session", body)
+        let now = std.sys.Clock.now()
+        if answer is .Some(a) {
+            let n = if a.0 >= 200 && a.0 < 300 { try { Option<u64>.Some(std.json.decode<SessionSaid>(a.1)?.generation) } catch { _ => .None } } else { Option<u64>.None }
+            let was = w.newest.load(std.sync.Ordering.Acquire)
+            // Counted from one here, so that nothing yet is not the same as the first.
+            if n is .Some(g) { if g <= gifts.MOST_COUNT && g + 1 >= was { w.newest.store(g + 1, std.sync.Ordering.Release) } else { w.refused.store(true, std.sync.Ordering.Release); return } } else { w.refused.store(true, std.sync.Ordering.Release); return }
+            heard = now
+        } else if now - heard > BROKER_PATIENCE { w.refused.store(true, std.sync.Ordering.Release); return }
+        std.sys.Clock.sleep(std.time.nanos(ASK_EVERY))
+    }
+}
+
+/// While the book goes, asks every second whether it still may.
+priv fn watch_leave(t: SendTask, w: Lookout) needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let heard = std.sys.Clock.now()
+    while !w.over.load(std.sync.Ordering.Acquire) && !w.stopped.load(std.sync.Ordering.Acquire) {
+        let trying = w.trying.load(std.sync.Ordering.Acquire)
+        if w.sending.load(std.sync.Ordering.Acquire) {
+            let (reached, refused) = try { (poll_room(t, trying, 2)? is .Some(_), false) } catch { SendFailed { .. } => (true, true) }
+            let now = std.sys.Clock.now()
+            if reached { heard = now }
+            if (refused || now - heard > BROKER_PATIENCE) && w.trying.load(std.sync.Ordering.Acquire) == trying { w.sending.store(false, std.sync.Ordering.Release) }
+        } else { heard = std.sys.Clock.now() }
+        std.sys.Clock.sleep(std.time.seconds(1))
+    }
+}
+
+/// The recipient's messages after the first `after`, or `.None` when the broker cannot be reached now.
+priv fn poll_room(t: SendTask, generation: u64, after: u64) -> Option<Vec<Signal>> needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { SendFailed } {
+    let body = std.json.encode(AskPoll { payload: t.capability.payload.clone(), signature: t.capability.signature.clone(), after, generation: if generation > 0 { .Some(generation) } else { .None } })
+    let .Some(a) = ask_room(t, "poll", body) else { return .None }
+    if a.0 < 200 || a.0 >= 300 { fail SendFailed { why: "the broker refused" } }
+    let all = try { std.json.decode<Vec<Signal>>(a.1)? } catch { _ => fail SendFailed { why: "the broker sent nonsense" } }
+    let last = after
+    if all.len() > 32 { fail SendFailed { why: "the broker sent too much" } }
+    for s in all {
+        if s.sequence <= last || s.sequence > 32 || s.message.len() > 7168 || !(s.kind == "ready" || s.kind == "answer" || s.kind == "ice") { fail SendFailed { why: "the broker sent nonsense" } }
+        last = s.sequence
+    }
+    .Some(all)
+}
+
+/// Whether this attempt still has a reason to go on.
+priv fn go_on(t: SendTask, w: Lookout, generation: u64) needs { std.sys.Clock } fails { SendFailed } {
+    if w.stopped.load(std.sync.Ordering.Acquire) { fail SendFailed { why: "stopped" } }
+    if unix_now() >= t.expires_at { fail SendFailed { why: "its time is over" } }
+    if w.refused.load(std.sync.Ordering.Acquire) { fail SendFailed { why: "the broker no longer allows it" } }
+    if w.newest.load(std.sync.Ordering.Acquire) > generation + 1 { fail SendFailed { why: "the recipient began again" } }
+}
+
+/// One attempt for each time the recipient begins. An attempt that failed is never repeated: its messages are used up.
+priv fn supervise(t: SendTask, w: Lookout) needs { http.Tls, http.HostLookup, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { SendFailed } {
+    if unix_now() + gifts.MOST_SECONDS < t.expires_at { fail SendFailed { why: "its time is not valid" } }
+    let last: Option<u64> = t.after
+    for _ in 0..MOST_TRIES {
+        let generation = loop {
+            go_on(t, w, std.u64.MAX - 1)?
+            let n = w.newest.load(std.sync.Ordering.Acquire)
+            if n > 0 { if last is .Some(l) { if n - 1 > l { break n - 1 } } else { break n - 1 } }
+            std.sys.Clock.sleep(std.time.millis(50))
+        }
+        last = .Some(generation)
+        let _ = try std.sys.Stdio.write_out("generation $generation\n")
+        w.trying.store(generation, std.sync.Ordering.Release)
+        let done = try { meet_once(t, w, generation)?; true } catch { SendFailed { why } => { say_why("try $generation: $why"); false } }
+        w.sending.store(false, std.sync.Ordering.Release)
+        if done { return }
+    }
+    fail SendFailed { why: "the recipient began too often" }
+}
+
+priv fn thirty_two_bytes(s: str) -> Option<[u8; 32]> {
+    if s.len() != 43 { return .None }
+    let v = try { std.enc.base64_decode_vec(s, .UrlNoPad)? } catch { _ => return .None }
+    if v.len() != 32 || std.enc.base64_str(v, .UrlNoPad) != s { return .None }
+    .Some(tls.array32(v))
+}
+
+/// The one message that may come next, if it is there.
+priv fn next_signal(t: SendTask, generation: u64, after: u64, kind: str) -> Option<str> needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { SendFailed } {
+    let .Some(all) = poll_room(t, generation, after)? else { return .None }
+    if all.len() == 0 { return .None }
+    if all[0].sequence != after + 1 || all[0].kind != kind { fail SendFailed { why: "a message out of turn" } }
+    .Some(all[0].message.clone())
+}
+
+/// The hash of the archive's first `count` bytes.
+priv fn prefix_hash(t: SendTask, w: Lookout, generation: u64, fd: std.os.Fd, count: u64) -> str needs { std.sys.Fs, std.sys.Clock } fails { SendFailed } {
+    let h = std.crypto.Sha256.new()
+    let at: u64 = 0
+    let b = std.bytes.Bytes.with_capacity(1048576)
+    while at < count {
+        go_on(t, w, generation)?
+        read_exactly(fd, at, std.num.min(1048576, count - at), mut b)?
+        h.update(b.view_of())
+        at += b.len()
+    }
+    let out = ""
+    for x in h.finish() { std.text.push_hex_u64(mut out, x.to_u64(), 2) }
+    out
+}
+
+priv fn read_exactly(fd: std.os.Fd, at: u64, n: u64, mut b: std.bytes.Bytes) needs { std.sys.Fs } fails { SendFailed } {
+    b.clear()
+    while b.len() < n {
+        let got = std.sys.Fs.read_at(fd, at + b.len(), n - b.len(), mut b) catch { _ => fail SendFailed { why: "the archive cannot be read" } }
+        if got == 0 { fail SendFailed { why: "the archive is shorter than it was" } }
+    }
+}
+
+priv const NOTHING_YET: str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+/// Meets the recipient once and sends what it does not have yet.
+priv fn meet_once(t: SendTask, w: Lookout, generation: u64) needs { http.Tls, http.HostLookup, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { SendFailed } {
+    let told = loop {
+        go_on(t, w, generation)?
+        if next_signal(t, generation, 0, "ready")? is .Some(m) { break m }
+        std.sys.Clock.sleep(std.time.nanos(ASK_EVERY))
+    }
+    let ready = try { std.json.decode<ReadySaid>(told)? } catch { _ => fail SendFailed { why: "the recipient sent nonsense" } }
+    if thirty_two_bytes(ready.challenge) is .None { fail SendFailed { why: "the recipient sent nonsense" } }
+    let fd = std.sys.Fs.open(t.archive, .ReadNonBlockNoFollow) catch { _ => fail SendFailed { why: "the archive cannot be opened" } }
+    defer std.sys.close_quiet(move fd)
+    let there = std.sys.Fs.stat_fd(fd) catch { _ => fail SendFailed { why: "the archive cannot be read" } }
+    if there.kind != std.sys.FileKind.File || there.len != t.size { fail SendFailed { why: "the archive has changed" } }
+    let (offset, prefix): (u64, str) = (0, NOTHING_YET)
+    if ready.resume is .Some(r) {
+        if generation == 0 || r.offset > t.size || !gifts.is_digest(r.prefix) { fail SendFailed { why: "the recipient asked to go on from a place that is not valid" } }
+        if !std.crypto.ct_eq(prefix_hash(t, w, generation, fd, r.offset)?, r.prefix) { fail SendFailed { why: "the recipient has something else than was sent" } }
+        offset = r.offset
+        prefix = r.prefix.clone()
+    }
+    let wishes = [rtc.ServerWish { url: s.url.clone(), user: s.user.clone(), password: s.password.clone() } for s in t.servers]
+    let link = rtc.Link.open(wishes, t.relay_only, "operalibre-share", .None) catch { rtc.NoLink { why } => fail SendFailed { why } }
+    defer rtc.Link.close(move link)
+    let offer = gathered_offer(t, w, generation, mut link)?
+    let b = gifts.Binding { gift: t.gift.clone(), room: t.room.clone(), expires_at: t.expires_at, archive_size: t.size, archive_sha256: t.sha256.clone(), generation, offset, prefix_sha256: prefix, challenge: ready.challenge.clone() }
+    let signed = try { std.json.encode(gifts.sign_offer(b, offer, tls.array32(t.seed))?) } catch { gifts.Invalid { why } => fail SendFailed { why } }
+    if signed.len() > 7168 { fail SendFailed { why: "the offer is too long" } }
+    let post = std.json.encode(AskSend { payload: t.capability.payload.clone(), signature: t.capability.signature.clone(), sequence: 1, kind: "offer", message: signed, generation: if generation > 0 { .Some(generation) } else { .None } })
+    let code = if ask_room(t, "send", post) is .Some(a) { a.0 } else { 0 }
+    if code < 200 || code >= 300 { fail SendFailed { why: "the broker did not take the offer" } }
+    let said = loop {
+        go_on(t, w, generation)?
+        if next_signal(t, generation, 1, "answer")? is .Some(m) { break m }
+        // Keeps the relay's address and answers a recipient that calls before its answer has come this way.
+        let until = std.sys.Clock.now() + ASK_EVERY
+        while std.sys.Clock.now() < until { link.step(ASK_EVERY) }
+    }
+    let a = try { std.json.decode<AnswerSaid>(said)? } catch { _ => fail SendFailed { why: "the recipient sent nonsense" } }
+    let .Some(proof) = thirty_two_bytes(a.proof) else { fail SendFailed { why: "the recipient sent nonsense" } }
+    // Everything after this trusts the certificate the answer names, so first of all the answer has to be the recipient's.
+    if !gifts.proves(tls.array32(t.key), b, offer, a.description, unix_now(), proof) { fail SendFailed { why: "the answer is not from whoever holds the link" } }
+    link.answer(a.description) catch { rtc.BadAnswer { why } => fail SendFailed { why: "an answer that cannot be used: $why" } }
+    while !link.is_open() {
+        go_on(t, w, generation)?
+        if link.over() is .Some(why) { fail SendFailed { why } }
+        link.step(ASK_EVERY)
+    }
+    if poll_room(t, generation, 2)? is .None { fail SendFailed { why: "the broker cannot be reached" } }
+    w.sending.store(true, std.sync.Ordering.Release)
+    hand_over(t, w, generation, fd, offset, mut link)?
+}
+
+/// The offer once it holds every kind of address the servers can add. One that does not answer delays it by no more
+/// than eight seconds, because the recipient waits thirty in all.
+priv fn gathered_offer(t: SendTask, w: Lookout, generation: u64, mut link: rtc.Link) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { SendFailed } {
+    let (want_public, want_relay) = (false, false)
+    for s in t.servers { if s.url.starts_with("turn:") { want_relay = true } else if !t.relay_only { want_public = true } }
+    let began = std.sys.Clock.now()
+    loop {
+        go_on(t, w, generation)?
+        link.step(ASK_EVERY)
+        let took = std.sys.Clock.now() - began
+        if !link.is_gathered() && took < 1000000000 { continue }
+        let (public, relay, any) = (link.knows_public(), false, false)
+        for c in link.candidates() { any = true; if c.kind == rtc.Kind.Relayed { relay = true } }
+        if link.is_gathered() || (any && (public || !want_public) && (relay || !want_relay)) || took > 8000000000 {
+            break link.offer(MOST_OFFER) ?? { fail SendFailed { why: "the offer is too long" } }
+        }
+    }
+}
+
+/// A conversation over the open channel, and what was heard but not yet looked at.
+priv struct Talk { heard: std.VecDeque<rtc.Heard> }
+
+priv fn still_sending(t: SendTask, w: Lookout, generation: u64) needs { std.sys.Clock } fails { SendFailed } {
+    go_on(t, w, generation)?
+    if !w.sending.load(std.sync.Ordering.Acquire) { fail SendFailed { why: "the broker no longer allows it" } }
+}
+
+/// Moves what came in to `k`. Answers whether there is anything.
+priv fn Talk.gather(mut k: Talk, mut link: rtc.Link) -> bool {
+    for h in link.take_heard() { k.heard.push_back(rtc.Heard { text: h.text, data: h.data.clone() }) }
+    k.heard.len() > 0
+}
+
+priv fn Talk.next(mut k: Talk, t: SendTask, w: Lookout, generation: u64, mut link: rtc.Link) -> rtc.Heard needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { SendFailed } {
+    loop {
+        if k.gather(mut link) { if k.heard.pop_front() is .Some(h) { break h } }
+        if link.over() is .Some(why) { fail SendFailed { why } }
+        still_sending(t, w, generation)?
+        link.step(ASK_EVERY)
+    }
+}
+
+priv fn say_over(t: SendTask, w: Lookout, generation: u64, mut link: rtc.Link, text: bool, data: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { SendFailed } {
+    while !link.send(text, data) {
+        if link.over() is .Some(why) { fail SendFailed { why } }
+        still_sending(t, w, generation)?
+        link.step(ASK_EVERY)
+    }
+}
+
+/// Sends the archive from `offset`, each piece only once the recipient has stored one before it, then waits for the
+/// recipient to have checked the whole.
+priv fn hand_over(t: SendTask, w: Lookout, generation: u64, fd: std.os.Fd, offset: u64, mut link: rtc.Link) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { SendFailed } {
+    let k = Talk { heard: std.VecDeque.new<rtc.Heard>() }
+    let early = SendFailed { why: "the recipient spoke out of turn" }
+    if k.gather(mut link) { fail early }
+    let waiting = std.VecDeque.new<u64>()
+    let piece = std.bytes.Bytes.with_capacity(PIECE_SIZE)
+    let at = offset
+    while at < t.size || waiting.len() > 0 {
+        while at < t.size && waiting.len() < PIECES_AHEAD {
+            read_exactly(fd, at, std.num.min(PIECE_SIZE, t.size - at), mut piece)?
+            let f = gifts.frame("archive", at, false, piece.view_of()) catch { gifts.Invalid { why } => fail SendFailed { why } }
+            say_over(t, w, generation, mut link, false, f.view_of())?
+            at += piece.len()
+            waiting.push_back(at)
+        }
+        let h = k.next(t, w, generation, mut link)?
+        let s = if h.text && h.data.len() <= 128 { try { Option<StoredSaid>.Some(std.json.decode<StoredSaid>(std.text.from_utf8_slice(h.data)?)?) } catch { _ => .None } } else { Option<StoredSaid>.None }
+        let fine = if s is .Some(x) { x.kind == "persisted" && Option<u64>.Some(x.offset) == waiting.pop_front() } else { false }
+        if !fine { fail SendFailed { why: "the recipient confirmed something else" } }
+    }
+    // Nothing may be said before the end was sent.
+    if k.gather(mut link) { fail early }
+    let last = gifts.frame("archive", at, true, b"") catch { gifts.Invalid { why } => fail SendFailed { why } }
+    say_over(t, w, generation, mut link, false, last.view_of())?
+    // A phone may take minutes to check a large book. The gift's own time is the only limit.
+    let h = k.next(t, w, generation, mut link)?
+    let r = if h.text && h.data.len() <= 512 { try { Option<VerifiedSaid>.Some(std.json.decode<VerifiedSaid>(std.text.from_utf8_slice(h.data)?)?) } catch { _ => .None } } else { Option<VerifiedSaid>.None }
+    let good = if r is .Some(x) { x.kind == "verified" && x.size == t.size && std.crypto.ct_eq(x.sha256, t.sha256) } else { false }
+    if !good || unix_now() >= t.expires_at { fail SendFailed { why: "the recipient did not get what was sent" } }
+    say_over(t, w, generation, mut link, true, "{\"sha256\":\"${t.sha256}\",\"size\":${t.size},\"type\":\"receipt-confirmed\"}")?
+    // The recipient closes the channel when it has read that.
+    let until = std.sys.Clock.now() + 30000000000
+    while link.over() is .None {
+        if k.gather(mut link) { fail early }
+        if std.sys.Clock.now() > until { fail SendFailed { why: "the recipient did not close" } }
+        still_sending(t, w, generation)?
+        link.step(ASK_EVERY)
+    }
+}

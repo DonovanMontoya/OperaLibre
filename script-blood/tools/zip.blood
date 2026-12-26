@@ -1,0 +1,71 @@
+/// Writes zip archives that come out the same for the same files, whenever and wherever they are made.
+namespace tools
+
+/// The first of January 2026, as zip writes days.
+priv const DAY: u64 = (46 << 9) | (1 << 5) | 1
+priv const MOST: u64 = 4294967295
+
+priv struct Entry { name: str, mode: u64, crc: u64, packed: u64, size: u64, at: u64 }
+
+priv fn put(mut b: std.bytes.Bytes, value: u64, bytes: u64) { for i in 0..bytes { b.push_byte((value >> (8 * i) & 255).to_u8()) } }
+
+/// What both headers of an entry say.
+priv fn Entry.facts(e: Entry, mut b: std.bytes.Bytes) {
+    put(mut b, 20, 2)
+    // Names are UTF-8, and say so where that differs from ASCII.
+    put(mut b, if (for i in 0..e.name.len() { if e.name.byte(i) >= 128 { break true } } else { false }) { 2048 } else { 0 }, 2)
+    put(mut b, 8, 2)
+    put(mut b, 0, 2)
+    put(mut b, DAY, 2)
+    put(mut b, e.crc, 4)
+    put(mut b, e.packed, 4)
+    put(mut b, e.size, 4)
+    put(mut b, e.name.len(), 2)
+    put(mut b, 0, 2)
+}
+
+/// Packs the files `names` of `folder` into `out`, below `top`. Returns how long the archive is.
+pub fn write_zip(folder: str, names: Vec<str>, top: str, out: str) -> u64 needs { std.sys.Fs } fails { Wrong } {
+    try {
+        let fd = std.sys.Fs.open(out, .Truncate)?
+        defer std.sys.close_quiet(move fd)
+        let entries: Vec<Entry> = []
+        let at: u64 = 0
+        for n in names {
+            let from = "$folder/$n"
+            let bytes = std.sys.Fs.read(from)?
+            let packed = std.compress.deflate.deflate(bytes)
+            if bytes.len() > MOST || at + packed.len() > MOST { fail wrong("$out would be larger than an archive of this kind can be.") }
+            let e = Entry { name: "$top/$n", mode: (std.sys.Fs.stat(from)?.mode & 511).to_u64(), crc: std.hash.crc32(bytes).to_u64(), packed: packed.len(), size: bytes.len(), at }
+            let head = std.bytes.Bytes.new()
+            head.push_str("PK\u{3}\u{4}")
+            e.facts(mut head)
+            head.push_str(e.name)
+            std.sys.Fs.write_all(fd, head.view_of())?
+            std.sys.Fs.write_all(fd, packed)?
+            at += head.len() + packed.len()
+            entries.push(e)
+        }
+        let list = std.bytes.Bytes.new()
+        for e in entries {
+            list.push_str("PK\u{1}\u{2}")
+            // Written as Unix does, so that it keeps who may run a file.
+            put(mut list, 20 | (3 << 8), 2)
+            e.facts(mut list)
+            put(mut list, 0, 6)
+            put(mut list, (32768 | e.mode) << 16, 4)
+            put(mut list, e.at, 4)
+            list.push_str(e.name)
+        }
+        let long = list.len()
+        list.push_str("PK\u{5}\u{6}")
+        put(mut list, 0, 4)
+        put(mut list, entries.len(), 2)
+        put(mut list, entries.len(), 2)
+        put(mut list, long, 4)
+        put(mut list, at, 4)
+        put(mut list, 0, 2)
+        std.sys.Fs.write_all(fd, list.view_of())?
+        at + list.len()
+    } catch { std.sys.IoError { kind, path } => fail wrong("${if path == "" { out.clone() } else { path }}: ${kind.message()}"), Wrong { why } => fail wrong(why) }
+}

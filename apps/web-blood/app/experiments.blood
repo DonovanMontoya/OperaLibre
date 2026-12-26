@@ -1,0 +1,391 @@
+/// Optional features, off until an owner turns them on.
+namespace app
+
+const GIFT_GUIDE: str = "https://donovanmontoya.github.io/OperaLibre/book-gifts.html"
+
+@derive(Copy, Eq)
+enum Experiment { Follow, Assistants, Gifts, Notes, Server }
+fn Experiment.title(x: Experiment) -> str { match x { .Follow => "Follow along", .Assistants => "AI assistants", .Gifts => "Book gifts", .Notes => "Chapter notes", .Server => "Blood server" } }
+fn Experiment.word(x: Experiment) -> str { match x { .Follow => "follow", .Assistants => "assistants", .Gifts => "gifts", .Notes => "notes", .Server => "server" } }
+@derive(Copy, Eq)
+enum FollowTab { Recognition, Sync, Addon }
+fn FollowTab.word(t: FollowTab) -> str { match t { .Recognition => "recognition", .Sync => "sync", .Addon => "addon" } }
+
+/// One experiment's switch: whether its state is known, and a change under way or why it failed.
+struct Toggle { known: bool = false, on: bool = false, busy: bool = false, error: str = "" }
+
+/// The model that writes chapter notes. Its key never comes back from the server.
+struct Provider { kind: str = "", model: str = "", base_url: str = "", has_key: bool = false }
+
+/// The add-on behind follow along, as the server tells of it.
+struct Addon { installed: bool = false, enabled: bool = false, managed: bool = false, can_toggle: Option<bool> = .None, version: str = "", latest: str = "", newer: bool = false, can_install: bool = false, bytes: f64 = 0.0, url: str = "", message: str = "" }
+priv fn read_addon(text: str) -> Option<Addon> {
+    let r = rules.Reader.new(text)
+    let x = Addon {}
+    if !r.object() { return .None }
+    while r.key() is .Some(k) { match k {
+        "installed" => x.installed = r.maybe_flag() ?? false, "enabled" => x.enabled = r.maybe_flag() ?? false, "managed" => x.managed = r.maybe_flag() ?? false, "canToggle" => x.can_toggle = r.maybe_flag(), "installedVersion" => x.version = r.text(), "latestVersion" => x.latest = r.text(),
+        "updateAvailable" => x.newer = r.maybe_flag() ?? false, "canInstall" => x.can_install = r.maybe_flag() ?? false, "packageBytes" => x.bytes = r.number(), "releaseUrl" => x.url = r.text(), "message" => x.message = r.text(), _ => r.skip(),
+    } }
+    if r.ends() { .Some(x) } else { .None }
+}
+struct AddonCare { state: Option<Addon> = .None, checking: bool = false, forced: bool = false, surveyed: bool = false, busy: str = "" }
+
+struct Experiments {
+    open: bool = false
+    round: u32 = 0
+    picked: Option<Experiment> = .None
+    tab: Option<FollowTab> = .None
+    assistants: Toggle = Toggle {}
+    connected: f64 = 0.0
+    listeners: f64 = 0.0
+    gifts: Toggle = Toggle {}
+    gifts_ready: bool = false
+    notes: Toggle = Toggle {}
+    provider: Option<Provider> = .None
+    can_transcribe: bool = false
+    recognition: Recognition = Recognition {}
+    model: ModelForm = ModelForm {}
+    nightly: NotesPlan = NotesPlan {}
+}
+
+@derive(Copy)
+enum ExperimentMsg {
+    Pick(Experiment), Back, Assistants, Gifts, Notes, Flip(Experiment), Tab(FollowTab), ToAddonTab
+    Addon, AddonCheck, AddonInstall, AddonFlip, AddonRemove
+    Cloud, Card, Choose(bool), CloudKey, UseCloud, UseServer, CardFlip
+    ModelKind, ModelName, ModelUrl, ModelKey, ModelSave, ModelDrop
+    Plan, PlanTick, PlanTime, PlanBooks, PlanFlip, PlanValid, PlanSave
+}
+
+fn App.open_experiments(mut a: App, mut p: dom.Page<Msg>) {
+    a.labs = Experiments { open: true, round: a.labs.round + 1 }
+    a.ask(mut p, "GET", "/api/experimental-features/agent-access", .None, .Labs(.Assistants))
+    if a.is_owner() { a.ask(mut p, "GET", "/api/experimental-features/book-gifts", .None, .Labs(.Gifts)) }
+    a.ask(mut p, "GET", "/api/experimental-features/chapter-notes", .None, .Labs(.Notes))
+    if !a.admin.addon.surveyed { a.admin.addon.surveyed = true; a.ask_addon(mut p, false) }
+}
+fn App.close_experiments(mut a: App, mut p: dom.Page<Msg>) {
+    a.close_monitor(mut p)
+    p.stop_where { m => match m { .Labs(.Addon) => false, .Labs(_) => true, _ => false } }
+    a.labs = Experiments { round: a.labs.round + 1 }
+}
+
+priv fn App.ask_addon(mut a: App, mut p: dom.Page<Msg>, fresh: bool) { a.admin.addon.checking = true; a.admin.addon.forced = fresh; a.ask(mut p, "GET", if fresh { "/api/experimental-features/readalong-sync?refresh=true" } else { "/api/experimental-features/readalong-sync" }, .None, .Labs(.Addon)) }
+
+fn App.shown_experiment(a: App) -> Experiment { a.labs.picked ?? Experiment.Follow }
+priv fn App.other_server(a: App) -> Option<OtherServer> { if a.admin.server.release is .Some(x) { x.other.clone() } else { .None } }
+priv fn App.on_blood(a: App) -> bool { a.admin.server.engine == "blood" }
+/// Whoever runs the Blood server must always find the way back, also while no release can be reached.
+priv fn App.shows_servers(a: App) -> bool { a.is_owner() && !a.is_demo() && (a.on_blood() || a.other_server() is .Some) }
+priv fn App.addon(a: App) -> Addon { a.admin.addon.state.clone() ?? Addon {} }
+fn App.follow_tab(a: App) -> FollowTab {
+    let installed = a.addon().installed
+    let t = a.labs.tab ?? (if installed { FollowTab.Recognition } else { FollowTab.Addon })
+    if t == FollowTab.Recognition && !installed { FollowTab.Addon } else { t }
+}
+
+/// What the open experiment needs starts and ends with it.
+fn App.settle_experiments(mut a: App, mut p: dom.Page<Msg>) {
+    a.settle_gift_setup(mut p, a.labs.open && a.shown_experiment() == Experiment.Gifts && a.labs.gifts.on)
+    if !a.labs.open { return }
+    let follow = a.shown_experiment() == Experiment.Follow
+    let notes = a.shown_experiment() == Experiment.Notes
+    let add = a.addon()
+    let want = if follow && add.installed { "v${add.version}" } else { "" }
+    if want != a.labs.recognition.of { a.open_recognition(mut p, want) }
+    let monitor = follow && a.follow_tab() == FollowTab.Sync
+    if monitor != a.monitor.open { if monitor { a.open_monitor(mut p) } else { a.close_monitor(mut p) } }
+    let model = notes && a.labs.notes.on
+    if model != a.labs.model.open { a.labs.model = if model { model_form(a.labs.provider) } else { ModelForm {} } }
+    let plan = model && a.is_owner()
+    if plan != a.labs.nightly.open { p.stop_where { m => match m { .Labs(.Plan) | .Labs(.PlanTick) => true, _ => false } }; a.labs.nightly = NotesPlan { open: plan }; if plan { a.ask_plan(mut p) } }
+}
+
+fn App.at_labs(mut a: App, mut p: dom.Page<Msg>, m: ExperimentMsg, h: dom.Heard) {
+    // The add-on belongs to the whole page, so its answer counts also when another section is open by then.
+    if !a.labs.open && !(m is .Addon) { return }
+    let good = went_well(h)
+    let round = a.labs.round
+    let owner = a.is_owner()
+    match m {
+        .Pick(x) => {
+            if a.labs.picked == Option<Experiment>.Some(x) { return }
+            if a.shown_experiment() != x { a.labs.tab = .None }
+            a.labs.picked = .Some(x)
+            let _ = p.ask("focus", "{\"on\":\".admin-experiments .experiment-panel\",\"lost\":true}", .None)
+        }
+        .Back => { if a.shown_experiment() != Experiment.Follow { a.labs.tab = .None }; a.labs.picked = .None; let _ = p.ask("focus", "{\"on\":\".admin-experiments .experiment-index button\",\"lost\":true}", .None) }
+        .Assistants => if good { a.take_assistants(h.text) } else { a.labs.assistants.error = said(h, "Could not change AI assistants.") }
+        // An older server has neither of these, and one that does not answer now is asked again next time: both read as off.
+        .Gifts => { a.labs.gifts.known = true; if good { a.take_gifts(h.text) } }
+        .Notes => { a.labs.notes.known = true; if good { a.take_notes(h.text) } }
+        .Flip(x) => {
+            let t = match x { .Assistants => a.labs.assistants.clone(), .Gifts => a.labs.gifts.clone(), _ => a.labs.notes.clone() }
+            if !owner || !t.known || t.busy { return }
+            let deed = match x { .Assistants => Deed.Assistants, .Gifts => Deed.Gifts, _ => Deed.Notes }
+            let n = a.note(deed, round, if t.on { "false" } else { "true" }, "", "")
+            if x == Experiment.Gifts && t.on { ask_first(mut p, n, "Turn off book gifts?\n\nGifts being sent stop, and links you have already shared stop working until this is turned back on."); return }
+            if a.errand(n) is .Some(e) { a.labs_go_on(mut p, e) }
+        }
+        .Tab(t) => a.labs.tab = .Some(t)
+        .ToAddonTab => { a.labs.tab = .Some(.Addon); focus_on(mut p, "#follow-tab-addon", true) }
+        .Addon => {
+            a.admin.addon.checking = false
+            let got: Option<Addon> = if good { read_addon(h.text) } else { .None }
+            if got is .Some(x) { a.admin.addon.state = .Some(x); if a.admin.addon.forced { a.admin.error = "" } } else { a.admin.error = said(h, "Could not check the sync add-on.") }
+        }
+        .AddonCheck => if !a.admin.addon.checking && a.admin.addon.busy.len() == 0 { a.ask_addon(mut p, true) }
+        .AddonInstall => {
+            if !owner || !a.addon().can_install || a.addon_busy() { return }
+            let n = a.note(.InstallAddon, a.admin.round, "", "", "")
+            ask_first(mut p, n, "Install the experimental follow-along sync generator?\n\nIt runs locally and downloads model files on first use. Generation can use substantial CPU, memory, and disk space, especially for long books.")
+        }
+        .AddonFlip => {
+            let x = a.addon()
+            if !owner || !x.installed || !(x.can_toggle ?? x.managed) || a.addon_busy() { return }
+            a.admin.addon.busy = "toggle"; a.admin.error = ""; a.admin.notice = ""
+            let n = a.note(.ToggleAddon, a.admin.round, "", "", "")
+            a.send(mut p, n, "PUT", "/api/experimental-features/readalong-sync/enabled", .Some("{\"enabled\":${yes_no(!x.enabled)}}"))
+        }
+        .AddonRemove => {
+            let x = a.addon()
+            if !owner || !x.installed || !x.managed || a.addon_busy() { return }
+            let n = a.note(.RemoveAddon, a.admin.round, "", "", "")
+            ask_first(mut p, n, "Remove the follow-along sync generator?\n\nGenerated sync maps will be kept and will continue to work. The installed add-on is moved into recoverable update storage.")
+        }
+        .Cloud | .Card | .Choose(_) | .CloudKey | .UseCloud | .UseServer | .CardFlip => a.at_recognition(mut p, m, h)
+        _ => a.at_notes(mut p, m, h)
+    }
+}
+priv fn App.addon_busy(a: App) -> bool { a.admin.addon.busy.len() > 0 }
+
+priv fn App.take_assistants(mut a: App, text: str) {
+    let n = numbers_of(text)
+    a.labs.assistants = Toggle { known: true, on: flag_in(text, "enabled") ?? false }
+    a.labs.connected = n.get_cloned("assistants") ?? 0.0; a.labs.listeners = n.get_cloned("listeners") ?? 0.0
+}
+/// What gifts can do now is asked again, for this page and for the books.
+fn App.gifts_changed(a: App, mut p: dom.Page<Msg>) { a.ask(mut p, "GET", "/api/experimental-features/book-gifts", .None, .Labs(.Gifts)) }
+priv fn App.take_gifts(mut a: App, text: str) { a.menu.gifts = flag_in(text, "enabled") == Option<bool>.Some(true) && flag_in(text, "canSend") == Option<bool>.Some(true); a.labs.gifts = Toggle { known: true, on: flag_in(text, "enabled") ?? false }; a.labs.gifts_ready = flag_in(text, "configured") ?? false }
+fn App.take_notes(mut a: App, text: str) {
+    let r = rules.Reader.new(text)
+    let t = Toggle { known: true, busy: false }
+    a.labs.provider = .None
+    if r.object() { while r.key() is .Some(k) { match k {
+        "enabled" => t.on = r.maybe_flag() ?? false, "transcriptionAvailable" => a.labs.can_transcribe = r.maybe_flag() ?? false,
+        "provider" => { if r.object() {
+            let x = Provider {}
+            while r.key() is .Some(f) { match f { "kind" => x.kind = r.text(), "model" => x.model = r.text(), "baseUrl" => x.base_url = r.text(), "hasApiKey" => x.has_key = r.maybe_flag() ?? false, _ => r.skip() } }
+            a.labs.provider = .Some(x)
+        } },
+        _ => r.skip(),
+    } } }
+    a.labs.notes = t
+}
+
+fn App.labs_go_on(mut a: App, mut p: dom.Page<Msg>, e: Errand) {
+    let body = Option<str>.Some("{\"enabled\":${e.at}}")
+    match e.deed {
+        .Assistants => { a.labs.assistants.busy = true; a.labs.assistants.error = ""; a.send(mut p, e.id, "PUT", "/api/experimental-features/agent-access/enabled", body) }
+        .Gifts => { a.labs.gifts.busy = true; a.labs.gifts.error = ""; a.send(mut p, e.id, "PUT", "/api/experimental-features/book-gifts/enabled", body) }
+        .Notes => { a.labs.notes.busy = true; a.labs.notes.error = ""; a.send(mut p, e.id, "PUT", "/api/experimental-features/chapter-notes/enabled", body) }
+        .InstallAddon => { a.admin.addon.busy = "install"; a.admin.error = ""; a.admin.notice = "Downloading and verifying the sync add-on…"; a.send_within(mut p, e.id, "POST", "/api/experimental-features/readalong-sync/install", .None, 600000) }
+        .RemoveAddon => { a.admin.addon.busy = "remove"; a.admin.error = ""; a.admin.notice = ""; a.send(mut p, e.id, "DELETE", "/api/experimental-features/readalong-sync", .None) }
+        _ => ()
+    }
+}
+
+fn App.labs_done(mut a: App, mut p: dom.Page<Msg>, e: Errand, h: dom.Heard) {
+    let good = went_well(h)
+    let here = a.labs.open && e.round == a.labs.round
+    match e.deed {
+        .InstallAddon | .ToggleAddon | .RemoveAddon => {
+            let got: Option<Addon> = if good { read_addon(h.text) } else { .None }
+            // Reading along changes for the whole app, whatever page is open now.
+            if got is .Some(x) { a.shelf.follows = x.enabled; let k = "operalibre.alignmentEnabled.${a.server_key()}"; a.keep(mut p, k, if x.enabled { "1" } else { "0" }); a.arrange_shelf() }
+            if !a.admin.open || e.round != a.admin.round { return }
+            a.admin.addon.busy = ""
+            if got is .Some(x) {
+                a.admin.notice = match e.deed { .InstallAddon => "The sync add-on is installed. Enable it when you are ready to use it.", .ToggleAddon => "Follow-along sync generation is now ${if x.enabled { "enabled" } else { "disabled" }}.", _ => "The sync add-on was removed. Existing sync maps were kept." }
+                a.admin.addon.state = .Some(x)
+            } else {
+                a.admin.error = said(h, match e.deed { .InstallAddon => "Could not install the sync add-on.", .ToggleAddon => "Could not change the sync add-on.", _ => "Could not remove the sync add-on." })
+                if e.deed == Deed.InstallAddon { a.admin.notice = "" }
+            }
+        }
+        .Assistants => if here { a.labs.assistants.busy = false; if good { a.take_assistants(h.text) } else { a.labs.assistants.error = said(h, "Could not change AI assistants.") } }
+        .Gifts => if here { a.labs.gifts.busy = false; if good { a.take_gifts(h.text) } else { a.labs.gifts.error = said(h, "Could not change book gifts.") } }
+        .Notes => if here { a.labs.notes.busy = false; if good { a.take_notes(h.text); a.forget_notes() } else { a.labs.notes.error = said(h, "Could not change chapter notes.") } }
+        .Recognition | .Graphics => if here { a.recognition_done(e, h) }
+        _ => if here { a.notes_done(mut p, e, h) }
+    }
+}
+
+priv fn on_off(on: bool) -> (str, str) { if on { ("On", "on") } else { ("Off", "off") } }
+/// How an experiment stands: the word and its tone.
+priv fn App.standing(a: App, x: Experiment) -> (str, str) {
+    let l = a.labs
+    match x {
+        .Follow => if a.admin.addon.state is .Some(s) { if !s.installed { ("Not installed", "off") } else { on_off(s.enabled) } } else { ("Checking…", "off") }
+        .Assistants => if l.assistants.known { on_off(l.assistants.on) } else if l.assistants.error.len() > 0 { ("Unavailable", "off") } else { ("Checking…", "off") }
+        .Gifts => if !l.gifts.known { ("Checking…", "off") } else if l.gifts.on && !l.gifts_ready { ("Needs setup", "attention") } else { on_off(l.gifts.on) }
+        .Notes => if l.notes.known { on_off(l.notes.on) } else { ("Checking…", "off") }
+        .Server => if a.admin.server.updating() { ("Installing…", "attention") } else { on_off(a.on_blood()) }
+    }
+}
+priv fn state_badge(mut v: dom.View<Msg>, s: (str, str)) { v.words("span", "experiment-state experiment-state-${s.1}", s.0) }
+
+priv fn App.draw_experiment_list(a: App, mut v: dom.View<Msg>, beside: bool) {
+    let shown = a.shown_experiment()
+    v.el("ul", "experiment-list") { mut v => for x in [Experiment.Follow, .Assistants, .Gifts, .Notes, .Server] {
+        if x == Experiment.Gifts && !a.is_owner() || x == Experiment.Server && !a.shows_servers() { continue }
+        let on = beside && x == shown
+        v.one_of("li", "", x.word()) { mut v => v.el("button", if on { "selected" } else { "" }) { mut v =>
+            if on { v.attr("aria-current", "true") }
+            plain(mut v, .Labs(.Pick(x)))
+            v.words("span", "experiment-list-name", x.title()); state_badge(mut v, a.standing(x)); icon(mut v, icon_chevron_right(), 16, true)
+        } }
+    } }
+}
+fn App.draw_experiment_side(a: App, mut v: dom.View<Msg>) { v.el("div", "experiment-side") { mut v => v.attr("role", "group"); v.attr("aria-label", "Experiments"); a.draw_experiment_list(mut v, true) } }
+
+fn App.draw_experiments(a: App, mut v: dom.View<Msg>) {
+    let x = a.shown_experiment()
+    v.one_of("div", "admin-content admin-experiments", "experiments") { mut v =>
+        v.attr("data-picked", yes_no(a.labs.picked is .Some))
+        v.el("section", "admin-card experiment-index") { mut v =>
+            v.words("h2", "", "Experiments"); v.words("p", "", "Optional features, off until an owner turns them on. They may change while they are refined.")
+            a.draw_experiment_list(mut v, false)
+        }
+        v.one_of("section", "admin-card experiment-panel", x.word()) { mut v =>
+            v.attr("aria-label", x.title()); v.attr("tabindex", "-1")
+            button(mut v, "experiment-back", false, .Labs(.Back)) { mut v => icon(mut v, icon_chevron_left(), 15, true); v.text("All experiments") }
+            a.draw_experiment_head(mut v, x)
+            v.words("p", "experiment-summary", match x {
+                .Follow => "Highlights each sentence in the EPUB reader as it is read, plays from a sentence you tap, and turns the pages.", .Assistants => "Lets each listener connect an AI assistant they already use, such as Claude or Codex.",
+                .Gifts => "Send a book to someone as a one-time link. They open it in the OperaLibre app, unwrap it, and keep their own copy, with no account on this server.", .Notes => "Gives each chapter a spoiler-free synopsis, a full summary, and the people and places in it.",
+                .Server => "Runs OperaLibre on a server written anew in the Blood language. It does the same as the standard one, and is smaller and lighter on memory.",
+            })
+            if !a.is_owner() { detail(mut v, "Only an owner can change experiments.") } else { v.skip() }
+            line(mut v, "admin-experiment-detail", "alert", match x { .Follow => "", .Assistants => a.labs.assistants.error.clone(), .Gifts => a.labs.gifts.error.clone(), .Notes => a.labs.notes.error.clone(), .Server => "" })
+            if x == Experiment.Follow { v.one_of("div", "admin-experiment-list experiment-body", "body") { mut v => a.draw_follow(mut v) } }
+            v.el("dl", "experiment-facts") { mut v => a.draw_experiment_facts(mut v, x) }
+            match x {
+                .Assistants => v.one_of("div", "admin-experiment-list experiment-body", "body") { mut v =>
+                    let l = a.labs
+                    v.el("p", "admin-experiment-detail") { mut v => if !l.assistants.on { v.text("Built into the server, so there is nothing to install.") } else {
+                        v.text(if l.connected > 0.0 { "${rules.count_label(l.connected, "assistant", .None)} connected by ${rules.count_label(l.listeners, "listener", .None)}." } else { "No one has connected an assistant yet." })
+                        v.text(" Turning this off stops them until it is turned back on.")
+                    } }
+                }
+                .Gifts => if a.labs.gifts.on { v.one_of("div", "admin-experiment-list experiment-body", "body") { mut v => a.draw_gift_setup(mut v) } }
+                .Notes => if a.labs.notes.on { v.one_of("div", "admin-experiment-list experiment-body", "body") { mut v => a.draw_notes(mut v) } }
+                .Server => v.one_of("div", "admin-experiment-list experiment-body", "body") { mut v => detail(mut v, a.server_words()) }
+                .Follow => ()
+            }
+        }
+    }
+}
+
+
+priv fn App.draw_experiment_head(a: App, mut v: dom.View<Msg>, x: Experiment) {
+    let owner = a.is_owner()
+    let state = a.standing(x)
+    let add = a.addon()
+    let busy = a.addon_busy()
+    let flips = x != Experiment.Follow || add.installed && (add.can_toggle ?? add.managed)
+    let installs = x == Experiment.Follow && !add.installed && add.can_install
+    v.el("header", "experiment-head") { mut v =>
+        v.words("h2", "", x.title())
+        v.el("div", "experiment-head-control") { mut v =>
+            if !(owner && (flips || installs)) || (state.0 != "On" && state.0 != "Off") { state_badge(mut v, state) } else { v.skip() }
+            if !owner { return }
+            if x == Experiment.Follow {
+                if flips { experiment_switch(mut v, x.title(), add.enabled, busy, .Labs(.AddonFlip)) } else if installs { button(mut v, "experiment-primary", busy, .Labs(.AddonInstall)) { mut v => a.install_words(mut v, "Install add-on") } }
+                return
+            }
+            if x == Experiment.Server { let can = if a.other_server() is .Some(o) { o.can_switch } else { false }; experiment_switch(mut v, x.title(), a.on_blood(), a.admin.server.updating() || !can, .Server(.Switch)); return }
+            let t = match x { .Assistants => a.labs.assistants, .Gifts => a.labs.gifts, _ => a.labs.notes }
+            experiment_switch(mut v, x.title(), t.on, !t.known || t.busy, .Labs(.Flip(x)))
+        }
+    }
+}
+priv fn App.install_words(a: App, mut v: dom.View<Msg>, words: str) { let on = a.admin.addon.busy == "install"; busy_icon(mut v, on, icon_download(), 15); v.text(if on { "Installing…" } else { words }) }
+
+/// What the release has of the other server, or why it cannot take over.
+priv fn App.server_words(a: App) -> str {
+    let .Some(o) = a.other_server() else { return if a.admin.server.checking { "Checking what the latest release has…" } else { "The latest release could not be read, or has no standard server for this platform. Check for updates under Overview, then try again." } }
+    if o.message.len() > 0 { o.message.clone() } else { "${if a.on_blood() { "The standard server" } else { "The Blood server" }} is ready to install as version ${o.version}." }
+}
+
+priv fn say_fact(mut v: dom.View<Msg>, name: str, words: str) { v.el("div", "") { mut v => v.words("dt", "", name); v.words("dd", "", words) } }
+
+priv fn App.draw_experiment_facts(a: App, mut v: dom.View<Msg>, x: Experiment) {
+    match x {
+        .Server => {
+            say_fact(mut v, "What stays", "Books, accounts, listening places and settings. Both servers use the same data, so what you listen to while trying it is still there when you go back.")
+            say_fact(mut v, "How it changes over", "OperaLibre restarts with the other server, on the data as it is. If that one does not start, the one you have now comes back by itself. A backup from Overview is wise before a first try.")
+            say_fact(mut v, "How finished it is", "It is new, and few people have used it so far. Turn this off at any time to go back to the standard server.")
+        }
+        .Follow => {
+            say_fact(mut v, "Where it runs", if a.labs.recognition.cloud { "Speech recognition runs at OpenAI, with your API key. Matching the audio to the text stays on this server." } else { "On this server, using local speech recognition and forced alignment. Audio stays on this server." })
+            say_fact(mut v, "Server load", "Jobs run one at a time and can use substantial CPU, memory, and disk space. On smaller servers, generation may affect playback.")
+            say_fact(mut v, "When it is off", "EPUBs open beside the audio without Follow, including books that already have a sync map.")
+        }
+        .Assistants => {
+            say_fact(mut v, "What it can do", "Spoiler-free recaps, what to read next, series and achievements, and, if the listener allows it, getting books they own onto this server.")
+            say_fact(mut v, "Who decides", "Each listener chooses what their assistant may do in Settings. An assistant never sees other listeners.")
+            say_fact(mut v, "What leaves your server", "What an assistant reads is sent to the company that runs it.")
+        }
+        .Gifts => {
+            say_fact(mut v, "How the book travels", "Straight from this server to their device, so nothing needs to be port forwarded.")
+            v.el("div", "") { mut v => v.words("dt", "", "What it needs"); v.el("dd", "") { mut v => v.text("A small broker that you run yourself introduces the two. It never sees the book. Setting it up is a one-time step: "); away(mut v, "", GIFT_GUIDE) { mut v => v.text("read the setup guide") }; v.text(".") } }
+            say_fact(mut v, "Your responsibility", "Only share books you have the right to share.")
+        }
+        .Notes => {
+            say_fact(mut v, "Who sees them", "Listeners on the book's page, and connected AI assistants, only as far as the listener has got.")
+            say_fact(mut v, "Where the text comes from", "Books with a follow-along map use their own text. Other books are transcribed on this server, which needs the follow-along add-on${if !a.labs.notes.on { "." } else if a.labs.can_transcribe { ". It is ready." } else { ". It is not installed or is off." }}")
+            say_fact(mut v, "What leaves your server", "A chapter's text goes to the model you choose, when an administrator starts a run or the owner's schedule runs. Without a model, books are transcribed and assistants write their own recaps.")
+        }
+    }
+}
+
+priv fn App.draw_follow(a: App, mut v: dom.View<Msg>) {
+    let add = a.addon()
+    let tab = a.follow_tab()
+    let owner = a.is_owner()
+    let update = owner && add.can_install && add.installed && add.newer
+    v.el("div", "experiment-tabs") { mut v =>
+        v.attr("role", "tablist"); v.attr("aria-label", "Follow along settings")
+        let tabs: Vec<FollowTab> = if add.installed { [.Recognition, .Sync, .Addon] } else { [.Addon, .Sync] }
+        for t in tabs { draw_follow_tab(mut v, t, tab, update) }
+    }
+    if add.installed { v.one_of("div", "", "recognition-${add.version}") { mut v => v.attr("role", "tabpanel"); v.attr("id", "follow-panel-recognition"); v.attr("aria-labelledby", "follow-tab-recognition"); v.flag("hidden", tab != FollowTab.Recognition); a.draw_recognition(mut v) } }
+    if tab == FollowTab.Sync { v.one_of("div", "", "sync") { mut v => v.attr("role", "tabpanel"); v.attr("id", "follow-panel-sync"); v.attr("aria-labelledby", "follow-tab-sync"); a.draw_monitor(mut v, add.enabled, add.installed) } }
+    if tab == FollowTab.Addon { v.one_of("div", "experiment-block", "addon") { mut v => v.attr("role", "tabpanel"); v.attr("id", "follow-panel-addon"); v.attr("aria-labelledby", "follow-tab-addon"); a.draw_addon(mut v, add, update, owner) } }
+}
+priv fn draw_follow_tab(mut v: dom.View<Msg>, t: FollowTab, now: FollowTab, update: bool) {
+    v.one_of("button", if t == now { "selected" } else { "" }, t.word()) { mut v =>
+        v.attr("role", "tab"); v.attr("id", "follow-tab-${t.word()}"); v.attr("aria-selected", yes_no(t == now)); v.attr("aria-controls", "follow-panel-${t.word()}")
+        plain(mut v, .Labs(.Tab(t)))
+        v.text(match t { .Recognition => "Speech recognition", .Sync => "Sync books", .Addon => if update { "Add-on (update available)" } else { "Add-on" } })
+    }
+}
+
+priv fn App.draw_addon(a: App, mut v: dom.View<Msg>, add: Addon, update: bool, owner: bool) {
+    let busy = a.addon_busy()
+    let checking = a.admin.addon.checking
+    v.el("div", if add.installed { "experiment-block-head" } else { "experiment-block-head follow-install-heading" }) { mut v =>
+        v.words("h3", "", if !add.installed { "Install Follow along" } else if add.version.len() > 0 { "Version ${add.version}" } else { "External installation" })
+        if update && add.latest.len() > 0 { v.words("span", "", "Version ${add.latest} is available") }
+    }
+    detail(mut v, "Follow along installs separately so the normal OperaLibre server stays small.${if add.bytes > 0.0 { " Download size: ${rules.format_file_size(add.bytes)}. The recognition model is downloaded separately on first use." } else { "" }}")
+    line(mut v, "admin-experiment-detail", "", add.message)
+    v.el("div", "admin-update-actions") { mut v =>
+        if update { button(mut v, "", busy, .Labs(.AddonInstall)) { mut v => a.install_words(mut v, "Update add-on") } } else { v.skip() }
+        button(mut v, "quiet-button", checking || busy, .Labs(.AddonCheck)) { mut v => busy_icon(mut v, checking, icon_refresh_ccw(), 14); v.text(if checking { "Checking…" } else { "Check for updates" }) }
+        if add.url.len() > 0 { away(mut v, "quiet-button", add.url) { mut v => icon(mut v, icon_external_link(), 14, true); v.text(" Release details") } } else { v.skip() }
+        if owner && add.installed && add.managed { let on = a.admin.addon.busy == "remove"; button(mut v, "danger", busy, .Labs(.AddonRemove)) { mut v => busy_icon(mut v, on, icon_trash2(), 15); v.text(if on { "Removing…" } else { "Remove add-on" }) } }
+    }
+}

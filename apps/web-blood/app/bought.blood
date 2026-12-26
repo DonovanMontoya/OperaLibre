@@ -1,0 +1,583 @@
+/// What was bought at Audible, as the shelf lists it: which accounts, what is on the server already, adding a title or
+/// asking for it, and how that goes on. What Libation knows of the purchases is `App.library.catalog`.
+namespace app
+
+/// What can be done with a title, or is under way for it.
+@derive(Copy, Eq)
+enum Standing { Add, Ask, Retry, Here, Requested, Queued, Downloading, Adding, Starting }
+
+/// Somebody's wish for a title, which an administrator decides about.
+struct Wanted { id: str = "", asin: str = "", profile: str = "", catalog: str = "", status: str = "", job: str = "" }
+
+/// A title whose download is over but which is not on the shelf yet, and since when that is waited for; 0 before the first look.
+struct Coming { id: str, since: f64 = 0.0 }
+
+struct Bought {
+    /// Whose purchases are shown: on Audible's own page an account or "all", and on that of all stores also "audible:ID" or "libro:EMAIL".
+    account: str = "all"
+    anyone: str = "all"
+    loading: bool = false
+    etag: str = ""
+    /// Titles by their number in the catalog.
+    starting: Vec<str> = []
+    coming: Vec<Coming> = []
+    failed: Vec<str> = []
+    looking: bool = false
+    look_from: f64 = 0.0
+    /// Own wishes, and when they were asked for last.
+    wanted: Vec<Wanted> = []
+    heard_wishes: bool = false
+    asking_wishes: bool = false
+    asked_wishes: f64 = 0.0
+    wishing: bool = false
+    /// What follows was worked out from the catalog and the accounts as they were at these counts.
+    made_for: str = ""
+    changes: u32 = 1
+    titles: Vec<rules.AudibleBook> = []
+    /// Whose title each number in the catalog is.
+    numbers: rules.Names = rules.Names.new()
+    title_of: Vec<u32> = []
+    labels: Vec<(str, str)> = []
+    owners: Vec<(str, str)> = []
+    hay: Vec<str> = []
+    order: Vec<u64> = []
+    order_for: str = ""
+    shown: Vec<u64> = []
+    shown_for: str = ""
+    standing: Vec<Standing> = []
+    details: str = ""
+    trap: u32 = 0
+    whole_text: bool = false
+    long_text: bool = false
+}
+
+@derive(Copy)
+enum BoughtMsg { Books, Shelf, Look, LookTick, Wishes, WishTick, Add(u32), Open(u32), Details(u32), CloseDetails, WholeText, TextSize, Account, Anyone, NoCover(u32) }
+
+const CATALOG: str = "/api/libation/books"
+/// How long a finished download may take to appear on the shelf. A reader is not told how the download itself goes, so that counts too.
+const PATIENCE: f64 = 12000.0
+const READER_PATIENCE: f64 = 3600000.0
+
+/// The purchases are listed again: `keeps` leaves what went wrong before on the page.
+fn App.load_catalog(mut a: App, mut p: dom.Page<Msg>, keeps: bool) {
+    p.stop_where { m => m is .Audible(.Bought(.Books)) }
+    if !keeps { a.audible.job_error = "" }
+    a.audible.list.loading = true
+    let etag = a.audible.list.etag.clone()
+    let _ = a.ask_again(mut p, CATALOG, etag, "", .Audible(.Bought(.Books)))
+}
+/// The library changed at the server, so what was bought may be in it now.
+fn App.purchases_changed(mut a: App, mut p: dom.Page<Msg>) { if a.library.has_catalog { a.load_catalog(mut p, false) } }
+
+/// An account got another name or went away. The list is put right at once, and then asked for again.
+fn App.catalog_without(mut a: App, mut p: dom.Page<Msg>, id: str, name: Option<str>) {
+    p.stop_where { m => m is .Audible(.Bought(.Books)) | .Audible(.Bought(.Look)) | .Purchases(.Status) }
+    let left: Vec<rules.LibationBook> = []
+    for b in a.library.catalog { if b.profile_id != id { left.push(b.clone()) } else if name is .Some(n) { left.push(rules.LibationBook { profile_name: n.clone(), ..b.clone() }) } }
+    a.library.catalog = left
+    if name is .None {
+        let own = "$id:"
+        a.audible.list.coming = [c.clone() for c in a.audible.list.coming if !c.id.starts_with(own)]
+        a.audible.list.failed = [c.clone() for c in a.audible.list.failed if !c.starts_with(own)]
+    }
+    a.catalog_void()
+}
+fn App.catalog_void(mut a: App) { a.library.has_catalog = false; a.library.catalog_reads += 1; a.audible.list.etag = ""; a.audible.list.loading = false; a.audible.list.looking = false }
+
+/// Takes an answer with the purchases. Answers whether it was one.
+priv fn App.take_bought(mut a: App, h: dom.Heard) -> bool {
+    if h.status == 200 { a.audible.list.etag = h.tag.clone(); a.take_catalog(h.text) } else if h.status != 304 { return false }
+    a.library.has_catalog = true
+    let there = rules.Names.new()
+    for b in a.library.catalog { if (b.local_book_id ?? "").len() > 0 { let _ = there.add(b.catalog_id) } }
+    a.audible.list.coming = [c.clone() for c in a.audible.list.coming if there.find(c.id) is .None]
+    true
+}
+
+/// Downloads that ended well: their titles are waited for.
+fn App.now_coming(mut a: App, ids: Vec<str>) {
+    for id in ids {
+        a.audible.list.coming = [c.clone() for c in a.audible.list.coming if c.id != id]
+        a.audible.list.coming.push(Coming { id: id.clone(), since: a.now })
+    }
+}
+/// All that is not on the server yet.
+fn App.not_here(a: App) -> Vec<str> { [b.catalog_id.clone() for b in a.library.catalog if (b.local_book_id ?? "").len() == 0] }
+
+priv fn App.patience(a: App) -> f64 { if a.is_admin() { PATIENCE } else { READER_PATIENCE } }
+
+/// After a look at the purchases: whoever waited too long is given up.
+priv fn App.judge_coming(mut a: App) {
+    let late: Vec<str> = [c.id.clone() for c in a.audible.list.coming if c.since > 0.0 && a.now - c.since >= a.patience()]
+    if late.len() == 0 { return }
+    a.audible.list.coming = [c.clone() for c in a.audible.list.coming if !late.contains(c.id)]
+    for id in late { a.audible.list.failed.push(id.clone()) }
+    a.audible.job_error = "The title never appeared in your library. Decryption or import may have failed."
+}
+
+priv fn App.look_for_coming(mut a: App, mut p: dom.Page<Msg>) {
+    p.stop_where { m => m is .Audible(.Bought(.Look)) | .Audible(.Bought(.LookTick)) }
+    let etag = a.audible.list.etag.clone()
+    let _ = a.ask_again(mut p, CATALOG, etag, "", .Audible(.Bought(.Look)))
+}
+priv fn App.look_later(a: App, mut p: dom.Page<Msg>) { let _ = after(mut p, if a.now - a.audible.list.look_from < 30000.0 { 4000.0 } else { 10000.0 }, .Audible(.Bought(.LookTick))) }
+
+priv fn read_wanted(mut r: rules.Reader) -> (str, Wanted) {
+    let (x, whose) = (Wanted {}, "")
+    if r.object() { while r.key() is .Some(k) { match k {
+        "id" => x.id = r.text(), "userId" => whose = r.text(), "asin" => x.asin = r.text(), "profileId" => x.profile = r.text(), "catalogId" => x.catalog = r.text(), "status" => x.status = r.text(), "jobId" => x.job = r.text(), _ => r.skip(),
+    } } }
+    (whose, x)
+}
+/// Which entry of the catalog a wish is for. Older servers do not say it, or not even whose account it was.
+priv fn App.catalog_id_of(a: App, w: Wanted) -> str {
+    if w.catalog.len() > 0 { return w.catalog.clone() }
+    if w.profile.len() > 0 { return "${w.profile}:${w.asin}" }
+    for b in a.library.catalog { if b.asin == w.asin { return b.catalog_id.clone() } }
+    "legacy:${w.asin}"
+}
+priv fn App.take_wishes(mut a: App, text: str) {
+    let r = rules.Reader.new(text)
+    let (me, own) = (a.user_id(), Vec.new<Wanted>())
+    if r.kind() != "list" { return }
+    if r.list() { while r.more() { let (whose, x) = read_wanted(mut r); if whose == me { own.push(x) } } }
+    let known: Vec<str> = [w.id.clone() for w in a.audible.list.wanted if w.status == "completed"]
+    for w in own {
+        let fresh = w.status == "completed" && a.audible.list.heard_wishes && !known.contains(w.id)
+        if !fresh && !(w.status == "approved" && w.job.len() > 0) { continue }
+        let id = a.catalog_id_of(w)
+        let there = for c in a.audible.list.coming { if c.id == id { break true } } else { false }
+        if !there { a.audible.list.coming.push(Coming { id }) }
+    }
+    a.audible.list.wanted = own
+    a.audible.list.heard_wishes = true
+}
+
+priv fn App.ask_wishes(mut a: App, mut p: dom.Page<Msg>) {
+    if a.audible.list.asking_wishes { return }
+    a.audible.list.asking_wishes = true; a.audible.list.asked_wishes = a.now
+    a.ask(mut p, "GET", "/api/libation/requests", .None, .Audible(.Bought(.Wishes)))
+}
+
+/// Follows what is on the screen: lists the purchases when they are first looked at, and watches over what is under way.
+fn App.settle_bought(mut a: App, mut p: dom.Page<Msg>) {
+    let shop = a.purchases.source == Source.Audible || a.purchases.source == Source.All
+    if shop && !a.library.has_catalog && !a.audible.list.loading { if a.audible.state is .Some(x) { if x.enabled { a.load_catalog(mut p, false) } } }
+    let wishing = shop && a.me_wishes()
+    if wishing != a.audible.list.wishing {
+        a.audible.list.wishing = wishing
+        p.stop_where { m => m is .Audible(.Bought(.Wishes)) | .Audible(.Bought(.WishTick)) }
+        a.audible.list.asking_wishes = false
+        if wishing { a.ask_wishes(mut p); let _ = after(mut p, 5000.0, .Audible(.Bought(.WishTick))) }
+    }
+    let waits = false
+    if a.audible.list.coming.len() > 0 && !rules.has_active_job(a.audible.jobs) { for c in a.audible.list.coming { if !a.audible.list.failed.contains(c.id) { waits = true; break } } }
+    if waits && !a.audible.list.looking {
+        a.audible.list.looking = true; a.audible.list.look_from = a.now
+        for i in 0..a.audible.list.coming.len() { if a.audible.list.coming[i].since == 0.0 { a.audible.list.coming[i].since = a.now } }
+        // A list that is on its way already says the same.
+        if !a.audible.list.loading { a.look_for_coming(mut p) }
+    } else if !waits && a.audible.list.looking {
+        a.audible.list.looking = false
+        p.stop_where { m => m is .Audible(.Bought(.Look)) | .Audible(.Bought(.LookTick)) }
+    }
+    if a.audible_shown() || a.purchases.source == Source.All { a.arrange_bought() }
+    if a.audible.list.details.len() > 0 && a.detailed() is .None { a.close_bought(mut p) }
+}
+/// Whether this account may only ask.
+priv fn App.me_wishes(a: App) -> bool { a.me().access == "approval" }
+
+/// The page is seen again.
+fn App.bought_seen(mut a: App, mut p: dom.Page<Msg>) {
+    if a.audible.list.wishing { a.ask_wishes(mut p) }
+    if a.audible.list.looking { a.look_for_coming(mut p) }
+}
+
+priv fn App.close_bought(mut a: App, mut p: dom.Page<Msg>) { p.stop(a.audible.list.trap); a.audible.list.details = ""; a.audible.list.whole_text = false; a.audible.list.long_text = false }
+priv fn App.title_at(a: App, i: u32) -> Option<rules.LibationBook> { if i.to_u64() < a.audible.list.titles.len() { let k = a.audible.list.titles[i.to_u64()].book; if k < a.library.catalog.len() { return .Some(a.library.catalog[k].clone()) } }; .None }
+/// The title whose page is open, if it is still listed.
+priv fn App.detailed(a: App) -> Option<u64> { for i in a.audible.list.shown { if a.library.catalog[a.audible.list.titles[i].book].catalog_id == a.audible.list.details { return .Some(i) } }; .None }
+
+fn App.at_bought(mut a: App, mut p: dom.Page<Msg>, m: BoughtMsg, h: dom.Heard) {
+    match m {
+        .Books => {
+            a.audible.list.loading = false
+            if a.take_bought(h) { if a.is_admin() { a.look_at_purchases(mut p, 0.0) } else if a.env.is_native() { a.ask_access(mut p) }; if a.audible.list.looking { a.judge_coming(); a.look_later(mut p) } } else { a.library.has_catalog = true; a.audible.job_error = "Libation books could not be loaded." }
+        }
+        .Look => {
+            let before = a.audible.list.coming.len()
+            // Nobody answering is no sign that a download failed.
+            if a.take_bought(h) { let came = a.audible.list.coming.len() < before; a.judge_coming(); if came { let _ = after(mut p, 250.0, .Audible(.Bought(.Shelf))) } }
+            a.look_later(mut p)
+        }
+        .Shelf => a.load(mut p)
+        .LookTick => if seen(h) { a.look_for_coming(mut p) }
+        .Wishes => { a.audible.list.asking_wishes = false; if went_well(h) { a.take_wishes(h.text) } }
+        .WishTick => {
+            let _ = after(mut p, 5000.0, .Audible(.Bought(.WishTick)))
+            let moving = false
+            for w in a.audible.list.wanted { if w.status == "pending" || w.status == "approved" { moving = true } }
+            if seen(h) && (moving || a.now - a.audible.list.asked_wishes >= 60000.0) { a.ask_wishes(mut p) }
+        }
+        .Add(i) => {
+            let .Some(b) = a.title_at(i) else { return }
+            let id = b.catalog_id.clone()
+            if a.audible.list.starting.contains(id) { return }
+            a.audible.job_error = ""
+            a.audible.list.coming = [c.clone() for c in a.audible.list.coming if c.id != id]
+            a.audible.list.failed = [c.clone() for c in a.audible.list.failed if c != id]
+            a.audible.list.starting.push(id.clone())
+            // What this account may do can have changed meanwhile, and what it may decides what is sent.
+            let n = a.note(.AudibleMe, 0, id, b.title, "")
+            let etag = a.menu.me_tag.clone()
+            let _ = a.ask_again(mut p, "/api/auth/me", etag, "", .Done(n))
+        }
+        .Open(i) => {
+            let .Some(b) = a.title_at(i) else { return }
+            let id = b.local_book_id ?? ""
+            a.close_bought(mut p)
+            for k in 0..a.library.books.len() { if a.library.books[k].id == id { a.open_book(k); break } }
+            a.show_source(.Local); a.shell.library_open = false
+        }
+        .Details(i) => { let .Some(b) = a.title_at(i) else { return }; a.close_bought(mut p); a.audible.list.details = b.catalog_id.clone(); a.audible.list.trap = trap(mut p, ".store-book-details", .Audible(.Bought(.CloseDetails))) }
+        .CloseDetails => a.close_bought(mut p)
+        .WholeText => a.audible.list.whole_text = !a.audible.list.whole_text
+        .TextSize => if !a.audible.list.whole_text { a.audible.list.long_text = h.y > h.h + 1.0 }
+        .Account => a.audible.list.account = h.text.clone()
+        .Anyone => a.audible.list.anyone = h.text.clone()
+        .NoCover(i) => if a.title_at(i) is .Some(b) { let source = a.bought_cover(b); a.cover_failed(mut p, bought_key(b), source, true, h) }
+    }
+}
+
+/// The answers to what adding a title sends: who is asking, and then the wish or the download itself.
+fn App.bought_done(mut a: App, mut p: dom.Page<Msg>, e: Errand, h: dom.Heard) {
+    if e.deed == Deed.AudibleMe {
+        if h.status == 200 { a.enter(mut p, h.text); a.menu.me_tag = h.tag.clone() }
+        if a.user is .None { return }
+        let .Some(b) = (for b in a.library.catalog { if b.catalog_id == e.at { break Option<rules.LibationBook>.Some(b.clone()) } } else { Option<rules.LibationBook>.None }) else { a.not_starting(e.at); return }
+        let ask = a.me_wishes()
+        let n = a.note(if ask { .AudibleWish } else { .AudibleAdd }, 0, e.at, e.name, "")
+        if ask {
+            let o = rules.Out.new()
+            o.open('{'); o.field("title", b.title); o.field("profileId", b.profile_id); o.close('}')
+            a.send(mut p, n, "POST", "/api/libation/requests/${rules.percent(b.asin)}", .Some(o.done()))
+        } else { a.send(mut p, n, "POST", "/api/libation/accounts/${rules.percent(b.profile_id)}/books/${rules.percent(b.asin)}/liberate", .None) }
+        return
+    }
+    a.not_starting(e.at)
+    if !went_well(h) { a.audible.job_error = said(h, "The download could not be started for ${e.name}."); return }
+    if e.deed == Deed.AudibleWish {
+        let r = rules.Reader.new(h.text)
+        let (_, w) = read_wanted(mut r)
+        let all: Vec<Wanted> = [w.clone()]
+        for x in a.audible.list.wanted { if x.id != w.id { all.push(x.clone()) } }
+        a.audible.list.wanted = all
+        a.audible.list.heard_wishes = true
+        return
+    }
+    if a.is_admin() { a.follow_job(mut p, text_in(h.text, "jobId"), "libation-liberate", e.at, "Starting liberation for ${e.name}.") } else { a.now_coming([e.at.clone()]) }
+}
+priv fn App.not_starting(mut a: App, id: str) { a.audible.list.starting = [x.clone() for x in a.audible.list.starting if x != id] }
+
+// What is listed.
+
+priv fn label_of(l: Vec<(str, str)>, id: str) -> Option<str> { for x in l { if x.0 == id { return .Some(x.1.clone()) } }; .None }
+priv fn App.owner_name(a: App, k: u64) -> str { let b = a.library.catalog[k]; label_of(a.audible.list.labels, b.profile_id) ?? b.profile_name }
+priv fn name_account(mut l: Vec<(str, str)>, id: str, name: str) { for i in 0..l.len() { if l[i].0 == id { l[i].1 = name.clone(); return } }; l.push((id.clone(), name.clone())) }
+
+/// Puts together the copies of a title in several accounts, and names the accounts.
+fn App.gather_bought(mut a: App) {
+    let mark = "${a.library.catalog_reads}|${a.audible.list.changes}"
+    if a.audible.list.made_for == mark { return }
+    a.audible.list.made_for = mark
+    let accounts: Vec<AudibleAccount> = if a.audible.state is .Some(x) { x.accounts.clone() } else { [] }
+    let labels: Vec<(str, str)> = []
+    for c in accounts { let n = rules.trim(c.name).to_owned(); if n.len() > 0 { name_account(mut labels, c.id, n) } }
+    let owners: Vec<(str, str)> = []
+    // Few accounts own many books, so most stand next to one of the same.
+    let last = "\n"
+    for b in a.library.catalog {
+        if b.profile_id == last { continue }
+        last = b.profile_id.clone()
+        if label_of(labels, last) is .None { labels.push((last.clone(), b.profile_name.clone())) }
+        if label_of(owners, last) is .None { owners.push((last.clone(), label_of(labels, last) ?? "")) }
+    }
+    let named: Vec<(str, str)> = [owners[i].clone() for i in rules.order_of(owners.len(), { m, n => rules.compare_text(owners[m].1, owners[n].1) })]
+    for c in accounts { name_account(mut named, c.id, c.title()) }
+    let titles = rules.group_audible(a.library.catalog)
+    let (numbers, title_of) = (rules.Names.new(), Vec.new<u32>())
+    for i in 0..titles.len() { for k in titles[i].accounts { let (_, new) = numbers.add(a.library.catalog[k].catalog_id); if new { title_of.push(i.to_u32()) } } }
+    a.audible.list.labels = labels
+    a.audible.list.owners = named
+    a.audible.list.titles = titles
+    a.audible.list.numbers = move numbers
+    a.audible.list.title_of = title_of
+    a.audible.list.hay = []
+    a.audible.list.order_for = ""
+}
+
+/// All titles in order, which only changes with them, and of those the ones asked for.
+fn App.arrange_bought(mut a: App) {
+    a.gather_bought()
+    let list = a.purchases.source == Source.All
+    let known = a.audible.state is .Some
+    if a.audible.list.account != "all" && (known || a.library.catalog.len() > 0) && label_of(a.audible.list.owners, a.audible.list.account) is .None { a.audible.list.account = "all" }
+    if a.audible.list.anyone.starts_with("audible:") && known && label_of(a.audible.list.owners, a.audible.list.anyone[8u64..].clone()) is .None { a.audible.list.anyone = "all" }
+    if a.audible.list.anyone.starts_with("libro:") { if a.libro.state is .Some(x) { let there = for o in x.owners { if "libro:${o.email}" == a.audible.list.anyone { break true } } else { false }; if !there { a.audible.list.anyone = "all" } } }
+    let (sort, back) = (a.shelf.sort, a.shelf.reversed)
+    let n = a.audible.list.titles.len()
+    let mark = "${a.library.catalog_reads}|${a.audible.list.changes}|${sort.word()}|$back"
+    if a.audible.list.order_for != mark {
+        let book = [a.audible.list.titles[i].book for i in 0..n]
+        let names: Vec<str> = if sort == Sort.Account { [a.owner_name(k) for k in book] } else if sort == Sort.Author { [a.library.catalog[k].authors.clone() ?? "" for k in book] } else { [] }
+        let all = rules.order_of(n, { x, y =>
+            if sort == Sort.Duration { let s = a.library.catalog[book[x]].length_minutes ?? 0.0; let t = a.library.catalog[book[y]].length_minutes ?? 0.0; if s == t { .Equal } else if s > t { .Less } else { .Greater } } else {
+                let first: Ordering = if names.len() > 0 { rules.compare_text(names[x], names[y]) } else { .Equal }
+                if first != .Equal { first } else { rules.compare_text(a.library.catalog[book[x]].title, a.library.catalog[book[y]].title) }
+            }
+        })
+        a.audible.list.order = [all[if back { n - 1 - i } else { i }] for i in 0..n]
+        a.audible.list.order_for = mark
+        a.audible.list.shown_for = "-"
+    }
+    let who = if list { if a.audible.list.anyone.starts_with("audible:") { a.audible.list.anyone[8u64..].clone() } else { "all" } } else { a.audible.list.account.clone() }
+    let needle = rules.facet_key(a.shelf.query)
+    if needle.len() > 0 && a.audible.list.hay.len() != n { a.audible.list.hay = [a.hay_of(i) for i in 0..n] }
+    let asked = "$who|$needle"
+    if a.audible.list.shown_for != asked {
+        a.audible.list.shown = [i for i in a.audible.list.order if (who == "all" || a.owned_by(i, who)) && (needle.len() == 0 || rules.has_text(a.audible.list.hay[i], needle))]
+        a.audible.list.shown_for = asked
+    }
+    a.stand_bought()
+    a.purchases.listed = a.audible.list.shown.len()
+    a.purchases.titles = n
+    a.purchases.listing = a.audible.list.loading
+}
+/// Each of its parts is searched by itself, so a line break keeps them apart.
+priv fn App.hay_of(a: App, i: u64) -> str { let b = a.library.catalog[a.audible.list.titles[i].book]; rules.lower("${b.title}\n${b.subtitle ?? ""}\n${b.authors ?? ""}\n${b.narrators ?? ""}") }
+priv fn App.owned_by(a: App, i: u64, who: str) -> bool { for k in a.audible.list.titles[i].accounts { if a.library.catalog[k].profile_id == who { return true } }; false }
+
+/// Which title of the list this number is, if any.
+priv fn App.title_named(a: App, id: str) -> Option<u64> { if a.audible.list.numbers.find(id) is .Some(k) { .Some(a.audible.list.title_of[k].to_u64()) } else { .None } }
+
+// What is known of a title, added up.
+const WAITS: u32 = 1
+const RUNS: u32 = 2
+const COMES: u32 = 4
+const GIVEN_UP: u32 = 8
+const STARTS: u32 = 16
+const PENDING: u32 = 32
+const APPROVED: u32 = 64
+const FAILED: u32 = 128
+const WISHED: u32 = 256
+const JUDGED: u32 = 512
+const GOING: u32 = 1024
+priv fn standing_of(x: u32, plain: Standing) -> Standing {
+    let coming = x & COMES != 0 && x & GIVEN_UP == 0
+    let approved = x & APPROVED != 0
+    if x & PENDING != 0 { return .Requested }
+    if x & WAITS != 0 { return .Queued }
+    if x & RUNS != 0 { return .Downloading }
+    if coming || (approved && (x & GIVEN_UP == 0 || x & STARTS != 0)) { return .Adding }
+    if x & STARTS != 0 { return .Starting }
+    if x & (GIVEN_UP | FAILED) != 0 { .Retry } else { plain }
+}
+/// How each title stands. What is under way is walked once, not once for every title.
+priv fn App.stand_bought(mut a: App) {
+    let n = a.audible.list.titles.len()
+    let every: u32 = if a.audible.adding { STARTS } else { 0 }
+    for j in a.audible.jobs { if j.kind == "libation-liberate-all" && j.is_pending() { every = every | (if j.status == "queued" { WAITS } else { RUNS }); break } }
+    let x: Vec<u32> = [every for _ in 0..n]
+    for id in a.audible.list.failed { if a.title_named(id) is .Some(i) { x[i] = x[i] | GIVEN_UP } }
+    for c in a.audible.list.coming { if a.title_named(c.id) is .Some(i) { x[i] = x[i] | COMES } }
+    for id in a.audible.list.starting { if a.title_named(id) is .Some(i) { x[i] = x[i] | STARTS } }
+    // The first job of a title is its latest, and one of its own says more than that for all of them.
+    for j in a.audible.jobs {
+        if j.kind != "libation-liberate" { continue }
+        let .Some(i) = a.title_named(j.target_id ?? "") else { continue }
+        if x[i] & JUDGED == 0 { x[i] = x[i] | JUDGED | (if j.status == "failed" { FAILED } else { 0 }) }
+        if x[i] & GOING == 0 && j.is_pending() { x[i] = (x[i] | WAITS | RUNS | GOING) - (if j.status == "queued" { RUNS } else { WAITS }) }
+    }
+    // Of the wishes for a title the first counts, but not one that was turned down.
+    for w in a.audible.list.wanted {
+        if w.status == "rejected" { continue }
+        let is: u32 = WISHED | (match w.status { "pending" => PENDING, "failed" => FAILED, "approved" => if w.job.len() > 0 { APPROVED } else { 0 }, _ => 0 })
+        if w.catalog.len() > 0 || w.profile.len() > 0 { if a.title_named(a.catalog_id_of(w)) is .Some(i) { if x[i] & WISHED == 0 { x[i] = x[i] | is } } } else { for i in 0..n { if x[i] & WISHED == 0 && a.library.catalog[a.audible.list.titles[i].book].asin == w.asin { x[i] = x[i] | is } } }
+    }
+    let plain: Standing = if a.me_wishes() { .Ask } else { .Add }
+    a.audible.list.standing = [if (a.audible.list.titles[i].local_book_id ?? "").len() > 0 { Standing.Here } else { standing_of(x[i], plain) } for i in 0..n]
+}
+
+// How it looks.
+
+priv fn picker(mut v: dom.View<Msg>, name: str, value: str, m: BoughtMsg, body: |mut dom.View<Msg>| -> ()) {
+    v.el("label", "purchase-account-filter") { mut v => v.words("span", "purchase-control-label", "Account"); v.el("select", "") { mut v => v.attr("aria-label", name); v.value(value); v.on("change", .Audible(.Bought(m))); body(mut v) } }
+}
+fn App.draw_accounts(a: App, mut v: dom.View<Msg>) {
+    let d = a.audible.list
+    if a.purchases.source == Source.All {
+        let libro: Vec<LibroOwner> = if a.libro.state is .Some(x) { x.owners.clone() } else { [] }
+        picker(mut v, "Purchase account", d.anyone, .Anyone) { mut v =>
+            option(mut v, "all", "All accounts")
+            if a.sees_audible() && d.owners.len() > 0 { v.el("optgroup", "") { mut v => v.attr("label", "Audible"); for o in d.owners { option(mut v, "audible:${o.0}", "Audible · ${o.1}") } } } else { v.skip() }
+            if libro.len() > 0 { v.el("optgroup", "") { mut v => v.attr("label", "Libro.fm"); for o in libro { option(mut v, "libro:${o.email}", "Libro.fm · ${if o.nickname.len() > 0 { o.nickname } else { o.email }}") } } }
+        }
+    } else if a.purchases.source == Source.Audible && d.owners.len() > 1 {
+        picker(mut v, "Audible account", d.account, .Account) { mut v => option(mut v, "all", if a.is_ios() { "All accounts" } else { "All Audible accounts" }); for o in d.owners { option(mut v, o.0, o.1) } }
+    } else if a.is_ios() && a.purchases.source == Source.Libro {
+        let libro: Vec<LibroOwner> = if a.libro.state is .Some(x) { x.owners.clone() } else { [] }
+        if libro.len() > 1 { picker(mut v, "Libro.fm account", d.anyone, .Anyone) { mut v => option(mut v, "all", "All accounts"); for o in libro { option(mut v, "libro:${o.email}", if o.nickname.len() > 0 { o.nickname } else { o.email }) } } } else { v.skip() }
+    } else { v.skip() }
+}
+
+/// What Libation did last or is doing now.
+fn App.draw_audible_activity(a: App, mut v: dom.View<Msg>) {
+    let going: Vec<rules.Job> = [j.clone() for j in a.audible.jobs if j.is_pending()]
+    let busy = going.len() > 0
+    let jobs: Vec<rules.Job> = if busy { going } else if a.audible.jobs.len() > 0 { [a.audible.jobs[0].clone()] } else { [] }
+    let (words, broken) = if a.audible.state is .Some(x) { (rules.libation_message(or_none(x.message), or_none(x.folder), a.server_url()) ?? "", a.purchases.broken) } else { ("", 0u64) }
+    if jobs.len() == 0 && words.len() == 0 && broken == 0 { return }
+    v.el("details", "purchase-console") { mut v =>
+        v.el("summary", "") { mut v =>
+            v.el("span", "") { mut v => icon(mut v, icon_cloud_download(), 14, true); v.text(" Activity") }
+            v.words("strong", "", if busy { "Working" } else if broken > 0 { "Needs attention" } else { "Up to date" })
+            icon(mut v, icon_chevron_down(), 15, true)
+        }
+        v.el("div", "purchase-console-body") { mut v =>
+            line(mut v, "", "status", words)
+            if broken > 0 && a.env.is_native() { v.el("button", "purchase-settings-link") { mut v => plain(mut v, .Phone(.Store(true))); icon(mut v, icon_alert_circle(), 14, true); v.text(" $broken Audible account${if broken == 1 { " needs" } else { "s need" }} attention "); icon(mut v, icon_chevron_right(), 14, true) } } else { v.skip() }
+            for j in jobs { a.draw_audible_job(mut v, j) }
+        }
+    }
+}
+priv fn App.draw_audible_job(a: App, mut v: dom.View<Msg>, j: rules.Job) {
+    v.one_of("details", "job-card audible-job ${j.status}", j.id) { mut v =>
+        v.el("summary", "job-card-head") { mut v =>
+            v.el("span", "job-state") { mut v => match j.status { "queued" => icon(mut v, icon_list(), 13, true), "running" => spin(mut v, 13), "failed" => icon(mut v, icon_alert_circle(), 13, true), _ => icon(mut v, icon_cloud_download(), 13, true) }; v.text(j.state_label()) }
+            let title = if j.target_id is .Some(id) { for b in a.library.catalog { if id.len() > 0 && b.catalog_id == id { break Option<str>.Some(b.title.clone()) } } else { Option<str>.None } } else { Option<str>.None }
+            v.words("strong", "", title ?? if j.kind == "libation-sync" && j.status == "completed" { "Library refreshed" } else { j.title() })
+            icon(mut v, icon_chevron_down(), 15, true)
+        }
+        // Even an empty line has its element.
+        v.words("p", "", j.summary())
+        v.el("dl", "job-meta") { mut v =>
+            v.el("div", "") { mut v => v.words("dt", "", "Elapsed"); v.words("dd", "", rules.format_elapsed(or_none(j.started_at), j.finished_at, a.now) ?? "Starting") }
+            if j.exit_code is .Some(n) { v.el("div", "") { mut v => v.words("dt", "", "Exit"); v.words("dd", "", rules.number(n)) } }
+        }
+        if !j.is_pending() || (j.error ?? "").len() > 0 { v.words("pre", "job-output", rules.joined(j.detail_lines(), "\n")) }
+    }
+}
+
+priv fn bought_key(b: rules.LibationBook) -> str { "audible ${b.catalog_id}" }
+priv fn App.bought_cover(a: App, b: rules.LibationBook) -> str { let u = b.cover_art_url ?? ""; if u.len() > 0 { a.media_url(rules.thumb_cover(u)) } else { "" } }
+priv fn App.draw_bought_cover(a: App, mut v: dom.View<Msg>, i: u64) {
+    let b = a.library.catalog[a.audible.list.titles[i].book]
+    let source = a.bought_cover(b)
+    let key = bought_key(b)
+    if source.len() == 0 || a.cover_gone(key, source, true) { v.el("span", "audible-cover placeholder") { mut v => v.attr("aria-hidden", "true"); glyph(mut v, icon_headphones(), 22, "1.25", "") } } else { cover_frame(mut v, "audible-cover", source, true, "", .Audible(.Bought(.NoCover(i.to_u32()))), .None) }
+}
+
+priv fn App.draw_standing(a: App, mut v: dom.View<Msg>, i: u64) {
+    let x = a.audible.list.standing[i]
+    let n = i.to_u32()
+    let title = a.library.catalog[a.audible.list.titles[i].book].title
+    let (class, name, words) = match x {
+        .Here => { v.one_of("button", "local-marker", "here") { mut v => v.attr("aria-label", "Open $title from your server library"); plain(mut v, .Audible(.Bought(.Open(n)))); icon(mut v, icon_circle_check(), 14, true); v.words("span", "", "On server") }; return }
+        .Add | .Ask | .Retry => {
+            let w = match x { .Retry => "Retry", .Ask => "Request", _ => "Add to server" }
+            v.one_of("button", if x == Standing.Retry { "audible-download-action retry" } else { "audible-download-action " }, "add") { mut v => v.attr("aria-label", "$w $title"); plain(mut v, .Audible(.Bought(.Add(n)))); icon(mut v, icon_cloud_download(), 14, true); v.words("span", "", w) }
+            return
+        }
+        .Requested => ("queued", "Requested", "Requested")
+        .Queued => ("queued", "Queued", "Queued")
+        .Downloading => ("downloading", "Downloading", "Downloading")
+        .Adding => ("finalizing", "Adding to library", "Adding")
+        .Starting => ("starting", "Starting download", "Starting")
+    }
+    v.one_of("span", "audible-download-status $class", if x == Standing.Requested { "asked" } else { "status" }) { mut v =>
+        v.attr("role", "status"); v.attr("aria-label", "$name $title")
+        if class == "queued" { icon(mut v, icon_list(), 14, true) } else { spin(mut v, 14) }
+        v.words("span", "", words)
+    }
+}
+
+/// A store's name on a phone, with the way to its settings beside it.
+fn store_heading(mut v: dom.View<Msg>, store: str, connected: bool, audible: bool) {
+    v.el("div", "") { mut v => v.words("h2", "", store); if !connected { v.words("p", "", "Connect your account in Settings to browse your purchases.") } }
+    let words = if connected { "Accounts & settings" } else { "Open Settings" }
+    v.el("button", "purchase-settings-link") { mut v => v.attr("aria-label", if connected { "$store accounts & settings" } else { words }); plain(mut v, .Phone(.Store(audible))); v.text("$words "); icon(mut v, icon_chevron_right(), 14, true) }
+}
+
+/// An iPhone counts what every store shown has, once all of them said so.
+fn App.draw_counted(a: App, mut v: dom.View<Msg>) {
+    let order = a.order_words()
+    let audible = a.audible_shown()
+    let libro = a.purchases.source != Source.Audible && !a.audible.list.anyone.starts_with("audible:")
+    let known = (!libro || a.libro.state is .Some) && (!audible || a.library.has_catalog)
+    let (shown, all) = (0u64, 0u64)
+    if libro { if a.libro.state is .Some(x) { shown += a.libro.shown.len(); all += x.books.len() } }
+    if audible { shown += a.audible.list.shown.len(); all += a.audible.list.titles.len() }
+    v.el("div", "library-results-summary purchase-results-summary") { mut v =>
+        v.el("span", "") { mut v => v.attrs("role=status|aria-live=polite|aria-atomic=true"); if known { v.text("$shown of $all purchases") } }
+        v.words("span", "", order)
+    }
+}
+
+fn App.draw_bought(a: App, mut v: dom.View<Msg>) {
+    let d = a.audible.list
+    let every = a.purchases.source == Source.All
+    let on = if a.audible.state is .Some(x) { x.enabled } else { false }
+    let there = a.library.has_catalog
+    let wrong = if a.audible.job_error.len() > 0 { a.audible.job_error.clone() } else { a.audible.state_error.clone() }
+    let native = a.env.is_native()
+    // Known only once the server said how its accounts are.
+    let nobody = native && a.audible.state is .Some && d.owners.len() == 0
+    if native { v.el("section", "libro-catalog") { mut v => v.attr("aria-label", "Audible library"); v.el("header", "libro-catalog-head") { mut v => store_heading(mut v, "Audible", !nobody, true) } } } else if every { v.words("h2", "purchase-provider-heading", "Audible") } else { v.skip() }
+    if d.loading || (on && !there) { v.words("div", "empty-state", "Loading Audible library…") } else { v.skip() }
+    if wrong.len() > 0 { libation_error(mut v, wrong) } else { v.skip() }
+    if !nobody && !d.loading && wrong.len() == 0 && there && on && d.shown.len() == 0 { v.words("div", "empty-state", "No Libation books loaded yet.") } else { v.skip() }
+    let view = a.purchases.view.word()
+    v.el("div", "audible-list purchase-book-list purchase-book-list--$view audible-list--$view${if every { "" } else { " single-store" }}") { mut v => for i in d.shown {
+        let b = a.library.catalog[d.titles[i].book]
+        let mark = a.cover_mark(dom.stamp(dom.stamp(a.library.catalog_reads.to_u64(), d.changes.to_u64()), i * 16 + d.standing[i].to_u64()), bought_key(b))
+        v.part(b.catalog_id, mark) { mut v => a.draw_bought_row(mut v, i) }
+    } }
+    if d.details.len() > 0 { if a.detailed() is .Some(i) { a.draw_bought_page(mut v, i, wrong) } }
+}
+priv fn Standing.to_u64(x: Standing) -> u64 { match x { .Add => 0, .Ask => 1, .Retry => 2, .Here => 3, .Requested => 4, .Queued => 5, .Downloading => 6, .Adding => 7, .Starting => 8 } }
+
+priv fn App.draw_bought_row(a: App, mut v: dom.View<Msg>, i: u64) {
+    let t = a.audible.list.titles[i]
+    let b = a.library.catalog[t.book]
+    let here = (t.local_book_id ?? "").len() > 0
+    v.el("div", if here { "audible-row purchase-book-row is-local" } else { "audible-row purchase-book-row " }) { mut v =>
+        a.draw_bought_cover(mut v, i)
+        v.el("div", "audible-copy") { mut v =>
+            v.el("strong", "") { mut v => v.el("button", "purchase-book-open") { mut v => v.attr("aria-haspopup", "dialog"); plain(mut v, .Audible(.Bought(.Details(i.to_u32())))); v.text(b.title) } }
+            let facts: Vec<str> = [x.clone() for x in [b.authors.clone() ?? "", rules.format_minutes(b.length_minutes), rules.audible_status(t.local_book_id, b.book_status) ?? ""] if x.len() > 0]
+            if a.is_ios() { v.el("span", "audible-row-meta") { mut v => for k in 0..facts.len() { v.words("span", "", if k + 1 < facts.len() { "${facts[k]}\u{a0}·" } else { facts[k] }) } } } else { v.words("span", "", rules.joined(facts, " · ")) }
+            v.el("div", "audible-account-tags") { mut v =>
+                v.words("span", "purchase-provider-tag", "Audible")
+                for k in t.accounts { v.one_of("small", "audible-account-badge", a.library.catalog[k].profile_id) { mut v => icon(mut v, icon_key_round(), 10, true); v.text(" "); v.text(a.owner_name(k)) } }
+            }
+        }
+        a.draw_standing(mut v, i)
+    }
+}
+
+priv fn App.draw_bought_page(a: App, mut v: dom.View<Msg>, i: u64, wrong: str) {
+    let d = a.audible.list
+    let t = d.titles[i]
+    let facts = a.library.catalog[t.book].facts([a.owner_name(k) for k in t.accounts])
+    let here = (t.local_book_id ?? "").len() > 0
+    let ask = a.me_wishes()
+    v.one_of("div", "modal-scrim store-book-scrim", "bought") { mut v => v.beside(); v.attr("role", "presentation"); store_page(mut v, facts, d.whole_text, d.long_text, .Audible(.Bought(.CloseDetails)), .Audible(.Bought(.WholeText)), .Audible(.Bought(.TextSize))) { mut v, part => match part {
+        0 => a.draw_bought_cover(mut v, i)
+        1 => a.draw_standing(mut v, i)
+        _ => {
+            if wrong.len() > 0 { libation_error(mut v, wrong) } else { v.skip() }
+            v.words("p", "store-book-hint", if here { "This book is on your server. Open it to start listening." } else if ask { "Not on your server yet. Request it and an administrator can add it from Audible." } else { "Not on your server yet. Add it from Audible to listen on every device and keep your place in sync." })
+        }
+    } } }
+}

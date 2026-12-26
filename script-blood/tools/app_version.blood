@@ -1,0 +1,188 @@
+/// The one place where versions are changed. There are two lines that have nothing to do with each other; AGENTS.md
+/// describes them. `server` is both servers and their launcher, and follows the release tags. `app` is the iPhone and
+/// Android app, whose number and build only ever rise in the shops.
+namespace tools
+
+priv const MOST_BUILDS: u64 = 99
+priv const MOST_CODE: u64 = 2100000000
+priv const FILES: [(str, str); 7] = [
+    ("server", "apps/server/Cargo.toml"), ("serverLock", "apps/server/Cargo.lock"), ("blood", "apps/server-blood/server/version.blood"), ("launcher", "apps/launcher/Cargo.toml"), ("launcherLock", "apps/launcher/Cargo.lock"),
+    ("android", "apps/web/android/app/build.gradle"), ("ios", "apps/web/ios/App/App.xcodeproj/project.pbxproj"),
+]
+/// What stands in the files: its name, the file, what is right before it, what ends it. A quote always ends what may end with one.
+priv const FIELDS: [(str, str, str, str); 10] = [
+    ("server", "server", "version = \"", "\""), ("serverLock", "serverLock", "name = \"operalibre-server\"\nversion = \"", "\""),
+    ("bloodVersion", "blood", "pub const VERSION: str = \"", "\""), ("bloodMark", "blood", "pub const MARK: str = \"operalibre-blood-server/", ";\""),
+    ("launcher", "launcher", "version = \"", "\""), ("launcherLock", "launcherLock", "name = \"operalibre-launcher\"\nversion = \"", "\""),
+    ("androidName", "android", "versionName \"", "\""), ("androidCode", "android", "versionCode ", ""),
+    ("iosVersion", "ios", "MARKETING_VERSION = ", ";"), ("iosBuild", "ios", "CURRENT_PROJECT_VERSION = ", ";"),
+]
+priv const SERVER_LINE: [str; 6] = ["server", "serverLock", "bloodVersion", "bloodMark", "launcher", "launcherLock"]
+priv const APP_LINE: [str; 2] = ["iosVersion", "androidName"]
+
+/// Past `begin` when it stands at `i`, also with the line ends of Windows.
+priv fn past_begin(s: str, i: u64, begin: str) -> Option<u64> {
+    let j = i
+    for k in 0..begin.len() {
+        if begin.byte(k) == '\n' && j < s.len() && s.byte(j) == '\r' { j += 1 }
+        if j >= s.len() || s.byte(j) != begin.byte(k) { return .None }
+        j += 1
+    }
+    .Some(j)
+}
+
+/// Where a field's value stands. The Xcode project has it once for each way to build.
+priv fn places(text: str, f: (str, str, str, str)) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let quoted = f.3.ends_with("\"")
+    let first_in_line = f.2 == "version = \"" || f.2.starts_with("pub ")
+    let i: u64 = 0
+    while i < text.len() {
+        let begins_here = text.byte(i) == f.2.byte(0) && (!first_in_line || i == 0 || text.byte(i - 1) == '\n')
+        let start = if begins_here { past_begin(text, i, f.2) } else { Option<u64>.None }
+        let .Some(from) = start else { i += 1; continue }
+        let to = from
+        if f.3 == "" { while to < text.len() && is_digit(text.byte(to)) { to += 1 } } else { while to < text.len() && text.byte(to) != f.3.byte(0) && !(quoted && text.byte(to) == '"') { to += 1 } }
+        if to == from || !text[to..].starts_with(f.3) { i += 1; continue }
+        out.push((from, to))
+        if f.1 != "ios" { return out }
+        i = to
+    }
+    out
+}
+
+pub fn fields_of(texts: Map<str, str>) -> Map<str, str> fails { Wrong } {
+    let out: Map<str, str> = Map.new()
+    for f in FIELDS {
+        let text = texts.get_cloned(f.1) ?? ""
+        let file = for x in FILES { if x.0 == f.1 { break x.1.clone() } } else { "" }
+        let values: Vec<str> = [text[p.0..p.1].clone() for p in places(text, f)]
+        if values.len() == 0 { fail wrong("$file: no ${f.0} found.") }
+        for v in values { if v != values[0] { fail wrong("$file: ${f.0} differs between build configurations (${std.text.join(values, ", ")}).") } }
+        out.insert(f.0.clone(), values[0].clone())
+    }
+    out
+}
+priv fn field(all: Map<str, str>, name: str) -> str { all.get_cloned(name) ?? "" }
+
+priv fn number(s: str) -> u64 { let n: Option<u64> = try std.num.parse_u64(s); n ?? std.u64.MAX }
+priv fn must_be_version(v: str) -> Vec<str> fails { Wrong } { let .Some(p) = version_parts(v) else { fail wrong("$v is not a version such as 1.3.2.") }; p }
+
+/// One rising number for Google Play, made of version and build.
+pub fn android_code(version: str, build: u64) -> u64 fails { Wrong } {
+    let p = must_be_version(version)?
+    let (major, minor, patch) = (number(p[0]), number(p[1]), number(p[2]))
+    if minor > 99 || patch > 99 { fail wrong("$version: minor and patch must stay below 100 for Android version codes.") }
+    if build < 1 || build > MOST_BUILDS { fail wrong("App build numbers run from 1 to $MOST_BUILDS.") }
+    let code = if major > MOST_CODE { MOST_CODE + 1 } else { major * 1000000 + minor * 10000 + patch * 100 + build }
+    if code > MOST_CODE { fail wrong("$version: Android versionCode exceeds the Google Play limit of $MOST_CODE.") }
+    if "$major.$minor.$patch" != version { fail wrong("$version: use canonical app version components without leading zeroes.") }
+    code
+}
+
+/// What does not agree within a line. The two lines are not compared, nor are they with the tags.
+pub fn version_problems(f: Map<str, str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in [("server", SERVER_LINE[..]), ("app", APP_LINE[..])] {
+        let version = field(f, line.1[0])
+        if version_parts(version) is .None { out.push("${line.0}: $version is not a version such as 1.3.2."); continue }
+        for name in line.1[1..] { if field(f, name) != version { out.push("${line.0}: $name is ${field(f, name)}, expected $version like ${line.1[0]}.") } }
+    }
+    let (version, build, code) = (field(f, "iosVersion"), field(f, "iosBuild"), field(f, "androidCode"))
+    if !all_digits(build) || build.starts_with("0") || number(build) > MOST_BUILDS { out.push("app: iOS build is $build; app builds run from 1 to $MOST_BUILDS."); return out }
+    if version_parts(version) is .None { return out }
+    match (try android_code(version, number(build))) {
+        .Ok(expected) => if number(code) != expected { out.push("app: Android versionCode is $code, expected $expected for $version build $build.") },
+        .Err(e) => out.push("app: ${e.why}"),
+    }
+    out
+}
+
+priv fn app_changes(version: str, build: u64) -> Vec<(str, str)> fails { Wrong } { [("androidCode", "${android_code(version, build)?}"), ("iosBuild", "$build")] }
+
+priv fn set_app(f: Map<str, str>, version: str) -> Vec<(str, str)> fails { Wrong } {
+    let _ = android_code(version, 1)?
+    let now = field(f, "iosVersion")
+    if version_parts(now) is .None { fail wrong("The current app version $now is not X.Y.Z; fix the iOS project before setting a new one.") }
+    if compare_stable(version, now) <= 0 { fail wrong("App version $version is not above the current $now; store versions can only rise.") }
+    let out: Vec<(str, str)> = [("iosVersion", version.clone()), ("androidName", version.clone())]
+    // The builds of a new version begin at 1.
+    for c in app_changes(version, 1)? { out.push((c.0.clone(), c.1.clone())) }
+    out
+}
+priv fn next_build(f: Map<str, str>, asked: Option<str>) -> Vec<(str, str)> fails { Wrong } {
+    let (now, version) = (field(f, "iosBuild"), field(f, "iosVersion"))
+    if !all_digits(now) { fail wrong("The current build $now is not a whole number; fix the iOS project first.") }
+    let build = if asked is .Some(a) { if !all_digits(a.trim().clone()) { fail wrong("Build $a is not a whole number.") }; number(a.trim().clone()) } else { std.num.min(number(now), MOST_BUILDS) + 1 }
+    if build <= number(now) { fail wrong("Build $build is not above the current build $now; each upload of $version needs a higher number.") }
+    app_changes(version, build)?
+}
+
+/// The files with the new values in them.
+pub fn with_changes(texts: Map<str, str>, all: Vec<(str, str)>) -> Map<str, str> {
+    let out = texts.clone()
+    for c in all {
+        for f in FIELDS {
+            if f.0 != c.0 { continue }
+            let text = out.get_cloned(f.1) ?? ""
+            let (made, from): (str, u64) = ("", 0)
+            for p in places(text, f) { made.push(text[from..p.0]); made.push(c.1); from = p.1 }
+            made.push(text[from..])
+            out.insert(f.1.clone(), made)
+        }
+    }
+    out
+}
+
+/// Replaces the files, all or none. What was there is kept beside the new ones until every one of them is in place.
+priv fn save(root: str, before: Map<str, str>, after: Map<str, str>) needs { std.sys.Fs } fails { Wrong } {
+    let changed: Vec<(str, str)> = [(f.0.clone(), f.1.clone()) for f in FILES if before.get_cloned(f.0) != after.get_cloned(f.0)]
+    if changed.len() == 0 { return }
+    let place = "$root/.operalibre-version-update"
+    if (try std.sys.Fs.create_dir_mode(place, 448)) is .Err(e) { fail wrong("$place could not be made: ${e.kind.message()}") }
+    let keep = false
+    defer { if !keep { let _ = try std.sys.Fs.remove_tree(place) } }
+    for c in changed {
+        copy_plain("$root/${c.1}", "$place/${c.0}.before")?
+        if text_of("$place/${c.0}.before") != before.get_cloned(c.0) { fail wrong("${c.1} changed during the version update. Retry.") }
+        copy_plain("$place/${c.0}.before", "$place/${c.0}.next")?
+        write_text("$place/${c.0}.next", after.get_cloned(c.0) ?? "")?
+    }
+    for i in 0..changed.len() {
+        let c = changed[i]
+        let .Err(e) = try std.sys.Fs.rename("$place/${c.0}.next", "$root/${c.1}") else { continue }
+        let why = "${c.1} could not be replaced: ${e.kind.message()}"
+        for k in 0..i {
+            let b = changed[i - 1 - k]
+            if (try std.sys.Fs.rename("$place/${b.0}.before", "$root/${b.1}")) is .Err(x) { keep = true; fail wrong("$why. Could not restore ${b.1}: ${x.kind.message()}. Backups remain in $place.") }
+        }
+        fail wrong(why)
+    }
+}
+
+pub fn app_version(args: Vec<str>, root: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Wrong } {
+    let texts: Map<str, str> = Map.new()
+    for f in FILES { texts.insert(f.0.clone(), needed_text("$root/${f.1}")?) }
+    let now = fields_of(texts)?
+    let command = std.text.join(args.slice(0, std.num.min(args.len(), 2)), " ")
+    let changes: Vec<(str, str)> = []
+    if args.len() > 0 && args[0] == "check" {
+        let bad = version_problems(now)
+        if bad.len() > 0 { fail wrong(std.text.join(bad, "\n")) }
+    } else if command == "set server" && args.len() > 2 {
+        let version = if args[2].starts_with("v") { args[2][1..].clone() } else { args[2].clone() }
+        let _ = must_be_version(version)?
+        for name in SERVER_LINE { changes.push((name.clone(), version.clone())) }
+        // A release puts its own tag into what it builds, so a version without one is fine but worth a word.
+        let tags = try { all_tags()? } catch { Wrong { why } => { std.sys.Stdio.eprintln(why); [] } }
+        if !tags.contains(version) && !tags.contains("v$version") { std.sys.Stdio.eprintln("Note: no $version release tag here yet. Fetch tags if that looks wrong.") }
+        let old = field(now, "server")
+        if version_parts(old) is .Some(_) && compare_stable(version, old) < 0 { std.sys.Stdio.eprintln("Note: $version is below the current server version $old.") }
+    } else if command == "set app" && args.len() > 2 { changes = set_app(now, args[2])? }
+    else if args.len() > 0 && args[0] == "build" && args.len() < 3 { changes = next_build(now, if args.len() == 2 { .Some(args[1].clone()) } else { .None })? }
+    else { fail wrong("usage: tools version check | set server X.Y.Z | set app X.Y.Z | build [N]") }
+    let next = with_changes(texts, changes)
+    save(root, texts, next)?
+    let f = fields_of(next)?
+    say("server ${field(f, "server")}, app ${field(f, "iosVersion")} (build ${field(f, "iosBuild")})")
+}

@@ -1,0 +1,151 @@
+/// Decides what a release run builds: under which tag, from which commit, and whether anybody needs it.
+namespace tools
+
+@derive(std.Json)
+priv struct Asset { name: str, @std.Json(default: true) digest: Option<str>, @std.Json(default: true) state: Option<str> }
+@derive(std.Json)
+priv struct Released {
+    @std.Json(rename: "tag_name") tag: str
+    @std.Json(default: true) draft: bool
+    @std.Json(default: true) prerelease: bool
+    @std.Json(rename: "published_at", default: true) published: Option<str>
+    @std.Json(default: true) assets: Option<Vec<Asset>>
+}
+@derive(std.Json)
+priv struct TagName { name: str }
+@derive(std.Json)
+priv struct Commit { sha: str }
+@derive(std.Json)
+priv struct Touched { @std.Json(rename: "filename") name: str, @std.Json(rename: "previous_filename", default: true) before: Option<str> }
+@derive(std.Json)
+priv struct Compared { @std.Json(default: true) status: Option<str>, @std.Json(default: true) files: Option<Vec<Touched>> }
+
+pub const MANIFEST: str = "operalibre-manifest-v1.json"
+/// GitHub lists no more files than this for a comparison.
+priv const MOST_FILES: u64 = 300
+/// What never reaches the server, launcher or web packages of a nightly.
+priv const ELSEWHERE: [str; 7] = ["apps/web/ios/", "apps/web/android/", "apps/macos/", "share-broker/", "com-operalibre-site/", "docs/", "verification/"]
+priv const NOT_SHIPPED: [str; 5] = ["Package.swift", "AGENTS.md", "CHANGELOG.md", "CONTRIBUTING.md", "README.md"]
+/// These hold packaging steps, so they count.
+priv const SHIPPING: [str; 2] = [".github/workflows/build-release.yml", ".github/workflows/release.yml"]
+
+priv fn is_shipped(path: str) -> bool {
+    for p in ELSEWHERE { if path.starts_with(p) { return false } }
+    for p in NOT_SHIPPED { if path == p { return false } }
+    !path.starts_with(".github/") || (for p in SHIPPING { if path == p { break true } } else { false })
+}
+/// Whether a nightly would differ. When GitHub does not tell all, it might.
+priv fn changes_nightly(c: Compared) -> bool {
+    if c.status == Option<str>.Some("identical") { return false }
+    let files = c.files ?? []
+    if files.len() == 0 || files.len() >= MOST_FILES { return true }
+    for f in files { if is_shipped(f.name) || (f.before is .Some(b) && b != "" && is_shipped(b)) { return true } }
+    false
+}
+
+priv fn manifest_digest(r: Released) -> str { for a in r.assets ?? [] { if a.name == MANIFEST && a.state == Option<str>.Some("uploaded") { return (a.digest ?? "").clone() } }; "" }
+/// Whether the feed that installations look at names this nightly.
+priv fn feed_matches(all: Vec<Released>, nightly: Released) -> bool {
+    let digest = manifest_digest(nightly)
+    for r in all { if r.tag == "nightly" { return !r.draft && r.prerelease && digest != "" && manifest_digest(r) == digest } }
+    false
+}
+
+/// The number after the last one of a stable tag.
+priv fn next_patch(tag: str) -> str fails { Wrong } {
+    let p = version_parts(if tag.starts_with("v") { tag[1..].clone() } else { tag.clone() }) ?? ["0", "0", "0"]
+    let n: Option<u64> = try std.num.parse_u64(p[2])
+    let .Some(last) = n else { fail wrong("$tag has no next number.") }
+    "${p[0]}.${p[1]}.${last + 1}"
+}
+
+pub struct Asked { event: str, channel: str, tag: str, date: str, run: str, source_nightly: str, source_sha: str, branch: str, sha: str }
+
+pub fn release_tag(a: Asked, stable: Option<str>) -> str fails { Wrong } {
+    if a.channel != "stable" && a.channel != "nightly" { fail wrong("Unknown release channel.") }
+    if a.source_nightly != "" && (a.channel != "stable" || nightly_base(a.source_nightly) is .None) { fail wrong("Only a stable release can promote an immutable nightly tag.") }
+    if a.channel == "nightly" {
+        if a.tag != "" { fail wrong("Nightly tags are generated; leave tag blank.") }
+        let .Some(s) = stable else { fail wrong("Publish a stable release before enabling nightlies.") }
+        if !all_digits(a.date) || a.date.len() != 8 || !all_digits(a.run) || a.run.starts_with("0") { fail wrong("Invalid nightly build identifier.") }
+        return "${next_patch(s)?}-nightly.${a.date}.${a.run}"
+    }
+    let wished = trimmed(a.tag)
+    let tag = if wished != "" { wished } else if nightly_base(a.source_nightly) is .Some(b) { b.clone() } else if stable is .Some(s) { next_patch(s)? } else { "0.1.0" }
+    if !is_stable(tag) { fail wrong("Stable release tags must be semantic versions such as 0.5.0.") }
+    tag
+}
+
+/// Asks about `GITHUB_REPOSITORY`, which need not be where this checkout came from.
+priv fn from_github(route: str) -> str needs { std.sys.Env, std.sys.Process } fails { Wrong } { run_text("gh", ["api", "repos/${needed("GITHUB_REPOSITORY")?}/$route"])? }
+priv fn every(route: str, fields: str) -> Vec<str> needs { std.sys.Env, std.sys.Process } fails { Wrong } {
+    let all = run_text("gh", ["api", "--paginate", "repos/${needed("GITHUB_REPOSITORY")?}/$route?per_page=100", "--jq", fields.clone()])?
+    [l.clone() for l in all.split("\n") if l.trim() != ""]
+}
+priv fn commit_of(tag: str) -> str needs { std.sys.Env, std.sys.Process } fails { Wrong } {
+    let r: Option<Commit> = try std.json.decode<Commit>(from_github("commits/$tag")?)
+    let .Some(c) = r else { fail unexpected("commits/$tag") }
+    c.sha
+}
+priv fn release_at(route: str) -> Released needs { std.sys.Env, std.sys.Process } fails { Wrong } {
+    let r: Option<Released> = try std.json.decode<Released>(from_github(route)?)
+    let .Some(x) = r else { fail unexpected(route) }
+    x
+}
+
+priv const RELEASE_FIELDS: str = ".[] | {tag_name, draft, prerelease, published_at, assets: [.assets[] | select(.name == \"operalibre-manifest-v1.json\") | {name, digest, state}]} | @json"
+
+priv fn later(r: Released, than: Option<Released>) -> bool { if than is .Some(l) { (r.published ?? "").cmp(l.published ?? "") is .Greater } else { true } }
+
+/// The lines for `GITHUB_OUTPUT`.
+pub fn release_plan(a: Asked) -> str needs { std.sys.Env, std.sys.Process } fails { Wrong } {
+    if a.source_sha != "" && (a.channel != "nightly" || a.source_sha.len() != 40 || !(for i in 0..40u64 { let b = a.source_sha.byte(i); if !is_digit(b) && !(b >= 'a' && b <= 'f') { break false } } else { true })) { fail wrong("Only a nightly release can use an explicit source commit SHA.") }
+    if a.branch != "refs/heads/main" { fail wrong("Releases must be dispatched from main.") }
+    let all: Vec<Released> = []
+    for line in every("releases", RELEASE_FIELDS)? {
+        let r: Option<Released> = try std.json.decode<Released>(line)
+        let .Some(x) = r else { fail unexpected("releases") }
+        all.push(x)
+    }
+    // The next number follows the highest release, also where GitHub's "latest" names an older one.
+    let highest: Option<str> = .None
+    for r in all { if !r.draft && !r.prerelease && is_stable(r.tag) { if highest is .None || compare_stable(r.tag, highest ?? "") > 0 { highest = .Some(r.tag.clone()) } } }
+    let latest = if highest is .Some(_) { release_at("releases/latest")?.tag } else { "" }
+    if latest != "" && !is_stable(latest) { fail wrong("GitHub's latest release must be a stable server release.") }
+    let tag = release_tag(a, highest)?
+    let from = if a.source_sha != "" { a.source_sha.clone() } else { a.sha.clone() }
+    let there = false
+    for line in every("tags", ".[] | {name} | @json")? { let r: Option<TagName> = try std.json.decode<TagName>(line); let .Some(t) = r else { fail unexpected("tags") }; if t.name == tag { there = true } }
+    if a.channel == "stable" {
+        if a.source_nightly != "" {
+            let nightly = release_at("releases/tags/${a.source_nightly}")?
+            if nightly.draft || !nightly.prerelease { fail wrong("The source nightly must be published.") }
+            from = commit_of(a.source_nightly)?
+            if there && commit_of(tag)? != from { fail wrong("The stable tag points at a different commit.") }
+        } else if there { from = commit_of(tag)? }
+    } else if there && commit_of(tag)? != from { fail wrong("The nightly tag points at a different commit.") }
+    let publish = true
+    if a.channel == "nightly" && a.event == "repository_dispatch" {
+        let last: Option<Released> = .None
+        for r in all { if !r.draft && r.prerelease && nightly_base(r.tag) is .Some(_) { if later(r, last) { last = .Some(r.clone()) } } }
+        if last is .Some(l) { if feed_matches(all, l) {
+            let c: Option<Compared> = try std.json.decode<Compared>(from_github("compare/${l.tag}...$from")?)
+            let .Some(compared) = c else { fail unexpected("compare/${l.tag}...$from") }
+            publish = changes_nightly(compared)
+        } }
+    }
+    // Who builds an old release again must not take the nightly feed back to it.
+    let refresh = a.channel == "stable" && (highest is .None || compare_stable(tag, highest ?? "") >= 0)
+    "tag=$tag\nref=$from\nchannel=${a.channel}\npublish=$publish\ntag_exists=$there\nstable_tag=$latest\nnightly_needed=$refresh\n"
+}
+
+pub fn resolve_release() needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs } fails { Wrong } {
+    let event = if set_text("RELEASE_EVENT") != "" { set_text("RELEASE_EVENT") } else { set_text("GITHUB_EVENT_NAME") }
+    let channel = if event == "repository_dispatch" { "nightly" } else if set_text("RELEASE_CHANNEL") != "" { set_text("RELEASE_CHANNEL") } else { "stable" }
+    let now = iso_time(std.sys.Clock.wall())
+    let plan = release_plan(Asked {
+        event, channel, tag: set_text("REQUESTED_TAG"), date: now[..10].clone().replace("-", "").clone(), run: set_text("GITHUB_RUN_NUMBER"),
+        source_nightly: set_text("SOURCE_NIGHTLY"), source_sha: set_text("SOURCE_SHA"), branch: set_text("GITHUB_REF"), sha: set_text("GITHUB_SHA"),
+    })?
+    add_text(needed("GITHUB_OUTPUT")?, plan)?
+}

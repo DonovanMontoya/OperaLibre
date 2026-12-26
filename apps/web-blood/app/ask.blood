@@ -1,0 +1,76 @@
+/// Requests to the server.
+namespace app
+
+
+struct Request { method: str, url: str, token: Option<str> = .None, body: Option<str> = .None, timeout: u64 = 30000, credentials: str = "include", etag: str = "", kept: str = "", hold: str = "", range: str = "", keepalive: bool = false, strict: bool = false }
+fn Request.write(r: Request) -> str {
+    let o = rules.Out.new()
+    o.open('{')
+    o.field("method", r.method); o.field("url", r.url); o.field("credentials", r.credentials); o.field_number("timeout", r.timeout.to_f64())
+    o.field_if("token", r.token); o.field_if("body", r.body)
+    if r.etag.len() > 0 { o.field("etag", r.etag) }
+    if r.kept.len() > 0 { o.field("kept", r.kept) }
+    if r.hold.len() > 0 { o.field("hold", r.hold) }
+    if r.range.len() > 0 { o.field("range", r.range) }
+    if r.keepalive { o.key("keepalive"); o.flag(true) }
+    if r.strict { o.key("strict"); o.flag(true) }
+    o.close('}')
+    o.done()
+}
+
+fn App.ask(a: App, mut p: dom.Page<Msg>, method: str, path: str, body: Option<str>, move then: Msg) { a.ask_within(mut p, method, path, body, 30000, move then) }
+
+fn App.ask_within(a: App, mut p: dom.Page<Msg>, method: str, path: str, body: Option<str>, timeout: u64, move then: Msg) {
+    if a.ask_inside(mut p, method, path, body ?? "", timeout, then) is .Some { return }
+    let r = Request { method: method.clone(), url: "${a.base()}$path", token: a.token(), body: body.clone(), timeout, credentials: a.cookies() }
+    let _ = p.ask("fetch", r.write(), .Some(then))
+}
+
+/// Asks for something that came before with this ETag, "" for none; 304 says it is still the same. `hold` names its bytes.
+/// The news and the purchases are large and seldom change, so an ETag from the last time the app was open will do as well.
+fn App.ask_again(a: App, mut p: dom.Page<Msg>, path: str, etag: str, hold: str, move then: Msg) -> u32 {
+    if a.is_demo() {
+        // The times of its sentences are a file that comes with the app, like the book itself.
+        if path == "/api/books/$DEMO_ID/sync" { return p.ask("fetch", (Request { method: "GET", url: a.media_url("/demo/alice/alice.sync.json") }).write(), .Some(then)) }
+    }
+    if a.ask_inside(mut p, "GET", path, "", 30000, then) is .Some(id) { return id }
+    let stays = (path == NEWS || path == CATALOG) && a.user_id().len() > 0
+    let r = Request { method: "GET", url: "${a.base()}$path", token: a.token(), etag: etag.clone(), kept: if stays { "${a.answers_kept()}${a.user_id()}:$path" } else { "" }, hold: hold.clone(), credentials: a.cookies() }
+    p.ask("fetch", r.write(), .Some(then))
+}
+/// What this server answered is kept under names that begin so, for the next start.
+fn App.answers_kept(a: App) -> str { a.scoped("response:") }
+
+/// What no OperaLibre server is asked: the demo, the phone's own books or Jellyfin answers in its place.
+@inline(never)
+fn App.ask_inside(a: App, mut p: dom.Page<Msg>, method: str, path: str, body: str, timeout: u64, then: Msg) -> Option<u32> {
+    if !a.is_alone(path) { return .None }
+    .Some(if a.is_jelly() { a.ask_jelly(mut p, "", method, path, body, timeout, then) } else { a.demo_answers(mut p, method, path, then) })
+}
+
+/// The demo's own answer, as if it had come from the server.
+@inline(never)
+fn App.demo_answers(a: App, mut p: dom.Page<Msg>, method: str, path: str, move then: Msg) -> u32 { let x = a.demo_says(method, path); reply(mut p, x.0, x.1, then) }
+fn reply(mut p: dom.Page<Msg>, status: u32, text: str, move then: Msg) -> u32 { p.ask("say", "{\"status\":$status,\"text\":${quoted(text)}}", .Some(then)) }
+
+/// A phone signs in with a token; a cookie would only make another address refuse its answers.
+fn App.cookies(a: App) -> str { if a.env.keeps_tokens() { "omit" } else { "include" } }
+
+/// Where requests go.
+fn App.base(a: App) -> str { let u = a.server_url(); if u == a.env.origin { "" } else { u } }
+
+/// Whether the page could be seen, and whether there was a network, when a timer or an event of the window told.
+fn seen(h: dom.Heard) -> bool { h.status & 1 != 0 }
+fn on_network(h: dom.Heard) -> bool { h.status & 2 != 0 }
+
+fn went_well(h: dom.Heard) -> bool { h.status >= 200 && h.status < 300 }
+/// The server could not be reached. A proxy that says so counts too.
+fn no_server(h: dom.Heard) -> bool { h.status == 0 || h.status == 502 || h.status == 503 || h.status == 504 }
+
+/// What to tell the user about an answer that is no success. Answer 0 brings the browser's own words.
+fn said(h: dom.Heard, otherwise: str) -> str {
+    if h.status == 0 { return if h.text.len() > 0 { h.text.clone() } else { otherwise.clone() } }
+    let m = text_in(h.text, "message")
+    if m.len() > 0 { return m }
+    "Request failed: ${h.status}"
+}

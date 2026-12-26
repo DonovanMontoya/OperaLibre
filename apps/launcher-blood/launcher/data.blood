@@ -1,0 +1,129 @@
+/// The copy of the data that is taken before an update, and putting it back. An older server cannot read what a newer
+/// one has upgraded, so going back to the older one may need the older data too.
+namespace launcher
+
+priv const DATABASE: str = "operalibre.db"
+priv const IDENTITIES: str = "library-identities.json"
+/// In a kept folder. The first says that the data must be put back even if that was cut short once; the second is
+/// renamed to it, which works on a full disk where making a new file does not.
+pub const MUST_RESTORE: str = "restore-required"
+pub const MAY_RESTORE: str = "restore-pending"
+pub const FAILED_DATA: str = "failed-data"
+pub const FAILED_PART: str = "failed-data.partial"
+
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } { let s: Option<std.sys.Stat> = try std.sys.Fs.stat(path); if s is .Some(x) { x.kind == std.sys.FileKind.File } else { false } }
+pub fn is_folder(path: str) -> bool needs { std.sys.Fs } { let s: Option<std.sys.Stat> = try std.sys.Fs.stat(path); if s is .Some(x) { x.kind == std.sys.FileKind.Dir } else { false } }
+pub fn is_there(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.stat(path)).is_ok() }
+pub fn settle(folder: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(folder)) }
+
+pub fn make_folder(path: str) needs { std.sys.Fs } fails { Wrong } { if (try std.sys.Fs.make_dir_all(path)) is .Err(e) { fail wrong("Could not create $path: ${error_words(e.kind)}") } }
+
+pub fn drop_path(path: str) needs { std.sys.Fs } fails { Wrong } {
+    let r = if is_folder(path) { try std.sys.Fs.remove_tree(path) } else if is_there(path) { try std.sys.Fs.remove(path) } else { return }
+    if r is .Err(e) { fail wrong("Could not remove $path: ${error_words(e.kind)}") }
+}
+
+pub fn move_path(from: str, to: str) needs { std.sys.Fs } fails { Wrong } {
+    if !is_there(from) { fail wrong("The update is missing $from.") }
+    if (try std.sys.Fs.rename(from, to)) is .Err(e) { fail wrong("Could not move $from to $to: ${error_words(e.kind)}") }
+}
+
+/// Copies a file for the owner's eyes only and has it on the disk before returning.
+pub fn copy_safely(from: str, to: str, what: str) needs { Host, std.sys.Fs } fails { Wrong } {
+    try {
+        let _ = std.sys.Fs.copy_file(from, to)?
+        let _ = set_mode(to, 384)
+        let fd = std.sys.Fs.open(to, .WriteOnly)?
+        defer std.sys.close_quiet(move fd)
+        std.sys.Fs.sync(fd, .Stable)?
+    } catch { std.sys.IoError { kind, .. } => fail wrong("$what: ${error_words(kind)}") }
+}
+
+@derive(std.Json)
+priv struct Format { version: Option<i64> = .None }
+priv fn identities_of(path: str) -> i64 needs { std.sys.Fs } fails { Wrong } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(t) = text else { fail wrong("Could not read $path") }
+    let f: Option<Format> = try std.json.decode<Format>(t)
+    if f is .Some(x) { x.version ?? 0 } else { fail wrong("Could not read the format of $path") }
+}
+
+/// Copies what a server upgrades in place. Afterwards `restore` below it holds a second copy that only has to be moved,
+/// so that putting it back needs no room.
+pub fn snapshot_data(data: str, snapshot: str) needs { Host, std.sys.Fs, std.sys.Clock } fails { Wrong } {
+    try {
+        make_folder(snapshot)?
+        if is_file("$data/$DATABASE") { copy_database("$data/$DATABASE", "$snapshot/$DATABASE")?; let _ = schema_of("$snapshot/$DATABASE")? }
+        if is_file("$data/$IDENTITIES") { copy_safely("$data/$IDENTITIES", "$snapshot/$IDENTITIES", "Could not copy $IDENTITIES")? }
+        make_folder("$snapshot/restore")?
+        for name in [DATABASE, IDENTITIES] { if is_file("$snapshot/$name") { copy_safely("$snapshot/$name", "$snapshot/restore/$name", "Could not prepare $name for rollback")? } }
+        for f in ["$snapshot/restore", snapshot.clone(), std.path.parent(snapshot) ?? "/", std.path.parent(std.path.parent(snapshot) ?? "/") ?? "/", data.clone()] { settle(f) }
+    } catch { Wrong { why } => { let _ = try std.sys.Fs.remove_tree(snapshot); fail Wrong { why } } }
+}
+
+/// Whether the new version has changed the data so that the old one cannot read it. When only the new state cannot be
+/// told, it has.
+pub fn was_upgraded(data: str, snapshot: str) -> bool needs { std.sys.Fs } {
+    if is_file("$snapshot/$DATABASE") { if raised(try schema_of("$snapshot/$DATABASE"), try schema_of("$data/$DATABASE")) { return true } }
+    if is_file("$snapshot/$IDENTITIES") { if raised(try identities_of("$snapshot/$IDENTITIES"), try identities_of("$data/$IDENTITIES")) { return true } }
+    false
+}
+priv fn raised(before: Result<i64, Wrong>, after: Result<i64, Wrong>) -> bool { match before { .Err(_) => false, .Ok(b) => match after { .Err(_) => true, .Ok(a) => a > b } } }
+
+/// Keeps the data as the failed version left it, for repair by hand. Cut short, it goes on where it stopped.
+priv fn keep_failed(data: str, backup: str) -> str needs { std.sys.Fs } fails { Wrong } {
+    let kept = "$backup/$FAILED_DATA"
+    if is_folder(kept) { return kept }
+    let part = "$backup/$FAILED_PART"
+    make_folder(part)?
+    for name in [DATABASE.clone(), IDENTITIES.clone(), "$DATABASE-wal", "$DATABASE-shm"] {
+        let (live, copy) = ("$data/$name", "$part/$name")
+        if !is_there(live) || is_there(copy) { continue }
+        // A second name for the same file, so there is never a moment without the data in its place.
+        if name == DATABASE || name == IDENTITIES { if (try std.sys.Fs.link_os(std.path.OsPath.from_str(live), std.path.OsPath.from_str(copy))).is_ok() { continue } }
+        if (try std.sys.Fs.rename(live, copy)) is .Err(e) { fail wrong("Could not keep $live in $part: ${error_words(e.kind)}") }
+    }
+    settle(part)
+    settle(data)
+    if (try std.sys.Fs.rename(part, kept)) is .Err(e) { fail wrong("Could not finish keeping the failed build's data: ${error_words(e.kind)}") }
+    settle(backup)
+    kept
+}
+
+/// Puts the copy back, after keeping what is there.
+pub fn roll_back_data(root: str, data: str, backup: str) needs { Host, std.sys.Fs, std.sys.Env } fails { Wrong } {
+    let mark = "$backup/$MUST_RESTORE"
+    let kept: str = if is_file(mark) { "left the failed build's data as an earlier rollback kept it" } else {
+        let k = match (try keep_failed(data, backup)) { .Ok(p) => "kept the failed build's data in $p", .Err(e) => "could not keep the failed build's data: ${e.why}" }
+        if (try std.sys.Fs.rename("$backup/$MAY_RESTORE", mark)).is_err() {
+            if (try std.sys.Fs.write_atomic(mark, "")) is .Err(e) { append_log(root, "could not record the data restore (${error_words(e.kind)}); restoring anyway") }
+        }
+        settle(backup)
+        k
+    }
+    restore_data(data, "$backup/data")?
+    append_log(root, "the failed update had upgraded the data; restored the copy taken before it and $kept")
+}
+
+priv fn restore_data(data: str, snapshot: str) needs { Host, std.sys.Fs } fails { Wrong } {
+    let names: Vec<str> = [n.clone() for n in [DATABASE, IDENTITIES] if is_file("$snapshot/$n")]
+    let (from, copied): (Vec<str>, Vec<str>) = ([], [])
+    let r = try {
+        // Everything is ready before anything is replaced.
+        for name in names {
+            if is_file("$snapshot/restore/$name") { from.push("$snapshot/restore/$name"); continue }
+            let copy = "$data/$name.restoring"
+            copied.push(copy.clone())
+            copy_safely("$snapshot/$name", copy, "Could not copy back $name")?
+            from.push(copy)
+        }
+        for i in 0..names.len() {
+            // A log beside another database would be read into it.
+            if names[i] == DATABASE { for end in ["-wal", "-shm"] { drop_path("$data/$DATABASE$end")? } }
+            move_path(from[i], "$data/${names[i]}")?
+        }
+    }
+    if r is .Err(_) { for c in copied { let _ = try std.sys.Fs.remove(c) } }
+    settle(data)
+    if r is .Err(e) { fail wrong(e.why) }
+}

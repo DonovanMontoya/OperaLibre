@@ -1,0 +1,524 @@
+/// What the shelf shows and in which order: search, filters, sorting, grouping and how dense its rows are.
+///
+/// The browser knows how people of its language order texts, so it is asked once for the place of each title, author or
+/// group, and everything after that is comparing numbers. The order of the whole library is kept, and a search only walks it.
+namespace app
+
+const SORT_MODE: str = "operalibre.sortMode"
+const VIEW_MODE: str = "operalibre.viewMode"
+const WIDE_VIEW_MODE: str = "operalibre.viewMode.expanded"
+/// The place of a book that has nothing to be sorted by: after all others.
+const NOWHERE: u32 = 4294967295
+
+@derive(Copy, Eq)
+enum Sort { Title, Author, Series, Tag, Genre, Progress, Account, Duration, Added }
+const SORTS: [Sort; 9] = [.Title, .Author, .Series, .Tag, .Genre, .Progress, .Account, .Duration, .Added]
+fn Sort.word(s: Sort) -> str { match s { .Title => "title", .Author => "author", .Series => "series", .Tag => "tag", .Genre => "genre", .Progress => "progress", .Account => "account", .Duration => "duration", .Added => "added" } }
+fn Sort.label(s: Sort) -> str { match s { .Title => "Title", .Author => "Author", .Series => "Series", .Tag => "Tag", .Genre => "Genre", .Progress => "Progress", .Account => "Account", .Duration => "Length", .Added => "Newest" } }
+fn Sort.fits(s: Sort, x: Source) -> bool { rules.can_sort_by(x.word(), s.word()) }
+priv fn sort_named(w: str) -> Option<Sort> { for s in SORTS { if s.word() == w { return .Some(s) } }; .None }
+/// Whether books that share this stand together under a heading.
+fn Sort.groups(s: Sort) -> bool { s is .Series | .Tag | .Genre | .Progress }
+fn Sort.caption(s: Sort) -> str { match s { .Series => "Series", .Tag => "Tag", .Genre => "Genre", _ => "Progress" } }
+
+@derive(Copy, Eq)
+enum ShelfView { List, Compact, Grid }
+const VIEWS: [ShelfView; 3] = [.List, .Compact, .Grid]
+fn ShelfView.word(x: ShelfView) -> str { match x { .List => "list", .Compact => "compact", .Grid => "grid" } }
+fn ShelfView.label(x: ShelfView) -> str { match x { .List => "List view", .Compact => "Compact view", .Grid => "Grid view" } }
+fn view_named(w: str) -> Option<ShelfView> { for x in VIEWS { if x.word() == w { return .Some(x) } }; .None }
+
+@derive(Copy, Eq)
+enum StatusFilter { All, Reading, NotStarted, Finished }
+const STATUSES: [StatusFilter; 4] = [.All, .Reading, .NotStarted, .Finished]
+fn StatusFilter.label(x: StatusFilter) -> str { match x { .All => "All", .Reading => "Reading", .NotStarted => "Not started", .Finished => "Finished" } }
+const READINGS: [rules.ReadingFilter; 2] = [.Ebook, .FollowAlong]
+fn reading_label(x: rules.ReadingFilter) -> str { if x == rules.ReadingFilter.Ebook { "Ebook only" } else { "Follow along" } }
+
+/// Genres or tags to choose from.
+struct Facet {
+    options: Vec<rules.Facet> = []
+    chosen: Vec<str> = []
+    /// For every book, which of the options it has.
+    of_book: Vec<Vec<u32>> = []
+    /// The options in the order they are shown: the most used first.
+    order: Vec<u32> = []
+    query: str = ""
+    expanded: bool = false
+    counted: bool = false
+}
+fn Facet.label_of(f: Facet, i: u64) -> str { for o in f.options { if o.key == f.chosen[i] { return o.label.clone() } }; f.chosen[i].clone() }
+
+/// Books that stand together: these of the shown ones.
+struct Run { label: str = "", named: bool = false, folded: bool = false, from: u64, to: u64 }
+
+/// A page of a long list. Only those near the window hold their rows.
+@derive(Copy)
+struct Leaf { count: u64, near: bool = false, focused: bool = false, height: f64 = 0.0 }
+
+struct Shelf {
+    sort: Sort = .Title
+    reversed: bool = false
+    view: ShelfView = .List
+    wide_view: ShelfView = .Grid
+    query: str = ""
+    status: StatusFilter = .All
+    device_only: bool = false
+    reading: rules.ReadingFilter = .All
+    genres: Facet = Facet {}
+    tags: Facet = Facet {}
+    filters_open: bool = false
+    /// The folded groups of every way to group, as they are kept.
+    folded: Vec<rules.Folded> = []
+    /// Whether books that have a map of their text can be followed while they are heard.
+    follows: bool = false
+    follow_etag: str = ""
+    follow_asked: f64 = 0.0
+
+    /// What each book is searched by, in small letters.
+    hay: Vec<str> = []
+    /// It is made in a quiet moment, so that the first key pressed need not wait for it.
+    preparing: bool = false
+    /// Places of the books by title, by author, by what groups them and within that.
+    by_title: Vec<u32> = []
+    by_author: Vec<u32> = []
+    by_label: Vec<u32> = []
+    by_position: Vec<u32> = []
+    labels: Vec<str> = []
+    /// Books without a series, tag or genre, which come last under a heading of their own.
+    nameless: Vec<bool> = []
+    /// Letters for the headings of a lettered shelf, and for which sort they are.
+    letters: Vec<str> = []
+    letters_for: Sort = .Account
+    labels_for: str = ""
+    /// The places of the folded headings among the labels.
+    folds: Vec<u32> = []
+    /// All books in order, and what that order was made for.
+    sorted: Vec<u64> = []
+    sorted_for: str = ""
+    /// Something changed, and the browser is still to say where the texts belong.
+    stale: bool = false
+    waiting: bool = false
+
+    visible: Vec<u64> = []
+    runs: Vec<Run> = []
+    status_counts: [u64; 4] = [0, 0, 0, 0]
+    reading_counts: [u64; 2] = [0, 0]
+    device_count: u64 = 0
+
+    /// See `settle_look`.
+    look: u64 = 0
+    leaves: Vec<Leaf> = []
+    leaves_for: str = ""
+    row_height: str = ""
+    follow: u32 = 0
+    follow_rows: u64 = 0
+    /// Once the first screens have been shown, the shelf is always drawn whole.
+    drawn: bool = false
+    staging: bool = false
+    in_view: Vec<str> = []
+    jumped: str = ""
+}
+
+@derive(Copy)
+enum ShelfMsg {
+    Sort, Reverse, View(ShelfView), Search, ClearSearch(bool), Filters, CloseFilters, ClearFilters
+    Status(StatusFilter), DeviceOnly, Reading(rules.ReadingFilter), Facet(rules.FacetGroup, u32), Drop(rules.FacetGroup, u32), FacetSearch(rules.FacetGroup), FacetMore(rules.FacetGroup)
+    Fold(u32), UnfoldAll, Pick(u32), Alignment
+    Prepare, Titles, Authors, Labels, Positions, Letters, GenreOrder, TagOrder
+    Near(u32), FirstLeaf, LeafFocus(u32), LeafBlur(u32), LeafOpen(u32), End, Painted, InView(u32), Scrub, Lift, Jump(u32)
+}
+
+fn Shelf.searching(s: Shelf) -> bool { rules.trim(s.query).len() > 0 }
+fn Shelf.active(s: Shelf) -> u64 { (if s.status == StatusFilter.All { 0 } else { 1 }) + (if s.device_only { 1 } else { 0 }) + (if s.reading == rules.ReadingFilter.All { 0 } else { 1 }) + s.genres.chosen.len() + s.tags.chosen.len() }
+fn Shelf.any_folded(s: Shelf) -> bool { s.folded_now().len() > 0 }
+priv fn Shelf.folded_now(s: Shelf) -> Vec<str> { for f in s.folded { if f.sort == s.sort.word() { return f.labels.clone() } }; [] }
+fn App.shown_view(a: App) -> ShelfView { if a.purchases.source != Source.Local { a.purchases.view } else if a.expanded() { a.shelf.wide_view } else { a.shelf.view } }
+/// Titles or authors under their letters, where the library has the window.
+fn App.lettered(a: App) -> bool { (a.expanded() && a.shelf.sort is .Title | .Author) || (a.env.is_native() && a.shelf.sort == Sort.Title && a.phone_lettered()) }
+/// The iPad's whole shelf in rows, and the covers on an open phone.
+priv fn App.phone_lettered(a: App) -> bool { if a.phone.fold.posture != "closed" && a.phone.fold.axis == "vertical" { a.shown_view() == ShelfView.Grid } else { a.is_ipad() && a.phone.layout == Layout.Library && a.shown_view() != ShelfView.Grid && !a.shelf.searching() } }
+/// An upright iPad draws the covers of its narrow shelf as rows, and its buttons say so.
+fn App.toggled_view(a: App) -> ShelfView { let x = a.shown_view(); if x == ShelfView.Grid && a.is_ipad() && !a.is_landscape() && a.phone.layout != Layout.Library { .List } else { x } }
+
+fn App.order_words(a: App) -> str {
+    let r = a.shelf.reversed
+    match a.shelf.sort {
+        .Duration => if r { "Shortest first" } else { "Longest first" }
+        .Added => if r { "Oldest first" } else { "Newest first" }
+        .Progress => if r { "Finished first" } else { "In progress first" }
+        .Tag | .Series => if r { "Reverse book order" } else { "Book order" }
+        _ => if r { "Z–A" } else { "A–Z" }
+    }
+}
+
+fn App.read_sort(mut a: App) {
+    let x = a.purchases.source
+    let kept = sort_named(a.stored("$SORT_MODE.${x.word()}") ?? "") ?? Sort.Title
+    a.shelf.sort = if kept.fits(x) { kept } else { .Title }
+    a.shelf.reversed = a.stored("operalibre.sortReversed.${x.word()}") == Option<str>.Some("true")
+}
+
+/// There was one choice for all sources once. It becomes the choice of each that knows it and has none of its own.
+priv fn App.share_old_sort(mut a: App, mut p: dom.Page<Msg>) {
+    let .Some(w) = a.stored(SORT_MODE) else { return }
+    if sort_named(w) is .Some(s) { for x in [Source.Local, Source.Audible, Source.Libro, Source.All] { let k = "$SORT_MODE.${x.word()}"; if s.fits(x) && a.stored(k) is .None { a.keep(mut p, k, w) } } }
+    a.forget(mut p, SORT_MODE)
+}
+
+fn App.open_shelf(mut a: App, mut p: dom.Page<Msg>) {
+    a.share_old_sort(mut p)
+    a.read_sort()
+    a.shelf.view = view_named(a.stored(VIEW_MODE) ?? "") ?? ShelfView.List
+    a.shelf.wide_view = view_named(a.stored(WIDE_VIEW_MODE) ?? "") ?? ShelfView.Grid
+    a.shelf.folded = rules.read_folded(a.stored(rules.FOLDED_KEY))
+    a.shelf.follows = a.stored("operalibre.alignmentEnabled.${a.server_key()}") == Option<str>.Some("1")
+}
+
+fn App.look_at_alignment(mut a: App, mut p: dom.Page<Msg>, gap: f64) {
+    if a.is_demo() { a.shelf.follows = true; return }
+    if a.now - a.shelf.follow_asked < gap { return }
+    a.shelf.follow_asked = a.now
+    let etag = a.shelf.follow_etag.clone()
+    let _ = a.ask_again(mut p, "/api/alignment/status", etag, "", .Shelf(.Alignment))
+}
+
+/// The books are other ones, so all that was worked out about them is void.
+fn App.shelf_books_changed(mut a: App, mut _p: dom.Page<Msg>) {
+    a.shelf.hay = []
+    a.shelf.preparing = false
+    a.shelf.by_title = []
+    a.shelf.by_author = []
+    a.shelf.labels_for = ""
+    a.shelf.letters_for = .Account
+    a.shelf.sorted_for = ""
+    a.shelf.genres.counted = false
+    a.shelf.tags.counted = false
+    a.arrange_shelf()
+}
+fn App.arrange_shelf(mut a: App) { a.shelf.stale = true }
+
+priv fn App.keep_folds(mut a: App, mut p: dom.Page<Msg>) { let s = rules.write_folded(a.shelf.folded); a.keep(mut p, rules.FOLDED_KEY, s) }
+
+fn App.at_shelf(mut a: App, mut p: dom.Page<Msg>, m: ShelfMsg, h: dom.Heard) {
+    let source = a.purchases.source
+    match m {
+        .Sort => { if sort_named(h.text) is .Some(s) { a.shelf.sort = s; a.keep(mut p, "$SORT_MODE.${source.word()}", s.word()) } }
+        .Reverse => { a.shelf.reversed = !a.shelf.reversed; a.keep(mut p, "operalibre.sortReversed.${source.word()}", yes_no(a.shelf.reversed)) }
+        .View(x) => {
+            if source != Source.Local { a.purchases.view = x; a.keep(mut p, PURCHASE_VIEW, x.word()) } else if a.expanded() { a.shelf.wide_view = x; a.keep(mut p, WIDE_VIEW_MODE, x.word()) } else { a.shelf.view = x; a.keep(mut p, VIEW_MODE, x.word()) }
+            // The same books in the same order; only how much of them is held at once differs.
+            if !a.shelf.stale && !a.shelf.waiting && !a.env.is_native() { a.make_leaves(); return }
+        }
+        .Search => { a.shelf.query = h.text.clone(); if a.shelf.searching() { a.queue.notice = "" } }
+        .ClearSearch(stay) => { a.shelf.query = ""; if stay { let _ = p.ask("focus", "{\"on\":\".library-search input\",\"move\":true}", .None) } }
+        .Status(x) => a.shelf.status = x
+        .DeviceOnly => a.shelf.device_only = !a.shelf.device_only
+        .Reading(x) => a.shelf.reading = if a.shelf.reading == x { .All } else { x }
+        .Fold(i) => { let at = a.shelf.visible[a.shelf.runs[i.to_u64()].from]; a.fold(at); a.keep_folds(mut p) }
+        .UnfoldAll => { rules.unfold_all(mut a.shelf.folded, a.shelf.sort.word()); a.shelf.folds = []; a.keep_folds(mut p) }
+        .Pick(i) => { a.select_book(mut p, i.to_u64()); return }
+        .Alignment => {
+            if h.status != 200 { return }
+            let .Some(on) = flag_in(h.text, "enabled") else { return }
+            a.shelf.follow_etag = h.tag.clone()
+            a.shelf.follows = on
+            let key = "operalibre.alignmentEnabled.${a.server_key()}"
+            a.keep(mut p, key, if on { "1" } else { "0" })
+        }
+        .Prepare => { a.make_hay(); return }
+        .Titles => { a.shelf.by_title = numbers(h.text); a.shelf.waiting = false }
+        .Authors => { a.shelf.by_author = numbers(h.text); a.shelf.waiting = false }
+        .Labels => a.got_labels(h.text)
+        .Positions => { let n = numbers(h.text); for i in 0..n.len() { if a.shelf.by_position[i] != NOWHERE { a.shelf.by_position[i] = n[i] } }; a.shelf.waiting = false }
+        .Letters => a.got_letters(h.text)
+        _ => { a.at_rows(mut p, m, h); return }
+    }
+    a.arrange_shelf()
+}
+
+/// The panel of filters, which comes soon after the first screen.
+fn App.at_filters(mut a: App, mut p: dom.Page<Msg>, m: ShelfMsg, h: dom.Heard) {
+    match m {
+        .Filters => { a.shelf.filters_open = !a.shelf.filters_open; if !a.shelf.filters_open { a.forget_facet_search() } }
+        .CloseFilters => { a.shelf.filters_open = false; a.forget_facet_search(); let _ = p.ask("focus", "{\"on\":\".library-filter-toggle\",\"move\":true}", .None) }
+        .ClearFilters => { a.shelf.status = .All; a.shelf.device_only = false; a.shelf.reading = .All; a.shelf.genres.chosen = []; a.shelf.tags.chosen = [] }
+        .Facet(g, i) => { if g == rules.FacetGroup.Genres { let k = a.shelf.genres.options[i.to_u64()].key.clone(); rules.toggle_facet(mut a.shelf.genres.chosen, k) } else { let k = a.shelf.tags.options[i.to_u64()].key.clone(); rules.toggle_facet(mut a.shelf.tags.chosen, k) } }
+        .Drop(g, i) => { if g == rules.FacetGroup.Genres { let k = a.shelf.genres.chosen[i.to_u64()].clone(); rules.toggle_facet(mut a.shelf.genres.chosen, k) } else { let k = a.shelf.tags.chosen[i.to_u64()].clone(); rules.toggle_facet(mut a.shelf.tags.chosen, k) } }
+        .FacetSearch(g) => { if g == rules.FacetGroup.Genres { a.shelf.genres.query = h.text.clone() } else { a.shelf.tags.query = h.text.clone() }; return }
+        .FacetMore(g) => { if g == rules.FacetGroup.Genres { a.shelf.genres.expanded = !a.shelf.genres.expanded } else { a.shelf.tags.expanded = !a.shelf.tags.expanded }; return }
+        .GenreOrder => { order_choices(mut a.shelf.genres, numbers(h.text)); a.shelf.waiting = false }
+        .TagOrder => { order_choices(mut a.shelf.tags, numbers(h.text)); a.shelf.waiting = false }
+        _ => ()
+    }
+    a.arrange_shelf()
+}
+@inline(never)
+fn App.gather_choices(mut a: App, mut p: dom.Page<Msg>, genres: bool) { if genres { a.gather_genres(mut p) } else { a.gather_tags(mut p) } }
+priv fn App.gather_genres(mut a: App, mut p: dom.Page<Msg>) { gather(mut a.shelf.genres, a.library.books, .Genres); let t: Vec<str> = [o.label.clone() for o in a.shelf.genres.options]; a.rank(mut p, t, "", .GenreOrder) }
+priv fn App.gather_tags(mut a: App, mut p: dom.Page<Msg>) { gather(mut a.shelf.tags, a.library.books, .Tags); let t: Vec<str> = [o.label.clone() for o in a.shelf.tags.options]; a.rank(mut p, t, "", .TagOrder) }
+
+/// The panel starts afresh each time it opens.
+priv fn App.forget_facet_search(mut a: App) { a.shelf.genres.query = ""; a.shelf.genres.expanded = false; a.shelf.tags.query = ""; a.shelf.tags.expanded = false }
+
+priv fn numbers(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let (n, any): (u32, bool) = (0, false)
+    for i in 0..s.len() { let b = s.byte(i); if b >= '0' && b <= '9' { n = n * 10 + (b - '0').to_u32(); any = true } else { if any { out.push(n) }; n = 0; any = false } }
+    if any { out.push(n) }
+    out
+}
+
+/// Asks where these texts belong. `how` says what counts: by numbers in them, and without accents and capitals.
+priv fn App.rank(mut a: App, mut p: dom.Page<Msg>, texts: Vec<str>, how: str, then: ShelfMsg) {
+    a.shelf.waiting = true
+    let _ = p.ask("rank", "{\"texts\":${quoted_all(texts)}$how}", .Some(.Shelf(then)))
+}
+const LOOSE: str = ",\"numeric\":true,\"sensitivity\":\"base\""
+
+/// Works out again what is shown, asking for places first where they are missing. Runs after everything that happens.
+fn App.settle_shelf(mut a: App, mut p: dom.Page<Msg>) {
+    if a.shelf.stale && !a.shelf.waiting { a.arrange(mut p) }
+    a.settle_rows(mut p)
+}
+
+priv fn App.arrange(mut a: App, mut p: dom.Page<Msg>) {
+    let n = a.library.books.len()
+    let sort = a.shelf.sort
+    if n > 0 {
+        if a.shelf.by_title.len() != n { let t: Vec<str> = [b.title.clone() for b in a.library.books]; a.rank(mut p, t, "", .Titles); return }
+        if sort == Sort.Author && a.shelf.by_author.len() != n { let t: Vec<str> = [b.author.clone() ?? "" for b in a.library.books]; a.rank(mut p, t, "", .Authors); return }
+        if sort.groups() && a.shelf.labels_for != a.label_name() { a.ask_labels(mut p); return }
+        if sort is .Series | .Tag && a.shelf.by_position.len() != n { a.ask_positions(mut p); return }
+        if a.lettered() && a.shelf.letters_for != sort { a.make_letters(mut p); if a.shelf.waiting { return } }
+        // Nothing can be chosen, and the panel cannot be open, before what draws it is here.
+        let both = a.shelf.filters_open
+        if (both || a.shelf.genres.chosen.len() > 0) && !a.shelf.genres.counted { a.gather_choices(mut p, true); return }
+        if (both || a.shelf.tags.chosen.len() > 0) && !a.shelf.tags.counted { a.gather_choices(mut p, false); return }
+    }
+    a.shelf.stale = false
+    a.arrange_queue()
+    a.sort_books()
+    a.filter_books()
+    a.make_runs()
+    a.make_leaves()
+    if n > 0 && !a.shelf.preparing { a.shelf.preparing = true; let _ = p.ask("after", "{\"ms\":400}", .Some(.Shelf(.Prepare))) }
+}
+
+/// What the labels at hand are for. Tags depend on the ones chosen: a book stands under the first of those it has.
+fn App.label_name(a: App) -> str { if a.shelf.sort == Sort.Tag { "tag:${quoted_all(a.shelf.tags.chosen)}" } else { a.shelf.sort.word() } }
+
+/// The tag a book stands under when sorted by tags.
+fn App.sort_tag(a: App, b: rules.Book) -> Option<rules.BookTag> { b.shelf_tag(a.shelf.tags.chosen) }
+
+priv fn App.ask_labels(mut a: App, mut p: dom.Page<Msg>) {
+    let (nameless, texts): (Vec<bool>, Vec<str>) = ([], [])
+    for b in a.library.books {
+        let own = match a.shelf.sort { .Series => rules.trim(b.metadata.series ?? "").len() > 0, .Tag => if a.sort_tag(b) is .Some(t) { rules.trim(t.name).len() > 0 } else { false }, .Genre => b.genres.len() > 0 && rules.trim(b.genres[0]).len() > 0, _ => true }
+        texts.push(b.group_label(a.shelf.sort.word(), a.shelf.tags.chosen) ?? "")
+        nameless.push(!own)
+    }
+    a.shelf.labels = texts.clone()
+    a.shelf.nameless = nameless
+    a.shelf.by_position = []
+    a.shelf.labels_for = a.label_name()
+    for f in a.shelf.folded_now() { texts.push(rules.trim(f).to_owned()) }
+    a.rank(mut p, texts, LOOSE, .Labels)
+}
+
+priv fn App.got_labels(mut a: App, s: str) {
+    let all = numbers(s)
+    let n = a.library.books.len()
+    a.shelf.folds = [all[i] for i in std.num.min(n, all.len())..all.len()]
+    all.truncate(n)
+    a.shelf.by_label = move all
+    a.shelf.waiting = false
+}
+
+priv fn App.ask_positions(mut a: App, mut p: dom.Page<Msg>) {
+    let texts: Vec<str> = []
+    let places: Vec<u32> = []
+    for b in a.library.books {
+        let s: str = if a.shelf.sort == Sort.Series { b.metadata.series_position.clone() ?? "" } else if a.sort_tag(b) is .Some(t) { t.position.clone() ?? "" } else { "" }
+        let t = rules.trim(s).to_owned()
+        places.push(if t.len() == 0 { NOWHERE } else { 0 })
+        texts.push(t)
+    }
+    a.shelf.by_position = places
+    a.rank(mut p, texts, LOOSE, .Positions)
+}
+
+const ALPHABET: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+/// The letter each book stands under. One with an accent joins the plain one where this language sorts them together.
+priv fn App.make_letters(mut a: App, mut p: dom.Page<Msg>) {
+    let letters: Vec<str> = []
+    let others: Vec<str> = []
+    for b in a.library.books {
+        let s = rules.trim(if a.shelf.sort == Sort.Author { b.author.clone() ?? "" } else { b.title.clone() }).to_owned()
+        let l = rules.title_initial(s)
+        // Which plain letter one with an accent joins differs from language to language, so the browser says.
+        if l != "#" && s.byte(0) >= 128 {
+            let up = rules.upper(s[0u64..std.text.decode_char(s, 0).len].clone())
+            l = up[0u64..std.text.decode_char(up, 0).len].clone()
+            if l.len() > 1 && !others.contains(l) { others.push(l.clone()) }
+        }
+        letters.push(l)
+    }
+    a.shelf.letters = letters
+    a.shelf.letters_for = a.shelf.sort
+    if others.len() == 0 { return }
+    let texts: Vec<str> = [ALPHABET[i..i + 1].clone() for i in 0..26u64]
+    for o in others { texts.push(o.clone()) }
+    a.rank(mut p, texts, ",\"sensitivity\":\"base\"", .Letters)
+}
+
+priv fn App.got_letters(mut a: App, s: str) {
+    a.shelf.waiting = false
+    let n = numbers(s)
+    let next: u64 = 26
+    let to: Map<str, str> = Map.new()
+    for i in 0..a.shelf.letters.len() {
+        let l = a.shelf.letters[i].clone()
+        if l.len() < 2 || to.get_cloned(l) is .Some { continue }
+        if next >= n.len() { break }
+        let as_what = l.clone()
+        for k in 0..26u64 { if n[k] == n[next] { as_what = ALPHABET[k..k + 1].clone(); break } }
+        to.insert(l, as_what)
+        next += 1
+    }
+    for i in 0..a.shelf.letters.len() { if to.get_cloned(a.shelf.letters[i]) is .Some(x) { a.shelf.letters[i] = x } }
+}
+
+/// Collects the choices there are. The first spelling met is the one shown.
+priv fn gather(mut f: Facet, books: Vec<rules.Book>, group: rules.FacetGroup) {
+    f.options = []
+    f.of_book = []
+    let known = rules.Names.new()
+    for b in books {
+        let mine: Vec<u32> = []
+        for x in b.facets(group) {
+            let (at, new) = known.add(x.key)
+            if new { f.options.push(x.clone()) } else { f.options[at].count += 1 }
+            mine.push(at.to_u32())
+        }
+        f.of_book.push(mine)
+    }
+    f.counted = true
+}
+
+/// The most used first, and by name among those used as often. They stay in this order while their counts change.
+priv fn order_choices(mut f: Facet, places: Vec<u32>) {
+    let n = f.options.len()
+    let order: Vec<u64> = [i for i in 0..n]
+    let counts: Vec<u64> = [o.count for o in f.options]
+    order.sort_by { x, y => if counts[x] != counts[y] { counts[y].cmp(counts[x]) } else if places[x] != places[y] { places[x].cmp(places[y]) } else { x.cmp(y) } }
+    let to: Vec<u32> = [0 for _ in 0..n]
+    for i in 0..n { to[order[i]] = i.to_u32() }
+    let sorted: Vec<rules.Facet> = [f.options[i].clone() for i in order]
+    f.options = sorted
+    for b in 0..f.of_book.len() { for k in 0..f.of_book[b].len() { f.of_book[b][k] = to[f.of_book[b][k].to_u64()] } }
+}
+
+/// The whole library in order. Kept until the books or the order change, so a search need not sort.
+priv fn App.sort_books(mut a: App) {
+    let name = "${a.label_name()}:${a.shelf.reversed}"
+    if a.shelf.sorted_for == name && a.shelf.sorted.len() == a.library.books.len() { return }
+    let n = a.library.books.len()
+    // Three keys and the place in the library, which settles what is equal, as a stable sort does.
+    let keys: Vec<(f64, u32, u32, u32)> = []
+    for i in 0..n {
+        let t = a.shelf.by_title[i]
+        let b = a.library.books[i]
+        let at = i.to_u32()
+        keys.push(match a.shelf.sort {
+            .Author => (a.shelf.by_author[i].to_f64(), t, 0u32, at)
+            .Series | .Tag => (if a.shelf.nameless[i] { INFINITE } else { a.shelf.by_label[i].to_f64() }, a.shelf.by_position[i], t, at)
+            .Genre => (if a.shelf.nameless[i] { INFINITE } else { a.shelf.by_label[i].to_f64() }, t, 0u32, at)
+            .Progress => (b.reading_status().rank().to_f64(), t, 0u32, at)
+            .Duration => (0.0 - (b.duration_seconds ?? 0.0), 0u32, 0u32, at)
+            .Added => { let d = rules.parse_date(b.added_at, a.env.tz_offset_minutes.to_f64()); (if d.is_finite() { 0.0 - d } else { 0.0 }, t, 0u32, at) }
+            _ => (0.0, t, 0u32, at)
+        })
+    }
+    keys.sort_by { x, y => if x.0 < y.0 { Ordering.Less } else if x.0 > y.0 { Ordering.Greater } else if x.1 != y.1 { x.1.cmp(y.1) } else if x.2 != y.2 { x.2.cmp(y.2) } else { x.3.cmp(y.3) } }
+    let r = a.shelf.reversed
+    a.shelf.sorted = [keys[if r { n - 1 - i } else { i }].3.to_u64() for i in 0..n]
+    a.shelf.sorted_for = name
+}
+
+fn App.reading_of(a: App, b: rules.Book) -> rules.ReadingFilter { b.reading_kind(a.shelf.follows) ?? rules.ReadingFilter.All }
+
+priv fn has_one(f: Facet, book: u64) -> bool {
+    if f.chosen.len() == 0 { return true }
+    for i in f.of_book[book] { if f.chosen.contains(f.options[i.to_u64()].key) { return true } }
+    false
+}
+
+priv fn App.make_hay(mut a: App) { if a.shelf.hay.len() != a.library.books.len() { a.shelf.hay = [b.search_text() for b in a.library.books] } }
+
+/// Tries every book against each filter by itself, so that a group is counted over what the others let through.
+priv fn App.filter_books(mut a: App) {
+    let words = rules.search_words(a.shelf.query)
+    let n = a.library.books.len()
+    if words.len() > 0 { a.make_hay() }
+    let open = a.shelf.filters_open
+    if open { for i in 0..a.shelf.genres.options.len() { a.shelf.genres.options[i].count = 0 }; for i in 0..a.shelf.tags.options.len() { a.shelf.tags.options[i].count = 0 } }
+    a.shelf.status_counts = [0, 0, 0, 0]
+    a.shelf.reading_counts = [0, 0]
+    a.shelf.device_count = 0
+    let visible: Vec<u64> = []
+    for i in a.shelf.sorted {
+        if words.len() > 0 && !rules.matches_search(a.shelf.hay[i], words) { continue }
+        let is: u64 = match a.library.books[i].reading_status() { .InProgress => 1, .NotStarted => 2, .Finished => 3 }
+        let status = a.shelf.status == StatusFilter.All || STATUSES[is] == a.shelf.status
+        let kept = a.env.is_native() && (a.is_demo() || a.phone.files.whole.get_cloned(a.library.books[i].id) is .Some)
+        let device = !a.shelf.device_only || kept
+        let kind = if open || a.shelf.reading != rules.ReadingFilter.All { a.reading_of(a.library.books[i]) } else { rules.ReadingFilter.All }
+        let reading = a.shelf.reading == rules.ReadingFilter.All || kind == a.shelf.reading
+        let (genres, tags) = (has_one(a.shelf.genres, i), has_one(a.shelf.tags, i))
+        if genres && tags && device && reading { a.shelf.status_counts[0] += 1; a.shelf.status_counts[is] += 1; if status { visible.push(i) } }
+        if !open { continue }
+        if status && genres && tags && reading && kept { a.shelf.device_count += 1 }
+        if status && tags && device && reading { for k in a.shelf.genres.of_book[i] { a.shelf.genres.options[k.to_u64()].count += 1 } }
+        if status && genres && device && reading { for k in a.shelf.tags.of_book[i] { a.shelf.tags.options[k.to_u64()].count += 1 } }
+        if status && genres && tags && device { if kind == rules.ReadingFilter.Ebook { a.shelf.reading_counts[0] += 1 } else if kind == rules.ReadingFilter.FollowAlong { a.shelf.reading_counts[1] += 1 } }
+    }
+    a.shelf.visible = move visible
+}
+
+/// Puts together what stands under one heading.
+priv fn App.make_runs(mut a: App) {
+    let runs: Vec<Run> = []
+    let lettered = a.lettered()
+    let grouped = a.shelf.sort.groups()
+    let searching = a.shelf.searching()
+    let before = NOWHERE
+    for k in 0..a.shelf.visible.len() {
+        let i = a.shelf.visible[k]
+        if lettered {
+            let l = a.shelf.letters[i]
+            if runs.len() > 0 && runs[runs.len() - 1].label == l { runs[runs.len() - 1].to = k + 1 } else { runs.push(Run { label: l.clone(), named: true, from: k, to: k + 1 }) }
+        } else if grouped {
+            let place = a.shelf.by_label[i]
+            if runs.len() > 0 && place == before { runs[runs.len() - 1].to = k + 1 } else {
+                // A search opens what is folded: a match behind a heading would look like none.
+                runs.push(Run { label: a.shelf.labels[i].clone(), named: true, folded: !searching && a.shelf.folds.contains(place), from: k, to: k + 1 })
+            }
+            before = place
+        } else { runs.push(Run { from: k, to: k + 1 }) }
+    }
+    a.shelf.runs = move runs
+}
+
+/// Folds the group this book stands in, or opens it. Headings are the same when the browser puts them in the same place.
+priv fn App.fold(mut a: App, book: u64) {
+    let place = a.shelf.by_label[book]
+    let kept = a.shelf.folded_now()
+    let (left, places): (Vec<str>, Vec<u32>) = ([], [])
+    for k in 0..kept.len() { if a.shelf.folds[k] != place { left.push(kept[k].clone()); places.push(a.shelf.folds[k]) } }
+    if left.len() == kept.len() { left.push(a.shelf.labels[book].clone()); places.push(place) }
+    a.shelf.folds = places
+    for k in 0..a.shelf.folded.len() { if a.shelf.folded[k].sort == a.shelf.sort.word() { if left.len() > 0 { a.shelf.folded[k].labels = left; return }; break } }
+    if left.len() == 0 { rules.unfold_all(mut a.shelf.folded, a.shelf.sort.word()) } else { a.shelf.folded.push(rules.Folded { sort: a.shelf.sort.word(), labels: left }) }
+}

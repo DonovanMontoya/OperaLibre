@@ -1,0 +1,266 @@
+/// `BackgroundDownloadPolicyTests.swift` and `BackgroundDownloadManagerTests.swift`, on a session made up here that goes on
+/// while the app is not there, and then weeks of downloading at random.
+namespace loads
+
+priv struct Sent { id: i64, url: str, note: str, resting: bool, gone: bool, received: i64, expected: i64 }
+priv struct Net { sent: Vec<Sent>, ids: i64, texts: Map<str, str>, answers: Vec<(u64, Result<str, str>)>, lists: Vec<u64>, clock: f64, room: u64, resumed: u64, notes: Vec<str> }
+priv fn a_net() -> u64 { std.hot.box_new_shared<Net>(Net { sent: [], ids: 0, texts: Map.new(), answers: [], lists: [], clock: 1000.0, room: 9000000000, resumed: 0, notes: [] }) }
+priv fn net<R>(id: u64, f: |mut Net| -> R from { f }) -> R { std.hot.with_box_mut<Net, R>(id, f) }
+priv layer Carrier.Made(id: u64): Carrier {
+    fn list(ticket: u64) { net(id, { mut n => n.lists.push(ticket) }) }
+    fn start(url: str, resume: Option<Vec<u8>>, note: str, first: bool) -> i64 { net(id, { mut n => { n.ids += 1; if resume is .Some(_) { n.resumed += 1 }; n.sent.push(Sent { id: n.ids, url: url.clone(), note: note.clone(), resting: true, gone: false, received: 0, expected: 0 }); n.ids } }) }
+    fn go(t: i64) { net(id, { mut n => { for i in 0..n.sent.len() { if n.sent[i].id == t { n.sent[i].resting = false } } } }) }
+    fn cancel(t: i64) { net(id, { mut n => { for i in 0..n.sent.len() { if n.sent[i].id == t { n.sent[i].gone = true } } } }) }
+    fn room() -> Option<u64> { net(id, { mut n => Option<u64>.Some(n.room) }) }
+    fn now() -> f64 { net(id, { mut n => { n.clock += 1.0; n.clock } }) }
+    fn answer(call: u64, r: Result<str, str>) { net(id, { mut n => n.answers.push((call, r.clone())) }) }
+    fn note(s: str) { net(id, { mut n => n.notes.push(s.clone()) }) }
+}
+priv layer car.Settings.Made(id: u64): car.Settings {
+    fn text(key: str) -> Option<str> { .None } fn set_text(key: str, value: Option<str>) {}
+    fn data(key: str) -> Option<str> { net(id, { mut n => n.texts.get_cloned(key) }) }
+    fn set_data(key: str, value: Option<str>) { net(id, { mut n => if value is .Some(v) { n.texts.insert(key.clone(), v.clone()) } }) }
+    fn number(key: str) -> f64 { 0.0 } fn set_number(key: str, value: f64) {} fn flag(key: str) -> bool { false } fn set_flag(key: str, value: bool) {}
+    fn texts(key: str) -> Vec<(str, str)> { [] } fn set_texts(key: str, value: Option<Vec<(str, str)>>) {}
+}
+/// Answers every question for the transfers, until there is none.
+priv fn quiet(id: u64, mut l: Loads) needs { Around } {
+    for _ in 0..200u64 {
+        let t = net(id, { mut n => { let x: Option<u64> = if n.lists.len() > 0 { try n.lists.remove(0) } else { .None }; x } })
+        let .Some(ticket) = t else { return }
+        let all = net(id, { mut n => [Transfer { id: s.id, note: s.note.clone(), resting: s.resting, received: s.received, expected: s.expected } for s in n.sent if !s.gone] })
+        l.heard_transfers(ticket, all)
+    }
+    net(id, { mut n => n.notes.push("it never comes to rest") })
+}
+priv fn state_of(id: u64, mut l: Loads, job: str) -> str needs { Around } { l.status(77, job); quiet(id, mut l); let a = net(id, { mut n => { let x = n.answers[n.answers.len() - 1].1.clone(); n.answers = []; x } }); match a { .Ok(s) => s.clone(), .Err(e) => "no: $e" } }
+priv fn is(text: str, state: str) -> bool { text.contains("\"state\":\"$state\"") }
+priv fn stored(job: str) -> Job needs { car.Settings } { list().find(job) ?? Job { title: "", attempt_id: .None, byte_budget: .None, byte_budget_exceeded: .None, state: "none", total: 0, required_total: 0, completed: 0, completed_required: 0, handled_task_ids: [], errors: [], enqueued_at: .None, files: .None, precounted_destinations: .None } }
+priv fn put_file(path: str, n: u64) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_atomic(path, Vec.filled(n, 1u8))? }
+priv fn part(name: str, attempt: str) -> Item { Item { job_id: "book", attempt_id: .Some(attempt.clone()), source: .Some("https://assets.libro.fm/$name"), allowed_origin: .Some(LIBRO.clone()), allowed_base_path: .Some(""), destination: "file:///d/$name", label: name.clone(), required: true } }
+priv fn seed(attempt: str, sizes: [i64; 2], budget: Option<Budget>) needs { car.Settings, std.sys.Fs } fails { std.sys.IoError } {
+    for i in 0..2u64 { let p = "/d/${["a", "b"][i]}"; let _ = try std.sys.Fs.remove(p); if sizes[i] >= 0 { put_file(p, sizes[i].to_u64())? } }
+    let j = Job { title: "fixture", attempt_id: .Some(attempt.clone()), byte_budget: budget.clone(), byte_budget_exceeded: .None, state: "running", total: 2, required_total: 2, completed: 0, completed_required: 0, handled_task_ids: [], errors: [], enqueued_at: .None, files: .Some([part("a", attempt), part("b", attempt)]), precounted_destinations: .None }
+    let c = Job { title: "unrelated", state: "completed", total: 0, required_total: 0, files: .None, byte_budget: .None, ..j.clone() }
+    let all = Jobs.read(.None)
+    all.put("book", j)
+    all.put("control", c)
+    car.Settings.set_data(JOBS, .Some(all.text()))
+}
+
+test "only a server's media may be fetched, and only from there" {
+    let .Some(s) = Allowed.server("https://books.example") else { assert false; return }
+    for u in ["/api/books/book/tracks/track/stream?token=x", "/api/books/book/cover", "/api/books/book/companions/ebook?token=x", "/api/books/book/sync?token=x", "/Audio/item/stream?ApiKey=x", "/audio/item/STREAM", "/Items/item/Download?ApiKey=x", "/Items/item/Images/Primary?ApiKey=x"] { assert s.allows("https://books.example$u") && s.allows("HTTPS://BOOKS.example:443$u") && !s.allows("https://other.example$u") && !s.allows("http://books.example$u") }
+    for u in ["/admin", "/api/users", "/api/books/book/private/cover", "/api/books/book/companions", "/api/books/book/companions/ebook/extra", "/api/books/book/private/ebook", "/Items/item/Images/Primary/extra", "/api/books/book/cover/../../../users", "/api/books/book/%2e%2e/cover"] { assert !s.allows("https://books.example$u") }
+    assert !s.allows("file:///etc/passwd") && !s.allows("https://user:password@books.example/api/books/book/cover")
+    let .Some(p) = Allowed.server("https://host.example/jellyfin/") else { assert false; return }
+    for u in ["/jellyfin/Audio/item/stream", "/jellyfin/api/books/book/tracks/track/stream", "/jellyfin/api/books/book/companions/ebook"] { assert p.allows("https://host.example$u") }
+    for u in ["/Audio/item/stream", "/jellyfinx/Audio/item/stream", "/jellyfin/System/Configuration", "/jellyfin/Audio/item/stream/extra", "/api/books/book/companions/ebook"] { assert !p.allows("https://host.example$u") }
+    for u in ["https://assets.libro.fm/book.m4b", "https://books.s3.amazonaws.com/part.zip", "https://example.cloudfront.net/book"] { assert Allowed.libro().allows(u) && !s.allows(u) }
+    for u in ["http://assets.libro.fm/book", "https://libro.fm.evil.test/book", "https://localhost/book", "https://user:secret@libro.fm/book", "https://libro.fm:8000/book"] { assert !Allowed.libro().allows(u) }
+    assert Allowed.server("ftp://x") is .None && Allowed.server("https://user@x") is .None
+}
+
+test "one book has one budget for all its parts" {
+    let b = Budget.new()
+    assert b.reserve("a", 7, [("a", 0), ("b", 0)], 12) && !b.reserve("b", 7, [("a", 7), ("b", 0)], 12)
+    let r = std.json.decode<Budget>(std.json.encode(b))?
+    assert r.reserve("b", 5, [("a", 7), ("b", 0)], 12) && !r.reserve("b", 6, [("a", 7), ("b", 0)], 12)
+    let old = Budget.new()
+    assert !old.reserve("b", 6, [("a", 7), ("b", 0)], 12) && old.reserve("b", 5, [("a", 7), ("b", 0)], 12)
+    let (big, small) = (Budget.new(), Budget.new())
+    assert !big.reserve("b", 3, [("a", 9223372036854775806), ("b", 0)], 9223372036854775807) && !small.reserve("b", -1, [], 5)
+}
+
+test "a book over the limit is ended for good, and only its own files go" {
+    let n = a_net()
+    provide { Carrier.Made(n), car.Settings.Made(n), std.sys.MemFs, std.sys.Random.Fixed } {
+        std.sys.Fs.make_dir_all("/d")?
+        put_file("/d/unrelated", 1)?
+        for with_budget in [false, true] {
+            let l = Loads.small("/d", "/c", 12)
+            let b = Budget.new()
+            let _ = b.reserve("file:///d/a", 7, [("file:///d/a", 7), ("file:///d/b", 0)], 12)
+            seed("one", [7, 6], if with_budget { .Some(b) } else { .None })?
+            l.recover()
+            for k in 0..3i64 {
+                assert is(state_of(n, mut l, "book"), "failed")
+                l.settle(k, part("a", "one"), true)
+                put_file("/tmp-in", 1)?
+                assert !l.publish(part("a", "one"), "/tmp-in", 1)
+                assert stored("book").too_large() && !std.sys.Fs.exists("/d/a")? && !std.sys.Fs.exists("/d/b")?
+            }
+            assert std.sys.Fs.exists("/d/unrelated")? && stored("control").state == "completed"
+        }
+        // Up to the limit all is well.
+        for size in [4i64, 5] { let l = Loads.small("/d", "/c", 12); seed("two", [7, size], .None)?; assert is(state_of(n, mut l, "book"), "completed") && stored("book").byte_budget is .Some(_) }
+        let l = Loads.small("/d", "/c", 12)
+        seed("three", [4, 4], .None)?
+        assert is(state_of(n, mut l, "book"), "completed")
+        std.sys.Fs.remove("/d/b")?
+        assert is(state_of(n, mut l, "book"), "failed") && stored("book").completed_required == 1
+        std.sys.Fs.create_dir("/d/b")?
+        assert is(state_of(n, mut l, "book"), "failed")
+        std.sys.Fs.remove_tree("/d/b")?
+        // What is announced counts before it has come.
+        seed("four", [7, -1], .None)?
+        assert l.reserve(part("b", "four"), 5) && !l.reserve(part("b", "four"), 6) && is(state_of(n, mut l, "book"), "failed")
+        // Another try is another attempt, and the first one can neither count for it nor put files in it.
+        seed("five", [-1, -1], .None)?
+        assert !l.reserve(part("a", "four"), 12)
+        for x in [("a", 7u64), ("b", 5)] { put_file("/tmp-in", x.1)?; assert l.publish(part(x.0, "five"), "/tmp-in", x.1.to_i64()) }
+        assert is(state_of(n, mut l, "book"), "completed")
+        // A file is counted once, however often the session tells of it.
+        seed("six", [-1, -1], .None)?
+        for _ in 0..3u64 { l.settle(41, part("a", "six"), false) }
+        assert stored("book").completed == 1 && stored("book").errors.len() == 1 && stored("book").state == "running"
+    }
+}
+
+test "the address of a file that has come is forgotten, for it holds a key to the server" {
+    let n = a_net()
+    provide { Carrier.Made(n), car.Settings.Made(n), std.sys.MemFs, std.sys.Random.Fixed } {
+        std.sys.Fs.make_dir_all("/d")?
+        seed("one", [-1, -1], .None)?
+        car.Settings.set_data(JOBS, .Some((car.Settings.data(JOBS) ?? "").replace("libro.fm/a", "libro.fm/a?token=secret-a").replace("libro.fm/b", "libro.fm/b?token=secret-b")))
+        let l = Loads.small("/d", "/c", 12)
+        let a = Item { source: .Some("https://assets.libro.fm/a?token=secret-a"), ..part("a", "one") }
+        put_file("/tmp-in", 7)?
+        assert l.publish(a, "/tmp-in", 7)
+        l.settle(1, a, true)
+        let t = car.Settings.data(JOBS) ?? ""
+        assert !t.contains("secret-a") && t.contains("secret-b") && stored("book").completed == 1
+    }
+}
+
+test "records of another version are kept, and an unknown book changes nothing" {
+    let n = a_net()
+    provide { Carrier.Made(n), car.Settings.Made(n), std.sys.MemFs, std.sys.Random.Fixed } {
+        std.sys.Fs.make_dir_all("/d")?
+        seed("one", [-1, -1], .None)?
+        let t = car.Settings.data(JOBS) ?? ""
+        car.Settings.set_data(JOBS, .Some("${t[..t.len() - 1]},\"future\":{\"title\":\"from another version\"}}"))
+        change { mut j => { if j.find("control") is .Some(c) { let x = c.clone(); x.state = "queued"; j.put("control", x) } } }
+        assert (car.Settings.data(JOBS) ?? "").contains("\"future\":{\"title\":\"from another version\"}") && stored("control").state == "queued" && stored("book").state == "running"
+        let before = car.Settings.data(JOBS)
+        let l = Loads.small("/d", "/c", 12)
+        assert state_of(n, mut l, "missing") == "no: The background download was not found." && car.Settings.data(JOBS) == before
+        // As Swift left it, with its address still in it.
+        car.Settings.set_data(JOBS, .Some("{\"tidy\":{\"title\":\"legacy\",\"attemptId\":\"old\",\"state\":\"completed\",\"total\":1,\"requiredTotal\":1,\"completed\":1,\"completedRequired\":1,\"handledTaskIds\":[7],\"errors\":[],\"enqueuedAt\":1.0,\"files\":[{\"jobId\":\"tidy\",\"attemptId\":\"old\",\"source\":\"https://books.example/api/books/2/cover?token=secret\",\"allowedOrigin\":\"https://books.example:443\",\"allowedBasePath\":\"\",\"destination\":\"file:///d/tidy\",\"label\":\"t\",\"required\":true}]}}"))
+        put_file("/d/tidy", 1)?
+        assert is(state_of(n, mut l, "tidy"), "completed") && !(car.Settings.data(JOBS) ?? "").contains("secret")
+        l.launched()
+        quiet(n, mut l)
+        assert stored("tidy").state == "none"
+    }
+}
+
+test "after an update of the app its folders may be elsewhere, and the files are still found" {
+    provide { std.sys.MemFs } {
+        let root = "/private/var/mobile/Containers/Data/Application/NEW-ID/Documents/offline-media"
+        std.sys.Fs.make_dir_all("$root/book 1")?
+        let l = Loads.new(root, "/c")
+        assert l.place("file:///var/mobile/Containers/Data/Application/OLD-ID/Documents/offline-media/book%201/t.m4b") == Option<str>.Some("$root/book 1/t.m4b")
+        assert l.place("file://$root/book%201/t.m4b") == Option<str>.Some("$root/book 1/t.m4b")
+        for bad in ["file:///var/mobile/Containers/Data/Application/OLD/Documents/offline-media/../../x", "file:///var/mobile/Containers/Data/Application/OLD/Library/x", "file:///etc/passwd", "file://$root/../x", "https://h/x", ""] { assert l.place(bad) is .None }
+        assert resume_name("a", "b") == "e5beb1190415e670.resume"
+    }
+}
+
+/// Weeks of downloading: the network fails, the app is killed, books are asked for again and cancelled.
+priv struct Dice { s: u64 }
+fn Dice.next(mut d: Dice) -> u64 { d.s = d.s ^ (d.s << 13); d.s = d.s ^ (d.s >> 7); d.s = d.s ^ (d.s << 17); d.s >> 3 }
+priv fn wanted_of(book: str, files: u64, token: str) -> Vec<Wanted> { [Wanted { url: "https://h/api/books/$book/tracks/$k/stream?token=$token", path: "file:///d/$book/$k.m4b", label: "track $k", required: k > 0 || files == 1 } for k in 0..files] }
+
+test "at random: finished means whole, one book at a time, and in the end everything is there" {
+    let finished: u64 = 0
+    for round in 0..60u64 {
+        let d = Dice { s: round * 7919 + 4321 }
+        let n = a_net()
+        provide { Carrier.Made(n), car.Settings.Made(n), std.sys.MemFs, std.sys.Random.Fixed } {
+            std.sys.Fs.make_dir_all("/d")?
+            let l = Loads.new("/d", "/c")
+            let from = Allowed.server("https://h") ?? Allowed.libro()
+            let want: Map<str, u64> = Map.new()
+            let books = ["a", "b", "c"]
+            for step in 0..120u64 {
+                let kind = if step > 80 { 9 } else { d.next() % 10 }
+                let b = books[d.next() % 3].clone()
+                match kind {
+                    0 | 1 => { let k = d.next() % 3 + 1; assert l.enqueue(b, "Book $b", from, wanted_of(b, k, "t$step")) is .None; want.insert(b, k) }
+                    2 => { let had = if stored(b).state == "none" { 0u64 } else { want.get_cloned(b) ?? 0 }; l.cancel(5, b); quiet(n, mut l); let _ = want.remove(b); for k in 0..had { assert !std.sys.Fs.exists("/d/$b/$k.m4b")? } }
+                    // Killed. The session goes on without the app, and tells it later.
+                    3 => { l = Loads.new("/d", "/c"); net(n, { mut x => x.lists = [] }); l.launched() }
+                    4 => { let _ = state_of(n, mut l, b) }
+                    _ => {
+                        let run = net(n, { mut x => [(s.id, s.note.clone(), s.url.clone()) for s in x.sent if !s.gone && !s.resting] })
+                        if run.len() == 0 { l.recover(); quiet(n, mut l); continue }
+                        let t = run[d.next() % run.len()].clone()
+                        net(n, { mut x => { for i in 0..x.sent.len() { if x.sent[i].id == t.0 { x.sent[i].gone = true } } } })
+                        let luck = if step > 80 { 9 } else { d.next() % 10 }
+                        if luck < 2 { l.failed(t.0, t.1, false, if luck == 0 { .Some([1u8, 2]) } else { .None }) }
+                        else if luck == 2 { put_file("/in", 5)?; l.arrived(t.0, t.1, 404, t.2, 5, "/in") }
+                        else { std.sys.Fs.write_atomic("/in", t.2[..std.text.find_byte_in(t.2, 0, t.2.len(), '?')].clone())?; l.arrived(t.0, t.1, 200, t.2, -1, "/in") }
+                    }
+                }
+                quiet(n, mut l)
+                // One book at a time, and never a file from another place.
+                let busy: Vec<str> = []
+                for s in net(n, { mut x => [s.note.clone() for s in x.sent if !s.gone && !s.resting] }) { if item_of(s) is .Some(i) { if !busy.contains(i.job_id) { busy.push(i.job_id.clone()) } } }
+                assert busy.len() <= 1
+                for x in list().all { if x.1.state == "completed" {
+                    for i in x.1.items() { if i.required && !std.sys.Fs.exists(i.destination[7..].clone())? { let where = "round $round, step $step, kind $kind: ${std.json.encode(x.1)}"; assert where == "" } }
+                    assert !std.json.encode(x.1).contains("token=")
+                    for i in x.1.items() { if i.required { let k = i.destination[i.destination.len() - 5..i.destination.len() - 4].clone(); assert std.sys.Fs.read_text("/d/${x.0}/$k.m4b")? == "https://h/api/books/${x.0}/tracks/$k/stream" } }
+                    finished += 1
+                } }
+            }
+            // The page asks again for what has failed, and then all of it is there.
+            for b in want.keys() { if stored(b).state == "failed" { let _ = l.enqueue(b, "again", from, wanted_of(b, want.get_cloned(b) ?? 1, "last")) } }
+            for _ in 0..40u64 {
+                quiet(n, mut l)
+                let run = net(n, { mut x => [(s.id, s.note.clone(), s.url.clone()) for s in x.sent if !s.gone && !s.resting] })
+                if run.len() == 0 { break }
+                let t = run[0].clone()
+                net(n, { mut x => { for i in 0..x.sent.len() { if x.sent[i].id == t.0 { x.sent[i].gone = true } } } })
+                std.sys.Fs.write_atomic("/in", t.2[..std.text.find_byte_in(t.2, 0, t.2.len(), '?')].clone())?
+                l.arrived(t.0, t.1, 200, t.2, -1, "/in")
+            }
+            for b in want.keys() { let s = state_of(n, mut l, b); let where = if is(s, "completed") || s.starts_with("no:") { "" } else { "round $round, book $b: $s" }; assert where == ""; for k in 1..want.get_cloned(b) ?? 1 { assert std.sys.Fs.exists("/d/$b/$k.m4b")? } }
+            let notes = net(n, { mut x => std.text.join(x.notes, "; ") })
+            assert notes == ""
+        }
+    }
+    assert finished > 300
+}
+
+test "Libro.fm: a lie about the length, another host, and a phone that is full" {
+    let n = a_net()
+    provide { Carrier.Made(n), car.Settings.Made(n), std.sys.MemFs, std.sys.Random.Fixed } {
+        std.sys.Fs.make_dir_all("/d")?
+        let l = Loads.small("/d", "/c", 100)
+        let w: Vec<Wanted> = [Wanted { url: "https://assets.libro.fm/a", path: "file:///d/x/a", label: "part", required: true }]
+        for bad in 0..4u64 {
+            assert l.enqueue("x", "X", Allowed.libro(), w) is .None
+            quiet(n, mut l)
+            let (id, note) = net(n, { mut x => { let s = x.sent[x.sent.len() - 1].clone(); (s.id, s.note.clone()) } })
+            assert may_follow(note, "https://y.cloudfront.net/z") && !may_follow(note, "https://evil.test/z") && !may_follow("{}", "https://libro.fm/")
+            put_file("/in", if bad == 2 { 101 } else { 10 })?
+            match bad { 0 => l.arrived(id, note, 200, "https://assets.libro.fm/a", 11, "/in"), 1 => l.arrived(id, note, 200, "https://evil.test/a", 10, "/in"), 2 => l.arrived(id, note, 200, "https://assets.libro.fm/a", 101, "/in"), _ => l.grew(id, note, 5, 200) }
+            quiet(n, mut l)
+            assert !std.sys.Fs.exists("/d/x/a")? && stored("x").state == "failed"
+            if bad == 3 { assert net(n, { mut x => x.sent[x.sent.len() - 1].gone }) && stored("x").errors[0] == LIMIT_WORDS }
+        }
+        assert l.enqueue("x", "X", Allowed.libro(), w) is .None
+        quiet(n, mut l)
+        let (id, note) = net(n, { mut x => { let s = x.sent[x.sent.len() - 1].clone(); x.room = 1000; (s.id, s.note.clone()) } })
+        l.grew(id, note, 5, 10)
+        assert net(n, { mut x => x.sent[x.sent.len() - 1].gone })
+        // A cut keeps what had come, somebody's own cancelling does not.
+        net(n, { mut x => x.room = 9000000000 })
+        l.failed(id, note, false, .Some([1u8, 2, 3]))
+        quiet(n, mut l)
+        let before = net(n, { mut x => x.resumed })
+        assert l.enqueue("x", "X", Allowed.libro(), w) is .None && net(n, { mut x => x.resumed }) == before + 1
+    }
+}

@@ -1,0 +1,8 @@
+/// CarPlay's side: the library as the page last sent it, whose book the car plays, the sessions a drive leaves for the
+/// page, the reading streak and the widget's files. Knows nothing of Apple.
+Package {
+    name: "car"
+    caps: [.Fs]
+    test_caps: [.Fs]
+    deps: [Dep { name: "sound", caps: [.Fs] }]
+}

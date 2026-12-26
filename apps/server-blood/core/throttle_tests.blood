@@ -1,0 +1,58 @@
+namespace operalibre
+
+priv fn throttle() -> Throttle { Throttle.new(std.crypto.SipKey.from_bytes([7; 16])) }
+
+priv fn admitted(mut t: Throttle, address: str, name: str, now: u64) -> bool {
+    t.charge(ThrottleKeys.new(address, name), now) is .Charged(_)
+}
+
+test "one address is locked after five failures on an account, for a minute" {
+    let t = throttle()
+    for _ in 0..5u64 { assert admitted(mut t, "1.1.1.1", "Ada", 100) }
+    assert !admitted(mut t, "1.1.1.1", "ada", 159)
+    assert admitted(mut t, "2.2.2.2", "ada", 159)
+    assert admitted(mut t, "1.1.1.1", "ada", 160)
+}
+
+test "an address walking many names is locked after twenty-five" {
+    let t = throttle()
+    for i in 0..25u64 { assert admitted(mut t, "1.1.1.1", "name$i", 100) }
+    assert !admitted(mut t, "1.1.1.1", "fresh", 100)
+}
+
+test "a name under attack holds back only addresses that failed on it" {
+    let t = throttle()
+    for i in 0..50u64 { assert admitted(mut t, "9.9.9.$i", "ada", 100) }
+    assert !admitted(mut t, "9.9.9.1", "ada", 101)
+    assert admitted(mut t, "8.8.8.8", "ada", 101)
+}
+
+test "a right password clears the account counter and only refunds the others" {
+    let t = throttle()
+    let keys = ThrottleKeys.new("1.1.1.1", "ada")
+    for _ in 0..4u64 { assert admitted(mut t, "1.1.1.1", "ada", 100) }
+    let .Charged(charge) = t.charge(keys, 100) else { fail std.NotFound {} }
+    t.settle(keys, charge)
+    assert t.entries.get_view(keys.account) is .None
+    let .Some(address) = t.entries.get_cloned(keys.address) else { fail std.NotFound {} }
+    assert address.count == 4
+}
+
+test "a refund skips a counter that was rebuilt since" {
+    let t = throttle()
+    let keys = ThrottleKeys.new("1.1.1.1", "ada")
+    let .Charged(old) = t.charge(keys, 100) else { fail std.NotFound {} }
+    assert admitted(mut t, "1.1.1.1", "bob", 200)
+    t.settle(keys, old)
+    let .Some(address) = t.entries.get_cloned(keys.address) else { fail std.NotFound {} }
+    assert address.count == 1
+}
+
+test "addresses on one public IPv6 network count together" {
+    assert address_network("2001:db8:1:2:3:4:5:6") == address_network("2001:db8:1:2::9")
+    assert address_network("2001:db8:1:2::9") != address_network("2001:db8:1:3::9")
+    assert address_network("fd7a:115c::1") != address_network("fd7a:115c::2")
+    assert plain_address("::ffff:203.0.113.7") == "203.0.113.7"
+    assert plain_address("0:0:0:0:0:0:0:1") == "::1"
+    assert plain_address("not one") == "not one"
+}

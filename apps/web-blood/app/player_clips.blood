@@ -1,0 +1,434 @@
+/// Clips: stretches of a book the listener keeps, saved with one press, heard again, trimmed and shared. Hearing one
+/// moves the sound away from the listener's place, which is not noted for as long as that lasts.
+namespace app
+
+/// Playing into the last moments of a book finishes it, so a clip that ends there stops a little short.
+const END_GUARD: f64 = 2.0
+const CLIP_STARTS_WITHIN: f64 = 15000.0
+
+/// The clips of one book as the server has them.
+struct Collection {
+    book: str = ""
+    saved: Vec<rules.Clip> = []
+    loading: bool = false
+    error: str = ""
+    supported: bool = true
+    known: bool = false
+    can_export: bool = false
+    asks: u32 = 0
+}
+
+/// A clip being heard, and where to go back to.
+struct Audition { clip: str, book: str, from: f64, to: f64, back: f64, reached: bool = false, since: f64 }
+
+/// A waiting clip on its way to the server: saved, then trimmed if it was in the meantime, or removed.
+struct Delivery { number: u32, clip: rules.Clip, step: DeliveryStep, all: bool }
+@derive(Copy, Eq)
+enum DeliveryStep { Save, Trim, Remove }
+
+/// The clip open for trimming.
+struct Trimmed { id: str = "", range: rules.ClipRange = rules.ClipRange { start_seconds: 0.0, end_seconds: 0.0 }, title: str = "", note: str = "", saving: bool = false, kept: bool = false, removing: bool = false, dragged: Option<f64> = .None, moved: bool = false, from: rules.ClipRange = rules.ClipRange { start_seconds: 0.0, end_seconds: 0.0 } }
+
+struct ClipShelf {
+    /// What waits to be sent was read from the store.
+    opened: bool = false
+    preview: rules.ClipPreview = rules.ClipPreview.Idle
+    /// Of the player's book or the one in the sheet, and of another book looked at.
+    main: Collection = Collection {}
+    other: Collection = Collection {}
+    pending: Vec<rules.Clip> = []
+    sending: Vec<Delivery> = []
+    /// Waiting clips still to be sent in this round.
+    round: Vec<str> = []
+    sends: u32 = 0
+    error: str = ""
+    last: str = ""
+    last_timer: u32 = 0
+    sharing: str = ""
+    audition: Option<Audition> = .None
+    returning: Option<f64> = .None
+    /// The book whose clips are in the sheet.
+    sheet_book: str = ""
+    edit: Trimmed = Trimmed {}
+    /// A clip to hear once its book is in the player and at its place, and whether that was asked outside the sheet.
+    wanted: Option<rules.Clip> = .None
+    inline: bool = false
+    on: bool = false
+}
+
+@derive(Copy)
+enum ClipMsg {
+    Save, SavedShown, Listed(u32), OtherListed(u32), Reload, ReloadOther, Sent(u32), Changed, Removed(u32), Shared, NoError
+    Sheet, SheetOf(u32), EditOf(u32), Play(u32), PlayOther(u32), Stop, Edit(u32), Back
+    Down, Drag, Up, Lost, Nudge, Shorter, Longer, Length, Title, Note, Keep, Share, GoOn, AskRemove, KeepIt, Remove
+    Fit, Fitted
+}
+
+priv fn App.pending_key(a: App) -> str { rules.pending_clips_key(a.server_key(), a.user_id()) }
+priv fn App.keep_pending(mut a: App, mut p: dom.Page<Msg>) { let k = a.pending_key(); if rules.write_pending_clips(a.player.clips.pending) is .Some(s) { a.keep(mut p, k, s) } else { a.forget(mut p, k) } }
+priv fn App.waiting_clip(a: App, id: str) -> Option<u64> { for i in 0..a.player.clips.pending.len() { if a.player.clips.pending[i].id == id { return .Some(i) } }; .None }
+
+/// Whether clips can be saved from what plays.
+fn App.can_clip(a: App) -> bool { a.menu.clipping && a.playing_book() is .Some && a.player.clips.main.supported }
+fn App.main_clips(a: App) -> Vec<rules.Clip> { rules.clips_of_book(a.player.clips.main.saved, a.player.clips.pending, a.player.clips.main.book) }
+priv fn App.looks_at_other(a: App) -> bool { a.player.clips.other.book.len() > 0 }
+fn App.shown_clips(a: App) -> Vec<rules.Clip> { if a.looks_at_other() { rules.clips_of_book(a.player.clips.other.saved, a.player.clips.pending, a.player.clips.other.book) } else { a.main_clips() } }
+
+priv fn clips_path(book: str) -> str { glue3("/api/books/", rules.percent(book), "/clips") }
+priv fn App.ask_main(mut a: App, mut p: dom.Page<Msg>) {
+    if !a.player.clips.on || a.player.clips.main.book.len() == 0 { return }
+    a.player.clips.main.asks += 1
+    a.player.clips.main.loading = true
+    a.player.clips.main.error = ""
+    a.player.clips.main.can_export = false
+    a.ask(mut p, "GET", clips_path(a.player.clips.main.book), .None, .Player(.Clip(.Listed(a.player.clips.main.asks))))
+}
+priv fn App.ask_other(mut a: App, mut p: dom.Page<Msg>) {
+    if a.player.clips.other.book.len() == 0 { return }
+    a.player.clips.other.asks += 1
+    a.player.clips.other.error = ""
+    a.player.clips.other.loading = !a.player.clips.other.known
+    a.ask(mut p, "GET", clips_path(a.player.clips.other.book), .None, .Player(.Clip(.OtherListed(a.player.clips.other.asks))))
+}
+/// A list of clips, or none when the server has no such thing.
+priv fn Collection.take(mut c: Collection, h: dom.Heard) {
+    c.loading = false
+    if h.status == 404 && said(h, "") != "Book not found" { c.supported = false; c.saved = []; return }
+    if !went_well(h) { c.error = said(h, "Saved clips could not be loaded. Try again when your server is reachable."); return }
+    let r = rules.Reader.new(h.text)
+    let (saved, there): (Vec<rules.Clip>, bool) = ([], false)
+    let export = false
+    if r.object() { while r.key() is .Some(k) { match k { "clips" => { there = r.kind() == "list"; saved = rules.read_clips(mut r) }, "canExportAudio" => export = r.maybe_flag() ?? false, _ => r.skip() } } }
+    c.known = true
+    c.supported = there
+    c.saved = saved
+    c.can_export = export && there
+}
+
+/// Which books' clips are wanted, and what follows from where the sound is.
+fn App.settle_clips(mut a: App, mut p: dom.Page<Msg>) {
+    if !a.player.clips.opened {
+        a.player.clips.opened = true
+        a.player.clips.pending = rules.read_pending_clips(a.stored(a.pending_key()))
+        // The picture may have been there before this part of the program was.
+        a.at_clip(mut p, .Fit, dom.Heard {})
+    }
+    let on = a.menu.clipping
+    let turned = on != a.player.clips.on
+    a.player.clips.on = on
+    if turned && !on { a.player.clips.wanted = .None; if a.player.sheet == Sheet.Clips { a.player.sheet = .None }; a.stop_audition(mut p) }
+    let playing = if a.playing_book() is .Some(i) { a.library.books[i].id.clone() } else { "" }
+    let main = if a.player.sheet == Sheet.Clips && a.book_at(a.player.clips.sheet_book) is .Some { a.player.clips.sheet_book.clone() } else { playing.clone() }
+    if main != a.player.clips.main.book { a.player.clips.main = Collection { book: main, asks: a.player.clips.main.asks }; a.player.clips.error = ""; a.ask_main(mut p) } else if turned { a.ask_main(mut p) }
+    let looked = if on && a.details.seen { a.details.of.clone() } else { "" }
+    let other = if looked == a.player.clips.main.book { "" } else { looked }
+    if other != a.player.clips.other.book { a.player.clips.other = Collection { book: other, loading: true, asks: a.player.clips.other.asks }; a.ask_other(mut p) }
+    if a.player.sheet != Sheet.Clips { a.player.clips.edit = Trimmed {} } else if a.player.clips.edit.id.len() > 0 && !a.player.clips.edit.saving && !a.player.clips.main.loading { if a.main_clip(a.player.clips.edit.id) is .None { a.player.clips.edit = Trimmed {} } }
+    if a.can_clip() != a.player.fit_clips && a.player.fitted.len() > 0 { a.at_clip(mut p, .Fit, dom.Heard {}) }
+    a.play_wanted(mut p)
+    a.follow_audition(mut p)
+}
+priv fn App.main_clip(a: App, id: str) -> Option<rules.Clip> { for c in a.main_clips() { if c.id == id { return .Some(c.clone()) } }; .None }
+
+priv fn App.play_wanted(mut a: App, mut p: dom.Page<Msg>) {
+    let .Some(c) = a.player.clips.wanted.clone() else { return }
+    let open = if a.player.clips.inline { a.shell.selected == Option<str>.Some(c.book_id.clone()) } else { a.player.sheet == Sheet.Clips && a.player.clips.main.book == c.book_id }
+    if !open { a.player.clips.wanted = .None; return }
+    if a.ready_for(c.book_id) { a.player.clips.wanted = .None; a.play_clip(mut p, c) }
+}
+priv fn App.ready_for(a: App, book: str) -> bool { let b: Option<str> = .Some(book.clone()); a.player.book == b && a.player.restored == b && a.player.seek is .None }
+/// Hears a clip. Another book is first put back to its own place, so that this is where the clip returns to.
+priv fn App.hear_clip(mut a: App, mut p: dom.Page<Msg>, c: rules.Clip, inline: bool) {
+    if a.ready_for(c.book_id) { a.play_clip(mut p, c); return }
+    let .Some(i) = a.book_at(c.book_id) else { return }
+    a.player.clips.inline = inline
+    let (face, sheet, edit, tab) = (a.shell.face, a.player.sheet, a.player.clips.edit.clone(), a.settings.tab)
+    a.resume_book(mut p, i, false)
+    // A phone has the player behind a tab of its own, and a clip heard from a book's page does not go there.
+    if inline { a.shell.face = face; if a.env.is_native() { a.settings.tab = tab } }
+    a.player.sheet = sheet
+    a.player.clips.edit = edit
+    a.player.clips.wanted = .Some(c.clone())
+}
+
+priv fn App.play_clip(mut a: App, mut p: dom.Page<Msg>, c: rules.Clip) {
+    let .Some(k) = a.clock() else { return }
+    if a.library.books[k.book].id != c.book_id { return }
+    a.persist(mut p, .Now)
+    if a.player.clips.preview.begin(.Some(c.book_id.clone())) {
+        let key = rules.clip_preview_key(a.server_key(), a.user_id(), c.book_id)
+        if rules.preview_start(a.stored(key)) is .None { a.keep(mut p, key, rules.number(a.now)) }
+    }
+    a.player.clips.returning = .None
+    // From one clip straight to another, the way back stays the first one's.
+    let back = if a.player.clips.audition is .Some(x) { if x.book == c.book_id { x.back } else { k.position } } else { k.position }
+    a.player.clips.audition = .Some(Audition { clip: c.id.clone(), book: c.book_id.clone(), from: c.start_seconds, to: if k.length > 0.0 { rules.least(c.end_seconds, k.length - END_GUARD) } else { c.end_seconds }, back, since: a.now })
+    a.seek_in_book(mut p, k.book, c.start_seconds, true, .None, false)
+}
+priv fn App.finish_audition(mut a: App, mut p: dom.Page<Msg>, x: Audition) {
+    a.player.clips.audition = .None
+    a.pause_sound(mut p)
+    // AVPlayer says itself when it is back, and until then its clock is still the clip's.
+    if a.phone.engine.on { a.player.clips.preview.return_to(x.back) }
+    if a.playing_book() is .Some(i) { a.seek_in_book(mut p, i, x.back, false, .None, false) }
+    a.player.play_when_loads = false
+    a.player.wants_autoplay = false
+    a.player.clips.returning = .Some(x.back)
+}
+fn App.stop_audition(mut a: App, mut p: dom.Page<Msg>) { if a.player.clips.audition.clone() is .Some(x) { a.finish_audition(mut p, x) } }
+
+priv fn App.follow_audition(mut a: App, mut p: dom.Page<Msg>) {
+    let position = if a.clock() is .Some(c) { c.position } else { 0.0 }
+    let playing: Option<str> = if a.playing_book() is .Some(i) { .Some(a.library.books[i].id.clone()) } else { .None }
+    if a.player.clips.returning is .Some(to) { if (position - to).abs() <= 1.5 && !(a.phone.engine.on && a.player.clips.preview.book() is .Some) {
+        // Back where the listener was: from here on places count again, this one first.
+        a.player.clips.returning = .None
+        if !a.phone.engine.on { a.player.clips.preview = .Idle; a.persist(mut p, .Now) }
+    } }
+    let .Some(x) = a.player.clips.audition.clone() else { return }
+    let here: Option<str> = .Some(x.book.clone())
+    if playing != here || a.player.clips.preview.book() != here {
+        if a.player.clips.preview.book() == here { a.player.clips.preview = .Idle }
+        a.player.clips.audition = .None
+        return
+    }
+    let inside = position >= x.from - 1.0 && position < x.to
+    if inside { if !x.reached { x.reached = true; a.player.clips.audition = .Some(x) }; return }
+    // Until the sound arrives, the old place is what is told.
+    if x.reached || a.now - x.since > CLIP_STARTS_WITHIN { a.finish_audition(mut p, x) }
+}
+
+priv fn App.save_clip(mut a: App, mut p: dom.Page<Msg>) {
+    let .Some(k) = a.clock() else { return }
+    let .Some(r) = rules.clip_around(k.position, k.length) else { a.player.clips.error = "There is not enough audio here to clip."; return }
+    let now = rules.iso_date(a.now)
+    let c = rules.Clip { id: a.env.dice.name(), book_id: a.library.books[k.book].id.clone(), start_seconds: r.start_seconds, end_seconds: r.end_seconds, title: .None, note: .None, created_at: now.clone(), updated_at: now, pending: .Some(true), deleted: .None }
+    a.player.clips.error = ""
+    // Kept before it is sent, so that one pressed in a tunnel is still there afterwards.
+    a.player.clips.pending.push(c.clone())
+    a.keep_pending(mut p)
+    a.player.clips.last = c.id.clone()
+    p.stop(a.player.clips.last_timer)
+    a.player.clips.last_timer = soon(mut p, 2000, .Clip(.SavedShown))
+    a.deliver(mut p, c.id, false)
+}
+
+/// Sends the waiting clips, oldest first. An unreachable server ends the round; a missing book holds back only its own.
+priv fn App.deliver_all(mut a: App, mut p: dom.Page<Msg>) {
+    if a.player.clips.round.len() > 0 { return }
+    a.player.clips.round = [c.id.clone() for c in a.player.clips.pending]
+    a.deliver_next(mut p)
+}
+priv fn App.deliver_next(mut a: App, mut p: dom.Page<Msg>) { while a.player.clips.round.len() > 0 { let id = a.player.clips.round[0].clone(); if a.waiting_clip(id) is .None { let _ = a.player.clips.round.try_remove(0); continue }; a.deliver(mut p, id, true); return } }
+
+priv fn App.deliver(mut a: App, mut p: dom.Page<Msg>, id: str, all: bool) {
+    for i in 0..a.player.clips.sending.len() { if a.player.clips.sending[i].clip.id == id { if all { a.player.clips.sending[i].all = true }; return } }
+    let .Some(at) = a.waiting_clip(id) else { return }
+    let c = a.player.clips.pending[at].clone()
+    a.send_clip(mut p, c, if c.deleted == Option<bool>.Some(true) { .Remove } else { .Save }, all)
+}
+priv fn clip_body(c: rules.Clip) -> str { let o = rules.Out.new(); o.open('{'); o.field("id", c.id); o.field_number("startSeconds", c.start_seconds); o.field_number("endSeconds", c.end_seconds); o.field_or_null("title", c.title); o.field_or_null("note", c.note); o.close('}'); o.done() }
+priv fn App.send_clip(mut a: App, mut p: dom.Page<Msg>, c: rules.Clip, step: DeliveryStep, all: bool) {
+    a.player.clips.sends += 1
+    let n = a.player.clips.sends
+    let path = clips_path(c.book_id)
+    let one = glue3(path, "/", rules.percent(c.id))
+    match step { .Save => a.ask(mut p, "POST", path, .Some(clip_body(c)), .Player(.Clip(.Sent(n)))), .Trim => a.ask(mut p, "PUT", one, .Some(clip_body(c)), .Player(.Clip(.Sent(n)))), .Remove => a.ask(mut p, "DELETE", one, .None, .Player(.Clip(.Sent(n)))) }
+    a.player.clips.sending.push(Delivery { number: n, clip: c.clone(), step, all })
+}
+priv fn same_words(a: rules.Clip, b: rules.Clip) -> bool { a.start_seconds == b.start_seconds && a.end_seconds == b.end_seconds && a.title == b.title && a.note == b.note }
+
+priv fn App.clip_sent(mut a: App, mut p: dom.Page<Msg>, n: u32, h: dom.Heard) {
+    let found: Option<Delivery> = .None
+    for i in 0..a.player.clips.sending.len() { if a.player.clips.sending[i].number == n { found = .Some(a.player.clips.sending[i].clone()); let _ = a.player.clips.sending.try_remove(i); break } }
+    let .Some(d) = found else { return }
+    let latest = if a.waiting_clip(d.clip.id) is .Some(i) { a.player.clips.pending[i].clone() } else { d.clip.clone() }
+    let gone = latest.deleted == Option<bool>.Some(true)
+    if went_well(h) {
+        let r = rules.Reader.new(h.text)
+        let stored: Option<rules.Clip> = if d.step == DeliveryStep.Remove { .None } else { rules.read_clip(mut r) }
+        if d.step != DeliveryStep.Remove {
+            if gone { a.send_clip(mut p, latest, .Remove, d.all); return }
+            // A save sent twice brings the first copy back, from before it was trimmed.
+            if d.step == DeliveryStep.Save { if stored is .Some(s) { if !same_words(s, latest) { a.send_clip(mut p, latest, .Trim, d.all); return } } }
+        }
+        a.settle_clip(mut p, d.clip, stored)
+    } else if h.status == 400 || h.status == 409 || h.status == 413 || h.status == 422 {
+        // It will never be taken, so keeping it is of no use.
+        a.player.clips.pending = [c.clone() for c in a.player.clips.pending if c.id != d.clip.id]
+        a.keep_pending(mut p)
+        if a.player.clips.last == d.clip.id || !d.all { a.player.clips.last = ""; a.player.clips.error = said(h, "The clip could not be saved.") }
+    } else if h.status != 403 && h.status != 404 { if d.all { a.player.clips.round = [] }; return }
+    if d.all { if a.player.clips.round.len() > 0 { let _ = a.player.clips.round.try_remove(0) }; a.deliver_next(mut p) }
+}
+priv fn App.settle_clip(mut a: App, mut p: dom.Page<Msg>, c: rules.Clip, stored: Option<rules.Clip>) {
+    a.player.clips.pending = [x.clone() for x in a.player.clips.pending if x.id != c.id]
+    a.keep_pending(mut p)
+    let left: Vec<rules.Clip> = [x.clone() for x in a.player.clips.main.saved if x.id != c.id]
+    if stored is .Some(s) { if s.book_id == a.player.clips.main.book { left.push(s.clone()) } }
+    a.player.clips.main.saved = left
+    if a.player.clips.other.book == c.book_id { a.ask_other(mut p) }
+}
+
+fn App.edit_clip(mut a: App, c: rules.Clip) {
+    let r = rules.ClipRange { start_seconds: c.start_seconds, end_seconds: c.end_seconds }
+    a.player.clips.edit = Trimmed { id: c.id.clone(), range: r, title: c.title.clone() ?? "", note: c.note.clone() ?? "", from: r }
+}
+/// The open clip as it is now, saved or not.
+priv fn App.trimmed(a: App) -> Option<rules.Clip> { let .Some(c) = a.main_clip(a.player.clips.edit.id) else { return .None }; let x = c.clone(); x.start_seconds = a.player.clips.edit.range.start_seconds; x.end_seconds = a.player.clips.edit.range.end_seconds; .Some(x) }
+fn App.hears(a: App, id: str) -> bool { if a.player.clips.audition is .Some(x) { x.clip == id } else { false } }
+priv fn App.hear_trimmed(mut a: App, mut p: dom.Page<Msg>) { if a.trimmed() is .Some(c) { a.hear_clip(mut p, c, false) } }
+priv fn App.sheet_length(a: App) -> f64 { if a.book_at(a.player.clips.main.book) is .Some(i) { a.library.books[i].duration_seconds ?? a.library.books[i].length_of_tracks() } else { 0.0 } }
+priv fn App.resize(mut a: App, mut p: dom.Page<Msg>, seconds: f64) {
+    a.player.clips.edit.range = a.player.clips.edit.range.resized(seconds, a.sheet_length())
+    a.player.clips.edit.kept = a.player.clips.edit.kept && !a.edited()
+    if a.hears(a.player.clips.edit.id) { a.hear_trimmed(mut p) }
+}
+fn App.edited(a: App) -> bool {
+    let .Some(c) = a.main_clip(a.player.clips.edit.id) else { return false }
+    let e = a.player.clips.edit
+    e.range.start_seconds != c.start_seconds || e.range.end_seconds != c.end_seconds || rules.trim(e.title) != (c.title ?? "") || rules.trim(e.note) != (c.note ?? "")
+}
+priv fn App.open_clip_sheet(mut a: App, book: str, clip: Option<rules.Clip>) {
+    a.player.clips.sheet_book = book.clone()
+    a.player.sheet = .Clips
+    if clip is .Some(c) { a.edit_clip(c) } else { a.player.clips.edit = Trimmed {} }
+}
+priv fn at_index(l: Vec<rules.Clip>, i: u32) -> Option<rules.Clip> { if i.to_u64() < l.len() { .Some(l[i.to_u64()].clone()) } else { .None } }
+
+fn App.at_clip(mut a: App, mut p: dom.Page<Msg>, m: ClipMsg, h: dom.Heard) {
+    match m {
+        .Save => a.save_clip(mut p)
+        .SavedShown => a.player.clips.last = ""
+        .Listed(n) => if n == a.player.clips.main.asks { a.player.clips.main.take(h); if went_well(h) && a.player.clips.main.supported { a.deliver_all(mut p) } }
+        .OtherListed(n) => if n == a.player.clips.other.asks { a.player.clips.other.take(h) }
+        .Reload => a.ask_main(mut p)
+        .ReloadOther => if a.looks_at_other() { a.ask_other(mut p) } else { a.ask_main(mut p) }
+        .Sent(n) => a.clip_sent(mut p, n, h)
+        .NoError => a.player.clips.error = ""
+        .Sheet => { let c = a.main_clip(a.player.clips.last); if a.playing_book() is .Some(i) { let id = a.library.books[i].id.clone(); a.open_clip_sheet(id, c) } }
+        .SheetOf(i) => if i.to_u64() < a.library.books.len() { let id = a.library.books[i.to_u64()].id.clone(); a.open_clip_sheet(id, .None) }
+        .EditOf(i) => if at_index(a.shown_clips(), i) is .Some(c) { let id = c.book_id.clone(); a.open_clip_sheet(id, .Some(c)) }
+        .Play(i) => if at_index(a.main_clips(), i) is .Some(c) { if a.hears(c.id) { a.stop_audition(mut p) } else if a.player.clips.edit.id == c.id { a.hear_trimmed(mut p) } else { a.hear_clip(mut p, c, false) } }
+        .PlayOther(i) => if at_index(a.shown_clips(), i) is .Some(c) { if a.hears(c.id) { a.stop_audition(mut p) } else { a.hear_clip(mut p, c, true) } }
+        .Stop => a.stop_audition(mut p)
+        .Edit(i) => if at_index(a.main_clips(), i) is .Some(c) { if a.player.clips.edit.id == c.id { a.player.clips.edit = Trimmed {} } else { a.edit_clip(c) }; let _ = p.ask("scroll", "{\"on\":\".clip-sheet\",\"top\":0}", .None) }
+        .Back => { a.player.clips.edit = Trimmed {}; let _ = p.ask("scroll", "{\"on\":\".clip-sheet\",\"top\":0}", .None) }
+        .Down => { a.player.clips.edit.dragged = .Some(h.x); a.player.clips.edit.moved = false; a.player.clips.edit.from = a.player.clips.edit.range }
+        .Drag => {
+            let .Some(from) = a.player.clips.edit.dragged else { return }
+            let by = h.x - from
+            if !a.player.clips.edit.moved { if by.abs() < 3.0 { return }; a.player.clips.edit.moved = true }
+            let was = a.player.clips.edit.from
+            let span = (was.end_seconds - was.start_seconds) / DIAL_FRAME
+            // The sound follows the finger: pulling it left brings what comes later under the frame.
+            a.player.clips.edit.range = was.slid(was.start_seconds - by * span / rules.most(1.0, h.w), a.sheet_length())
+        }
+        .Up | .Lost => { let settled = a.player.clips.edit.moved && m is .Up; a.player.clips.edit.dragged = .None; a.player.clips.edit.moved = false; if settled { a.hear_trimmed(mut p) } }
+        .Nudge => {
+            let by = match h.text { "ArrowLeft" | "ArrowDown" => -1.0, "ArrowRight" | "ArrowUp" => 1.0, "PageDown" => -10.0, _ => 10.0 }
+            let r = a.player.clips.edit.range
+            a.player.clips.edit.range = r.slid(r.start_seconds + by, a.sheet_length())
+            a.hear_trimmed(mut p)
+        }
+        .Shorter => { let r = a.player.clips.edit.range; a.resize(mut p, rules.round(r.end_seconds - r.start_seconds) - 1.0) }
+        .Longer => { let r = a.player.clips.edit.range; a.resize(mut p, rules.round(r.end_seconds - r.start_seconds) + 1.0) }
+        .Length => a.resize(mut p, rules.to_number(h.text))
+        .Title => a.player.clips.edit.title = h.text.clone()
+        .Note => a.player.clips.edit.note = h.text.clone()
+        .Keep => {
+            let .Some(c) = a.trimmed() else { return }
+            let (title, note) = (rules.trim(a.player.clips.edit.title).to_owned(), rules.trim(a.player.clips.edit.note).to_owned())
+            c.title = if title.len() > 0 { .Some(title) } else { .None }
+            c.note = if note.len() > 0 { .Some(note) } else { .None }
+            if a.waiting_clip(c.id) is .Some(i) { a.player.clips.pending[i] = c; a.keep_pending(mut p); a.player.clips.edit.kept = true; a.deliver_all(mut p); return }
+            a.player.clips.edit.saving = true
+            a.ask(mut p, "PUT", glue3(clips_path(c.book_id), "/", rules.percent(c.id)), .Some(clip_body(c)), .Player(.Clip(.Changed)))
+        }
+        .Changed => {
+            a.player.clips.edit.saving = false
+            a.player.clips.edit.kept = true
+            let r = rules.Reader.new(h.text)
+            let got: Option<rules.Clip> = if went_well(h) { rules.read_clip(mut r) } else { .None }
+            let .Some(c) = got else { a.player.clips.error = said(h, "The change could not be saved."); return }
+            a.player.clips.error = ""
+            for i in 0..a.player.clips.main.saved.len() { if a.player.clips.main.saved[i].id == c.id { a.player.clips.main.saved[i] = c.clone() } }
+            if a.player.clips.other.book == c.book_id { a.ask_other(mut p) }
+        }
+        .AskRemove => { a.player.clips.edit.removing = true; let _ = p.ask("scroll", "{\"on\":\".clip-sheet\",\"to\":\".clip-removal\",\"block\":\"nearest\",\"behavior\":\"smooth\",\"painted\":true}", .None) }
+        .KeepIt => a.player.clips.edit.removing = false
+        .Remove => {
+            let .Some(c) = a.main_clip(a.player.clips.edit.id) else { return }
+            if a.hears(c.id) { a.stop_audition(mut p) }
+            if a.player.clips.last == c.id { a.player.clips.last = "" }
+            if a.waiting_clip(c.id) is .Some(i) {
+                a.player.clips.pending[i].deleted = .Some(true)
+                a.keep_pending(mut p)
+                a.player.clips.main.saved = [x.clone() for x in a.player.clips.main.saved if x.id != c.id]
+                a.deliver(mut p, c.id, false)
+                return
+            }
+            a.player.clips.sends += 1
+            a.player.clips.sending.push(Delivery { number: a.player.clips.sends, clip: c.clone(), step: .Remove, all: false })
+            a.ask(mut p, "DELETE", glue3(clips_path(c.book_id), "/", rules.percent(c.id)), .None, .Player(.Clip(.Removed(a.player.clips.sends))))
+        }
+        .Removed(n) => {
+            let id = ""
+            for i in 0..a.player.clips.sending.len() { if a.player.clips.sending[i].number == n { id = a.player.clips.sending[i].clip.id.clone(); let _ = a.player.clips.sending.try_remove(i); break } }
+            if !went_well(h) { a.player.clips.error = said(h, "The clip could not be removed."); return }
+            a.player.clips.main.saved = [x.clone() for x in a.player.clips.main.saved if x.id != id]
+            a.player.clips.error = ""
+        }
+        .Share => {
+            let .Some(c) = a.main_clip(a.player.clips.edit.id) else { return }
+            if a.player.clips.sharing.len() > 0 { return }
+            a.player.clips.sharing = c.id.clone()
+            a.player.clips.error = ""
+            let book = if a.book_at(c.book_id) is .Some(i) { a.library.books[i].title.clone() } else { "" }
+            let o = rules.Out.new()
+            o.open('{'); o.field("url", "${a.base()}${clips_path(c.book_id)}/${rules.percent(c.id)}/audio"); o.field_if("token", a.token()); o.field("name", rules.clip_file_name(book, c.title, c.start_seconds)); o.field("title", c.title.clone() ?? book); o.field("type", "audio/mp4"); o.close('}')
+            let _ = p.ask("share", o.done(), .Some(.Player(.Clip(.Shared))))
+        }
+        .Shared => { a.player.clips.sharing = ""; if !went_well(h) { let m = text_in(h.text, "message"); a.player.clips.error = if m.len() > 0 { m } else if h.status == 0 { said(h, "The clip could not be shared.") } else { "Could not prepare the clip: ${h.status}" } } }
+        .GoOn => {
+            let .Some(c) = a.trimmed() else { return }
+            let .Some(i) = a.book_at(c.book_id) else { return }
+            a.player.clips.wanted = .None
+            if a.playing_book() == Option<u64>.Some(i) { a.player.clips.preview = .Idle; a.player.clips.audition = .None; a.player.clips.returning = .None; a.seek_playing(mut p, c.start_seconds, true, "other") } else { a.persist(mut p, .Now); a.seek_in_book(mut p, i, c.start_seconds, true, .None, true) }
+            a.player.sheet = .None
+        }
+        .Fit => if a.shell.face == Face.Now { let _ = p.ask("boxes", "{\"on\":[\".native-now-artwork\",\".native-now-artwork .large-cover\",\".native-now-playing\",\".native-now-copy\"],\"of\":\".native-now-artwork\",\"names\":[\"--clip-placement\",\"--clip-callout-room\"]}", .Some(.Player(.Clip(.Fitted)))) }
+        .Fitted => a.fit_ribbon(h.text)
+    }
+}
+
+/// How far the clip ribbon and its notice reach past the picture, and how much the picture gives way where there is no
+/// room for them above it.
+priv fn App.fit_ribbon(mut a: App, text: str) {
+    let l = text.split("\n")
+    if l.len() < 6 || l[0].len() == 0 || l[1].len() == 0 { return }
+    let (frame, cover, card) = (numbers_in(l[0]), numbers_in(l[1]), numbers_in(if l[2].len() > 0 { l[2] } else { l[0] }))
+    let on = a.can_clip()
+    let now = a.player.fit_scale
+    let applied = if a.player.fit_clips && now > 0.0 { now } else { 1.0 }
+    let (width, height) = (cover[2] / applied, cover[3] / applied)
+    let centre = cover[0] + cover[2] / 2.0
+    let bottom = cover[1] + cover[3]
+    let copy = if l[3].len() > 0 { numbers_in(l[3]) } else { [] }
+    let place = l[4] == "beside" && copy.len() > 1
+    // The iPad's wide page has room beside the picture also when the title stands below it.
+    let (big, below) = (a.is_ipad(), copy.len() > 1 && copy[1] >= bottom)
+    let fits = if big && place && below && on && width > 0.0 { rules.least(1.0, 2.0 * (frame[0] + frame[2] - 56.0 - centre) / width) } else { 1.0 }
+    let right = centre + width * fits / 2.0
+    let beside = place && if big { (copy[0] >= right || below) && fits >= 0.75 && frame[0] + frame[2] - right >= 55.5 } else { copy[0] >= right }
+    let ribbon = if beside && !big { rules.least(1.0, rules.most(0.6, width / 180.0)) } else { 1.0 }
+    let room = rules.to_number(l[5].replace("px", ""))
+    if !(room > 0.0) { room = 64.0 }
+    let short = rules.most(0.0, std.f64.ceil(room - (bottom - height - card[1])))
+    let scale = if on && height > 0.0 && !beside { rules.most(0.6, (height - short) / height) } else if beside { fits } else { 1.0 }
+    a.player.fit_scale = scale
+    a.player.fit_clips = on
+    a.player.fit_beside = beside
+    a.player.fitted = "--clip-ribbon-scale: ${rules.number(ribbon)}; --clip-cover-scale: ${rules.number(scale)}; --cover-left: ${rules.number(centre - width * scale / 2.0 - frame[0])}px; --cover-top: ${rules.number(bottom - height * scale - frame[1])}px; --cover-width: ${rules.number(width * scale)}px; --cover-height: ${rules.number(height * scale)}px; --card-right: ${rules.number(card[0] + card[2] - frame[0])}px;"
+}
+priv fn numbers_in(s: str) -> Vec<f64> { [rules.to_number(x) for x in s.split(" ")] }

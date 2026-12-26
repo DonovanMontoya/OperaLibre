@@ -1,0 +1,171 @@
+/// The `.metadata.json` record Libation can save beside a book. Its layout follows Audible's own and has
+/// changed over the years, so fields are looked for by name wherever they are.
+namespace library
+
+pub const RECORD_SUFFIX: str = ".metadata.json"
+priv const MOST_RECORD: u64 = 4194304
+
+pub struct Record {
+    pub title: Option<str>
+    pub author: Option<str>
+    pub narrator: Option<str>
+    pub asin: Option<str>
+    pub summary: Summary
+}
+
+/// One value of a record, in the order it is searched in.
+priv struct Node {
+    text: Option<str> = .None
+    /// An object's members under their folded names, sorted by their own; of two with one name the last counts.
+    parts: Vec<(str, Node)> = []
+    list: Vec<Node> = []
+    is_object: bool = false
+}
+
+priv fn node_of(v: std.json.Value) -> Node {
+    let out = Node {}
+    match v {
+        .Str { value } => out.text = .Some(value.clone()),
+        .List { items } => for i in 0..items.len() { out.list.push(node_of(items.get(i))) },
+        .Object { keys, values } => {
+            out.is_object = true
+            let order = [(keys.get(i).clone(), i) for i in 0..keys.len()]
+            order.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+            for n in 0..order.len() {
+                if n + 1 < order.len() && order[n].0 == order[n + 1].0 { continue }
+                out.parts.push((folded_name(order[n].0), node_of(values.get(order[n].1))))
+            }
+        },
+        _ => (),
+    }
+    out
+}
+
+/// `AuthorNames` and `author_names` are one name.
+priv fn folded_name(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() { if alphanumeric(s.byte(i)) { out.push(s[i..i + 1]) } }
+    std.text.ascii_lower_str(out)
+}
+
+/// The first text under one of these names. This record's own fields come before nested ones, or a series
+/// title could pass for the book's.
+priv fn text_in(v: Node, names: Vec<str>) -> Option<str> {
+    for m in v.parts {
+        if !names.contains(m.0) { continue }
+        if m.1.text is .Some(value) { let t = clean_all(value); if t.len() > 0 { return .Some(t) } }
+        break
+    }
+    for m in v.parts { let t = text_in(m.1, names); if t is .Some(_) { return t } }
+    for x in v.list { let t = text_in(x, names); if t is .Some(_) { return t } }
+    .None
+}
+
+priv fn text_named(v: Node, names: [str]) -> Option<str> { text_in(v, [folded_name(n) for n in names]) }
+
+priv fn texts_of(v: Node, titles: Vec<str>, mut out: Vec<str>) {
+    if v.text is .Some(value) { out.push(clean_all(value)) }
+    if v.is_object { if text_in(v, titles) is .Some(t) { out.push(t.clone()) } }
+    for x in v.list { if x.text is .Some(value) { out.push(clean_all(value)) } else if text_in(x, titles) is .Some(t) { out.push(t.clone()) } }
+}
+
+/// The texts of every value under one of these names, at any depth.
+priv fn texts_in(v: Node, names: Vec<str>, titles: Vec<str>, mut out: Vec<str>) {
+    for m in v.parts {
+        if names.contains(m.0) { texts_of(m.1, titles, mut out) }
+        texts_in(m.1, names, titles, mut out)
+    }
+    for x in v.list { texts_in(x, names, titles, mut out) }
+}
+
+/// Those texts once each, whatever their case.
+priv fn texts_named(v: Node, names: [str]) -> Vec<str> {
+    let all: Vec<str> = []
+    texts_in(v, [folded_name(n) for n in names], ["name", "title"], mut all)
+    let seen: Set<str> = Set.new()
+    all.retain { t => t.len() > 0 && seen.insert(std.text.ascii_lower_str(t)) }
+    all
+}
+
+priv fn people(v: Node, names: [str]) -> Option<str> {
+    let all = texts_named(v, names)
+    if all.len() == 0 { .None } else { .Some(std.text.join(all, ", ")) }
+}
+
+priv fn series_of(v: Node) -> Option<(str, Option<str>)> {
+    let names: Vec<str> = ["title", "name", "seriestitle"]
+    let places: Vec<str> = ["sequence", "position", "seriessequence"]
+    if v.text is .Some(value) { return .Some((clean_all(value), .None)) }
+    if v.is_object { if text_in(v, names) is .Some(n) { return .Some((n.clone(), text_in(v, places))) } }
+    for x in v.list { if text_in(x, names) is .Some(n) { return .Some((n.clone(), text_in(x, places))) } }
+    .None
+}
+
+priv fn series_in(v: Node) -> Option<(str, Option<str>)> {
+    for m in v.parts {
+        if m.0 == "series" { let s = series_of(m.1); if s is .Some(_) { return s } }
+        let s = series_in(m.1)
+        if s is .Some(_) { return s }
+    }
+    for x in v.list { let s = series_in(x); if s is .Some(_) { return s } }
+    .None
+}
+
+pub fn read_record(contents: str) -> Option<Record> {
+    let whole: Option<std.json.Value> = try std.json.decode<std.json.Value>(contents)
+    let .Some(read) = whole else { return .None }
+    let v = node_of(read)
+    let title = text_named(v, ["title", "title_name"])
+    let id: Option<str> = if text_named(v, ["asin", "audible_product_id", "product_id"]) is .Some(raw) { asin(raw) } else { .None }
+    let series = series_in(v)
+    if series is .Some(found) { if found.0.len() == 0 { series = .None } }
+    let s = Summary {
+        album: title.clone(), subtitle: text_named(v, ["subtitle"]), publisher: text_named(v, ["publisher_name", "publisher"]),
+        published_date: text_named(v, ["publication_date", "release_date", "published_date"]),
+        description: text_named(v, ["publisher_summary", "summary", "description"]), language: text_named(v, ["language"]),
+        genres: texts_named(v, ["genres", "genre", "category_ladders", "categories"]),
+    }
+    if series is .Some(found) { s.series = .Some(found.0.clone()); s.series_position = found.1.clone() }
+    if title is .None && id is .None && series is .None { return .None }
+    .Some(Record { title, author: people(v, ["authors", "author"]), narrator: people(v, ["narrators", "narrator"]), asin: id, summary: s })
+}
+
+priv fn records_of(names: Vec<str>) -> Vec<str> {
+    let n = [f.clone() for f in names if std.text.ascii_lower_str(f).ends_with(RECORD_SUFFIX)]
+    n.sort_by { a, b => a.cmp(b) }
+    n
+}
+
+/// The records in each folder, from the names in it.
+priv fn records_among(beside: Map<str, Vec<str>>) -> Map<str, Vec<str>> {
+    let out: Map<str, Vec<str>> = Map.new()
+    for dir in beside.keys_view() { if beside.get_view(dir) is .Some(names) { out.insert(dir.clone(), records_of(names)) } }
+    out
+}
+
+/// The record that belongs to a book. `key` is its folder, or the file itself for a loose one. Loose files
+/// share their folder with other books, so there only a record naming the book or its file counts.
+pub fn record_for(root: str, key: str, files: Vec<str>, mut folders: Map<str, Vec<str>>) -> Option<Record> needs { Whereabouts, std.os.Libc, std.sys.Fs } {
+    let dir = operalibre.folder_of(files[0]) ?? root
+    let there = if folders.get_cloned(dir) is .Some(n) { n } else {
+        let n = records_of(others_in(dir))
+        folders.insert(dir.clone(), n.clone())
+        n
+    }
+    if there.len() == 0 || !dir.starts_with(root) { return .None }
+    let ids: Vec<str> = []
+    let own: Vec<str> = [match_key(stem(file_name(key)))]
+    for f in files {
+        if asin_in_name(file_name(f)) is .Some(id) { ids.push(id.clone()) }
+        own.push(match_key(stem(file_name(f))))
+    }
+    let first: Option<Record> = .None
+    for name in there {
+        let .Some(text) = text_inside(root, operalibre.below(dir, name), MOST_RECORD) else { continue }
+        let .Some(r) = read_record(text) else { continue }
+        if r.asin is .Some(id) { if ids.contains(id) { return .Some(r) } }
+        if own.contains(match_key(name[..name.len() - RECORD_SUFFIX.len()].clone())) { return .Some(r) }
+        if first is .None { first = .Some(r) }
+    }
+    if key == dir && ids.len() == 0 { first } else { .None }
+}

@@ -20,11 +20,11 @@ import { isDemoMode } from "./demo";
 import { countLabel, errorMessage, formatFileSize } from "./formatting";
 import { GiftOwnerConfiguration } from "./GiftOwnerConfiguration";
 import { SyncJobMonitor } from "./SyncJobMonitor";
-import type { Book, SyncAddonStatus } from "./types";
+import type { Book, OtherServer, ServerEngine, SyncAddonStatus } from "./types";
 
 const GIFT_GUIDE = "https://donovanmontoya.github.io/OperaLibre/book-gifts.html";
 
-type ExperimentId = "follow" | "assistants" | "gifts" | "notes";
+type ExperimentId = "follow" | "assistants" | "gifts" | "notes" | "server";
 type Tone = "on" | "attention" | "off";
 type State = { label: string; tone: Tone };
 type Fact = [label: string, detail: ReactNode];
@@ -33,7 +33,8 @@ const NAMES: Record<ExperimentId, string> = {
   follow: "Follow along",
   assistants: "AI assistants",
   gifts: "Book gifts",
-  notes: "Chapter notes"
+  notes: "Chapter notes",
+  server: "Blood server"
 };
 
 const CHECKING: State = { label: "Checking…", tone: "off" };
@@ -48,6 +49,15 @@ export type FollowAlongControls = {
   onInstall: () => void;
   onToggle: () => void;
   onRemove: () => void;
+};
+
+/** Which server runs, and the other one a release offers. Administration owns its updates, so also this change. */
+export type ServerControls = {
+  engine: ServerEngine;
+  other: OtherServer | null;
+  checking: boolean;
+  busy: boolean;
+  onSwitch: () => void;
 };
 
 /** One experiment's switch: its status, and the change in flight or the reason it failed. */
@@ -90,16 +100,19 @@ function useExperimentSwitch<T extends { enabled: boolean }>(load: () => Promise
  * navigation, the list goes there (`listSlot`) beside the open experiment;
  * elsewhere the list is the page, and choosing one opens it in its place.
  */
-export function Experiments({ isOwner, books, onOpenBook, follow, listSlot }: {
+export function Experiments({ isOwner, books, onOpenBook, follow, server, listSlot }: {
   isOwner: boolean;
   books: Book[];
   onOpenBook?: (bookId: string) => void;
   follow: FollowAlongControls;
+  server: ServerControls;
   listSlot: HTMLElement | null;
 }) {
   const demo = isDemoMode();
   const showGifts = isOwner && !demo;
   const showNotes = !demo;
+  // Whoever runs it must always find the way back here, also while no release can be reached.
+  const showServer = isOwner && !demo && (server.engine === "blood" || server.other !== null);
   const assistants = useExperimentSwitch<AgentAccessStatus>(getAgentAccessStatus, setAgentAccessEnabled, "Could not change AI assistants.", true);
   const gifts = useExperimentSwitch<BookGiftsStatus>(getBookGiftsStatus, setBookGiftsEnabled, "Could not change book gifts.", showGifts);
   const notes = useExperimentSwitch<ChapterNotesStatus>(getChapterNotesStatus, setChapterNotesEnabled, "Could not change chapter notes.", showNotes);
@@ -111,9 +124,10 @@ export function Experiments({ isOwner, books, onOpenBook, follow, listSlot }: {
     follow: !addon ? CHECKING : !addon.installed ? { label: "Not installed", tone: "off" } : onOff(addon.enabled),
     assistants: assistants.status ? onOff(assistants.status.enabled) : assistants.error ? { label: "Unavailable", tone: "off" } : CHECKING,
     gifts: !gifts.status ? CHECKING : gifts.status.enabled && !gifts.status.configured ? { label: "Needs setup", tone: "attention" } : onOff(gifts.status.enabled),
-    notes: notes.status ? onOff(notes.status.enabled) : CHECKING
+    notes: notes.status ? onOff(notes.status.enabled) : CHECKING,
+    server: server.busy ? { label: "Installing…", tone: "attention" } : onOff(server.engine === "blood")
   };
-  const ids: ExperimentId[] = ["follow", "assistants", ...(showGifts ? ["gifts" as const] : []), ...(showNotes ? ["notes" as const] : [])];
+  const ids: ExperimentId[] = ["follow", "assistants", ...(showGifts ? ["gifts" as const] : []), ...(showNotes ? ["notes" as const] : []), ...(showServer ? ["server" as const] : [])];
   const shown = picked ?? ids[0];
 
   // Beside the open experiment the list marks which one that is; as a page of its own it marks none.
@@ -253,6 +267,35 @@ export function Experiments({ isOwner, books, onOpenBook, follow, listSlot }: {
               {isOwner ? <ChapterNotesSchedulePanel hasModel={Boolean(notes.status.provider)} /> : null}
             </>
           ) : null}
+        </ExperimentPanel>
+      ) : null}
+
+      {shown === "server" && showServer ? (
+        <ExperimentPanel
+          back={back}
+          name={NAMES.server}
+          state={states.server}
+          control={(
+            <ExperimentSwitch
+              label={NAMES.server}
+              checked={server.engine === "blood"}
+              disabled={server.busy || !server.other?.canSwitch}
+              onChange={server.onSwitch}
+            />
+          )}
+          isOwner={isOwner}
+          summary="Runs OperaLibre on a server written anew in the Blood language. It does the same as the standard one, and is smaller and lighter on memory."
+          facts={[
+            ["What stays", "Books, accounts, listening places and settings. Both servers use the same data, so what you listen to while trying it is still there when you go back."],
+            ["How it changes over", "OperaLibre restarts with the other server, on the data as it is. If that one does not start, the one you have now comes back by itself. A backup from Overview is wise before a first try."],
+            ["How finished it is", "It is new, and few people have used it so far. Turn this off at any time to go back to the standard server."]
+          ]}
+        >
+          <p className="admin-experiment-detail">
+            {server.other
+              ? server.other.message ?? `${server.engine === "blood" ? "The standard server" : "The Blood server"} is ready to install as version ${server.other.version}.`
+              : server.checking ? "Checking what the latest release has…" : "The latest release could not be read, or has no standard server for this platform. Check for updates under Overview, then try again."}
+          </p>
         </ExperimentPanel>
       ) : null}
     </div>

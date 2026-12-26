@@ -1,0 +1,7 @@
+/// Fetches addresses with the client the server uses, to test how it treats certificates.
+Package {
+    name: "webprobe"
+    entry: "webprobe.main"
+    ffi: Ffi {}
+    deps: [Dep { name: "shield", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }, Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+}

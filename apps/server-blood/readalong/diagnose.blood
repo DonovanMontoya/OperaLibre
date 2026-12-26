@@ -1,0 +1,158 @@
+/// Working out why a chapter could not be followed, and what would help. The names are the Rust server's: apps
+/// turn them into words, and stored reports and saved syncs carry them.
+namespace readalong
+
+/// What recognition heard in one stretch of the book.
+@derive(std.Json, std.Default)
+pub struct ScopeEvidence {
+    @std.Json(rename_all: "camelCase", default: true) pub windows: u64
+    @std.Json(default: true) pub unanchored_windows: u64
+    @std.Json(default: true) pub recognition_retries: u64
+    @std.Json(default: true) pub recognized_words: u64
+    /// Audio those words were heard in. Stretches heard twice count twice, as their words do.
+    @std.Json(default: true) pub recognized_seconds: f64
+    /// Runs of three heard words, and how many of them the text has.
+    @std.Json(default: true) pub word_runs: u64
+    @std.Json(default: true) pub word_runs_in_text: u64
+    /// The first words heard, to look for elsewhere in the book.
+    @std.Json(default: true, omit_empty: true) pub opening: str
+    @std.Json(default: true, omit_empty: true) pub heard_language: Option<str>
+    /// Another stretch whose text the opening fits clearly better.
+    @std.Json(default: true, omit_empty: true) pub matching_scope: Option<u64>
+}
+
+/// What a run learned about one stretch, kept so that a resumed run neither repeats nor forgets it.
+@derive(std.Json)
+pub struct ScopeOutcome {
+    @std.Json(rename_all: "camelCase") pub skipped_text: u64
+    @std.Json(default: true, omit_empty: true) pub error: Option<str>
+    @std.Json(default: true) pub evidence: ScopeEvidence
+    /// Fixes already tried, each at most once.
+    @std.Json(default: true, omit_empty: true) pub fixes: Vec<str>
+    /// The fix this result came from.
+    @std.Json(default: true, omit_empty: true) pub fixed: Option<str>
+    /// Another stretch whose text this one's audio was matched with.
+    @std.Json(default: true, omit_empty: true) pub paired_with: Option<u64>
+}
+
+pub fn no_evidence() -> ScopeEvidence { ScopeEvidence { windows: 0, unanchored_windows: 0, recognition_retries: 0, recognized_words: 0, recognized_seconds: 0.0, word_runs: 0, word_runs_in_text: 0, opening: "", heard_language: .None, matching_scope: .None } }
+pub fn no_outcome() -> ScopeOutcome { ScopeOutcome { skipped_text: 0, error: .None, evidence: no_evidence(), fixes: [], fixed: .None, paired_with: .None } }
+
+/// The share of what was heard that is in the text, when anything was heard.
+pub fn ScopeEvidence.in_text(e: ScopeEvidence) -> Option<f64> { if e.word_runs > 0 { .Some(e.word_runs_in_text.to_f64() / e.word_runs.to_f64()) } else { .None } }
+
+/// Names the cause of a failure from its words, which are all the tools report.
+pub fn cause_of(error: str) -> str {
+    if error.contains("Failed to run alignment CLI") || error.contains("Failed to run ffmpeg") { "runtime-missing" }
+    else if error.contains("command timeout") || error.contains("timed out") { "timeout" }
+    else if error.contains("ffmpeg failed to extract") { "audio-unreadable" }
+    else if error.contains("language identifier") { "language-guess" }
+    else if error.contains("stopped without writing a result") || died_of_signal(error) { "runtime-crash" }
+    else if error.contains("stalled at") || error.contains("produced no usable sentence fragments") { "noisy-audio" }
+    else { "unknown" }
+}
+
+/// Whether a program was killed, itself or under a shell, which reports 128 and the signal.
+priv fn died_of_signal(error: str) -> bool {
+    let parts = error.split("failed with status ")
+    if parts.len() < 2 { return false }
+    let status = parts[1].clone()
+    if status.starts_with("signal") { return true }
+    if !status.starts_with("exit status: ") { return false }
+    let n = 13u64
+    while n < status.len() && status.byte(n) >= '0' && status.byte(n) <= '9' { n += 1 }
+    let code = status[13..n].clone()
+    code == "134" || code == "137" || code == "139"
+}
+
+/// Narration this dense is speech, not music or noise. Narrators read about 150 words a minute.
+priv const PLENTY_OF_WORDS: f64 = 80.0
+/// Clear speech with less of it than this in the text is another text.
+priv const SAME_EDITION: f64 = 0.25
+
+/// The two-letter code recognition uses. E-books may have three letters.
+pub fn two_letters(code: str) -> str {
+    let c = primary_language(code)
+    for p in [("eng", "en"), ("nld", "nl"), ("dut", "nl"), ("fra", "fr"), ("fre", "fr"), ("deu", "de"), ("ger", "de"), ("spa", "es"), ("ita", "it"), ("por", "pt"), ("rus", "ru"), ("jpn", "ja"), ("zho", "zh"), ("chi", "zh"), ("kor", "ko"), ("pol", "pl"), ("swe", "sv"), ("nor", "no"), ("dan", "da"), ("fin", "fi"), ("tur", "tr"), ("ukr", "uk")] { if p.0 == c { return p.1.clone() } }
+    c
+}
+
+pub fn same_language(a: str, b: str) -> bool { two_letters(a) == two_letters(b) }
+
+/// Says why a poor or failed chapter went wrong, or which fix its timing came from. `language` is what
+/// recognition was told to expect, `labels` are all chapters' names.
+pub fn diagnose(grade: Option<str>, o: ScopeOutcome, language: Option<str>, labels: Vec<str>) -> Option<Diagnosis> {
+    let e = o.evidence
+    let flagged = (grade ?? "good") == "poor" || (grade ?? "good") == "failed"
+    let cause = ""
+    if !flagged {
+        let .Some(f) = o.fixed else { return .None }
+        cause = f.clone()
+    } else {
+        if o.error is .Some(why) { cause = cause_of(why) }
+        if cause == "" || cause == "noisy-audio" {
+            if o.error is .None && e.windows == 0 { return .None }
+            let other = if e.heard_language is .Some(h) && language is .Some(l) { !same_language(h, l) } else { false }
+            let pace = if e.recognized_seconds > 0.0 { e.recognized_words.to_f64() / (e.recognized_seconds / 60.0) } else if e.recognized_words > 0 { PLENTY_OF_WORDS } else { 0.0 }
+            cause = if other { "language-mismatch" } else if e.matching_scope is .Some(_) { "chapter-mismatch" } else if pace >= PLENTY_OF_WORDS && (e.in_text() ?? 1.0) < SAME_EDITION { "edition-mismatch" } else { "noisy-audio" }
+        }
+    }
+    let (kind, action) = match cause {
+        "runtime-crash" => ("auto", Option<str>.Some("retry-other-model")),
+        "noisy-audio" => ("auto", Option<str>.Some("larger-model")),
+        "chapter-mismatch" => ("auto", Option<str>.Some("match-other-chapter")),
+        "language-mismatch" => ("suggested", Option<str>.Some("resync-language")),
+        _ => ("none", Option<str>.None),
+    }
+    let there = if e.matching_scope is .Some(_) { e.matching_scope } else { o.paired_with }
+    let named: Option<NamedChapter> = .None
+    if there is .Some(i) { if i < labels.len() { named = .Some(NamedChapter { index: i, label: labels[i].clone(), cause: .None }) } }
+    let some = e.windows > 0
+    .Some(Diagnosis {
+        cause: cause.clone(),
+        evidence: Evidence {
+            heard_language: e.heard_language.clone(), labelled_language: if e.heard_language is .Some(_) { language.clone() } else { .None }, matching_chapter: named,
+            recognized_words: if some { .Some(e.recognized_words) } else { .None }, words_in_text: e.in_text(), windows: if some { .Some(e.windows) } else { .None },
+            unanchored_windows: if some { .Some(e.unanchored_windows) } else { .None }, recognition_retries: if some { .Some(e.recognition_retries) } else { .None },
+        },
+        fix: Fix { kind, action, attempted: o.fixes.contains(cause), applied: if o.fixed == Option<str>.Some(cause.clone()) { .Some(true) } else { .None } },
+    })
+}
+
+/// A chapter as its run left it. One matched with another's text is measured against that text.
+pub fn Span.after(s: Span, all: Vec<Span>, o: ScopeOutcome) -> Span {
+    let out = s.clone()
+    if o.paired_with is .Some(i) { if i < all.len() { out.ink = all[i].ink } }
+    out.skipped = o.skipped_text
+    out.error = o.error.clone()
+    out
+}
+
+/// The part of a gap between `from` and `to`, if any.
+priv fn clipped(g: Gap, from: f64, to: f64) -> Option<Gap> {
+    let (a, b) = (std.num.max(g.start_seconds, from), std.num.min(g.end_seconds, to))
+    if b > a { .Some(Gap { start_seconds: a, end_seconds: b }) } else { .None }
+}
+
+/// Sentences that start inside a chapter, and the gaps clipped to it.
+pub fn timing_in(sentences: Vec<Fragment>, gaps: Vec<Gap>, s: Span) -> (Vec<Fragment>, Vec<Gap>) {
+    let kept: Vec<Gap> = []
+    for g in gaps { if clipped(g, s.from, s.to) is .Some(c) { kept.push(c) } }
+    ([f.clone() for f in sentences if f.start_seconds >= s.from && f.start_seconds < s.to], kept)
+}
+
+/// Takes a chapter's timing out, keeping what gaps have beyond either end.
+pub fn drop_timing(mut sentences: Vec<Fragment>, mut gaps: Vec<Gap>, s: Span) {
+    sentences.retain { f => !(f.start_seconds >= s.from && f.start_seconds < s.to) }
+    let kept: Vec<Gap> = []
+    for g in gaps {
+        if clipped(g, 0.0 - std.f64.INFINITY, s.from) is .Some(c) { kept.push(c) }
+        if clipped(g, s.to, std.f64.INFINITY) is .Some(c) { kept.push(c) }
+    }
+    gaps = kept
+}
+
+pub fn shown_of(sentences: Vec<Fragment>) -> Vec<Shown> { [Shown { from: f.start_seconds, to: f.end_seconds, ink: ink(f.text) } for f in sentences] }
+
+/// The grade of one chapter by itself.
+pub fn grade_one(s: Span, sentences: Vec<Fragment>, gaps: Vec<Gap>) -> Option<str> { grade_chapters([s.clone()], shown_of(sentences), gaps)[0].graded() }

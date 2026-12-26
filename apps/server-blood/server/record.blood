@@ -1,0 +1,619 @@
+/// What listeners did, kept in memory and stored as it changes, and the routes that show it.
+namespace operalibre
+
+pub shareable service History {
+    fn works() -> history.Works;
+    fn log() -> history.Log;
+    /// Only what concerns one book: its work, and finishes of that work's editions.
+    fn about(book: str) -> (history.Works, history.Log);
+    fn work_of(book: str) -> Option<str>;
+    /// One listener's sittings and finishes, and the works of some books. Copying everyone's, and every work,
+    /// for one page took longer than the rest of the request.
+    fn sessions_by(user: str) -> Vec<history.Session>;
+    fn finishes_by(user: str) -> Vec<history.Finish>;
+    fn works_among(books: Set<str>) -> Map<str, str>;
+    /// Places every book in a work after a scan.
+    fn resolve(editions: Vec<history.Edition>, now: u64) fails { StoreError };
+    /// Applies a person's decision about a book and a work. False when there is no such work.
+    fn decide(book: str, work: str, together: bool) -> bool fails { StoreError };
+    fn hear(h: history.Heard) fails { StoreError };
+    fn finish(f: history.Finish) fails { StoreError };
+    fn see(user: str, event: str) fails { StoreError };
+    fn forget(user: str) fails { StoreError };
+    /// Stores sittings that went quiet before `now`, or every open one.
+    fn settle(now: Option<u64>) fails { StoreError };
+    /// The log with sittings still going on, for a backup.
+    fn with_open() -> history.Log;
+    /// Between these two every change but `replace` waits. Held before the store, never after it.
+    fn hold();
+    fn free();
+    /// Runs `steps` and takes `works` and `log` as the new past, or changes nothing. For whoever holds this and the store.
+    fn replace(steps: Vec<Statement>, works: history.Works, log: history.Log) fails { StoreError };
+}
+
+/// `unsaved` are sittings that ended while nothing could be stored.
+pub struct Kept { works: history.Works, log: history.Log, open: history.Sittings, unsaved: Vec<history.Session> }
+
+priv fn document<T: std.Json>(name: str) -> Option<T> needs { Store } fails { StoreError } {
+    let rows = Store.rows("SELECT payload FROM documents WHERE name = ?1", [text(name)])?
+    if rows.is_empty() { return .None }
+    try { .Some(std.json.decode<T>(cell_text(rows, 0, 0))?) } catch { std.json.Bad { .. } => fail StoreError { message: "the stored $name cannot be read" } }
+}
+
+priv fn keep_document(name: str, payload: str) needs { Store } fails { StoreError } {
+    let _ = Store.write([Statement { text: "INSERT INTO documents (name, payload) VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET payload = excluded.payload", values: [text(name), text(payload)] }])?
+}
+
+priv fn keep_log(log: history.Log) needs { Store } fails { StoreError } { keep_document("reading-history", std.json.encode(log))? }
+
+priv fn keep_works(works: history.Works) needs { Store } fails { StoreError } { keep_document("works", std.json.encode(works))? }
+
+pub fn stored_history() -> Kept needs { Store } fails { StoreError } {
+    Kept {
+        works: document<history.Works>("works")? ?? history.Works { works: [], suggestions: [] },
+        log: document<history.Log>("reading-history")? ?? history.Log { sessions: [], completions: [], finish_seen: Map.new() },
+        open: history.Sittings.new(),
+        unsaved: [],
+    }
+}
+
+priv fn only_about(k: Kept, book: str) -> (history.Works, history.Log) {
+    let works = history.Works { works: [], suggestions: [] }
+    let books: Vec<str> = [book.clone()]
+    if k.works.of(book) is .Some(i) { books = k.works.works[i].book_ids.clone(); works.works.push(k.works.works[i].clone()) }
+    (works, history.Log { sessions: [], completions: [c.clone() for c in k.log.completions if books.contains(c.book_id)], finish_seen: Map.new() })
+}
+
+priv fn sessions_in(log: history.Log, user: str) -> Vec<history.Session> { [s.clone() for s in log.sessions if s.user_id == user] }
+
+priv fn finishes_in(log: history.Log, user: str) -> Vec<history.Finish> { [c.clone() for c in log.completions if c.user_id == user] }
+
+priv fn works_in(works: history.Works, books: Set<str>) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    if books.len() == 0 { return out }
+    for w in works.works { for b in w.book_ids { if books.contains(b) { out.insert(b.clone(), w.id.clone()) } } }
+    out
+}
+
+/// Memory changes only after the store has: a failed write leaves both as they were.
+pub layer History.Live(move first: Kept): History needs { Store, std.sys.Random } {
+    let kept: std.sync.Mutex<Kept> = std.sync.Mutex.new(move first)
+    let door: std.sync.Semaphore = std.sync.Semaphore.new(1)
+    fn hold() { door.acquire(1) }
+    fn free() { door.release(1) }
+
+    fn works() -> history.Works { kept.with { k => k.works.clone() } }
+    fn log() -> history.Log { kept.with { k => k.log.clone() } }
+    fn about(book: str) -> (history.Works, history.Log) { kept.with { k => only_about(k, book) } }
+    fn work_of(book: str) -> Option<str> { kept.with { k => k.works.id_of(book) } }
+    fn sessions_by(user: str) -> Vec<history.Session> { kept.with { k => sessions_in(k.log, user) } }
+    fn finishes_by(user: str) -> Vec<history.Finish> { kept.with { k => finishes_in(k.log, user) } }
+    fn works_among(books: Set<str>) -> Map<str, str> { kept.with { k => works_in(k.works, books) } }
+    fn resolve(editions: Vec<history.Edition>, now: u64) fails { StoreError } {
+        let ids: Vec<str> = []
+        for _ in editions { ids.push(try { new_session_token()? } catch { _ => fail StoreError { message: "no randomness" } }) }
+        door.acquire(1)
+        defer door.release(1)
+        kept.with { mut k =>
+            let next = k.works.clone()
+            if history.Works.resolve(mut next, editions, now, ids) {
+                keep_works(next)?
+                k.works = next
+            }
+        }
+    }
+    fn decide(book: str, work: str, together: bool) -> bool fails { StoreError } {
+        door.acquire(1)
+        defer door.release(1)
+        kept.with { mut k =>
+            let next = k.works.clone()
+            let known = if together { history.Works.link(mut next, book, work) } else { history.Works.reject(mut next, book, work) }
+            if known {
+                keep_works(next)?
+                k.works = next
+            }
+            known
+        }
+    }
+    fn hear(h: history.Heard) fails { StoreError } {
+        let id = try { new_session_token()? } catch { _ => fail StoreError { message: "no randomness" } }
+        door.acquire(1)
+        defer door.release(1)
+        kept.with { mut k =>
+            let rows = history.Sittings.hear(mut k.open, h, id)
+            store_sittings(mut k, rows)?
+        }
+    }
+    fn finish(f: history.Finish) fails { StoreError } {
+        door.acquire(1)
+        defer door.release(1)
+        kept.with { mut k =>
+            let next = k.log.clone()
+            next.completions.push(f.clone())
+            keep_log(next)?
+            k.log = next
+        }
+    }
+    fn see(user: str, event: str) fails { StoreError } {
+        door.acquire(1)
+        defer door.release(1)
+        kept.with { mut k =>
+            let next = k.log.clone()
+            if history.Log.see(mut next, user, event) {
+                keep_log(next)?
+                k.log = next
+            }
+        }
+    }
+    fn forget(user: str) fails { StoreError } {
+        door.acquire(1)
+        defer door.release(1)
+        kept.with { mut k =>
+            history.Sittings.forget(mut k.open, user)
+            k.unsaved.retain { s => s.user_id != user }
+            let next = k.log.clone()
+            history.Log.forget(mut next, user)
+            keep_log(next)?
+            k.log = next
+        }
+    }
+    fn with_open() -> history.Log {
+        kept.with { k =>
+            let all = k.log.clone()
+            history.Log.save(mut all, k.unsaved)
+            history.Log.save(mut all, k.open.current())
+            all
+        }
+    }
+    fn replace(steps: Vec<Statement>, works: history.Works, log: history.Log) fails { StoreError } {
+        kept.with { mut k =>
+            let _ = Store.write_held(steps)?
+            k.works = works.clone()
+            k.log = log.clone()
+            k.open = history.Sittings.new()
+            k.unsaved = []
+        }
+    }
+    fn settle(now: Option<u64>) fails { StoreError } {
+        door.acquire(1)
+        defer door.release(1)
+        kept.with { mut k =>
+            let rows = history.Sittings.end(mut k.open, now)
+            store_sittings(mut k, rows)?
+        }
+    }
+}
+
+priv fn store_sittings(mut k: Kept, rows: Vec<history.Session>) needs { Store } fails { StoreError } {
+    for r in rows { k.unsaved.push(r.clone()) }
+    if k.unsaved.len() == 0 { return }
+    let next = k.log.clone()
+    history.Log.save(mut next, k.unsaved)
+    keep_log(next)?
+    k.log = next
+    k.unsaved = []
+}
+
+/// Real zones run from UTC-12 to UTC+14; anything else counts as UTC.
+pub fn sane_offset(offset: Option<i32>) -> i64 { if offset is .Some(m) { if m >= -720 && m <= 840 { m.to_i64() } else { 0 } } else { 0 } }
+
+priv fn today_days(offset: i64) -> i64 needs { std.sys.Clock } { (unix_now().to_i64() + offset * 60) / 86400 }
+
+/// Notes listening and finishing. The place itself is already stored, so a failure here only warns.
+pub fn note_progress(user: User, b: Shelved, c: progress.Checkpoint, before: Option<progress.Saved>, saved: progress.Saved, seconds: f64, again: bool) needs { History, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let offset = sane_offset(c.tz_offset_minutes)
+    let kept = try {
+        if seconds > 0.0 {
+            let speed: Option<f64> = if c.speed is .Some(s) { if s >= 0.25 && s <= 4.0 { .Some(s) } else { .None } } else { .None }
+            let client: Option<str> = .None
+            if c.client is .Some(name) {
+                let plain = name.len() > 0 && name.len() <= 64
+                for i in 0..name.len() { if name.byte(i) <= 32 || name.byte(i) >= 127 { plain = false } }
+                if plain { client = .Some(name.clone()) }
+            }
+            History.hear(history.Heard {
+                user: user.id.clone(), book: b.id.clone(), work: History.work_of(b.id), at: progress.stamp_millis(saved.updated_at), seconds, position: saved.book_position,
+                speed, client, offset, day: history.date_of(today_days(offset)),
+            })?
+        }
+        if was_at_end(b, .Some(saved.clone())) && finishes_now(user, b, before, again) { note_finish(user, b, offset)? }
+    }
+    if kept is .Err(_) { std.sys.Stdio.eprintln("operalibre: could not store listening history") }
+}
+
+/// Whether coming to the end from `before` finishes the book. On a second try the first may have stored the place, and the
+/// finish or not, so then it counts unless a finish was noted within a day.
+pub fn finishes_now(user: User, b: Shelved, before: Option<progress.Saved>, again: bool) -> bool needs { History, std.sys.Clock } {
+    if !again { return !was_at_end(b, before) }
+    let since = unix_millis() - DAY_MS
+    !(for f in History.finishes_by(user.id) { if f.book_id == b.id && f.finished_at_ms > since { break true } } else { false })
+}
+
+priv const DAY_MS: u64 = 86400000
+
+/// Whether a place is the end of the book, whatever the listener marked it as.
+pub fn was_at_end(b: Shelved, s: Option<progress.Saved>) -> bool {
+    let .Some(place) = s else { return false }
+    let bare = place.clone()
+    bare.finished = .None
+    b.shape.standing(bare).status == "finished"
+}
+
+pub fn note_finish(user: User, b: Shelved, offset: i64) needs { History, std.sys.Clock, std.sys.Random } fails { StoreError } {
+    let id = try { new_session_token()? } catch { _ => fail StoreError { message: "no randomness" } }
+    let k = apply_edits(b.book, b.edits)
+    History.finish(history.Finish {
+        id, user_id: user.id.clone(), book_id: b.id.clone(), work_id: History.work_of(b.id), finished_at_ms: unix_millis(), source: "reached",
+        tz_offset_minutes: offset, finished_on: history.date_of(today_days(offset)),
+        snapshot: history.Snapshot {
+            title: k.title.clone(), author: k.author.clone(), narrator: k.narrator.clone(), duration_seconds: k.seconds, asin: k.asin.clone(), isbn: .None,
+            publisher: k.metadata.publisher.clone(), published_date: k.metadata.published_date.clone(), series: k.metadata.series.clone(),
+            series_position: k.metadata.series_position.clone(), genres: k.metadata.genres.clone(), track_count: k.tracks.len(),
+        },
+    })?
+}
+
+/// Which works listeners finished, so another edition shows as finished too.
+pub struct FinishedWorks { work_of: Map<str, str>, at: Map<str, str> }
+
+priv fn FinishedWorks.note(mut f: FinishedWorks, user: str, work: str, at: str) {
+    let key = "$user $work"
+    if f.at.get_cloned(key) is .Some(old) { if progress.stamp_millis(at) < progress.stamp_millis(old) { return } }
+    f.at.insert(key, at.clone())
+}
+
+pub fn finished_works(works: history.Works, log: history.Log, places: Map<str, Map<str, progress.Saved>>) -> FinishedWorks {
+    let out = FinishedWorks { work_of: works.by_book(), at: Map.new() }
+    let users = places.keys()
+    for w in works.works {
+        for u in users {
+            let .Some(own) = places.get_view(u) else { continue }
+            for b in w.book_ids {
+                let .Some(s) = own.get_view(b) else { continue }
+                let done = if s.finished is .Some(f) { f } else if w.duration_seconds is .Some(d) {
+                    let at = std.num.max(s.book_position, 0.0)
+                    d > 0.0 && (std.num.max(d - at, 0.0) <= 30.0 || at / d >= 0.995)
+                } else { false }
+                if done { FinishedWorks.note(mut out, u, w.id, s.updated_at) }
+            }
+        }
+    }
+    for c in log.completions {
+        let .Some(own) = places.get_view(c.user_id) else { continue }
+        // Someone who took the mark off again has not finished it.
+        if own.get_view(c.book_id) is .Some(s) { if s.finished == Option<bool>.Some(false) { continue } }
+        if out.work_of.get_cloned(c.book_id) is .Some(w) { FinishedWorks.note(mut out, c.user_id, w, "${c.finished_at_ms}") }
+    }
+    out
+}
+
+/// A listener's standing in a book, or a finish carried over from another edition.
+pub fn FinishedWorks.standing(f: FinishedWorks, b: Shelved, user: str, saved: Option<progress.Saved>) -> Option<progress.Standing> {
+    let now: Option<progress.Standing> = if saved is .Some(s) { .Some(b.shape.standing(s)) } else { .None }
+    if now is .Some(s) { if s.finished is .Some(_) || s.status != "notStarted" { return now } }
+    let .Some(work) = f.work_of.get_cloned(b.id) else { return now }
+    let .Some(at) = f.at.get_cloned("$user $work") else { return now }
+    let whole = b.shape.standing(progress.Saved { book_id: b.id.clone(), track_id: "", position: 0.0, book_position: 0.0, seconds: .None, updated_at: at.clone(), finished: .None, recording: .None })
+    .Some(progress.Standing { status: "finished", finished: .None, position: 0.0, seconds: whole.seconds, remaining: whole.seconds, percent: if whole.seconds is .Some(_) { .Some(0.0) } else { .None }, updated_at: at })
+}
+
+/// Other listeners' ratings, by book and, for other editions, by work.
+pub struct Ratings { by_book: Map<str, str>, by_work: Map<str, (str, i64)> }
+
+pub fn ratings_of(users: Vec<str>, work_of: Map<str, str>) -> Ratings needs { Store, History } fails { StoreError } {
+    let out = Ratings { by_book: Map.new(), by_work: Map.new() }
+    for u in users {
+        let rows = Store.rows("SELECT book_id, work_id, rating, rated_at FROM book_ratings WHERE user_id = ?1 ORDER BY book_id", [text(u)])?
+        for i in 0..rows.len() {
+            let (book, rating, at) = (cell_text(rows, i, 0), cell_text(rows, i, 2), cell_number(rows, i, 3))
+            if !is_rating(rating) { continue }
+            // `work_of` may only cover one work. The stored one can be out of date, so it comes last.
+            let kept = cell_text(rows, i, 1)
+            let work = if work_of.get_cloned(book) is .Some(w) { w } else if kept.len() > 0 { History.work_of(book) ?? kept } else { "" }
+            if work.len() > 0 {
+                let newer = if out.by_work.get_cloned("$u $work") is .Some(old) { at > old.1 } else { true }
+                if newer { out.by_work.insert("$u $work", (rating.clone(), at)) }
+            }
+            out.by_book.insert("$u $book", rating)
+        }
+    }
+    out
+}
+
+pub fn Ratings.of(r: Ratings, user: str, book: str, work_of: Map<str, str>) -> Option<str> {
+    if r.by_book.get_cloned("$user $book") is .Some(own) { return .Some(own) }
+    let .Some(work) = work_of.get_cloned(book) else { return .None }
+    if r.by_work.get_cloned("$user $work") is .Some(found) { .Some(found.0) } else { .None }
+}
+
+pub fn FinishedWorks.works(f: FinishedWorks) -> Map<str, str> { f.work_of.clone() }
+
+/// `fine` is a thumbs down; the word is kept from older releases.
+priv fn is_rating(s: str) -> bool { s == "loved" || s == "liked" || s == "fine" }
+
+@derive(std.Json)
+priv struct RatingBody { @std.Json(default: true) rating: Option<str> }
+
+pub fn get_rating(req: Req, user: User, book: str) -> Answer needs { Store } fails { StoreError } {
+    let rows = Store.rows("SELECT rating FROM book_ratings WHERE user_id = ?1 AND book_id = ?2", [text(user.id), text(book)])?
+    let found = if rows.is_empty() { "" } else { cell_text(rows, 0, 0) }
+    json_answer(200, if is_rating(found) { "{\"rating\":\"$found\"}" } else { "{\"rating\":null}" }, req)
+}
+
+pub fn put_rating(req: Req, user: User, book: str) -> Answer needs { Store, History, std.sys.Clock } fails { Refused, StoreError } {
+    let r = read_body<RatingBody>(req)?.rating
+    if r is .Some(s) {
+        if !is_rating(s) { fail stop_with(422, "The request body does not fit this route.") }
+        let work = History.work_of(book)
+        let _ = Store.write([Statement {
+            text: "INSERT INTO book_ratings (user_id, book_id, work_id, rating, rated_at) SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?1) ON CONFLICT (user_id, book_id) DO UPDATE SET work_id = excluded.work_id, rating = excluded.rating, rated_at = excluded.rated_at",
+            values: [text(user.id), text(book), maybe(work), text(s), number(unix_millis().to_i64())],
+        }])?
+    } else { let _ = Store.write([Statement { text: "DELETE FROM book_ratings WHERE user_id = ?1 AND book_id = ?2", values: [text(user.id), text(book)] }])? }
+    json_answer(200, "{\"rating\":${std.json.encode(r)}}", req)
+}
+
+pub fn maybe(s: Option<str>) -> bsqlite.OwnedVal { if s is .Some(v) { text(v) } else { bsqlite.OwnedVal.Null } }
+
+@derive(std.Json)
+priv struct EventBody {
+    @std.Json(rename_all: "camelCase") book_id: str
+    kind: str
+    @std.Json(default: true) tz_offset_minutes: Option<i32>
+    @std.Json(default: true) minutes: Option<f64>
+    @std.Json(default: true) from_seconds: Option<f64>
+    @std.Json(default: true) to_seconds: Option<f64>
+    @std.Json(default: true) source: Option<str>
+    @std.Json(default: true) reason: Option<str>
+}
+
+priv fn one_of(s: str, names: Vec<str>) -> bool { names.contains(s) }
+
+priv const EVENTS_KEPT: i64 = 100000
+
+/// Small facts the player reports: a sleep timer set again, a jump forward, why playback stopped.
+pub fn post_event(req: Req, user: User) -> Answer needs { Store, Catalogue, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    let e = read_body<EventBody>(req)?
+    let misfit = stop_with(422, "The request body does not fit this route.")
+    let detail = ""
+    let sound = true
+    let known = Catalogue.find(e.book_id)
+    if e.kind == "sleepTimerExtended" {
+        let .Some(m) = e.minutes else { fail misfit }
+        sound = m > 0.0 && m <= 1440.0
+        detail = "{\"kind\":\"sleepTimerExtended\",\"minutes\":${std.json.encode(m)}}"
+    } else if e.kind == "skipForward" {
+        let .Some(from) = e.from_seconds else { fail misfit }
+        let .Some(to) = e.to_seconds else { fail misfit }
+        let source = e.source ?? ""
+        if !one_of(source, ["button", "scrub", "chapter", "readAlong", "other"]) { fail misfit }
+        sound = from >= 0.0 && to > from
+        if known is .Some(b) { if b.shape.seconds is .Some(s) { if to > s + 60.0 { sound = false } } }
+        detail = "{\"kind\":\"skipForward\",\"fromSeconds\":${std.json.encode(from)},\"toSeconds\":${std.json.encode(to)},\"source\":\"$source\"}"
+    } else if e.kind == "sessionEnded" {
+        let reason = e.reason ?? ""
+        if !one_of(reason, ["paused", "sleepTimer", "bookEnd", "closed", "unknown"]) { fail misfit }
+        detail = "{\"kind\":\"sessionEnded\",\"reason\":\"$reason\"}"
+    } else { fail misfit }
+    if known is .None || !user.may_open(e.book_id) { fail stop_with(404, "Book not found") }
+    if !sound { fail stop_with(400, "This listening event does not add up.") }
+    let _ = Store.write([
+        Statement {
+            text: "INSERT INTO listening_events (user_id, id, kind, book_id, at_ms, tz_offset_minutes, detail) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?1)",
+            values: [text(user.id), text(new_session_token()?), text(e.kind), text(e.book_id), number(unix_millis().to_i64()), number(sane_offset(e.tz_offset_minutes)), text(detail)],
+        },
+        // Past the limit the oldest thousand go, so a client stuck in a loop cannot fill the disk.
+        Statement {
+            text: "DELETE FROM listening_events WHERE EXISTS (SELECT 1 FROM listening_events WHERE user_id = ?1 ORDER BY at_ms LIMIT 1 OFFSET ?2) AND rowid IN (SELECT rowid FROM listening_events WHERE user_id = ?1 ORDER BY at_ms LIMIT 1000)",
+            values: [text(user.id), number(EVENTS_KEPT)],
+        },
+    ])?
+    answer(204, "", "", req)
+}
+
+@derive(std.Json)
+priv struct Seen { @std.Json(rename_all: "camelCase") event_id: str }
+
+@derive(std.Json)
+priv struct FeedEntry {
+    @std.Json(rename_all: "camelCase") id: str
+    user_id: str
+    username: str
+    book_id: str
+    book_title: str
+    finished_at: str
+    unseen: bool
+}
+
+priv const FEED_PAGE: u64 = 50
+
+/// Finishes by others who announce them, for a listener who shares and wants to know.
+priv fn finish_feed(me: User) -> str needs { Store, History } fails { StoreError } {
+    let out: Vec<FeedEntry> = []
+    let unseen: u64 = 0
+    if me.share_progress && me.notify_finishes {
+        let names: Map<str, str> = Map.new()
+        for u in users_where("", [])? { if u.share_progress && u.announce_finishes && u.id != me.id { names.insert(u.id.clone(), u.username.clone()) } }
+        let log = History.log()
+        let seen: Option<u64> = if log.finish_seen.get_view(me.id) is .Some(id) { log.position(id) } else { .None }
+        let i = log.completions.len()
+        while i > 0 && out.len() < FEED_PAGE {
+            i -= 1
+            let c = log.completions[i].clone()
+            let .Some(name) = names.get_cloned(c.user_id) else { continue }
+            if !me.may_open(c.book_id) { continue }
+            let fresh = if seen is .Some(s) { i > s } else { true }
+            if fresh { unseen += 1 }
+            out.push(FeedEntry { id: c.id, user_id: c.user_id, username: name, book_id: c.book_id, book_title: c.snapshot.title, finished_at: "${c.finished_at_ms / 1000}", unseen: fresh })
+        }
+    }
+    let latest: Option<str> = if out.len() > 0 { .Some(out[0].id.clone()) } else { .None }
+    "{\"entries\":${std.json.encode(out)},\"unseenCount\":$unseen,\"latestId\":${std.json.encode(latest)}}"
+}
+
+pub fn get_finishes(req: Req, me: User) -> Answer needs { Store, History } fails { StoreError } { tagged_json(finish_feed(me)?, req) }
+
+pub fn see_finishes(req: Req, me: User) -> Answer needs { Store, History } fails { Refused, StoreError } {
+    History.see(me.id, read_body<Seen>(req)?.event_id)?
+    json_answer(200, finish_feed(me)?, req)
+}
+
+priv struct Page { limit: u64, since: Option<str> }
+
+priv fn page_of(req: Req) -> Page fails { Refused } {
+    let limit: u64 = 200
+    if req.query_value("limit") is .Some(s) {
+        let n: Option<u64> = try std.num.parse_u64(s)
+        let .Some(v) = n else { fail stop_with(400, "The query does not fit this route.") }
+        limit = std.num.min(v, 1000)
+    }
+    Page { limit, since: req.query_value("since") }
+}
+
+pub fn list_sessions(req: Req, me: User) -> Answer needs { History } fails { Refused } {
+    json_answer(200, std.json.encode(sessions_of(me, page_of(req)?)), req)
+}
+
+priv fn sessions_of(me: User, page: Page) -> Vec<history.Session> needs { History } {
+    let rows = history.compact(History.sessions_by(me.id))
+    if page.since is .Some(day) { rows.retain { s => !(s.started_on < day) } }
+    rows.sort_by { a, b => b.ended_at_ms.cmp(a.ended_at_ms) }
+    rows.truncate(page.limit)
+    // The work a book belongs to now, so linking two editions joins their history.
+    let books: Set<str> = Set.new()
+    for r in rows { let _ = books.insert(r.book_id.clone()) }
+    let work_of = History.works_among(books)
+    for i in 0..rows.len() { if work_of.get_cloned(rows[i].book_id) is .Some(w) { rows[i].work_id = .Some(w) } }
+    rows
+}
+
+pub fn list_completions(req: Req, me: User) -> Answer needs { History } fails { Refused } {
+    json_answer(200, std.json.encode(completions_of(me, page_of(req)?)), req)
+}
+
+priv fn completions_of(me: User, page: Page) -> Vec<history.Finish> needs { History } {
+    let rows = History.finishes_by(me.id)
+    if page.since is .Some(day) { rows.retain { c => !(c.finished_on < day) } }
+    rows.sort_by { a, b => b.finished_at_ms.cmp(a.finished_at_ms) }
+    rows.truncate(page.limit)
+    let books: Set<str> = Set.new()
+    for r in rows { let _ = books.insert(r.book_id.clone()) }
+    let work_of = History.works_among(books)
+    for i in 0..rows.len() { if work_of.get_cloned(rows[i].book_id) is .Some(w) { rows[i].work_id = .Some(w) } }
+    rows
+}
+
+@derive(std.Json)
+priv struct WorkChoice { @std.Json(rename_all: "camelCase") book_id: str, work_id: str }
+
+pub fn works_route(req: Req, me: User, leaf: str) -> Answer needs { History } fails { Refused, StoreError } {
+    if leaf.len() > 0 {
+        let c = read_body<WorkChoice>(req)?
+        require_admin(me)?
+        if !History.decide(c.book_id, c.work_id, leaf == "link")? { fail stop_with(404, "Work not found") }
+    } else { require_admin(me)? }
+    json_answer(200, std.json.encode(History.works()), req)
+}
+
+priv fn require_admin(u: User) fails { Refused } { if !u.is_admin && !u.is_owner { fail stop_with(403, "Administrator access is required.") } }
+
+@derive(std.Json)
+priv struct CalendarDay { date: str, minutes: f64 }
+
+@derive(std.Json)
+priv struct RecentBook {
+    @std.Json(rename_all: "camelCase") id: str
+    title: str
+    /// JSON, or left out for assistants, who have no use for a media link.
+    @std.Json(raw: true, omit_empty: true) cover_art_url: str
+    hours_read: f64
+    finished: bool
+    updated_at: str
+}
+
+@derive(std.Json)
+priv struct Stats {
+    @std.Json(rename_all: "camelCase") total_hours_read: f64
+    books_finished: u64
+    total_tracks_completed: u64
+    current_streak_days: u64
+    longest_streak_days: u64
+    avg_daily_minutes: f64
+    last_listened_at: Option<str>
+    favorite_narrator: Option<str>
+    favorite_genre: Option<str>
+    days_active: u64
+    member_since: str
+    measuring_since: Option<str>
+    streak_calendar: Vec<CalendarDay>
+    recent_books: Vec<RecentBook>
+}
+
+priv fn add_hours(mut to: Map<str, f64>, key: str, hours: f64) { to.insert(key.clone(), (to.get_cloned(key) ?? 0.0) + hours) }
+
+/// The key with the most hours, once there are a few minutes of it.
+priv fn favorite(m: Map<str, f64>) -> Option<str> {
+    let best: Option<str> = .None
+    let most: f64 = 0.05
+    let names = m.keys()
+    names.sort_by { a, b => a.cmp(b) }
+    for k in names { if m.get_cloned(k) is .Some(h) { if h > most { most = h; best = .Some(k.clone()) } } }
+    best
+}
+
+/// The listener's offset from UTC, as asked for in the query.
+priv fn offset_asked(req: Req) -> Option<i32> fails { Refused } {
+    let .Some(s) = req.query_value("tzOffsetMinutes") else { return .None }
+    let n: Option<i64> = try std.num.parse_i64(s)
+    let .Some(v) = n else { fail stop_with(400, "The query does not fit this route.") }
+    .Some(if v > 100000 || v < -100000 { 100000i32 } else { v.to_i32() })
+}
+
+pub fn profile_stats(req: Req, me: User) -> Answer needs { Store, Catalogue, std.sys.Clock } fails { Refused, StoreError } {
+    tagged_json(std.json.encode(stats_of(me, offset_asked(req)?, true)?), req)
+}
+
+priv fn stats_of(me: User, offset: Option<i32>, covers: bool) -> Stats needs { Store, Catalogue, std.sys.Clock } fails { StoreError } {
+    let today = today_days(sane_offset(offset))
+    let places = places_of(me.id, .None)?
+    let (finished, tracks) = (0u64, 0u64)
+    let narrators: Map<str, f64> = Map.new()
+    let genres: Map<str, f64> = Map.new()
+    let recent: Vec<RecentBook> = []
+    for b in books_where({ b => me.may_open(b.id) && places.contains(b.id) }) {
+        let .Some(s) = places.get_view(b.id) else { continue }
+        let at = b.shape.standing(s)
+        let hours = std.num.max(at.position, 0.0) / 3600.0
+        let done = at.status == "finished"
+        if done {
+            finished += 1
+            tracks += b.shape.tracks.len()
+        } else { tracks += for i in 0..b.shape.tracks.len() { if b.shape.tracks[i].id == s.track_id { break i } } else { 0u64 } }
+        let k = apply_edits(b.book, b.edits)
+        if k.narrator is .Some(n) { add_hours(mut narrators, n, hours) }
+        for g in k.metadata.genres { add_hours(mut genres, g, hours) }
+        recent.push(RecentBook { id: b.id.clone(), title: k.title.clone(), cover_art_url: if covers { std.json.encode(b.cover_url()) } else { "" }, hours_read: hours, finished: done, updated_at: s.updated_at.clone() })
+    }
+    recent.sort_by { a, b =>
+        let (x, y) = (progress.stamp_seconds(a.updated_at), progress.stamp_seconds(b.updated_at))
+        if x > y { Ordering.Less } else if x < y { Ordering.Greater } else { Ordering.Equal }
+    }
+    let last: Option<str> = if recent.len() > 0 { .Some(recent[0].updated_at.clone()) } else { .None }
+    recent.truncate(6)
+    let rows = Store.rows("SELECT day, seconds FROM activity WHERE user_id = ?1 ORDER BY day", [text(me.id)])?
+    let days: Vec<history.Day> = [history.Day { date: cell_text(rows, i, 0), seconds: cell_real(rows, i, 1) ?? 0.0 } for i in 0..rows.len()]
+    let (total, active, count) = (0.0f64, 0.0f64, 0u64)
+    let since: Option<str> = .None
+    for d in days {
+        total += std.num.max(d.seconds, 0.0)
+        if since is .None && d.seconds > 0.0 { since = .Some(d.date.clone()) }
+        if d.seconds > history.ACTIVE_SECONDS { active += d.seconds; count += 1 }
+    }
+    let (now, longest) = history.streaks(days, today)
+    Stats {
+        total_hours_read: total / 3600.0, books_finished: finished, total_tracks_completed: tracks, current_streak_days: now, longest_streak_days: longest,
+        avg_daily_minutes: if count > 0 { active / 60.0 / count.to_f64() } else { 0.0 }, last_listened_at: last, favorite_narrator: favorite(narrators), favorite_genre: favorite(genres),
+        days_active: count, member_since: me.created_at.clone(), measuring_since: since,
+        streak_calendar: [CalendarDay { date: d.date.clone(), minutes: d.seconds / 60.0 } for d in history.calendar(days, 8, today)], recent_books: recent,
+    }
+}

@@ -1,0 +1,55 @@
+/// The links that open the app with a gift, and what of a gift concerns the rest of the app. All else about gifts is a part
+/// of its own, receive.blood, which loads when there is one.
+namespace app
+
+@derive(Copy)
+enum LinkMsg { Opened, Launch, Patience, Calm, Begin, Recovered }
+
+/// Before the app's own pages: whether a link opened it. A phone that does not answer must not keep it shut.
+fn App.look_for_gift(mut a: App, mut p: dom.Page<Msg>) {
+    if !a.env.plugins.contains("App") { a.begin_app(mut p); return }
+    a.hear_links(mut p)
+    let _ = after_phone(mut p, 2000.0, .Link(.Patience))
+}
+/// Asked again whenever an account's pages begin or end, since all that is listened to stops there.
+fn App.hear_links(a: App, mut p: dom.Page<Msg>) { if a.env.plugins.contains("App") { let _ = phone_watch(mut p, "hear", "\"name\":\"App\",\"event\":\"appUrlOpen\"", .Link(.Opened)) } }
+fn App.begin_app(mut a: App, mut p: dom.Page<Msg>) { if a.phone.begun_app { return }; a.phone.begun_app = true; start(mut a, mut p) }
+
+fn App.at_link(mut a: App, mut p: dom.Page<Msg>, m: LinkMsg, h: dom.Heard) {
+    match m {
+        // What comes while the app is open is newer than what opened it.
+        .Opened => if h.status == 2 { if !a.phone.begun_app { plugin(mut p, "App", "getLaunchUrl", "", .Some(.Phone(.Link(.Launch)))) } } else if h.status == 1 { let _ = a.take_link(mut p, h.text) } else { a.begin_app(mut p) }
+        .Launch => if h.status != 1 || a.receiving.shown || a.receiving.url.len() > 0 || !a.take_link(mut p, h.text) { if !a.receiving.shown && a.receiving.url.len() == 0 { a.begin_app(mut p) } }
+        .Begin => if !a.receiving.shown { a.begin_app(mut p) }
+        .Recovered => a.gift_recovered(mut p)
+        .Calm => a.receiving.calm = h.status == 1
+        .Patience => if !a.receiving.shown && a.receiving.url.len() == 0 { a.begin_app(mut p) }
+    }
+}
+priv fn App.take_link(mut a: App, mut p: dom.Page<Msg>, text: str) -> bool {
+    let url = text_in(text, "url")
+    if !url.starts_with("operalibre://gift#") { return false }
+    a.receiving.url = url
+    let _ = p.watch("media", "{\"query\":\"(prefers-reduced-motion: reduce)\"}", .Phone(.Link(.Calm)))
+    let _ = p.ask("sheet", a.sheet("gift-screen.css"), .None)
+    handle(mut a, mut p, .Take(.Link), dom.Heard { now: a.now })
+    true
+}
+/// The app as it is, and a gift over it. One that opened the app stands alone.
+fn App.draw_with_gift(a: App, mut v: dom.View<Msg>) {
+    let shown = a.receiving.shown && a.has(.Present)
+    if shown && !a.phone.begun_app { a.draw_present(mut v); return }
+    if shown { v.el("div", "gift-layer") { mut v => a.draw_present(mut v) } } else { v.skip() }
+    v.el("div", "") { mut v => v.attr("style", if shown { "display: none;" } else { "display: contents;" }); a.draw_all(mut v) }
+}
+
+/// Before the library is shown: a gift whose unpacking was cut off is taken in to the end. Answers true while that lasts.
+fn App.gift_first(mut a: App, mut p: dom.Page<Msg>) -> bool {
+    if a.phone.unpacked || a.stored("operalibre.giftExtractionJournal.v1") is .None { return false }
+    a.phone.unpacked = true
+    handle(mut a, mut p, .Take(.Recovers), dom.Heard { now: a.now })
+    true
+}
+@inline(never)
+fn App.gift_recovered(mut a: App, mut p: dom.Page<Msg>) { if a.phone.unpacked && a.user is .Some && a.phase == Phase.Ready { a.load(mut p) } }
+fn App.forget_gift(mut a: App, mut p: dom.Page<Msg>, id: str) { let k = "operalibre.giftExtractionJournal.v1"; if a.stored(k) is .Some(s) { if rules.raw_field(s, "giftId") == quoted(id[12u64..id.len()].clone()) { a.forget(mut p, k) } } }

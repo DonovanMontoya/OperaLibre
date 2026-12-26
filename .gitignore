@@ -13,6 +13,7 @@ library
 /docker-dist
 Library
 !/apps/server/src/library/
+!/apps/server-blood/library/
 .idea
 xcuserdata
 nohup.out
@@ -30,4 +31,5 @@ CLAUDE.md
 output/
 
 __pycache__/
+/apps/server-blood/shield/lib/
 /apps/web/src/generated/chapterWasm.ts

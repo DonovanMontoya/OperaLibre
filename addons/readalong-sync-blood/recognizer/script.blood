@@ -1,0 +1,251 @@
+/// The written text: its words and sentences with where they lie, and how a written word sounds. The cuts are the ones
+/// echogarden makes, because the server shows a book sentence by sentence, with two differences on purpose: a quote
+/// that opens a sentence belongs to that sentence, and more abbreviations keep their full stop ("St.", "No. 7").
+namespace recognizer
+
+/// A stretch of the text, in bytes and in the UTF-16 units the server counts in.
+@derive(Copy)
+pub struct Place { pub from: u64, pub to: u64, pub from16: u64, pub to16: u64 }
+
+/// Words `first..last`, and all the text up to the next sentence. `ends`: an empty line follows.
+pub struct Sentence { pub place: Place, pub first: u64, pub last: u64, pub ends: bool }
+
+pub struct Script { pub words: Vec<Place>, pub sentences: Vec<Sentence> }
+
+/// Written short, and followed by a full stop that ends no sentence.
+priv const SHORT: [str; 58] = [
+    "mr", "mrs", "ms", "dr", "st", "prof", "rev", "hon", "capt", "col", "gen", "lt", "sgt", "maj", "messrs", "mme", "mlle", "jr", "sr", "esq",
+    "vs", "etc", "viz", "vol", "vols", "ch", "pp", "fig", "figs", "op", "cf", "ed", "eds", "approx", "dept", "est", "inc", "ltd", "co", "corp",
+    "jan", "feb", "mar", "apr", "aug", "sept", "sep", "oct", "nov", "dec", "mt", "ave", "blvd", "rd", "bros", "fr", "gov", "sen",
+]
+/// Short only before a number: "No. 7", but "No. He left."
+priv const SHORT_BEFORE_NUMBER: [str; 4] = ["no", "nos", "p", "art"]
+
+/// A number of the text as the character it is.
+@inline
+priv fn sign(c: u32) -> std.text.Char { std.text.Char.check(c) ?? std.text.Char(32u32) }
+
+priv fn is_digit(c: u32) -> bool { c >= 48u32 && c <= 57u32 }
+priv fn is_mark(c: u32) -> bool { (c >= 0x300u32 && c <= 0x36fu32) || (c >= 0x64bu32 && c <= 0x65fu32) || (c >= 0x591u32 && c <= 0x5c7u32) || (c >= 0x93cu32 && c <= 0x94du32) || c == 0x200du32 }
+priv fn is_letter(c: u32) -> bool { std.text.is_alphabetic(sign(c)) || is_mark(c) }
+priv fn is_wordy(c: u32) -> bool { std.text.is_alphanumeric(sign(c)) || is_mark(c) || c == 95u32 }
+priv fn is_apostrophe(c: u32) -> bool { c == 39u32 || c == 0x2019u32 || c == 0x2018u32 }
+priv fn is_money(c: u32) -> bool { c == 36u32 || c == 0xa3u32 || c == 0xa5u32 || c == 0xa2u32 || (c >= 0x20a0u32 && c <= 0x20bfu32) }
+priv fn is_capital(c: u32) -> bool { std.text.lower_char(sign(c)) != c }
+/// Scripts written without spaces: every sign is a word of its own.
+pub fn stands_alone(c: u32) -> bool { (c >= 0x3040u32 && c <= 0x30ffu32) || (c >= 0x3400u32 && c <= 0x9fffu32) || (c >= 0xf900u32 && c <= 0xfaffu32) || (c >= 0x20000u32 && c <= 0x3ffffu32) }
+priv fn ends_sentence(c: u32) -> bool { c == 46u32 || c == 63u32 || c == 33u32 || c == 10u32 || c == 0x3002u32 || c == 0xff1fu32 || c == 0xff01u32 }
+/// What may follow the end of a sentence and still belongs to it.
+priv fn closes(c: u32) -> bool {
+    ends_sentence(c) || std.text.is_whitespace(sign(c)) || c == 0x201du32 || c == 0x2019u32 || c == 41u32 || c == 93u32 || c == 125u32 || c == 0xbbu32 || c == 0x300du32
+        || c == 44u32 || c == 59u32 || c == 58u32 || c == 0x2014u32 || c == 0x3001u32 || c == 0xff0cu32 || c == 0x60cu32 || c == 0xff1bu32 || c == 0xff1au32
+}
+
+priv fn at(t: [u32], i: u64) -> u32 { if i < t.len() { t[i] } else { 0u32 } }
+
+/// Letters `from..to` in lower case, for looking them up.
+priv fn lowered(t: [u32], from: u64, to: u64) -> str {
+    let out = ""
+    for i in from..to { std.text.push_scalar(mut out, std.text.lower_char(sign(t[i]))) }
+    out
+}
+
+/// Whether the word `from..to` is short for something, so that the full stop at `to` belongs to it.
+priv fn is_short(t: [u32], from: u64, to: u64, before_capital: bool) -> bool {
+    if to - from > 8 { return false }
+    // "U.S", "a.m", "Ph.D": the stops inside say what the last one is.
+    let dots: u64 = 0
+    for i in from..to { if t[i] == 46u32 { dots = dots + 1 } }
+    if dots > 0 && !is_digit(t[from]) && to - from <= dots * 3 + 1 { return true }
+    let next = to + 1
+    while next < t.len() && t[next] == 32u32 { next = next + 1 }
+    // An initial: "J. R. Tolkien", "John F. Kennedy". "I" is more often the end of a sentence.
+    if to - from == 1 && is_capital(t[from]) && (is_capital(at(t, next)) && at(t, next + 1) == 46u32 || (before_capital && t[from] != 73u32)) { return true }
+    let w = lowered(t, from, to)
+    for s in SHORT { if w == s { return true } }
+    if is_digit(at(t, next)) { for s in SHORT_BEFORE_NUMBER { if w == s { return true } } }
+    false
+}
+
+/// Where the word that starts at `from` ends.
+priv fn word_end(t: [u32], from: u64, after_capital: bool) -> u64 {
+    if stands_alone(t[from]) { return from + 1 }
+    let i = from + 1
+    while i < t.len() {
+        let c = t[i]
+        let before = t[i - 1]
+        let next = at(t, i + 1)
+        if stands_alone(c) { return i }
+        if is_wordy(c) { i = i + 1; continue }
+        if is_apostrophe(c) && is_wordy(before) && is_letter(next) { i = i + 2; continue }
+        if (c == 44u32 || c == 58u32) && is_digit(before) && is_digit(next) { i = i + 2; continue }
+        if (c == 46u32 || c == 0xb7u32) && is_wordy(before) && is_wordy(next) && !stands_alone(next) { i = i + 2; continue }
+        if (c == 37u32 || is_money(c)) && is_digit(before) && !is_digit(next) { i = i + 1 }
+        break
+    }
+    if at(t, i) == 46u32 && is_short(t, from, i, after_capital) { i = i + 1 }
+    i
+}
+
+/// Reads the words and sentences of a text.
+pub fn read_script(text: str) -> Script {
+    let t = Vec.with_capacity<u32>(text.len())
+    for c in text.chars() { let x: u32 = c; t.push(x) }
+    let n = t.len()
+    let words: Vec<Place> = []
+    let sentences: Vec<Sentence> = []
+    // First in characters. A sentence closes only once it holds two letters, so that "1." stays with what it counts.
+    let begin: u64 = 0
+    let first: u64 = 0
+    let letters: u64 = 0
+    let capital = false
+    let i: u64 = 0
+    while i < n {
+        let c = t[i]
+        if is_wordy(c) || (is_money(c) && is_digit(at(t, i + 1))) {
+            let end = word_end(t.view_of(), i, capital)
+            for k in i..end { if is_letter(t[k]) { letters = letters + 1 } }
+            capital = is_capital(c)
+            words.push(Place { from: i, to: end, from16: 0, to16: 0 })
+            i = end
+            continue
+        }
+        if !std.text.is_whitespace(sign(c)) { capital = false }
+        if !ends_sentence(c) || letters < 2 { i = i + 1; continue }
+        let spaced = false
+        let lines: u64 = 0
+        while i < n {
+            let x = t[i]
+            // After a space a quote opens the next sentence.
+            if (x == 34u32 || x == 39u32) && !spaced { i = i + 1; continue }
+            if !closes(x) || (spaced && x == 0x2019u32) { break }
+            if std.text.is_whitespace(sign(x)) { spaced = true }
+            if x == 10u32 { lines = lines + 1 }
+            i = i + 1
+        }
+        sentences.push(Sentence { place: Place { from: begin, to: i, from16: 0, to16: 0 }, first, last: words.len(), ends: lines > 1 })
+        begin = i
+        first = words.len()
+        letters = 0
+    }
+    if first < words.len() { sentences.push(Sentence { place: Place { from: begin, to: n, from16: 0, to16: 0 }, first, last: words.len(), ends: true }) }
+    else if sentences.len() > 0 { let last = sentences.len() - 1; sentences[last].place.to = n }
+    // Then in bytes and UTF-16 units, in one walk for each list.
+    let walk = Walk.new()
+    for k in 0..words.len() { words[k] = walk.over(t.view_of(), words[k]) }
+    let again = Walk.new()
+    for k in 0..sentences.len() { sentences[k].place = again.over(t.view_of(), sentences[k].place) }
+    Script { words: move words, sentences: move sentences }
+}
+
+/// Counts bytes and UTF-16 units along with characters.
+priv struct Walk { at: u64, bytes: u64, units: u64 }
+priv fn Walk.new() -> Walk { Walk { at: 0, bytes: 0, units: 0 } }
+priv fn Walk.to(mut w: Walk, t: [u32], end: u64) {
+    while w.at < end {
+        let c = t[w.at]
+        w.bytes = w.bytes + (if c < 0x80u32 { 1u64 } else if c < 0x800u32 { 2u64 } else if c < 0x10000u32 { 3u64 } else { 4u64 })
+        w.units = w.units + (if c < 0x10000u32 { 1u64 } else { 2u64 })
+        w.at = w.at + 1
+    }
+}
+priv fn Walk.over(mut w: Walk, t: [u32], p: Place) -> Place {
+    w.to(t, p.from)
+    let (from, from16) = (w.bytes, w.units)
+    w.to(t, p.to)
+    Place { from, to: w.bytes, from16, to16: w.units }
+}
+
+priv const ONES: [str; 20] = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+priv const TENS: [str; 10] = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+priv const NTH: [(str, str); 7] = [("one", "first"), ("two", "second"), ("three", "third"), ("five", "fifth"), ("eight", "eighth"), ("nine", "ninth"), ("twelve", "twelfth")]
+/// What people say for what they write.
+priv const SAID: [(str, str); 14] = [("mr", "mister"), ("mrs", "missus"), ("dr", "doctor"), ("st", "saint"), ("prof", "professor"), ("capt", "captain"), ("lt", "lieutenant"), ("col", "colonel"), ("gen", "general"), ("sgt", "sergeant"), ("rev", "reverend"), ("vol", "volume"), ("vs", "versus"), ("etc", "etcetera")]
+
+priv fn say_below_hundred(n: u64, mut out: Vec<str>) {
+    if n < 20 { out.push(ONES[n].clone()); return }
+    out.push(TENS[n / 10].clone())
+    if n % 10 > 0 { out.push(ONES[n % 10].clone()) }
+}
+
+/// A number as words. One of more than twelve digits is read digit by digit.
+priv fn say_number(digits: str, year: bool, mut out: Vec<str>) {
+    let n: Option<u64> = try std.num.parse_u64(digits)
+    let small = n ?? 0
+    if n is .None || digits.len() > 12 || (digits.len() > 1 && digits.starts_with("0")) {
+        say_run(digits, false, true, mut out)
+        return
+    }
+    if year && small >= 1100 && small < 2100 && small / 100 != 20 {
+        say_below_hundred(small / 100, mut out)
+        if small % 100 == 0 { out.push("hundred") } else { if small % 100 < 10 { out.push("oh") }; say_below_hundred(small % 100, mut out) }
+        return
+    }
+    if small == 0 { out.push("zero"); return }
+    for step in [(1000000000u64, "billion"), (1000000u64, "million"), (1000u64, "thousand"), (1u64, "")] {
+        let part = small / step.0 % 1000
+        if part == 0 { continue }
+        if part >= 100 { out.push(ONES[part / 100].clone()); out.push("hundred") }
+        if part % 100 > 0 { say_below_hundred(part % 100, mut out) }
+        if step.1 != "" { out.push(step.1.clone()) }
+    }
+}
+
+/// The words a written word is read as, in lower case and without its marks. Usually one: "1887" gives three.
+pub fn spoken(word: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let run = ""
+    let digits = false
+    let point = false
+    let money = ""
+    let percent = false
+    let nth = ""
+    let grouped = word.contains(",")
+    let clock = word.contains(":")
+    for c0 in word.chars() {
+        let c: u32 = std.text.lower_char(c0)
+        if is_digit(c) {
+            if run != "" && !digits { out.push(move run); run = "" }
+            digits = true
+            std.text.push_scalar(mut run, c)
+            continue
+        }
+        if c == 44u32 && digits { continue }
+        if digits && run != "" {
+            say_run(run, !grouped && !clock && !point && money == "", point && money == "", mut out)
+            run = ""
+        }
+        if c == 46u32 && digits { if money == "" { out.push("point"); point = true } else { out.push(money.clone()); money = "cents" } }
+        if c == 37u32 { percent = true }
+        if c == 36u32 { money = "dollars" }
+        if c == 0xa3u32 { money = "pounds" }
+        if c == 0x20acu32 { money = "euros" }
+        if is_letter(c) && !is_mark(c) || (std.text.is_alphanumeric(c0) && !is_digit(c)) {
+            if digits { std.text.push_scalar(mut nth, c) } else { std.text.push_scalar(mut run, c) }
+        }
+    }
+    if run != "" { if digits { say_run(run, !grouped && !clock && !point && money == "", point && money == "", mut out) } else { out.push(as_said(run)) } }
+    if nth == "st" || nth == "nd" || nth == "rd" || nth == "th" { make_nth(mut out) } else if nth != "" { out.push(move nth) }
+    if money != "" { out.push(move money) }
+    if percent { out.push("percent") }
+    // A full stop at the end of a number is no point.
+    if out.len() > 1 { if out[out.len() - 1] == "point" { let _ = out.try_pop() } }
+    out
+}
+
+/// Digits after a point are read one by one.
+priv fn say_run(run: str, year: bool, one_by_one: bool, mut out: Vec<str>) {
+    if !one_by_one { say_number(run, year, mut out); return }
+    for i in 0..std.num.min(run.len(), 40u64) { out.push(ONES[(run.byte(i) - 48u8).to_u64() % 10].clone()) }
+}
+
+priv fn as_said(w: str) -> str { for s in SAID { if w == s.0 { return s.1.clone() } }; w.clone() }
+
+/// Turns the last word of a number into its place: "twenty one" into "twenty first".
+priv fn make_nth(mut out: Vec<str>) {
+    if out.len() == 0 { return }
+    let last = out.len() - 1
+    let w = out[last].clone()
+    for n in NTH { if w == n.0 { out[last] = n.1.clone(); return } }
+    out[last] = if w.ends_with("y") { "${w[..w.len() - 1]}ieth" } else { "${w}th" }
+}

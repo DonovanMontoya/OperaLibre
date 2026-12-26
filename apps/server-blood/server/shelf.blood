@@ -1,0 +1,418 @@
+/// The Audiobookshelf API, for the players people already use with it. They take a server address
+/// ending in `/abs`. Shapes and names are Audiobookshelf's.
+namespace operalibre
+
+priv const SHELF: str = "operalibre"
+
+@derive(std.Json)
+priv struct ShelfSeries { id: str, name: str, sequence: Option<str> }
+
+@derive(std.Json)
+priv struct ShelfName { id: str, name: str }
+
+@derive(std.Json)
+priv struct ShelfFile { filename: str, ext: str, path: str, size: u64 }
+
+@derive(std.Json)
+priv struct ShelfLibraryFile { @std.Json(rename_all: "camelCase") ino: str, metadata: ShelfFile, file_type: str }
+
+@derive(std.Json)
+priv struct ShelfAudio {
+    @std.Json(rename_all: "camelCase") index: u64
+    ino: str
+    duration: f64
+    start_offset: f64
+    title: str
+    content_url: str
+    mime_type: str
+    metadata: ShelfFile
+}
+
+@derive(std.Json)
+priv struct ShelfChapter { id: u64, start: f64, end: f64, title: str }
+
+@derive(std.Json)
+priv struct ShelfDetails {
+    @std.Json(rename_all: "camelCase") title: str
+    subtitle: Option<str>
+    authors: Vec<ShelfName>
+    narrators: Vec<str>
+    series: Vec<ShelfSeries>
+    author_name: Option<str>
+    narrator_name: Option<str>
+    description: Option<str>
+    published_year: Option<str>
+    asin: Option<str>
+    genres: Vec<str>
+    tags: Vec<str>
+}
+
+@derive(std.Json)
+priv struct ShelfMedia {
+    @std.Json(rename_all: "camelCase") id: str
+    metadata: ShelfDetails
+    tags: Vec<str>
+    cover_path: Option<str>
+    duration: f64
+    num_tracks: u64
+    @std.Json(omit_empty: true) audio_files: Vec<ShelfAudio>
+    @std.Json(omit_empty: true) chapters: Vec<ShelfChapter>
+}
+
+@derive(std.Json)
+priv struct ShelfStanding { @std.Json(rename_all: "camelCase") progress: f64, current_time: f64, is_finished: bool }
+
+@derive(std.Json)
+priv struct ShelfItem {
+    @std.Json(rename_all: "camelCase") id: str
+    library_id: str
+    media_type: str
+    kind: str
+    title: str
+    author_name: Option<str>
+    narrator_name: Option<str>
+    duration: f64
+    subtitle: Option<str>
+    series: Vec<ShelfSeries>
+    added_at: Option<u64>
+    updated_at: Option<u64>
+    cover_path: Option<str>
+    progress: Option<f64>
+    current_time: Option<f64>
+    is_finished: Option<bool>
+    library_files: Vec<ShelfLibraryFile>
+    user_media_progress: Option<ShelfStanding>
+    media: ShelfMedia
+}
+
+@derive(std.Json)
+priv struct ShelfProgress {
+    @std.Json(rename_all: "camelCase") id: str
+    library_item_id: str
+    current_time: f64
+    duration: f64
+    progress: f64
+    is_finished: bool
+    last_update: u64
+}
+
+@derive(std.Json)
+priv struct ShelfUser {
+    @std.Json(rename_all: "camelCase") id: str
+    username: str
+    @std.Json(rename: "type") kind: str
+    token: str
+    media_progress: Vec<ShelfProgress>
+    is_active: bool
+}
+
+@derive(std.Json)
+priv struct ShelfSession {
+    @std.Json(rename_all: "camelCase") id: str
+    library_item_id: str
+    media_type: str
+    play_method: u64
+    duration: f64
+    start_time: f64
+    current_time: f64
+    audio_tracks: Vec<ShelfAudio>
+    @std.Json(omit_empty: true) chapters: Vec<ShelfChapter>
+}
+
+@derive(std.Json)
+priv struct ShelfReport {
+    @std.Json(rename_all: "camelCase", default: true) current_time: Option<f64>
+    @std.Json(default: true) progress: Option<f64>
+    @std.Json(default: true) is_finished: Option<bool>
+    @std.Json(default: true) last_update: Option<u64>
+}
+
+/// An author's name as an id in a path, coded when it would not survive there.
+pub fn author_id(name: str) -> str {
+    let odd = name.len() == 0 || name == "." || name == ".." || name.starts_with("~")
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b < 32 || b == 127 || b == '/' || b == '%' || b == '?' || b == '#' || b == '\\' || (b == 194 && i + 1 < name.len() && name.byte(i + 1) < 160) { odd = true }
+    }
+    if !odd { return name.clone() }
+    let coded = std.enc.base64_str(name, .Url)
+    while coded.ends_with("=") { coded = coded[..coded.len() - 1].clone() }
+    "~$coded"
+}
+
+priv fn is_author(name: str, id: str) -> bool { author_id(name) == id || (!id.starts_with("~") && name == id) }
+
+priv fn file_of(name: str) -> ShelfFile {
+    let dot = name.len()
+    while dot > 1 && name.byte(dot - 1) != '.' { dot -= 1 }
+    ShelfFile { filename: name.clone(), ext: if dot > 1 { name[dot..].clone() } else { "" }, path: name.clone(), size: 0 }
+}
+
+priv fn audio_of(k: library.Book, token: str) -> Vec<ShelfAudio> {
+    let at: f64 = 0.0
+    let out: Vec<ShelfAudio> = []
+    for t in k.tracks {
+        let n = t.duration_seconds ?? 0.0
+        out.push(ShelfAudio { index: out.len() + 1, ino: t.id.clone(), duration: n, start_offset: at, title: t.file_name.clone(), content_url: "/api/books/${k.id}/tracks/${t.id}/stream?token=$token", mime_type: media_type(t.file_name), metadata: file_of(t.file_name) })
+        at += n
+    }
+    out
+}
+
+priv fn chapters_of(k: library.Book, total: f64) -> Vec<ShelfChapter> {
+    let out: Vec<ShelfChapter> = []
+    for i in 0..k.chapters.len() {
+        let c = k.chapters[i].clone()
+        let next = if i + 1 < k.chapters.len() { k.chapters[i + 1].start_seconds } else { total }
+        out.push(ShelfChapter { id: i, start: c.start_seconds, end: c.end_seconds ?? std.num.max(next, c.start_seconds), title: c.title })
+    }
+    out
+}
+
+priv fn shelf_item(b: Shelved, who: Listener, token: str, whole: bool) -> str {
+    let k = apply_edits(b.book, b.edits)
+    let total = b.shape.length()
+    let cover: Option<str> = if b.cover is .Some(_) { .Some("/api/books/${b.id}/cover?token=$token") } else { .None }
+    let series: Vec<ShelfSeries> = if k.metadata.series is .Some(s) { [ShelfSeries { id: s.clone(), name: s.clone(), sequence: k.metadata.series_position.clone() }] } else { [] }
+    let tags = [t.name.clone() for t in shown_tags(b.edits)]
+    let at = who.own(b)
+    let part: Option<f64> = .None
+    if at is .Some(s) { if s.percent is .Some(p) { part = .Some(p / 100.0) } }
+    std.json.encode(ShelfItem {
+        id: b.id.clone(), library_id: SHELF.clone(), media_type: "book", kind: "book", title: k.title.clone(), author_name: k.author.clone(), narrator_name: k.narrator.clone(), duration: total,
+        subtitle: k.metadata.subtitle.clone(), series: series.clone(), added_at: .None, updated_at: .None, cover_path: cover.clone(), progress: part,
+        current_time: if at is .Some(s) { .Some(s.position) } else { .None }, is_finished: if at is .Some(s) { .Some(s.status == "finished") } else { .None },
+        library_files: if whole { [ShelfLibraryFile { ino: t.id.clone(), metadata: file_of(t.file_name), file_type: "audio" } for t in k.tracks] } else { [] },
+        user_media_progress: if at is .Some(s) { .Some(ShelfStanding { progress: part ?? 0.0, current_time: s.position, is_finished: s.status == "finished" }) } else { .None },
+        media: ShelfMedia {
+            id: b.id.clone(), tags: tags.clone(), cover_path: cover, duration: total, num_tracks: k.tracks.len(),
+            audio_files: if whole { audio_of(k, token) } else { [] }, chapters: if whole { chapters_of(k, total) } else { [] },
+            metadata: ShelfDetails {
+                title: k.title.clone(), subtitle: k.metadata.subtitle.clone(), authors: if k.author is .Some(a) { [ShelfName { id: author_id(a), name: a.clone() }] } else { [] },
+                narrators: if k.narrator is .Some(n) { [n.clone()] } else { [] }, series, author_name: k.author.clone(), narrator_name: k.narrator.clone(), description: k.metadata.description.clone(),
+                published_year: k.metadata.published_date.clone(), asin: k.asin.clone(), genres: k.metadata.genres.clone(), tags,
+            },
+        },
+    })
+}
+
+priv fn shelf_progress(b: Shelved, saved: progress.Saved) -> ShelfProgress {
+    let total = b.shape.length()
+    let at = b.shape.enrich(saved).book_position
+    ShelfProgress {
+        id: "$SHELF-${b.id}", library_item_id: b.id.clone(), current_time: at, duration: total, progress: if total > 0.0 { std.num.min(std.num.max(at / total, 0.0), 1.0) } else { 0.0 },
+        is_finished: b.shape.standing(saved).status == "finished", last_update: progress.stamp_millis(saved.updated_at),
+    }
+}
+
+priv fn shelf_user(me: User, token: str) -> str needs { Store, Catalogue } fails { StoreError } {
+    let places = places_of(me.id, .None)?
+    let out: Vec<ShelfProgress> = []
+    for b in books_where({ b => me.may_open(b.id) && places.contains(b.id) }) { if me.may_open(b.id) { if places.get_view(b.id) is .Some(s) { out.push(shelf_progress(b, s)) } } }
+    std.json.encode(ShelfUser { id: me.id.clone(), username: me.username.clone(), kind: if is_admin(me) { "admin" } else { "user" }, token: token.clone(), media_progress: out, is_active: true })
+}
+
+pub fn shelf_login(req: Req) -> Answer needs { Store, Accounts, Catalogue, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    let me = sign_in(req)?
+    let token = open_session(me)?
+    json_answer(200, "{\"user\":${shelf_user(me, token)?},\"userDefaultLibraryId\":\"$SHELF\"}", req)
+}
+
+/// A query value with its coding undone, as forms write it.
+priv fn asked_for(req: Req, name: str) -> Option<str> fails { Refused } {
+    let .Some(raw) = req.query_value(name) else { return if "&${req.query()}&".contains("&$name=&") { .Some("") } else { .None } }
+    let .Some(s) = percent_decoded(raw.replace("+", " ")) else { fail stop_with(400, "The query does not fit this route.") }
+    .Some(s)
+}
+
+priv fn asked_number(req: Req, name: str) -> Option<u64> fails { Refused } {
+    let .Some(s) = req.query_value(name) else { return .None }
+    let n: Option<u64> = try std.num.parse_u64(s)
+    if n is .None { fail stop_with(400, "The query does not fit this route.") }
+    n
+}
+
+priv fn bad_filter() -> Refused { stop_with(400, "Invalid Audiobookshelf filter.") }
+
+/// `authors.BASE64` as its group and value.
+priv fn filter_of(s: str) -> (str, str) fails { Refused } {
+    let dot = std.text.find_byte_in(s, 0, s.len(), '.')
+    if dot == s.len() { fail bad_filter() }
+    let value = try { std.text.from_utf8_slice(std.enc.base64_decode_vec(s[dot + 1..].clone(), .Standard)?)? } catch { _ => fail bad_filter() }
+    (s[..dot].clone(), value)
+}
+
+priv fn passes(b: Shelved, group: str, value: str) -> bool {
+    let k = apply_edits(b.book, b.edits)
+    if group == "authors" { return if k.author is .Some(a) { is_author(a, value) } else { false } }
+    if group == "series" { return if k.metadata.series is .Some(s) { s == value } else { false } }
+    if group == "narrators" { return if k.narrator is .Some(n) { n == value } else { false } }
+    if group == "genres" { return k.metadata.genres.contains(value) }
+    if group == "tags" { for t in shown_tags(b.edits) { if t.name == value { return true } } }
+    false
+}
+
+priv fn visible(me: User) -> Vec<Shelved> needs { Catalogue } { books_where { b => me.may_open(b.id) } }
+
+/// Each book as a listing shows it, inside `before` and `after`.
+priv fn listed_items(books: Vec<Shelved>, c: Caller, before: str, after: str) -> str needs { Store, History } fails { StoreError } {
+    let who = listener(c.user, .None)?
+    let out = ""
+    for b in books {
+        if out.len() > 0 { out.push(",") }
+        out.push(before)
+        out.push(shelf_item(b, who, c.media, false))
+        out.push(after)
+    }
+    out
+}
+
+priv fn shelf_items(req: Req, c: Caller) -> Answer needs { Store, Catalogue, History } fails { Refused, StoreError } {
+    let found = visible(c.user)
+    if asked_for(req, "filter")? is .Some(f) {
+        let (group, value) = filter_of(f)?
+        found.retain { b => passes(b, group, value) }
+    }
+    let page = asked_number(req, "page")? ?? 0
+    let limit = asked_number(req, "limit")? ?? 0
+    let total = found.len()
+    limit = if limit == 0 { std.num.max(total, 1) } else { std.num.min(limit, 500) }
+    let from = if page > total / limit { total } else { page * limit }
+    let picked = [found[i].clone() for i in from..std.num.min(from + limit, total)]
+    json_answer(200, "{\"results\":[${listed_items(picked, c, "", "")?}],\"total\":$total,\"page\":$page,\"limit\":$limit}", req)
+}
+
+priv fn holds(s: Option<str>, want: str) -> bool { if s is .Some(v) { std.text.lower(v).contains(want) } else { false } }
+
+priv fn shelf_search(req: Req, c: Caller) -> Answer needs { Store, Catalogue, History } fails { Refused, StoreError } {
+    let .Some(q) = asked_for(req, "q")? else { fail stop_with(400, "The query does not fit this route.") }
+    let want = std.text.lower(q.trim())
+    let limit = std.num.min(asked_number(req, "limit")? ?? 500, 500)
+    let found: Vec<Shelved> = []
+    for b in visible(c.user) {
+        if found.len() >= limit { break }
+        let k = apply_edits(b.book, b.edits)
+        let tagged = for t in shown_tags(b.edits) { if std.text.lower(t.name).contains(want) { break true } } else { false }
+        if std.text.lower(k.title).contains(want) || holds(k.author, want) || holds(k.narrator, want) || tagged { found.push(b.clone()) }
+    }
+    json_answer(200, "{\"book\":[${listed_items(found, c, "{\"libraryItem\":", "}")?}]}", req)
+}
+
+priv fn sorted_once(names: Vec<str>) -> Vec<str> {
+    let all = names.clone()
+    all.sort_by { a, b => a.cmp(b) }
+    let out: Vec<str> = []
+    for n in all { if out.len() == 0 || out[out.len() - 1] != n { out.push(n.clone()) } }
+    out
+}
+
+priv fn shelf_filters(req: Req, c: Caller) -> Answer needs { Catalogue } {
+    let (authors, series, narrators, genres, tags): (Vec<str>, Vec<str>, Vec<str>, Vec<str>, Vec<str>) = ([], [], [], [], [])
+    for b in visible(c.user) {
+        let k = apply_edits(b.book, b.edits)
+        if k.author is .Some(a) { authors.push(a.clone()) }
+        if k.metadata.series is .Some(s) { series.push(s.clone()) }
+        if k.narrator is .Some(n) { narrators.push(n.clone()) }
+        for g in k.metadata.genres { genres.push(g.clone()) }
+        for t in shown_tags(b.edits) { tags.push(t.name.clone()) }
+    }
+    let who = [ShelfName { id: author_id(n), name: n.clone() } for n in sorted_once(authors)]
+    let sets = [ShelfName { id: n.clone(), name: n.clone() } for n in sorted_once(series)]
+    json_answer(200, "{\"authors\":${std.json.encode(who)},\"genres\":${std.json.encode(sorted_once(genres))},\"tags\":${std.json.encode(sorted_once(tags))},\"series\":${std.json.encode(sets)},\"narrators\":${std.json.encode(sorted_once(narrators))},\"languages\":[]}", req)
+}
+
+priv fn shelf_author(req: Req, c: Caller, id: str) -> Answer needs { Store, Catalogue, History } fails { Refused, StoreError } {
+    let found = visible(c.user)
+    found.retain { b => passes(b, "authors", id) }
+    if found.len() == 0 { fail stop_with(404, "Author not found.") }
+    let name = apply_edits(found[0].book, found[0].edits).author ?? ""
+    json_answer(200, "{\"id\":${std.json.encode(author_id(name))},\"name\":${std.json.encode(name)},\"libraryItems\":[${listed_items(found, c, "", "")?}]}", req)
+}
+
+/// The book an item names, if the caller may have it.
+priv fn shelf_book(me: User, id: str) -> Shelved needs { Catalogue } fails { Refused } {
+    if !me.may_open(id) { fail stop_with(404, "Book not found") }
+    let .Some(b) = Catalogue.find(id) else { fail stop_with(404, "Library item not found.") }
+    b
+}
+
+priv fn shelf_play(req: Req, c: Caller, id: str) -> Answer needs { Store, Catalogue } fails { Refused, StoreError } {
+    let b = shelf_book(c.user, id)?
+    let k = apply_edits(b.book, b.edits)
+    let at = if places_of(c.user.id, .Some(id.clone()))?.get_cloned(id) is .Some(s) { b.shape.enrich(s).book_position } else { 0.0 }
+    let total = b.shape.length()
+    json_answer(200, std.json.encode(ShelfSession {
+        id: stable_id("abs-session:${c.user.id}:$id"), library_item_id: id.clone(), media_type: "book", play_method: 0, duration: total, start_time: at, current_time: at,
+        audio_tracks: audio_of(k, c.media), chapters: chapters_of(k, total),
+    }), req)
+}
+
+priv fn shelf_report(req: Req, me: User, id: str) -> Answer needs { Store, Catalogue, History, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError } {
+    let r = read_body<ShelfReport>(req)?
+    let b = shelf_book(me, id)?
+    if b.shape.tracks.len() == 0 { fail stop_with(400, "This book has no playable tracks.") }
+    let total = b.shape.length()
+    let asked: Option<f64> = r.current_time
+    if asked is .None { if r.progress is .Some(p) { asked = .Some(p * total) } }
+    let at: Option<f64> = .None
+    if asked is .Some(p) { at = .Some(if total > 0.0 { std.num.min(std.num.max(p, 0.0), total) } else { std.num.max(p, 0.0) }) }
+    let now = unix_millis()
+    let (previous, saved) = Store.change_place(me.id, id, .Shelf { shape: b.shape.clone(), at, finished: r.is_finished, updated: r.last_update, now }, now / 1000)?
+    let again = progress.is_restart(b.shape, previous, at, r.is_finished)
+    let seconds = progress.listened(b.shape, previous, saved, again)
+    if seconds > 0.0 { add_listening(me.id, today(.None), seconds)? }
+    // Marking a book finished without a place is not finishing it by listening.
+    let before = if at is .Some(_) { previous.clone() } else { Option<progress.Saved>.Some(saved.clone()) }
+    note_progress(me, b, progress.Checkpoint.from_app("audiobookshelf"), before, saved, seconds, req.again && at is .Some(_))
+    json_answer(200, std.json.encode(shelf_progress(b, saved)), req)
+}
+
+/// Everything under `/abs/`. `.None` when no route has this path and method.
+pub fn shelf_route(req: Req, c: Caller, root: str, data: str) -> Option<Answer> needs { Store, Accounts, Catalogue, History, Mover, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError } {
+    let method = req.head.method
+    let get = method == http.Method.Get || method == http.Method.Head
+    let parts = req.path().split("/")
+    let n = parts.len()
+    if n == 3 && parts[2] == "logout" && method == http.Method.Post { return .Some(logout(req)?) }
+    if n < 4 || parts[2] != "api" { return .None }
+    let kind = parts[3].clone()
+    if n == 4 && kind == "me" && get { return .Some(json_answer(200, shelf_user(c.user, bearer(req) ?? "")?, req)) }
+    if n == 4 && kind == "libraries" && get {
+        let name = std.json.encode(library.file_name(root))
+        return .Some(json_answer(200, "{\"libraries\":[{\"id\":\"$SHELF\",\"name\":$name,\"mediaType\":\"book\",\"provider\":\"audible\",\"folders\":[],\"displayOrder\":1,\"icon\":\"audiobookshelf\"}]}", req))
+    }
+    if n < 5 { return .None }
+    let id = percent_decoded(parts[4]) ?? ""
+    let leaf = if n == 6 { parts[5].clone() } else { "" }
+    if kind == "libraries" && n == 6 && get && one_of(leaf, ["items", "filterdata", "search", "collections"]) {
+        if id != SHELF { fail stop_with(404, "Library not found.") }
+        if leaf == "collections" { return .Some(json_answer(200, "{\"results\":[]}", req)) }
+        if !Catalogue.ready() { fail stop_with(503, "The library is still being scanned.") }
+        return .Some(if leaf == "items" { shelf_items(req, c)? } else if leaf == "search" { shelf_search(req, c)? } else { shelf_filters(req, c) })
+    }
+    if kind == "collections" && n == 5 && get { fail stop_with(404, "Collection not found.") }
+    if kind == "authors" && n == 5 && get { return .Some(shelf_author(req, c, id)?) }
+    if kind == "items" && n == 5 && get {
+        let b = shelf_book(c.user, id)?
+        return .Some(json_answer(200, shelf_item(b, listener(c.user, .Some(b.id.clone()))?, c.media, true), req))
+    }
+    if kind == "items" && leaf == "cover" && get {
+        if !c.user.may_open(id) { fail stop_with(404, "Book not found") }
+        return .Some(get_cover(req, "$data/covers", Catalogue.find(id))?)
+    }
+    if kind == "items" && leaf == "play" && (get || method == http.Method.Post) { return .Some(shelf_play(req, c, id)?) }
+    if kind == "me" && n == 6 && parts[4] == "progress" {
+        let item = percent_decoded(parts[5]) ?? ""
+        if method == http.Method.Patch {
+            if !Mover.start_report() { fail stop_with(503, "The library is switching folders. Retry in a moment.") }
+            defer Mover.end_report()
+            return .Some(shelf_report(req, c.user, item)?)
+        }
+        if get {
+            let b = shelf_book(c.user, item)?
+            let .Some(s) = places_of(c.user.id, .Some(item.clone()))?.get_cloned(item) else { fail stop_with(404, "Media progress not found.") }
+            return .Some(json_answer(200, std.json.encode(shelf_progress(b, s)), req))
+        }
+    }
+    .None
+}

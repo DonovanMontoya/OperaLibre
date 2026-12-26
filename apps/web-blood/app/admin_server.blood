@@ -1,0 +1,509 @@
+/// Looking after the server itself: its versions, its backup and files that start slowly.
+namespace app
+
+/// The server a release offers to change to: the standard one, or the one written in Blood. Both use the same data.
+struct OtherServer { engine: str = "", version: str = "", can_switch: bool = false, message: str = "" }
+priv fn read_other(mut r: rules.Reader) -> Option<OtherServer> {
+    if !r.object() { return .None }
+    let x = OtherServer {}
+    while r.key() is .Some(k) { match k { "engine" => x.engine = r.text(), "version" => x.version = r.text(), "canSwitch" => x.can_switch = r.maybe_flag() ?? false, "message" => x.message = r.text(), _ => r.skip() } }
+    .Some(x)
+}
+
+/// A version that could be installed, of the server or of the web app. Older standard servers omit the engine.
+struct Release { engine: str = "rust", other: Option<OtherServer> = .None, current: str = "", latest: str = "", available: bool = false, can_install: bool = false, url: str = "", message: Option<str> = .None, channel: Option<str> = .None, now_channel: Option<str> = .None, last_result: str = "" }
+fn read_release(text: str) -> Option<Release> {
+    let r = rules.Reader.new(text)
+    let x = Release {}
+    if !r.object() { return .None }
+    while r.key() is .Some(k) { match k {
+        "engine" => x.engine = r.text(),
+        "currentVersion" => x.current = r.text(), "latestVersion" => x.latest = r.text(), "updateAvailable" => x.available = r.maybe_flag() ?? false, "canAutoUpdate" => x.can_install = r.maybe_flag() ?? false, "releaseUrl" => x.url = r.text(),
+        "message" => x.message = r.maybe_text(), "channel" => x.channel = r.maybe_text(), "currentChannel" => x.now_channel = r.maybe_text(), "lastUpdateResult" => x.last_result = r.text(), "otherServer" => x.other = read_other(mut r), _ => r.skip(),
+    } }
+    if r.ends() { .Some(x) } else { .None }
+}
+
+/// The three questions of one look for updates.
+@derive(Copy, Eq)
+enum UpdatePart { Server, Web, Channel }
+
+/// Wait for the requested version and, on a switch, the requested engine. Goes on when the page is closed.
+struct Restart { target: str = "", engine: str = "", until: f64 = 0.0, latest: f64 = 0.0, by_channel: bool = false }
+
+struct ServerCare {
+    release: Option<Release> = .None
+    web: Option<Release> = .None
+    channel: Option<str> = .None
+    running: str = ""
+    /// "blood" while that server runs. Known without a release, so that whoever runs it offline still sees the way back.
+    engine: str = ""
+    /// Of the look under way: how many answers are missing, whether a person asked for it, and what went wrong.
+    checking: bool = false
+    left: u64 = 0
+    forced: bool = false
+    failed: Option<str> = .None
+    came: Option<Release> = .None
+    came_web: Option<Release> = .None
+    channel_engine: Option<str> = .None
+    saving_channel: bool = false
+    installing: bool = false
+    installing_web: bool = false
+    restart: Restart = Restart {}
+    /// "export" or "import".
+    backup: str = ""
+    /// What a restored backup held, until the lists were read again; and the warning that came with it.
+    restored: str = ""
+    warning: str = ""
+}
+
+struct FastBook { id: str = "", title: str = "", files: f64 = 0.0, bytes: f64 = 0.0, in_use: bool = false }
+struct FastState { enabled: bool = false, limited: bool = false, mp4: f64 = 0.0, good: f64 = 0.0, files: f64 = 0.0, unreadable: f64 = 0.0, bytes: f64 = 0.0, books: Vec<FastBook> = [], job: str = "" }
+struct Fast { state: Option<FastState> = .None, surveyed: bool = false, checking: bool = false, starting: bool = false, confirming: bool = false, job: Option<rules.Job> = .None, error: str = "", asking: bool = false, ticking: bool = false }
+priv fn read_fast(text: str) -> Option<FastState> {
+    let r = rules.Reader.new(text)
+    let x = FastState {}
+    if !r.object() { return .None }
+    while r.key() is .Some(k) { match k {
+        "enabled" => x.enabled = r.maybe_flag() ?? false, "verificationLimited" => x.limited = r.maybe_flag() ?? false, "mp4Files" => x.mp4 = r.number(), "optimizedFiles" => x.good = r.number(), "pendingFiles" => x.files = r.number(), "unreadableFiles" => x.unreadable = r.number(), "pendingBytes" => x.bytes = r.number(), "activeJobId" => x.job = r.text(),
+        "books" => { if r.list() { while r.more() {
+            let b = FastBook {}
+            if r.object() { while r.key() is .Some(f) { match f { "bookId" => b.id = r.text(), "title" => b.title = r.text(), "pendingFiles" => b.files = r.number(), "pendingBytes" => b.bytes = r.number(), "inUse" => b.in_use = r.maybe_flag() ?? false, _ => r.skip() } } }
+            x.books.push(b)
+        } } },
+        _ => r.skip(),
+    } }
+    if r.ends() { .Some(x) } else { .None }
+}
+
+@derive(Copy)
+enum ServerMsg { Look, Checked(UpdatePart), Channel, Install, Switch, StayedBehind, InstallWeb, RestartTick, RestartSeen, Export, PickBackup, Backup, Typed(u32), RestoredBooks, Told, Fast, FastCheck, FastJob, FastTick, FastAsk, FastCancel, FastGo }
+
+fn ServerCare.busy(s: ServerCare) -> bool { s.checking || s.installing || s.installing_web || s.saving_channel || s.restart.target.len() > 0 }
+fn ServerCare.updating(s: ServerCare) -> bool { s.installing || s.restart.target.len() > 0 }
+
+fn App.look_for_updates(mut a: App, mut p: dom.Page<Msg>, forced: bool) {
+    p.stop_where { m => m is .Server(.Checked(_)) }
+    a.admin.server.checking = true; a.admin.server.left = 3; a.admin.server.forced = forced; a.admin.server.failed = .None; a.admin.server.came = .None; a.admin.server.came_web = .None
+    if forced { a.admin.error = ""; a.admin.notice = "" }
+    a.ask(mut p, "GET", if forced { "/api/update?refresh=true" } else { "/api/update" }, .None, .Server(.Checked(.Server)))
+    let query = if forced { "refresh=true" } else { "" }
+    if a.env.version != "dev" { if forced { query.push("&") }; query.push("currentVersion="); query.push(rules.percent(a.env.version)) }
+    a.ask(mut p, "GET", if query.len() > 0 { "/api/frontend-update?$query" } else { "/api/frontend-update" }, .None, .Server(.Checked(.Web)))
+    a.ask(mut p, "GET", "/api/update/channel", .None, .Server(.Checked(.Channel)))
+}
+
+priv fn App.got_check(mut a: App, which: UpdatePart, h: dom.Heard) {
+    let good = went_well(h)
+    match which {
+        .Server => { a.admin.server.came = if good { read_release(h.text) } else { .None }; if a.admin.server.came is .None { a.admin.server.failed = .Some(said(h, "Could not check for server updates.")) } }
+        .Web => if good { a.admin.server.came_web = read_release(h.text) }
+        .Channel => {
+            a.admin.server.channel_engine = if good { or_none(text_in(h.text, "engine")) } else { .None }
+            if good {
+                a.admin.server.channel = or_none(text_in(h.text, "channel"))
+                a.admin.server.running = text_in(h.text, "currentVersion")
+                a.admin.server.engine = a.admin.server.channel_engine.clone() ?? "rust"
+            }
+        }
+    }
+    a.admin.server.left -= 1
+    if a.admin.server.left > 0 { return }
+    let web_new = if a.admin.server.came_web is .Some(w) { w.available } else { false }
+    if a.admin.server.came is .Some(x) {
+        if a.admin.server.channel_engine is .None { a.admin.server.engine = x.engine.clone() }
+        if a.admin.server.forced && !x.available && !web_new { a.admin.notice = "The server is up to date at OperaLibre ${x.current}." }
+        a.admin.server.release = .Some(x.clone())
+    } else if a.admin.server.forced { let e = a.admin.server.failed.clone() ?? ""; a.admin.error = e }
+    if a.admin.server.came_web is .Some(w) { a.admin.server.web = .Some(w.clone()) }
+    a.admin.server.checking = false; a.admin.server.saving_channel = false
+}
+
+fn App.at_server(mut a: App, mut p: dom.Page<Msg>, m: ServerMsg, h: dom.Heard) {
+    let round = a.admin.round
+    match m {
+        // These go on when the page is closed.
+        .RestartTick => a.ask_within(mut p, "GET", if a.admin.server.restart.by_channel { "/api/update/channel" } else { "/api/update" }, .None, 3000, .Server(.RestartSeen))
+        .RestartSeen => {
+            if went_well(h) && read_release(h.text) is .Some(status) {
+                a.admin.server.running = status.current.clone(); a.admin.server.channel = status.channel.clone()
+                let w = a.admin.server.restart
+                if status.current == w.target && (w.engine.is_empty() || status.engine == w.engine) { a.admin.server.restart = Restart {}; let _ = p.ask("reload", "{}", .None); return }
+            }
+            // A new server answers 503 until its first scan is done, for which the updater gives it ten minutes.
+            if h.status == 503 { a.admin.server.restart.until = std.num.min(a.admin.server.restart.latest, a.now + 120000.0) }
+            if a.now < a.admin.server.restart.until { let _ = after(mut p, 2000.0, .Server(.RestartTick)); return }
+            let other = a.admin.server.restart.engine.len() > 0
+            a.admin.server.restart = Restart {}; a.admin.server.installing = false
+            if other { a.admin.notice = ""; a.ask_within(mut p, "GET", "/api/update", .None, 10000, .Server(.StayedBehind)); return }
+            a.admin.notice = "The server has not confirmed the target version. Check the last update result and update.log before retrying."
+        }
+        .Told => { let _ = p.ask("reload", "{}", .None) }
+        _ => ()
+    }
+    if !a.admin.open { return }
+    match m {
+        .Look => if !a.admin.server.busy() { a.look_for_updates(mut p, true) }
+        .Checked(which) => a.got_check(which, h)
+        .Channel => {
+            if a.admin.server.busy() || !a.is_owner() { return }
+            a.admin.server.saving_channel = true; a.admin.error = ""
+            let n = a.note(.Channel, round, h.text, "", "")
+            a.send(mut p, n, "PUT", "/api/update/channel", .Some(one("channel", h.text)))
+        }
+        .Install => {
+            let .Some(x) = a.admin.server.release.clone() else { return }
+            if !x.available || !x.can_install || !a.is_owner() || a.admin.server.busy() { return }
+            let n = a.note(.InstallServer, round, x.latest, "", x.channel ?? "")
+            ask_first(mut p, n, "Update this server from ${x.current} to ${x.latest}?\n\nOperaLibre will restart and this page will reconnect automatically.")
+        }
+        .Switch => {
+            let .Some(x) = a.admin.server.release.clone() else { return }
+            let .Some(o) = x.other else { return }
+            if !o.can_switch || !a.is_owner() || a.admin.server.updating() { return }
+            let trying = o.engine == "blood"
+            let n = a.note(.SwitchServer, round, o.version, o.engine, x.channel ?? "")
+            ask_first(mut p, n, "${if trying { "Change to the Blood server" } else { "Go back to the standard server" }}?\n\nOperaLibre restarts, and this page reconnects by itself. Books, accounts and listening places stay as they are now.${if trying { " You can go back here at any time. If you want to be able to undo everything, export a backup under Overview first." } else { "" }}")
+        }
+        .StayedBehind => { let last = if went_well(h) { text_in(h.text, "lastUpdateResult") } else { "" }; a.admin.error = "The server did not change over.${if last.len() > 0 { " $last" } else { " Look in update.log for the reason." }}" }
+        .InstallWeb => {
+            let .Some(x) = a.admin.server.web.clone() else { return }
+            if !x.available || !x.can_install || !a.is_owner() || a.admin.server.installing_web || a.admin.server.updating() { return }
+            let n = a.note(.InstallWeb, round, "", "", "")
+            ask_first(mut p, n, "Update the web frontend from ${x.current} to ${x.latest}?\n\nThe server and active playback will keep running. This page will reload when the new frontend is ready.")
+        }
+        .Export => {
+            if a.admin.server.backup.len() > 0 { return }
+            a.admin.server.backup = "export"; a.admin.error = ""; a.admin.notice = ""
+            let n = a.note(.Export, round, "", "", "")
+            let o = rules.Out.new()
+            o.open('{'); o.field("method", "GET"); o.field("url", "${a.base()}/api/admin/backup"); o.field("credentials", "include"); o.field_number("timeout", 300000.0); o.field_if("token", a.token()); o.field("keep", "export"); o.key("idle"); o.flag(true); o.close('}')
+            let _ = p.ask("fetch", o.done(), .Some(.Done(n)))
+        }
+        .PickBackup => if a.admin.server.backup.len() == 0 { do_with(mut p, "click", "on", ".admin-backup-input") }
+        .Backup => {
+            let files = read_chosen(h.text)
+            if files.len() == 0 || a.admin.server.backup.len() > 0 { return }
+            let name = files[0].name.clone()
+            let n = a.note(.Restore, round, "", name, "")
+            ask_first(mut p, n, "Restore $name?\n\nThis replaces accounts, reading logs, listening progress, permissions, metadata, work links, and other server-owned data. Audiobook files and server.config are not changed. OperaLibre will save the current data as a safety backup first.")
+        }
+        .Typed(n) => {
+            if h.status != 1 || h.text != "RESTORE" { let _ = a.end_errand(n); do_with(mut p, "drop", "file", "backup"); return }
+            a.admin.server.backup = "import"; a.admin.error = ""; a.admin.notice = ""
+            a.save_before(mut p, .Saved(n))
+        }
+        .RestoredBooks => {
+            let text = a.admin.server.restored.clone()
+            a.admin.server.restored = ""; a.admin.server.backup = ""
+            a.admin.notice = if a.take_listing(mut p, h) { a.purchases_changed(mut p); text } else { "$text The restored data is active, but this page could not reload the refreshed library. Reopen OperaLibre to refresh it." }
+        }
+        .FastCheck => if !a.admin.fast.checking && !a.admin.fast.running() { a.survey(mut p) }
+        .Fast => {
+            a.admin.fast.checking = false
+            let got: Option<FastState> = if went_well(h) { read_fast(h.text) } else { .None }
+            let .Some(x) = got else { a.admin.fast.error = said(h, "Could not check the library for faststart files."); return }
+            a.admin.fast.error = ""
+            if x.job.len() > 0 { a.admin.fast.checking = true; let _ = a.ask_kept(mut p, "/api/jobs/${rules.percent(x.job)}", .Server(.FastJob)) }
+            a.admin.fast.state = .Some(x)
+        }
+        .FastTick => {
+            a.admin.fast.ticking = false
+            if seen(h) && !a.admin.fast.asking && a.admin.fast.running() { if a.admin.fast.job is .Some(j) { a.admin.fast.asking = true; let id = j.id.clone(); let _ = a.ask_kept(mut p, "/api/jobs/${rules.percent(id)}", .Server(.FastJob)) } }
+            a.keep_ticking(mut p)
+        }
+        .FastJob => {
+            let polled = a.admin.fast.asking
+            let was = a.admin.fast.running()
+            a.admin.fast.asking = false
+            if !polled { a.admin.fast.checking = false }
+            let id = if a.admin.fast.job is .Some(j) { if polled { j.id.clone() } else { "" } } else { "" }
+            if id.len() == 0 { if a.admin.fast.state is .Some(x) { id = x.job.clone() } }
+            // An answer that did not come is no failed conversion; the next look may bring it.
+            if a.kept_answer("/api/jobs/${rules.percent(id)}", h) is .Some(text) { let r = rules.Reader.new(text); if rules.read_job(mut r) is .Some(j) { a.admin.fast.job = .Some(j) } }
+            if polled && was && !a.admin.fast.running() { a.survey(mut p); a.refresh_library(mut p) }
+            a.keep_ticking(mut p)
+        }
+        .FastAsk => {
+            let .Some(x) = a.admin.fast.state else { return }
+            if x.files == 0.0 || a.admin.fast.starting || a.admin.fast.running() { return }
+            let plan = x.plan()
+            if plan.1 == 0.0 { a.admin.fast.error = "Every remaining book is being listened to right now. Try again once those sessions end."; return }
+            a.admin.fast.error = ""; a.admin.fast.confirming = true
+        }
+        .FastCancel => a.admin.fast.confirming = false
+        .FastGo => {
+            if !a.admin.fast.confirming || a.admin.fast.starting { return }
+            a.admin.fast.confirming = false; a.admin.fast.starting = true; a.admin.fast.error = ""; a.admin.notice = ""
+            let n = a.note(.Convert, round, "", "", "")
+            a.send(mut p, n, "POST", "/api/library/faststart", .Some("{\"bookId\":null,\"includeActive\":false}"))
+        }
+        _ => ()
+    }
+}
+
+/// The whole library from the server, as it is now. Answers whether it came.
+fn App.take_listing(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) -> bool {
+    if h.status == 304 { return true }
+    let books: Option<Vec<rules.Book>> = if h.status == 200 { rules.read_library(h.text) } else { .None }
+    let .Some(b) = move books else { return false }
+    a.library.etag = h.tag.clone()
+    a.take_books(mut p, move b, true)
+    true
+}
+
+/// Both lists were read again after a restore, or could not be; now the books.
+fn App.restored_lists(mut a: App, mut p: dom.Page<Msg>) {
+    if a.admin.server.restored.len() == 0 { return }
+    if a.admin.server.warning.len() > 0 { a.admin.notice = "${a.admin.server.restored} ${a.admin.server.warning}"; a.admin.server.restored = ""; a.admin.server.warning = ""; a.admin.server.backup = ""; return }
+    let etag = a.library.etag.clone()
+    let _ = a.ask_again(mut p, "/api/books", etag, "", .Server(.RestoredBooks))
+}
+
+fn App.server_go_on(mut a: App, mut p: dom.Page<Msg>, e: Errand) {
+    match e.deed {
+        .InstallServer => {
+            a.admin.server.installing = true; a.admin.error = ""; a.admin.notice = "Downloading the verified update package…"
+            let o = rules.Out.new()
+            o.open('{'); o.field_if("channel", or_none(e.more)); o.field("version", e.at); o.close('}')
+            a.send_within(mut p, e.id, "POST", "/api/update/install", .Some(o.done()), 600000)
+        }
+        .SwitchServer => {
+            a.admin.server.installing = true; a.admin.error = ""; a.admin.notice = "Downloading the verified server package…"
+            let o = rules.Out.new()
+            o.open('{'); o.field_if("channel", or_none(e.more)); o.field("version", e.at); o.field("engine", e.name); o.close('}')
+            a.send_within(mut p, e.id, "POST", "/api/update/install", .Some(o.done()), 600000)
+        }
+        .InstallWeb => { a.admin.server.installing_web = true; a.admin.error = ""; a.admin.notice = "Downloading the verified web frontend package…"; a.send_within(mut p, e.id, "POST", "/api/frontend-update/install", .None, 600000) }
+        .Restore => { let _ = p.ask("prompt", one("text", "Type RESTORE to replace this server's data from ${e.name}."), .Some(.Server(.Typed(e.id)))) }
+        _ => ()
+    }
+}
+
+fn App.server_done(mut a: App, mut p: dom.Page<Msg>, e: Errand, h: dom.Heard) {
+    let good = went_well(h)
+    let here = e.round == a.admin.round
+    match e.deed {
+        .Channel => {
+            if !here { return }
+            if !good { a.admin.error = said(h, "Could not change the update channel."); a.admin.server.saving_channel = false; return }
+            a.admin.server.channel = .Some(e.at.clone()); a.admin.server.release = .None; a.admin.server.web = .None
+            a.look_for_updates(mut p, true)
+        }
+        .InstallServer | .SwitchServer => {
+            let other = e.deed == Deed.SwitchServer
+            if !good { if here { a.admin.server.installing = false; a.admin.error = said(h, if other { "Could not change the server." } else { "Could not install the server update." }); a.admin.notice = "" }; return }
+            a.admin.server.restart = Restart { target: e.at.clone(), engine: if other { e.name.clone() } else { "" }, until: a.now + 120000.0, latest: a.now + 720000.0, by_channel: other || e.more.len() > 0 }
+            if here { a.admin.notice = if other { "The server is restarting. This page will reconnect when it is ready…" } else { "The server is restarting. This page will reconnect when the update is ready…" } }
+            let _ = after(mut p, 2000.0, .Server(.RestartTick))
+        }
+        .InstallWeb => {
+            if good { if here { a.admin.notice = "The new web frontend is ready. Reloading…" }; let _ = p.ask("reload", "{}", .None); return }
+            if here { a.admin.server.installing_web = false; a.admin.error = said(h, "Could not install the frontend update."); a.admin.notice = "" }
+        }
+        .Export => {
+            // Its bytes stay with the browser; only the name comes here, in the place of an ETag.
+            if good { let name = file_name(h.tag); let _ = p.ask("save", "{\"file\":\"export\",\"name\":${quoted(if name.len() > 0 { name } else { "operalibre-backup-${rules.number(a.now)}.json" })}}", .None) }
+            if !here { return }
+            a.admin.server.backup = ""
+            if good { a.admin.notice = "Server backup downloaded. Store it somewhere private; it contains account credentials and session data." } else { a.admin.error = failure(h, "Backup export failed", "Could not export the server backup.") }
+        }
+        .Restore => {
+            do_with(mut p, "drop", "file", "backup")
+            if !good { if here { a.admin.server.backup = ""; a.admin.error = failure(h, "Backup restore failed", "Could not restore the server backup.") }; return }
+            let n = numbers_of(h.text)
+            let text = "Backup restored: ${count_of(n, "accounts")} accounts, ${count_of(n, "progressRecords")} progress records, ${count_of(n, "readingSessions")} reading sessions, and ${count_of(n, "completions")} completions. The previous state is saved as ${text_in(h.text, "safetyBackup")}."
+            if flag_in(h.text, "sessionRetained") != Option<bool>.Some(true) {
+                let _ = p.ask("alert", one("text", "$text\n\nThe restored backup has different sign-in sessions. Sign in with an account from the backup to continue."), .Some(.Server(.Told)))
+                return
+            }
+            if !here { a.load(mut p); return }
+            a.admin.server.restored = text; a.admin.server.warning = text_in(h.text, "warning")
+            a.ask_lists(mut p)
+        }
+        .Convert => {
+            if !here { return }
+            let id = if good { text_in(h.text, "jobId") } else { "" }
+            if id.len() == 0 { a.admin.fast.starting = false; a.admin.fast.error = said(h, "Could not start the conversion."); return }
+            // The job as it surely begins, until the server tells more.
+            let r = rules.Reader.new("{\"id\":${quoted(id)},\"kind\":\"library-faststart\",\"status\":\"queued\"}")
+            a.admin.fast.job = rules.read_job(mut r)
+            a.admin.fast.starting = false; a.admin.fast.asking = true
+            let _ = a.ask_kept(mut p, "/api/jobs/${rules.percent(id)}", .Server(.FastJob))
+        }
+        _ => ()
+    }
+}
+
+priv fn count_of(n: Map<str, f64>, k: str) -> str { rules.number(n.get_cloned(k) ?? 0.0) }
+
+/// What to say about a failed answer that has its own words for a bare number.
+priv fn failure(h: dom.Heard, by_number: str, otherwise: str) -> str { let m = said(h, otherwise); if h.status > 0 && text_in(h.text, "message").len() == 0 { "$by_number: ${h.status}" } else { m } }
+
+/// The name in `attachment; filename="..."`.
+priv fn file_name(disposition: str) -> str {
+    let .Some(at) = rules.find_text(disposition, "filename=\"", 0) else { return "" }
+    let .Some(end) = rules.find_text(disposition, "\"", at + 10) else { return "" }
+    disposition[at + 10..end].clone()
+}
+
+fn App.first_survey(mut a: App, mut p: dom.Page<Msg>) { if !a.admin.fast.surveyed { a.admin.fast.surveyed = true; a.survey(mut p) } }
+priv fn App.survey(mut a: App, mut p: dom.Page<Msg>) { a.admin.fast.checking = true; a.ask(mut p, "GET", "/api/library/faststart", .None, .Server(.Fast)) }
+fn Fast.running(f: Fast) -> bool { if f.job is .Some(j) { j.is_pending() } else { false } }
+priv fn App.keep_ticking(mut a: App, mut p: dom.Page<Msg>) { if a.admin.fast.running() && !a.admin.fast.ticking { a.admin.fast.ticking = true; let _ = after(mut p, 2500.0, .Server(.FastTick)) } }
+/// What would be converted now: books, files, bytes, and how many books are left out since somebody listens to them.
+priv fn FastState.plan(x: FastState) -> (f64, f64, f64, f64) {
+    let books = 0.0f64
+    let files = 0.0f64
+    let bytes = 0.0f64
+    let used = 0.0f64
+    for b in x.books { if b.in_use { used += 1.0 } else { books += 1.0; files += b.files; bytes += b.bytes } }
+    (books, files, bytes, used)
+}
+
+fn App.draw_backup(a: App, mut v: dom.View<Msg>) {
+    let busy = a.admin.server.backup
+    v.el("section", "admin-card admin-backup-card") { mut v => v.el("div", "admin-software-head") { mut v =>
+        v.el("div", "admin-software-copy") { mut v =>
+            kicker(mut v, icon_database(), "Server backup")
+            v.words("h2", "", "Export or restore server data")
+            v.el("p", "") { mut v =>
+                v.text("Back up accounts, permissions, reading logs, listening progress, per-book settings, metadata, work links, Libation records, and stable library IDs. Audiobook files and ")
+                v.words("code", "", "server.config")
+                v.text(" are not included; Libation accounts may need to be reconnected after moving to another server.")
+            }
+            v.words("p", "admin-backup-warning", "Backup files contain sensitive account data.")
+        }
+        v.el("div", "admin-backup-actions") { mut v =>
+            button(mut v, "", busy.len() > 0, .Server(.Export)) { mut v => busy_icon(mut v, busy == "export", icon_download(), 15); v.text(if busy == "export" { "Exporting…" } else { "Export backup" }) }
+            button(mut v, "danger", busy.len() > 0, .Server(.PickBackup)) { mut v => busy_icon(mut v, busy == "import", icon_upload(), 15); v.text(if busy == "import" { "Restoring…" } else { "Restore backup" }) }
+            v.el("input", "admin-backup-input") { mut v => v.attr("type", "file"); v.attr("accept", "application/json,.json"); v.on("change.file-backup.clear", .Server(.Backup)) }
+        }
+    } }
+}
+
+priv fn version_head(mut v: dom.View<Msg>, name: str, version: str, x: Option<Release>, checking: bool) {
+    v.el("div", "admin-software-version-head") { mut v =>
+        v.el("div", "") { mut v => v.words("span", "", name); v.words("strong", "", version) }
+        if x is .Some(r) {
+            if r.available { v.el("span", "admin-update-badge") { mut v => icon(mut v, icon_arrow_up_circle(), 12, true); v.text(" ${r.latest} available") } }
+            else if !checking { v.el("span", "admin-current-badge") { mut v => icon(mut v, icon_check(), 12, true); v.text(" Up to date") } }
+        }
+    }
+}
+priv fn release_notes(mut v: dom.View<Msg>, url: str) { away(mut v, "quiet-button", url) { mut v => icon(mut v, icon_external_link(), 14, true); v.text(" Release notes") } }
+
+fn App.draw_software(a: App, mut v: dom.View<Msg>) {
+    let s = a.admin.server
+    let owner = a.is_owner()
+    let busy = s.busy()
+    let updating = s.updating()
+    let checking = s.checking
+    v.el("section", "admin-card admin-software-card") { mut v =>
+        v.el("div", "admin-software-head") { mut v =>
+            v.el("div", "admin-software-copy") { mut v => kicker(mut v, icon_arrow_up_circle(), "Software versions"); v.words("h2", "", "OperaLibre software"); v.words("p", "", "Review installed versions and manage available updates in one place.") }
+            v.el("div", "admin-software-actions") { mut v => button(mut v, "quiet-button", busy, .Server(.Look)) { mut v => busy_icon(mut v, checking, icon_refresh_ccw(), 14); v.text(if checking { "Checking…" } else { "Check for updates" }) } }
+        }
+        if s.channel is .Some(channel) {
+            v.el("div", "admin-libation-access") { mut v =>
+                v.el("span", "") { mut v =>
+                    v.words("strong", "", "Server update channel")
+                    v.words("small", "", if channel == "nightly" { "Nightly includes the latest changes and may have bugs. The server and bundled web app update together." } else { "Stable is recommended for everyday listening. The server and bundled web app update together." })
+                }
+                v.el("select", "") { mut v => v.attr("aria-label", "Server update channel"); v.flag("disabled", !owner || busy); v.value(channel); v.on("change", .Server(.Channel)); option(mut v, "stable", "Stable"); option(mut v, "nightly", "Nightly") }
+            }
+        } else { v.skip() }
+        let last = if s.release is .Some(r) { if updating { "" } else { r.last_result.clone() } } else { "" }
+        line(mut v, "", "status", if last.len() > 0 { "Last server update: $last" } else { "" })
+        v.el("div", "admin-software-versions") { mut v =>
+            v.attr("aria-live", "polite")
+            let new = if s.release is .Some(r) { r.available } else { false }
+            classed(mut v, "article", if new { "update-available" } else { "" }) { mut v =>
+                let name = if s.running.len() > 0 { "Server · ${if s.running.contains("-nightly.") { "Nightly" } else { "Stable" }}" } else { "Server" }
+                version_head(mut v, name, if s.release is .Some(r) { r.current.clone() } else if s.running.len() > 0 { s.running.clone() } else if checking { "Checking…" } else { "Unavailable" }, s.release, checking)
+                if s.release is .Some(r) { if r.available { v.el("div", "admin-software-update") { mut v =>
+                    v.words("p", "", if !r.can_install { r.message ?? "This installation must be updated manually." } else if owner { "Install the verified package and restart the server from here." } else { "An owner can install this update." })
+                    v.el("div", "admin-update-actions") { mut v =>
+                        if owner && r.can_install { button(mut v, "", busy, .Server(.Install)) { mut v => busy_icon(mut v, updating, icon_arrow_up_circle(), 15); v.text(if updating { "Updating…" } else if r.channel is .Some && r.channel != r.now_channel { "Switch and restart" } else { "Update server" }) } } else { v.skip() }
+                        release_notes(mut v, r.url)
+                    }
+                } } }
+            }
+            let newer = if s.web is .Some(w) { w.available } else { false }
+            classed(mut v, "article", if newer { "update-available" } else { "" }) { mut v =>
+                version_head(mut v, "Web frontend", if s.web is .Some(w) { w.current.clone() } else if a.env.version == "dev" { "Development" } else { a.env.version.clone() }, s.web, checking)
+                if s.web is .Some(w) { if w.available { v.el("div", "admin-software-update") { mut v =>
+                    v.words("p", "", if !w.can_install { w.message ?? "This frontend must be updated manually." } else if owner { "Install the verified frontend package without restarting the server." } else { "An owner can install this update." })
+                    v.el("div", "admin-update-actions") { mut v =>
+                        if owner && w.can_install { button(mut v, "", s.installing_web || updating, .Server(.InstallWeb)) { mut v => busy_icon(mut v, s.installing_web, icon_arrow_up_circle(), 15); v.text(if s.installing_web { "Updating…" } else { "Update frontend" }) } } else { v.skip() }
+                        release_notes(mut v, w.url)
+                    }
+                } } }
+            }
+        }
+    }
+}
+
+priv fn stat(mut v: dom.View<Msg>, name: str, value: str) { v.el("div", "") { mut v => v.words("dt", "", name); v.words("dd", "", value) } }
+priv fn fast_note(mut v: dom.View<Msg>, s: str) { if s.len() > 0 { v.words("p", "admin-faststart-note", s) } else { v.skip() } }
+
+fn App.draw_fast(a: App, mut v: dom.View<Msg>) {
+    let f = a.admin.fast
+    let running = f.running()
+    v.el("section", "admin-card admin-faststart-card") { mut v =>
+        v.el("div", "admin-software-head") { mut v =>
+            v.el("div", "admin-software-copy") { mut v =>
+                kicker(mut v, icon_gauge(), "Streaming optimization")
+                v.words("h2", "", "Faststart conversion")
+                v.words("p", "", "An MP4 or M4B written without faststart keeps its index at the end of the file, so players fetch the tail before the first second can play. Converting rewrites the container only — audio, chapters, and tags are copied across untouched, the result is verified against the original, and listening progress is unaffected.")
+            }
+            v.el("div", "admin-software-actions") { mut v => button(mut v, "quiet-button", f.checking || running, .Server(.FastCheck)) { mut v => busy_icon(mut v, f.checking, icon_refresh_ccw(), 14); v.text(if f.checking { "Checking…" } else { "Check files" }) } }
+        }
+        line(mut v, "admin-message error", "", f.error)
+        fast_note(mut v, if f.state is .None && f.error.len() == 0 { if f.checking { "Reading the head of every MP4 file in the library…" } else { "The library has not been checked yet." } } else { "" })
+        if f.state is .Some(x) { if x.enabled { draw_fast_state(mut v, f, x, running) } else {
+            v.el("p", "admin-faststart-note") { mut v => v.text("ffmpeg was not found on this server, so conversion is unavailable. Install ffmpeg and restart OperaLibre, or set "); v.words("code", "", "ffmpeg_path"); v.text(" in "); v.words("code", "", "server.config"); v.text(".") }
+        } }
+        if f.job is .Some(j) {
+            let failed = j.status == "failed"
+            v.one_of("div", "admin-faststart-job", "job") { mut v =>
+                v.el("span", "admin-faststart-job-state ${j.status}") { mut v => busy_icon(mut v, running, if failed { icon_x() } else { icon_check() }, 13); v.text(if running { "Conversion running" } else if failed { "Conversion finished with failures" } else { "Conversion complete" }) }
+                if j.output.len() > 0 { v.words("pre", "admin-faststart-log", trimmed_end(j.output)) } else { v.skip() }
+                line(mut v, "admin-message error", "", j.error ?? "")
+            }
+        }
+    }
+}
+
+priv fn draw_fast_state(mut v: dom.View<Msg>, f: Fast, x: FastState, running: bool) {
+    v.el("dl", "admin-faststart-stats") { mut v => stat(mut v, "Need converting", rules.number(x.files)); stat(mut v, "Already fast", rules.number(x.good)); stat(mut v, "MP4 files", rules.number(x.mp4)); stat(mut v, "To rewrite", rules.format_file_size(x.bytes)) }
+    fast_note(mut v, if x.unreadable > 0.0 { "${rules.number(x.unreadable)} file${many(x.unreadable)} could not be read as MP4 containers and will be left alone." } else { "" })
+    fast_note(mut v, if x.limited { "ffprobe was not found beside ffmpeg. Conversions can only be verified by container layout and size, not by duration, streams, or chapters." } else { "" })
+    if x.books.len() > 0 {
+        v.el("ul", "admin-faststart-books") { mut v =>
+            for i in 0..std.num.min(x.books.len(), 8) { let b = x.books[i]; v.one_of("li", "", b.id) { mut v => v.words("span", "", b.title); v.words("em", "", "${rules.number(b.files)} file${many(b.files)} · ${rules.format_file_size(b.bytes)}${if b.in_use { " · in use" } else { "" }}") } }
+            if x.books.len() > 8 { v.words("li", "admin-faststart-more", "and ${x.books.len() - 8} more") }
+        }
+    } else { v.el("p", "admin-faststart-note") { mut v => icon(mut v, icon_check(), 13, true); v.text(" Every MP4 file in the library already starts fast.") } }
+    if x.files == 0.0 { return }
+    let (books, files, bytes, used) = x.plan()
+    if f.confirming && files > 0.0 {
+        v.el("div", "admin-faststart-confirm") { mut v =>
+            v.attr("role", "group"); v.attr("aria-label", "Confirm conversion")
+            v.words("strong", "", "Convert ${rules.number(files)} file${many(files)} across ${rules.number(books)} book${many(books)}?")
+            v.words("p", "", "${rules.format_file_size(bytes)} will be rewritten. Each file is remuxed with its audio, cover, chapters, and tags copied unchanged, checked against the original, and only then swapped in — a file that fails the check is left exactly as it is. Listening progress is not affected.")
+            if used > 0.0 { v.words("p", "", "${rules.number(used)} book${if used == 1.0 { " is" } else { "s are" }} being listened to right now and will be left for a later run.") } else { v.skip() }
+            v.words("p", "", "Playback already streaming one of these files may stutter once as it is replaced.")
+            v.el("div", "admin-faststart-confirm-actions") { mut v =>
+                button(mut v, "", false, .Server(.FastGo)) { mut v => icon(mut v, icon_gauge(), 15, true); v.text(" Convert ${rules.number(files)} file${many(files)}") }
+                button(mut v, "quiet-button", false, .Server(.FastCancel)) { mut v => v.text("Cancel") }
+            }
+        }
+        return
+    }
+    v.skip()
+    v.el("div", "admin-faststart-actions") { mut v =>
+        button(mut v, "", f.starting || running, .Server(.FastAsk)) { mut v => busy_icon(mut v, f.starting || running, icon_gauge(), 15); v.text(if running { "Converting…" } else { "Convert ${rules.number(x.files)} file${many(x.files)}" }) }
+        v.words("span", "", "Books somebody is listening to right now are skipped, and every original is only replaced after its converted copy passes verification.")
+    }
+}

@@ -1,0 +1,531 @@
+/// Read-along maps: finding the one that belongs to a book, sending it whole or by chapter, and grading it.
+namespace operalibre
+
+priv const MAP_SUFFIX: str = ".sync.json"
+/// The largest map cut into chapters, and the largest one graded.
+priv const MOST_SLICED: u64 = 33554432
+priv const MOST_GRADED: u64 = 67108864
+priv const MOST_RECAPPED: u64 = 16777216
+
+/// The map a book is read along with.
+pub struct FoundMap {
+    pub path: str
+    /// Made by this server rather than placed beside the book.
+    pub generated: bool
+    pub outdated: bool
+    pub facts: readalong.MapFacts
+    /// Whether there is a report on exactly this map, and what it says.
+    pub reported: bool = false
+    pub grade: Option<str> = .None
+    pub flagged: u64 = 0
+    /// What the file looked like when `facts` was read from it, when that is known.
+    pub version: str = ""
+}
+
+/// What a map said when its file looked like this.
+pub struct KnownMap { version: str, facts: Option<readalong.MapFacts> }
+
+@derive(std.Json)
+priv struct MapQuality { grade: str, flagged: u64 }
+
+@derive(std.Json)
+priv struct MapView {
+    @std.Json(rename_all: "camelCase") readalong_export_url: str
+    outdated: bool
+    file_name: str
+    source: str
+    url: str
+    @std.Json(omit_empty: true) quality: Option<MapQuality>
+}
+
+pub fn map_json(book: str, map: Option<FoundMap>) -> str {
+    let .Some(m) = map else { return "null" }
+    std.json.encode(MapView {
+        readalong_export_url: "/api/books/$book/readalong.epub", outdated: m.outdated, file_name: library.file_name(m.path),
+        source: if m.generated { "generated" } else { "sidecar" }, url: "/api/books/$book/sync",
+        quality: if m.grade is .Some(g) { .Some(MapQuality { grade: g.clone(), flagged: m.flagged }) } else { .None },
+    })
+}
+
+/// An atomic replacement keeps neither the inode nor the change time, whatever it does to the rest.
+priv fn version_of(s: std.sys.Stat) -> str { "${s.len} ${s.modified.ns} ${s.changed.ns} ${s.inode}" }
+
+priv fn is_map(name: str) -> bool { name.len() > MAP_SUFFIX.len() && std.text.ascii_lower_str(name).ends_with(MAP_SUFFIX) }
+
+pub fn is_plain_name(id: str) -> bool {
+    for i in 0..id.len() { let c = id.byte(i); if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') { return false } }
+    id.len() > 0
+}
+
+/// The map among `names` that belongs to a book: one named for it, or in its own folder the first.
+priv fn map_beside(b: library.Book, root: str, names: Vec<str>) -> Option<str> {
+    let maps = [n.clone() for n in names if is_map(n)]
+    if maps.len() == 0 { return .None }
+    let dir = folder_of(b.paths[0]) ?? root
+    let folder = dir != root
+    maps.sort_by { x, y => std.text.lower(x).cmp(std.text.lower(y)) }
+    let own = [library.match_key(library.stem(library.file_name(p))) for p in b.paths]
+    own.push(library.match_key(b.title))
+    own.push(library.match_key(library.stem(library.file_name(if folder { dir } else { b.paths[0] }))))
+    for n in maps { if own.contains(library.match_key(n[..n.len() - MAP_SUFFIX.len()].clone())) { return .Some(below(dir, n)) } }
+    if folder { .Some(below(dir, maps[0])) } else { .None }
+}
+
+/// What the map at `path` says about itself, read again only when the file changed.
+priv fn look_at_map(path: str, root: str, before: Map<str, KnownMap>, mut now: Map<str, KnownMap>) -> Option<readalong.MapFacts> needs { library.Whereabouts, std.os.Libc, library.Caution, std.sys.Fs } {
+    let fd = match move open_contained(path, root) { .Some(f) => move f, .None => return .None }
+    defer std.sys.close_quiet(move fd)
+    let .Ok(stat) = (try std.sys.Fs.stat_fd(fd)) else { return .None }
+    let version = version_of(stat)
+    let known = before.get_cloned(path)
+    if known is .Some(k) { if k.version != version { known = .None } }
+    let facts = if known is .Some(k) { k.facts.clone() } else if library.Caution.allows(path, stat.len, if stat.modified.ns > 0 { (stat.modified.ns / 1000000).to_u64() } else { 0 }) { readalong.map_facts(fd) } else { Option<readalong.MapFacts>.None }
+    now.insert(path.clone(), KnownMap { version, facts: facts.clone() })
+    if facts is .Some(f) { if !f.is_by_sentence() { return .None } }
+    facts
+}
+
+/// Finds a book's map. One beside the book comes first, unless it is outdated and a newer one was made here.
+pub fn map_of(b: library.Book, root: str, data: str, names: Vec<str>, before: Map<str, KnownMap>, mut now: Map<str, KnownMap>) -> Option<FoundMap> needs { library.Whereabouts, std.os.Libc, library.Caution, std.sys.Fs } {
+    let out: Option<FoundMap> = .None
+    if map_beside(b, root, names) is .Some(path) {
+        if look_at_map(path, root, before, mut now) is .Some(f) { out = .Some(FoundMap { path: path.clone(), generated: false, outdated: f.is_outdated(false), facts: f.clone() }) }
+    }
+    let current = if out is .Some(m) { !m.outdated } else { false }
+    if !current && is_plain_name(b.id) {
+        let path = "$data/sync/${b.id}$MAP_SUFFIX"
+        if std.sys.Fs.exists(path) ?? false {
+            if look_at_map(path, "$data/sync", before, mut now) is .Some(f) {
+                let old = f.is_outdated(true)
+                if out is .None || !old { out = .Some(FoundMap { path, generated: true, outdated: old, facts: f.clone() }) }
+            }
+        }
+    }
+    let .Some(m) = out else { return .None }
+    if now.get_cloned(m.path) is .Some(k) { m.version = k.version.clone() }
+    if stored_report(data, b.id, m.facts) is .Some(r) { m.noted(r) }
+    .Some(m)
+}
+
+pub fn FoundMap.noted(mut m: FoundMap, r: readalong.Report) {
+    m.reported = true
+    m.grade = r.grade.clone()
+    m.flagged = r.flagged()
+}
+
+/// The report on exactly the map `about`.
+priv fn stored_report(data: str, id: str, about: readalong.MapFacts) -> Option<readalong.Report> needs { std.sys.Fs } {
+    if !is_plain_name(id) { return .None }
+    let path = "$data/sync/$id.report.json"
+    if !(std.sys.Fs.exists(path) ?? false) { return .None }
+    let stored: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(text) = stored else { return .None }
+    let .Some(r) = readalong.read_report(text) else { return .None }
+    if r.about(about) { .Some(r) } else { .None }
+}
+
+/// Opens a map only where maps may be: in the library, or among those made here.
+priv fn open_map(m: FoundMap, root: str, data: str) -> Option<std.os.Fd> needs { library.Whereabouts, std.os.Libc, std.sys.Fs } { open_contained(m.path, if m.generated { "$data/sync" } else { root }) }
+
+/// All of an open file, or `.None` when it is larger than `most` or cannot be read.
+priv fn text_within(fd: std.os.Fd, most: u64) -> Option<str> needs { std.sys.Fs } {
+    let size = (try std.sys.Fs.size(fd)).ok() ?? 0u64
+    if size > most { return .None }
+    let d = std.bytes.Bytes.with_capacity(size)
+    while d.len() < size { if ((try std.sys.Fs.read_at(fd, d.len(), size - d.len(), mut d)).ok() ?? 0u64) == 0 { return .None } }
+    let whole: Option<str> = try std.text.from_utf8_slice(d.view_of())
+    whole
+}
+
+// Maps cut into chapters.
+
+@derive(std.Json)
+priv struct WholeMap {
+    @std.Json(rename_all: "camelCase") version: u32
+    @std.Json(default: true) mapping_revision: u32
+    @std.Json(default: true) generator: Option<str>
+    @std.Json(default: true) generated_at: Option<str>
+    @std.Json(default: true) precision: Option<str>
+    fragments: Vec<readalong.Fragment>
+    @std.Json(default: true) recovery_gaps: Vec<readalong.Gap>
+}
+
+/// A map cut into chapters. Its sentences stay in the file, or in `text` when the file has them in an unusual form.
+priv struct CutMap { path: str, version: str, head: str, index: str, cut: readalong.Cut, hrefs: Vec<str>, text: str }
+
+/// The tag of a whole map whose file looked like `version`.
+priv struct KnownTag { version: str, tag: str }
+
+priv struct Recent { maps: Vec<CutMap>, tags: Map<str, KnownTag> }
+
+@derive(std.Json)
+priv struct ChapterPlace { @std.Json(rename_all: "camelCase") href: str, start_seconds: f64, end_seconds: f64, fragment_count: u64 }
+
+/// Maps recently read by chapter. Readers ask for one chapter after another, and going through a whole map takes
+/// far longer than reading one chapter of it, so where the sentences of the last two lie is kept.
+pub shareable service Maps {
+    /// The map with only the sentences of `href`, or all when that is empty. `bare` leaves out words' times.
+    fn part(m: FoundMap, href: str, bare: bool) -> str fails { Refused };
+    fn index(m: FoundMap) -> str fails { Refused };
+    /// The tag of the whole file `fd`, worked out again only when the file changed.
+    fn tag(m: FoundMap, fd: std.os.Fd) -> Option<str>;
+    /// The file itself, unless it is longer than `most`.
+    fn text(m: FoundMap, most: u64) -> Option<str>;
+}
+
+priv fn nothing_recent() -> Recent { Recent { maps: [], tags: Map.new() } }
+
+pub layer Maps.Live(root: str, data: str): Maps needs { library.Whereabouts, std.os.Libc, std.sys.Fs } {
+    let recent: std.sync.Mutex<Recent> = std.sync.Mutex.new(nothing_recent())
+    fn part(m: FoundMap, href: str, bare: bool) -> str fails { Refused } { recent.with { mut r => piece_of(m, root, data, href, bare, mut r.maps)? } }
+    fn index(m: FoundMap) -> str fails { Refused } { recent.with { mut r => index_of(m, root, data, mut r.maps)? } }
+    fn tag(m: FoundMap, fd: std.os.Fd) -> Option<str> {
+        let .Ok(stat) = (try std.sys.Fs.stat_fd(fd)) else { return .None }
+        let version = version_of(stat)
+        // The scan has read all of it already.
+        if m.version == version { return .Some("\"${m.facts.digest}\"") }
+        let known: Option<KnownTag> = recent.with { mut r => r.tags.get_cloned(m.path) }
+        if known is .Some(k) { if k.version == version { return .Some(k.tag.clone()) } }
+        // Not while the others wait.
+        let .Some(tag) = tag_of(fd, stat.len) else { return .None }
+        recent.with { mut r => r.tags.insert(m.path.clone(), KnownTag { version: version.clone(), tag: tag.clone() }) }
+        .Some(tag)
+    }
+    fn text(m: FoundMap, most: u64) -> Option<str> {
+        let fd = match move open_map(m, root, data) { .Some(f) => move f, .None => return .None }
+        defer std.sys.close_quiet(move fd)
+        text_within(fd, most)
+    }
+}
+
+priv fn open_or_refuse(m: FoundMap, root: str, data: str) -> std.os.Fd needs { library.Whereabouts, std.os.Libc, std.sys.Fs } fails { Refused } {
+    match move open_map(m, root, data) { .Some(f) => move f, .None => fail stop_with(404, "Sync map not found") }
+}
+
+priv fn index_of(m: FoundMap, root: str, data: str, mut all: Vec<CutMap>) -> str needs { library.Whereabouts, std.os.Libc, std.sys.Fs } fails { Refused } {
+    let fd = open_or_refuse(m, root, data)?
+    defer std.sys.close_quiet(move fd)
+    let i = bring(m, fd, mut all)?
+    all[i].index.clone()
+}
+
+priv fn piece_of(m: FoundMap, root: str, data: str, href: str, bare: bool, mut all: Vec<CutMap>) -> str needs { library.Whereabouts, std.os.Libc, std.sys.Fs } fails { Refused } {
+    let fd = open_or_refuse(m, root, data)?
+    defer std.sys.close_quiet(move fd)
+    let i = bring(m, fd, mut all)?
+    all[i].part(fd, href, bare)?
+}
+
+/// Where among `all` the map in `fd` is, going through it when it is not there. The file is always checked first.
+priv fn bring(m: FoundMap, fd: std.os.Fd, mut all: Vec<CutMap>) -> u64 needs { std.sys.Fs } fails { Refused } {
+    let .Ok(stat) = (try std.sys.Fs.stat_fd(fd)) else { fail stop_with(404, "Sync map not found") }
+    if stat.len > MOST_SLICED { fail stop_with(413, "Sync map is too large to slice.") }
+    let version = version_of(stat)
+    for i in 0..all.len() { if all[i].path == m.path && all[i].version == version {
+        // The one asked for last goes last.
+        if i + 1 < all.len() { all.swap(i, i + 1) }
+        return all.len() - 1
+    } }
+    let text = ""
+    let cut = readalong.cut_file(fd, stat.len)
+    if cut is .None {
+        let .Some(raw) = text_within(fd, MOST_SLICED) else { fail stop_with(500, "Internal server error.") }
+        text = try { usual_form(std.json.decode<WholeMap>(raw)?) } catch { std.json.Bad { .. } => fail stop_with(500, "Internal server error.") }
+        cut = readalong.cut_text(text)
+    }
+    match move cut {
+        .Some(c) => {
+            all.retain { x => x.path != m.path }
+            if all.len() >= 2 { let _ = try all.remove(0) }
+            all.push(cut_map(move c, m.path, version, move text))
+        },
+        .None => fail stop_with(500, "Internal server error."),
+    }
+    all.len() - 1
+}
+
+/// The map with its fields in the order the cutter knows.
+priv fn usual_form(w: WholeMap) -> str {
+    "{\"version\":${w.version},\"mappingRevision\":${w.mapping_revision},\"generator\":${std.json.encode(w.generator)},\"generatedAt\":${std.json.encode(w.generated_at)},\"precision\":${std.json.encode(w.precision)},\"fragments\":${std.json.encode(w.fragments)},\"recoveryGaps\":${std.json.encode(w.recovery_gaps)}}"
+}
+
+priv fn cut_map(move c: readalong.Cut, path: str, version: str, move text: str) -> CutMap {
+    let head = "{\"version\":${c.version},\"mappingRevision\":${c.revision}"
+    let about = "{\"version\":${c.version}"
+    if c.generator is .Some(v) { head.push(",\"generator\":${std.json.encode(v)}") }
+    if c.made is .Some(v) { head.push(",\"generatedAt\":${std.json.encode(v)}") }
+    if c.precision is .Some(v) { head.push(",\"precision\":${std.json.encode(v)}"); about.push(",\"precision\":${std.json.encode(v)}") }
+    if c.made is .Some(v) { about.push(",\"generatedAt\":${std.json.encode(v)}") }
+    let places = [ChapterPlace { href: p.href.clone(), start_seconds: p.from, end_seconds: p.to, fragment_count: p.count } for p in c.places]
+    let index = "$about,\"totalFragments\":${c.pieces.len()},\"chapters\":${std.json.encode(places)}}"
+    let hrefs = [plain_href(p.href) for p in c.places]
+    CutMap { path: path.clone(), version: version.clone(), head, index, cut: move c, hrefs, text: move text }
+}
+
+/// About as much of a map as is read at once.
+priv const MAP_STRETCH: u64 = 1048576
+
+/// The map with only the sentences of `href`, or all when that is empty. `fd` is the file this was cut from.
+priv fn CutMap.part(c: CutMap, fd: std.os.Fd, href: str, bare: bool) -> str needs { std.sys.Fs } fails { Refused } {
+    let wanted = [href.len() == 0 || h == href for h in c.hrefs]
+    let p = c.cut.pieces
+    let size: u64 = 0
+    for x in p { if wanted[x.place.to_u64()] { size += (x.to - x.from).to_u64() } }
+    let out = std.bytes.Bytes.with_capacity(c.head.len() + 64 + (if bare { size / 3 } else { size }))
+    out.push_str(c.head)
+    out.push_str(",\"fragments\":[")
+    let stretch = std.bytes.Bytes.new()
+    let before = (try std.sys.Fs.stat_fd(fd)).ok()
+    let (n, first, last, i) = (0u64, 0.0f64, 0.0f64, 0u64)
+    while i < p.len() {
+        if !wanted[p[i].place.to_u64()] { i += 1; continue }
+        // Sentences that stand together are read together.
+        let from = p[i].from.to_u64()
+        let end = i + 1
+        while end < p.len() && wanted[p[end].place.to_u64()] && p[end].to.to_u64() - from <= MAP_STRETCH { end += 1 }
+        let to = p[end - 1].to.to_u64()
+        if c.text.len() == 0 {
+            if !readalong.read_part(fd, from, to, mut stretch) { fail stop_with(500, "Internal server error.") }
+        }
+        let b: [u8] = if c.text.len() == 0 { stretch.view_of() } else { c.text[from..to] }
+        for q in i..end {
+            if n > 0 { out.push_byte(',') }
+            // Fails only when the file was written over after it was looked at.
+            let t = try { readalong.push_sentence(b, from, p[q], bare, mut out)? } catch { std.json.Bad { .. } => fail stop_with(500, "Internal server error.") }
+            if n == 0 { first = t.0 }
+            last = t.1
+            n += 1
+        }
+        i = end
+    }
+    if c.text.len() == 0 {
+        // Someone may have written over the file while it was read. One that was replaced is still what it was.
+        let after = (try std.sys.Fs.stat_fd(fd)).ok()
+        let same = if before is .Some(x) { if after is .Some(y) { x.len == y.len && x.modified.ns == y.modified.ns } else { false } } else { false }
+        if !same { fail stop_with(500, "Internal server error.") }
+    }
+    out.push_str("]")
+    let gaps = [g.clone() for g in c.cut.gaps if href.len() == 0 || (n > 0 && g.end_seconds >= first && g.start_seconds <= last)]
+    if gaps.len() > 0 { out.push_str(",\"recoveryGaps\":${std.json.encode(gaps)}") }
+    out.push_str("}")
+    try { out.into_str()? } catch { std.Malformed { .. } => fail stop_with(500, "Internal server error.") }
+}
+
+/// A hash of the `size` bytes of an open file, the same as a scan makes.
+priv fn tag_of(fd: std.os.Fd, size: u64) -> Option<str> needs { std.sys.Fs } {
+    if size > MOST_TAGGED { return .None }
+    let sum = std.crypto.Sha256.new()
+    let piece = std.bytes.Bytes.with_capacity(262144)
+    let at: u64 = 0
+    while at < size {
+        piece.clear()
+        let got = (try std.sys.Fs.read_at(fd, at, std.num.min(262144, size - at), mut piece)).ok() ?? 0u64
+        if got == 0 { return .None }
+        sum.update(piece.view_of())
+        at += got
+    }
+    .Some("\"${covers.hex(sum.finish())}\"")
+}
+
+priv fn plain_href(raw: str) -> str {
+    let s = library.trimmed(raw.split("#")[0].clone())
+    while s.starts_with("./") { s = s[2..].clone() }
+    while s.starts_with("/") { s = s[1..].clone() }
+    s
+}
+
+/// A query value with its escapes undone, `+` for a space among them.
+priv fn asked(req: Req, name: str) -> str { percent_decoded((req.query_value(name) ?? "").replace("+", " ")) ?? "" }
+
+/// `sync`, and what lies under it, for one book. `.None` when it is none of these.
+pub fn map_route(req: Req, root: str, data: str, me: User, id: str, leaf: str) -> Option<Answer> needs { library.Whereabouts, std.os.Libc, Maps, Catalogue, Store, History, std.sys.Fs } fails { Refused, StoreError } {
+    let get = req.head.method == http.Method.Get || req.head.method == http.Method.Head
+    let put = req.head.method == http.Method.Put
+    if !(get && (leaf == "" || leaf == "index" || leaf == "report")) && !(put && leaf == "language") { return .None }
+    if (leaf == "report" || leaf == "language") && !is_admin(me) { fail stop_with(403, "Administrator access is required.") }
+    if !Catalogue.ready() { fail stop_with(503, "The library is still being scanned.") }
+    if !me.may_open(id) { fail stop_with(404, "Book not found") }
+    let .Some(b) = Catalogue.find(id) else { fail stop_with(404, "Book not found") }
+    if leaf == "language" { return .Some(put_language(req, b)?) }
+    let .Some(m) = b.extras.map else { fail stop_with(404, "Sync map not found") }
+    if leaf == "index" { return .Some(tagged_json(Maps.index(m)?, req)) }
+    if leaf == "report" { return .Some(get_report(req, root, data, b, m)?) }
+    let href = plain_href(asked(req, "href"))
+    let words = std.text.ascii_lower_str(library.trimmed(asked(req, "words")))
+    let bare = words == "0" || words == "false" || words == "no"
+    if href.len() > 0 || bare { return .Some(tagged_json(Maps.part(m, href, bare)?, req)) }
+    .Some(send_map(req, root, data, m)?)
+}
+
+/// The file as it is. Only when it is to be packed on the way out, to a fifth of its size, does it pass through
+/// memory; otherwise the system sends it from the file.
+priv fn send_map(req: Req, root: str, data: str, m: FoundMap) -> Answer needs { library.Whereabouts, std.os.Libc, Maps, std.sys.Fs } fails { Refused } {
+    match move open_map(m, root, data) {
+        .None => fail stop_with(404, "Media file not found"),
+        .Some(fd) => {
+            let size = (try std.sys.Fs.size(fd)).ok() ?? 0u64
+            let tag = Maps.tag(m, fd)
+            if tag is .Some(t) { if req.has_tag(t) { std.sys.close_quiet(move fd); return same_page(t, req) } }
+            let whole = req.header("range") is .None
+            let lines = "cache-control: private, no-cache\r\n"
+            if whole && size <= MOST_SLICED && accepts(req, "gzip") && req.head.method != http.Method.Head {
+                if text_within(fd, MOST_SLICED) is .Some(text) {
+                    std.sys.close_quiet(move fd)
+                    if tag is .Some(t) { lines.push("etag: $t\r\n") }
+                    return answer(200, "accept-ranges: bytes\r\ncontent-type: application/json\r\n$lines", text, req)
+                }
+            }
+            // The same address answers others packed.
+            if whole { lines.push("vary: accept-encoding\r\n") }
+            ranged(move fd, size, tag, "application/json", lines, m.path, req)
+        },
+    }
+}
+
+priv fn get_report(req: Req, root: str, data: str, b: Shelved, m: FoundMap) -> Answer needs { library.Whereabouts, std.os.Libc, std.sys.Fs } fails { Refused } {
+    let found: Option<readalong.Report> = .None
+    match move open_map(m, root, data) {
+        .Some(fd) => {
+            // The file may have changed since the last scan.
+            if readalong.map_facts(fd) is .Some(f) { if f.is_by_sentence() { found = stored_report(data, b.id, f) } }
+            std.sys.close_quiet(move fd)
+        },
+        .None => (),
+    }
+    let .Some(r) = found else { fail stop_with(404, "This book's sync has not been graded yet.") }
+    let body = std.json.encode(r)
+    json_answer(200, "${body[..body.len() - 1]},\"languageOverride\":${std.json.encode(b.edits.sync_language)}}", req)
+}
+
+@derive(std.Json)
+priv struct LanguageChange {
+    /// A code such as `en`, or null to go by the e-book's label again.
+    @std.Json(rename_all: "camelCase", default: true) language: Option<str>
+    /// Undoing a change must not replace a later one.
+    @std.Json(default: true) expected_language: Option<str>
+}
+
+/// `en` from `en-GB`.
+priv fn language_code(v: Option<str>) -> Option<str> fails { Refused } {
+    let .Some(s) = v else { return .None }
+    let code = readalong.primary_language(s)
+    let plain = for i in 0..code.len() { if code.byte(i) < 'a' || code.byte(i) > 'z' { break false } } else { code.len() == 2 || code.len() == 3 }
+    if !plain { fail stop_with(400, "Use a language code such as en or nl.") }
+    .Some(code)
+}
+
+priv fn put_language(req: Req, b: Shelved) -> Answer needs { Catalogue } fails { Refused, StoreError } {
+    let c = read_body<LanguageChange>(req)?
+    let to = language_code(c.language)?
+    let expected = language_code(c.expected_language)?
+    let old = b.edits.sync_language.clone()
+    let late = "This book’s sync language changed. Refresh its report before changing it again."
+    if expected is .Some(_) && old != expected { fail stop_with(409, late) }
+    if to != old {
+        let after = Catalogue.edit(b.id, .Language { to: to.clone(), expected })?
+        let now: Option<str> = if after is .Some(a) { a.edits.sync_language.clone() } else { .None }
+        if now != to { fail stop_with(409, late) }
+    }
+    json_answer(200, "{\"languageOverride\":${std.json.encode(to)},\"previousLanguageOverride\":${std.json.encode(old)}}", req)
+}
+
+// Grading.
+
+/// Everything about a book that dividing it needs.
+pub fn tracks_of(b: Shelved) -> Vec<readalong.Audio> { [readalong.Audio { title: t.title.clone(), seconds: t.duration_seconds, chapters: t.chapters.clone() } for t in b.book.tracks] }
+
+/// The e-book a book is read along in, if it has one.
+pub fn epub_of(b: Shelved) -> Option<str> {
+    let .Some(c) = library.reading_copy(b.extras.files) else { return .None }
+    if c.extension != "epub" { return .None }
+    for i in 0..b.extras.files.len() { if b.extras.files[i].id == c.id { return .Some(b.extras.paths[i].clone()) } }
+    .None
+}
+
+/// Grades one map and stores what it found. Says why not when it cannot.
+priv fn grade_map(b: Shelved, m: FoundMap, root: str, data: str) -> Option<str> needs { library.Whereabouts, std.os.Libc, Catalogue, std.sys.Fs } {
+    let .Some(path) = epub_of(b) else { return .None }
+    let fd = match move open_map(m, root, data) { .Some(f) => move f, .None => return .Some("the map cannot be opened") }
+    defer std.sys.close_quiet(move fd)
+    let .Some(about) = readalong.map_facts(fd) else { return .Some("the map cannot be read") }
+    // Changed since the scan; the next one finds it.
+    if about != m.facts { return .None }
+    if about.size > MOST_GRADED { return .Some("The sync map is larger than 64.0 MiB.") }
+    let book = match move open_contained(path, root) { .Some(f) => move f, .None => return .Some("the e-book cannot be opened") }
+    defer std.sys.close_quiet(move book)
+    let size = (try std.sys.Fs.size(book)).ok() ?? 0u64
+    let r = try { readalong.estimate_file(library.read_epub(book, size)?, tracks_of(b), fd, about)? } catch {
+        library.BadZip { why } => return .Some(why.clone()),
+        std.json.Bad { .. } => return .Some("the map does not have the form of one"),
+    }
+    // A sync that finished meanwhile has stored a report of its own, of another map.
+    let now = match move open_map(m, root, data) { .Some(f) => move f, .None => return .None }
+    defer std.sys.close_quiet(move now)
+    let .Some(late) = readalong.map_facts(now) else { return .None }
+    if late != about { return .None }
+    if (try std.sys.Fs.make_dir_all("$data/sync")).is_ok() && (try std.sys.Fs.write_atomic("$data/sync/${b.id}.report.json", std.json.encode(r))).is_ok() { Catalogue.graded(b.id, m.path, about, r); .None } else { .Some("the report could not be stored") }
+}
+
+/// Grades maps that have no report, after each scan.
+pub fn keep_grading(root: str, data: str) needs { Bell, library.Whereabouts, std.os.Libc, Rest, Syncs, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let seen: u64 = 0
+    while !std.tasks.scope_cancelled() {
+        let heard = Bell.rings()
+        let now = Catalogue.scans()
+        if now == seen { Bell.wait(heard); continue }
+        if !Rest.begin("grading") { std.sys.Clock.sleep(std.time.seconds(5)); continue }
+        seen = now
+        let ungraded = books_where { x => if x.extras.map is .Some(m) { !m.reported } else { false } }
+        for b in ungraded {
+            if std.tasks.scope_cancelled() { break }
+            let .Some(m) = b.extras.map else { continue }
+            // A sync that is not done yet will replace the map and grade it.
+            if Syncs.of(b.id) is .Some(_) { continue }
+            if grade_map(b, m, root, data) is .Some(why) { std.sys.Stdio.eprintln("operalibre: could not grade the sync map of ${b.id}: $why") }
+        }
+        Rest.end("grading")
+    }
+}
+
+// The text a listener has heard, for a recap.
+
+/// The text heard in one chapter of the audio.
+pub struct HeardText { pub index: u64, pub title: str, pub text: str, pub complete: bool }
+
+/// The sentences of a map no longer than `most`. `.None` when it cannot be used.
+pub fn map_sentences(m: FoundMap, most: u64) -> Option<Vec<readalong.Fragment>> needs { Maps } {
+    let .Some(text) = Maps.text(m, most) else { return .None }
+    try { .Some(std.json.decode<WholeMap>(text)?.fragments) } catch { std.json.Bad { .. } => .None }
+}
+
+/// When a chapter of the audio ends.
+pub fn chapter_stop(k: library.Book, i: u64) -> Option<f64> {
+    let end: Option<f64> = if i + 1 < k.chapters.len() { .Some(k.chapters[i + 1].start_seconds) } else { k.chapters[i].end_seconds }
+    if end is .None { k.seconds } else { end }
+}
+
+/// Sentences up to `through`, under the chapters they fall in.
+pub fn grouped_text(k: library.Book, sentences: Vec<readalong.Fragment>, through: f64) -> Vec<HeardText> {
+    let all = [f.clone() for f in sentences if f.end_seconds <= through]
+    all.sort_by { x, y => if x.start_seconds < y.start_seconds { Ordering.Less } else if x.start_seconds > y.start_seconds { Ordering.Greater } else { Ordering.Equal } }
+    let out: Vec<HeardText> = []
+    let last = ""
+    for f in all {
+        let started = started(k.chapters, f.start_seconds)
+        let i = if started == 0 { 0u64 } else { started - 1 }
+        if out.len() == 0 || out[out.len() - 1].index != i {
+            let one = HeardText { index: i, title: k.title.clone(), text: "", complete: through.is_infinite() }
+            if i < k.chapters.len() {
+                one.title = k.chapters[i].title.clone()
+                let end = chapter_stop(k, i)
+                one.complete = if end is .Some(e) { e <= through } else { false }
+            }
+            out.push(one)
+        }
+        let n = out.len() - 1
+        if out[n].text.len() > 0 { out[n].text.push(if last == f.href { " " } else { "\n\n" }) }
+        out[n].text.push(library.trimmed(f.text))
+        last = f.href.clone()
+    }
+    out
+}

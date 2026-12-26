@@ -1,0 +1,7 @@
+/// Where a book may come from and where on the disk it may go: `source.blood` and `disk.blood` of the Android app,
+/// unchanged. Android's queue, its transfer and its worker are not here. An iPhone stops an app that downloads by itself,
+/// so there Apple's background session carries the files, and `phone/loads` keeps the list.
+Package {
+    name: "downloads"
+    caps: [.Fs]
+}

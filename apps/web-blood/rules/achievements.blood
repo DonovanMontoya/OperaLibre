@@ -1,0 +1,119 @@
+/// What a reader has done, worked out anew from the library each time; nothing is stored and no date made up. The server
+/// answers assistants with the same list, so the two change together.
+namespace rules
+
+@derive(Eq, std.Json)
+pub struct Achievement {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub title: str
+    pub description: str
+    /// "Milestones", "Exploration" or "Rituals".
+    pub category: str
+    pub current: f64
+    pub target: f64
+    pub unit: str
+    /// The book that shows it, by its place in the library.
+    pub book: Option<u64>
+}
+
+priv fn positive(x: Option<f64>) -> f64 { let n = x ?? 0.0; if n.is_finite() { most(0.0, n) } else { 0.0 } }
+
+/// How many names a group has, the most books under one of them, and the last of those.
+@derive(Copy)
+priv struct Tally { names: f64, best: f64, book: Option<u64> }
+
+@inline(never)
+priv fn tally(books: [Book], done: [u64], what: u8) -> Tally {
+    let (names, counts, last) = (Names.new(), Vec.new<u64>(), Vec.new<u64>())
+    for i in done {
+        let own: Vec<str> = if what == 0 { [or_empty(books[i].author)] } else if what == 1 { [or_empty(books[i].narrator)] } else if what == 2 { books[i].genres.clone() } else { [or_empty(books[i].metadata.series)] }
+        for n in own {
+            let k = facet_key(n)
+            if k.len() == 0 { continue }
+            let (at, new) = names.add(k)
+            // A name twice in one book counts once.
+            if new { counts.push(1); last.push(i) } else if last[at] != i { counts[at] += 1; last[at] = i }
+        }
+    }
+    let t = Tally { names: names.len().to_f64(), best: 0.0, book: .None }
+    for k in 0..counts.len() { if counts[k].to_f64() > t.best { t.best = counts[k].to_f64(); t.book = .Some(last[k]) } }
+    t
+}
+
+@inline(never)
+priv fn earn(mut all: Vec<Achievement>, id: str, title: str, words: str, category: str, current: f64, target: f64, unit: str, book: Option<u64>) {
+    all.push(Achievement { id: id.clone(), title: title.clone(), description: words.clone(), category: category.clone(), current: positive(.Some(current)), target, unit: unit.clone(), book })
+}
+
+/// `streak` is the longest in days, `hours` all that was measured.
+pub fn achievements(books: [Book], streak: f64, hours: f64, with_device: bool) -> Vec<Achievement> {
+    let (done, longest) = (Vec.new<u64>(), Option<u64>.None)
+    for i in 0..books.len() {
+        if !with_device && books[i].source == "device" { continue }
+        if books[i].reading_status() != .Finished { continue }
+        done.push(i)
+        if longest is .Some(k) { if positive(books[i].duration_seconds) > positive(books[k].duration_seconds) { longest = .Some(i) } } else { longest = .Some(i) }
+    }
+    let (count, epic) = (done.len().to_f64(), if longest is .Some(k) { positive(books[k].duration_seconds) / 3600.0 } else { 0.0 })
+    let all: Vec<Achievement> = []
+    for a in [(1u64, "The first of many"), (10, "Shelf made"), (25, "Well read"), (100, "Living library")] { let n = whole(a.0); earn(mut all, "finished-$n", a.1, if a.0 == 1 { "Finish your first book." } else { "Finish $n books." }, "Milestones", count, a.0.to_f64(), "books", .None) }
+    for a in [(24u64, "A day in another world"), (48, "The long way home"), (72, "Epic endurance")] { let n = whole(a.0); earn(mut all, "epic-$n", a.1, "Finish a book at least $n hours long. Original runtime, at any playback speed.", "Milestones", epic, a.0.to_f64(), "hours", longest) }
+    let (authors, narrators, genres, series) = (tally(books, done, 0), tally(books, done, 1), tally(books, done, 2), tally(books, done, 3))
+    earn(mut all, "authors", "Literary passport", "Finish books by 5 different authors.", "Exploration", authors.names, 5.0, "authors", .None)
+    earn(mut all, "genres", "Beyond your borders", "Finish books spanning 5 different genres.", "Exploration", genres.names, 5.0, "genres", .None)
+    earn(mut all, "author-loyalty", "An old friend", "Finish 3 books by the same author.", "Exploration", authors.best, 3.0, "books", authors.book)
+    earn(mut all, "narrator-loyalty", "A familiar voice", "Finish 3 books with the same narrator credit.", "Exploration", narrators.best, 3.0, "books", narrators.book)
+    earn(mut all, "series", "Deep in the saga", "Finish 3 books in one series.", "Exploration", series.best, 3.0, "books", series.book)
+    for a in [(7u64, "A week of worlds"), (30, "Part of the day"), (100, "Unbroken thread")] { let n = whole(a.0); earn(mut all, "streak-$n", a.1, "Listen on $n consecutive days. Uses your longest recorded streak.", "Rituals", streak, a.0.to_f64(), "days", .None) }
+    for a in [(24u64, "Time well spent"), (100, "Centurion"), (500, "A life in stories")] { let n = whole(a.0); earn(mut all, "listening-$n", a.1, "Log $n hours of measured listening.", "Rituals", hours, a.0.to_f64(), "hours", .None) }
+    all
+}
+
+@derive(Eq, std.Json)
+pub struct Rivalry { @std.Json(rename_all: "camelCase") pub id: str, pub title: str, pub detail: str, pub leading: bool, pub book_id: str }
+
+priv fn share_read(status: str, percent: Option<f64>) -> f64 { if status == "finished" { 1.0 } else if status == "inProgress" { least(0.999, positive(percent) / 100.0) } else { 0.0 } }
+
+/// Who is ahead of whom, as things stand; one look cannot tell who overtook.
+pub fn rivalries(books: [Book], viewer: str, sharing: bool) -> Vec<Rivalry> {
+    let all: Vec<Rivalry> = []
+    if !sharing { return all }
+    let (names, volumes) = (Groups.new(books.len()), Names.new())
+    for i in 0..books.len() {
+        if books[i].source == "device" { continue }
+        let k = facet_key(or_empty(books[i].metadata.series))
+        if k.len() > 0 { names.add(k, i); let _ = volumes.add(k) }
+        let mine = if books[i].progress is .Some(p) { share_read(p.status, p.percent_complete) } else { 0.0 }
+        if mine <= 0.0 { continue }
+        for reader in books[i].shared_progress {
+            let theirs = share_read(reader.status, reader.percent_complete)
+            if reader.user_id == viewer || theirs <= 0.0 || mine == theirs { continue }
+            let leading = mine > theirs
+            all.push(Rivalry { id: "book-${books[i].id}-${reader.user_id}", title: if leading { "A chapter ahead" } else { "The chase is on" }, detail: "${if leading { "Ahead of" } else { "Behind" }} ${reader.username} in ${books[i].title}.", leading, book_id: books[i].id.clone() })
+        }
+    }
+    for s in 0..volumes.len() {
+        let name = volumes.name(s).to_owned()
+        let (mine, count, people, called, finished) = (0u64, 0u64, Names.new(), Vec.new<str>(), Vec.new<u64>())
+        let first = names.first_of(name) ?? 0
+        let at = Option<u64>.Some(first)
+        while at is .Some(i) {
+            count += 1
+            if books[i].reading_status() == .Finished { mine += 1 }
+            for reader in books[i].shared_progress {
+                if reader.user_id == viewer || reader.status == "notStarted" { continue }
+                let (who, new) = people.add(reader.user_id)
+                if new { called.push(reader.username.clone()); finished.push(0) }
+                if reader.status == "finished" { finished[who] += 1 }
+            }
+            at = names.after(i)
+        }
+        if count < 2 || mine == 0 { continue }
+        for who in 0..people.len() {
+            if mine == finished[who] { continue }
+            let leading = mine > finished[who]
+            all.push(Rivalry { id: "series-$name-${people.name(who)}", title: if leading { "Leading the expedition" } else { "Chasing the saga" }, detail: "${or_empty(books[first].metadata.series)}: ${whole(mine)} finished by you, ${whole(finished[who])} by ${called[who]}.", leading, book_id: books[first].id.clone() })
+        }
+    }
+    [all[i].clone() for i in order_of(all.len(), { a, b => if all[a].leading != all[b].leading { if all[a].leading { .Less } else { .Greater } } else { compare_text(all[a].id, all[b].id) } })]
+}

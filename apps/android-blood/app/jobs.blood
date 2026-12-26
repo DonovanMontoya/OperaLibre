@@ -1,0 +1,222 @@
+/// Downloads while the app is not in front. Android decides when: a job that waits for a network, and while the app is
+/// in front or was asked to, one it may not stop after ten minutes.
+namespace app
+
+priv const JOB: i32 = 1
+priv const NOTE: i32 = 3953
+/// Only a test build has one.
+priv fn stand_in() -> Option<str> { if LIBRO != "https://libro.fm" { .Some(LIBRO.clone()) } else { .None } }
+priv const CHANNEL: str = "offline-downloads"
+
+/// Android reuses the job number, even while the previous thread is still waiting for a reply.
+/// Only the current invocation owns the notification and the foreground service.
+/// A negative front means startForegroundService was requested. A positive one is Android's service start ID.
+@derive(Copy)
+pub struct DownloadRun { id: i64, front: i64, timed_out: bool }
+pub fn DownloadRun.new(id: i64) -> DownloadRun { DownloadRun { id, front: 0, timed_out: false } }
+priv fn DownloadRun.active(r: DownloadRun) -> bool { r.id != 0 && !r.timed_out }
+pub fn DownloadRun.stopped(r: DownloadRun, id: i64) -> bool { r.id != id || !r.active() }
+
+pub fn DownloadRun.end(mut r: DownloadRun, id: i64) -> Option<DownloadRun> {
+    if r.id != id || id == 0 { return .None }
+    let old = r
+    r = DownloadRun.new(0)
+    .Some(old)
+}
+
+pub fn DownloadRun.timeout(mut r: DownloadRun, id: i64, start: i64) -> bool {
+    if r.stopped(id) || start != r.front || start <= 0 { return false }
+    r.front = 0
+    r.timed_out = true
+    true
+}
+
+pub layer downloads.Phone.Page: downloads.Phone needs { Volume } {
+    fn stopped() -> bool { false }
+    fn room(path: str) -> Option<u64> { let up: Option<str> = try std.path.parent(path); Volume.room(up ?? "/") }
+    fn show(title: str, fraction: f64) {}
+    fn libro_stand_in() -> Option<str> { stand_in() }
+}
+
+pub layer downloads.Phone.Worker(host: Obj, run: i64): downloads.Phone needs { Java, Mem, Volume, std.sys.Clock } {
+    fn stopped() -> bool { mem { mut m => m.download.stopped(run) } }
+    fn room(path: str) -> Option<u64> { let up: Option<str> = try std.path.parent(path); Volume.room(up ?? "/") }
+    fn show(title: str, fraction: f64) {
+        Java.open_frame()
+        let _ = try { Java.call(host, "progress", "(JLandroid/app/Notification;)V", [.L(run), o(note(title, fraction)?)])? }
+        Java.close_frame()
+    }
+    fn libro_stand_in() -> Option<str> { stand_in() }
+}
+
+/// On the main thread, in order with starts, stops and completion.
+pub fn progress(run: i64, n: Obj) needs { Java, Mem, std.sys.Clock } fails { JavaError } {
+    if (mem { mut m => m.download.stopped(run) }) { return }
+    let _ = Java.call(manager()?, "notify", "(ILandroid/app/Notification;)V", [.I(NOTE), o(n)])?
+}
+
+priv fn service(name: str) -> Obj needs { Java, Mem, std.sys.Clock } fails { JavaError } { Java.call(context(), "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", [t(name)])? }
+pub fn manager() -> Obj needs { Java, Mem, std.sys.Clock } fails { JavaError } { service("notification")? }
+
+priv fn package_name() -> str needs { Java, Mem, std.sys.Clock } { told(context(), "getPackageName") }
+
+pub fn channel(id: str, name: str, words: str, weight: i32) needs { Java, Mem, std.sys.Clock } fails { JavaError } {
+    let c = Java.make("android/app/NotificationChannel", "(Ljava/lang/String;Ljava/lang/CharSequence;I)V", [t(id), t(name), .I(weight)])?
+    let _ = Java.call(c, "setDescription", "(Ljava/lang/String;)V", [t(words)])?
+    let _ = Java.call(manager()?, "createNotificationChannel", "(Landroid/app/NotificationChannel;)V", [o(c)])?
+}
+
+/// Opens the app when a notification is tapped.
+pub fn opener(code: i32) -> Obj needs { Java, Mem, std.sys.Clock } fails { JavaError } {
+    let pm = Java.call(context(), "getPackageManager", "()Landroid/content/pm/PackageManager;", [])?
+    let i = Java.call(pm, "getLaunchIntentForPackage", "(Ljava/lang/String;)Landroid/content/Intent;", [t(package_name())])?
+    if i.is_none() { return i }
+    Java.on("android/app/PendingIntent", "getActivity", "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;", [o(context()), .I(code), o(i), .I(201326592)])?
+}
+
+pub fn builder(id: str, title: str, text: str, icon: i32) -> Obj needs { Java, Mem, std.sys.Clock } fails { JavaError } {
+    let b = Java.make("android/app/Notification$$Builder", "(Landroid/content/Context;Ljava/lang/String;)V", [o(context()), t(id)])?
+    let r = "Landroid/app/Notification$$Builder;"
+    let _ = Java.call(b, "setSmallIcon", "(I)$r", [.I(icon)])?
+    let _ = Java.call(b, "setContentTitle", "(Ljava/lang/CharSequence;)$r", [t(title)])?
+    let _ = Java.call(b, "setContentText", "(Ljava/lang/CharSequence;)$r", [t(text)])?
+    let _ = Java.call(b, "setOnlyAlertOnce", "(Z)$r", [.Z(true)])?
+    b
+}
+
+priv fn note(title: str, fraction: f64) -> Obj needs { Java, Mem, std.sys.Clock } fails { JavaError } {
+    let percent = std.num.clamp((fraction * 100.0 + 0.5).to_i64(), 0i64, 100i64).to_i32()
+    let b = builder(CHANNEL, "Downloading $title", "$percent% available offline", 17301633)?
+    let r = "Landroid/app/Notification$$Builder;"
+    let _ = Java.call(b, "setProgress", "(IIZ)$r", [.I(100), .I(percent), .Z(false)])?
+    let _ = Java.call(b, "setOngoing", "(Z)$r", [.Z(true)])?
+    let i = opener(NOTE)?
+    if !i.is_none() { let _ = Java.call(b, "setContentIntent", "(Landroid/app/PendingIntent;)$r", [o(i)])? }
+    Java.call(b, "build", "()Landroid/app/Notification;", [])?
+}
+
+/// Has Android start the worker when there is a network, unless it already means to. `fresh`: the listener just asked.
+pub fn schedule(fresh: bool) -> bool needs { Inside } fails { JavaError } {
+    let p = places()
+    let wanted: Result<bool, downloads.StoreFail> = try downloads.alone(p) {
+        downloads.pending(p)?.len() > 0 && (!mem { mut m => m.download.active() } || !downloads.worker_busy(p))
+    }
+    if wanted is .Ok(false) { return false }
+    let js = service("jobscheduler")?
+    let old = Java.call(js, "getPendingJob", "(I)Landroid/app/job/JobInfo;", [.I(JOB)])?
+    if !old.is_none() && !fresh { return true }
+    let long = sdk() >= 34 && mem { mut m => m.active }
+    for how in [long, false] { if start_with(js, how) { return true } }
+    fail JavaError { why: "" }
+}
+
+priv fn start_with(js: Obj, long: bool) -> bool needs { Java, Mem, std.sys.Clock } {
+    let r: Option<i64> = try {
+        let name = Java.make("android/content/ComponentName", "(Ljava/lang/String;Ljava/lang/String;)V", [t(package_name()), t("com.operalibre.mobile.Downloads")])?
+        let b = Java.make("android/app/job/JobInfo$$Builder", "(ILandroid/content/ComponentName;)V", [.I(JOB), o(name)])?
+        let r = "Landroid/app/job/JobInfo$$Builder;"
+        let _ = Java.call(b, "setRequiredNetworkType", "(I)$r", [.I(1)])?
+        let _ = Java.call(b, "setBackoffCriteria", "(JI)$r", [.L(10000), .I(1)])?
+        let _ = Java.call(b, "setPersisted", "(Z)$r", [.Z(true)])?
+        if long { let _ = Java.call(b, "setUserInitiated", "(Z)$r", [.Z(true)])? }
+        Java.int(js, "schedule", "(Landroid/app/job/JobInfo;)I", [o(Java.call(b, "build", "()Landroid/app/job/JobInfo;", [])?)])?
+    }
+    r is .Some(1)
+}
+
+/// Android starts the job. The work goes on in a thread of its own.
+pub fn start_job(host: Obj, params: Obj, run: i64) -> bool needs { Inside } {
+    let r: Option<bool> = try {
+        wake(host)?
+        channel(CHANNEL, "Offline audiobook downloads", "Progress for audiobooks being saved for offline listening", 2)?
+        let owner = DownloadRun.new(run)
+        let long = sdk() >= 34 && Java.int(params, "isUserInitiatedJob", "()Z", [])? == 1
+        if long { let _ = Java.call(host, "setNotification", "(Landroid/app/job/JobParameters;ILandroid/app/Notification;I)V", [o(params), .I(NOTE), o(note("audiobooks", 0.0)?), .I(1)])? }
+        // While the app is in front it may also stay awake as a service; otherwise the job's ten minutes have to do.
+        else {
+            let i = Java.make("android/content/Intent", "(Landroid/content/Context;Ljava/lang/Class;)V", [o(host), o(Java.class("com/operalibre/mobile/Downloads")?)])?
+            let asked = try Java.call(host, "startForegroundService", "(Landroid/content/Intent;)Landroid/content/ComponentName;", [o(i)])
+            if asked is .Ok(_) { owner.front = -1 }
+        }
+        mem { mut m => m.download = owner }
+        true
+    }
+    r ?? false
+}
+
+pub fn in_front(host: Obj, run: i64, start: i64) needs { Inside } {
+    let _ = try {
+        wake(host)?
+        let n = note("audiobooks", 0.0)?
+        let _ = if sdk() >= 29 { Java.call(host, "startForeground", "(ILandroid/app/Notification;I)V", [.I(NOTE), o(n), .I(1)])? } else { Java.call(host, "startForeground", "(ILandroid/app/Notification;)V", [.I(NOTE), o(n)])? }
+        // The work may be over before Android came round to this. Going away before now would have been a crash.
+        let over = mem { mut m => {
+            if m.download.stopped(run) || m.download.front == 0 { return true }
+            m.download.front = start
+            false
+        } }
+        if over { leave_front(host) }
+    }
+}
+
+pub fn timed_out(host: Obj, run: i64, start: i64) needs { Java, Mem, std.sys.Clock } {
+    if (mem { mut m => m.download.timeout(run, start) }) { leave_front(host) }
+}
+
+priv fn leave_front(host: Obj) needs { Java } {
+    let _ = try Java.call(host, "stopForeground", "(I)V", [.I(1)])
+    let _ = try Java.call(host, "stopSelf", "()V", [])
+}
+
+pub fn work(host: Obj, run: i64) -> downloads.Outcome needs { Inside } {
+    let p = places()
+    provide { http.DnsLookup, http.tls.Live, downloads.Phone.Worker(host, run) } { downloads.drain(p) }
+}
+
+/// On the main thread. When Android stopped this job, onStopJob already asked for a retry.
+pub fn end_job(host: Obj, params: Obj, run: i64, outcome: Option<bool>) needs { Java, Mem, std.sys.Clock } fails { JavaError } {
+    let .Some(owner) = mem { mut m => m.download.end(run) } else { return }
+    if owner.front > 0 { leave_front(host) }
+    if outcome is .Some(retry) {
+        let again = retry || owner.timed_out
+        let finished = try Java.call(host, "jobFinished", "(Landroid/app/job/JobParameters;Z)V", [o(params), .Z(again)])
+        if !again || finished is .Err(_) { later(mem { mut m => m.disk }, 35, Obj.none()) }
+    }
+    let _ = Java.call(manager()?, "cancel", "(I)V", [.I(NOTE)])?
+}
+
+pub fn download_call(a: Asked) -> Reply needs { Inside } {
+    let p = places()
+    let id = a.text("jobId")
+    try { match a.method {
+        "enqueueBook" => {
+            let w = try { std.json.decode<downloads.Wish>(a.given)? } catch { _ => return no("The background download could not be prepared.") }
+            provide { downloads.Phone.Page } { downloads.enqueue(p, w, std.sys.Clock.wall().ns / 1000000)? }
+            // The book stays queued; asking for it again starts the worker again.
+            if (try schedule(true)) is .Err(_) { return no("The background download could not be scheduled.") }
+            .Done("")
+        }
+        "getActiveJobIds" => .Done("{\"jobIds\":${std.json.encode(downloads.waiting_ids(p)?)}}"),
+        "getStatus" => {
+            let .Some(i) = id else { return no("A job ID is required.") }
+            let .Some(j) = downloads.status(p, i)? else { return no("The background download was not found.") }
+            let r = Json.new()
+            r.put("state", if j.state.len() == 0 { "queued" } else { j.state.clone() })
+            r.raw("fraction", std.json.encode(j.fraction))
+            if j.error is .Some(e) { r.put("error", e) }
+            .Done(r.done())
+        }
+        "cancelBook" => { let .Some(i) = id else { return no("A job ID is required.") }; downloads.cancel(p, i)?; .Done("") }
+        _ => no("unknown"),
+    } } catch { downloads.StoreFail { why } => no(why) }
+}
+
+/// The app was updated while books were waiting. The one before kept its own list of work with Android, which is gone.
+pub fn news(ctx: Obj, intent: Obj) needs { Inside } {
+    if (try wake(ctx)) is .Err(_) { return }
+    match told(intent, "getAction") {
+        "android.intent.action.MY_PACKAGE_REPLACED" => { let _ = try schedule(false) }
+        "com.operalibre.mobile.SHARED" => share_went(intent),
+        _ => {}
+    }
+}

@@ -1,0 +1,181 @@
+/// What a gift tells about its book: chosen fields only, since a book as this server knows it also holds places,
+/// addresses and whatever its files' tags carry. Fields are in alphabetical order, byte for byte as Rust writes them.
+namespace gifts
+
+pub const METADATA_VERSION: u8 = 1
+priv const MOST_METADATA: u64 = 262144
+priv const MOST_TIME: f64 = 31622400.0
+
+@derive(std.Json)
+pub struct Tag { pub name: str, @std.Json(default: true) pub position: Option<str> }
+
+@derive(std.Json)
+pub struct Chapter { @std.Json(rename_all: "camelCase", default: true) pub end_seconds: Option<f64>, pub start_seconds: f64, pub title: str }
+
+/// A track as the catalogue describes it.
+@derive(std.Json)
+pub struct Track { @std.Json(rename_all: "camelCase") pub id: str, pub title: str, pub file_name: str, @std.Json(default: true) pub duration_seconds: Option<f64>, pub chapters: Vec<Chapter> }
+
+@derive(std.Json)
+pub struct Details {
+    @std.Json(rename_all: "camelCase", default: true) pub album: Option<str>
+    @std.Json(default: true) pub description: Option<str>
+    @std.Json(default: true) pub genres: Vec<str>
+    @std.Json(default: true) pub language: Option<str>
+    @std.Json(default: true) pub published_date: Option<str>
+    @std.Json(default: true) pub publisher: Option<str>
+    @std.Json(default: true) pub series: Option<str>
+    @std.Json(default: true) pub series_position: Option<str>
+    @std.Json(default: true) pub subtitle: Option<str>
+}
+
+/// The parts of a book's own JSON that a gift is made from.
+@derive(std.Json)
+pub struct Book {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub title: str
+    @std.Json(default: true) pub author: Option<str>
+    @std.Json(default: true) pub narrator: Option<str>
+    @std.Json(default: true) pub description: Option<str>
+    @std.Json(default: true) pub genres: Vec<str>
+    @std.Json(default: true) pub tags: Vec<Tag>
+    @std.Json(default: true) pub published_date: Option<str>
+    @std.Json(default: true) pub asin: Option<str>
+    pub metadata: Details
+    pub tracks: Vec<Track>
+}
+
+@derive(std.Json)
+priv struct SentTrack { @std.Json(rename_all: "camelCase") chapters: Vec<Chapter>, duration_seconds: Option<f64>, file_name: str, index: u64, title: str }
+
+/// Which files a read-along map in the gift goes with.
+@derive(std.Json)
+pub struct Alignment { @std.Json(rename_all: "camelCase") pub asset_name: str, pub audio_asset_names: Vec<str>, pub ebook_asset_name: str, pub precision: str, pub timeline: str }
+
+@derive(std.Json)
+priv struct Sent {
+    @std.Json(rename_all: "camelCase", omit_empty: true) alignment: Option<Alignment>
+    asin: Option<str>
+    author: Option<str>
+    description: Option<str>
+    genres: Vec<str>
+    metadata: Details
+    narrator: Option<str>
+    published_date: Option<str>
+    tags: Vec<Tag>
+    title: str
+    tracks: Vec<SentTrack>
+    version: u8
+}
+
+pub struct Unfit {}
+
+priv fn characters(s: str) -> u64 { let n: u64 = 0; for _ in s.chars() { n += 1 }; n }
+
+/// Unicode white space.
+priv fn blank(s: str) -> bool {
+    for c in s.chars() { if !((c >= 9 && c <= 13) || c == 32 || c == 0x85 || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000) { return false } }
+    true
+}
+
+priv fn within(s: str, most: u64) fails { Unfit } {
+    if characters(s) > most { fail Unfit {} }
+    for i in 0..s.len() { let b = s.byte(i); if (b < 32 && b != 9 && b != 10 && b != 13) || b == 127 { fail Unfit {} } }
+}
+
+priv fn maybe_within(s: Option<str>, most: u64) fails { Unfit } { if s is .Some(x) { within(x, most)? } }
+
+priv fn named(s: str, most: u64) fails { Unfit } { within(s, most)?; if blank(s) { fail Unfit {} } }
+
+priv fn genres_fit(all: Vec<str>) fails { Unfit } { if all.len() > 64 { fail Unfit {} }; for g in all { named(g, 256)? } }
+
+priv fn is_time(v: f64) -> bool { v >= 0.0 && v <= MOST_TIME }
+
+/// The `metadata.json` of a gift of `chosen`, or `Unfit` when the book says something no recipient would take.
+pub fn metadata_of(b: Book, chosen: Vec<str>, alignment: Option<Alignment>) -> str fails { Unfit } {
+    named(b.title, 1024)?
+    for v in [b.author.clone(), b.narrator.clone()] { maybe_within(v, 1024)? }
+    for v in [b.published_date.clone(), b.asin.clone()] { maybe_within(v, 256)? }
+    for v in [b.description.clone(), b.metadata.description.clone()] { maybe_within(v, 32000)? }
+    genres_fit(b.genres)?
+    if b.tags.len() > 64 { fail Unfit {} }
+    for t in b.tags { named(t.name, 256)?; maybe_within(t.position, 64)? }
+    let d = b.metadata
+    for v in [d.album.clone(), d.subtitle.clone(), d.publisher.clone(), d.published_date.clone(), d.language.clone(), d.series.clone(), d.series_position.clone()] { maybe_within(v, 1024)? }
+    genres_fit(d.genres)?
+    let tracks: Vec<SentTrack> = []
+    let (count, total) = (0u64, 0.0f64)
+    for t in b.tracks {
+        if !chosen.contains(t.id) { continue }
+        if tracks.len() >= 256 { fail Unfit {} }
+        within(t.file_name, 255)?
+        named(t.title, 1024)?
+        if t.duration_seconds is .Some(s) { if !is_time(s) || s == 0.0 { fail Unfit {} } }
+        total += t.duration_seconds ?? 0.0
+        count += t.chapters.len()
+        if total > MOST_TIME || count > 4096 { fail Unfit {} }
+        chapters_fit(t.chapters, t.duration_seconds)?
+        tracks.push(SentTrack { chapters: t.chapters.clone(), duration_seconds: t.duration_seconds, file_name: t.file_name.clone(), index: tracks.len(), title: t.title.clone() })
+    }
+    let out = std.json.encode(Sent { alignment: alignment.clone(), asin: b.asin.clone(), author: b.author.clone(), description: b.description.clone(), genres: b.genres.clone(), metadata: d.clone(), narrator: b.narrator.clone(), published_date: b.published_date.clone(), tags: b.tags.clone(), title: b.title.clone(), tracks, version: METADATA_VERSION })
+    if out.len() > MOST_METADATA { fail Unfit {} }
+    out
+}
+
+priv fn chapters_fit(all: Vec<Chapter>, length: Option<f64>) fails { Unfit } {
+    let last = 0.0f64
+    let most = length ?? MOST_TIME
+    for c in all {
+        named(c.title, 1024)?
+        if !is_time(c.start_seconds) || c.start_seconds < last || c.start_seconds > most { fail Unfit {} }
+        if c.end_seconds is .Some(e) { if !is_time(e) || e < c.start_seconds || e > most { fail Unfit {} } }
+        last = c.start_seconds
+    }
+}
+
+pub const MAP_NAME: str = "alignment.sync.json"
+
+/// Whether an archive may hold a file under this name.
+pub fn is_safe_name(s: str) -> bool {
+    if s.len() == 0 || s.len() > 255 || s == "." || s == ".." { return false }
+    for c in s.chars() { if c == 47 || c == 92 || c < 32 || (c >= 127 && c < 160) { return false } }
+    true
+}
+
+pub fn plays(name: str) -> bool {
+    let dot = name.len()
+    while dot > 0 && name.byte(dot - 1) != '.' { dot -= 1 }
+    // A name that only starts with a dot has no extension.
+    if dot < 2 { return false }
+    let e = std.text.ascii_lower_str(name[dot..].clone())
+    for k in ["aac", "aiff", "flac", "m4a", "m4b", "mp3", "mp4", "ogg", "opus", "wav"] { if k == e { return true } }
+    false
+}
+
+/// What a read-along map in a gift needs beside it: the matching EPUB and all the audio, in order, with lengths.
+/// `.None` when this book's map cannot be given. `ebook` is the reading copy's id and file name.
+pub fn alignment_of(b: Book, ebook: (str, str)) -> Option<Alignment> {
+    if !std.text.ascii_lower_str(ebook.1).ends_with(".epub") || !is_safe_name(ebook.1) || b.tracks.len() == 0 || b.tracks.len() > 253 { return .None }
+    let names: Vec<str> = [std.text.lower(ebook.1), "metadata.json", MAP_NAME.clone()]
+    let ids: Vec<str> = [ebook.0.clone(), "sync:${b.id}"]
+    let (total, count) = (0.0f64, 0u64)
+    for t in b.tracks {
+        let low = std.text.lower(t.file_name)
+        if t.id.len() == 0 || ids.contains(t.id) || names.contains(low) || !is_safe_name(t.file_name) || !plays(t.file_name) || blank(t.title) || characters(t.title) > 1024 { return .None }
+        ids.push(t.id.clone())
+        names.push(low)
+        let .Some(s) = t.duration_seconds else { return .None }
+        if !is_time(s) || s == 0.0 { return .None }
+        total += s
+        count += t.chapters.len()
+        if total > MOST_TIME || count > 4096 { return .None }
+        let last = 0.0f64
+        for c in t.chapters {
+            let ends = if c.end_seconds is .Some(e) { e >= c.start_seconds && e <= s } else { true }
+            if !(c.start_seconds >= last && c.start_seconds <= s) || blank(c.title) || characters(c.title) > 1024 || !ends { return .None }
+            last = c.start_seconds
+        }
+    }
+    if names[0] == names[1] || names[0] == names[2] { return .None }
+    .Some(Alignment { asset_name: MAP_NAME, audio_asset_names: [t.file_name.clone() for t in b.tracks], ebook_asset_name: ebook.1.clone(), precision: "sentence", timeline: "book" })
+}

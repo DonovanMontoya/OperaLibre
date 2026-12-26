@@ -1,0 +1,223 @@
+/// Groups editions of the same book, so a re-download or another recording keeps its history.
+/// The rules are the Rust server's.
+namespace history
+
+/// How far two editions' lengths may differ.
+priv const TOLERANCE: f64 = 0.15
+
+@derive(std.Json)
+pub struct Work {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub title: str
+    @std.Json(default: true, omit_empty: true) pub author: Option<str>
+    @std.Json(default: true) pub asins: Vec<str>
+    @std.Json(default: true) pub isbns: Vec<str>
+    @std.Json(default: true) pub keys: Vec<str>
+    @std.Json(default: true, omit_empty: true) pub duration_seconds: Option<f64>
+    @std.Json(default: true) pub book_ids: Vec<str>
+    @std.Json(default: true) pub manual_book_ids: Vec<str>
+    @std.Json(default: true) pub excluded_book_ids: Vec<str>
+    pub created_at_ms: u64
+}
+
+@derive(std.Json)
+pub struct Suggestion {
+    @std.Json(rename_all: "camelCase") pub book_id: str
+    pub work_id: str
+    pub book_title: str
+    pub work_title: str
+    @std.Json(default: true, omit_empty: true) pub book_duration_seconds: Option<f64>
+    @std.Json(default: true, omit_empty: true) pub work_duration_seconds: Option<f64>
+    pub reason: str
+    pub created_at_ms: u64
+}
+
+@derive(std.Json)
+pub struct Works {
+    @std.Json(default: true) pub works: Vec<Work>
+    @std.Json(default: true) pub suggestions: Vec<Suggestion>
+}
+
+pub struct Edition {
+    pub book_id: str
+    pub title: str
+    pub author: Option<str>
+    pub asin: Option<str>
+    pub seconds: Option<f64>
+}
+
+/// Lowercase words without punctuation or a leading article.
+pub fn plain_words(s: str) -> str {
+    let spaced = ""
+    let lower = std.text.lower(s)
+    for c in std.text.chars(lower) {
+        if std.text.is_alphanumeric(c) { std.text.push_char(mut spaced, c) } else { spaced.push(" ") }
+    }
+    let words: Vec<str> = [w.clone() for w in spaced.split(" ") if w.len() > 0]
+    let from = if words.len() > 1 && (words[0] == "the" || words[0] == "a" || words[0] == "an") { 1u64 } else { 0u64 }
+    let out = ""
+    for i in from..words.len() {
+        if i > from { out.push(" ") }
+        out.push(words[i])
+    }
+    out
+}
+
+pub fn work_key(title: str, author: Option<str>) -> str {
+    "${plain_words(title)}|${if author is .Some(a) { plain_words(a) } else { "" }}"
+}
+
+pub fn lengths_agree(a: Option<f64>, b: Option<f64>) -> bool {
+    if a is .Some(x) { if b is .Some(y) { if x > 0.0 && y > 0.0 { return std.num.max(x - y, y - x) / std.num.max(x, y) <= TOLERANCE } } }
+    false
+}
+
+priv fn add_new(mut to: Vec<str>, s: str) -> bool {
+    if to.contains(s) { return false }
+    to.push(s.clone())
+    true
+}
+
+priv fn drop(mut from: Vec<str>, s: str) { from.retain { x => x != s } }
+
+/// The first work holding `book`.
+pub fn Works.of(w: Works, book: str) -> Option<u64> {
+    for i in 0..w.works.len() { if w.works[i].book_ids.contains(book) { return .Some(i) } }
+    .None
+}
+
+pub fn Works.id_of(w: Works, book: str) -> Option<str> { if w.of(book) is .Some(i) { .Some(w.works[i].id.clone()) } else { .None } }
+
+/// Each book's work, by book id.
+pub fn Works.by_book(w: Works) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for k in w.works { for b in k.book_ids { out.insert(b.clone(), k.id.clone()) } }
+    out
+}
+
+pub fn Work.join(mut w: Work, e: Edition, key: str) -> bool {
+    let changed = add_new(mut w.book_ids, e.book_id)
+    if e.asin is .Some(a) { if add_new(mut w.asins, a) { changed = true } }
+    if add_new(mut w.keys, key) { changed = true }
+    if e.seconds is .Some(s) {
+        if s > (w.duration_seconds ?? 0.0) {
+            w.duration_seconds = .Some(s)
+            changed = true
+        }
+    }
+    changed
+}
+
+/// The works that have an id or a title and author, lowest first. Without it every new book is compared with
+/// every work, which takes seconds for a few thousand.
+priv struct Lookup { asins: Map<str, Vec<u64>>, keys: Map<str, Vec<u64>> }
+
+priv fn note_work(mut m: Map<str, Vec<u64>>, name: str, i: u64) {
+    let known = m.get_cloned(name) ?? []
+    if known.contains(i) { return }
+    known.push(i)
+    known.sort()
+    m.insert(name.clone(), known)
+}
+
+priv fn Lookup.of(w: Works) -> Lookup {
+    let out = Lookup { asins: Map.new(), keys: Map.new() }
+    for i in 0..w.works.len() {
+        for a in w.works[i].asins { note_work(mut out.asins, a, i) }
+        for k in w.works[i].keys { note_work(mut out.keys, k, i) }
+    }
+    out
+}
+
+priv fn Lookup.add(mut l: Lookup, e: Edition, key: str, i: u64) {
+    if e.asin is .Some(a) { note_work(mut l.asins, a, i) }
+    note_work(mut l.keys, key, i)
+}
+
+priv fn Works.guess(w: Works, e: Edition, key: str, l: Lookup) -> Option<u64> {
+    if e.asin is .Some(a) { if l.asins.get_cloned(a) is .Some(some) { for i in some { if !w.works[i].excluded_book_ids.contains(e.book_id) { return .Some(i) } } } }
+    if l.keys.get_cloned(key) is .Some(some) {
+        for i in some { if !w.works[i].excluded_book_ids.contains(e.book_id) && lengths_agree(w.works[i].duration_seconds, e.seconds) { return .Some(i) } }
+    }
+    .None
+}
+
+/// Suggests works that match in all but length; a person decides those.
+priv fn Works.suggest(mut w: Works, e: Edition, key: str, l: Lookup, now: u64) {
+    for i in l.keys.get_cloned(key) ?? [] {
+        let k = w.works[i].clone()
+        if k.excluded_book_ids.contains(e.book_id) || lengths_agree(k.duration_seconds, e.seconds) { continue }
+        let known = for s in w.suggestions { if s.book_id == e.book_id && s.work_id == k.id { break true } } else { false }
+        if known { continue }
+        w.suggestions.push(Suggestion {
+            book_id: e.book_id.clone(), work_id: k.id.clone(), book_title: e.title.clone(), work_title: k.title.clone(),
+            book_duration_seconds: e.seconds, work_duration_seconds: k.duration_seconds,
+            reason: if k.duration_seconds is .Some(_) && e.seconds is .Some(_) { "Same title and author, but the runtimes differ." } else { "Same title and author, but a runtime is unknown." },
+            created_at_ms: now,
+        })
+    }
+}
+
+/// Places every edition in a work. `ids` holds an unused id for each; answers whether anything changed.
+pub fn Works.resolve(mut w: Works, editions: Vec<Edition>, now: u64, ids: Vec<str>) -> bool {
+    let changed = false
+    let at: Map<str, u64> = Map.new()
+    for i in 0..w.works.len() { for b in w.works[i].book_ids { if at.get_view(b) is .None { at.insert(b.clone(), i) } } }
+    let l = Lookup.of(w)
+    for n in 0..editions.len() {
+        let e = editions[n].clone()
+        let key = work_key(e.title, e.author)
+        if at.get_cloned(e.book_id) is .Some(i) {
+            if Work.join(mut w.works[i], e, key) {
+                changed = true
+                l.add(e, key, i)
+            }
+            continue
+        }
+        changed = true
+        if w.guess(e, key, l) is .Some(i) {
+            let _ = Work.join(mut w.works[i], e, key)
+            l.add(e, key, i)
+            at.insert(e.book_id.clone(), i)
+            continue
+        }
+        w.suggest(e, key, l, now)
+        l.add(e, key, w.works.len())
+        at.insert(e.book_id.clone(), w.works.len())
+        w.works.push(Work {
+            id: ids[n].clone(), title: e.title.clone(), author: e.author.clone(), asins: if e.asin is .Some(a) { [a.clone()] } else { [] }, isbns: [],
+            keys: [key], duration_seconds: e.seconds, book_ids: [e.book_id.clone()], manual_book_ids: [], excluded_book_ids: [], created_at_ms: now,
+        })
+    }
+    let before = w.suggestions.len()
+    let present: Map<str, bool> = Map.new()
+    for e in editions { present.insert(e.book_id.clone(), true) }
+    w.suggestions.retain { s => present.get_view(s.book_id) is .Some(_) }
+    changed || w.suggestions.len() != before
+}
+
+/// Puts a book in a work because a person said so. False when there is no such work.
+pub fn Works.link(mut w: Works, book: str, work: str) -> bool {
+    let target = for i in 0..w.works.len() { if w.works[i].id == work { break Option<u64>.Some(i) } } else { Option<u64>.None }
+    let .Some(to) = target else { return false }
+    for i in 0..w.works.len() {
+        drop(mut w.works[i].manual_book_ids, book)
+        if i != to { drop(mut w.works[i].book_ids, book) }
+    }
+    w.works[to].manual_book_ids.push(book.clone())
+    drop(mut w.works[to].excluded_book_ids, book)
+    let _ = add_new(mut w.works[to].book_ids, book)
+    w.suggestions.retain { s => s.book_id != book }
+    true
+}
+
+/// Keeps a book out of a work for good. False when there is no such work.
+pub fn Works.reject(mut w: Works, book: str, work: str) -> bool {
+    let target = for i in 0..w.works.len() { if w.works[i].id == work { break Option<u64>.Some(i) } } else { Option<u64>.None }
+    let .Some(i) = target else { return false }
+    let _ = add_new(mut w.works[i].excluded_book_ids, book)
+    drop(mut w.works[i].manual_book_ids, book)
+    drop(mut w.works[i].book_ids, book)
+    w.suggestions.retain { s => s.book_id != book || s.work_id != work }
+    true
+}

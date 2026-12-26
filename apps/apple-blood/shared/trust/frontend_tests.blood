@@ -1,0 +1,67 @@
+/// `ReleaseSignatureTests.swift`, for what is read here rather than by the server's own reader.
+namespace trust
+
+test "the pages' package is found, and packages for one platform are not" {
+    let r = test_root()?
+    let m = open_manifest(DIRECT, mut r)?
+    let .Some(p) = m.frontend() else { assert false; return }
+    assert p.root == "operalibre-1.2.3-frontend" && p.version == "1.2.3"
+    for i in 0..m.packages.len() { if m.packages[i].component == "frontend" { m.packages[i].platform = "macos-arm64" } }
+    assert m.frontend() is .None
+}
+
+test "only whole and plain packages are taken" {
+    let r = test_root()?
+    let m = open_manifest(DIRECT, mut r)?
+    let at = for i in 0..m.packages.len() { if m.packages[i].component == "frontend" { break i } } else { 0u64 }
+    let good = m.packages[at].clone()
+    for k in 0..8u64 {
+        let p = good.clone()
+        match k { 0 => p.url = "http://example.com/x", 1 => p.size = 0, 2 => p.sha256 = "ab", 3 => p.root = "", 4 => p.root = ".x", 5 => p.root = "a/b", 6 => p.format = "tar.gz", _ => p.sha256 = "${p.sha256[..63]}g" }
+        m.packages[at] = p
+        assert m.frontend() is .None
+    }
+    m.packages[at] = good
+    assert m.frontend() is .Some(_)
+}
+
+test "versions are three numbers, as the Swift app read them" {
+    assert plain_three("1.2.3") is .Some(_) && plain_three(" v1.2.3\n") is .Some(_) && plain_three("V10.0.1") is .Some(_)
+    for bad in ["dev", "", "1.2", "1.2.3.4", "1.2.x", "1.2.3-nightly.1", "vv1.2.3"] { assert plain_three(bad) is .None }
+    let (Option.Some(a), Option.Some(b), Option.Some(c)) = (plain_three("1.2.3"), plain_three("1.10.0"), plain_three("2.0.0")) else { assert false; return }
+    assert is_newer(b, a) && is_newer(c, b) && !is_newer(a, a) && !is_newer(a, b)
+}
+
+test "older pages follow a bridge or a redirect of their own" {
+    let r = test_root()?
+    let m = open_manifest(DIRECT, mut r)?
+    assert m.frontend_elsewhere(plain_three("0.9.0")) is .None
+    m.bridges.push(Bridge { component: .None, below: "1.1.0", manifest: "https://a/one" })
+    m.bridges.push(Bridge { component: .Some("frontend"), below: "1.2.0", manifest: "https://a/two" })
+    assert m.frontend_elsewhere(plain_three("1.0.0")) == Option<str>.Some("https://a/one")
+    assert m.frontend_elsewhere(plain_three("1.1.0")) == Option<str>.Some("https://a/two")
+    assert m.frontend_elsewhere(plain_three("1.2.0")) is .None && m.frontend_elsewhere(.None) is .None
+    m.redirect = .Some("https://a/three")
+    assert m.frontend_elsewhere(.None) == Option<str>.Some("https://a/three")
+}
+
+test "accepted keys are kept and still count after a restart" {
+    provide { std.sys.MemFs } {
+        let file = "/support/update-roots.json"
+        assert opened(ROTATED, file, [TEST_KEY])?.version == "1.2.4"
+        let r = test_root()?.with_kept(file)
+        assert r.version == 2
+        assert (try opened(DIRECT, file, [TEST_KEY])) is .Err(_)
+        assert opened(ROTATED, file, [TEST_KEY])?.version == "1.2.4"
+        // A kept change the old key never signed moves nothing, and neither does a damaged file.
+        let kept = std.json.decode<KeptRoots>(std.sys.Fs.read_text(file)?)?
+        let own = kept.rotations[0].signatures[1].clone()
+        kept.rotations[0].signatures = [own]
+        std.sys.Fs.write_atomic(file, std.json.encode(kept))?
+        assert test_root()?.with_kept(file).version == 1
+        std.sys.Fs.write_atomic(file, "not json")?
+        assert test_root()?.with_kept(file).version == 1 && opened(DIRECT, file, [TEST_KEY])?.version == "1.2.3"
+    }
+}
+
+test "the keys built into the app are signing keys" { assert (try root_of(1, 1, [k.clone() for k in ROOT_KEYS])) is .Ok(_) }

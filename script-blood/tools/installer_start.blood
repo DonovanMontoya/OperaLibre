@@ -1,0 +1,28 @@
+/// Makes the file that `curl ... | sh` runs: which installer belongs to which computer, and what its digest has to be.
+namespace tools
+
+priv const START: str = "apps/server-blood/installer/install.sh"
+priv const INSTALLER: str = "operalibre-install-"
+
+/// Whether `s` means itself between a shell's double quotes.
+priv fn is_plain_word(s: str) -> bool { for i in 0..s.len() { let b = s.byte(i); if !is_letter(b) && !is_digit(b) && b != '.' && b != '_' && b != '-' && b != '/' { break false } } else { true } }
+
+pub fn installer_start(args: Vec<str>, root: str) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let o = options_in(args)?
+    let (folder, tag, repository, out) = (option(o, "programs")?, option(o, "tag")?, option(o, "repository")?, option(o, "output")?)
+    if !is_plain_word(tag) || !is_plain_word(repository) { fail wrong("$repository $tag is not a repository and a tag.") }
+    let sums: Vec<str> = []
+    for n in names_in(folder)? {
+        if !n.starts_with(INSTALLER) { continue }
+        if !(for c in PLATFORMS { if n == "$INSTALLER$c" && !c.starts_with("windows") { break true } } else { false }) { fail wrong("$n is for no computer that the start knows.") }
+        sums.push("${sum_of("$folder/$n")?}  $n")
+    }
+    if sums.len() == 0 { fail wrong("$folder holds no $INSTALLER program.") }
+    let text = needed_text("$root/$START")?
+    for (mark, value) in [("@FROM@", "https://github.com/$repository/releases/download/$tag/"), ("@SUMS@", std.text.join(sums, "\n"))] {
+        if text.split(mark).len() != 2 { fail wrong("$START has to hold $mark once.") }
+        text = text.replace(mark, value)
+    }
+    write_with(out, text, 493)?
+    say("$out starts ${sums.len()} installer${if sums.len() == 1 { "" } else { "s" }}.")
+}

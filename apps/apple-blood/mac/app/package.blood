@@ -1,0 +1,18 @@
+/// The Mac app. Only what has to touch AppKit and WebKit is here; what it decides is in `macrules`.
+Package {
+    name: "macapp"
+    entry: "macapp.main"
+    ffi: Ffi {
+        symbols: ["*", "@indirect"]
+        macos: Link { frameworks: ["AppKit", "WebKit", "Foundation", "CoreFoundation"] }
+    }
+    deps: [
+        Dep { name: "kit", caps: [], allow_ffi: true }
+        Dep { name: "macrules", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "trust", caps: [.Fs] }
+        Dep { name: "boxes", caps: [.Fs, .Random] }
+        Dep { name: "links", caps: [.Fs, .Random], allow_ffi: true }
+        Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

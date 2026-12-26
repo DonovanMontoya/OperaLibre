@@ -1,0 +1,555 @@
+/// Tests of the protocols one by one, with another side made here that can lie. `rtctest/` tests them against webrtc-rs
+/// and Chromium.
+namespace rtc
+
+priv fn dice_of(n: u64) -> Dice { Dice.new(std.crypto.sha256("test $n")) }
+priv fn today() -> std.time.Timestamp { std.time.Timestamp { ns: 1790000000 * 1000000000 } }
+
+/// `d` with something wrong: bits turned, cut short, made longer, a length changed or a part repeated.
+priv fn spoil(mut r: Dice, d: [u8]) -> Vec<u8> {
+    let v = d.to_vec()
+    if v.len() == 0 { return [0u8] }
+    let how = r.u32() % 6
+    let at = r.u32().to_u64() % v.len()
+    if how == 0 { v[at] = v[at] ^ (1u8 << (r.u32() % 8).to_u8()) }
+    else if how == 1 { v.truncate(at) }
+    else if how == 2 { for _ in 0..(r.u32() % 40) { v.push((r.u32() & 255).to_u8()) } }
+    else if how == 3 { v[at] = 255 }
+    else if how == 4 { v[at] = 0; if at + 1 < v.len() { v[at + 1] = (r.u32() & 255).to_u8() } }
+    else { let more = v.clone(); v.truncate(at); v.append_copy(more) }
+    v
+}
+
+test "stun: written, read, keyed, and nothing that was changed" {
+    let id: [u8; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    let m = StunOut.new(BINDING, id)
+    m.add(USERNAME, "abcd:efgh1")
+    m.add_place(MAPPED_ADDRESS, Place { ip: 0x0a4d0001, port: 4242 })
+    m.add_u32(PRIORITY, 77)
+    let d = m.finish(.Some("a password"), true)
+    let .Some(got) = Stun.read(d) else { assert false; return }
+    assert got.kind == BINDING && got.id == id && got.marked && !got.is_strange()
+    assert got.get_place(d, MAPPED_ADDRESS) == Option<Place>.Some(Place { ip: 0x0a4d0001, port: 4242 })
+    assert got.get_u32(d, PRIORITY) == Option<u32>.Some(77)
+    assert got.is_from(d, "a password") && !got.is_from(d, "a passwore")
+    let r = dice_of(1)
+    for _ in 0..20000u64 {
+        let bad = spoil(mut r, d)
+        if bad == d { continue }
+        assert if Stun.read(bad) is .Some(b) { !b.marked || !b.is_from(bad, "a password") } else { true }
+    }
+}
+
+test "stun: the example in RFC 5769" {
+    let d = std.enc.hex_decode_vec("000100582112a442b7e7a701bc34d686fa87dfae802200105354554e207465737420636c69656e74002400046e0001ff80290008932ff9b151263b36000600096576746a3a68367659202020000800149aeaa70cbfd8cb56781ef2b5b2d3f249c1b571a280280004e57a3bcf")?
+    let .Some(m) = Stun.read(d) else { assert false; return }
+    assert m.is_from(d, "VOkJxbRl1RmTxUk/WvJxBt") && m.marked
+}
+
+test "an answer is read whole or not at all" {
+    let hash = fingerprint_text(std.crypto.sha256("x"))
+    let good = "v=0\\r\\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\\r\\na=ice-ufrag:abcd\\r\\na=ice-pwd:0123456789012345678901\\r\\na=fingerprint:sha-256 $hash\\r\\na=setup:active\\r\\na=sctp-port:5000\\r\\na=candidate:1 1 udp 2130706431 10.77.0.1 5555 typ host\\r\\na=candidate:1 1 udp 2130706431 a-b.local 5555 typ host\\r\\na=candidate:1 1 udp 1 ::1 5555 typ host\\r\\na=candidate:1 1 udp 1 224.0.0.1 5555 typ host\\r\\n"
+    let text = "{\"type\":\"answer\",\"sdp\":\"$good\"}"
+    let a = read_answer(text)?
+    assert a.places.len() == 1 && a.places[0].0.port == 5555 && a.fingerprint == std.crypto.sha256("x")
+    for change in [("setup:active", "setup:passive"), ("setup:active", "setup:actpass"), ("sha-256", "sha-1"), ("\"answer\"", "\"offer\""), ("m=application 9", "m=audio 9"), ("a=setup:active\\r\\n", ""), ("a=ice-pwd:0123456789012345678901", "a=ice-pwd:short"), ("a=sctp-port:5000", "a=sctp-port:0"), ("a=setup:active", "a=setup:active\\r\\na=fingerprint:sha-256 ${fingerprint_text(std.crypto.sha256("y"))}"), ("typ host\\r\\n\"", "typ host\\r\\nm=audio 9 UDP/DTLS/SCTP webrtc-datachannel\\r\\n\"")] {
+        let changed = text.replace(change.0, change.1)
+        assert changed != text
+        assert (try read_answer(changed)) is .Err(_)
+    }
+    let r = dice_of(2)
+    for _ in 0..5000u64 { let bad = spoil(mut r, text); if (try std.text.from_utf8_slice(bad)) is .Ok(t) { let _ = try read_answer(t) } }
+}
+
+test "an offer keeps to its limit and drops the least useful addresses first" {
+    let all: Vec<Candidate> = []
+    for k in [Kind.Host, Kind.Reflexive, Kind.Relayed] { for n: u64 in 0..30 { all.push(candidate(k, Place { ip: 0xac100001 + (n.to_u32() << 16), port: 50000 }, Place { ip: 0xc0a800ee, port: 50000 }, n)) } }
+    let .Some(o) = describe("abcd", "0123456789012345678901", fingerprint_text([0; 32]), 1, all, 4096) else { assert false; return }
+    assert o.len() <= 4096 && o.contains("typ srflx") && o.contains("typ relay") && o.contains("172.45.0.1")
+    assert describe("abcd", "0123456789012345678901", fingerprint_text([0; 32]), 1, all, 300) is .None
+}
+
+// DTLS, against a client that can be told to misbehave.
+
+pub struct Client { id: Vec<Identity>, secret: [u8; 32], random: [u8; 32], told: std.bytes.Bytes, mine: HalfKey, theirs: HalfKey, master: [u8; 48], number: u64, clear: u64, window: Window }
+
+@derive(Copy, Eq)
+pub enum Lie { None, OtherCertificate, OtherKey, BadProof, NoCertificate, BadPoint, SkipVerify, ClearFinished }
+
+priv fn identity_of(n: u64) -> Vec<Identity> { let d = dice_of(n); let out: Vec<Identity> = []; if Identity.new(mut d, today()) is .Some(i) { out.push(i) }; out }
+
+priv fn client_of(n: u64) -> Client {
+    let d = dice_of(n + 1000)
+    Client { id: identity_of(n), secret: d.scalar(), random: d.draw(), told: std.bytes.Bytes.new(), mine: HalfKey.blank(), theirs: HalfKey.blank(), master: [0; 48], number: 0, clear: 0, window: Window.new() }
+}
+
+/// A handshake message in its own record, in the clear or not.
+pub fn Client.record(mut c: Client, kind: u8, seq: u16, body: [u8], sealed: bool, mut out: std.bytes.Bytes) {
+    let m = std.bytes.Bytes.new()
+    push_message(mut m, kind, seq, body)
+    c.told.push_bytes(m.view_of())
+    if sealed { assert c.mine.seal(mut c.number, HANDSHAKE, m.view_of(), mut out); return }
+    push_header(mut out, HANDSHAKE, c.clear, m.len())
+    c.clear += 1
+    out.push_bytes(m.view_of())
+}
+
+pub fn Client.hello(mut c: Client) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u16_be(VERSION)
+    b.push_bytes(c.random)
+    b.push_bytes([0u8, 0, 0, 4, 0xc0, 0x2b, 0xc0, 0x2f, 1, 0])
+    let e: Vec<u8> = [0, 23, 0, 0, 0, 10, 0, 4, 0, 2, 0, 23, 0, 13, 0, 4, 0, 2, 4, 3, 0, 14, 0, 5, 0, 2, 0, 7, 0, 0xff, 1, 0, 1, 0]
+    b.push_u16_be(e.len().to_u16())
+    b.push_bytes(e)
+    let out = std.bytes.Bytes.new()
+    c.record(CLIENT_HELLO, 0, b.view_of(), false, mut out)
+    out.into_vec()
+}
+
+/// Reads the server's flight and makes the client's answer to it.
+pub fn Client.answer(mut c: Client, flight: [u8], lie: Lie) -> Vec<u8> {
+    let (at, random, point): (u64, [u8; 32], Vec<u8>) = (0, [0; 32], [])
+    while at < flight.len {
+        let len = std.bytes.load_u16_be(flight, at + 11).to_u64()
+        let m = flight[at + 13..at + 13 + len]
+        if m[0] == SERVER_HELLO { random = tls.array32(m[14..46]) }
+        if m[0] == SERVER_KEY { point = m[16..81].to_vec() }
+        c.told.push_bytes(m)
+        at += 13 + len
+    }
+    let out = std.bytes.Bytes.new()
+    let shown = if lie == Lie.OtherCertificate { identity_of(77)[0].der.clone() } else { c.id[0].der.clone() }
+    let b = std.bytes.Bytes.new()
+    if lie == Lie.NoCertificate { b.push_bytes([0u8, 0, 0]) } else {
+        for size in [shown.len() + 3, shown.len()] { b.push_byte(0); b.push_u16_be(size.to_u16()) }
+        b.push_bytes(shown)
+    }
+    c.record(CERTIFICATE, 1, b.view_of(), false, mut out)
+    b.clear()
+    b.push_byte(65)
+    tls.p256_public(c.secret, mut b)
+    if lie == Lie.BadPoint { b.put_u32_be(10, 7) }
+    c.record(CLIENT_KEY, 2, b.view_of(), false, mut out)
+    let hash = std.crypto.sha256(c.told.view_of())
+    if move (try tls.p256_shared(c.secret, point)) is .Ok(s) { let x = s.expose(); tls.Secret32.wipe(move s); expand(x, "extended master secret", hash, mut c.master) }
+    let seed = std.bytes.Bytes.new()
+    seed.push_bytes(random)
+    seed.push_bytes(c.random)
+    let k: [u8; 40] = [0; 40]
+    expand(c.master, "key expansion", seed.view_of(), mut k)
+    assert c.mine.fill(k[0..16], k[32..36]) && c.theirs.fill(k[16..32], k[36..40])
+    let signed = if lie == Lie.OtherKey { identity_of(78)[0].sign(hash) } else { c.id[0].sign(hash) }
+    b.clear()
+    b.push_u16_be(ECDSA_SHA256)
+    b.push_u16_be(signed.len().to_u16())
+    b.push_bytes(signed)
+    if lie != Lie.SkipVerify { c.record(CERTIFICATE_VERIFY, 3, b.view_of(), false, mut out) }
+    let proof: [u8; 12] = [0; 12]
+    expand(c.master, "client finished", std.crypto.sha256(c.told.view_of()), mut proof)
+    if lie == Lie.BadProof { proof[3] = proof[3] ^ 1 }
+    push_header(mut out, CHANGE, c.clear, 1)
+    c.clear += 1
+    out.push_byte(1)
+    c.record(FINISHED, if lie == Lie.SkipVerify { 3 } else { 4 }, proof, lie != Lie.ClearFinished, mut out)
+    out.into_vec()
+}
+
+pub fn Client.say(mut c: Client, kind: u8, plain: [u8]) -> Vec<u8> { let out = std.bytes.Bytes.new(); assert c.mine.seal(mut c.number, kind, plain, mut out); out.into_vec() }
+
+/// What the server sealed, if this client can open it.
+pub fn Client.hear(mut c: Client, d: [u8]) -> Option<Vec<u8>> {
+    let out = std.bytes.Bytes.new()
+    if d.len < 13 { return .None }
+    if c.theirs.open(mut c.window, d[0], std.bytes.load_u64_be(d, 3), d[13..], mut out) { .Some(out.into_vec()) } else { .None }
+}
+
+priv struct Pair2 { c: Client, d: Dtls, out: Vec<Vec<u8>>, inside: Vec<Vec<u8>> }
+
+priv fn begin_pair(lie: Lie) -> Pair2 {
+    let c = client_of(5)
+    let s = dice_of(6)
+    let own = identity_of(7)
+    let .Ok(id) = move (try own.swap_remove(0)) else { assert false; return begin_pair(lie) }
+    let p = Pair2 { c, d: Dtls.new(move id, mut s), out: [], inside: [] }
+    p.d.expect(std.crypto.sha256(p.c.id[0].der))
+    let hello = p.c.hello()
+    p.d.receive(1, hello, mut p.out, mut p.inside)
+    assert p.out.len() == 1 && p.out[0].len() < 1200
+    let answer = p.c.answer(p.out[0], lie)
+    p.out.clear()
+    p.d.receive(2, answer, mut p.out, mut p.inside)
+    p
+}
+
+test "dtls: a whole handshake, data both ways, and a goodbye" {
+    let p = begin_pair(.None)
+    assert p.d.is_open() && p.d.over() is .None && p.out.len() == 1
+    let .Some(r) = p.d.seal("to the client") else { assert false; return }
+    let .Some(got) = p.c.hear(r) else { assert false; return }
+    assert std.bytes.eq(got, "to the client")
+    let said = p.c.say(APPLICATION, "to the server")
+    p.d.receive(3, said, mut p.out, mut p.inside)
+    assert p.inside.len() == 1 && std.bytes.eq(p.inside[0], "to the server")
+    // The same record again, and one changed in every place, bring nothing.
+    p.d.receive(4, said, mut p.out, mut p.inside)
+    let next = p.c.say(APPLICATION, "more")
+    for i in 0..next.len() { let bad = next.clone(); bad[i] = bad[i] ^ 0x10; p.d.receive(4, bad, mut p.out, mut p.inside) }
+    assert p.inside.len() == 1 && p.d.is_open()
+    p.d.receive(4, next, mut p.out, mut p.inside)
+    assert p.inside.len() == 2
+    // An alert in the clear is not believed, one inside is.
+    let fake = std.bytes.Bytes.new()
+    push_header(mut fake, ALERT, 50, 2)
+    fake.push_bytes([2u8, 40])
+    p.d.receive(5, fake.view_of(), mut p.out, mut p.inside)
+    assert p.d.is_open()
+    p.d.receive(6, p.c.say(ALERT, [1u8, 0]), mut p.out, mut p.inside)
+    assert p.d.over() == Option<str>.Some("closed by the other side") && p.d.seal("x") is .None
+    assert p.d.sending.key.is_wiped() && p.d.receiving.key.is_wiped()
+}
+
+test "dtls: whoever is not the one in the answer gets nothing" {
+    for lie in [Lie.OtherCertificate, Lie.OtherKey, Lie.BadProof, Lie.NoCertificate, Lie.BadPoint, Lie.SkipVerify, Lie.ClearFinished] {
+        let p = begin_pair(lie)
+        assert !p.d.is_open() && p.d.seal("x") is .None
+        // A last message in the clear is passed over, so that a stranger cannot end a handshake with one.
+        assert (p.d.over() is .None) == (lie == Lie.ClearFinished)
+        p.d.receive(9, p.c.say(APPLICATION, "let me in"), mut p.out, mut p.inside)
+        assert p.inside.len() == 0
+    }
+}
+
+test "dtls: a second handshake is refused and a lost last flight is sent again" {
+    let p = begin_pair(.None)
+    p.out.clear()
+    let m = std.bytes.Bytes.new()
+    let zeros: [u8; 12] = [0; 12]
+    push_message(mut m, FINISHED, 4, zeros)
+    p.d.receive(1000000000, p.c.say(HANDSHAKE, m.view_of()), mut p.out, mut p.inside)
+    assert p.d.is_open() && p.out.len() == 1
+    p.d.receive(1000000001, p.c.say(HANDSHAKE, m.view_of()), mut p.out, mut p.inside)
+    assert p.out.len() == 1
+    m.clear()
+    push_message(mut m, CLIENT_HELLO, 5, zeros)
+    p.d.receive(2000000000, p.c.say(HANDSHAKE, m.view_of()), mut p.out, mut p.inside)
+    assert !p.d.is_open() && p.d.over() is .Some(_)
+}
+
+test "dtls: fragments in any order, repeated and overlapping" {
+    let c = client_of(5)
+    let whole = c.hello()
+    let m = whole[13..].to_vec()
+    let size = m.len() - 12
+    let r = dice_of(8)
+    for round in 0..200u64 {
+        let own = identity_of(7)
+        let .Ok(id) = move (try own.swap_remove(0)) else { return }
+        let s = dice_of(6)
+        let d = Dtls.new(move id, mut s)
+        d.expect([1; 32])
+        let (out, inside): (Vec<Vec<u8>>, Vec<Vec<u8>>) = ([], [])
+        let tries: u64 = 0
+        while out.len() == 0 && tries < 6000 {
+            tries += 1
+            let from = r.u32().to_u64() % size
+            let len = 1 + r.u32().to_u64() % (size - from)
+            let f = std.bytes.Bytes.new()
+            push_header(mut f, HANDSHAKE, tries, len + 12)
+            f.push_bytes(m.view_of()[0..6])
+            f.push_u32_be((from.to_u32() << 8) | 0)
+            f.push_u16_be(len.to_u16())
+            f.push_bytes(m.view_of()[12 + from..12 + from + len])
+            d.receive(tries, f.view_of(), mut out, mut inside)
+        }
+        assert out.len() == 1 && d.step == Step.Certificate
+        if round % 50 == 0 { assert d.parts.len() == 0 }
+    }
+}
+
+test "dtls: spoiled handshakes by the thousand" {
+    let r = dice_of(9)
+    let (first, second) = {
+        let c = client_of(5)
+        let own = identity_of(7)
+        let .Ok(id) = move (try own.swap_remove(0)) else { return }
+        let s = dice_of(6)
+        let d = Dtls.new(move id, mut s)
+        d.expect(std.crypto.sha256(c.id[0].der))
+        let (out, inside): (Vec<Vec<u8>>, Vec<Vec<u8>>) = ([], [])
+        let a = c.hello()
+        d.receive(1, a, mut out, mut inside)
+        (a, c.answer(out[0], .None))
+    }
+    let opened: u64 = 0
+    for round in 0..300u64 {
+        let own = identity_of(7)
+        let .Ok(id) = move (try own.swap_remove(0)) else { return }
+        let s = dice_of(6)
+        let d = Dtls.new(move id, mut s)
+        d.expect(std.crypto.sha256(identity_of(5)[0].der))
+        let (out, inside): (Vec<Vec<u8>>, Vec<Vec<u8>>) = ([], [])
+        for n in 0..20u64 { d.receive(n, spoil(mut r, first), mut out, mut inside) }
+        if d.step == Step.Hello { d.receive(20, first, mut out, mut inside) }
+        for n in 0..20u64 { d.receive(30 + n, spoil(mut r, second), mut out, mut inside); assert d.parts.len() <= MOST_AHEAD }
+        assert inside.len() == 0 && out.len() < 30
+        if d.is_open() { opened += 1 }
+    }
+    assert opened < 300
+}
+
+test "record: the window takes each number once" {
+    let w = Window.new()
+    for n in [0u64, 5, 3, 70, 7, 69] { assert w.allows(n); w.note(n); assert !w.allows(n) }
+    assert !w.allows(6) && w.allows(8) && w.allows(71)
+    w.note(1000)
+    assert !w.allows(900) && w.allows(999) && !w.allows(1000)
+}
+
+// SCTP, against a receiver written out here.
+
+priv struct Far { got: u32, early: Vec<u32>, data: Vec<u8>, hold: Map<u32, Vec<u8>>, tag: u32, sacks: u64 }
+
+priv fn packet_to(tag: u32, kind: u8, flags: u8, body: [u8]) -> Vec<u8> { let b = begin(5000, tag); push_chunk(mut b, kind, flags, body); complete(move b) }
+
+priv fn join(first: u32) -> (Sctp, Far, Vec<Vec<u8>>) {
+    let d = dice_of(20)
+    let s = Sctp.new(mut d, "a channel", .Some(first))
+    let (out, heard): (Vec<Vec<u8>>, Vec<Heard>) = ([], [])
+    let init = std.bytes.Bytes.new()
+    init.push_u32_be(99)
+    init.push_u32_be(131072)
+    init.push_u16_be(1024)
+    init.push_u16_be(1024)
+    init.push_u32_be(4294967290)
+    s.receive(1, packet_to(0, INIT, 0, init.view_of()), mut out, mut heard)
+    assert out.len() == 1 && out[0][12] == INIT_ACK
+    let tag = std.bytes.load_u32_be(out[0], 16)
+    let cookie = out[0].view_of()[36..68].to_vec()
+    out.clear()
+    let bad = cookie.clone()
+    bad[4] = bad[4] ^ 1
+    s.receive(1, packet_to(tag, COOKIE_ECHO, 0, bad), mut out, mut heard)
+    s.receive(1, packet_to(tag + 1, COOKIE_ECHO, 0, cookie), mut out, mut heard)
+    assert out.len() == 0
+    s.receive(1, packet_to(tag, COOKIE_ECHO, 0, cookie), mut out, mut heard)
+    assert out.len() == 2 && out[0][12] == COOKIE_ACK && out[1][12] == DATA_CHUNK && !s.is_open()
+    let far = Far { got: first.wrapping_sub(1), early: [], data: [], hold: Map.new(), tag, sacks: 0 }
+    let sent = out.clone()
+    out.clear()
+    for p in sent { if far.hear(p) is .Some(a) { s.receive(2, a, mut out, mut heard) } }
+    far.data.clear()
+    s.receive(3, packet_to(tag, DATA_CHUNK, 3, piece(4294967290, 1, 50, [2u8])), mut out, mut heard)
+    assert s.is_open()
+    out.clear()
+    (s, far, out)
+}
+
+priv fn piece(tsn: u32, stream: u16, kind: u32, data: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_be(tsn)
+    b.push_u16_be(stream)
+    b.push_u16_be(0)
+    b.push_u32_be(kind)
+    b.push_bytes(data)
+    b.into_vec()
+}
+
+/// Takes a packet of data and answers with what has come so far.
+priv fn Far.hear(mut f: Far, p: [u8]) -> Option<Vec<u8>> {
+    let (at, any): (u64, bool) = (12, false)
+    while at + 4 <= p.len {
+        let len = std.bytes.load_u16_be(p, at + 2).to_u64()
+        if p[at] == DATA_CHUNK {
+            any = true
+            let tsn = std.bytes.load_u32_be(p, at + 4)
+            let ahead = tsn.wrapping_sub(f.got)
+            if ahead > 0 && ahead < 1000 && !f.early.contains(tsn) { f.early.push(tsn); f.hold.insert(tsn, p[at + 16..at + len].to_vec()) }
+        }
+        at += (len + 3) / 4 * 4
+    }
+    if !any { return .None }
+    while f.early.contains(f.got.wrapping_add(1)) {
+        f.got = f.got.wrapping_add(1)
+        let g = f.got
+        f.early.retain { x => x != g }
+        if f.hold.get_cloned(g) is .Some(v) { f.data.append_copy(v) }
+        f.hold.remove(g)
+    }
+    let ahead = [e.wrapping_sub(f.got) for e in f.early]
+    ahead.sort()
+    let b = std.bytes.Bytes.new()
+    b.push_u32_be(f.got)
+    b.push_u32_be(131072)
+    b.push_u16_be(ahead.len().to_u16())
+    b.push_u16_be(0)
+    for a in ahead { b.push_u16_be(a.to_u16()); b.push_u16_be(a.to_u16()) }
+    f.sacks += 1
+    .Some(packet_to(f.tag, SACK, 0, b.view_of()))
+}
+
+/// Sends `total` bytes through a network that loses `loss` in a hundred each way. Answers how many pieces went again.
+priv fn carry(first: u32, total: u64, loss: u32) -> u64 {
+    let (s, far, out) = join(first)
+    let r = dice_of(30)
+    let whole = [(i % 251).to_u8() for i in 0..total]
+    let (at, now): (u64, u64) = (0, 1000000)
+    let heard: Vec<Heard> = []
+    while far.data.len() < total && now < 4000 * SECOND {
+        now += 5 * MS
+        while at < total { let n = std.num.min(16384, total - at); if !s.send(false, whole.view_of()[at..at + n]) { break }; at += n }
+        s.tick(now, mut out)
+        s.flush(now, mut out)
+        let sent = std.mem.take(mut out)
+        for p in sent {
+            if r.u32() % 100 < loss { continue }
+            if far.hear(p) is .Some(a) { if r.u32() % 100 >= loss { s.receive(now, a, mut out, mut heard) } }
+        }
+        assert s.over() is .None && s.waiting() <= MOST_WAITING && s.flight <= s.waiting()
+    }
+    assert far.data == whole
+    s.resent
+}
+
+test "sctp: a megabyte arrives whole, however the numbers start" { assert carry(1, 1000000, 0) == 0 && carry(4294967000, 1000000, 0) == 0 && carry(4294967295, 300000, 0) == 0 }
+test "sctp: a megabyte arrives whole through loss" { let n = carry(4294967200, 1000000, 3); assert n > 10 && n < 200; assert carry(7, 300000, 25) > 50 }
+
+test "sctp: a peer that never answers is given up on" {
+    let (s, _far, out) = join(5)
+    let _ = s.send(false, "hello")
+    let now: u64 = 10
+    for _ in 0..100000u64 { now += 20 * MS; s.tick(now, mut out); s.flush(now, mut out) }
+    assert s.over() is .Some(_) && out.len() < 40
+}
+
+test "sctp: a peer without room is asked again, not flooded" {
+    let (s, far, out) = join(5)
+    let zero = std.bytes.Bytes.new()
+    zero.push_u32_be(far.got)
+    zero.push_u32_be(0)
+    zero.push_u32_be(0)
+    let heard: Vec<Heard> = []
+    let big: Vec<u8> = std.Vec.filled(16384, 1u8)
+    s.receive(20, packet_to(far.tag, SACK, 0, zero.view_of()), mut out, mut heard)
+    out.clear()
+    assert s.send(false, big)
+    let now: u64 = 30
+    for _ in 0..500u64 { now += 20 * MS; s.flush(now, mut out); s.tick(now, mut out); if now % (200 * MS) < 20 * MS { s.receive(now, packet_to(far.tag, SACK, 0, zero.view_of()), mut out, mut heard) } }
+    assert out.len() >= 2 && out.len() < 12 && s.over() is .None
+}
+
+test "sctp: lies about what came change nothing" {
+    let (s, far, out) = join(5)
+    let heard: Vec<Heard> = []
+    let _ = s.send(false, std.Vec.filled(16384, 1u8))
+    s.flush(10, mut out)
+    let was = s.waiting()
+    for lie in [[far.got.wrapping_add(500), 0], [far.got.wrapping_sub(3), 0], [far.got, 0x00020001], [far.got, 0x00010fff], [far.got, 0]] {
+        let b = std.bytes.Bytes.new()
+        b.push_u32_be(lie[0])
+        b.push_u32_be(131072)
+        b.push_u16_be(if lie[1] > 0 { 1 } else { 0 })
+        b.push_u16_be(0)
+        if lie[1] > 0 { b.push_u32_be(lie[1]) }
+        s.receive(11, packet_to(far.tag, SACK, 0, b.view_of()), mut out, mut heard)
+        assert s.waiting() == was && s.over() is .None
+    }
+}
+
+test "sctp: messages in, whole, in order, and none too long" {
+    let (s, far, out) = join(5)
+    let heard: Vec<Heard> = []
+    let n: u32 = 4294967291
+    // The second half first, across the end of the numbers.
+    s.receive(9, packet_to(far.tag, DATA_CHUNK, 1, piece(n.wrapping_add(1), 1, 51, "lo")), mut out, mut heard)
+    assert heard.len() == 0
+    s.receive(9, packet_to(far.tag, DATA_CHUNK, 2, piece(n, 1, 51, "hel")), mut out, mut heard)
+    assert heard.len() == 1 && heard[0].text && std.bytes.eq(heard[0].data, "hello")
+    // Another channel is passed over.
+    s.receive(9, packet_to(far.tag, DATA_CHUNK, 3, piece(n.wrapping_add(2), 7, 51, "x")), mut out, mut heard)
+    assert heard.len() == 1 && s.over() is .None
+    s.receive(9, packet_to(far.tag, DATA_CHUNK, 2, piece(n.wrapping_add(3), 1, 51, std.Vec.filled(1000, 65u8))), mut out, mut heard)
+    s.receive(9, packet_to(far.tag, DATA_CHUNK, 0, piece(n.wrapping_add(4), 1, 51, std.Vec.filled(100, 65u8))), mut out, mut heard)
+    assert s.over() is .Some(_)
+}
+
+test "sctp: spoiled packets by the thousand, checksums made right" {
+    let r = dice_of(40)
+    let good: Vec<(u8, Vec<u8>)> = [
+        (DATA_CHUNK, piece(4294967291, 1, 51, "hello")), (SACK, [0u8, 0, 0, 5, 0, 1, 0, 0, 0, 1, 0, 1, 0, 2, 0, 3, 0, 0, 0, 5]), (HEARTBEAT, [0u8, 1, 0, 8, 1, 2, 3, 4]),
+        (RECONFIG, [0u8, 13, 0, 18, 0, 0, 0, 1, 0, 0, 0, 1, 255, 255, 255, 250, 0, 1]), (SHUTDOWN, [0u8, 0, 0, 5]), (ABORT, []), (192u8, [0u8, 0, 0, 1]), (INIT, [0u8, 0, 0, 1, 0, 1, 0, 0, 0, 9, 0, 9, 0, 0, 0, 1]),
+    ]
+    for _ in 0..150u64 {
+        let (s, far, out) = join(5)
+        let heard: Vec<Heard> = []
+        let _ = s.send(false, std.Vec.filled(9000, 1u8))
+        let now: u64 = 10
+        for _ in 0..100u64 {
+            now += 30 * MS
+            let g = r.u32().to_u64() % good.len()
+            let body = spoil(mut r, good[g].1)
+            let b = begin(5000, far.tag)
+            b.push_byte(good[g].0)
+            b.push_byte((r.u32() & 3).to_u8())
+            b.push_u16_be(if r.u32() % 4 == 0 { (r.u32() & 0xffff).to_u16() } else { (body.len() + 4).to_u16() })
+            b.push_bytes(body)
+            let p = complete(move b)
+            s.receive(now, p, mut out, mut heard)
+            s.tick(now, mut out)
+            assert s.early.len() <= MOST_EARLY.to_u64() && s.message.len() <= MOST_HEARD && s.flight <= s.waiting() && s.waiting() <= MOST_WAITING
+            heard.clear()
+            out.clear()
+        }
+    }
+}
+
+// ICE.
+
+priv fn ice_of(n: u64) -> Ice { let d = dice_of(n); Ice.new(mut d, [Place { ip: 0x0a4d0001, port: 1000 }], [], false, 0) }
+
+test "ice: only the right password makes a place known, and nothing else is let through" {
+    let i = ice_of(50)
+    let out: Vec<Sent> = []
+    let far = Place { ip: 0x0a4d0002, port: 2000 }
+    i.answered("them", "their password 1234567", [], 1)
+    let dtls: Vec<u8> = [22u8, 0xfe, 0xfd, 0]
+    for right in [false, true] {
+        assert i.receive(2, 0, far, dtls, mut out) is .None
+        let q = StunOut.new(BINDING, [9; 12])
+        q.add(USERNAME, "${i.user}:them")
+        q.add_u32(PRIORITY, 5)
+        q.add_u64(CONTROLLED, 5)
+        let d = q.finish(.Some(if right { i.password.clone() } else { "guess" }), true)
+        out.clear()
+        assert i.receive(2, 0, far, d, mut out) is .None
+        assert out.len() == if right { 1 } else { 0 }
+    }
+    assert i.receive(3, 0, far, dtls, mut out) is .Some(_)
+    assert i.receive(3, 0, Place { ip: 0x0a4d0002, port: 2001 }, dtls, mut out) is .None
+}
+
+test "ice: a flood of callers fills no table past its limit" {
+    let i = ice_of(51)
+    let out: Vec<Sent> = []
+    for early in [true, false] {
+        for n: u32 in 0..3000 {
+            let q = StunOut.new(BINDING, [9; 12])
+            q.add(USERNAME, "${i.user}:them")
+            i.receive(2, 0, Place { ip: 0x0a4d0002, port: (n + 1).to_u16() }, q.finish(.Some(i.password), true), mut out)
+        }
+        assert i.callers.len() <= MOST_CALLERS && i.pairs.len() <= MOST_PAIRS
+        if early { i.answered("them", "their password 1234567", [], 1) }
+        out.clear()
+    }
+    // Checks stay few even so.
+    for t in 0..100u64 { i.tick(3 + t * 10 * MS, mut out) }
+    assert out.len() <= 300
+}
+
+test "ice: silence ends it" {
+    let i = ice_of(52)
+    let out: Vec<Sent> = []
+    i.answered("them", "their password 1234567", [(Place { ip: 0x0a4d0002, port: 2000 }, 5)], 1)
+    for t in 0..3100u64 { i.tick(1 + t * 10 * MS, mut out) }
+    assert i.over() is .Some(_) && out.len() < 60
+}

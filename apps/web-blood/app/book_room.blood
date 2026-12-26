@@ -1,0 +1,470 @@
+/// The reader: a book's files, fetched one by one from the server or taken from the whole archive, until a page can be shown.
+/// What is wanted next follows from what is there, so nothing waits for more than it needs and an answer that comes late
+/// finds its place or is not wanted any more.
+namespace app
+
+const STAGE: str = ".epub-stage"
+const THEME_KEY: str = "operalibre.readerTheme"
+const FOLLOW_KEY: str = "operalibre.readerFollow"
+const THEMES: [str; 4] = ["auto", "paper", "sepia", "night"]
+
+@derive(Copy, Eq)
+enum Hold { Asked, Here, Gone }
+/// A file of the book as text.
+struct Page { path: str, hold: Hold, text: str = "" }
+
+@derive(Copy, Eq)
+enum OverPage { None, Contents, Look }
+
+/// Where to go: a section, and in it "" for its beginning, "$" for its end, a place or "#" and a name.
+struct Goal { section: u64, spot: str = "", back: bool = false }
+
+struct Volume {
+    /// Server, account, book and file: another one is another reader.
+    key: str = ""
+    book: str = ""
+    companion: Option<str> = .None
+    pictures: bool = false
+    watches: Vec<u32> = []
+    /// The browser's side of the page, and what it holds of the book.
+    frame: u32 = 0
+    url: str = ""
+
+    // What the browser says of the window.
+    fits: bool = false
+    beside: bool = false
+    landscape: bool = false
+    dark: bool = false
+    /// All of that has been told once.
+    told: bool = false
+
+    focus: bool = false
+    hidden: bool = false
+    leaf: OverPage = .None
+    leaf_shown: OverPage = .None
+    still: bool = false
+    escape: u32 = 0
+    /// In a phone's shell the page always fills the screen. `two` pages when it lies flat on its side; `flipping` while one
+    /// turns as paper, and `led` when the narrator was followed before a finger lifted the page.
+    phone: bool = false
+    two: bool = true
+    flipping: bool = false
+    /// The window changed since the page was first laid out, and from then on its frame is as wide as whole points allow.
+    sized: bool = false
+    led: bool = false
+    /// The file is on the phone, at this address; `waits` until that is known.
+    own: str = ""
+    asked_own: bool = false
+    waits: bool = false
+    /// The server's mark for the map that is being written to the phone.
+    map_tag: str = ""
+    theme: str = "auto"
+    scale: f64 = 100.0
+    bucket: str = ""
+    dressed: str = ""
+
+    /// The book and its files. `whole` is the size of an archive that is here as a whole.
+    begun: bool = false
+    streams: bool = false
+    whole: u64 = 0
+    members: Vec<epub.Member> = []
+    named: Map<str, u32> = Map.new<str, u32>()
+    listed: bool = false
+    files: Vec<Page> = []
+    by_path: Map<str, u32> = Map.new<str, u32>()
+    from: epub.Sources = epub.Sources {}
+    /// Files made ready for a page, by number: their path and kind.
+    made: Vec<(str, str)> = []
+    unpacked: u64 = 0
+    epub: epub.Book = epub.Book {}
+    known: bool = false
+    contents: u8 = 0
+    error: str = ""
+    detail: str = ""
+    slow: bool = false
+    ready: bool = false
+
+    // The page.
+    width: f64 = 0.0
+    height: f64 = 0.0
+    goal: Option<Goal> = .None
+    /// Where the page that is shown was meant to be, until another is turned to. What arrives late, as pictures do, moves
+    /// the text, and then this is still true while the first letter on the page is not.
+    came: Option<Goal> = .None
+    /// A page is on its way to the frame, and which section is in it.
+    laying: bool = false
+    shown: Option<u64> = .None
+    tree: epub.Tree = epub.no_tree()
+    texts: Vec<u32> = []
+    moves: bool = false
+    vertical: bool = false
+    backwards: bool = false
+    line: f64 = 32.0
+    own_width: f64 = 0.0
+    own_height: f64 = 0.0
+    pages: u64 = 1
+    page: u64 = 0
+    stride: f64 = 0.0
+    place: Option<Spot> = .None
+    /// The place being read: what the reader opens at again and comes back to when the page is laid out anew.
+    anchor: Option<str> = .None
+    restoring: f64 = 0.0
+    by_hand: bool = false
+    /// Turns asked for while a page was on its way.
+    turns: i64 = 0
+    asked_link: str = ""
+    late: bool = false
+    tapped: f64 = 0.0
+    finger: Option<(f64, f64, f64)> = .None
+
+    listening: bool = false
+    notice: str = ""
+    offers: bool = false
+    back_to: Option<str> = .None
+    ahead: Option<str> = .None
+    first: bool = true
+    /// The listener's chapter, whether its place still has to be looked up, the line of the contents for the page's
+    /// section and what the list was last moved to.
+    chapter: Option<str> = .None
+    chapter_waits: bool = false
+    line_of: LineOf = LineOf {}
+    line_seen: str = ""
+
+    tale: Tale = Tale {}
+    /// Where the narrator is on the book's clock, and how far ahead of it marks move.
+    heard: f64 = 0.0
+    /// Whether a job for this book was looked for.
+    syncs: bool = false
+    lead: f64 = 0.0
+}
+
+/// The line for a section, in a list of so many.
+@derive(Copy)
+struct LineOf { section: u64 = 0, line: Option<u64> = .None, of: u64 = 0 }
+
+/// What is on the page: its first and last letter, as text and number, and the same as places.
+struct Spot { section: u64, start: (u64, u64), end: (u64, u64), start_cfi: str, end_cfi: str, page: u64, pages: u64, share: f64, at_start: bool, at_end: bool }
+
+@inline(never)
+priv fn asks(mut p: dom.Page<Msg>, act: str, rest: str, then: Option<ReaderMsg>) { let m: Option<Msg> = if then is .Some(r) { .Some(.Reader(r)) } else { .None }; let _ = p.ask("book", "{\"act\":\"$act\"${if rest.len() > 0 { "," } else { "" }}$rest}", m) }
+
+/// The reader's own state, for as long as `work` runs.
+@inline(never)
+fn App.at_reader(mut a: App, mut p: dom.Page<Msg>, m: ReaderMsg, h: dom.Heard) {
+    let .Some(x) = std.hot.try_box_take<Volume>(a.reading.box) else { return }
+    if x.key.len() > 0 { x.hear(mut a, mut p, m, h) }
+    std.hot.box_put<Volume>(a.reading.box, move x)
+}
+
+/// After everything that happens.
+@inline(never)
+fn App.settle_reader(mut a: App, mut p: dom.Page<Msg>) {
+    if a.reading.box == 0 { if !a.reading.open { return }; a.reading.box = std.hot.box_new<Volume>(Volume {}) }
+    let .Some(x) = std.hot.try_box_take<Volume>(a.reading.box) else { return }
+    x.settle(mut a, mut p)
+    std.hot.box_put<Volume>(a.reading.box, move x)
+}
+
+@inline(never)
+fn App.draw_book_room(a: App, mut v: dom.View<Msg>) {
+    let .Some(x) = std.hot.try_box_take<Volume>(a.reading.box) else { return }
+    x.draw(a, mut v)
+    std.hot.box_put<Volume>(a.reading.box, move x)
+}
+
+/// A file beside the audio, whichever way the server named it.
+struct Paper { id: str, name: str, extension: str, url: str, kind: str, path: str = "" }
+fn papers(b: rules.Book) -> Vec<Paper> {
+    let (g, out) = (b.companion_groups(), Vec.new<Paper>())
+    let all = b.companions ?? []
+    for i in g.text { let c = all[i]; out.push(Paper { id: c.id.clone(), name: c.file_name.clone(), extension: c.extension.clone(), url: c.url.clone(), kind: c.kind.clone(), path: c.local_file_path.clone() ?? "" }) }
+    if g.text.len() == 0 && g.only_file { if b.reading_file is .Some(f) { out.push(Paper { id: f.id.clone(), name: f.file_name.clone(), extension: f.extension.clone(), url: f.url.clone(), kind: "book" }) } }
+    for i in g.extras { let c = all[i]; out.push(Paper { id: c.id.clone(), name: c.file_name.clone(), extension: c.extension.clone(), url: c.url.clone(), kind: c.kind.clone(), path: c.local_file_path.clone() ?? "" }) }
+    out
+}
+/// The file being read: the one chosen, the book's own text, or the first.
+@inline(never)
+fn Volume.paper(x: Volume, b: rules.Book) -> Option<Paper> {
+    if x.pictures { return .None }
+    let all = papers(b)
+    if x.companion is .Some(id) { for c in all { if c.id == id { return .Some(c.clone()) } } }
+    if b.reading_file is .Some(f) { for c in all { if c.id == f.id { return .Some(c.clone()) } } }
+    if all.len() > 0 { .Some(all[0].clone()) } else { .None }
+}
+@inline(never)
+fn Volume.gallery(x: Volume, b: rules.Book) -> bool { x.pictures || (papers(b).len() == 0 && b.companion_groups().pictures.len() > 0) }
+
+priv fn Volume.settle(mut x: Volume, mut a: App, mut p: dom.Page<Msg>) {
+    let at = a.selected_at()
+    let open = a.reading.open && at is .Some
+    if !open { if x.key.len() > 0 { x.leave(mut p) }; return }
+    let i = at ?? 0
+    let id = a.library.books[i].id.clone()
+    if x.book != id { x.leave(mut p); x.book = id.clone(); x.companion = .None; x.pictures = false }
+    let paper = if x.gallery(a.library.books[i]) { Option<Paper>.None } else { x.paper(a.library.books[i]) }
+    let key = "${a.reader_scope()}:$id:${if paper is .Some(c) { c.id.clone() } else { "" }}"
+    if x.key != key {
+        let (companion, pictures) = (x.companion.clone(), x.pictures)
+        x.leave(mut p)
+        let tale = x.tale.clone()
+        x = Volume { key, book: id, companion, pictures, tale, phone: a.env.is_native() }
+        if x.phone { a.reading.epub = if paper is .Some(c) { std.text.ascii_lower_str(c.extension) == "epub" } else { false }; a.reading.gone = false }
+        x.enter(mut a, mut p, paper)
+    }
+    if x.waits { let i = a.selected_at() ?? 0; if x.paper(a.library.books[i]) is .Some(c) { if x.finds_own(a, mut p, a.library.books[i].clone(), c) { x.open(mut a, mut p) } } }
+    x.settle_look(mut a, mut p)
+    x.settle_tale(mut a, mut p)
+    if x.phone { x.tell_shell(mut a) }
+    if !x.syncs && x.can_sync(a) { x.syncs = true; handle(mut a, mut p, .Window(.Sync(.Look)), dom.Heard { now: a.now }) }
+}
+
+/// Nothing of the book stays behind.
+@inline(never)
+fn Volume.leave(mut x: Volume, mut p: dom.Page<Msg>) {
+    if x.key.len() == 0 { return }
+    for w in x.watches { p.stop(w) }
+    if x.frame != 0 { p.stop(x.frame) }
+    if x.escape != 0 { p.stop(x.escape) }
+    if x.still { asks(mut p, "still", "\"on\":false", .None) }
+    p.stop_where { m => m is .Reader(_) }
+    // The map of its sentences is asked for again when it opens again, but serves until the answer is there.
+    let (book, map, map_of, tag) = (x.book.clone(), x.tale.map.clone(), x.tale.map_of.clone(), x.tale.tag.clone())
+    let kept = Tale { map, map_of, tag }
+    x = Volume {}
+    x.book = book
+    x.tale = kept
+}
+
+priv fn Volume.enter(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, paper: Option<Paper>) {
+    let queries: [(str, ReaderMsg); 4] = [("(min-width: 900px)", .Room), ("(min-width: 1240px)", .Wide), ("(orientation: landscape)", .Landscape), ("(prefers-color-scheme: dark)", .Dark)]
+    for q in queries { x.watches.push(p.watch("media", one("query", q.0), .Reader(q.1))) }
+    let t = a.stored(THEME_KEY) ?? ""
+    x.theme = if t == "paper" || t == "sepia" || t == "night" { t } else { "auto" }
+    x.tale.follow = if a.stored(FOLLOW_KEY) is .Some(s) { s == "1" } else { a.stored("operalibre.readalong.followSync") == Option<str>.Some("true") }
+    x.listening = a.stored("operalibre.reader.${a.reader_scope()}.opening") == Option<str>.Some("listening")
+    let .Some(c) = paper else { return }
+    if std.text.ascii_lower_str(c.extension) != "epub" { return }
+    // The screen stays lit while somebody reads.
+    x.watches.push(p.watch("book", "{\"act\":\"awake\"}", .Reader(.Cancel)))
+    if x.phone && !x.finds_own(a, mut p, a.library.books[a.selected_at() ?? 0].clone(), c) { x.waits = true; return }
+    x.url = if x.url.len() > 0 { x.url.clone() } else { a.media_url(c.url) }
+    x.open(mut a, mut p)
+}
+/// Where the file is, is known, and it is fetched from there.
+@inline(never)
+fn Volume.open(mut x: Volume, mut a: App, mut p: dom.Page<Msg>) {
+    x.waits = false
+    if a.reading.gone { return }
+    if x.url.len() == 0 { if x.paper(a.library.books[a.selected_at() ?? 0]) is .Some(c) { x.url = a.media_url(c.url) } }
+    x.back_to = a.stored(x.return_key(a))
+    x.frame = p.watch("book", "{\"act\":\"begin\",\"on\":\"$STAGE\"}", .Reader(.Page))
+    if x.phone { x.watch_fingers(a, mut p) }
+    let _ = p.ask("after", "{\"ms\":12000}", .Some(.Reader(.Slow)))
+    x.begun = true
+    if x.own.len() > 0 { let u = x.own.clone(); x.fetch_from(mut p, u) } else { x.reads_far(mut p) }
+    x.go_on(mut a, mut p)
+}
+fn Volume.location_key(x: Volume, a: App) -> str { rules.reader_key(a.reader_scope(), x.book, "location") }
+fn Volume.return_key(x: Volume, a: App) -> str { let n = rules.find_text(x.url, "?", 0) ?? x.url.len(); "${x.location_key(a)}.return.${x.url[0u64..n]}" }
+
+/// Reads from the server, file by file where it can.
+@inline(never)
+fn Volume.reads_far(mut x: Volume, mut p: dom.Page<Msg>) { if rules.web_url(x.url, "") is .Some(u) { x.streams = rules.streams_epub(u) }; if x.streams { x.source() } else { x.fetch_whole(mut p) } }
+
+/// How one file inside the book is addressed at the server.
+priv fn Volume.source(mut x: Volume) {
+    let .Some(u) = rules.web_url(x.url, "") else { return }
+    x.from.before = "${u.origin()}${u.path}/entries"
+    x.from.after = u.query.clone()
+}
+priv fn Volume.fetch_whole(mut x: Volume, mut p: dom.Page<Msg>) { let u = x.url.clone(); x.fetch_from(mut p, u) }
+priv fn Volume.fetch_from(mut x: Volume, mut p: dom.Page<Msg>, from: str) {
+    x.streams = false
+    x.from = epub.Sources {}
+    let _ = p.ask("fetch", "{\"method\":\"GET\",\"url\":${quoted(from)},\"credentials\":\"include\",\"timeout\":600000,\"keep\":\"epub\"}", .Some(.Reader(.Taken)))
+}
+
+@inline(never)
+fn Volume.fail_with(mut x: Volume, words: str) { if x.error.len() == 0 { x.error = "This EPUB could not be opened inline."; x.detail = words.clone() } }
+
+/// A file of the book, or a word on how it stands with it. It is asked for the first time somebody wants it.
+@inline(never)
+fn Volume.want(mut x: Volume, mut p: dom.Page<Msg>, path: str) -> u32 {
+    if x.by_path.get_cloned(path) is .Some(i) { return i }
+    let n = x.files.len().to_u32()
+    x.by_path.insert(path.clone(), n)
+    x.files.push(Page { path: path.clone(), hold: .Asked })
+    if !x.streams { x.take_member(mut p, n); return n }
+    let to: Option<str> = if rules.web_url(x.url, "") is .Some(u) { rules.epub_entry(u, path) } else { .None }
+    if to is .Some(url) { let _ = p.ask("fetch", "{\"method\":\"GET\",\"url\":${quoted(url)},\"credentials\":\"include\",\"timeout\":60000,\"cached\":true}", .Some(.Reader(.Text(n)))) } else { x.files[n.to_u64()].hold = .Gone }
+    n
+}
+
+priv fn Volume.member(x: Volume, path: str) -> Option<u32> {
+    let bare = path[(if path.starts_with("/") { 1u64 } else { 0 })..path.len()].clone()
+    if x.named.get_cloned(bare) is .Some(i) { return .Some(i) }
+    x.named.get_cloned(rules.decoded(bare))
+}
+/// The two steps to a file in the archive: the note before it says where it begins. Files that a page loads go by numbers
+/// from `MADE` on.
+const MADE: u32 = 1000000
+priv fn Volume.take_member(mut x: Volume, mut p: dom.Page<Msg>, n: u32) {
+    let path = if n < MADE { x.files[n.to_u64()].path.clone() } else { x.made[(n - MADE).to_u64()].0.clone() }
+    if x.member(path) is .Some(i) { let at = x.members[i.to_u64()].at; asks(mut p, "piece", "\"from\":$at,\"to\":${at + 30}", .Some(.Head(n))) } else { x.no_member(n) }
+}
+priv fn Volume.no_member(mut x: Volume, n: u32) { if n < MADE { x.files[n.to_u64()].hold = .Gone } else { x.from.files.insert(x.made[(n - MADE).to_u64()].0.clone(), "") } }
+
+priv fn Volume.got_head(mut x: Volume, mut p: dom.Page<Msg>, n: u32, h: dom.Heard) fails { epub.Broken } {
+    let path = if n < MADE { x.files[n.to_u64()].path.clone() } else { x.made[(n - MADE).to_u64()].0.clone() }
+    let .Some(i) = x.member(path) else { return }
+    let m = x.members[i.to_u64()]
+    m.fits()?
+    let from = m.begins(h.raw, x.whole)?
+    if n >= MADE {
+        x.unpacked += m.size
+        if x.unpacked > epub.HELD_MOST { fail epub.Broken { why: "This EPUB exceeds the 128 MiB offline asset limit.", large: true } }
+        if !m.packed { asks(mut p, "file", "\"from\":$from,\"to\":${from + m.length},\"type\":${quoted(x.made[(n - MADE).to_u64()].1)}", .Some(.Address(n - MADE))); return }
+    }
+    asks(mut p, "piece", "\"from\":$from,\"to\":${from + m.length}", .Some(.Bytes(n)))
+}
+priv fn Volume.got_bytes(mut x: Volume, mut p: dom.Page<Msg>, n: u32, h: dom.Heard) fails { epub.Broken } {
+    let path = if n < MADE { x.files[n.to_u64()].path.clone() } else { x.made[(n - MADE).to_u64()].0.clone() }
+    let .Some(i) = x.member(path) else { return }
+    let m = x.members[i.to_u64()]
+    if n < MADE {
+        x.files[n.to_u64()].text = if m.packed { std.text.from_utf8_lossy(epub.inflate(h.raw, m.size)?) } else { std.text.from_utf8_lossy(h.raw) }
+        x.files[n.to_u64()].hold = .Here
+        return
+    }
+    let name = "epub-$n"
+    p.hand(name, epub.inflate(h.raw, m.size)?)
+    asks(mut p, "file", "\"held\":\"$name\",\"type\":${quoted(x.made[(n - MADE).to_u64()].1)}", .Some(.Address(n - MADE)))
+}
+
+/// Steps through what a page needs first. Answers whether all of it is here.
+priv fn Volume.meet(mut x: Volume, mut p: dom.Page<Msg>, needs: Vec<(str, str, epub.Need)>) -> bool {
+    let all = true
+    for n in needs {
+        if n.2 == epub.Need.File {
+            let asked = for m in x.made { if m.0 == n.0 { break true } } else { false }
+            if !asked { x.made.push((n.0.clone(), n.1.clone())); x.take_member(mut p, MADE + x.made.len().to_u32() - 1) }
+            // One that the archive does not have is settled at once, and no answer will come for it.
+            if x.from.files.get_cloned(n.0) is .None { all = false }
+            continue
+        }
+        let i = x.want(mut p, n.0).to_u64()
+        match x.files[i].hold { .Asked => all = false, .Here => { x.from.sheets.insert(n.0.clone(), x.files[i].text.clone()) }, .Gone => { x.from.sheets.insert(n.0.clone(), "") } }
+    }
+    all
+}
+
+/// Goes as far as it can with what there is.
+@inline(never)
+fn Volume.go_on(mut x: Volume, mut a: App, mut p: dom.Page<Msg>) {
+    if !x.begun || x.error.len() > 0 || (!x.streams && !x.listed) { return }
+    try { x.advance(mut a, mut p)? } catch { e => { if e.large { x.error = "This EPUB could not be opened offline."; x.detail = e.why.clone() } else { x.fail_with(e.why) } } }
+}
+
+priv fn Volume.advance(mut x: Volume, mut a: App, mut p: dom.Page<Msg>) fails { epub.Broken } {
+    if !x.known {
+        let c = x.want(mut p, "/META-INF/container.xml").to_u64()
+        if x.files[c].hold == Hold.Asked { return }
+        if x.files[c].hold == Hold.Gone { fail epub.Broken { why: x.missing(c) } }
+        let path = epub.read_container(x.files[c].text)?
+        let o = x.want(mut p, path).to_u64()
+        if x.files[o].hold == Hold.Asked { return }
+        if x.files[o].hold == Hold.Gone { fail epub.Broken { why: x.missing(o) } }
+        x.epub = epub.read_package(x.files[o].text, path)
+        x.files[o].text = ""
+        x.known = true
+        // A chapter nearly always needs these, so they come beside it and not after it. A book of many has one for each part.
+        let sheets = [i.path.clone() for i in x.epub.items if i.kind == "text/css"]
+        if sheets.len() <= 3 { for s in sheets { let _ = x.want(mut p, s) } }
+        if x.epub.sections.len() == 0 { fail epub.Broken { why: "EPUB target not found: undefined" } }
+    }
+    x.read_contents(mut p)
+    if x.first { if !x.choose_start(mut a, mut p) { return } }
+    if x.width < 1.0 || x.height < 1.0 || x.laying || !x.told { return }
+    let .Some(g) = x.goal else { return }
+    if x.shown == Option<u64>.Some(g.section) { x.land(mut p); return }
+    let s = x.epub.sections[g.section]
+    let picture = s.kind.starts_with("image/") && s.kind != "image/svg+xml"
+    let text = ""
+    if picture { text = epub.picture_page(s.path) } else {
+        let i = x.want(mut p, s.path).to_u64()
+        if x.files[i].hold == Hold.Asked { return }
+        if x.files[i].hold == Hold.Gone { fail epub.Broken { why: x.missing(i) } }
+        text = x.files[i].text.clone()
+    }
+    let origin = if x.streams { if rules.web_url(x.url, "") is .Some(u) { u.origin() } else { "" } } else { "" }
+    let c = epub.clean(text, x.epub, x.from, s.path, origin)?
+    while c.needs.len() > 0 {
+        if !x.meet(mut p, c.needs) { return }
+        c = epub.clean(text, x.epub, x.from, s.path, origin)?
+    }
+    x.moves = rules.has_text(c.html, "<img") || rules.has_text(c.html, "<image") || rules.has_text(c.html, "url(")
+    x.own_width = c.width
+    x.own_height = c.height
+    x.lay_out(a, mut p, g.section, c.html)
+}
+priv fn Volume.missing(x: Volume, i: u64) -> str { if x.files[i].text.len() > 0 { x.files[i].text.clone() } else { "File not found in the epub: ${x.files[i].path}" } }
+
+/// The contents come beside the pages and hold nothing up.
+priv fn Volume.read_contents(mut x: Volume, mut p: dom.Page<Msg>) {
+    while x.contents < 3 {
+        let from = if x.contents == 0 { x.epub.contents.clone() } else if x.contents == 1 { x.epub.old_contents.clone() } else { "" }
+        if from.len() == 0 { x.contents += 1; continue }
+        let i = x.want(mut p, epub.resolve(x.epub.folder, from)).to_u64()
+        if x.files[i].hold == Hold.Asked { return }
+        if x.files[i].hold == Hold.Here { if x.contents == 0 { if x.epub.read_contents(x.files[i].text) { x.contents = 3; return } } else { x.epub.read_old_contents(x.files[i].text) } }
+        x.contents += 1
+    }
+}
+
+priv fn Volume.hear(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, m: ReaderMsg, h: dom.Heard) {
+    match m {
+        .Room => x.fits = h.status == 1
+        .Wide => x.beside = h.status == 1
+        .Landscape => x.landscape = h.status == 1
+        .Dark => { x.dark = h.status == 1; x.told = true }
+        .Slow => if !x.ready { x.slow = true }
+        .Text(n) => {
+            let i = n.to_u64()
+            if i >= x.files.len() { return }
+            // A server from before it could do this has the book as a whole, and so has one that wants another sign-in for it.
+            if i == 0 && x.streams && (h.status == 401 || h.status == 404) { x.files = []; x.by_path = Map.new<str, u32>(); x.fetch_whole(mut p); return }
+            if went_well(h) { x.files[i].hold = .Here; x.files[i].text = h.text.clone() } else { x.files[i].hold = .Gone; x.files[i].text = if h.status == 0 { h.text.clone() } else { "EPUB ${if i == 0 { "" } else { "entry " }}request failed with ${h.status}" } }
+            x.go_on(mut a, mut p)
+        }
+        .Taken => { if x.phone && x.took(mut a, mut p, h) { return }; if went_well(h) { asks(mut p, "take", "\"file\":\"epub\"", .Some(.Tail)) } else { x.fail_with(if h.status == 0 { h.text } else { "EPUB request failed with ${h.status}" }) } }
+        .Tail => { if x.phone { x.keeps_whole(mut a, mut p, h.text) }; x.whole = rules.to_number(h.text).to_u64(); if x.whole == 0 { x.fail_with("EPUB response was empty"); return }; asks(mut p, "piece", "\"from\":${x.whole - std.num.min(x.whole, epub.TAIL)},\"to\":${x.whole}", .Some(.List)) }
+        .List => try {
+            if x.listed { return }
+            if x.members.len() == 0 && x.unpacked == 0 {
+                let l = epub.find_listing(h.raw, x.whole)?
+                x.unpacked = l.count + 1
+                asks(mut p, "piece", "\"from\":${l.at},\"to\":${l.at + l.length}", .Some(.List))
+                return
+            }
+            x.members = epub.read_listing(h.raw, x.unpacked - 1)?
+            x.unpacked = 0
+            x.listed = true
+            for i in 0..x.members.len() { x.named.insert(x.members[i].name.clone(), i.to_u32()) }
+            x.go_on(mut a, mut p)
+        } catch { e => { if e.large { x.error = "This EPUB could not be opened offline."; x.detail = e.why.clone() } else { x.fail_with(e.why) } } }
+        .Head(n) => { try { x.got_head(mut p, n, h)? } catch { e => { x.gone(n, e) } }; x.go_on(mut a, mut p) }
+        .Bytes(n) => { try { x.got_bytes(mut p, n, h)? } catch { e => { x.gone(n, e) } }; x.go_on(mut a, mut p) }
+        .Address(n) => { x.from.files.insert(x.made[n.to_u64()].0.clone(), if h.status == 1 { h.text.clone() } else { "" }); x.go_on(mut a, mut p) }
+        .Companion(i) => { let l = if a.selected_at() is .Some(k) { papers(a.library.books[k]) } else { [] }; if i.to_u64() < l.len() { x.pictures = false; x.companion = .Some(l[i.to_u64()].id.clone()) } }
+        .Pictures => x.pictures = true
+        .Leave => { if x.focus && x.fits { x.focus = false } else { a.close_reader(mut p) } }
+        .Stat | .Flip(_) | .Unflip(_) | .Finger | .Pages(_) | .Saves | .Again => x.at_own(mut a, mut p, m, h)
+        _ => if !x.at_page(mut a, mut p, m, h) { x.at_tale(mut a, mut p, m, h) }
+    }
+}
+/// A file that is there but not whole: a picture is left out, a page says why.
+priv fn Volume.gone(mut x: Volume, n: u32, e: epub.Broken) {
+    if e.large { x.error = "This EPUB could not be opened offline."; x.detail = e.why.clone() }
+    x.no_member(n)
+    if n < MADE { x.files[n.to_u64()].text = e.why.clone() }
+}

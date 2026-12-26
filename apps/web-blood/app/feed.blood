@@ -1,0 +1,127 @@
+/// Who finished what: the bell on the shelf and its list.
+namespace app
+
+const NEWS: str = "/api/activity/finishes"
+
+struct Finishes { entries: Vec<rules.FinishEvent> = [], unseen_count: f64 = 0.0, latest_id: Option<str> = .None }
+priv fn read_news(text: str) -> Option<Finishes> {
+    let r = rules.Reader.new(text)
+    let n = Finishes {}
+    if !r.object() { return .None }
+    while r.key() is .Some(k) { match k { "entries" => n.entries = rules.read_finishes(mut r), "unseenCount" => n.unseen_count = r.number(), "latestId" => n.latest_id = r.maybe_text(), _ => r.skip() } }
+    if r.ends() { .Some(n) } else { .None }
+}
+
+struct Feed {
+    news: Finishes = Finishes {}
+    open: bool = false
+    etag: str = ""
+    /// Only the newest request may change the list: an older answer would bring back what was already read.
+    asking: u32 = 0
+    asked: f64 = 0.0
+    on: bool = false
+    /// The list was heard before, and now it is only told what was read.
+    heard: bool = false
+    reading: bool = false
+}
+
+@derive(Copy)
+enum FeedMsg { News, Toggle, Close, Pick(u32) }
+
+/// A server that knows the feed says so on every account, on or off.
+fn User.wants_news(u: User) -> bool { u.announce_finishes is .Some && u.notify_finishes == Option<bool>.Some(true) && u.share_progress != Option<bool>.Some(false) }
+
+fn App.open_feed(mut a: App, mut p: dom.Page<Msg>) { a.feed_follows_user(mut p) }
+fn App.feed_follows_user(mut a: App, mut p: dom.Page<Msg>) {
+    let on = if a.user is .Some(u) { u.wants_news() } else { false }
+    if on == a.feed.on { return }
+    p.stop(a.feed.asking)
+    a.feed = Feed { on }
+    a.look_for_news(mut p, 0.0)
+}
+
+fn App.look_for_news(mut a: App, mut p: dom.Page<Msg>, gap: f64) {
+    if !a.feed.on || a.now - a.feed.asked < gap { return }
+    a.feed.asked = a.now
+    p.stop(a.feed.asking)
+    let etag = a.feed.etag.clone()
+    a.feed.asking = a.ask_again(mut p, NEWS, etag, "", .Feed(.News))
+}
+
+fn App.at_feed(mut a: App, mut p: dom.Page<Msg>, m: FeedMsg, h: dom.Heard) {
+    match m {
+        .News => {
+            a.feed.asking = 0
+            let reading = std.mem.replace(mut a.feed.reading, false)
+            // A server from before the feed has none, which is no fault.
+            if h.status == 404 { a.feed.news = Finishes {}; return }
+            if h.status != 200 { return }
+            if read_news(h.text) is .Some(n) { let before: Option<Vec<rules.FinishEvent>> = if a.feed.heard { .Some(a.feed.news.entries.clone()) } else { .None }; a.feed.heard = true; a.feed.news = n.clone(); if a.env.is_native() && !reading { a.tell_news(mut p, before) }; if h.tag.len() > 0 { a.feed.etag = h.tag.clone() } }
+        }
+        .Close => a.feed.open = false
+        .Pick(i) => {
+            if i.to_u64() < a.feed.news.entries.len() {
+                let id = a.feed.news.entries[i.to_u64()].book_id.clone()
+                for k in 0..a.library.books.len() { if a.library.books[k].id == id { a.pick_from_feed(k); break } }
+            }
+            a.feed.open = false
+        }
+        .Toggle => {
+            a.feed.open = !a.feed.open
+            if !a.feed.open || a.feed.news.unseen_count == 0.0 { return }
+            // Opening it is reading it, up to the newest one shown.
+            let .Some(latest) = a.feed.news.latest_id.clone() else { return }
+            p.stop(a.feed.asking)
+            a.feed.reading = true
+            let r = Request { method: "POST", url: "${a.base()}$NEWS/seen", token: a.token(), body: .Some(one("eventId", latest)) }
+            a.feed.asking = p.ask("fetch", r.write(), .Some(.Feed(.News)))
+        }
+    }
+}
+
+priv fn App.pick_from_feed(mut a: App, at: u64) {
+    a.shell.selected = .Some(a.library.books[at].id.clone())
+    a.shell.face = if a.player.book == a.shell.selected { Face.Now } else { Face.Details }
+    a.shell.library_open = false
+}
+
+fn App.draw_feed(a: App, mut v: dom.View<Msg>) {
+    v.el("div", "finish-feed-wrap") { mut v =>
+        a.draw_feed_button(mut v)
+        if a.feed.open { a.panel(mut v, .Feed) }
+    }
+}
+/// The list itself, which comes a little later than its button.
+fn App.draw_finishes(a: App, mut v: dom.View<Msg>) { v.el("div", "finish-feed-panel") { mut v => v.attrs("role=dialog|aria-label=Shared reading"); a.draw_feed_list(mut v) } }
+fn App.draw_feed_button(a: App, mut v: dom.View<Msg>) {
+    let n = a.feed.news.unseen_count
+    v.el("button", "icon-button finish-feed-button") { mut v =>
+        v.attr("aria-label", if n > 0.0 { "Shared reading, ${rules.number(n)} new" } else { "Shared reading" })
+        v.attr("aria-expanded", yes_no(a.feed.open))
+        v.on("click", .Feed(.Toggle))
+        icon(mut v, icon_bell(), 16, true)
+        if n > 0.0 { v.el("span", "finish-feed-badge") { mut v => v.attr("aria-hidden", "true"); v.text(if n > 9.0 { "9+" } else { rules.number(n) }) } }
+    }
+}
+fn App.draw_feed_list(a: App, mut v: dom.View<Msg>) {
+    v.el("header", "") { mut v =>
+        v.words("strong", "", "Shared reading")
+        v.el("button", "icon-button") { mut v => v.attr("aria-label", "Close shared reading"); plain(mut v, .Feed(.Close)); icon(mut v, icon_x(), 14, true) }
+    }
+    if a.feed.news.entries.len() == 0 { v.words("p", "finish-feed-empty", "Nobody has finished a book yet. When someone does, it shows up here.") } else {
+        v.el("ul", "") { mut v =>
+            for i in 0..a.feed.news.entries.len() {
+                let e = a.feed.news.entries[i]
+                v.one_of("li", "", e.id) { mut v =>
+                    v.attr("class", if e.unseen { "unseen" } else { "" })
+                    v.el("button", "") { mut v =>
+                        plain(mut v, .Feed(.Pick(i.to_u32())))
+                        v.words("span", "finish-feed-text", "${e.username} finished ${e.book_title}")
+                        let when = rules.finished_ago(e.finished_at, a.now)
+                        v.words("span", "finish-feed-when", when)
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,7 @@
+/// Blood's own `pkg/jni`, unchanged and under its licence. It is copied because Blood lets only a local package read
+/// raw memory, so its own cannot be used from outside its repository.
+Package {
+    name: "jni"
+    caps: []
+    ffi: Ffi { symbols: ["@indirect"] }
+}

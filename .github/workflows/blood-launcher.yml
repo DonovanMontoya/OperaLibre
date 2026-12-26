@@ -1,0 +1,88 @@
+name: Blood launcher on other systems
+
+# A test only: nothing built here is released.
+on:
+  pull_request:
+    paths:
+      - "apps/launcher-blood/**"
+      - "script/ci/link_blood.py"
+      - "script/test_managed_handoff.py"
+      - ".github/workflows/blood-launcher.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-launcher-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  translate:
+    name: Translate for ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-apple-darwin
+          - x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Fetch Blood 0.0.19
+        run: |
+          mkdir "$RUNNER_TEMP/blood"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood.tar.gz" https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-linux-x86_64.tar.gz
+          echo "1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+          echo "BLOOD_STD_STORE=$RUNNER_TEMP/blood/std-store" >> "$GITHUB_ENV"
+      - working-directory: apps/launcher-blood
+        env:
+          BLOOD_CPU: generic  # For older processors too, as the server.
+        run: |
+          blood --version
+          blood build launcher.main --emit ir --target ${{ matrix.target }} -o "$RUNNER_TEMP/ir"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: launcher-ir-${{ matrix.target }}
+          path: ${{ runner.temp }}/ir
+          retention-days: 3
+
+  use:
+    name: Start, stop and update on ${{ matrix.platform }}
+    needs: translate
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macOS on Intel
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - platform: Windows
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: launcher-ir-${{ matrix.target }}
+          path: ${{ runner.temp }}/ir
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.13"
+      - name: Compile and link
+        run: python script/ci/link_blood.py "$RUNNER_TEMP/ir" "$RUNNER_TEMP/launcher.exe"
+      - name: Use it
+        env:
+          PYTHONUTF8: "1"
+        run: python -W ignore apps/launcher-blood/verify_elsewhere.py "$RUNNER_TEMP/launcher.exe"

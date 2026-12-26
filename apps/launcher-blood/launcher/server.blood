@@ -1,0 +1,213 @@
+/// Starting, watching and stopping the server.
+namespace launcher
+
+pub const TRIAL: str = "OPERALIBRE_UPDATE_TRIAL"
+priv const SECOND: u64 = 1000000000
+priv const LONGEST_START: u64 = 600 * SECOND
+priv const LONGEST_STOP: u64 = 30 * SECOND
+
+@derive(std.Eq, Copy)
+pub enum Readiness { Absent, Starting, Ready, Unavailable }
+
+/// Asks `request` of the server on this machine and reads what comes until it closes, 16 KiB have come or `within`
+/// passed without anything. `.None` when nobody listens. The second value says whether the request went out.
+priv fn ask(address: std.sys.SocketAddr, request: str, to_connect: i64, within: u64) -> Option<(str, bool)> needs { std.sys.Net, std.sys.Clock } {
+    let wait = std.os.Timespec { sec: to_connect / 1000, nsec: to_connect % 1000 * 1000000 }
+    let .Ok(fd) = move (try std.sys.Net.connect(address, .Some(wait))) else { return .None }
+    defer std.sys.Net.close_quiet(move fd)
+    if (try std.sys.Net.send(fd, request)).is_err() { return .Some(("", false)) }
+    if (try std.sys.Net.set_nonblocking(fd, true)).is_err() { return .Some(("", false)) }
+    let got = std.bytes.Bytes.with_capacity(1024)
+    let last = std.sys.Clock.now()
+    let pause: i64 = 1
+    while got.len() < 16384 {
+        match move (try std.sys.Net.recv_upto(fd, mut got, 16384 - got.len())) {
+            .Ok(n) => { if n == 0 { break }; last = std.sys.Clock.now(); pause = 1 },
+            .Err(e) => {
+                if e.kind != std.sys.IoKind.WouldBlock || std.sys.Clock.now() - last >= within { break }
+                std.sys.Clock.sleep(std.time.millis(pause))
+                pause = std.num.min(pause * 2, 20)
+            },
+        }
+    }
+    .Some((std.text.from_utf8_lossy(got.view_of()), true))
+}
+
+pub fn readiness(address: std.sys.SocketAddr) -> Readiness needs { std.sys.Net, std.sys.Clock } {
+    match ask(address, "GET /api/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n", 250, SECOND / 2) { .None => .Absent, .Some(a) => health_in(a.0) }
+}
+
+pub fn health_in(answer: str) -> Readiness {
+    let cut: Option<std.text.Pair> = try std.text.split_once(answer, "\r\n\r\n")
+    let .Some(p) = cut else { return .Starting }
+    let line = p.before.lines()
+    if line.len() == 0 || !line[0].contains(" 200 ") { return .Starting }
+    let body = std.text.join(p.after.split_whitespace(), "")
+    if body.contains("\"catalogueError\":true") { .Unavailable } else if body.contains("\"ready\":true") || !body.contains("\"ready\":") { .Ready } else { .Starting }
+}
+
+// Processes.
+
+priv fn ended_within(pid: u64, most: u64) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let until = std.sys.Clock.now() + most
+    while is_running(pid) { if std.sys.Clock.now() >= until { return false }; std.sys.Clock.sleep(std.time.millis(look_every())) }
+    true
+}
+
+/// Waits for the server that asked for its own update.
+pub fn wait_for_exit(pid: u64, address: std.sys.SocketAddr) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process } fails { Wrong } {
+    let until = std.sys.Clock.now() + 45 * SECOND
+    while std.sys.Clock.now() < until {
+        if !is_running(pid) && readiness(address) == .Absent { return }
+        std.sys.Clock.sleep(std.time.millis(look_every()))
+    }
+    fail wrong("Server process $pid did not stop before the update timeout.")
+}
+
+priv fn write_pid(root: str, pid: str) needs { Host, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let file = "${data_dir(root)}/$SERVER.pid"
+    std.sys.Fs.write_atomic(file, pid)?
+    let _ = set_mode(file, 384)
+}
+
+pub fn stop_server(root: str) needs { Host, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } fails { Wrong } {
+    let file = "${data_dir(root)}/$SERVER.pid"
+    let read: Option<str> = try std.sys.Fs.read_text(file)
+    if read is .None { if !(std.sys.Fs.exists(file) ?? true) { return }; fail wrong("Could not read $file.") }
+    let text = (read ?? "").trim().clone()
+    // 0 and 1 would mean this launcher's own group and the whole machine.
+    let .Some(pid) = whole_number(text, 2147483647) else { fail wrong("The saved server process ID is invalid.") }
+    if pid < 2 { fail wrong("The saved server process ID is invalid.") }
+    if !is_running(pid) { let _ = try std.sys.Fs.remove(file); return }
+    if !runs(pid, "$root/${program(SERVER)}") {
+        let _ = try std.sys.Fs.remove(file)
+        fail wrong("The saved process ID $text no longer belongs to this OperaLibre installation. No process was stopped.")
+    }
+    if (try std.sys.Fs.remove(file)) is .Err(e) { fail wrong("Could not retire $file: ${error_words(e.kind)}") }
+    if signal_server(pid, false) is .Some(why) { if is_running(pid) { let _ = try write_pid(root, text); fail wrong("Could not stop server process $text: $why") } }
+    if ended_within(pid, LONGEST_STOP) { return }
+    append_log(root, "server process $text did not stop within 30 seconds; killing it")
+    let _ = signal_server(pid, true)
+    if ended_within(pid, 5 * SECOND) { return }
+    if !(std.sys.Fs.exists(file) ?? true) { let _ = try write_pid(root, text) }
+    fail wrong("Could not stop server process $text; it is still running after being killed.")
+}
+
+priv fn how_it_ended(e: std.sys.Exit) -> str {
+    match e {
+        .Code { code } => "exit status: $code",
+        .Signal { number } => "signal: $number${match number { 4 => " (SIGILL)", 6 => " (SIGABRT)", 7 => " (SIGBUS)", 9 => " (SIGKILL)", 11 => " (SIGSEGV)", 15 => " (SIGTERM)", _ => "" }}",
+        .Unknown => "unknown",
+    }
+}
+
+/// What one look at a starting server means: `.None` to look again, or whether it is ready.
+priv fn settled(address: std.sys.SocketAddr, open: bool, log: str) -> Option<bool> needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.ProcSys } fails { Wrong } {
+    match readiness(address) {
+        .Ready => { if open { open_browser(address.port().to_u64())? }; .Some(true) },
+        .Unavailable => fail wrong("The server is running, but its library could not be loaded. Open $log for details."),
+        _ => .None,
+    }
+}
+
+/// Starts the server unless it runs already, and waits until its library is loaded. False when that takes more than
+/// ten minutes; the server then goes on by itself.
+pub fn start_server(root: str, open: bool, trial: Option<str>) -> bool needs { Host, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.ProcSys } fails { Wrong } {
+    if (try std.sys.Fs.make_dir_all("$root/audiobooks")) is .Err(e) { fail wrong("Could not create the audiobooks folder: ${error_words(e.kind)}") }
+    let data = data_dir(root)
+    if (try std.sys.Fs.make_dir_all(data)) is .Err(e) { fail wrong("Could not create the data folder: ${error_words(e.kind)}") }
+    if set_mode(data, 448) is .Some(why) { fail wrong("Could not secure $data: $why") }
+    let (address, log) = (server_address(root, server_port(root)), "$data/server.log")
+    let until = std.sys.Clock.now() + LONGEST_START
+    // Somebody else may have started it.
+    while readiness(address) != .Absent {
+        if settled(address, open, log)? is .Some(r) { return r }
+        if std.sys.Clock.now() >= until { return false }
+        std.sys.Clock.sleep(std.time.millis(look_every()))
+    }
+    let file = "$root/${program(SERVER)}"
+    if (try std.sys.Fs.stat(file)).ok() is .Some(s) { if s.kind != std.sys.FileKind.File { fail wrong("${program(SERVER)} is missing. Extract the complete combined package before starting.") } } else { fail wrong("${program(SERVER)} is missing. Extract the complete combined package before starting.") }
+    try { std.sys.Fs.close(move std.sys.Fs.open_mode_os(std.path.OsPath.from_str(log), .Append, 384)?)? } catch { std.sys.IoError { kind, .. } => fail wrong("Could not open $log: ${error_words(kind)}") }
+    let c = std.sys.command(file)
+    c.cwd = root.clone()
+    let env: Vec<str> = [e.clone() for e in std.sys.inherited_env() if !e.starts_with("$TRIAL=")]
+    if trial is .Some(t) { env.push("$TRIAL=$t") }
+    c.env = .Some(env)
+    let started = try std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: log.clone(), append: true }, stderr: .File { path: log.clone(), append: true }, own_group: true, reset_sigpipe: true, detached: true })
+    let child = match move started { .Ok(x) => move x, .Err(e) => fail wrong("Could not launch $file: ${error_words(e.kind)}") }
+    let r = try { watch_start(root, mut child, address, open, log)? }
+    // It outlives this program whatever happened.
+    let_go(move child)
+    match r { .Ok(b) => b, .Err(e) => fail wrong(e.why) }
+}
+
+priv fn watch_start(root: str, mut child: std.sys.IoChild, address: std.sys.SocketAddr, open: bool, log: str) -> bool needs { Host, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.ProcSys } fails { Wrong } {
+    try { write_pid(root, "${child.pid()}")? } catch { std.sys.IoError { kind, .. } => fail wrong("Could not save the server process ID: ${error_words(kind)}") }
+    let until = std.sys.Clock.now() + LONGEST_START
+    loop {
+        if settled(address, open, log)? is .Some(r) { return r }
+        match (try child.try_wait()) {
+            .Ok(.Some(e)) => fail wrong("The server exited during startup (${how_it_ended(e)}). Open $log for details."),
+            .Ok(.None) => (),
+            .Err(e) => fail wrong("Could not check on the server process: ${error_words(e.kind)}"),
+        }
+        if std.sys.Clock.now() >= until { append_log(root, "the server is still starting after the launcher's wait; leaving it running"); return false }
+        std.sys.Clock.sleep(std.time.millis(look_every()))
+    }
+}
+
+/// Becomes the server, for systemd, once no update is under way and no other copy runs.
+pub fn start_supervised(root: str) needs { Host, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.ProcSys } fails { Wrong } {
+    if !std.os.linux() { fail wrong("--service-start is supported only on Linux.") }
+    let lock = update_lock(root)?
+    defer std.sys.close_quiet(move lock)
+    stop_server(root)?
+    try { write_pid(root, "${std.sys.Process.pid()}")? } catch { std.sys.IoError { kind, .. } => fail wrong("Could not save the supervised PID: ${error_words(kind)}") }
+    let file = "$root/${program(SERVER)}"
+    try { std.sys.exec_replace(file, [file.clone()], std.sys.EnvMap.from_entries_in(std.sys.EnvCase.host(), std.sys.Env.vars_bytes())?)? } catch {
+        std.os.Errno { code } => fail wrong("Could not start the supervised server: ${error_words(std.sys.io_of(code, "").kind)}"),
+        _ => fail wrong("Could not start the supervised server: its environment is damaged"),
+    }
+}
+
+/// Held for a whole update, so that nothing is started or stopped in the middle of one.
+pub fn update_lock(root: str) -> std.os.Fd needs { Host, std.sys.Fs, std.sys.Env } fails { Wrong } {
+    let data = data_dir(root)
+    try {
+        std.sys.Fs.make_dir_all(data)?
+        let _ = set_mode(data, 448)
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$data/update.lock"), .ReadWriteCreate, 384)?
+        errdefer std.sys.close_quiet(move fd)
+        std.sys.Fs.lock(fd, .Exclusive)?
+        fd
+    } catch { std.sys.IoError { kind, .. } => fail wrong("Could not lock the update handoff: ${error_words(kind)}") }
+}
+
+// The trial.
+
+@derive(std.Eq)
+pub enum Commit { Kept, Unsupported, Refused(str), Unanswered(str) }
+
+/// Any complete status line is the new server's decision. Without one the commit may or may not have counted.
+pub fn commit_in(answer: str) -> Commit {
+    let cut: Option<std.text.Pair> = try std.text.split_once(answer, "\r\n")
+    let nothing = "The new server closed the connection without answering the commit."
+    let .Some(p) = cut else { return .Unanswered(nothing) }
+    let words = p.before.split_whitespace()
+    if words.len() < 2 || !words[0].starts_with("HTTP/") || words[1].len() != 3 || whole_number(words[1].clone(), 999) is .None { return .Unanswered(nothing) }
+    if words[1] == "204" { .Kept } else if words[1] == "404" { .Unsupported } else { .Refused("The new server refused the commit (${words[1]}).") }
+}
+
+/// Says that the new version stays. Saying it twice does no harm, so it is said again until there is an answer.
+pub fn commit_trial(address: std.sys.SocketAddr, token: str) -> Commit needs { std.sys.Net, std.sys.Clock } {
+    let tried: u64 = 0
+    loop {
+        tried += 1
+        let c = match ask(address, "POST /api/update-trial/commit HTTP/1.1\r\nHost: localhost\r\nX-OperaLibre-Update-Trial: $token\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", 5000, 60 * SECOND) {
+            .None => Commit.Unanswered("Could not reach the new server to commit it"),
+            .Some(a) => if a.1 { commit_in(a.0) } else { Commit.Unanswered("Could not commit the new server") },
+        }
+        if !(c is .Unanswered(_)) || tried >= 5 { return c }
+        std.sys.Clock.sleep(std.time.seconds(1))
+    }
+}

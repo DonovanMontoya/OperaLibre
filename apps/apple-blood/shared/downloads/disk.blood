@@ -1,0 +1,108 @@
+/// What lies on disk while a file is being fetched: the part so far, and the server's mark for those bytes.
+namespace downloads
+
+pub const MOST: u64 = 26843545600
+/// Room that is always left for the rest of the phone.
+pub const RESERVE: u64 = 268435456
+
+pub struct Refused { pub why: str }
+priv fn refused(why: str) -> Refused { Refused { why: why.clone() } }
+
+/// Where a file really is, with links followed as far as the path exists.
+priv fn real(path: str) -> str needs { std.sys.Fs } fails { Refused } {
+    if !path.starts_with("/") { fail refused("The download destination is not valid.") }
+    let rest = ""
+    let at = path.clone()
+    while true {
+        for part in at.split("/") { if part == ".." { fail refused("The download destination is outside app storage.") } }
+        let got: Option<str> = try std.sys.Fs.resolve(at)
+        if got is .Some(r) { return "$r$rest" }
+        // Something is there that leads nowhere: a link, which must not decide where a file goes.
+        if (try std.sys.Fs.lstat(at)) is .Ok(_) { fail refused("The download destination is outside app storage.") }
+        let cut = at.len()
+        while cut > 0 && at.byte(cut - 1) != '/' { cut -= 1 }
+        if cut <= 1 { return "$at$rest" }
+        rest = "/${at[cut..]}$rest"
+        at = at[..cut - 1].clone()
+    }
+    path.clone()
+}
+
+/// The path a job names, which may be a `file:` address, if it lies in the app's own folders.
+pub fn destination(p: Places, raw: str) -> str needs { std.sys.Fs } fails { Refused } {
+    let path = raw.clone()
+    if raw.starts_with("file:") {
+        let rest = if raw.starts_with("file:///") { raw[7..].clone() } else { raw[5..].clone() }
+        let plain = decoded(rest)
+        let .Some(d) = plain else { fail refused("The download destination is not valid.") }
+        path = d.clone()
+    }
+    for i in 0..path.len() { if path.byte(i) == 0 { fail refused("The download destination is not valid.") } }
+    let whole = real(path)?
+    for root in [p.files.clone(), p.cache.clone()] {
+        let r = try { std.sys.Fs.resolve(root)? } catch { std.sys.IoError { .. } => continue }
+        if whole.starts_with("$r/") && whole.len() > r.len() + 1 { return whole }
+    }
+    fail refused("The download destination is outside app storage.")
+}
+
+pub fn part_of(dest: str, attempt: str) -> str { if attempt.len() == 0 { "$dest.part" } else { "$dest.part.$attempt" } }
+priv fn mark_of(part: str) -> str { "$part.etag" }
+
+/// How long a plain file is; nothing for anything else.
+pub fn length(path: str) -> Option<u64> needs { std.sys.Fs } {
+    let st: Option<std.sys.Stat> = try std.sys.Fs.lstat(path)
+    if st is .Some(s) { if s.kind == std.sys.FileKind.File { return .Some(s.len) } }
+    .None
+}
+
+/// Whether a finished file is there and still as long as it was.
+pub fn usable(path: str, expected: Option<i64>) -> bool needs { std.sys.Fs } {
+    let .Some(n) = length(path) else { return false }
+    let want = expected ?? -1
+    n > 0 && (want < 0 || want.to_u64() == n)
+}
+
+pub fn drop_file(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(path) }
+pub fn drop_part(part: str) needs { std.sys.Fs } { drop_file(part); drop_file(mark_of(part)) }
+
+/// Only a strong mark says that the bytes are the very same.
+pub fn strong(value: str) -> Option<str> {
+    let v = value.trim()
+    if v.len() < 2 || !v.starts_with("\"") || !v.ends_with("\"") || v.len() > 512 { return .None }
+    for i in 0..v.len() { let b = v.byte(i); if b < 32 || b == 127 { return .None } }
+    .Some(v)
+}
+
+pub fn read_mark(part: str) -> Option<str> needs { std.sys.Fs } {
+    if (length(mark_of(part)) ?? 513) > 512 { return .None }
+    let text: Option<str> = try std.sys.Fs.read_text(mark_of(part))
+    if text is .Some(t) { strong(t) } else { .None }
+}
+
+pub fn write_mark(part: str, value: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.write_text(mark_of(part), value.trim())? }
+
+/// Where a partial answer starts and how long the whole file is, from `Content-Range`.
+pub fn range_of(header: str) -> Option<(u64, u64, Option<u64>)> {
+    let h = std.text.ascii_lower_str(header.trim())
+    if !h.starts_with("bytes ") { return .None }
+    let slash = std.text.find_byte_in(h, 6, h.len(), '/')
+    let dash = std.text.find_byte_in(h, 6, slash, '-')
+    if slash == h.len() || dash == slash { return .None }
+    let .Some(from) = plain_number(h[6..dash].clone()) else { return .None }
+    let .Some(last) = plain_number(h[dash + 1..slash].clone()) else { return .None }
+    if last < from { return .None }
+    let total = h[slash + 1..].clone()
+    if total == "*" { return .Some((from, last, .None)) }
+    let .Some(n) = plain_number(total) else { return .None }
+    if last >= n { return .None }
+    .Some((from, last, .Some(n)))
+}
+
+/// All parts of one book share one limit, also those that were there before a restart.
+pub fn kept_bytes(paths: Vec<str>, most: u64) -> Option<u64> needs { std.sys.Fs } {
+    let total: u64 = 0
+    for p in paths { let n = length(p) ?? 0; if n > most - total { return .None }; total += n }
+    .Some(total)
+}
+pub fn fits(kept: u64, coming: u64, most: u64) -> bool { kept <= most && coming <= most - kept }

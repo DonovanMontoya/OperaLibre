@@ -1,0 +1,129 @@
+/// Decides what belongs to which part. A part is named by its gates, the only functions of it that others may call. All
+/// that is reached through them and by nobody else goes with them. What several parts need stands in the one that all of
+/// them wait for, if there is one, and otherwise loads at once.
+namespace split
+
+struct Part {
+    name: str
+    /// Those that are there before it, by their places in the list.
+    after: Vec<u64> = []
+    gates: Vec<str>
+}
+
+/// 0 is nobody, 1 the program that loads at once, and from 2 on the parts.
+const NOBODY: u8 = 0
+const FIRST: u8 = 1
+
+struct Shares {
+    /// Whose each function is, and each symbol that is data.
+    functions: Vec<u8>
+    data: Vec<u8>
+    /// Functions called by another share than their own.
+    gates: Vec<bool>
+}
+
+/// "NAME: functions" or "NAME after NAME...: functions", a line each; # begins a remark. One without functions holds what
+/// the others share, and they all come after it.
+fn read_parts(text: str) -> Vec<Part> fails { Unfit } {
+    let out: Vec<Part> = []
+    for line in text.split("\n") {
+        if line.len() == 0 || line.starts_with("#") { continue }
+        let halves = line.split(":")
+        if halves.len() != 2 { fail Unfit { why: "no name before a colon: $line" } }
+        let head = [w.clone() for w in halves[0].split(" ") if w.len() > 0]
+        let gates = [w.clone() for w in halves[1].split(" ") if w.len() > 0]
+        if head.len() == 0 || (head.len() > 1 && head[1] != "after") { fail Unfit { why: "no name before a colon: $line" } }
+        let after = [i for i in 0..out.len() if out[i].gates.len() == 0]
+        for w in 2..head.len() {
+            let at = for i in 0..out.len() { if out[i].name == head[w] { break i } } else { fail Unfit { why: "${head[0]} comes after ${head[w]}, which is not known yet" } }
+            // Whoever waits for a part waits for all that it waits for.
+            for k in out[at].after { if !after.contains(k) { after.push(k) } }
+            if !after.contains(at) { after.push(at) }
+        }
+        out.push(Part { name: head[0].clone(), after, gates })
+    }
+    out
+}
+
+/// A function's name as it is written, or "" for one the compiler made or another package has.
+fn plain_name(symbol: str) -> str {
+    let from = if symbol.starts_with("blood$$app_app.") { 14u64 } else if symbol.starts_with("blood$$priv.") { 11 } else { return "" }
+    let end = from
+    while end < symbol.len() && symbol.byte(end) != '$' { end += 1 }
+    // A long number tells private functions and variants apart.
+    let k = end
+    while k > from && ((symbol.byte(k - 1) >= '0' && symbol.byte(k - 1) <= '9') || (symbol.byte(k - 1) >= 'a' && symbol.byte(k - 1) <= 'f')) { k -= 1 }
+    if end - k >= 20 && k > from + 1 { end = k - 1 }
+    symbol[from..end].clone()
+}
+
+/// Whether this byte of the file belongs to that piece of data.
+priv fn Program.holds(p: Program, s: Symbol, at: u64) -> bool { let from = p.data[s.index].from + s.offset; at >= from && at < from + s.size }
+
+/// The function that a byte of the code is in.
+fn Program.body_at(p: Program, at: u64) -> u64 {
+    let (low, high) = (0u64, p.bodies.len())
+    while low + 1 < high { let mid = (low + high) / 2; if p.bodies[mid].from <= at { low = mid } else { high = mid } }
+    low
+}
+
+/// The share that is there for all of `who`, a bit for each part, and is as late as can be.
+priv fn home_of(parts: Vec<Part>, who: u32) -> u8 {
+    let (best, depth) = (FIRST, 0u64)
+    for i in 0..parts.len() {
+        let all = for k in 0..parts.len() { if who & (1u32 << k.to_u32()) != 0 && k != i && !parts[k].after.contains(i) { break false } } else { true }
+        if all && parts[i].after.len() + 1 > depth { best = i.to_u8() + 2; depth = parts[i].after.len() + 1 }
+    }
+    best
+}
+
+fn Program.share(p: Program, parts: Vec<Part>) -> Shares fails { Unfit } {
+    let n = p.functions.len()
+    if parts.len() > 30 { fail Unfit { why: "there are too many parts" } }
+    let home: Vec<u8> = [NOBODY for _ in 0..n]
+    // The compiler takes pieces out of a function and names them after it, with a long number. The function itself has none,
+    // unless it is there in variants only.
+    let named: Vec<(str, u64, bool)> = []
+    for s in p.symbols { if s.kind == 0 && s.here { let name = plain_name(s.name); if name.len() > 0 { named.push((name.clone(), s.index, s.name.contains(".$name$$"))) } } }
+    for i in 0..parts.len() { for g in parts[i].gates {
+        let whole: Vec<u64> = []
+        let pieces: Vec<u64> = []
+        for x in named { if x.0 == g { if x.2 { whole.push(x.1) } else { pieces.push(x.1) } } }
+        let it = if whole.len() > 0 { whole } else { pieces }
+        if it.len() != 1 { fail Unfit { why: "$g, by which ${parts[i].name} is entered, is in the program ${it.len()} times" } }
+        home[p.same[it[0]]] = i.to_u8() + 2
+    } }
+    // Whom each function needs: functions by number, and after them data by symbol.
+    let all = n + p.symbols.len()
+    let needs: Vec<Vec<u64>> = [[] for _ in 0..all]
+    for r in p.refs {
+        let from = p.body_at(r.at)
+        match r.kind { 0 | 1 => needs[from].push(p.same[p.symbols[r.symbol].index]), 3 | 4 => needs[from].push(n + r.symbol), _ => () }
+    }
+    for r in p.pointers {
+        let found = false
+        for i in 0..p.symbols.len() { if p.symbols[i].kind == 1 && p.symbols[i].here && p.holds(p.symbols[i], r.at) { needs[n + i].push(n + r.symbol); found = true } }
+        if !found { fail Unfit { why: "nobody knows whose the data is that points to ${p.symbols[r.symbol].name}" } }
+    }
+    // Who reaches what, a bit for each share and none for the gates of others. The first share is reached from outside.
+    let users: Vec<u32> = [0 for _ in 0..all]
+    for k in 0..parts.len() + 1 {
+        let (me, bit) = (k.to_u8() + 1, 1u32 << k.to_u32())
+        let left: Vec<u64> = if k == 0 { [p.same[e.index] for e in p.exports if e.kind == 0] } else { [f for f in 0..n if home[f] == me] }
+        while left.len() > 0 {
+            let x = left[left.len() - 1]
+            let _ = try left.pop()
+            if users[x] & bit != 0 { continue }
+            users[x] = users[x] | bit
+            for y in needs[x] { if !(y < n && home[y] > FIRST && home[y] != me) { left.push(y) } }
+        }
+    }
+    let owner: Vec<u8> = [if u == 0 { NOBODY } else if u & 1 != 0 { FIRST } else { home_of(parts, u >> 1) } for u in users]
+    let out = Shares { functions: [owner[i] for i in 0..n], data: [owner[i] for i in n..all], gates: [false for _ in 0..n] }
+    for r in p.refs { if r.kind == FUNCTION {
+        let to = p.same[p.symbols[r.symbol].index]
+        let me = out.functions[p.body_at(r.at)]
+        if me != NOBODY && out.functions[to] != FIRST && out.functions[to] != me { out.gates[to] = true }
+    } }
+    out
+}

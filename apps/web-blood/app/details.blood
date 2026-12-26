@@ -1,0 +1,482 @@
+/// A book's own page: what it is, what can be done with it and its chapters. And the page when nothing is playing.
+namespace app
+
+const LONG_TEXT: u64 = 260
+
+struct Details {
+    /// Where the selected book is among all, worked out after everything that happens.
+    at: Option<u64> = .None
+    /// The book the rest here is about.
+    of: str = ""
+    seen: bool = false
+    /// The book was loaded again, so what was worked out about it may be old.
+    stale: bool = false
+    /// Its description without markup, and the date as people here write it.
+    text: str = ""
+    published: str = ""
+    segments: Vec<rules.Segment> = []
+    whole_text: bool = false
+    narrators_overflow: bool = false
+    all_narrators: bool = false
+    chapters_open: bool = false
+    clips_tab: bool = false
+    /// The menu of a narrow window.
+    more: bool = false
+    above: bool = false
+    menu_style: str = ""
+    watches: Vec<u32> = []
+}
+
+@derive(Copy)
+enum DetailsMsg { Published, WholeText, Narrators, AllNarrators, Chapters, More, CloseMore, MoreEscape, MorePick, Place, Placed, Tab(bool), TabKey(bool) }
+
+/// Follows the selected book: another one starts its page afresh.
+fn App.settle_details(mut a: App, mut p: dom.Page<Msg>) {
+    a.details.at = a.selected_at()
+    let .Some(i) = a.details.at else { a.close_more(mut p); a.details.of = ""; return }
+    if !a.details.stale && a.library.books[i].id == a.details.of && a.details.seen == (a.shell.face != Face.Now || a.now_playing()) { return }
+    a.details.stale = false
+    let same = a.library.books[i].id == a.details.of
+    a.details.seen = a.shell.face != Face.Now || a.now_playing()
+    if !same {
+        a.close_more(mut p)
+        a.details = Details { at: .Some(i), of: a.library.books[i].id.clone(), seen: a.details.seen, chapters_open: a.details.chapters_open }
+    }
+    if !a.details.seen { return }
+    let b = a.library.books[i]
+    a.details.text = b.shown_description() ?? ""
+    a.details.segments = rules.chapter_segments(b.chapters, b.duration_seconds ?? b.length_of_tracks())
+    let date = rules.trim(b.published_date ?? "").to_owned()
+    a.details.published = rules.shown_date(b.published_date) ?? ""
+    // That is how English has it; the browser knows how people here do.
+    let day = if a.details.published != date { rules.parse_date(date[0u64..10], 0.0) } else { rules.NAN }
+    if day.is_finite() { let _ = p.ask("date", "{\"ms\":${rules.number(day)},\"dateStyle\":\"medium\",\"timeZone\":\"UTC\"}", .Some(.Details(.Published))) }
+}
+
+fn App.close_more(mut a: App, mut p: dom.Page<Msg>) { for w in a.details.watches { p.stop(w) }; a.details.watches = []; a.details.more = false }
+
+fn App.at_details(mut a: App, mut p: dom.Page<Msg>, m: DetailsMsg, h: dom.Heard) {
+    match m {
+        .Published => if h.text.len() > 0 { a.details.published = h.text.clone() }
+        .WholeText => a.details.whole_text = !a.details.whole_text
+        .Narrators => if h.w > 0.0 { a.details.narrators_overflow = h.y > h.h + 1.0; if !a.details.narrators_overflow { a.details.all_narrators = false } }
+        .AllNarrators => a.details.all_narrators = !a.details.all_narrators
+        .Chapters => a.details.chapters_open = !a.details.chapters_open
+        .Tab(clips) => { a.details.clips_tab = clips; if !clips { a.details.chapters_open = true } }
+        .TabKey(clips) => {
+            let to = match h.text { "Home" => false, "End" => true, _ => !clips }
+            a.details.clips_tab = to
+            if !to { a.details.chapters_open = true }
+            let _ = p.ask("focus", "{\"on\":\"#_r_c_-${if to { "clips" } else { "chapters" }}\",\"move\":true}", .None)
+        }
+        .More => {
+            if a.details.more { a.close_more(mut p); return }
+            a.details.more = true
+            for e in ["pointerdown", "focusin"] { a.details.watches.push(p.watch("window", "{\"event\":\"$e\",\"on\":\"document\",\"outside\":\".book-detail-actions,.book-action-menu\"}", .Details(.CloseMore))) }
+            a.details.watches.push(p.watch("window", "{\"event\":\"keydown=Escape\",\"on\":\"document\"}", .Details(.MoreEscape)))
+            a.details.watches.push(p.watch("window", "{\"event\":\"resize\"}", .Details(.Place)))
+            a.details.watches.push(p.watch("window", "{\"event\":\"scroll.capture\"}", .Details(.Place)))
+            a.measure_more(mut p)
+        }
+        .CloseMore | .MorePick => a.close_more(mut p)
+        .MoreEscape => { a.close_more(mut p); let _ = p.ask("focus", "{\"on\":\".book-action-more\",\"move\":true}", .None) }
+        .Place => a.measure_more(mut p)
+        // The menu goes where there is more room, and is no higher than that.
+        .Placed => {
+            let n = h.text.split(" ")
+            if h.status != 1 || n.len() < 6 { return }
+            let (top, high, full, window) = (rules.to_number(n[1]), rules.to_number(n[3]), rules.to_number(n[4]), rules.to_number(n[5]))
+            let below = window - (top + high)
+            a.details.above = full + 8.0 > below && top > below
+            a.details.menu_style = "max-height: ${rules.number(rules.most(48.0, (if a.details.above { top } else { below }) - 16.0))}px;"
+            // In a wide window it floats beside its button, at the end of the page.
+            if !a.shell.phone && n.len() > 8 {
+                let (right, wide, tall, all) = (rules.to_number(n[0]) + rules.to_number(n[2]), rules.to_number(n[6]), rules.to_number(n[7]), rules.to_number(n[8]))
+                a.details.menu_style.push(" left: ${rules.number(rules.most(16.0, rules.least(all - wide - 16.0, right - wide)))}px; top: ${rules.number(if a.details.above { top - tall - 8.0 } else { top + high + 8.0 })}px;")
+            }
+        }
+    }
+}
+priv fn App.measure_more(a: App, mut p: dom.Page<Msg>) {
+    if a.env.is_native() { let _ = p.ask("phone", "{\"do\":\"room\",\"on\":\".book-action-rail\",\"full\":\".book-action-menu\"}", .Some(.Details(.Placed))); return }
+    let _ = p.ask("measure", "{\"on\":\".book-action-rail, .book-action-more\",\"full\":\".book-action-menu\"}", .Some(.Details(.Placed)))
+}
+
+fn App.draw_player_pane(a: App, mut v: dom.View<Msg>) {
+    let face = match a.shell.face { .Now => "now", .Details => "details", .Chapters => "chapters" }
+    let over = a.shelf_book_open()
+    v.el("section", "player-pane native-player-view-$face ${if a.now_playing() && a.viewing_playing() { "has-native-player" } else { "" }} fit-playback") { mut v =>
+        if over && a.details.at is .Some(i) { v.attrs("role=dialog|aria-modal=true"); v.attr("aria-label", a.library.books[i].title) }
+        v.el("button", "library-open-btn") { mut v => v.attr("aria-label", "Open library"); plain(mut v, .Shell(.OpenLibrary)); icon(mut v, icon_library(), 16, true); v.words("span", "", "Library") }
+        let shows = a.shell.face != Face.Now || a.now_playing()
+        if shows && a.details.at is .Some { if a.has(.Soon) { a.draw_soon(mut v, .Page) } } else { a.draw_empty_player(mut v) }
+    }
+}
+
+/// Nothing is playing: the books last listened to, or a word on where to begin.
+fn App.draw_empty_player(a: App, mut v: dom.View<Msg>) {
+    v.el("div", "empty-player") { mut v =>
+        glyph(mut v, icon_headphones(), 48, "1.25", "")
+        if a.library.books.len() > 0 {
+            v.el("h2", "") { mut v => v.text("Nothing "); v.words("em", "", "playing") }
+            if a.queue.recent.len() == 0 { v.words("p", "", "Choose a book from your shelf to begin listening.") } else {
+                v.words("p", "", "Pick up where you left off.")
+                v.el("div", "empty-player-books") { mut v => for at in a.queue.recent { a.draw_recent(mut v, at) } }
+            }
+            v.el("button", "empty-player-browse") { mut v => plain(mut v, .Shell(.OpenLibrary)); icon(mut v, icon_library(), 15, true); v.words("span", "", "Browse the library") }
+        } else if a.library.loading { v.el("p", "") { mut v => v.attr("role", "status"); v.text("Loading library…") } } else if a.library.error.len() > 0 { v.el("p", "") { mut v => v.attr("role", "status"); v.text(a.library.error) } } else {
+            v.el("h2", "") { mut v => v.text("An empty "); v.words("em", "", "shelf") }
+            v.words("p", "", if a.is_local() { "Choose audiobook files from this device to start listening." } else { "Add audiobook files to your server’s library folder, then refresh the library." })
+        }
+    }
+}
+
+fn App.draw_recent(a: App, mut v: dom.View<Msg>, at: u64) {
+    let b = a.library.books[at]
+    v.one_of("button", "empty-player-book", b.id) { mut v =>
+        plain(mut v, .Queue(.Continue(at.to_u32())))
+        a.cover(mut v, at, true)
+        v.el("span", "empty-player-book-copy") { mut v =>
+            v.words("strong", "", b.title)
+            if (b.author ?? "").len() > 0 { v.words("em", "", b.author ?? "") }
+            if b.progress is .Some(g) { if g.percent_complete is .Some(x) { v.words("small", "", "${rules.number(rules.round(x))}% listened") } }
+        }
+    }
+}
+
+/// An action: a round button with a word below it in a narrow window, a labelled chip in a wide one.
+fn action_face(mut v: dom.View<Msg>, small: bool, i: Icon, short: str, long: str) {
+    if small { v.el("span", "book-action-dot") { mut v => icon(mut v, i, 20, true) }; v.words("span", "book-action-label", short) } else { icon(mut v, i, 13, true); v.words("span", "", long) }
+}
+
+priv fn gift_action(mut v: dom.View<Msg>) { v.el("button", "book-action-item") { mut v => plain(mut v, .Gift(.Open)); v.attr("aria-haspopup", "dialog"); icon(mut v, icon_gift(), 18, true); v.words("span", "", "Gift this book") } }
+
+priv fn App.read_action(a: App, mut v: dom.View<Msg>, b: rules.Book, small: bool) {
+    let text = b.reading_file is .Some
+    if text || has_extras(b) {
+        let open = a.reading.open
+        let word = if open { "Close" } else { "Open" }
+        v.el("button", "${if small { "book-action" } else { "download-btn" }} book-action-read ${if open { "active" } else { "" }}") { mut v =>
+            v.attr("aria-pressed", yes_no(open)); v.attr("aria-label", "$word ${if text { "read along" } else { "extras" }} for ${b.title}"); v.attr("title", if text { "$word ebook reader" } else { "$word extras" })
+            plain(mut v, .Reader(.Toggle)); a.ahead(mut v, .Reader)
+            if text { action_face(mut v, small, icon_book_open(), "Read along", "Read along") } else { action_face(mut v, small, icon_images(), "Extras", "Extras") }
+        }
+    } else if small { v.el("span", "book-action book-action-read is-unavailable") { mut v => action_face(mut v, true, icon_book_open(), "No ebook", "") } }
+}
+priv fn App.keep_action(a: App, mut v: dom.View<Msg>, b: rules.Book, small: bool) {
+    if a.env.is_native() && !a.is_demo() { if a.details.at is .Some(i) { a.draw_phone(mut v, .Keep(i.to_u32())) }; return }
+    if a.is_demo() { v.el("span", "${if small { "book-action" } else { "download-btn" }} book-action-storage active device-status") { mut v => v.attrs("aria-label=Included with the on-device demo|title=Included with the on-device demo"); action_face(mut v, small, if small { icon_check() } else { icon_circle_check() }, "On device", "On device") }; return }
+    v.el("a", "${if small { "book-action" } else { "download-btn" }} book-action-storage") { mut v =>
+        let to = a.media_url("/api/books/${rules.percent(b.id)}/download")
+        v.attr("href", to); v.attr("download", ""); v.attr("aria-label", "Download ${b.title} as zip"); v.attr("title", "Download book as ZIP")
+        action_face(mut v, small, icon_download(), "Download", "Download ZIP")
+    }
+}
+priv fn App.edit_action(a: App, mut v: dom.View<Msg>, b: rules.Book, small: bool) {
+    if a.is_admin() && b.source != "device" {
+        v.el("button", "${if small { "book-action" } else { "download-btn" }} book-action-edit") { mut v => v.attr("aria-label", "Edit info for ${b.title}"); v.attr("title", "Edit book info"); plain(mut v, .Later(.EditBook)); a.ahead(mut v, .Office); action_face(mut v, small, icon_pencil(), "Edit", "Edit info") }
+    } else if small { v.el("span", "book-action book-action-edit is-unavailable") { mut v => v.attr("title", "Editing is not available for this book"); action_face(mut v, true, icon_pencil(), "Edit", "") } }
+}
+priv fn menu_action(mut v: dom.View<Msg>, class: str, small: bool, i: Icon, words: str, label: str, title: str, m: Later) {
+    v.el("button", "${if small { "book-action-item" } else { "download-btn" }}$class") { mut v =>
+        if label.len() > 0 { v.attr("aria-label", label); v.attr("title", title) }
+        plain(mut v, .Later(m))
+        icon(mut v, i, if small { 20 } else { 13 }, true)
+        v.words("span", "", words)
+    }
+}
+priv fn App.finish_action(a: App, mut v: dom.View<Msg>, b: rules.Book, small: bool) {
+    let done = b.reading_status() == rules.ReadingStatus.Finished
+    v.el("button", "${if small { "book-action-item" } else { "download-btn" }} book-action-completion ${if done { "active" } else { "" }}") { mut v =>
+        let busy = a.player.done.busy == b.id
+        v.flag("disabled", busy); v.attr("aria-pressed", yes_no(done)); v.attr("aria-label", "Mark ${b.title} ${if done { "unfinished" } else { "finished" }}"); v.attr("title", if done { "Mark unfinished" } else { "Mark finished" })
+        plain(mut v, .Later(.Finish))
+        if busy { glyph(mut v, icon_loader_circle(), if small { 20 } else { 13 }, "2", "spin-icon") } else { icon(mut v, icon_circle_check(), if small { 20 } else { 13 }, true) }
+        v.words("span", "", if done { "Mark unfinished" } else { "Mark finished" })
+    }
+}
+priv fn App.unplay_action(_a: App, mut v: dom.View<Msg>, b: rules.Book, small: bool) {
+    if b.progress is .Some(g) { if g.status != "notStarted" { menu_action(mut v, " book-action-reset", small, icon_rotate_ccw(), "Mark unplayed", "Mark ${b.title} as unplayed and reset listening progress", "Mark unplayed and reset listening progress", .Unplay); return } }
+    v.skip()
+}
+priv fn App.epub_action(a: App, mut v: dom.View<Msg>, b: rules.Book, small: bool) {
+    let has = if b.reading_file is .Some(f) { f.extension == "epub" } else { false }
+    if (a.is_admin() || b.source == "device") && !has { menu_action(mut v, " book-action-epub", small, icon_book_open(), "Add EPUB", "Add matching EPUB for ${b.title}", "Add a matching EPUB", .AddEbook) } else { v.skip() }
+}
+priv fn App.kobo_action(_a: App, mut v: dom.View<Msg>, b: rules.Book, small: bool) {
+    let epub = if b.reading_file is .Some(f) { f.extension == "epub" } else { false }
+    let ready = if b.sync_file is .Some(s) { (s.readalong_export_url ?? "").len() > 0 } else { false }
+    if epub && ready { menu_action(mut v, "", small, icon_usb(), "Send to Kobo", "", "", .SendToKobo) }
+}
+
+priv fn App.draw_actions(a: App, mut v: dom.View<Msg>, b: rules.Book) {
+    let small = a.shell.phone
+    v.el("div", "heading-actions book-detail-actions ${if small { "is-compact" } else { "" }}") { mut v =>
+        if !small {
+            a.edit_action(mut v, b, false); a.epub_action(mut v, b, false); a.finish_action(mut v, b, false); a.unplay_action(mut v, b, false); a.read_action(mut v, b, false); a.keep_action(mut v, b, false); a.kobo_action(mut v, b, false)
+            if a.menu.gifts && b.source != "device" { v.el("div", "book-action-overflow") { mut v =>
+                v.el("button", "download-btn book-action-more") { mut v => v.attr("aria-label", "More book actions"); v.attr("aria-expanded", yes_no(a.details.more)); v.attr("aria-controls", "_r_m_"); plain(mut v, .Details(.More)); icon(mut v, icon_ellipsis(), 13, true); v.text(" More") }
+                v.el("div", "book-action-menu is-desktop ${if a.details.more { "is-open" } else { "" }}") { mut v =>
+                    v.beside(); v.attrs("id=_r_m_|role=group|aria-label=Book actions"); if a.details.menu_style.len() > 0 { v.attr("style", a.details.menu_style) }
+                    v.on("click", .Details(.MorePick)); gift_action(mut v)
+                }
+            } } else { v.skip() }
+            a.draw_errors(mut v, b)
+            return
+        }
+        v.el("div", "book-action-bar") { mut v =>
+            v.el("div", "book-action-rail") { mut v =>
+                a.read_action(mut v, b, true); a.keep_action(mut v, b, true); a.edit_action(mut v, b, true)
+                v.el("button", "book-action book-action-more") { mut v =>
+                    v.attr("aria-label", "More book actions"); v.attr("aria-expanded", yes_no(a.details.more)); v.attr("aria-controls", "_r_m_")
+                    plain(mut v, .Details(.More))
+                    action_face(mut v, true, icon_ellipsis(), "More", "")
+                }
+            }
+            v.el("div", "book-action-menu ${if a.details.more { "is-open" } else { "" }} ${if a.details.above { "opens-up" } else { "" }}") { mut v =>
+                v.attrs("id=_r_m_|role=group|aria-label=Book actions")
+                if a.details.menu_style.len() > 0 { v.attr("style", a.details.menu_style) }
+                v.on("click", .Details(.MorePick))
+                if a.menu.gifts && b.source != "device" { gift_action(mut v) } else { v.skip() }
+                a.kobo_action(mut v, b, true); a.finish_action(mut v, b, true); a.unplay_action(mut v, b, true); a.epub_action(mut v, b, true)
+            }
+        }
+        a.draw_errors(mut v, b)
+    }
+}
+
+/// What went wrong with the sound, or with marking this book.
+priv fn App.draw_errors(a: App, mut v: dom.View<Msg>, b: rules.Book) {
+    if a.player.error.len() > 0 { v.words("span", "download-status", a.player.error) }
+    if a.player.done.error.len() > 0 && a.player.done.error_of == b.id { v.el("span", "download-status") { mut v => v.attr("role", "alert"); v.text(a.player.done.error) } }
+}
+
+priv fn fact(mut v: dom.View<Msg>, name: str, value: str) {
+    v.el("div", "") { mut v => v.words("dt", "", name); v.el("dd", "") { mut v => if value.len() > 0 { v.attr("title", value) }; v.text(if value.len() > 0 { value.clone() } else { "—" }) } }
+}
+
+priv fn begin_words(b: rules.Book) -> str { match b.reading_status() { .InProgress => "Resume this book", .Finished => "Read it again", _ => "Begin this reading" } }
+priv fn time_left(b: rules.Book) -> str { if b.progress is .Some(g) { if g.status == "inProgress" { if rules.duration_label(g.remaining_seconds) is .Some(l) { return "$l left" } } }; "" }
+
+fn App.draw_heading(a: App, mut v: dom.View<Msg>, at: u64) {
+    let b = a.library.books[at]
+    let i = at.to_u32()
+    let d = a.details
+    let length = rules.duration_label(.Some(b.duration_seconds ?? b.length_of_tracks())) ?? ""
+    let here = a.viewing_playing()
+    v.el("div", "book-heading") { mut v =>
+        v.el("div", "book-cover-column") { mut v => a.cover(mut v, at, false); a.draw_sample(mut v, at); if a.env.is_native() { a.draw_phone(mut v, .Subjects(i)) } }
+        v.el("div", "meta") { mut v =>
+            v.el("div", "heading-top") { mut v =>
+                v.el("span", "eyebrow") { mut v => icon(mut v, icon_bookmark(), 13, true); v.text(if here { " Now Reading" } else { " Book Details" }) }
+                a.draw_actions(mut v, b)
+            }
+            let n = units(b.title)
+            v.el("h2", "") { mut v => v.attr("data-length", if n <= 22 { "short" } else if n <= 44 { "medium" } else { "long" }); v.words("span", "", b.title) }
+            v.el("div", "book-quick-start") { mut v =>
+                v.el("button", "book-quick-play") { mut v =>
+                    v.attr("aria-label", if here { "Return to Now Playing" } else { "Play ${b.title}" }); plain(mut v, .Player(if here { .ToPlayer } else { .Play(i) }))
+                    v.el("span", "book-quick-play-icon") { mut v => if here { icon(mut v, icon_headphones(), 20, true) } else { filled(mut v, icon_play(), 20) } }
+                    v.el("span", "book-quick-play-copy") { mut v =>
+                        let left = time_left(b)
+                        v.words("strong", "", if here { "Return to Now Playing" } else { begin_words(b) })
+                        v.words("small", "", if left.len() > 0 { left } else if length.len() > 0 { length.clone() } else { "Start from the beginning" })
+                    }
+                }
+                // A book being listened to is in Up Next anyway.
+                if b.reading_status() != rules.ReadingStatus.InProgress {
+                    let queued = a.in_queue(at)
+                    v.el("button", "book-quick-return book-quick-queue") { mut v =>
+                        v.attr("aria-pressed", yes_no(queued)); v.attr("aria-label", if queued { "Remove ${b.title} from Up Next" } else { "Add ${b.title} to Up Next" })
+                        plain(mut v, .Queue(.Change(i)))
+                        icon(mut v, if queued { icon_check() } else { icon_plus() }, 14, true)
+                        v.words("span", "", if queued { "In Up Next" } else { "Add to Up Next" })
+                        if queued { glyph(mut v, icon_x(), 14, "2", "book-quick-queue-remove") }
+                    }
+                }
+                if a.queue.failed { v.el("span", "download-status") { mut v => v.attr("role", "alert"); v.text("Up Next could not be saved. Check available device storage and try again.") } }
+                if a.env.is_native() { a.draw_phone(mut v, .Playing(i)) }
+            }
+            a.draw_credits(mut v, b)
+            if a.env.is_native() { a.draw_phone(mut v, .Facts(i)); return }
+            v.el("div", "book-colophon-frame") { mut v => v.el("dl", "book-colophon") { mut v =>
+                let series = b.metadata.series ?? ""
+                let place = b.metadata.series_position ?? ""
+                fact(mut v, "Series", if series.len() > 0 && place.len() > 0 { "$series · #$place" } else { series.clone() })
+                fact(mut v, "Published", d.published)
+                fact(mut v, "Publisher", b.metadata.publisher ?? "")
+                fact(mut v, "Runtime", length)
+            } }
+            v.el("div", "metadata-strip book-subjects") { mut v =>
+                for t in b.tags { let p = t.position ?? ""; v.words("span", "metadata-custom-tag", if p.len() > 0 { "${t.name} · #$p" } else { t.name.clone() }) }
+                for g in b.genres { v.words("span", "", g) }
+            }
+        }
+    }
+}
+
+priv fn App.draw_credits(a: App, mut v: dom.View<Msg>, b: rules.Book) {
+    let author = b.author ?? ""
+    let voice = b.narrator ?? ""
+    let (more, all) = (a.details.narrators_overflow, a.details.all_narrators)
+    v.one_of("p", "book-credits", b.id) { mut v =>
+        let by = b.subtitle()
+        if by.len() > 0 { v.attr("title", by) }
+        if author.len() > 0 { v.words("span", "book-author", author) }
+        if voice.len() > 0 {
+            v.el("span", "book-narrator${if more { " expandable" } else { "" }}${if more && !all { " clamped" } else { "" }}") { mut v => v.attr("id", "_r_n_"); v.text("Narrated by $voice") }
+            // A second one, never shown whole, tells whether the first would need more than its room.
+            v.el("span", "book-narrator book-narrator-measure clamped") { mut v => v.attr("aria-hidden", "true"); v.on("size.now", .Details(.Narrators)); v.text("Narrated by $voice") }
+            if more { v.el("button", "book-description-toggle book-credits-toggle") { mut v => v.attr("aria-controls", "_r_n_"); v.attr("aria-expanded", yes_no(all)); plain(mut v, .Details(.AllNarrators)); v.text(if all { "Show less" } else { "Show all narrators" }) } }
+        }
+        if author.len() == 0 && voice.len() == 0 { v.words("span", "", "${rules.number(b.track_count)} tracks") }
+    }
+}
+
+fn App.draw_reactions(a: App, mut v: dom.View<Msg>, b: rules.Book) {
+    let others = false
+    for r in b.shared_progress { if r.status != "notStarted" { others = true } }
+    if !others && b.reading_status() != rules.ReadingStatus.Finished { return }
+    if a.is_alone("") || b.source == "device" { v.skip(); return }
+    v.el("div", "book-reactions") { mut v =>
+        a.draw_verdict(mut v, b)
+        if !others { return }
+        v.el("section", "shared-readers") { mut v =>
+            v.attr("aria-label", "Other listeners")
+            v.el("span", "section-label") { mut v => icon(mut v, icon_users(), 13, true); v.text(" Also read by") }
+            v.el("ul", "") { mut v => for r in b.shared_progress {
+                if r.status == "notStarted" { continue }
+                v.one_of("li", r.status, r.user_id) { mut v =>
+                    v.words("span", "shared-reader-name", r.username)
+                    v.words("span", "shared-reader-status", r.status_label())
+                    if r.rating is .Some(x) {
+                        let (i, words) = match x { "loved" => (icon_heart(), "Loved it"), "liked" => (icon_thumbs_up(), "Liked it"), _ => (icon_thumbs_down(), "Not for me") }
+                        v.el("span", "shared-reader-rating rating-$x") { mut v => v.attr("title", words); shape(mut v, i, 13, "1.9", "currentColor", "rating-icon rating-icon-$x"); v.words("span", "sr-only", words) }
+                    }
+                }
+            } }
+        }
+    }
+}
+
+priv fn App.draw_invite(a: App, mut v: dom.View<Msg>, b: rules.Book) {
+    let extras = has_extras(b)
+    let text = b.reading_file is .Some
+    if !text && !extras { return }
+    v.el("section", if text { "readalong-invite " } else { "readalong-invite extras" }) { mut v =>
+        v.attr("aria-label", "Read along")
+        v.el("span", "readalong-invite-icon") { mut v => v.attr("aria-hidden", "true"); glyph(mut v, if text { icon_book_open() } else { icon_images() }, 22, "1.4", "") }
+        v.el("div", "readalong-invite-copy") { mut v =>
+            v.words("strong", "", if !text { "Extras included with this book" } else if extras { "Read along with the ebook — extras included" } else { "Read along with the ebook" })
+            v.words("span", "", if text { reading_words(a, b) } else { extra_words(b) })
+        }
+        v.el("button", "download-btn active") { mut v => plain(mut v, .Reader(.Toggle)); icon(mut v, if text { icon_book_open() } else { icon_images() }, 13, true); v.words("span", "", if text { "Open reader" } else { "View extras" }) }
+    }
+}
+priv fn reading_words(a: App, b: rules.Book) -> str {
+    let epub = if b.reading_file is .Some(f) { std.text.ascii_lower_str(f.extension) == "epub" } else { false }
+    if !epub { "Companion text. Read beside the audio. This format cannot follow playback." } else if a.reading_of(b) == rules.ReadingFilter.FollowAlong { "Sentence sync. The narrated sentence is highlighted, and the page turns with the audio." } else { "Not synced. Read beside the audio. Following the narration needs a sync map for this book." }
+}
+priv fn extra_words(b: rules.Book) -> str {
+    let (papers, pictures): (u64, u64) = (0, 0)
+    if b.companions is .Some(l) { for c in l { if c.kind == "supplement" { papers += 1 } else if c.kind == "image" { pictures += 1 } } }
+    let out = if papers > 0 { "$papers picture ${if papers == 1 { "document" } else { "documents" }}" } else { "" }
+    if pictures > 0 { if papers > 0 { out.push(" · ") }; out.push("$pictures ${if pictures == 1 { "picture" } else { "pictures" }}") }
+    out
+}
+
+fn App.draw_contents(a: App, mut v: dom.View<Msg>, at: u64) {
+    let b = a.library.books[at]
+    let d = a.details
+    let tabs = a.menu.clipping
+    let clips = tabs && d.clips_tab
+    let now: Option<u64> = if a.viewing_playing() { if a.clock() is .Some(c) { c.chapter } else { .None } } else { .None }
+    if tabs {
+        v.el("div", "book-contents-tabs") { mut v =>
+            v.attrs("role=tablist|aria-label=Book contents")
+            for c in [false, true] {
+                let word = if c { "clips" } else { "chapters" }
+                v.el("button", "") { mut v =>
+                    v.attr("id", "_r_c_-$word"); v.attr("role", "tab"); v.attr("aria-selected", yes_no(c == clips)); v.attr("aria-controls", "_r_c_-panel"); v.attr("tabindex", if c == clips { "0" } else { "-1" })
+                    v.on("keydown.prevent=ArrowLeft ArrowRight Home End", .Details(.TabKey(c)))
+                    plain(mut v, .Details(.Tab(c)))
+                    v.text(if c { "Clips" } else { "Chapters" })
+                    let n = if c { a.clip_count() } else { 0u64 }
+                    if n > 0 { v.el("span", "book-contents-count") { mut v => v.attr("aria-hidden", "true"); v.text("$n") } }
+                }
+            }
+        }
+    }
+    v.el("div", "") { mut v =>
+        v.attr("id", "_r_c_-panel"); v.attr("aria-labelledby", "_r_c_-${if clips { "clips" } else { "chapters" }}")
+        if tabs { v.attr("role", "tabpanel") }
+        if clips { a.extra_shown(mut v, .Clips(at)); return }
+        if d.segments.len() == 0 { if tabs { v.words("p", "book-no-chapters", "This book has no chapter markers.") }; return }
+        v.el("section", "track-list-section") { mut v =>
+            v.el("button", "track-list-header track-list-toggle") { mut v =>
+                v.attr("aria-expanded", yes_no(d.chapters_open)); plain(mut v, .Details(.Chapters))
+                v.words("span", "title-of-contents", "Chapters")
+                v.el("span", "section-label") { mut v => icon(mut v, icon_list_music(), 13, true); v.text(" ${d.segments.len()} Markers"); glyph(mut v, icon_chevron_down(), 14, "2", if d.chapters_open { "toggle-chevron open" } else { "toggle-chevron" }) }
+            }
+            if d.chapters_open {
+                v.el("div", "track-list") { mut v =>
+                    for k in 0..d.segments.len() {
+                        let c = b.chapters[d.segments[k].at]
+                        v.el("button", if now == Option<u64>.Some(d.segments[k].at) { "track-row active" } else { "track-row " }) { mut v =>
+                            v.attr("data-chapter-id", c.id); v.on("click", .Player(.Chapter(at.to_u32(), k.to_u32())))
+                            v.words("span", "num", if k < 9 { "0${k + 1}" } else { "${k + 1}" }); v.words("strong", "", c.title); v.words("em", "", rules.format_time(.Some(d.segments[k].seconds)))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn App.draw_page_number(a: App, mut v: dom.View<Msg>, b: rules.Book) {
+    let track = if a.playing_track() is .Some(x) { x.1 } else { 0u64 }
+    v.el("div", "folio") { mut v =>
+        v.el("span", "") { mut v => v.text("Vol. I "); v.words("span", "dot", "·"); v.text(" The Reading Room") }
+        let n = rules.whole(b.tracks.len())
+        while n.len() < 3 { n = "0$n" }
+        let k = rules.whole(track + 1)
+        while k.len() < 3 { k = "0$k" }
+        v.words("span", "", "Folio $k / $n")
+    }
+}
+fn App.draw_description(a: App, mut v: dom.View<Msg>) {
+    let d = a.details
+    if d.text.len() == 0 { return }
+    let long = units(d.text) > LONG_TEXT
+    v.el("div", "book-description-wrap") { mut v =>
+        v.el("p", "book-description ${if long && !d.whole_text { "clamped" } else { "" }}") { mut v => v.attr("id", "selected-book-description"); v.text(d.text) }
+        if long { v.el("button", "book-description-toggle") { mut v => v.attr("aria-controls", "selected-book-description"); v.attr("aria-expanded", yes_no(d.whole_text)); plain(mut v, .Details(.WholeText)); v.text(if d.whole_text { "Less" } else { "More" }) } }
+    }
+}
+
+fn App.draw_details(a: App, mut v: dom.View<Msg>, at: u64, over: bool) {
+    let b = a.library.books[at]
+    let d = a.details
+    let here = a.viewing_playing()
+    v.el("div", "book-page-masthead") { mut v =>
+        if a.shell.face != Face.Now && !over && a.playing_book() is .Some {
+            v.el("button", "native-player-return") { mut v => plain(mut v, .Player(.ToPlayer)); v.el("span", "native-player-return-icon") { mut v => icon(mut v, icon_chevron_left(), 21, true) }; v.words("span", "", "Back to Now Playing") }
+        } else { v.skip() }
+        a.draw_page_number(mut v, b)
+        if over { v.el("button", "icon-button shelf-book-close") { mut v => v.attrs("aria-label=Close book details|data-modal-initial-focus=true"); plain(mut v, .Shell(.CloseBook)); icon(mut v, icon_x(), 18, true) } }
+    }
+    a.draw_heading(mut v, at)
+    a.draw_reactions(mut v, b)
+    a.draw_description(mut v)
+    a.room(mut v, .Notes)
+    if a.is_demo() { a.draw_credits_of_demo(mut v) }
+    if a.reading.open { v.skip() } else { a.draw_invite(mut v, b) }
+    if here && a.now_playing() { a.draw_transport(mut v) } else { v.el("div", "book-preview-actions") { mut v =>
+        v.el("button", "round-button primary") { mut v => v.attr("aria-label", "Play ${b.title}"); plain(mut v, .Player(.Play(at.to_u32()))); filled(mut v, icon_play(), 30) }
+        let left = time_left(b)
+        v.words("span", "preview-cta", match b.reading_status() { .InProgress => if left.len() > 0 { "Resume · $left" } else { "Resume" }, .Finished => "Read it again", _ => "Begin this reading" })
+        if a.playing_book() is .Some(i) { if i != at { let t = a.library.books[i].title; v.el("button", "preview-return") { mut v => plain(mut v, .Player(.ToPlayer)); v.text("Still playing · "); v.words("em", "", t) } } }
+    } }
+    if here { a.draw_controls(mut v) }
+    a.draw_contents(mut v, at)
+}

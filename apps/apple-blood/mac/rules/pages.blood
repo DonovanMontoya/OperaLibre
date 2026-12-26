@@ -1,0 +1,152 @@
+/// Serves the app's pages at http://127.0.0.1:49201, the address their storage belongs to. Only this computer can ask.
+namespace macrules
+
+pub const PORT: u16 = 49201
+pub const START: str = "http://127.0.0.1:49201/index.html"
+priv const MOST_REQUEST: u64 = 65536
+
+pub fn kind_of(path: str) -> str {
+    let at = path.len()
+    while at > 0 && path.byte(at - 1) != '.' && path.byte(at - 1) != '/' { at -= 1 }
+    if at == 0 || path.byte(at - 1) == '/' { return "application/octet-stream" }
+    match std.text.ascii_lower_str(path[at..].clone()) {
+        "html" => "text/html", "css" => "text/css", "js" => "text/javascript", "json" | "webmanifest" => "application/json", "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg", "webp" => "image/webp", "svg" => "image/svg+xml", "woff2" => "font/woff2", "wasm" => "application/wasm",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Percent signs undone; nothing when one is broken or the bytes are not text.
+priv fn undone(s: str) -> Option<str> {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) != '%' { out.push_byte(s.byte(i)); i += 1; continue }
+        if i + 2 >= s.len() { return .None }
+        let (Option.Some(h), Option.Some(l)) = (std.enc.hex_nibble(s.byte(i + 1)), std.enc.hex_nibble(s.byte(i + 2))) else { return .None }
+        out.push_byte(h * 16 + l)
+        i += 3
+    }
+    let r: Option<str> = try out.to_str()
+    r
+}
+
+/// The file a request asks for, below the pages' folder, or nothing when it leads out of it.
+pub fn file_for(target: str) -> Option<str> {
+    let end = std.text.find_byte_in(target, 0, target.len(), '?')
+    let plain = undone(target[..end].clone()) ?? ""
+    let parts: Vec<str> = []
+    for p in plain.split("/") {
+        if p.len() == 0 || p == "." { continue }
+        if p == ".." { if parts.len() == 0 { return .None }; parts.truncate(parts.len() - 1); continue }
+        for i in 0..p.len() { if p.byte(i) == 0 { return .None } }
+        parts.push(p.clone())
+    }
+    .Some(if parts.len() == 0 { "index.html" } else { std.text.join(parts, "/") })
+}
+
+pub struct Answer { pub status: str, pub kind: str, pub body: Vec<u8> }
+
+/// A link inside the folder may not lead out of it either.
+pub fn answer(root: str, target: str) -> Answer needs { std.sys.Fs } {
+    let refused = Answer { status: "403 Forbidden", kind: "text/plain", body: std.bytes.of_str("Forbidden") }
+    let .Some(file) = file_for(target) else { return refused }
+    let real_root: Option<str> = try std.sys.Fs.resolve(root)
+    let real: Option<str> = try std.sys.Fs.resolve("$root/$file")
+    if real_root is .Some(r) { if real is .Some(p) {
+        if !p.starts_with("$r/") { return refused }
+        let b: Option<Vec<u8>> = try std.sys.Fs.read(p)
+        if b is .Some(x) { return Answer { status: "200 OK", kind: kind_of(file), body: x.clone() } }
+    } }
+    Answer { status: "404 Not Found", kind: "text/plain", body: std.bytes.of_str("Not found") }
+}
+
+/// Method and target of a request, or nothing for something that is none.
+priv fn asked_in(head: str) -> Option<(str, str)> {
+    let line = head[..std.text.find_byte_in(head, 0, head.len(), '\n')].trim().clone()
+    let w = line.split(" ")
+    if w.len() < 2 || w[1].len() == 0 { return .None }
+    .Some((w[0].clone(), w[1].clone()))
+}
+
+/// Which folder is served now. A rollback changes it between two requests.
+pub shareable service Root { fn now() -> str; }
+
+pub fn listen_here(port: u16) -> std.os.Fd from {} needs { std.sys.Net } fails { std.sys.IoError } { std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {})? }
+
+/// One connection: what was asked so far, and then what is still to be sent.
+priv struct Caller { fd: i32, since: u64, head: std.bytes.Bytes, out: Option<std.bytes.Bytes>, sent: u64 }
+/// A browser opens connections it may never use, and one that stops reading must not stay for ever.
+priv const PATIENCE_NS: u64 = 60000000000
+priv const MOST_CALLERS: u64 = 64
+
+/// Serves until the listener is gone. One loop for everybody, so that nobody can hold up the others.
+pub fn serve(listener: std.os.Fd) needs { Root, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(listener, true)?
+    let p = std.sys.Poll.open()?
+    std.sys.Poll.register(mut p, listener.borrow().raw_fd(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+    let all: Vec<Caller> = []
+    let events: Vec<std.sys.PollEvent> = []
+    while true {
+        events.clear()
+        let _ = std.sys.Poll.wait(mut p, mut events, .Some(5000000000))?
+        for e in events {
+            if e.token.raw == 0 { take_in(listener, mut p, mut all); continue }
+            let fd = (e.token.raw - 1).to_i32()
+            let at = for i in 0..all.len() { if all[i].fd == fd { break i } } else { all.len() }
+            if at == all.len() { continue }
+            if !((try step(mut p, mut all[at])) is .Ok(true)) { let_go(mut p, mut all, at) }
+        }
+        let now = std.sys.Clock.now()
+        let i: u64 = 0
+        while i < all.len() { if now - all[i].since > PATIENCE_NS { let_go(mut p, mut all, i) } else { i += 1 } }
+    }
+}
+
+priv fn take_in(listener: std.os.Fd, mut p: std.sys.Poller, mut all: Vec<Caller>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    loop {
+        let r = try std.sys.Net.accept_nonblocking(listener)
+        let .Ok(c) = move r else { return }
+        if all.len() >= MOST_CALLERS { std.sys.Net.close_quiet(move c); continue }
+        let fd = std.os.into_raw(move c)
+        all.push(Caller { fd, since: std.sys.Clock.now(), head: std.bytes.Bytes.new(), out: .None, sent: 0 })
+        if (try std.sys.Poll.register(mut p, fd, std.sys.Token { raw: fd.to_u64() + 1 }, std.sys.Interest.of(.Readable))) is .Err(_) { let last = all.len() - 1; let_go(mut p, mut all, last) }
+    }
+}
+
+priv fn let_go(mut p: std.sys.Poller, mut all: Vec<Caller>, at: u64) needs { std.sys.Net, std.sys.Poll } {
+    let fd = all[at].fd
+    let _ = try std.sys.Poll.deregister(mut p, fd)
+    std.sys.Net.close_quiet(std.os.from_raw(fd))
+    let _ = try all.remove(at)
+}
+
+/// Goes on with one caller as far as it goes without waiting. False: done with.
+priv fn step(mut p: std.sys.Poller, mut c: Caller) -> bool needs { Root, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let fd = std.os.from_raw(c.fd)
+    let r = try go_on(mut p, mut c, fd)
+    let _ = std.os.into_raw(move fd)
+    match r {
+        .Ok(b) => b,
+        // Nothing more for now.
+        .Err(e) => if e.kind is .WouldBlock { true } else { fail std.sys.IoError { kind: e.kind, path: "" } },
+    }
+}
+
+priv fn go_on(mut p: std.sys.Poller, mut c: Caller, fd: std.os.Fd) -> bool needs { Root, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    if c.out is .None {
+        if std.sys.Net.recv_upto(fd, mut c.head, 16384)? == 0 { return false }
+        if std.bytes.find(c.head.view_of(), 0, c.head.len(), b"\r\n\r\n") >= c.head.len() { return c.head.len() < MOST_REQUEST }
+        let .Some(q) = asked_in(std.text.from_utf8_lossy(c.head)) else { return false }
+        let a = answer(Root.now(), q.1)
+        let out = std.bytes.Bytes.with_capacity(a.body.len() + 256)
+        out.push_str("HTTP/1.1 ${a.status}\r\nContent-Type: ${a.kind}\r\nContent-Length: ${a.body.len()}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
+        if q.0 != "HEAD" { out.push_bytes(a.body) }
+        c.out = .Some(out)
+        std.sys.Poll.modify(mut p, c.fd, std.sys.Token { raw: c.fd.to_u64() + 1 }, std.sys.Interest.of(.Writable))?
+    }
+    if c.out is .Some(out) {
+        while c.sent < out.len() { c.sent += std.sys.Net.send_from(fd, out, c.sent)? }
+    }
+    false
+}

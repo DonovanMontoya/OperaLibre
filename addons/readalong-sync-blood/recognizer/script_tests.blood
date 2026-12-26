@@ -1,0 +1,40 @@
+namespace recognizer
+
+priv fn words_in(t: str) -> str { let s = read_script(t); let out: Vec<str> = []; for w in s.words { out.push(t[w.from..w.to].clone()) }; std.text.join(out, "|") }
+priv fn sentences_in(t: str) -> str { let s = read_script(t); let out: Vec<str> = []; for x in s.sentences { out.push(t[x.place.from..x.place.to].trim().clone()) }; std.text.join(out, "|") }
+priv fn said(w: str) -> str { std.text.join(spoken(w), " ") }
+
+test "words keep what belongs to them" {
+    assert words_in("Mr. O'Brien's well-dressed clerk, at 5:30.") == "Mr.|O'Brien's|well|dressed|clerk|at|5:30"
+    assert words_in("£1,250 or $5.50, about 12% (3rd).") == "£1,250|or|$5.50|about|12%|3rd"
+    assert words_in("the U.S. and a.m. don’t — ‘tis") == "the|U.S.|and|a.m.|don’t|tis"
+    assert words_in("") == "" && words_in("... — !") == ""
+    assert words_in("東京へ") == "東|京|へ"
+}
+
+test "sentences" {
+    assert sentences_in("He said. She left! Why? \"Go,\" he said.") == "He said.|She left!|Why?|\"Go,\" he said."
+    assert sentences_in("He wasn't smiling. \"Who else?\" \"Me.\"") == "He wasn't smiling.|\"Who else?\"|\"Me.\""
+    assert sentences_in("Dr. Hughes lived at No. 7, St. James's Street. No. He left.") == "Dr. Hughes lived at No. 7, St. James's Street.|No.|He left."
+    assert sentences_in("J. R. R. Tolkien and John F. Kennedy met. It was I. Then") == "J. R. R. Tolkien and John F. Kennedy met.|It was I.|Then"
+    assert sentences_in("Chapter 14\n\nThe Accounts\n\n1. First") == "Chapter 14|The Accounts|1. First"
+    assert sentences_in("") == "" && sentences_in("?!") == ""
+}
+
+test "places are counted in bytes and in UTF-16" {
+    let t = "é 😀 naïve “word”"
+    let s = read_script(t)
+    assert s.words.len() == 3
+    assert s.words[1].from16 == 5 && s.words[1].to16 == 10
+    assert t[s.words[2].from..s.words[2].to] == "word"
+    assert s.sentences[0].place.to == t.len()
+}
+
+test "numbers as they are read" {
+    assert said("1887") == "eighteen eighty seven" && said("1905") == "nineteen oh five" && said("1900") == "nineteen hundred"
+    assert said("3,400") == "three thousand four hundred" && said("214") == "two hundred fourteen" && said("2024") == "two thousand twenty four"
+    assert said("3rd") == "third" && said("21st") == "twenty first" && said("20th") == "twentieth" && said("5:30") == "five thirty"
+    assert said("$5.50") == "five dollars fifty cents" && said("£7") == "seven pounds" && said("12%") == "twelve percent" && said("3.14") == "three point one four"
+    assert said("Mr.") == "mister" && said("don't") == "dont" && said("O'Brien") == "obrien" && said("...") == ""
+    assert said("99999999999999999999999") .starts_with("nine nine") && said("007") == "zero zero seven" && said("0") == "zero"
+}

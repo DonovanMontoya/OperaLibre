@@ -1,0 +1,182 @@
+namespace epub
+
+priv fn flat(d: [u8]) -> str { words(d) }
+priv fn made(html: str) -> str { let c: Clean = try { clean(html, Book {}, Sources {}, "/OPS/c1.xhtml", "")? } catch { _ => Clean { html: "BROKEN", needs: [], width: 0.0, height: 0.0 } }; let at = rules.find_text(c.html, "content=\"off\">", 0) ?? 0; c.html[at + 14..c.html.len()].clone() }
+/// Reads what was written the way a browser reads HTML, and looks at every tag: none that runs, fetches or leads away.
+priv fn is_harmless(page: str) -> bool {
+    let s = Scan.new(page, false)
+    while true {
+        match s.next() {
+            .End => return true
+            .Open => {
+                let name = s.name()
+                if name == "plaintext" || name == "link" { return false }
+                for a in s.all {
+                    let (n, v) = (rules.plain_lower(words(s.text(a.name))), rules.plain_lower(decode(s.text(a.value))))
+                    if n.starts_with("on") || n == "srcset" || n == "srcdoc" || n == "http-equiv" || rules.has_text(n, "\u{0}") { return false }
+                    if n != "title" && (rules.has_text(v, "evil") || rules.has_text(v, "alert(")) { return false }
+                    if (name == "script" || name == "iframe" || name == "base" || name == "meta") && n != "id" && n != "name" && n != "content" { return false }
+                }
+                if is_raw(name) { let x = s.raw_text(name); let t = words(s.text(x)); if rules.has_text(t, "<") || rules.has_text(t, "url(\"http://evil") || rules.has_text(t, "@import") || (name == "script" && t.len() > 0) { return false } }
+            }
+            _ => ()
+        }
+    }
+    false
+}
+
+priv fn refused(d: [u8], n: u64) -> bool { try { let _ = inflate(d, n)?; false } catch { _ => true } }
+priv fn entry(name: [u8], method: u8, packed: u64, size: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(0x02014b50); b.push_u16_le(20); b.push_u16_le(20); b.push_u16_le(0); b.push_u16_le(method.to_u16()); b.push_u32_le(0); b.push_u32_le(0)
+    b.push_u32_le(packed.to_u32()); b.push_u32_le(size.to_u32()); b.push_u16_le(name.len().to_u16()); b.push_u16_le(0); b.push_u16_le(0); b.push_u16_le(0); b.push_u16_le(0); b.push_u32_le(0); b.push_u32_le(7)
+    b.push_bytes(name)
+    [x for x in b.view_of()]
+}
+
+test "unpacks what zlib packed" {
+    // zlib's own, raw: fixed codes, then a stretch of one letter.
+    assert flat(inflate(b"\xcb\x48\xcd\xc9\xc9\x07\x00", 5)?) == "hello"
+    assert inflate(b"\x4b\x4c\x1c\x05\xa3\x60\x14\x0c\x77\x00\x00", 1000)?.len() == 1000
+    // Stored.
+    assert flat(inflate(b"\x01\x02\x00\xfd\xffhi", 2)?) == "hi"
+}
+
+test "refuses what says too little, too much or nothing" {
+    assert refused(b"\xcb\x48\xcd\xc9\xc9\x07\x00", 4)
+    assert refused(b"\xcb\x48\xcd\xc9\xc9\x07\x00", 6)
+    assert refused(b"\xcb\x48\xcd\xc9\xc9", 5)
+    assert refused(b"", 0)
+    assert refused(b"\x07", 0)
+    assert refused(b"\x01\xff\xff\x00\x00", 65535)
+    assert refused(b"\x01\x02\x00\x00\x00hi", 2)
+    assert refused(b"\x05\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff", 9)
+    // A match that reaches before the beginning.
+    assert refused(b"\x03\x02\x00", 3)
+}
+
+test "no bytes at all make it fall over" {
+    let seed: u64 = 88172645463325252
+    for round in 0..4000u64 {
+        let d: Vec<u8> = []
+        for _ in 0..round % 60 { seed = seed ^ (seed << 13); seed = seed ^ (seed >> 7); seed = seed ^ (seed << 17); d.push(((seed >> 24) & 255).to_u8()) }
+        let _ = try { let _ = inflate(d, round)?; 1u64 } catch { _ => 0u64 }
+        let _ = try { let _ = find_listing(d, round)?; 1u64 } catch { _ => 0u64 }
+        let _ = try { let _ = read_listing(d, 3)?; 1u64 } catch { _ => 0u64 }
+        // The signs markup is made of, in any order.
+        let m: Vec<u8> = []
+        let signs = "<<<>>/!-=\"' &;#xa[]?stylescriptCDATA\n"
+        for b in d { m.push(signs.byte(b.to_u64() % signs.len())) }
+        let s = made(flat(m))
+        assert !rules.has_text(s, "BROKEN")
+        let _ = read_tree(m, true)
+        let _ = read_tree(m, false)
+        let _ = read_cfi("epubcfi(${flat(m)})")
+    }
+}
+
+test "a page that is well made stays as it is" {
+    let page = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>A &amp; B</title></head><body id=\"b\"><p class=\"x\">One <i>two</i>&#160;three</p><a id=\"n\"/><hr/></body></html>"
+    assert well_formed(page)
+    assert made(page) == "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>A &amp; B</title></head><body id=\"b\"><p class=\"x\">One <i>two</i>&#160;three</p><a id=\"n\"></a><hr></body></html>"
+    assert !well_formed("<p>a<br></p>") && !well_formed("<p>&nbsp;</p>") && !well_formed("<p a=1/>") && !well_formed("<p epub:type=\"x\"/>") && !well_formed("<a/><b/>") && !well_formed("<p>") && !well_formed("a")
+    assert well_formed("<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.1//EN\" \"x\"><p>&nbsp;</p>") && well_formed("<p xmlns:epub=\"y\" epub:type=\"x\"/>")
+    // Text between notes counts as two, so a note leaves its shell.
+    assert made("<p>a<!-- b -->c</p>") == "<p>a<!---->c</p>"
+}
+
+test "nothing in a page can do anything" {
+    for page in [
+        "<script>alert(1)</script><p>x</p>", "<script src=\"http://evil/x.js\"/>", "<p onclick=\"alert(1)\" ONLOAD='x'>x</p>", "<svg><script>alert(1)</script></svg>",
+        "<img src=x onerror=alert(1)>", "<img src=\"http://evil/x.png\"/>", "<img src=\"//evil/x.png\"/>", "<img src=\"/\\evil/x\">", "<img srcset=\"http://evil/x 2x\">",
+        "<iframe src=\"https://evil\" srcdoc=\"<script>\"></iframe>", "<iframe srcdoc='<img src=http://evil>'>", "<meta http-equiv=\"refresh\" content=\"0;url=http://evil\"/>", "<meta http-equiv='&#114;efresh' content='0;url=http://evil'>",
+        "<link rel=\"preconnect\" href=\"https://evil\"/>", "<link rel=\"stylesheet preconnect\" href=\"https://evil/x.css\"/>", "<link rel=\"dns-prefetch\" rel=\"stylesheet\" href=\"//evil\">", "<base href=\"https://evil/\"/>",
+        "<object data=\"http://evil/x\"/>", "<embed src=\"http://evil\"/>", "<svg><image xlink:href=\"http://evil/x\"/><use href=\"http://evil/x#y\"/></svg>", "<p style=\"background:url(http://evil/x)\">x</p>",
+        "<style>@import 'http://evil/x.css'; p{background:url( \"http://evil/x\" )}</style>", "<style>@import url(//evil/x.css) screen;</style>", "<plaintext><p>", "<style></sty<img src=http://evil>le></style>",
+        "<svg><style><img src=\"http://evil/x\" onerror=\"alert(1)\"/></style></svg>", "<math><mtext><table><mglyph><style><!--</style><img title=\"--&gt;&lt;img src=1 onerror=alert(1)&gt;\"/></style></mglyph></table></mtext></math>",
+        "<noscript><p title=\"</noscript><img src=x onerror=alert(1)>\"></noscript>", "<textarea></textarea><script>alert(1)</script></textarea>", "<title><script>alert(1)</script></title>", "<!--><script>alert(1)</script>-->", "<!-- --!><img src=x onerror=alert(1)> -->",
+        "<![CDATA[<script>alert(1)</script>]]>", "<p><![CDATA[><script>alert(1)</script>]]></p>", "<?x ><script>alert(1)</script>?>", "<!DOCTYPE p [<!ENTITY a \"<script>alert(1)</script>\">]><p>&a;</p>", "<a\u{0}b onclick=alert(1)>", "<img/src=http://evil/onerror=alert(1)>", "<img src='x'onerror='alert(1)'>",
+    ] {
+        let s = made(page)
+        if !is_harmless(s) { assert s == page }
+        // And again: what was written is read back as nothing else.
+        assert is_harmless(made(s))
+    }
+}
+
+test "every sign that begins a tag was put there" {
+    // Whatever stands in a raw element, a sheet or a value has no "<" of its own.
+    let s = made("<style>a<b>c{}</style><p title=\"<i>\">1 < 2 <3</p><xmp><b></xmp><style>p{content:'</style><b>'}")
+    let tags: u64 = 0
+    for i in 0..s.len() { if s.byte(i) == '<' { tags += 1 } }
+    assert s == "<style>a\\3c b>c{}</style><p title=\"&lt;i&gt;\">1 &lt; 2 &lt;3</p><xmp></xmp><style>p{content:'</style><b>'}"
+    assert tags == 9
+}
+
+test "what an archive's list may not say" {
+    for name in ["../x", "a/../b", "a\\b", "dir/", "", "a\nb"] { assert read_listing(entry(name, 8, 5, 9), 1)?.len() == 0 }
+    let good = read_listing(entry(b"OPS/a%20b.xhtml", 8, 5, 9), 1)?
+    assert good.len() == 1 && good[0].at == 7 && good[0].packed && member_of(good, "/OPS/a%20b.xhtml") == Option<u64>.Some(0)
+    assert member_of(read_listing(entry(b"OPS/a b", 0, 5, 5), 1)?, "/OPS/a%20b") == Option<u64>.Some(0)
+    // Too much in all, a stored file of two sizes, and a file that would fill memory.
+    assert try { let _ = read_listing(entry(b"a", 8, 5, 257 * 1024 * 1024), 1)?; false } catch { e => e.large }
+    assert try { let _ = read_listing(entry(b"a", 0, 5, 6), 1)?; false } catch { _ => true }
+    let bomb = read_listing(entry(b"a", 8, 50000, 60 * 1024 * 1024), 1)?
+    assert try { bomb[0].fits()?; false } catch { e => e.large }
+    let large = read_listing(entry(b"a", 8, 9 * 1024 * 1024, 65 * 1024 * 1024), 1)?
+    assert try { large[0].fits()?; false } catch { e => e.large }
+}
+
+test "places as the reader has always written them" {
+    let t = read_shown("[[\"html\"],[\"head\"],1,[\"body\",\"b[1]\"],[\"p\"],\"One \",[\"i\"],\"two\",1,\" three\",1,[\"p\",\"q\"],\"four\",9]")
+    assert t.nodes.len() == 11
+    let base = "/6/4[c^]1]"
+    let texts = [i for i in 0..t.nodes.len() if t.nodes[i].name.len() == 0]
+    assert t.cfi(base, texts[0], .Some(3)) == "epubcfi(/6/4[c^]1]!/4[b^[1^]]/2/1:3)"
+    assert t.cfi(base, texts[2], .Some(0)) == "epubcfi(/6/4[c^]1]!/4[b^[1^]]/2/3:0)"
+    assert t.cfi(base, 9, .None) == "epubcfi(/6/4[c^]1]!/4[b^[1^]]/4[q])"
+    assert t.cfi_range(base, texts[0], 1, texts[0], 3) == "epubcfi(/6/4[c^]1]!/4[b^[1^]]/2,/1:1,/1:3)"
+    assert t.cfi_range(base, texts[1], 0, texts[3], 2) == "epubcfi(/6/4[c^]1]!/4[b^[1^]],/2/2/1:0,/4[q]/1:2)"
+    for i in texts { let s = t.cfi(base, i, .Some(1)); assert t.find_cfi(s) == Option<(u64, u64)>.Some((i, 1)) }
+    // An element that moved is found by its name, a letter past the end is the end.
+    assert t.find_cfi("epubcfi(/6/4!/4/8[q]/1:99)") == Option<(u64, u64)>.Some((10, 4))
+    assert t.find_cfi("epubcfi(/6/4!/4/8/1:0)") is .None
+    assert compare_cfi("epubcfi(/6/4!/4/2/1:3)", "epubcfi(/6/4!/4/2/1:10)") == Option<i64>.Some(-1)
+    assert compare_cfi("epubcfi(/6/4!/4/2)", "epubcfi(/6/4!/4/2/1:0)") == Option<i64>.Some(-1)
+    assert compare_cfi("epubcfi(/6/6!/4)", "epubcfi(/6/4!/4/2/1:0)") == Option<i64>.Some(1)
+    assert compare_cfi("epubcfi(/6/4!/4,/2/1:3,/2/1:5)", "epubcfi(/6/4!/4/2/1:3)") == Option<i64>.Some(0)
+    assert compare_cfi("x", "epubcfi(/6/4!/4)") is .None
+    assert (read_cfi("epubcfi(/6/8[a!b]!/4)") ?? Cfi { base: [], path: Way {}, start: .None, end: .None }).section() == Option<u64>.Some(3)
+}
+
+test "a book's files and contents" {
+    assert read_container("<container><rootfiles><rootfile full-path=\"OPS/book.opf\"/></rootfiles></container>")? == "/OPS/book.opf"
+    let b = read_package("<package xmlns:dc='x'><metadata><meta property='rendition:layout'>pre-paginated</meta></metadata><manifest><item id='n' href='nav/toc.xhtml' properties='nav' media-type='application/xhtml+xml'/><item id='a' href='Text/a%20b.xhtml' media-type='application/xhtml+xml'/><item id='c' href='Text/c.xhtml' media-type='application/xhtml+xml'/><item id='s' href='s.css' media-type='text/css'/><item id='x' href='toc.ncx' media-type='application/x-dtbncx+xml'/></manifest><spine page-progression-direction='rtl'><itemref idref='a' linear='no'/><itemref idref='c' properties='rendition:layout-reflowable'/><itemref idref='gone'/></spine></package>", "/OPS/book.opf")
+    assert b.sections.len() == 2 && b.sections[0].base == "/6/2[a]" && b.sections[0].fixed && !b.sections[1].fixed && b.backwards && b.beginning() == Option<u64>.Some(1)
+    assert b.section_of("Text/a b.xhtml#x") == Option<u64>.Some(0) && b.section_of("c.xhtml") == Option<u64>.Some(1) && b.section_of("nothing") is .None && b.section_of("#x") is .None
+    assert b.contents == "nav/toc.xhtml" && b.old_contents == "toc.ncx"
+    assert b.read_contents("<html xmlns:epub='x'><nav><ol><li><a href='no'>no</a></li></ol></nav><nav epub:type='toc'><ol><li><a href='../Text/a%20b.xhtml'> One\n  two </a><ol><li><a href='../Text/c.xhtml#s'>Deep</a></li></ol></li><li><span>Part</span></li></ol></nav></html>")
+    assert b.lines.len() == 3 && b.lines[0].label == "One two" && b.lines[0].href == "Text/a%20b.xhtml" && b.lines[1].depth == 1 && b.lines[1].href == "Text/c.xhtml#s" && b.lines[2].href == ""
+    b.read_old_contents("<ncx><navMap><navPoint id='1'><navLabel><text>A</text></navLabel><content src='Text/c.xhtml'/><navPoint><navLabel><text>B</text></navLabel><content src='Text/c.xhtml#b'/></navPoint></navPoint></navMap></ncx>")
+    assert b.lines.len() == 2 && b.lines[1].depth == 1 && b.lines[1].label == "B" && b.lines[1].href == "Text/c.xhtml#b"
+    // Only what the book has can be shown, and never by a way out of it.
+    assert b.asset("OPS/Text", "../s.css", false) is .Some && b.asset("OPS/Text", "../../../etc/passwd", true) is .None && b.asset("OPS/Text", "p.png", true) is .Some && b.asset("OPS/Text", "c.xhtml", true) is .None
+}
+
+test "links and sheets lead to the book's own files" {
+    let b = read_package("<package><manifest><item id='i' href='i/a b.png' media-type='image/png'/><item id='s' href='s.css' media-type='text/css'/><item id='t' href='css/t.css' media-type='text/css'/></manifest></package>", "/OPS/b.opf")
+    let page = "<html><head><link rel='stylesheet' href='s.css' media='screen'/></head><body><img src='i/a%20b.png'/><img src='http://evil/x.png'/><img src='gone.svg'/></body></html>"
+    let first = clean(page, b, Sources {}, "/OPS/c.xhtml", "")?
+    assert first.needs.len() == 2 && first.needs[0].0 == "/OPS/s.css" && first.needs[0].2 == Need.Sheet && first.needs[1].0 == "/OPS/i/a b.png"
+    let f = Sources { before: "https://me/api/entries", after: "?token=t&x=1" }
+    f.sheets.insert("/OPS/s.css", "@import \"css/t.css\" print; p{background:url(i/a%20b.png)} q{background:URL('http://evil/x')}")
+    let second = clean(page, b, f, "/OPS/c.xhtml", "https://me")?
+    assert second.needs.len() == 1 && second.needs[0].0 == "/OPS/css/t.css"
+    f.sheets.insert("/OPS/css/t.css", "@import 't.css'; i{src:url(../i/a%20b.png)}")
+    let third = clean(page, b, f, "/OPS/c.xhtml", "https://me")?
+    if !rules.has_text(third.html, "<img><img>") { assert third.html == "" }
+    assert third.needs.len() == 0
+    assert is_harmless(third.html[(rules.find_text(third.html, "<html", 0) ?? 0)..third.html.len()].clone())
+    assert rules.has_text(third.html, "<img src=\"https://me/api/entries/OPS/i/a%20b.png?token=t&amp;x=1\">") && rules.has_text(third.html, "<img><img>")
+    assert rules.has_text(third.html, "url(\"https://me/api/entries/OPS/i/a%20b.png?token=t\\26 x=1\")") && rules.has_text(third.html, "@media print{") && rules.has_text(third.html, "q{background:url(\"data:,\")}")
+}

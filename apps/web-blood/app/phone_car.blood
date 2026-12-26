@@ -1,0 +1,359 @@
+/// The car. CarPlay shows a copy of the shelf that this page hands over, and plays from it with the same AVPlayer, also
+/// when the page is not there. What it played is kept on the phone until this page has it safe; then that is said, and not
+/// a moment before. While the car has the player, nothing here may stop it.
+///
+/// The widget of the home screen is served here too: which days had listening, and the book it asks to go on with.
+namespace app
+
+struct Car {
+    on: bool = false
+    cleared: bool = false
+    /// Whose shelf the phone may show, "" when nobody's.
+    scope: str = ""
+    /// The book that the car plays.
+    owner: str = ""
+    taken: f64 = -1000000.0
+    /// The shelf as last handed over, and the one that is about to be.
+    sent: str = ""
+    named: str = ""
+    seen: str = ""
+    timer: u32 = 0
+    books: str = ""
+    /// What the car played, until the places kept in the browser's database are read too.
+    heard: Vec<Drive> = []
+    again: bool = false
+    /// The latest position for each book that only the car is known to hold.
+    noting: Vec<DriveNote> = []
+    asks_stats: bool = false
+    stats_at: f64 = 0.0
+    widget: bool = false
+}
+/// A stretch the car played: where it ended, when, and the server's revision it began from.
+struct Drive { book: str, track: str = "", at: f64 = 0.0, clock: f64 = rules.NAN, length: Option<f64> = .None, made: f64 = rules.NAN, back: bool = false, base: Option<str> = .None }
+struct DriveNote { drive: Drive, number: u32, cache: u32, edit: str, refused: bool = false }
+
+@derive(Copy)
+enum CarMsg { Began, Ended, Gone, Seen, State, Cached, Noted(u32), Kept(u32), Library, Sent, Stats, Woke, WidgetAsks, Widget, TakeOver, LetGo(u32) }
+
+priv fn bridge(mut p: dom.Page<Msg>, method: str, with_: str, then: Option<CarMsg>) { plugin(mut p, "CarPlayBridge", method, with_, if then is .Some(m) { .Some(.Phone(.Car(m))) } else { .None }) }
+
+fn App.open_car(mut a: App, mut p: dom.Page<Msg>) {
+    a.phone.car.on = a.is_ios() && a.env.plugins.contains("CarPlayBridge")
+    if !a.phone.car.on { return }
+    a.phone.car.scope = "${a.server_key()}:${a.user_id()}"
+    bridge(mut p, "setReadingStreakScope", "{\"scope\":${quoted(a.phone.car.scope)}}", .None)
+    for (event, m) in [("carPlaybackStarted", CarMsg.Began), ("carPlaybackEnded", CarMsg.Ended), ("carDisconnected", CarMsg.Gone), ("widgetResumeRequested", CarMsg.WidgetAsks)] { let _ = phone_watch(mut p, "hear", "\"name\":\"CarPlayBridge\",\"event\":\"$event\"", .Car(m)) }
+    let _ = p.watch("window", "{\"event\":\"visibilitychange\",\"on\":\"document\"}", .Phone(.Car(.Seen)))
+    let _ = p.watch("window", "{\"event\":\"online\"}", .Phone(.Car(.Woke)))
+    a.ask_streak(mut p, 0.0)
+}
+/// Nobody is signed in, so neither the car nor the widget may show anybody's books.
+fn App.clear_car(mut a: App, mut p: dom.Page<Msg>) {
+    a.phone.car.scope = ""
+    a.phone.car.owner = ""
+    if a.is_ios() && a.env.plugins.contains("CarPlayBridge") { bridge(mut p, "clearLibrary", "", .None) }
+}
+
+priv fn App.ask_car(a: App, mut p: dom.Page<Msg>) { bridge(mut p, "getState", "", .Some(.State)) }
+/// The server's count of the days with listening, for the widget. Every change of apps wakes the page, so not each time.
+priv fn App.ask_streak(mut a: App, mut p: dom.Page<Msg>, gap: f64) {
+    if a.is_alone("") || a.phone.car.asks_stats || a.now - a.phone.car.stats_at < gap { return }
+    a.phone.car.asks_stats = true
+    a.phone.car.stats_at = a.now
+    a.ask(mut p, "GET", "/api/profile/stats?tzOffsetMinutes=${a.env.tz_offset_minutes}", .None, .Phone(.Car(.Stats)))
+}
+@inline(never)
+fn App.tell_streak(a: App, mut p: dom.Page<Msg>, s: rules.Stats, asked: f64) {
+    if !a.phone.car.on || a.phone.car.scope.len() == 0 { return }
+    let day = 86400000.0
+    let days: Vec<str> = []
+    for c in s.calendar { let at = rules.day_ms(c.date) / day; if c.minutes > 0.5 && at.is_finite() && std.f64.floor(at) == at { days.push(rules.number(at)) } }
+    let text = "{\"requestedAt\":${rules.number(asked)},\"day\":${rules.number(std.f64.floor((asked + a.env.tz_offset_minutes.to_f64() * 60000.0) / day))},\"current\":${rules.number(s.streak)},\"longest\":${rules.number(s.longest_streak)},\"activeDays\":[${commas(days)}]}"
+    bridge(mut p, "setReadingStreakLedger", "{\"scope\":${quoted(a.phone.car.scope)},\"snapshot\":${quoted(text)}}", .None)
+}
+
+@inline(never)
+fn App.at_car(mut a: App, mut p: dom.Page<Msg>, m: CarMsg, h: dom.Heard) {
+    match m {
+        // The driver chose a book. It is the car's before anything here settles, since settling would stop it.
+        .Began => if h.status == 1 { let id = text_in(h.text, "bookId"); if id.len() > 0 { a.persist(mut p, .Now); a.phone.car.owner = id; a.phone.engine.left = Left {}; a.clear_session(mut p) } }
+        .Ended => if h.status == 1 { a.phone.car.owner = ""; a.ask_car(mut p) }
+        .Gone => if h.status == 1 { a.ask_car(mut p) }
+        .Seen => { a.ask_car(mut p); if seen(h) { a.ask_streak(mut p, 60000.0) } }
+        .Woke => a.ask_streak(mut p, 60000.0)
+        .State => if h.status == 1 { a.got_car(mut p, h.text) }
+        .Cached => a.take_drives(mut p, h.text)
+        .Noted(n) => { a.wrote(n, h.status == 1); if h.status == 1 { a.car_answered(mut p, n, true) } }
+        .Kept(n) => if h.status == 1 { a.car_answered(mut p, n, true) }
+        .Library => { a.phone.car.timer = 0; a.send_shelf(mut p) }
+        .Sent => if h.status != 1 { a.phone.car.sent = "" }
+        .Stats => {
+            a.phone.car.asks_stats = false
+            // One that failed does not hold off the next.
+            let asked = a.phone.car.stats_at
+            if !went_well(h) { a.phone.car.stats_at = 0.0; return }
+            let r = rules.Reader.new(h.text)
+            let s = rules.read_stats(mut r)
+            if r.ends() { a.tell_streak(mut p, s, asked) }
+        }
+        .WidgetAsks => if h.status == 1 { a.ask_widget(mut p) }
+        .Widget => {
+            let id = if h.status == 1 { text_in(h.text, "bookId") } else { "" }
+            let Option.Some(i) = a.book_at(id) else { return }
+            if a.library.books[i].reading_status() != rules.ReadingStatus.Finished { a.play_from(mut p, i) }
+        }
+        .TakeOver => {
+            let id = a.phone.car.owner.clone()
+            a.take_from_car()
+            if a.book_at(id) is .Some(i) { a.play_from(mut p, i) }
+        }
+        .LetGo(n) => {
+            if h.status == 1 { a.got_car(mut p, h.text); a.car_let_go(mut p, n) }
+            else { a.removal_failed(n, if h.text.len() > 0 { h.text.clone() } else { "Could not stop playback to remove the download" }) }
+        }
+    }
+}
+/// Goes on with a book, whichever one is open on the shelf.
+priv fn App.play_from(mut a: App, mut p: dom.Page<Msg>, i: u64) { let open = a.shell.selected.clone(); a.resume_book(mut p, i, true); a.shell.selected = open }
+priv fn App.ask_widget(a: App, mut p: dom.Page<Msg>) { if a.phone.car.scope.len() > 0 { bridge(mut p, "takeWidgetResume", "{\"scope\":${quoted(a.phone.car.scope)}}", .Some(.Widget)) } }
+
+/// The page takes the player back. AVPlayer says for a moment longer that it is the car's.
+fn App.take_from_car(mut a: App) { a.phone.car.taken = a.now; a.phone.car.owner = "" }
+/// A reply belongs to the removal that asked, even if another book finished in the meantime.
+fn App.stop_for_removal(mut a: App, mut p: dom.Page<Msg>, id: str, n: u32) {
+    if !a.phone.car.on { a.car_let_go(mut p, n); return }
+    bridge(mut p, "stopPlayback", "{\"bookId\":${quoted(id)}}", .Some(.LetGo(n)))
+}
+
+priv fn read_drives(text: str) -> Vec<Drive> {
+    let out: Vec<Drive> = []
+    let r = rules.Reader.new(text)
+    if !r.list() { return out }
+    while r.more() {
+        let d = Drive { book: "" }
+        if r.object() { while r.key() is .Some(k) { match k {
+            "bookId" => d.book = r.text()
+            "trackId" => d.track = r.text()
+            "positionSeconds" => d.at = r.maybe_number() ?? rules.NAN
+            "bookPositionSeconds" => d.clock = r.maybe_number() ?? rules.NAN
+            "durationSeconds" => d.length = r.maybe_number()
+            "updatedAt" => d.made = r.maybe_number() ?? rules.NAN
+            "intentionalRegression" => d.back = r.maybe_flag() ?? false
+            "baseUpdatedAt" => d.base = r.maybe_text()
+            _ => r.skip()
+        } } } else { r.skip() }
+        if d.book.len() > 0 && d.track.len() > 0 && d.clock.is_finite() && d.made.is_finite() { out.push(d) }
+    }
+    if r.ends() { out } else { [] }
+}
+
+priv fn App.got_car(mut a: App, mut p: dom.Page<Msg>, text: str) {
+    let owner = text_in(text, "carOwnedBookId")
+    if owner.len() == 0 || a.now - a.phone.car.taken >= 5000.0 {
+        if owner.len() > 0 && a.phone.car.owner != owner { a.phone.engine.left = Left {} }
+        a.phone.car.owner = owner
+    }
+    let all = read_drives(text_in(text, "sessions"))
+    if all.len() == 0 { return }
+    let waits = a.phone.car.heard.len() > 0
+    a.phone.car.heard = all
+    if !waits { let _ = p.ask("records", glue3("{\"from\":", quoted_all([glue4(a.server_key(), ":progress:", a.user_id(), ":"), glue3("progress:", a.user_id(), ":")]), "}"), .Some(.Phone(.Car(.Cached)))) }
+}
+
+/// When a place was noted by this phone's own clock. The server's times say nothing here: its clock is another.
+priv fn noted_at(q: Option<rules.Progress>) -> f64 {
+    let .Some(x) = q else { return 0.0 }
+    let t = if x.local_updated_at is .Some(m) { rules.progress_timestamp(m) } else if x.sync_status == Option<str>.Some("synced") { 0.0 } else { rules.progress_timestamp(x.updated_at) }
+    if t.is_finite() { t } else { 0.0 }
+}
+
+/// Takes in what the car played: noted here, shown on the shelf and sent to the server. What is known already is only
+/// acknowledged. A place whose beginning nobody knows stays on this phone, since the server could not tell which is newer.
+priv fn App.take_drives(mut a: App, mut p: dom.Page<Msg>, text: str) {
+    let all = std.mem.replace(mut a.phone.car.heard, [])
+    let cached: Map<str, rules.Progress> = Map.new<str, rules.Progress>()
+    let r = rules.Reader.new(text)
+    if r.list() { while r.more() { if rules.read_progress(mut r) is .Some(x) { if cached.get_cloned(x.book_id) is .None { let id = x.book_id.clone(); cached.insert(id, x) } } } }
+    let safe: Vec<Drive> = []
+    for d in all {
+        let Option.Some(i) = a.book_at(d.book) else { continue }
+        let journal = a.stored_place(d.book)
+        let other = cached.get_cloned(d.book)
+        if rules.most(noted_at(journal), noted_at(other)) > d.made { safe.push(d.clone()); continue }
+        let pending = a.phone.car.pending_drive(d.book)
+        if pending is .Some(q) {
+            if d.made < q.drive.made || (d.made == q.drive.made && (q.refused || a.player.keeping.sending_drive(q.number))) { continue }
+        }
+        let shown = if a.library.books[i].progress is .Some(g) { g.book_position_seconds } else { 0.0 }
+        if pending is .None && (d.clock - shown).abs() < 1.0 { safe.push(d.clone()); continue }
+        // Storage may have refused the phone's last edit. Follow it to keep the recording's sequence,
+        // but never build an older drive on later phone listening. A retry can follow its own edit.
+        let latest = a.last_note(d.book)
+        if noted_at(latest) > d.made {
+            let .Some(q) = pending else { continue }
+            let .Some(x) = latest else { continue }
+            let .Some(r) = x.recording else { continue }
+            if r.edit_id != Option<str>.Some(q.edit.clone()) { continue }
+        }
+        let stored = if journal is .Some { journal.clone() } else { other.clone() }
+        let marked = if other is .Some(x) { (x.sync_status ?? "").len() > 0 } else { false }
+        let local = if latest is .Some && marked { rules.freshest([latest, other]) } else if latest is .Some { latest } else { other }
+        let own_base: Option<str> = if local is .Some(q) { if (q.sync_status ?? "").len() == 0 { .None } else if q.base_updated_at is .Some { q.base_updated_at.clone() } else if q.sync_status == Option<str>.Some("synced") { .Some(q.updated_at.clone()) } else { .None } } else { .None }
+        let base: Option<str> = if d.base is .Some(x) { if x.len() > 0 || own_base is .None { .Some(x.clone()) } else { .None } } else { .None }
+        let b = a.library.books[i]
+        // A failed attempt alone is no evidence of a server revision. An explicit empty native base
+        // means the shelf listed no progress, which is different from an unknown base.
+        let remote = b.source != "device" && (d.base is .Some || stored is .Some || (own_base ?? "").len() > 0)
+        let chosen = d.back && (if stored is .Some(q) { if q.local_updated_at is .Some(m) { d.made > rules.progress_timestamp(m) } else { true } } else { true })
+        let spot = plain_place(d.book, d.track, if d.at.is_finite() { rules.most(0.0, d.at) } else { 0.0 }, rules.most(0.0, d.clock), if d.length is .Some { d.length } else { b.duration_seconds }, rules.iso_date(d.made), if b.progress is .Some(g) { g.finished_override } else { .None })
+        let fresh = a.env.dice.name()
+        let place = a.player.keeping.writer.edit(spot, local, base, chosen, .Some(d.clock), fresh)
+        if base is .Some { place.base_updated_at = base.clone() }
+        let intent = ""
+        let k = a.player.keeping.of(d.book)
+        if chosen && remote {
+            intent = a.env.dice.name()
+            let key = a.intent_key(d.book)
+            a.keep(mut p, key, rules.SeekIntent { id: intent.clone(), recorded_at: d.made, target: .Some(place.book_position_seconds) }.write())
+        }
+        a.player.mutations += 1
+        a.retire_drive(mut p, d)
+        let (number, cache) = a.store_copy(mut p, place, true)
+        a.phone.car.noting.push(DriveNote { drive: d.clone(), number, cache, edit: fresh })
+        if remote {
+            let known = a.player.keeping.known[k].clone()
+            // A drive that only went on can still follow a choice made on the phone.
+            let lifts = rules.seek_options(.None, place, known.server).1
+            a.queue_report(Report { book: d.book.clone(), place, paused: true, drive: number, car: chosen, chosen: if chosen { known.chosen } else { 0 }, intent, lifts, speed: rules.NAN })
+        }
+    }
+    if safe.len() > 0 { a.acknowledge(mut p, safe) }
+    a.send_reports(mut p)
+}
+priv fn Car.pending_drive(c: Car, book: str) -> Option<DriveNote> {
+    for q in c.noting { if q.drive.book == book { return .Some(q.clone()) } }
+    .None
+}
+priv fn Keeping.sending_drive(k: Keeping, n: u32) -> bool {
+    if k.flying is .Some(f) { if f.drive == n { return true } }
+    for r in k.waiting { if r.drive == n { return true } }
+    false
+}
+/// A later checkpoint supersedes this one. A stalled database need no longer hold an open callback.
+priv fn App.retire_drive(mut a: App, mut p: dom.Page<Msg>, d: Drive) {
+    for i in 0..a.phone.car.noting.len() {
+        let q = a.phone.car.noting[i]
+        if q.drive.book != d.book || q.drive.made > d.made { continue }
+        p.stop(q.cache)
+        let _ = a.phone.car.noting.try_remove(i)
+        return
+    }
+}
+priv fn App.acknowledge(mut a: App, mut p: dom.Page<Msg>, all: Vec<Drive>) {
+    let l: Vec<str> = []
+    for d in all { a.retire_drive(mut p, d); l.push("{\"bookId\":${quoted(d.book)},\"updatedAt\":${rules.number(d.made)}}") }
+    bridge(mut p, "acknowledgeSessions", "{\"sessions\":[${commas(l)}]}", .None)
+}
+/// The journal, database and server answer independently. Only the first success releases the native session.
+@inline(never)
+fn App.car_answered(mut a: App, mut p: dom.Page<Msg>, n: u32, accepted: bool) {
+    for i in 0..a.phone.car.noting.len() {
+        if a.phone.car.noting[i].number != n { continue }
+        if !accepted { a.phone.car.noting[i].refused = true; return }
+        let d = a.phone.car.noting[i].drive.clone()
+        a.acknowledge(mut p, [d])
+        return
+    }
+}
+
+fn App.settle_car(mut a: App, mut p: dom.Page<Msg>) {
+    if !a.phone.car.on || a.library.loading { return }
+    // Other books came, so what the car left for one of them can be taken in now.
+    let l = a.library
+    let books = "${l.edition} ${l.books.len()}"
+    if books != a.phone.car.books {
+        a.phone.car.books = books
+        a.ask_car(mut p)
+        if !a.phone.car.widget { a.phone.car.widget = true; a.ask_widget(mut p) }
+    }
+    if a.phone.car.scope.len() == 0 || !a.phone.files.known { return }
+    let mark = a.shelf_mark()
+    if mark == a.phone.car.seen { return }
+    a.phone.car.seen = mark
+    let name = a.shelf_name()
+    if name == a.phone.car.named { return }
+    a.phone.car.named = name
+    p.stop(a.phone.car.timer)
+    a.phone.car.timer = after_phone(mut p, 1500.0, .Car(.Library))
+}
+/// Whether anything can have changed since the last look; looking itself reads every book.
+priv fn App.shelf_mark(a: App) -> str {
+    let place = if a.playing_book() is .Some(i) { place_mark(a.library.books[i]) } else { 0 }
+    "${a.library.edition} ${a.library.version} ${a.phone.files.turns} $place ${rules.number(a.player.speed)} ${a.player.mutations} ${rules.number(a.player_gain())} ${a.player.level.gains.len()}"
+}
+/// What of the shelf the car shows, short enough to compare.
+priv fn App.shelf_name(a: App) -> str {
+    let n = 0u64
+    for b in a.library.books {
+        let (minute, status) = if b.progress is .Some(g) { (std.f64.floor(g.book_position_seconds / 60.0), g.status.clone()) } else { (0.0f64, "") }
+        n = dom.stamp(n, dom.stamp(hash_of("${b.id}~${b.cover_art_url ?? ""}~${b.local_cover_path ?? ""}~$status~${a.on_phone(b.id)}~${b.tracks.len()}~${rules.number(a.gain_of(b.id))}"), minute.to_bits()))
+    }
+    "$n ${a.library.books.len()} ${rules.number(a.player.speed)}"
+}
+@overflow(wrap)
+priv fn hash_of(s: str) -> u64 { let n = 14695981039346656037u64; for i in 0..s.len() { n = (n ^ s.byte(i).to_u64()) * 1099511628211u64 }; n }
+
+priv fn App.send_shelf(mut a: App, mut p: dom.Page<Msg>) {
+    let o = rules.Out.new()
+    o.open('{'); o.field("scopePrefix", a.phone.car.scope); o.field_number("playbackRate", a.player.speed); o.field_number("updatedAt", a.now)
+    o.key("books"); o.open('[')
+    for i in 0..a.library.books.len() { a.put_car_book(mut o, i) }
+    o.close(']'); o.close('}')
+    bridge(mut p, "setLibrary", "{\"snapshot\":${quoted(o.done())}}", .Some(.Sent))
+}
+priv fn App.put_car_book(a: App, mut o: rules.Out, i: u64) {
+    let b = a.library.books[i]
+    // A track that cannot be played here stays in the list without an address, so that the car stops there and does not
+    // skip it.
+    let from: Vec<str> = []
+    let any = false
+    for t in b.tracks { let own = a.local_sound(b, t); let u = if own.len() > 0 { own } else if t.stream_url.len() > 0 { a.media_url(t.stream_url) } else { "" }; if u.len() > 0 { any = true }; from.push(u) }
+    if !any { return }
+    let length = if b.duration_seconds is .Some(x) { x } else { let n = if b.progress is .Some(g) { g.duration_seconds ?? 0.0 } else { 0.0 }; if n > 0.0 { n } else { b.length_of_tracks() } }
+    let far = b.cover_art_url ?? ""
+    let small = { let own = a.local_cover(b, true, true); if own.len() > 0 { own } else if far.len() > 0 { a.media_url(rules.thumb_cover(far)) } else { "" } }
+    let big = { let own = if b.source == "device" || b.device_book_id is .Some || a.on_phone(b.id) { a.local_cover(b, false, true) } else { "" }; if own.len() > 0 { own } else if far.len() > 0 { a.media_url(rules.display_cover(far)) } else { "" } }
+    o.open('{'); o.field("id", b.id); o.field("title", b.title)
+    if b.author is .Some(x) { if x.len() > 0 { o.field("author", x) } }
+    if small.len() > 0 { o.field("artworkUrl", small) }
+    if big.len() > 0 && big != small { o.field("nowPlayingArtworkUrl", big) }
+    if length > 0.0 { o.field_number("durationSeconds", length) }
+    o.field_number("positionSeconds", if b.progress is .Some(g) { rules.most(0.0, g.book_position_seconds) } else { 0.0 })
+    o.field("status", match b.reading_status() { .InProgress => "inProgress", .Finished => "finished", _ => "notStarted" })
+    o.key("downloaded"); o.flag(a.on_phone(b.id) || b.source == "device")
+    if a.player.level.gains.get_cloned(b.id) is .Some(g) { o.field_number("volumeGain", g) }
+    o.key("tracks"); o.open('[')
+    let start = 0.0f64
+    for k in 0..b.tracks.len() {
+        let t = b.tracks[k]
+        o.open('{'); o.field("id", t.id); o.field("title", t.title); o.field("url", from[k])
+        if t.duration_seconds is .Some(x) { if x.is_finite() { o.field_number("durationSeconds", x) } }
+        o.field_number("bookOffsetSeconds", start); o.close('}')
+        start += t.duration_seconds ?? 0.0
+    }
+    o.close(']'); o.key("chapters"); o.open('[')
+    for s in rules.chapter_segments(b.chapters, length) { let c = b.chapters[s.at]; o.open('{'); o.field("title", c.title); o.field_number("startSeconds", s.start); o.field_number("durationSeconds", s.seconds); if c.track_id.len() > 0 { o.field("trackId", c.track_id) }; o.close('}') }
+    o.close(']')
+    // What the server had when this was handed over, so that it can tell whether the car's place builds on that.
+    if b.source != "device" { if b.progress is .Some(g) { if g.server_revision() is .Some(x) { o.field("serverRevision", x) } } else { o.field("serverRevision", "") } }
+    o.close('}')
+}
+
+fn App.draw_car(a: App, mut v: dom.View<Msg>) {
+    let Option.Some(i) = a.book_at(a.phone.car.owner) else { v.skip(); return }
+    v.el("section", "carplay-banner") { mut v =>
+        v.el("div", "carplay-banner-copy") { mut v => v.words("strong", "", "Audiobook playing"); v.words("span", "", a.library.books[i].title) }
+        v.el("button", "") { mut v => plain(mut v, .Phone(.Car(.TakeOver))); v.text("Open player") }
+    }
+}
+priv fn commas(l: Vec<str>) -> str { let t = ""; for i in 0..l.len() { t = if i == 0 { l[i].clone() } else { "$t,${l[i]}" } }; t }

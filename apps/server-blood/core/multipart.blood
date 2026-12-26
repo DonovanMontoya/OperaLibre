@@ -1,0 +1,86 @@
+/// `multipart/form-data`, the format browsers send files in.
+namespace operalibre
+
+pub struct FormPart {
+    pub name: str
+    /// Present when the part is a file. The name is the client's claim, not a path to use.
+    pub file_name: Option<str>
+    /// Where the contents sit in the body.
+    pub at: u64
+    pub len: u64
+}
+
+priv const MAX_PARTS: u64 = 64
+pub const MAX_PART_HEAD: u64 = 8192
+
+/// The boundary a `Content-Type` names, or `.None` when it is not a form with files.
+pub fn form_boundary(content_type: str) -> Option<str> {
+    let fields = content_type.split(";")
+    if !std.text.eq_ignore_ascii_case(fields[0].trim().clone(), "multipart/form-data") { return .None }
+    for i in 1..fields.len() {
+        let f = fields[i].trim().clone()
+        if f.len() > 9 && std.text.eq_ignore_ascii_case(f[..9].clone(), "boundary=") {
+            let b = f[9..].clone()
+            if b.len() >= 2 && b.starts_with("\"") && b.ends_with("\"") { b = b[1..b.len() - 1].clone() }
+            return if b.len() == 0 || b.len() > 70 { .None } else { .Some(b) }
+        }
+    }
+    .None
+}
+
+/// A quoted value such as `name="file"` in a disposition line. Browsers write a quote as `%22`.
+priv fn quoted_value(line: str, key: str) -> Option<str> {
+    let lower = std.text.ascii_lower_str(line)
+    let at = std.text.find(lower, "; $key=\"") ?? line.len()
+    if at == line.len() { return .None }
+    let from = at + key.len() + 4
+    let to = std.text.find_byte_in(line, from, line.len(), '"')
+    if to == line.len() { .None } else { .Some(line[from..to].clone()) }
+}
+
+pub fn matches_at(d: [u8], at: u64, want: str) -> bool {
+    if d.len() < want.len() || at > d.len() - want.len() { return false }
+    for i in 0..want.len() { if d[at + i] != want.byte(i) { return false } }
+    true
+}
+
+/// Where `want` starts at or after `from`, or the length of `d`.
+pub fn find_in(d: [u8], from: u64, want: str) -> u64 {
+    let at = from
+    while at < d.len() {
+        at = std.bytes.find_byte(d, at, d.len(), want.byte(0))
+        if at < d.len() && matches_at(d, at, want) { return at }
+        at += 1
+    }
+    d.len()
+}
+
+/// The field and file names in a part's header lines.
+pub fn part_names(head: str) -> (Option<str>, Option<str>) {
+    for line in head.split("\r\n") {
+        if std.text.ascii_lower_str(line).starts_with("content-disposition: form-data") { return (quoted_value(line, "name"), quoted_value(line, "filename")) }
+    }
+    (.None, .None)
+}
+
+/// The parts of a whole form, or `.None` when it is cut short or malformed.
+pub fn form_parts(d: [u8], boundary: str) -> Option<Vec<FormPart>> {
+    let parts: Vec<FormPart> = []
+    let mark = "--$boundary"
+    if !matches_at(d, 0, mark) { return .None }
+    let at = mark.len()
+    loop {
+        if matches_at(d, at, "--") { return .Some(parts) }
+        if !matches_at(d, at, "\r\n") || parts.len() == MAX_PARTS { return .None }
+        at += 2
+        let head_end = find_in(d, at, "\r\n\r\n")
+        if head_end == d.len() || head_end - at > MAX_PART_HEAD { return .None }
+        let (name, file) = part_names(std.text.from_utf8_lossy(d[at..head_end]))
+        let .Some(n) = name else { return .None }
+        let from = head_end + 4
+        let to = find_in(d, from, "\r\n$mark")
+        if to == d.len() { return .None }
+        parts.push(FormPart { name: n.clone(), file_name: file, at: from, len: to - from })
+        at = to + 2 + mark.len()
+    }
+}

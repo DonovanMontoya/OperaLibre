@@ -1,0 +1,442 @@
+/// Keeps a book's id across renames, moves and re-tagging. Progress, clips and ratings hang off
+/// these ids, so a wrong match loses someone's place. The file and the matching passes are the
+/// Rust server's.
+namespace library
+
+pub const FORMAT: u64 = 1
+priv const ROOT: str = "default"
+priv const MAX_HISTORY: u64 = 8
+priv const MAX_ALIASES: u64 = 32
+/// A path alone identifies a book only while it was seen this recently.
+priv const STALE_AFTER: u64 = 3
+priv const SHRINK_CONFIRMATIONS: u64 = 3
+
+@derive(Eq, std.Json)
+pub struct Place {
+    @std.Json(rename_all: "camelCase") root_id: str
+    relative_path: str
+}
+
+@derive(std.Json)
+pub struct TrackIdentity {
+    @std.Json(rename_all: "camelCase") fingerprint: str
+    track_id: str
+    @std.Json(default: true) paths: Vec<Place>
+}
+
+@derive(std.Json)
+pub struct BookIdentity {
+    @std.Json(rename_all: "camelCase") fingerprint: str
+    @std.Json(default: true) fingerprint_history: Vec<str>
+    book_id: str
+    @std.Json(default: true) paths: Vec<Place>
+    @std.Json(default: true) tracks: Vec<TrackIdentity>
+    @std.Json(default: true) last_seen_scan: u64
+    @std.Json(default: true) track_count: u64
+    @std.Json(default: true) duration_seconds: Option<f64>
+    @std.Json(default: true) added_at: u64
+}
+
+@derive(std.Json)
+pub struct CachedPrint {
+    @std.Json(rename_all: "camelCase") fingerprint: str
+    size: u64
+    modified_ms: u64
+}
+
+@derive(std.Json)
+pub struct Manifest {
+    @std.Json(rename_all: "camelCase", default: true) book_fingerprints: Vec<str>
+    @std.Json(default: true) scan: u64
+}
+
+@derive(std.Json)
+pub struct Shrink {
+    @std.Json(rename_all: "camelCase") book_count: u64
+    @std.Json(default: true) signature: str
+    observations: u64
+}
+
+@derive(std.Json)
+pub struct Identities {
+    @std.Json(rename_all: "camelCase", default: true) version: u64
+    @std.Json(default: true) books: Vec<BookIdentity>
+    @std.Json(default: true) fingerprint_cache: Map<str, Map<str, CachedPrint>>
+    @std.Json(default: true) scan_counter: u64
+    @std.Json(default: true) manifests: Map<str, Manifest>
+    @std.Json(default: true) pending_shrink: Map<str, Shrink>
+}
+
+/// One group of files found by a scan.
+pub struct Group {
+    pub print: str
+    pub alias: str
+    pub track_prints: Vec<str>
+    pub track_aliases: Vec<str>
+    pub seconds: Option<f64>
+    /// The oldest file time, for books that predate recorded dates.
+    pub oldest: u64
+}
+
+pub struct Resolved {
+    pub book_id: str
+    pub track_ids: Vec<str>
+    pub added_at: u64
+}
+
+pub fn Identities.new() -> Identities {
+    Identities { version: FORMAT, books: [], fingerprint_cache: Map.new(), scan_counter: 0, manifests: Map.new(), pending_shrink: Map.new() }
+}
+
+@derive(Copy, std.Json)
+priv struct IdentityVersion { @std.Json(default: true) version: u64 }
+
+@derive(std.Json)
+priv struct OldTrack {
+    @std.Json(rename_all: "camelCase") fingerprint: str
+    track_id: str
+    @std.Json(default: true) paths: Vec<str>
+}
+
+@derive(std.Json)
+priv struct OldBook {
+    @std.Json(rename_all: "camelCase") fingerprint: str
+    book_id: str
+    @std.Json(default: true) paths: Vec<str>
+    @std.Json(default: true) tracks: Vec<OldTrack>
+}
+
+@derive(std.Json)
+priv struct OldIndex {
+    @std.Json(rename_all: "camelCase", default: true) books: Vec<OldBook>
+    @std.Json(default: true) fingerprint_cache: Map<str, CachedPrint>
+}
+
+/// The first index used plain paths and one flat cache. Only books still in that cache belong
+/// to the last scan's count: the index also remembers books that went away long ago.
+pub fn read_identities(raw: str) -> (Identities, bool) fails { std.json.Bad } {
+    if std.json.decode<IdentityVersion>(raw)?.version != 0 { return (std.json.decode<Identities>(raw)?, false) }
+    let old = std.json.decode<OldIndex>(raw)?
+    let ids = Identities.new()
+    let present: Vec<str> = []
+    for b in old.books {
+        let tracks: Vec<TrackIdentity> = []
+        let seen = false
+        for t in b.tracks {
+            for p in t.paths { if old.fingerprint_cache.contains(p) { seen = true } }
+            tracks.push(TrackIdentity { fingerprint: t.fingerprint.clone(), track_id: t.track_id.clone(), paths: [place(p) for p in t.paths] })
+        }
+        if seen { present.push(b.fingerprint.clone()) }
+        ids.books.push(BookIdentity { fingerprint: b.fingerprint.clone(), fingerprint_history: [], book_id: b.book_id.clone(), paths: [place(p) for p in b.paths], tracks, last_seen_scan: 0, track_count: 0, duration_seconds: .None, added_at: 0 })
+    }
+    if present.len() > 0 { ids.manifests.insert(ROOT.clone(), Manifest { book_fingerprints: present, scan: 0 }) }
+    ids.fingerprint_cache.insert(ROOT.clone(), old.fingerprint_cache)
+    (ids, true)
+}
+
+/// What has to be remembered about the books, as text. The rest only counts scans or can be found out again.
+pub fn what_is_known(books: Vec<BookIdentity>) -> str {
+    let all = books.clone()
+    for i in 0..all.len() { all[i].last_seen_scan = 0 }
+    std.json.encode(all)
+}
+
+priv fn hex(d: [u8]) -> str {
+    let out = ""
+    for b in d { std.text.push_hex_u64(mut out, b.to_u64(), 2) }
+    out
+}
+
+/// Hashes each part with its length, so no two lists collide by shifting text between parts.
+priv fn digest_of(parts: Vec<str>) -> str {
+    let sorted = parts.clone()
+    sorted.sort()
+    let h = std.crypto.Sha256.new()
+    for p in sorted {
+        h.update(le(p.len()))
+        h.update(p)
+    }
+    hex(h.finish())
+}
+
+priv fn le(n: u64) -> [u8; 8] {
+    let out: [u8; 8] = [0; 8]
+    for i in 0..8u64 { out[i] = (n >> (i * 8)).to_u8() }
+    out
+}
+
+pub fn book_print(tracks: Vec<str>) -> str { digest_of(tracks) }
+
+/// Size plus the first and last 64 KiB: enough to tell recordings apart without reading them.
+pub fn file_print(fd: std.os.Fd, size: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let h = std.crypto.Sha256.new()
+    h.update(le(size))
+    let part = std.bytes.Bytes.with_capacity(65536)
+    let got = std.sys.Fs.read_at(fd, 0, 65536, mut part)?
+    h.update(le(got))
+    h.update(part)
+    if size > 65536 {
+        part.clear()
+        got = std.sys.Fs.read_at(fd, size - 65536, 65536, mut part)?
+        h.update(le(got))
+        h.update(part)
+    }
+    hex(h.finish())
+}
+
+/// Which stored entries answer to a path or a fingerprint.
+priv struct Index {
+    paths: Map<str, Vec<u64>>
+    prints: Map<str, Vec<u64>>
+    used: Vec<bool>
+}
+
+priv fn note(mut m: Map<str, Vec<u64>>, key: str, i: u64) {
+    let list = m.get_cloned(key) ?? []
+    // A repeated alias in one entry is still one candidate.
+    if list.len() == 0 || list[list.len() - 1] != i {
+        list.push(i)
+        m.insert(key.clone(), list)
+    }
+}
+
+priv fn Index.add(mut x: Index, paths: Vec<Place>, print: str, history: Vec<str>) {
+    let i = x.used.len()
+    x.used.push(false)
+    for p in paths { note(mut x.paths, "${p.root_id}\0${p.relative_path}", i) }
+    note(mut x.prints, print, i)
+    for h in history { note(mut x.prints, h, i) }
+}
+
+/// Claims only one-to-one matches: a key with several candidates, or a candidate several groups
+/// want, stays open for a later pass.
+priv fn Index.claim(mut x: Index, mut claimed: Vec<Option<u64>>, by_path: bool, keys: Vec<str>, eligible: (u64, u64) -> bool from { eligible }) {
+    let demand: Vec<u64> = []
+    for _ in 0..x.used.len() { demand.push(0) }
+    let proposals: Vec<(u64, u64)> = []
+    for g in 0..keys.len() {
+        if claimed[g] is .Some(_) { continue }
+        let list = (if by_path { x.paths.get_cloned("${ROOT}\0${keys[g]}") } else { x.prints.get_cloned(keys[g]) }) ?? []
+        let hits: Vec<u64> = []
+        for i in list {
+            if !x.used[i] && eligible(g, i) {
+                demand[i] += 1
+                hits.push(i)
+            }
+        }
+        if hits.len() == 1 { proposals.push((g, hits[0])) }
+    }
+    for p in proposals {
+        if demand[p.1] == 1 {
+            claimed[p.0] = .Some(p.1)
+            x.used[p.1] = true
+        }
+    }
+}
+
+priv fn open_prints(groups: Vec<Group>, claimed: Vec<Option<u64>>) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for g in 0..groups.len() { if claimed[g] is .None { let _ = out.insert(groups[g].print.clone()) } }
+    out
+}
+
+priv fn same_layout(b: BookIdentity, g: Group) -> bool {
+    if b.track_count != 0 && b.track_count != g.track_prints.len() { return false }
+    let .Some(known) = b.duration_seconds else { return true }
+    let .Some(found) = g.seconds else { return false }
+    let slack = std.num.max(known.abs() * 0.01, 2.0)
+    (known - found).abs() <= slack
+}
+
+/// Hidden files a scan used to list. When every other track still matches, the book is the same.
+priv fn hidden_tracks(b: BookIdentity, g: Group) -> Option<Vec<u64>> {
+    if g.track_aliases.len() == 0 { return .None }
+    let matched: Vec<bool> = []
+    for _ in b.tracks { matched.push(false) }
+    for n in 0..g.track_aliases.len() {
+        let hit = for i in 0..b.tracks.len() {
+            if !matched[i] && b.tracks[i].fingerprint == g.track_prints[n] && b.tracks[i].paths.contains(place(g.track_aliases[n])) { break Option<u64>.Some(i) }
+        } else { Option<u64>.None }
+        let .Some(i) = hit else { return .None }
+        matched[i] = true
+    }
+    let hidden: Vec<u64> = []
+    for i in 0..b.tracks.len() {
+        if matched[i] { continue }
+        let paths = b.tracks[i].paths
+        if paths.len() == 0 { return .None }
+        if !is_ignored(file_name(paths[paths.len() - 1].relative_path), false) { return .None }
+        hidden.push(i)
+    }
+    if hidden.len() == 0 { .None } else { .Some(hidden) }
+}
+
+priv fn place(path: str) -> Place { Place { root_id: ROOT.clone(), relative_path: path.clone() } }
+
+priv fn remember(mut paths: Vec<Place>, path: str) {
+    let p = place(path)
+    paths.retain { have => have != p }
+    paths.push(p)
+    while paths.len() > MAX_ALIASES { let _ = try paths.remove(0) }
+}
+
+priv fn remember_print(mut b: BookIdentity, print: str) {
+    if b.fingerprint == print { return }
+    let old = b.fingerprint.clone()
+    b.fingerprint_history.retain { h => h != old && h != print }
+    b.fingerprint_history.push(old)
+    b.fingerprint = print.clone()
+    while b.fingerprint_history.len() > MAX_HISTORY { let _ = try b.fingerprint_history.remove(0) }
+}
+
+priv fn new_id(taken: Set<str>) -> str needs { std.sys.Random } fails { std.os.Errno } {
+    loop {
+        let id = hex(std.sys.Random.bytes(16)?)
+        if !taken.contains(id) { return id }
+    }
+}
+
+/// Matches a scan's groups to stored books, surest evidence first, and adds the rest.
+pub fn resolve(mut store: Identities, groups: Vec<Group>, now: u64) -> Vec<Resolved> needs { std.sys.Random } fails { std.os.Errno } {
+    // A restored backup may hold any number.
+    let scan = std.u64.saturating_add(store.scan_counter, 1)
+    let claimed: Vec<Option<u64>> = []
+    let paths: Vec<str> = []
+    let prints: Vec<str> = []
+    let scanned: Set<str> = Set.new()
+    for g in groups {
+        claimed.push(.None)
+        paths.push(g.alias.clone())
+        prints.push(g.print.clone())
+        let _ = scanned.insert(g.print.clone())
+    }
+    let x = Index { paths: Map.new(), prints: Map.new(), used: [] }
+    for b in store.books { x.add(b.paths, b.fingerprint, b.fingerprint_history) }
+    let books = store.books.clone()
+
+    // Same files in the same place, then the same files anywhere.
+    x.claim(mut claimed, true, paths, { g, i => books[i].fingerprint == prints[g] })
+    x.claim(mut claimed, false, prints, { g, i => books[i].fingerprint == prints[g] })
+    // Files the book had before, unless its current ones also turned up.
+    let left = open_prints(groups, claimed)
+    x.claim(mut claimed, true, paths, { g, i => !left.contains(books[i].fingerprint) && (books[i].fingerprint == prints[g] || books[i].fingerprint_history.contains(prints[g])) })
+    left = open_prints(groups, claimed)
+    x.claim(mut claimed, false, prints, { _, i => !left.contains(books[i].fingerprint) })
+    // Re-tagged in place: new contents at a known path with the same shape.
+    left = open_prints(groups, claimed)
+    x.claim(mut claimed, true, paths, { g, i => gone(books[i], left, scanned) && recent(books[i], scan) && same_layout(books[i], groups[g]) })
+    left = open_prints(groups, claimed)
+    let before = claimed.clone()
+    let first = store.scan_counter == 0
+    let imported: Vec<str> = []
+    if store.manifests.get_cloned(ROOT) is .Some(m) { if m.scan == 0 { imported = m.book_fingerprints.clone() } }
+    x.claim(mut claimed, true, paths, { g, i =>
+        gone(books[i], left, scanned) && (recent(books[i], scan) || (books[i].last_seen_scan == 0 && first && imported.contains(books[i].fingerprint)))
+            && hidden_tracks(books[i], groups[g]) is .Some(_)
+    })
+    for g in 0..groups.len() {
+        if before[g] is .Some(_) { continue }
+        if claimed[g] is .Some(i) {
+            if hidden_tracks(store.books[i], groups[g]) is .Some(hidden) {
+                let n = hidden.len()
+                while n > 0 {
+                    n -= 1
+                    let _ = try store.books[i].tracks.remove(hidden[n])
+                }
+            }
+        }
+    }
+
+    let book_ids: Set<str> = Set.new()
+    let track_ids: Set<str> = Set.new()
+    for b in store.books {
+        let _ = book_ids.insert(b.book_id.clone())
+        for t in b.tracks { let _ = track_ids.insert(t.track_id.clone()) }
+    }
+    for g in 0..groups.len() {
+        if claimed[g] is .Some(_) { continue }
+        let id = new_id(book_ids)?
+        let _ = book_ids.insert(id.clone())
+        claimed[g] = .Some(store.books.len())
+        store.books.push(BookIdentity {
+            fingerprint: groups[g].print.clone(), fingerprint_history: [], book_id: id, paths: [place(groups[g].alias)], tracks: [],
+            last_seen_scan: scan, track_count: groups[g].track_prints.len(), duration_seconds: groups[g].seconds, added_at: now,
+        })
+    }
+    let out: Vec<Resolved> = []
+    for g in 0..groups.len() {
+        let i = claimed[g] ?? 0
+        if store.books[i].added_at == 0 { store.books[i].added_at = groups[g].oldest }
+        remember_print(mut store.books[i], groups[g].print)
+        store.books[i].last_seen_scan = scan
+        store.books[i].track_count = groups[g].track_prints.len()
+        if groups[g].seconds is .Some(_) { store.books[i].duration_seconds = groups[g].seconds }
+        remember(mut store.books[i].paths, groups[g].alias)
+        let ids = resolve_tracks(mut store.books[i], groups[g], mut track_ids)?
+        out.push(Resolved { book_id: store.books[i].book_id.clone(), track_ids: ids, added_at: store.books[i].added_at })
+    }
+    store.scan_counter = scan
+    out
+}
+
+/// Neither the book's files nor any it had before are in this scan.
+priv fn gone(b: BookIdentity, left: Set<str>, scanned: Set<str>) -> bool {
+    if left.contains(b.fingerprint) { return false }
+    for h in b.fingerprint_history { if scanned.contains(h) { return false } }
+    true
+}
+
+priv fn recent(b: BookIdentity, scan: u64) -> bool { b.last_seen_scan != 0 && scan <= std.u64.saturating_add(b.last_seen_scan, STALE_AFTER) }
+
+priv fn resolve_tracks(mut b: BookIdentity, g: Group, mut taken: Set<str>) -> Vec<str> needs { std.sys.Random } fails { std.os.Errno } {
+    let claimed: Vec<Option<u64>> = []
+    let scanned: Set<str> = Set.new()
+    for p in g.track_prints {
+        claimed.push(.None)
+        let _ = scanned.insert(p.clone())
+    }
+    let x = Index { paths: Map.new(), prints: Map.new(), used: [] }
+    for t in b.tracks { x.add(t.paths, t.fingerprint, []) }
+    let tracks = b.tracks.clone()
+    x.claim(mut claimed, true, g.track_aliases, { n, i => tracks[i].fingerprint == g.track_prints[n] })
+    x.claim(mut claimed, false, g.track_prints, { _, _ => true })
+    x.claim(mut claimed, true, g.track_aliases, { _, i => !scanned.contains(tracks[i].fingerprint) })
+    let out: Vec<str> = []
+    for n in 0..g.track_aliases.len() {
+        let i = claimed[n] ?? b.tracks.len()
+        if i == b.tracks.len() {
+            let id = new_id(taken)?
+            let _ = taken.insert(id.clone())
+            b.tracks.push(TrackIdentity { fingerprint: g.track_prints[n].clone(), track_id: id, paths: [] })
+        }
+        b.tracks[i].fingerprint = g.track_prints[n].clone()
+        remember(mut b.tracks[i].paths, g.track_aliases[n])
+        out.push(b.tracks[i].track_id.clone())
+    }
+    out
+}
+
+/// Whether to trust this scan. One that suddenly lost half the library is probably an unmounted
+/// disk, so it must repeat three times before the missing books are believed gone.
+pub fn accept(mut store: Identities, aliases: Vec<str>, errors: u64) -> bool {
+    if errors > 0 {
+        let _ = store.pending_shrink.remove(ROOT)
+        return false
+    }
+    let known = if store.manifests.get_view(ROOT) is .Some(m) { m.book_fingerprints.len() } else { 0 }
+    if known == 0 || (aliases.len() > 0 && aliases.len() * 2 >= known) { return true }
+    let signature = digest_of(aliases)
+    let seen: u64 = 0
+    if store.pending_shrink.get_view(ROOT) is .Some(p) { if p.signature == signature { seen = p.observations } }
+    if seen + 1 >= SHRINK_CONFIRMATIONS { return true }
+    store.pending_shrink.insert(ROOT.clone(), Shrink { book_count: aliases.len(), signature, observations: seen + 1 })
+    false
+}
+
+/// Records what this scan saw, for the next one to compare with.
+pub fn settle(mut store: Identities) {
+    let _ = store.pending_shrink.remove(ROOT)
+    let prints: Vec<str> = []
+    for b in store.books { if b.last_seen_scan == store.scan_counter { prints.push(b.fingerprint.clone()) } }
+    store.manifests.insert(ROOT.clone(), Manifest { book_fingerprints: prints, scan: store.scan_counter })
+}

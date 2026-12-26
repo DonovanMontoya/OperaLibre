@@ -1,0 +1,118 @@
+/// Moments as milliseconds since 1970, read and written as JavaScript does.
+namespace rules
+
+priv fn digits(s: str, mut at: u64, count: u64) -> Option<i64> {
+    if at + count > s.len() { return .None }
+    let n = 0i64
+    for i in at..at + count {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return .None }
+        n = n * 10 + (b - '0').to_i64()
+    }
+    at += count
+    .Some(n)
+}
+
+priv fn takes(s: str, mut at: u64, b: u8) -> bool { if at < s.len() && s.byte(at) == b { at += 1; true } else { false } }
+
+/// Days since 1970 of a date in our calendar, carried back before it began.
+pub fn days_of(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = (if y >= 0 { y } else { y - 399 }) / 400
+    let of_era = y - era * 400
+    let of_year = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1
+    era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719468
+}
+
+/// The year, month and day a number of days after 1970.
+pub fn date_of(days: i64) -> (i64, i64, i64) {
+    let z = days + 719468
+    let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+    let of_era = z - era * 146097
+    let y = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365
+    let of_year = of_era - (365 * y + y / 4 - y / 100)
+    let m = (5 * of_year + 2) / 153
+    let month = if m < 10 { m + 3 } else { m - 9 }
+    (y + era * 400 + (if month <= 2 { 1 } else { 0 }), month, of_year - (153 * m + 2) / 5 + 1)
+}
+
+/// `Date.parse` of an ISO date. `zone` is the reader's minutes east of UTC, for a time that names no zone of its own.
+/// Browsers also guess at other spellings ("Jan 5 2024"); nothing the app stores is written so.
+pub fn parse_date(s: str, zone: f64) -> f64 {
+    let at: u64 = 0
+    let sign = 1i64
+    let year: Option<i64> = .None
+    if takes(s, mut at, '+') { year = digits(s, mut at, 6) } else if takes(s, mut at, '-') { sign = -1; year = digits(s, mut at, 6); if year == Option<i64>.Some(0) { return NAN } } else { year = digits(s, mut at, 4) }
+    let .Some(y) = year else { return NAN }
+    let (month, day) = (1i64, 1i64)
+    if takes(s, mut at, '-') {
+        let .Some(m) = digits(s, mut at, 2) else { return NAN }
+        month = m
+        if takes(s, mut at, '-') { let .Some(d) = digits(s, mut at, 2) else { return NAN }; day = d }
+    }
+    if month < 1 || month > 12 || day < 1 || day > 31 { return NAN }
+    let ms = days_of(sign * y, month, day).to_f64() * 86400000.0
+    if at < s.len() {
+        if !(takes(s, mut at, 'T') || takes(s, mut at, 't') || takes(s, mut at, ' ')) { return NAN }
+        let .Some(hour) = digits(s, mut at, 2) else { return NAN }
+        if !takes(s, mut at, ':') { return NAN }
+        let .Some(minute) = digits(s, mut at, 2) else { return NAN }
+        let (second, thousandths) = (0i64, 0i64)
+        if takes(s, mut at, ':') {
+            let .Some(n) = digits(s, mut at, 2) else { return NAN }
+            second = n
+            if takes(s, mut at, '.') {
+                let (from, unit) = (at, 100i64)
+                while at < s.len() && s.byte(at) >= '0' && s.byte(at) <= '9' { thousandths += (s.byte(at) - '0').to_i64() * unit; unit = unit / 10; at += 1 }
+                if at == from { return NAN }
+            }
+        }
+        if hour > 24 || minute > 59 || second > 59 || (hour == 24 && (minute > 0 || second > 0 || thousandths > 0)) { return NAN }
+        let off = zone
+        if takes(s, mut at, 'Z') || takes(s, mut at, 'z') { off = 0.0 } else if at < s.len() {
+            let east = takes(s, mut at, '+')
+            if !east && !takes(s, mut at, '-') { return NAN }
+            let .Some(h) = digits(s, mut at, 2) else { return NAN }
+            let _ = takes(s, mut at, ':')
+            let .Some(m) = digits(s, mut at, 2) else { return NAN }
+            if h > 23 || m > 59 { return NAN }
+            off = (h * 60 + m).to_f64() * (if east { 1.0 } else { -1.0 })
+        }
+        ms += ((hour * 60 + minute) * 60 + second).to_f64() * 1000.0 + thousandths.to_f64() - off * 60000.0
+    }
+    if at < s.len() || ms.abs() > 8640000000000000.0 { NAN } else { ms }
+}
+
+priv fn push_padded(mut out: str, n: i64, width: u64) {
+    let limit = 10i64
+    for _ in 1..width { if n < limit { out.push("0") }; limit = limit * 10 }
+    push_whole(mut out, n.to_u64())
+}
+
+/// `new Date(ms).toISOString()`, or nothing for a moment no date can hold.
+pub fn iso_date(ms: f64) -> str {
+    let t = std.f64.trunc(ms)
+    if !(t.abs() <= 8640000000000000.0) { return "" }
+    let n = t.to_i64()
+    let days = (if n >= 0 { n } else { n - 86399999 }) / 86400000
+    let left = n - days * 86400000
+    let (y, month, day) = date_of(days)
+    let out = ""
+    if y >= 0 && y <= 9999 { push_padded(mut out, y, 4) } else { out.push(if y < 0 { "-" } else { "+" }); push_padded(mut out, y.abs(), 6) }
+    out.push("-"); push_padded(mut out, month, 2)
+    out.push("-"); push_padded(mut out, day, 2)
+    out.push("T"); push_padded(mut out, left / 3600000, 2)
+    out.push(":"); push_padded(mut out, left / 60000 % 60, 2)
+    out.push(":"); push_padded(mut out, left / 1000 % 60, 2)
+    out.push("."); push_padded(mut out, left % 1000, 3)
+    out.push("Z")
+    out
+}
+
+/// A stored moment in milliseconds: seconds or milliseconds as a number, or an ISO date. 0 when it is neither.
+pub fn progress_timestamp(s: str) -> f64 {
+    let n = to_number(s)
+    if n.is_finite() { return if n < 1000000000000.0 { n * 1000.0 } else { n } }
+    let at = parse_date(s, 0.0)
+    if at.is_finite() { at } else { 0.0 }
+}

@@ -1,0 +1,186 @@
+/// Drive the real page requests one reply at a time, including replies that arrive out of order.
+namespace app
+
+priv struct FileTest { a: App, p: dom.Page<Msg> }
+
+priv fn file_test() -> FileTest {
+    let a = App { env: Env { platform: "ios" } }
+    a.library.books = rules.read_library(r#"[{"id":"a","title":"First","tracks":[{"id":"one","fileName":"a.m4b"}]},{"id":"b","title":"Second","tracks":[{"id":"two","fileName":"b.mp3"}]}]"#) ?? []
+    a.library.loading = false
+    a.phone.files.roots = true
+    a.phone.files.from = "local"
+    a.phone.files.names = ["a", "b"]
+    FileTest { a, p: dom.Page.new<Msg>() }
+}
+
+/// The requests here are short enough to inspect as text including their length prefixes.
+priv fn FileTest.sent(mut t: FileTest) -> str {
+    let buf_: [u8; 4096] = [0; 4096]
+    let n = t.p.take(mut buf_[0u64..4096]).to_u64()
+    assert n <= 4096
+    std.text.from_utf8_lossy(buf_[0u64..n])
+}
+
+priv fn FileTest.reply(mut t: FileTest, id: u32, status: u32, text: str) {
+    let .Some(m) = t.p.answered(id) else { assert false; return }
+    let h = dom.Heard { status, text: text.clone() }
+    match m {
+        .Phone(.Files(f)) => t.a.at_files(mut t.p, f, h)
+        .Phone(.Car(c)) => t.a.at_car(mut t.p, c, h)
+        _ => assert false
+    }
+    t.a.settle_files(mut t.p)
+}
+
+test "an active missing-file retry waits for audio and sync listings before reattaching" {
+    let t = file_test()
+    t.a.settle_files(mut t.p)
+    let first = t.sent()
+    assert first.contains("list")
+    assert !first.contains("getActiveJobIds")
+    t.reply(1, 1, r#"[[true,{"files":[{"name":"track-one.m4a","size":10},{"name":"sync.json","size":5}]}],[false,""],[false,""],[false,""]]"#)
+    let maps = t.sent()
+    assert maps.contains("sync.json") && !maps.contains("getActiveJobIds")
+    t.reply(2, 1, r#"[[true,"sentence"]]"#)
+    assert t.a.on_phone("a") && t.sent().contains("getActiveJobIds")
+    let job = rules.download_job(t.a.server_key(), "a", true)
+    t.reply(3, 1, "{\"jobIds\":[\"$job\"]}")
+    assert t.sent().contains("getStatus")
+    t.reply(4, 1, r#"{"state":"running"}"#)
+    assert t.sent().contains("retry-missing.json")
+    t.reply(5, 1, r#"[[true,"[{\"path\":\"saved-list\"}]"]]"#)
+    let request = t.sent()
+    assert request.contains("enqueueBook") && request.contains("saved-list")
+}
+
+test "only successful track renames change the local sound path" {
+    let t = file_test()
+    t.a.library.books[1].tracks[0].file_name = "b.m4b"
+    t.a.phone.files.resumed = true
+    t.a.settle_files(mut t.p)
+    let _ = t.sent()
+    t.reply(1, 1, r#"[[true,{"files":[{"name":"track-one.m4b","size":10}]}],[false,""],[true,{"files":[{"name":"track-two.m4b","size":15}]}],[false,""]]"#)
+    assert t.sent().contains("rename")
+    assert t.a.phone.files.asking && !t.a.phone.files.known
+    t.reply(2, 1, r#"[[false,"permission denied"],[true,null]]"#)
+    let a = t.a.library.books[0]
+    let b = t.a.library.books[1]
+    assert t.a.on_phone("a") && t.a.on_phone("b")
+    assert t.a.local_sound(a, a.tracks[0]) == "local/a/track-one.m4b"
+    assert t.a.local_sound(b, b.tracks[0]) == "local/b/track-two.m4a"
+}
+
+priv fn downloaded_books() -> FileTest {
+    let t = file_test()
+    t.a.phone.files.resumed = true
+    t.a.settle_files(mut t.p)
+    t.reply(1, 1, r#"[[true,{"files":[{"name":"track-one.m4a","size":10}]}],[false,""],[true,{"files":[{"name":"track-two.mp3","size":15}]}],[false,""]]"#)
+    assert t.a.on_phone("a") && t.a.on_phone("b")
+    let _ = t.sent()
+    t
+}
+
+test "both native jobs stop before removal and both folders finish before success" {
+    let t = downloaded_books()
+    t.a.at_files(mut t.p, .Remove(0), dom.Heard {})
+    t.reply(2, 1, "")
+    let cancels = t.sent()
+    assert cancels.contains("cancelBook") && cancels.contains("-a-missing")
+    assert !cancels.contains("rmdir")
+    assert t.a.on_phone("a") && t.a.phone.files.notice.words.is_empty()
+    t.reply(4, 1, "")
+    assert t.sent().is_empty()
+    t.reply(3, 1, "")
+    let removal = t.sent()
+    assert removal.contains("rmdir") && removal.contains("offline-media/a")
+    assert t.a.on_phone("a") && t.a.phone.files.notice.words.is_empty()
+    t.reply(5, 1, "[[true,null],[true,null]]")
+    assert !t.a.on_phone("a") && t.a.on_phone("b")
+    assert t.a.phone.files.notice.words == "Download removed"
+}
+
+test "an old active-job list cannot restart a download that was just removed" {
+    let t = file_test()
+    t.a.settle_files(mut t.p)
+    t.reply(1, 1, r#"[[true,{"files":[{"name":"track-one.m4a","size":10}]}],[false,""],[false,""],[false,""]]"#)
+    assert t.sent().contains("getActiveJobIds")
+    t.a.at_files(mut t.p, .Remove(0), dom.Heard {})
+    t.reply(3, 1, "")
+    t.reply(4, 1, "")
+    t.reply(5, 1, "")
+    t.reply(6, 1, "[[true,null],[true,null]]")
+    let job = rules.download_job(t.a.server_key(), "a", false)
+    t.reply(2, 1, "{\"jobIds\":[\"$job\"]}")
+    assert t.a.job_of("a") is .None
+    assert !t.sent().contains("enqueueBook")
+}
+
+test "a refused cancellation waits for the other job and leaves the book alone" {
+    for first in [true, false] {
+        let t = downloaded_books()
+        t.a.at_files(mut t.p, .Remove(0), dom.Heard {})
+        t.reply(2, 1, "")
+        let _ = t.sent()
+        t.reply(3, if first { 0 } else { 1 }, "busy")
+        t.a.at_files(mut t.p, .Retry(0), dom.Heard {})
+        t.a.at_files(mut t.p, .Remove(0), dom.Heard {})
+        assert t.sent().is_empty()
+        t.reply(4, if first { 1 } else { 0 }, "busy")
+        assert t.sent().is_empty() && t.a.on_phone("a")
+        assert t.a.phone.files.notice.words == "busy"
+        t.a.at_files(mut t.p, .Remove(0), dom.Heard {})
+        assert t.sent().contains("confirm")
+    }
+}
+
+test "a partial removal reports the error and checks what is still playable" {
+    let t = downloaded_books()
+    t.a.at_files(mut t.p, .Remove(0), dom.Heard {})
+    t.reply(2, 1, "")
+    t.reply(3, 1, "")
+    t.reply(4, 1, "")
+    let _ = t.sent()
+    t.reply(5, 1, r#"[[false,"permission denied"],[true,null]]"#)
+    assert t.a.phone.files.notice.words == "permission denied"
+    assert t.sent().contains("list")
+    t.reply(6, 1, r#"[[true,{"files":[{"name":"track-one.m4a","size":10}]}],[false,""]]"#)
+    assert t.a.on_phone("a") && t.a.on_phone("b")
+    assert t.a.phone.files.notice.words == "permission denied"
+}
+
+test "manual and automatic removals keep their own car replies and notices" {
+    let t = downloaded_books()
+    t.a.phone.car.on = true
+    t.a.settings.drops = true
+    t.a.at_files(mut t.p, .Remove(0), dom.Heard {})
+    t.reply(2, 1, "")
+    assert t.sent().contains("stopPlayback")
+    t.a.phone.files.finished = "b"
+    t.a.settle_files(mut t.p)
+    assert t.sent().contains("stopPlayback")
+    t.reply(3, 1, "{}")
+    let cancels = t.sent()
+    assert cancels.contains("-a-missing") && !cancels.contains("-b-missing")
+    t.reply(4, 0, "car busy")
+    t.reply(5, 1, "")
+    t.reply(6, 1, "")
+    let removal = t.sent()
+    assert removal.contains("offline-media/a") && !removal.contains("offline-media/b")
+    t.reply(7, 1, "[[true,null],[true,null]]")
+    assert !t.a.on_phone("a") && t.a.on_phone("b")
+    assert t.a.phone.files.notice.words == "Download removed"
+}
+
+test "a finished book can be removed while a different confirmation is declined" {
+    let t = downloaded_books()
+    t.a.settings.drops = true
+    t.a.at_files(mut t.p, .Remove(0), dom.Heard {})
+    t.a.phone.files.finished = "b"
+    t.a.settle_files(mut t.p)
+    t.reply(3, 1, "")
+    t.reply(2, 0, "")
+    t.reply(4, 1, "")
+    t.reply(5, 1, "[[true,null],[true,null]]")
+    assert t.a.on_phone("a") && !t.a.on_phone("b")
+    assert t.a.phone.files.notice.words == "Removed the finished download of Second"
+}

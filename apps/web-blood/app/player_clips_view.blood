@@ -1,0 +1,255 @@
+/// How clips look: the ribbon on the picture, the sheet with its ruler, and the list on a book's page.
+namespace app
+
+/// The share of the ruler the clip fills; the rest shows what comes before and after it.
+const DIAL_FRAME: f64 = 0.6
+/// Seconds between two lines, wider for longer clips.
+const DIAL_STEPS: [f64; 8] = [0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0]
+
+/// The gold ribbon that saves a clip, and the word that it did.
+fn App.draw_ribbon(a: App, mut v: dom.View<Msg>) {
+    if !a.can_clip() { return }
+    let error = a.player.clips.error
+    let saved = a.player.clips.last.len() > 0
+    let good = saved && error.len() == 0
+    v.el("button", glue("native-cover-clip", if good { " saved" } else { "" })) { mut v =>
+        v.attrs("aria-label=Save a clip of the last 30 seconds and the next 10|title=Save a clip: the last 30 seconds and the next 10")
+        plain(mut v, .Player(.Clip(.Save)))
+        icon(mut v, if good { icon_check() } else { icon_scissors() }, 17, true)
+        marked(mut v, "span", "", "aria-hidden=true", if good { "Saved" } else { "Clip" })
+    }
+    if !saved && error.len() == 0 { return }
+    v.el("button", "native-cover-clip-notice") { mut v =>
+        v.attr("aria-label", if good { "Clip saved. Open clips" } else { glue(error, " Open clips") }); plain(mut v, .Player(.Clip(.Sheet)))
+        marked(mut v, "span", "", "role=status", if good { "Clip saved" } else { "Clip not saved" })
+        v.el("span", "native-cover-clip-notice-action") { mut v => v.attr("aria-hidden", "true"); v.text(if good { "Edit " } else { "Details " }); icon(mut v, icon_chevron_right(), 13, true) }
+    }
+}
+
+/// The way to them from the sheet about the book.
+fn App.draw_saved_clips(a: App, mut v: dom.View<Msg>) {
+    let n = a.main_clips().len()
+    v.el("button", "book-saved-clips") { mut v =>
+        if a.playing_book() is .Some(i) { plain(mut v, .Player(.Clip(.SheetOf(i.to_u32())))) }
+        icon(mut v, icon_scissors(), 21, true)
+        v.el("span", "") { mut v => v.words("strong", "", "Saved clips"); v.words("small", "", if n > 0 { "$n ${if n == 1 { "clip" } else { "clips" }}" } else { "None yet. Press the gold ribbon on the cover to save one." }) }
+        icon(mut v, icon_chevron_right(), 18, true)
+    }
+}
+
+priv fn chapter_title(b: rules.Book, l: Vec<rules.Segment>, at: f64) -> Option<str> { if rules.chapter_at(l, at) is .Some(s) { .Some(b.chapters[s.at].title.clone()) } else { .None } }
+priv fn span_words(r: rules.ClipRange) -> (str, str) { let (from, to, length) = r.shown(); (glue3(time(from), " – ", time(to)), length) }
+priv fn range_of(c: rules.Clip) -> rules.ClipRange { rules.ClipRange { start_seconds: c.start_seconds, end_seconds: c.end_seconds } }
+priv fn ribbon_glyph(mut v: dom.View<Msg>) { v.el("span", "clip-ribbon-glyph") { mut v => v.attr("aria-hidden", "true"); icon(mut v, icon_scissors(), 12, true) } }
+
+/// The clips of the book looked at, in the place of its chapters.
+fn App.draw_book_clips(a: App, mut v: dom.View<Msg>, at: u64) {
+    let b = a.library.books[at]
+    let other = a.player.clips.other.book == b.id
+    let s = if other { a.player.clips.other } else { a.player.clips.main }
+    let all = a.shown_clips()
+    let segments = a.details.segments
+    let waits = a.player.clips.wanted is .Some
+    v.one_of("div", "book-clips", b.id) { mut v =>
+        if s.loading { v.el("p", "") { mut v => v.attr("role", "status"); glyph(mut v, icon_loader_circle(), 16, "2", "spin"); v.text(" Loading clips…") } } else { v.skip() }
+        if s.error.len() > 0 { v.el("div", "") { mut v => v.attr("role", "alert"); v.words("p", "", s.error); press(mut v, "download-btn", "", .Player(.Clip(.ReloadOther)), "Try again") } } else { v.skip() }
+        let settled = !s.loading && s.error.len() == 0
+        if settled && !s.supported { v.words("p", "", "Update your OperaLibre server to use clips.") } else { v.skip() }
+        if settled && s.supported && all.len() == 0 {
+            v.el("div", "book-clips-empty") { mut v => ribbon_glyph(mut v); v.el("div", "") { mut v => v.words("strong", "", "No clips yet"); v.words("p", "", "In Now Playing, press the gold Clip ribbon on the cover to save the last 30 seconds and the next 10.") } }
+        } else { v.skip() }
+        v.el("ul", "book-clips-list") { mut v => for i in 0..all.len() {
+            let c = all[i]
+            let k = i.to_u32()
+            let name = rules.clip_name(c.title, chapter_title(b, segments, c.start_seconds))
+            let (range, length) = span_words(range_of(c))
+            let named = (c.title ?? "").len() > 0
+            let heard = a.hears(c.id)
+            v.one_of("li", "", c.id) { mut v =>
+                v.el("button", "book-clip-play") { mut v => v.flag("disabled", waits); v.attr("aria-label", if heard { "Stop clip preview" } else { glue("Preview ", name) }); plain(mut v, .Player(.Clip(.PlayOther(k)))); if heard { filled(mut v, icon_square(), 15) } else { filled(mut v, icon_play(), 16) } }
+                v.el("button", "book-clip-detail") { mut v =>
+                    v.attr("aria-label", glue("Edit ", name)); plain(mut v, .Player(.Clip(.EditOf(k))))
+                    v.el("span", "") { mut v =>
+                        if named { v.words("strong", "", name) } else { v.words("strong", "clip-summary-range", range) }
+                        v.words("small", "", glue(if named { "$range · $length" } else { "$length · $name" }, if c.pending == Option<bool>.Some(true) { " · Waiting to sync" } else { "" }))
+                        if (c.note ?? "").len() > 0 { v.words("em", "book-clip-note", c.note ?? "") }
+                    }
+                    v.el("span", "clip-row-edit") { mut v => v.attr("aria-hidden", "true"); v.text("Edit "); icon(mut v, icon_chevron_right(), 16, true) }
+                }
+            }
+        } }
+        if waits { marked(mut v, "p", "", "role=status", "Opening this book for preview…") } else { v.skip() }
+        if all.len() > 0 { v.el("button", "book-clips-manage") { mut v => plain(mut v, .Player(.Clip(.SheetOf(at.to_u32())))); v.text("Manage clips "); icon(mut v, icon_chevron_right(), 15, true) } }
+    }
+}
+
+fn App.draw_clips_sheet(a: App, mut v: dom.View<Msg>) {
+    let s = a.player.clips.main
+    let .Some(at) = a.book_at(s.book) else { return }
+    let b = a.library.books[at]
+    let all = a.main_clips()
+    let length = b.duration_seconds ?? b.length_of_tracks()
+    let segments = rules.chapter_segments(b.chapters, length)
+    let e = a.player.clips.edit
+    let open = e.id.len() > 0
+    let plays = a.playing_book() == Option<u64>.Some(at)
+    let position = if plays { if a.clock() is .Some(c) { c.position } else { 0.0 } } else { 0.0 }
+    let waits = a.player.clips.wanted is .Some
+    let clips = if all.len() == 1 { "clip" } else { "clips" }
+    sheet(mut v, "sleep-sheet clip-sheet", false, "clip-sheet-title", "Close clips") { mut v =>
+        grabber(mut v, "sleep-sheet-grabber")
+        v.el("header", if open { "clip-sheet-back" } else { "" }) { mut v =>
+            if open { icon_press(mut v, "icon-button", "All clips", .Player(.Clip(.Back)), icon_chevron_left(), 18) } else { v.skip() }
+            sheet_title(mut v, icon_scissors(), b.title, "clip-sheet-title", if open { "Edit clip" } else { "Saved clips" })
+            close_button(mut v)
+        }
+        if !open && all.len() > 0 { v.words("p", "sleep-sheet-hint", "${all.len()} $clips") } else { v.skip() }
+        if s.loading { marked(mut v, "p", "sleep-sheet-hint", "role=status", "Loading clips…") } else { v.skip() }
+        if s.error.len() > 0 { v.el("p", "clip-load-error") { mut v => v.attr("role", "alert"); v.text(s.error); press(mut v, "download-btn", "", .Player(.Clip(.Reload)), "Try again") } } else { v.skip() }
+        if !s.supported { v.words("p", "sleep-sheet-hint", "Update your OperaLibre server to use saved clips.") } else { v.skip() }
+        if !s.loading && s.error.len() == 0 && s.supported && all.len() == 0 {
+            v.el("div", "clip-empty") { mut v =>
+                ribbon_glyph(mut v)
+                v.el("div", "") { mut v =>
+                    v.words("strong", "", "No clips yet")
+                    v.words("p", "", if plays { "Save the last 30 seconds and the next 10 from where you are now. The gold ribbon on the cover does the same." } else { "In Now Playing, press the gold Clip ribbon on the cover to save the last 30 seconds and the next 10." })
+                    if plays { v.el("button", "clip-save-now") { mut v => plain(mut v, .Player(.Clip(.Save))); icon(mut v, icon_scissors(), 14, true); v.text(" Save a clip now") } }
+                }
+            }
+        } else { v.skip() }
+        if waits { marked(mut v, "p", "sleep-sheet-hint", "role=status", "Opening this book for preview…") } else { v.skip() }
+        if a.player.clips.error.len() > 0 { v.el("p", "clip-error") { mut v => v.attr("role", "alert"); v.text(a.player.clips.error); icon_press(mut v, "", "Dismiss", .Player(.Clip(.NoError)), icon_x(), 14) } } else { v.skip() }
+        if all.len() > 0 {
+            let names: Vec<Option<str>> = [chapter_title(b, segments, c.start_seconds) for c in all]
+            let heads = rules.chapter_run_starts(names)
+            v.el("ul", "clip-list") { mut v => for i in 0..all.len() {
+                if open && all[i].id != e.id { continue }
+                if !open && heads[i] { v.one_of("li", "clip-chapter-head", glue("head ", all[i].id)) { mut v => v.text(names[i].clone() ?? "") } }
+                a.draw_clip(mut v, all[i], i.to_u32(), names[i], length, position, waits)
+            } }
+        } else { v.skip() }
+        if !s.loading && s.error.len() == 0 && !s.can_export && all.len() > 0 { v.words("p", "sleep-sheet-hint clip-sheet-footnote", "Sharing a clip as audio needs ffmpeg on the server.") }
+    }
+}
+
+priv fn App.draw_clip(a: App, mut v: dom.View<Msg>, c: rules.Clip, i: u32, chapter: Option<str>, length: f64, position: f64, waits: bool) {
+    let e = a.player.clips.edit
+    let open = e.id == c.id
+    let heard = a.hears(c.id)
+    let late = c.pending == Option<bool>.Some(true)
+    let name = rules.clip_name(c.title, chapter)
+    let named = (c.title ?? "").len() > 0
+    let (range, long) = span_words(if open { e.range } else { range_of(c) })
+    v.one_of("li", glue3("clip-row", if open { " open" } else { "" }, if heard { " playing" } else { "" }), c.id) { mut v =>
+        v.el("div", "clip-row-head") { mut v =>
+            v.el("button", "clip-play") { mut v => v.flag("disabled", waits); v.attr("aria-label", if heard { "Stop and return to your place" } else { "Play this clip" }); plain(mut v, .Player(.Clip(.Play(i)))); if waits { glyph(mut v, icon_loader_circle(), 16, "2", "spin-icon") } else if heard { filled(mut v, icon_square(), 15) } else { filled(mut v, icon_play(), 16) } }
+            v.el("button", "clip-summary") { mut v =>
+                v.attr("aria-expanded", yes_no(open)); v.attr("aria-controls", "_r_${i}_"); v.attr("aria-label", if open { glue(name, ", back to all clips") } else { glue("Edit ", name) }); plain(mut v, .Player(.Clip(.Edit(i))))
+                v.el("span", "clip-summary-text") { mut v =>
+                    if open || named { v.words("strong", "", name) } else { v.words("strong", "clip-summary-range", range) }
+                    if open { if late { v.words("small", "", "Waiting to sync") } } else { v.el("small", "") { mut v => if named { v.text(glue3(range, " · ", long)) } else { v.text(long); v.words("span", "clip-summary-chapter", glue(" · ", name)) }; if late { v.text(" · Waiting to sync") } } }
+                    if !open && (c.note ?? "").len() > 0 { v.words("span", "clip-note", c.note ?? "") }
+                }
+                if !open { v.el("span", "clip-row-edit") { mut v => v.attr("aria-hidden", "true"); v.text("Edit "); icon(mut v, icon_chevron_right(), 16, true) } }
+            }
+        }
+        if open { v.el("div", "clip-editor") { mut v => v.attr("id", "_r_${i}_"); a.draw_editor(mut v, c, chapter, length, if heard { .Some(position) } else { .None }) } }
+    }
+}
+
+priv fn App.draw_dial(a: App, mut v: dom.View<Msg>, length: f64, playhead: Option<f64>) {
+    let e = a.player.clips.edit
+    let r = e.range
+    let long = r.end_seconds - r.start_seconds
+    let span = long / DIAL_FRAME
+    let from = r.start_seconds - (span - long) / 2.0
+    let step = 10.0f64
+    for s in DIAL_STEPS { if long / s <= 44.0 { step = s; break } }
+    let end = rules.least(from + span, if length > 0.0 { length } else { rules.INFINITY })
+    let first = rules.most(0.0, std.f64.floor(from / step)).to_u64()
+    v.el("div", "clip-dial-block") { mut v =>
+        v.el("div", glue("clip-dial", if e.moved { " dragging" } else { "" })) { mut v =>
+            v.attrs("role=slider|tabindex=0|aria-label=Where the clip starts|aria-valuemin=0")
+            v.attr("aria-valuemax", rules.number(if length > 0.0 { rules.most(0.0, length - long) } else { rules.most(r.start_seconds, 86400.0) })); v.attr("aria-valuenow", rules.number(r.start_seconds)); v.attr("aria-valuetext", glue3(time(r.start_seconds), " to ", time(r.end_seconds)))
+            v.attr("style", glue3("--clip-dial-pitch: ", rules.number(step / span * 100.0), "%;"))
+            v.on("pointerdown.hold", .Player(.Clip(.Down))); v.on("pointermove", .Player(.Clip(.Drag))); v.on("pointerup", .Player(.Clip(.Up))); v.on("pointercancel", .Player(.Clip(.Lost))); v.on("lostpointercapture", .Player(.Clip(.Lost)))
+            v.on("keydown.prevent=ArrowLeft ArrowDown ArrowRight ArrowUp PageDown PageUp", .Player(.Clip(.Nudge)))
+            v.el("div", "clip-dial-audio") { mut v =>
+                v.attr("aria-hidden", "true")
+                let k = first
+                while k.to_f64() * step < end {
+                    let at = k.to_f64() * step
+                    let inside = at >= r.start_seconds && at < r.end_seconds
+                    let class = if inside { if playhead is .Some(p) { if at < p { "played" } else { "kept" } } else { "kept" } } else { "" }
+                    if k % 5 == 0 { if class.len() > 0 { class.push(" ") }; class.push("major") }
+                    v.one_of("i", class, "$k") { mut v => v.attr("style", glue3("left: ", rules.number((at - from) / span * 100.0), "%;")) }
+                    k += 1
+                }
+                k = first
+                while k.to_f64() * step < end {
+                    let at = (k.to_f64() * step - from) / span
+                    // The ends of the frame say their times below the ruler already.
+                    if k % 20 == 0 && at > 0.06 && at < 0.94 && (at - 0.2).abs() > 0.07 && (at - 0.8).abs() > 0.07 { v.one_of("b", "", "label-$k") { mut v => v.attr("style", glue3("left: ", rules.number(at * 100.0), "%;")); v.text(time(k.to_f64() * step)) } }
+                    k += 1
+                }
+            }
+            if from < 0.0 { v.el("div", "clip-dial-edge") { mut v => v.attr("style", glue3("left: ", rules.number((0.0 - from) / span * 100.0), "%;")); v.attr("aria-hidden", "true"); v.words("span", "", "Start") } } else { v.skip() }
+            if length > 0.0 && from + span > length { v.el("div", "clip-dial-edge end") { mut v => v.attr("style", glue3("left: ", rules.number((length - from) / span * 100.0), "%;")); v.attr("aria-hidden", "true"); v.words("span", "", "End") } } else { v.skip() }
+            v.el("div", "clip-dial-frame") { mut v => v.attr("aria-hidden", "true") }
+        }
+        v.el("div", "clip-dial-times") { mut v => v.attr("aria-hidden", "true"); v.words("output", "", time(rules.round(r.start_seconds))); v.words("output", "", time(rules.round(r.end_seconds))) }
+        v.el("p", "clip-dial-hint") { mut v => v.words("span", "", "Drag the ruler to move the clip."); v.text(" "); v.words("span", "", "Let go to hear it.") }
+    }
+}
+
+priv fn App.draw_editor(a: App, mut v: dom.View<Msg>, c: rules.Clip, chapter: Option<str>, length: f64, playhead: Option<f64>) {
+    let e = a.player.clips.edit
+    let r = e.range
+    let long = r.end_seconds - r.start_seconds
+    let seconds = rules.round(long)
+    let (shorter, longer) = (r.resized(seconds - 1.0, length), r.resized(seconds + 1.0, length))
+    let edited = a.edited()
+    let sharing = a.player.clips.sharing
+    let late = c.pending == Option<bool>.Some(true)
+    a.draw_dial(mut v, length, playhead)
+    v.el("div", "clip-length") { mut v =>
+        v.words("span", "", "Length")
+        v.el("div", "") { mut v =>
+            v.el("button", "") { mut v => v.attr("aria-label", "One second shorter"); v.flag("disabled", shorter.end_seconds - shorter.start_seconds >= long); plain(mut v, .Player(.Clip(.Shorter))); icon(mut v, icon_minus(), 12, true); v.text("1s") }
+            v.el("span", "clip-length-picker") { mut v =>
+                v.el("select", "") { mut v =>
+                    v.attr("aria-label", "Clip length"); v.value(rules.number(seconds)); v.on("change", .Player(.Clip(.Length)))
+                    for n in 1..301u64 {
+                        let x = n.to_f64()
+                        if x != seconds && ((n > 60 && n % 5 != 0) || (length > 0.0 && x > length)) { continue }
+                        v.one_of("option", "", "$n") { mut v => v.attr("value", "$n"); v.text(rules.clip_length(x)) }
+                    }
+                }
+                icon(mut v, icon_chevron_down(), 14, true)
+            }
+            v.el("button", "") { mut v => v.attr("aria-label", "One second longer"); v.flag("disabled", longer.end_seconds - longer.start_seconds <= long); plain(mut v, .Player(.Clip(.Longer))); icon(mut v, icon_plus(), 12, true); v.text("1s") }
+        }
+    }
+    v.el("label", "clip-field") { mut v => v.words("span", "", "Name (optional)"); v.el("input", "") { mut v => v.attrs("type=text|maxlength=200"); v.attr("placeholder", if chapter is .Some(t) { t.clone() } else { "Untitled clip" }); v.value(e.title); v.on("input", .Player(.Clip(.Title))) } }
+    v.el("label", "clip-field") { mut v => v.words("span", "", "Note (optional)"); v.el("textarea", "") { mut v => v.attrs("rows=2|maxlength=2000|placeholder=Why you kept it"); v.value(e.note); v.on("input", .Player(.Clip(.Note))) } }
+    if e.kept && !edited && !e.saving { v.el("p", "clip-saved-status") { mut v => v.attr("role", "status"); icon(mut v, icon_check(), 14, true); v.text(" Changes saved") } } else { v.skip() }
+    v.el("div", "clip-actions") { mut v =>
+        if edited || e.saving { v.el("button", "clip-save") { mut v => v.flag("disabled", e.saving); plain(mut v, .Player(.Clip(.Keep))); if e.saving { glyph(mut v, icon_loader_circle(), 14, "2", "spin-icon") }; v.text("Save changes") } } else { v.skip() }
+        if a.player.clips.main.can_export {
+            v.el("button", "") { mut v =>
+                v.flag("disabled", late || edited || sharing.len() > 0)
+                if late { v.attr("title", "Available once this clip reaches the server") } else if edited { v.attr("title", "Save your changes first") }
+                plain(mut v, .Player(.Clip(.Share)))
+                if sharing == c.id { glyph(mut v, icon_loader_circle(), 14, "2", "spin-icon"); v.text("Preparing") } else { icon(mut v, icon_share2(), 14, true); v.text("Share audio") }
+            }
+        } else { v.skip() }
+        v.el("button", "") { mut v => v.attr("title", "Moves your place in the book to this clip"); plain(mut v, .Player(.Clip(.GoOn))); icon(mut v, icon_corner_down_right(), 14, true); v.text(" Continue from here") }
+    }
+    v.el("div", glue("clip-removal", if e.removing { " confirming" } else { "" })) { mut v =>
+        if e.removing {
+            marked(mut v, "span", "", "role=status", "Remove this clip for good?")
+            press(mut v, "", "", .Player(.Clip(.KeepIt)), "Keep it")
+            v.el("button", "clip-remove") { mut v => plain(mut v, .Player(.Clip(.Remove))); icon(mut v, icon_trash2(), 14, true); v.text(" Remove") }
+        } else { v.el("button", "clip-remove") { mut v => plain(mut v, .Player(.Clip(.AskRemove))); icon(mut v, icon_trash2(), 14, true); v.text(" Remove clip") } }
+    }
+}

@@ -1,0 +1,101 @@
+/// Encrypted DTLS 1.2 records with TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 (RFC 6347, RFC 5288).
+namespace rtc
+
+pub const CHANGE: u8 = 20
+pub const ALERT: u8 = 21
+pub const HANDSHAKE: u8 = 22
+pub const APPLICATION: u8 = 23
+pub const RECORD_HEADER: u64 = 13
+/// What a record adds to what it carries.
+pub const RECORD_EXTRA: u64 = RECORD_HEADER + 8 + 16
+pub const VERSION: u16 = 0xfefd
+/// Long before the numbers in a record run out, so that none is ever used twice.
+priv const MOST_RECORDS: u64 = 1 << 40
+/// Guesses at a forged record one key allows (RFC 9147, 4.5.3).
+priv const MOST_FORGED: u64 = 1 << 36
+
+/// One direction's key. It stays where it is and is written there, so that wiping it leaves no other copy.
+pub struct HalfKey { priv key: std.crypto.AesGcmKey, priv iv: [u8; 4], priv set: bool }
+
+/// Not a key yet: it neither seals nor opens.
+pub fn HalfKey.blank() -> HalfKey { HalfKey { key: std.crypto.AesGcmKey.wipe_blank(), iv: [0; 4], set: false } }
+
+pub fn HalfKey.fill(mut k: HalfKey, key: [u8], iv: [u8]) -> bool {
+    k.set = false
+    let fine = try { std.crypto.AesGcmKey.init_in_place(mut k.key, key)?; true } catch { _ => false }
+    if !fine || iv.len != 4 { return false }
+    for i: u64 in 0..4 { k.iv[i] = iv[i] }
+    k.set = true
+    true
+}
+
+pub fn HalfKey.wipe(mut k: HalfKey) { k.key.wipe(); std.mem.volatile_zero(mut k.iv); k.set = false }
+
+priv fn HalfKey.nonce(k: HalfKey, number: u64) -> [u8; 12] {
+    let n: [u8; 12] = [0; 12]
+    for i: u64 in 0..4 { n[i] = k.iv[i] }
+    for i: u64 in 0..8 { n[4 + i] = (number >> (56 - 8 * i)).to_u8() }
+    n
+}
+
+/// The part that is hashed but not sent: the record's number, kind, version and length.
+priv fn unsent(number: u64, kind: u8, len: u64) -> [u8; 13] {
+    let a: [u8; 13] = [0; 13]
+    for i: u64 in 0..8 { a[i] = (number >> (56 - 8 * i)).to_u8() }
+    a[8] = kind
+    a[9] = 0xfe
+    a[10] = 0xfd
+    a[11] = (len >> 8).to_u8()
+    a[12] = len.to_u8()
+    a
+}
+
+pub fn push_header(mut out: std.bytes.Bytes, kind: u8, number: u64, len: u64) requires len <= 16384 {
+    out.push_byte(kind)
+    out.push_u16_be(VERSION)
+    out.push_u64_be(number)
+    out.push_u16_be(len.to_u16())
+}
+
+/// Encrypts one record in epoch 1. The number is also what makes its nonce new. False when there are none left.
+pub fn HalfKey.seal(k: HalfKey, mut next: u64, kind: u8, plain: [u8], mut out: std.bytes.Bytes) -> bool {
+    if !k.set || next >= MOST_RECORDS || plain.len > 16000 { return false }
+    let number = (1u64 << 48) | next
+    next += 1
+    push_header(mut out, kind, number, plain.len + 24)
+    out.push_u64_be(number)
+    try { k.key.seal(k.nonce(number), unsent(number, kind, plain.len), plain, mut out)?; true } catch { _ => false }
+}
+
+/// What has come in, in epoch 1.
+pub struct Window { priv newest: u64, priv seen: u64, priv forged: u64 }
+
+pub fn Window.new() -> Window { Window { newest: 0, seen: 0, forged: 0 } }
+/// Whether a record with this number is new and not older than the 64 before the newest.
+pub fn Window.allows(w: Window, n: u64) -> bool {
+    if n > w.newest { return true }
+    let back = w.newest - n
+    back < 64 && (w.seen >> back) & 1 == 0
+}
+pub fn Window.note(mut w: Window, n: u64) {
+    if n > w.newest || w.seen == 0 {
+        let ahead = n - w.newest
+        w.seen = if ahead >= 64 { 1 } else { (w.seen << ahead) | 1 }
+        w.newest = n
+        return
+    }
+    let back = w.newest - n
+    if back < 64 { w.seen = w.seen | (1u64 << back) }
+}
+pub fn Window.is_spent(w: Window) -> bool { w.forged >= MOST_FORGED }
+
+/// Decrypts one record's body into `out`. `number` holds the epoch too. False when it was not written with this key,
+/// or came before.
+pub fn HalfKey.open(k: HalfKey, mut w: Window, kind: u8, number: u64, body: [u8], mut out: std.bytes.Bytes) -> bool {
+    let n = number & 0xffffffffffff
+    if !k.set || body.len < 24 || w.is_spent() || !w.allows(n) { return false }
+    let explicit = std.bytes.load_u64_be(body, 0)
+    let fine = try { k.key.open(k.nonce(explicit), unsent(number, kind, body.len - 24), body[8..], mut out)?; true } catch { _ => false }
+    if fine { w.note(n) } else { w.forged += 1 }
+    fine
+}

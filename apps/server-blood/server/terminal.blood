@@ -1,0 +1,137 @@
+/// A program run as if someone sat at a terminal, for one that will only talk to a person. On Linux through the C
+/// library, elsewhere through Blood's own package, which knows the terminals of macOS and Windows.
+namespace operalibre
+
+@repr(C)
+pub struct SlaveName { bytes: [u8; 64] }
+
+@repr(C)
+pub struct ScreenSize { rows: u16, columns: u16, x: u16, y: u16 }
+
+@target(os: "linux")
+pub shareable extern service TerminalSys {
+    fn unlockpt(master: i32) -> i32 = "unlockpt";
+    fn ptsname_r(master: i32, mut into: SlaveName, size: u64) -> i32 = "ptsname_r";
+    fn ioctl(fd: i32, what: u64, mut size: ScreenSize) -> i32 = "ioctl";
+}
+
+priv const SET_SIZE: u64 = 21524
+
+/// The program and this side of its terminal: `master` on Linux, `other` elsewhere.
+pub linear struct Terminal { master: Option<std.os.Fd>, pid: i32, ended: Option<std.sys.Exit>, other: Option<pty.Pty> }
+
+pub struct NoTerminal { pub why: str }
+
+/// Wide, so an address is not broken over lines. Windows draws the screen itself and would break it at any width it could reach.
+priv const SCREEN_WIDTH: u16 = 160
+priv const WIDEST_SCREEN: u16 = 8000
+
+/// Starts `program` in a session of its own, with the terminal as its only input and output.
+pub fn open_terminal(program: str, args: Vec<str>, env: Vec<str>) -> Terminal needs { TerminalSys, pty.PtySys, std.sys.ProcSys, std.sys.Fs } fails { NoTerminal } {
+    if std.os.target() is .Linux { return linux_terminal(program, args, env)? }
+    let pairs: Vec<(str, str)> = []
+    for e in env { let at = std.text.find_byte_in(e, 0, e.len(), '='); if at < e.len() { pairs.push((e[..at].clone(), e[at + 1..].clone())) } }
+    let how = pty.SpawnOptions.new(pty.WinSize.new(24, if std.os.windows() { WIDEST_SCREEN } else { SCREEN_WIDTH }))
+    how.env = .Clear(pairs)
+    match move (try pty.Pty.spawn(program, args, how)) {
+        .Ok(p) => Terminal { master: .None, pid: 0, ended: .None, other: .Some(move p) },
+        .Err(e) => fail NoTerminal { why: "Could not start Libation login: ${e.kind.message()}" },
+    }
+}
+
+priv fn linux_terminal(program: str, args: Vec<str>, env: Vec<str>) -> Terminal needs { TerminalSys, std.sys.ProcSys, std.sys.Fs } fails { NoTerminal } {
+    if std.os.target() is .Linux {
+        let master = try { std.sys.Fs.open("/dev/ptmx", .ReadWrite)? } catch { std.sys.IoError { kind, .. } => fail NoTerminal { why: "Could not open a terminal for Libation login: ${kind.message()}" } }
+        errdefer std.sys.close_quiet(move master)
+        let raw = std.os.Fd.borrow(master).raw_fd()
+        let name = SlaveName { bytes: [0; 64] }
+        if TerminalSys.unlockpt(raw) != 0 || TerminalSys.ptsname_r(raw, mut name, 64) != 0 { fail NoTerminal { why: "Could not open a terminal for Libation login" } }
+        let size = ScreenSize { rows: 24, columns: SCREEN_WIDTH, x: 0, y: 0 }
+        let _ = TerminalSys.ioctl(raw, SET_SIZE, mut size)
+        let end: u64 = 0
+        while end < 63 && name.bytes[end] != 0 { end += 1 }
+        let slave = std.text.from_utf8_lossy(name.bytes[..end])
+        let actions = std.sys.SpawnActions { words: [0; 12] }
+        let attrs = std.sys.SpawnAttrs { words: [0; 48] }
+        let _ = std.sys.ProcSys.actions_init(mut actions)
+        defer { let _ = std.sys.ProcSys.actions_destroy(mut actions) }
+        let _ = std.sys.ProcSys.attrs_init(mut attrs)
+        defer { let _ = std.sys.ProcSys.attrs_destroy(mut attrs) }
+        // The first terminal a new session opens becomes the one it is controlled from.
+        let ready = std.sys.ProcSys.attrs_flags(mut attrs, std.sys.SPAWN_SETSID) == 0 && std.sys.ProcSys.actions_open(mut actions, 0, slave, 2, 0) == 0 && std.sys.ProcSys.actions_dup(mut actions, 0, 1) == 0 && std.sys.ProcSys.actions_dup(mut actions, 0, 2) == 0
+        if !ready { fail NoTerminal { why: "Could not start Libation login" } }
+        let pid = std.sys.SpawnPid { value: 0 }
+        let line: Vec<str> = [program.clone()]
+        for a in args { line.push(a.clone()) }
+        let code = try { std.sys.ProcSys.spawn_attrs(mut pid, program, .Some(actions), .Some(attrs), line, env)? } catch { std.os.Errno { code } => code }
+        if code != 0 { fail NoTerminal { why: "Could not start Libation login: error $code" } }
+        Terminal { master: .Some(move master), pid: pid.value, ended: .None, other: .None }
+    } else { fail NoTerminal { why: "" } }
+}
+
+/// How the program ended, or `.None` while it runs.
+pub fn Terminal.ended(mut t: Terminal) -> Option<std.sys.Exit> needs { pty.PtySys, std.os.Libc, std.sys.ProcSys } {
+    if t.ended is .Some(_) { return t.ended }
+    match move Terminal.take(mut t) {
+        .Some(p) => { if pty.Pty.try_wait(mut p) is .Some(s) { t.ended = .Some(exit_of(s)) }; Terminal.put(mut t, move p) },
+        .None => if std.os.target() is .Linux {
+            let status = std.sys.SpawnStatus { value: 0 }
+            let got = try { std.sys.ProcSys.wait(t.pid, mut status, 1)? } catch { std.os.Errno { .. } => 0i32 }
+            if got == t.pid { t.ended = .Some(std.sys.wait_exit(status.value)) }
+        },
+    }
+    t.ended
+}
+
+/// Blood's package changes a terminal in use, which needs it out of its place meanwhile.
+priv fn Terminal.take(mut t: Terminal) -> Option<pty.Pty> { std.mem.replace(mut t.other, .None) }
+priv fn Terminal.put(mut t: Terminal, move p: pty.Pty) needs { pty.PtySys, std.os.Libc } { match move std.mem.replace(mut t.other, .Some(move p)) { .Some(old) => { let _ = pty.Pty.kill_and_close(move old) }, .None => () } }
+
+priv fn exit_of(s: pty.ExitStatus) -> std.sys.Exit { match s { .Exited(code) => .Code { code: (code & 255).to_u8() }, .Signaled(n) => .Signal { number: (n & 255).to_u8() }, .Unknown => .Unknown } }
+
+/// Ends the program and everything it started, and closes the terminal.
+pub fn Terminal.close(move t: Terminal) needs { pty.PtySys, std.os.Libc, std.sys.ProcSys, std.sys.Fs } {
+    let over = t.ended() is .Some(_)
+    let Terminal { master, pid, other, .. } = move t
+    match move other { .Some(p) => { let _ = pty.Pty.kill_and_close(move p) }, .None => () }
+    if std.os.target() is .Linux {
+        let _ = std.sys.ProcSys.kill(0 - pid, 9)
+        if !over {
+            let status = std.sys.SpawnStatus { value: 0 }
+            let _ = try std.sys.ProcSys.wait(pid, mut status, 0)
+        }
+    }
+    match move master { .Some(fd) => std.sys.close_quiet(move fd), .None => () }
+}
+
+/// Adds what the program printed within `ms` to `into`. False once nothing more can come.
+pub fn Terminal.read(mut t: Terminal, mut into: std.bytes.Bytes, ms: i32) -> bool needs { pty.PtySys, std.os.Libc } {
+    match move Terminal.take(mut t) {
+        .Some(p) => {
+            let more = match (try pty.Pty.read_within(mut p, mut into, std.time.millis(ms.to_i64()))) { .Ok(n) => n > 0, .Err(e) => e.kind == std.sys.IoKind.TimedOut }
+            Terminal.put(mut t, move p)
+            return more
+        },
+        .None => (),
+    }
+    let .Some(master) = t.master else { return false }
+    if std.os.target() is .Linux {
+        return try {
+            let watch = std.os.poll_batch_fd(std.os.Fd.borrow(master), 1)
+            if std.os.Libc.poll(mut watch, std.ffi.CNfds.from_u64(1), ms)? == 0 { return true }
+            let some: [u8; 4096] = [0; 4096]
+            let n = std.os.read(master, mut some)?
+            into.push_bytes(some[..n])
+            n > 0
+        } catch { std.os.Errno { code } => code == 4 || code == 11 }
+    }
+    false
+}
+
+pub fn Terminal.write(mut t: Terminal, words: str) -> bool needs { pty.PtySys, std.os.Libc, std.sys.Fs } {
+    match move Terminal.take(mut t) {
+        .Some(p) => { let good = (try pty.Pty.write_all(mut p, std.bytes.of_str(words)[..])).is_ok(); Terminal.put(mut t, move p); return good },
+        .None => (),
+    }
+    if t.master is .Some(fd) { (try std.sys.Fs.write_all(fd, words)).is_ok() } else { false }
+}

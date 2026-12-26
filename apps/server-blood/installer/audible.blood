@@ -1,0 +1,219 @@
+/// The optional Audible import: finding Libation or fetching it, and what it needs on Linux.
+namespace installer
+
+pub const GUIDE_AUDIBLE: str = "https://donovanmontoya.github.io/OperaLibre/libation.html"
+priv const LIBATION: str = "https://github.com/rmcrackan/Libation/"
+priv const NEWEST: str = "https://api.github.com/repos/rmcrackan/Libation/releases/latest"
+
+@derive(std.Json)
+priv struct Assets { tag_name: str, assets: Vec<Asset> }
+@derive(std.Json)
+priv struct Asset { name: str, size: u64, browser_download_url: str, @std.Json(default: true) digest: Option<str> }
+
+/// An installed Libation's command-line program, the one in this installation first.
+priv fn find_libation(h: Home, a: Around) -> Option<str> needs { std.sys.Fs } {
+    let (app, lib) = ("Libation.app/Contents/MacOS/LibationCli", "lib/libation/LibationCli")
+    for at in ["${h.dir}/libation/$app", "${h.dir}/libation/usr/$lib", "/Applications/$app", "${a.home}/Applications/$app", "/usr/$lib", "/opt/Libation/LibationCli", "${a.home}/.local/$lib"] { if is_program(at) { return .Some(at.clone()) } }
+    let small = a.found("libationcli")
+    if small is .Some(_) { small } else { a.found("LibationCli") }
+}
+
+// ICU, which .NET needs for text.
+
+priv fn has_icu(a: Around) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if is_mac() { return true }
+    for top in ["/usr/lib64", "/usr/lib", "/lib"] {
+        let places: Vec<str> = ["$top/$n" for n in names_in(top)]
+        places.push(top.clone())
+        for at in places { for n in names_in(at) { if n.starts_with("libicuuc.so.") && is_file("$at/$n") { return true } } }
+    }
+    let .Some(lister) = a.found("ldconfig") else { return false }
+    told(lister, ["-p"]).contains("libicuuc.so")
+}
+
+/// This system's program for installing packages, what installs ICU with it, and the same as somebody would type it.
+priv fn icu_with(a: Around) -> Option<(Vec<Vec<str>>, str)> needs { std.sys.Fs, std.sys.Process } {
+    if a.found("apt-get") is .Some(_) {
+        // The runtime alone, whose name has the version in it. The package that always has the same name is for programmers.
+        let name = "libicu-dev"
+        if a.found("apt-cache") is .Some(_) { for line in told("apt-cache", ["depends", "libicu-dev"]).lines() { let l = line.trim(); if l.starts_with("Depends: libicu") && l.len() > 15 && all_digits(l[15..].clone()) { name = l[9..].clone(); break } } }
+        return .Some(([["apt-get", "update"], ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "--no-install-recommends", name]], "apt-get update && apt-get install -y libicu-dev"))
+    }
+    for (program, before, icu, typed) in [
+        ("dnf", "install -y", "libicu", "dnf install -y libicu"), ("yum", "install -y", "libicu", "yum install -y libicu"), ("apk", "add", "icu-libs", "apk add icu-libs"),
+        ("pacman", "-S --noconfirm", "icu", "pacman -S icu"), ("zypper", "--non-interactive install", "libicu", "zypper install libicu"),
+    ] {
+        if a.found(program) is .None { continue }
+        let words = "$program $before $icu".split(" ")
+        return .Some(([words], typed.clone()))
+    }
+    .None
+}
+priv fn all_digits(s: str) -> bool { for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }; true }
+
+priv fn how_to_get_icu(a: Around) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    say(if icu_with(a) is .Some((_, typed)) { "Install it as root with: $typed" } else { "Install your distribution's ICU runtime package, then run this installer again." })
+    say("OperaLibre will still be installed, but Audible import will remain unavailable until ICU is installed.")
+}
+
+priv fn install_icu(a: Around) -> bool needs { HostSys, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    say("Installing the ICU runtime required by Libation...")
+    let .Some((steps, _)) = icu_with(a) else { say("This Linux distribution's package manager was not recognized."); return false }
+    let root = is_root()
+    if !root && a.found("sudo") is .None { say("Installing ICU needs administrator access, but sudo is not available."); return false }
+    for step in steps { if !(if root { run(step[0], step[1..].to_vec(), true) } else { run("sudo", step, true) }) { return false } }
+    true
+}
+
+/// Whether Libation can run. Installs ICU when that is missing and wanted: `asked` tells that somebody chose the import.
+priv fn ready_for_libation(a: Around, asked: bool) -> bool needs { HostSys, Asking, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if has_icu(a) { return true }
+    say("Libation needs the ICU runtime on Linux, but no ICU library was found.")
+    if (!Asking.here() && !asked) || !confirm("Install the ICU runtime now?", true) { how_to_get_icu(a); return false }
+    if !install_icu(a) { say("ICU could not be installed."); how_to_get_icu(a); return false }
+    if !has_icu(a) { say("ICU was installed, but its library still could not be found."); how_to_get_icu(a); return false }
+    say("ICU is installed. Continuing Libation setup.")
+    true
+}
+
+// Fetching Libation.
+
+priv fn libation_package(version: str) -> str {
+    let arm = std.os.host_arch_raw() is .Some(.Aarch64)
+    if is_mac() { "Libation.$version-macOS-chardonnay-${if arm { "arm64" } else { "x64" }}.dmg" } else { "Libation.$version-linux-chardonnay-${if arm { "arm64" } else { "amd64" }}.deb" }
+}
+
+/// Fetches the newest Libation and unpacks it into the installation. It is only unpacked, never installed in the system.
+priv fn fetch_libation(h: Home, around: Around) needs { HostSys, Tidy, http.Tls, http.HostLookup, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio } fails { Stop } {
+    say("Looking up the newest Libation release...")
+    let s = around.source.clone()
+    let raw = try { operalibre.fetch_small(s, if s.stand_in.len() > 0 { "${s.stand_in}libation.json" } else { NEWEST })? } catch { operalibre.NoUpdate { .. } => fail stop("Could not reach GitHub to look up Libation.") }
+    let news = try { std.json.decode<Assets>(std.text.from_utf8_lossy(raw))? } catch { _ => fail stop("Could not read the newest Libation version.") }
+    let version = if news.tag_name.starts_with("v") { news.tag_name[1..].clone() } else { news.tag_name.clone() }
+    let name = libation_package(version)
+    let .Some(a) = (for x in news.assets { if x.name == name { break Option<Asset>.Some(x.clone()) } } else { Option<Asset>.None }) else { fail stop("Libation does not publish a package for ${operalibre.platform()}.") }
+    if !a.browser_download_url.starts_with(LIBATION) && (s.stand_in.len() == 0 || !a.browser_download_url.starts_with(s.stand_in)) { fail stop("The newest Libation release names an address that is not its own.") }
+
+    let work = "${h.dir}/.libation-${std.sys.Process.pid()}"
+    Tidy.also(work)
+    let _ = clear(work)
+    make_folder("$work/out")?
+    say("Downloading $name (about ${a.size / 1000000} MB)...")
+    let file = "$work/$name"
+    let digest = a.digest ?? ""
+    let sum = if digest.starts_with("sha256:") { digest[7..].clone() } else { "" }
+    if (try operalibre.fetch_file(s, a.browser_download_url, a.size, sum, file)) is .Err(_) { fail stop("Could not download Libation ${news.tag_name}, or not as its release describes it.") }
+    if is_mac() { open_image(file, work)? } else { open_deb(around, file, work)? }
+    let place = "${h.dir}/libation"
+    if !clear(place) || (try std.sys.Fs.rename("$work/out", place)) is .Err(_) { fail stop("Libation could not be put into $place.") }
+    let _ = clear(work)
+}
+
+priv fn open_image(file: str, work: str) needs { std.sys.Fs, std.sys.Process } fails { Stop } {
+    let at = "$work/image"
+    make_folder(at)?
+    if !run("hdiutil", ["attach", "-nobrowse", "-readonly", "-mountpoint", at.clone(), file.clone()], false) { fail stop("Could not open the Libation disk image.") }
+    let copied = run("cp", ["-R", "$at/Libation.app", "$work/out/Libation.app"], false)
+    let _ = run("hdiutil", ["detach", at], false)
+    if !copied { fail stop("Could not copy Libation out of the disk image.") }
+    let _ = run("xattr", ["-dr", "com.apple.quarantine", "$work/out/Libation.app"], false)
+}
+
+/// Debian's own program is on the systems this package is made for. Elsewhere its files are taken out here, for `tar`.
+priv fn open_deb(a: Around, file: str, work: str) needs { std.sys.Fs, std.sys.Process } fails { Stop } {
+    let bad = "Could not unpack the Libation package."
+    if a.found("dpkg-deb") is .Some(_) { if run("dpkg-deb", ["-x", file.clone(), "$work/out"], false) { return }; fail stop(bad) }
+    let inner = "$work/files.tar"
+    if !(try { take_out_files(file, inner)? } catch { std.sys.IoError { .. } => false }) || !run("tar", ["-xf", inner, "-C", "$work/out"], false) { fail stop(bad) }
+}
+
+/// Copies the part of a `.deb` that holds its files, `data.tar.xz` or alike, to `to`. A `.deb` is an `ar` archive: a word,
+/// then for each part 60 bytes with its name and its length, and the part, at even places. False when there is none.
+pub fn take_out_files(file: str, to: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(file, .Read)?
+    defer std.sys.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd)?
+    let at: u64 = 8
+    while at + 60 <= size {
+        let head = std.bytes.Bytes.new()
+        let _ = std.sys.Fs.read_at(fd, at, 60, mut head)?
+        let h = std.text.from_utf8_lossy(head)
+        if h.len() != 60 || h[58..] != "`\n" { return false }
+        let n: Option<u64> = try std.num.parse_u64(h[48..58].trim())
+        let .Some(len) = n else { return false }
+        at += 60
+        if len > size - at { return false }
+        if h.starts_with("data.tar") { copy_part(fd, at, len, to)?; return true }
+        at += len + len % 2
+    }
+    false
+}
+
+priv fn copy_part(fd: std.os.Fd, from: u64, len: u64, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = std.sys.Fs.open(to, .Truncate)?
+    defer std.sys.close_quiet(move out)
+    let done: u64 = 0
+    while done < len {
+        let piece = std.bytes.Bytes.new()
+        let got = std.sys.Fs.read_at(fd, from + done, std.num.min(1048576, len - done), mut piece)?
+        if got == 0 { fail std.sys.IoError { kind: .UnexpectedEof, path: to.clone() } }
+        std.sys.Fs.write_all(out, piece.view_of())?
+        done += got
+    }
+}
+
+// Setting it up.
+
+/// The folder for Libation's own settings. It holds sign-ins, so only the owner may look into it.
+priv fn make_settings_folder(h: Home) needs { HostSys, std.sys.Fs } fails { Stop } {
+    let now = h.folder("libation_files_dir", "")
+    if now.len() > 0 && is_file("$now/Settings.json") && is_file("$now/AccountsSettings.json") { return }
+    let at = if now.len() > 0 { now } else { "${h.dir}/LibationFiles" }
+    if !is_there(at) { make_folder(at)?; shut(at) }
+    for name in ["Settings.json", "AccountsSettings.json"] { if !is_file("$at/$name") { if (try write_file("$at/$name", "{}", 384)) is .Err(e) { fail stop("$at/$name could not be written: ${e.kind.message()}.") } } }
+    h.set("libation_files_dir", at)?
+}
+
+/// Which Libation to use, after asking what has to be asked.
+priv fn chosen_libation(h: Home, w: Wish, a: Around) -> Option<str> needs { HostSys, Asking, Tidy, http.Tls, http.HostLookup, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio } {
+    if w.libation.len() > 0 { return .Some(a.place(w.libation)) }
+    if find_libation(h, a) is .Some(at) {
+        say("Found Libation at $at")
+        if confirm("Use it?", true) { return .Some(at.clone()) }
+    }
+    if confirm("Download Libation from its official GitHub release?", true) {
+        match (try fetch_libation(h, a)) {
+            .Ok(_) => {
+                if find_libation(h, a) is .Some(at) { make_program(at); say("Installed Libation in ${h.dir}/libation."); return .Some(at.clone()) }
+                say("Libation was downloaded, but its command-line program was not found.")
+            },
+            .Err(e) => say(e.why),
+        }
+        say("Skipping the Audible import for now.")
+    }
+    if !Asking.here() { return .None }
+    let written = ask("Path to an installed Libation command-line program (blank to skip)", "")
+    if written.len() == 0 { return .None }
+    let at = a.place(written)
+    if is_program(at) { return .Some(at) }
+    say("$at is not an executable file. Skipping the Audible import.")
+    .None
+}
+
+/// Sets the import up if it is wanted. Whether it is ready.
+pub fn set_up_audible(h: Home, w: Wish, a: Around) -> bool needs { HostSys, Asking, Tidy, http.Tls, http.HostLookup, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio } fails { Stop } {
+    let wanted = w.audible == Option<bool>.Some(true)
+    if w.audible == Option<bool>.Some(false) { return false }
+    if h.setting("libation_cli_path").len() == 0 || w.libation.len() > 0 {
+        if !wanted {
+            if !Asking.here() { return false }
+            say("\nOptional: OperaLibre can import your Audible purchases through Libation,\nso owned books appear in your library. It stays hidden if you skip it,\nand you can set it up later. You connect your Audible account in\nOperaLibre afterwards; passwords are only ever entered on Amazon's own\nsign-in page.")
+            if !confirm("Set up the Audible import now?", false) { return false }
+        }
+        let .Some(at) = chosen_libation(h, w, a) else { say("The Audible import stays off. See $GUIDE_AUDIBLE to turn it on later."); return false }
+        if !ready_for_libation(a, w.yes && wanted) { return false }
+        h.set("libation_cli_path", at)?
+    } else if !ready_for_libation(a, w.yes && wanted) { return false }
+    if (try make_settings_folder(h)) is .Err(e) { say("${e.why} You can finish Audible setup later:\n  $GUIDE_AUDIBLE"); return false }
+    true
+}

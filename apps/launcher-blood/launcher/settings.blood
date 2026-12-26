@@ -1,0 +1,72 @@
+/// The settings the launcher needs from `server.config`, read more forgivingly than the server reads them: the
+/// launcher must be able to stop a server whose settings are damaged.
+namespace launcher
+
+/// The last value `key` is given. Names count in any case, with `-` for `_`.
+pub fn setting_in(text: str, key: str) -> Option<str> {
+    let found: Option<str> = .None
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.len() == 0 || line.starts_with("#") { continue }
+        let eq = std.text.find_byte_in(line, 0, line.len(), '=')
+        if eq == line.len() { continue }
+        if std.text.ascii_lower_str(line[..eq].trim().clone()).replace("-", "_") == key { found = .Some(unquoted(line[eq + 1..].trim().clone())) }
+    }
+    found
+}
+
+priv fn unquoted(s: str) -> str {
+    let n = s.len()
+    if n >= 2 && s.byte(0) == s.byte(n - 1) && (s.byte(0) == '"' || s.byte(0) == '\'') { s[1..n - 1].clone() } else { s.clone() }
+}
+
+priv fn setting(root: str, key: str) -> Option<str> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text("$root/server.config")
+    if text is .Some(t) { setting_in(t, key) } else { .None }
+}
+
+pub fn data_dir(root: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let set = setting(root, "data_dir")
+    if set is .Some(s) { if s.len() == 0 { set = .None } }
+    if set is .None { set = std.sys.Env.var("OPERALIBRE_DATA_DIR") }
+    let .Some(given) = set else { return "$root/data" }
+    let p = plain_path(given)
+    if is_absolute(p) { p } else { "$root/$p" }
+}
+
+/// The first of the two that is not empty, when it is a port.
+pub fn port_from(set: Option<str>, environment: Option<str>) -> Option<u64> {
+    for v in [set.clone(), environment.clone()] {
+        let t = (v ?? "").trim().clone()
+        if t.len() > 0 { return whole_number(if t.starts_with("+") { t[1..].clone() } else { t }, 65535) }
+    }
+    .None
+}
+
+/// Digits only, up to `most`.
+pub fn whole_number(s: str, most: u64) -> Option<u64> {
+    if s.len() == 0 { return .None }
+    for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return .None } }
+    let n: Option<u64> = try std.num.parse_u64(s)
+    if n is .Some(v) { if v <= most { return .Some(v) } }
+    .None
+}
+
+pub fn server_port(root: str) -> u64 needs { std.sys.Fs, std.sys.Env } { port_from(setting(root, "port"), std.sys.Env.var("PORT")) ?? 4920 }
+
+/// Use the listener's address family, but never send the update token to a remote address.
+pub fn probe_address(config: Option<str>, environment: Option<str>, port: u64) -> std.sys.SocketAddr {
+    for value in [config.clone(), environment.clone()] {
+        let host = (value ?? "").trim().clone()
+        if host.len() == 0 { continue }
+        let .Ok(address) = try std.sys.SocketAddr.parse_ip(host, port.to_u16()) else { break }
+        if address is .V6 { .. } { return std.sys.SocketAddr.V6 { ip: std.sys.Ipv6Addr.LOCALHOST, port: port.to_u16() } }
+        if address is .V4 { ip, .. } { if ip.bits() >> 24 == 127 { return address } }
+        break
+    }
+    std.sys.SocketAddr.localhost(port.to_u16())
+}
+
+pub fn server_address(root: str, port: u64) -> std.sys.SocketAddr needs { std.sys.Fs, std.sys.Env } {
+    probe_address(setting(root, "host"), std.sys.Env.var("HOST"), port)
+}

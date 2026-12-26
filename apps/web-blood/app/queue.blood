@@ -1,0 +1,202 @@
+/// Up Next: the books being listened to, and those planned after them.
+namespace app
+
+struct UpNext {
+    ids: Vec<str> = []
+    folded: bool = false
+    notice: str = ""
+    failed: bool = false
+    /// Where the books of each part are among all books.
+    reading: Vec<u64> = []
+    planned: Vec<u64> = []
+    /// The three last listened to, wherever they are.
+    recent: Vec<u64> = []
+    /// How many of the planned ones are in the library now.
+    there: u64 = 0
+}
+
+@derive(Copy)
+enum QueueMsg { Fold, Earlier(u32), Remove(u32), Open(u32), Continue(u32), Change(u32), Kept, Dropped }
+
+fn App.queue_key(a: App) -> str { rules.queue_key(a.server_key(), a.user_id()) }
+
+fn App.open_queue(mut a: App) {
+    let key = a.queue_key()
+    a.queue.ids = rules.read_queue(a.stored(key))
+    a.queue.folded = a.stored("$key.collapsed") == Option<str>.Some("1")
+}
+
+/// Sorts the books into the two parts. Those last listened to come first, and the one in the player before all.
+fn App.arrange_queue(mut a: App) {
+    let reading = rules.books_in_progress(a.library.books, a.player.book)
+    a.queue.recent = [reading[k] for k in 0..std.num.min(3u64, reading.len())]
+    // Out of reach, only what a phone keeps itself can be played.
+    let planned = [i for i in rules.queued_books(a.queue.ids, a.library.books) if a.can_play(i)]
+    a.queue.there = planned.len()
+    a.queue.planned = [i for i in planned if a.library.books[i].reading_status() != rules.ReadingStatus.InProgress]
+    a.queue.reading = [i for i in reading if a.can_play(i)]
+}
+
+priv fn App.can_play(a: App, i: u64) -> bool { !a.library.offline || (a.env.is_native() && a.phone.files.whole.get_cloned(a.library.books[i].id) is .Some) }
+
+priv fn App.save_queue(mut a: App, mut p: dom.Page<Msg>, move ids: Vec<str>, notice: str) {
+    a.queue.ids = move ids
+    a.queue.notice = notice.clone()
+    a.queue.failed = false
+    let key = a.queue_key()
+    let text = quoted_all(a.queue.ids)
+    a.env.store.insert(key.clone(), text.clone())
+    let _ = p.ask("keep", "{\"key\":${quoted(key)},\"value\":${quoted(text)}}", .Some(.Queue(.Kept)))
+    a.arrange_queue()
+}
+
+/// A book under way needs no plan.
+fn App.unqueue(mut a: App, mut p: dom.Page<Msg>, at: u64) { let id = a.library.books[at].id.clone(); let notice = a.queue.notice.clone(); let ids: Vec<str> = [x.clone() for x in a.queue.ids if x != id]; a.save_queue(mut p, move ids, notice) }
+
+fn App.in_queue(a: App, at: u64) -> bool { a.queue.ids.contains(a.library.books[at].id) }
+
+fn App.at_queue(mut a: App, mut p: dom.Page<Msg>, m: QueueMsg, h: dom.Heard) {
+    match m {
+        .Fold => {
+            a.queue.folded = !a.queue.folded
+            let key = "${a.queue_key()}.collapsed"
+            a.keep(mut p, key, if a.queue.folded { "1" } else { "0" })
+        }
+        .Earlier(i) => {
+            let i = i.to_u64()
+            if i == 0 || i >= a.queue.planned.len() { return }
+            let id = a.library.books[a.queue.planned[i]].id.clone()
+            let title = a.library.books[a.queue.planned[i]].title.clone()
+            let shown: Vec<str> = [a.library.books[k].id.clone() for k in a.queue.planned]
+            let ids = a.queue.ids.clone()
+            rules.queue_earlier(mut ids, id, shown)
+            a.save_queue(mut p, move ids, "$title moved earlier.")
+        }
+        .Remove(i) => {
+            let (id, title) = (a.library.books[i.to_u64()].id.clone(), a.library.books[i.to_u64()].title.clone())
+            let ids: Vec<str> = [x.clone() for x in a.queue.ids if x != id]
+            a.save_queue(mut p, move ids, "$title removed from Up Next.")
+        }
+        // On a book's page, one button does both and says nothing.
+        .Change(i) => {
+            let id = a.library.books[i.to_u64()].id.clone()
+            let had = a.queue.ids.contains(id)
+            let ids: Vec<str> = [x.clone() for x in a.queue.ids if x != id]
+            if !had { ids.push(id) }
+            let notice = a.queue.notice.clone()
+            a.save_queue(mut p, move ids, notice)
+        }
+        .Open(i) => { a.open_book(i.to_u64()); a.shell.library_open = false }
+        .Continue(i) => a.at_player(mut p, if a.menu.autoplay { .Play(i) } else { .Resume(i) }, h)
+        .Kept => if h.status == 0 { a.queue.failed = true; a.queue.notice = "Your queue could not be saved. Check available device storage and try again." }
+        // It comes with the script for dragging, and is handled in `queue_dropped`.
+        .Dropped => ()
+    }
+}
+
+/// A book was dragged to another place: its id, a line break, and which of the planned ones it is now.
+fn App.queue_dropped(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    let at = h.text.find("\n") ?? h.text.len()
+    let shown: Vec<str> = [a.library.books[k].id.clone() for k in a.queue.planned]
+    let ids = a.queue.ids.clone()
+    rules.queue_move(mut ids, h.text[0u64..at].clone(), rules.to_number(h.text[std.num.min(at + 1, h.text.len())..].clone()), shown)
+    a.save_queue(mut p, move ids, "")
+}
+
+priv fn App.queue_copy(a: App, mut v: dom.View<Msg>, at: u64) {
+    let b = a.library.books[at]
+    v.words("strong", "", b.title)
+    if b.author is .Some(who) { if who.len() > 0 { v.words("span", "continue-reading-author", who) } }
+}
+
+priv fn App.reading_row(a: App, mut v: dom.View<Msg>, at: u64) {
+    let b = a.library.books[at]
+    let here = a.player.book == Option<str>.Some(b.id.clone())
+    let heard = here && (a.player.playing || a.player.pending)
+    let i = at.to_u32()
+    let mark = dom.stamp(a.library.version, at * 4 + (if here { 1 } else { 0 }) + (if heard { 2 } else { 0 }))
+    mark = a.cover_mark(dom.stamp(mark, place_mark(b)), b.id)
+    v.part("reading-${b.id}", mark) { mut v => v.el("li", if here { "continue-reading-row is-playback-book" } else { "continue-reading-row" }) { mut v =>
+        v.el("button", "continue-reading-book") { mut v =>
+            v.attr("aria-label", "Continue reading ${b.title}")
+            plain(mut v, .Queue(.Continue(i)))
+            a.cover(mut v, at, true)
+            v.el("span", "continue-reading-copy") { mut v =>
+                a.queue_copy(mut v, at)
+                let percent: Option<f64> = if b.progress is .Some(g) { g.percent_complete } else { .None }
+                v.el("span", "continue-reading-progress") { mut v =>
+                    v.words("span", "", b.progress_label())
+                    if percent is .Some { v.words("span", "", b.compact_progress() ?? "") }
+                }
+                if percent is .Some(x) { v.el("span", "continue-reading-meter") { mut v => v.attr("aria-hidden", "true"); v.el("i", "") { mut v => v.attr("style", "width: ${rules.number(rules.between(0.0, x, 100.0))}%;") } } }
+            }
+        }
+        v.el("button", "continue-reading-play") { mut v =>
+            v.attr("aria-label", "${if heard { "Pause" } else { "Play" }} ${b.title}")
+            plain(mut v, .Player(if here { .Toggle } else { .Play(i) }))
+            filled(mut v, if heard { icon_pause() } else { icon_play() }, 14)
+        }
+    } }
+}
+
+priv fn App.planned_row(a: App, mut v: dom.View<Msg>, index: u64) {
+    let at = a.queue.planned[index]
+    let b = a.library.books[at]
+    let i = at.to_u32()
+    v.one_of("li", "continue-reading-row queue-row", b.id) { mut v =>
+        v.attr("data-queue-id", b.id)
+        v.el("button", "continue-reading-book") { mut v =>
+            v.attr("aria-label", "Open ${b.title}")
+            plain(mut v, .Queue(.Open(i)))
+            a.cover(mut v, at, true)
+            v.el("span", "continue-reading-copy") { mut v => a.queue_copy(mut v, at); v.words("span", "continue-reading-progress", b.progress_label()) }
+        }
+        v.el("span", "queue-actions") { mut v =>
+            v.el("button", "queue-move") { mut v => v.flag("disabled", index == 0); v.attr("aria-label", "Move ${b.title} earlier"); v.attr("title", "Move earlier"); plain(mut v, .Queue(.Earlier(index.to_u32()))); icon(mut v, icon_arrow_up(), 16, true) }
+            v.el("button", "queue-remove") { mut v => v.attr("aria-label", "Remove ${b.title} from Up Next"); v.attr("title", "Remove from Up Next"); plain(mut v, .Queue(.Remove(i))); icon(mut v, icon_x(), 16, true) }
+        }
+        v.el("button", "continue-reading-play") { mut v => v.attr("aria-label", "Start ${b.title}"); plain(mut v, .Player(.Play(i))); filled(mut v, icon_play(), 14) }
+    }
+}
+
+priv fn App.queue_row(a: App, mut v: dom.View<Msg>, n: u64) { let r = a.queue.reading.len(); if n < r { a.reading_row(mut v, a.queue.reading[n]) } else { a.planned_row(mut v, n - r) } }
+
+priv fn App.fold_button(a: App, mut v: dom.View<Msg>, count: u64) {
+    v.el("button", "continue-reading-toggle") { mut v =>
+        v.attr("aria-expanded", yes_no(!a.queue.folded))
+        plain(mut v, .Queue(.Fold))
+        glyph(mut v, icon_chevron_down(), 14, "2", "continue-reading-chevron")
+        v.text("Up next ")
+        v.words("span", "", "$count")
+    }
+}
+
+fn App.draw_queue(a: App, mut v: dom.View<Msg>) {
+    let count = a.queue.reading.len() + a.queue.planned.len()
+    let missing = a.queue.ids.len() - a.queue.there
+    let folded = a.queue.folded
+    // With nothing being listened to, the whole list is the plan, and folding hides all of it.
+    let only = a.queue.reading.len() == 0
+    let notice = a.queue.notice.clone()
+    if count + missing == 0 { v.el("p", "queue-notice") { mut v => v.attr("role", "status"); v.text(notice) } } else {
+        v.el("section", if folded { "continue-reading is-collapsed" } else { "continue-reading" }) { mut v =>
+            v.attr("aria-label", "Listening and queue")
+            v.first("drag", "")
+            v.on("moved", .Queue(.Dropped))
+            v.el("header", "continue-reading-heading") { mut v => v.el("h2", "") { mut v => if only { a.fold_button(mut v, count) } else { v.text("Now listening") } } }
+            let hidden = only && folded
+            // The first book stands apart, so that an open foldable can give it a leaf of its own.
+            if count > 0 && !hidden { v.el("ul", "continue-reading-list continue-reading-lead") { mut v => a.queue_row(mut v, 0) } }
+            if count > 1 {
+                v.el("div", "continue-reading-up-next") { mut v =>
+                    if !only { v.el("h3", "") { mut v => a.fold_button(mut v, count - 1) } }
+                    if !folded { v.el("ul", "continue-reading-list continue-reading-rest") { mut v => for n in 1..count { a.queue_row(mut v, n) } } }
+                }
+            }
+            if count == 1 && !hidden { v.el("div", "queue-hint") { mut v => v.words("strong", "", "Up next"); v.words("p", "", "Open a book and choose Add to Up Next to line it up here.") } }
+            if missing > 0 { v.words("p", "queue-unavailable", if missing == 1 { "1 planned book isn’t available right now. It stays in your plan." } else { "$missing planned books aren’t available right now. They stay in your plan." }) }
+            v.el("p", "queue-notice") { mut v => v.attr("role", "status"); v.text(notice) }
+        }
+    }
+    v.words("h2", "continue-reading-library-heading", "Library")
+}

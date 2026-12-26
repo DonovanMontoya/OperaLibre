@@ -1,0 +1,59 @@
+/// Keeps what a recognizer heard, by the audio, its options and the runtime, so that a change to the matching can be tried on
+/// the same words. Timing always runs anew, and so does recognition unless a replay was asked for.
+namespace follow
+
+/// As Python writes it: only then the name of a kept answer is the same.
+priv fn quoted(s: str) -> str {
+    let out = ""
+    for c in std.text.chars(std.json.encode(s)) {
+        if c < 128 { out.push_byte(c.to_u8()); continue }
+        let units: Vec<u64> = if c < 65536 { [c.to_u64()] } else { [0xD800 + ((c.to_u64() - 65536) >> 10), 0xDC00 + ((c.to_u64() - 65536) & 1023)] }
+        for u in units { out.push("\\u"); std.text.push_hex_u64(mut out, u, 4) }
+    }
+    out
+}
+
+priv fn is_plain_transcription(c: Vec<str>) -> bool {
+    if c.len() < 3 || c[0] != "transcribe" { return false }
+    for i in 3..c.len() { if c[i] != "--overwrite" && !c[i].starts_with("--engine=whisper") && !c[i].starts_with("--whisper.model=") && !c[i].starts_with("--language=") { return false } }
+    true
+}
+priv fn passed_on(cli: str, args: Vec<str>) -> u8 needs { std.sys.Process } fails { Wrong } {
+    let c = std.sys.command(cli)
+    c.args = args.clone()
+    c.stdout = .Inherit
+    c.stderr = .Inherit
+    match move (try std.sys.run_bytes(c, 65536)) { .Ok(o) => match o.status { .Code { code } => code, _ => 1 }, .Err(e) => fail wrong("$cli: ${e.kind.message()}") }
+}
+
+pub fn recognize(cli: str, identity: str, kept: str, replay: bool, args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Wrong } {
+    if !is_plain_transcription(args) { return passed_on(cli, args)? }
+    let options = std.text.join([quoted(args[i]) for i in 3..args.len()], ", ")
+    let its = "{\"audio\": \"${digest_of(args[1])?}\", \"cli\": \"${digest_of(cli)?}\", \"options\": [$options], \"runtime\": \"${digest_of(identity)?}\"}"
+    let key = digest_of_text(its)
+    open_folder(kept)?
+    let record = "$kept/$key.json"
+    let mine: Option<std.json.Value> = try std.json.Value.parse(its)
+    let me = mine ?? .Null
+    if replay && is_there(record) {
+        let v = json_in(record)?
+        let (old, raw) = (member(v, "identity") ?? .Null, needed(v, "result")?)
+        let same = for k in ["audio", "cli", "options", "runtime"] { if std.json.encode(member(old, k) ?? .Null) != std.json.encode(member(me, k) ?? .Null) { break false } } else { true }
+        let sound: Option<std.json.Value> = try std.json.Value.parse(raw)
+        if !same || word(v, "resultSha256") != Option<str>.Some(digest_of_text(raw)) || sound is .None { fail wrong("Cached recognition integrity check failed") }
+        write_text(args[2], raw)?
+        std.sys.Stdio.eprintln("Replayed unchanged recognition $key")
+        return 0
+    }
+    let code = passed_on(cli, args)?
+    if code != 0 { return code }
+    let raw = text_in(args[2])?
+    let sound: Option<std.json.Value> = try std.json.Value.parse(raw)
+    if sound is .None { fail wrong("${args[2]} is not JSON.") }
+    let part = "$record.${std.sys.Process.pid()}"
+    write_text(part, std.json.encode(object_of([("identity", me), ("result", text(raw)), ("resultSha256", text(digest_of_text(raw)))])))?
+    // The first answer to this input stays.
+    let _ = try std.sys.Fs.link_os(std.path.OsPath.from_str(part), std.path.OsPath.from_str(record))
+    let _ = try std.sys.Fs.remove(part)
+    0
+}

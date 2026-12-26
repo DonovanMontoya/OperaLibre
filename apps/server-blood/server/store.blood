@@ -1,0 +1,176 @@
+/// The database. One connection behind a lock; every call is one transaction, so a caller sees all
+/// of a change or none of it. While another program holds the database, changes wait outside that lock, so reads go on.
+namespace operalibre
+
+pub struct StoreError { pub message: str }
+
+pub struct Statement {
+    pub text: str
+    pub values: Vec<bsqlite.OwnedVal>
+}
+
+pub shareable service Store {
+    fn rows(text: str, values: Vec<bsqlite.OwnedVal>) -> bsqlite.RowSet fails { StoreError };
+    /// Answers several queries from one moment.
+    fn snapshot(texts: Vec<str>) -> Vec<bsqlite.RowSet> fails { StoreError };
+    /// Runs every statement or none, and answers how many rows changed.
+    fn write(statements: Vec<Statement>) -> i64 fails { StoreError };
+    /// Moves a listener's place, deciding against what is stored in the same transaction. Answers
+    /// the place before and after.
+    fn change_place(user: str, book: str, change: progress.Change, now: u64) -> (Option<progress.Saved>, progress.Saved) fails { StoreError };
+    /// The same for a report from a player, and counts what it says was listened to on `day` with it.
+    fn note_place(user: str, book: str, report: Played, now: u64) -> (Option<progress.Saved>, progress.Saved, f64) fails { StoreError };
+    /// Between these two every change but `write_held` waits, for one that needs what it read to stay as it is.
+    fn hold();
+    fn free();
+    fn write_held(statements: Vec<Statement>) -> i64 fails { StoreError };
+    /// Grows with every write but those of places, which say nothing about accounts.
+    fn account_changes() -> u64;
+    /// Grows with every write, so whoever remembers it knows whether anything stored has changed since.
+    fn changes() -> u64;
+}
+
+/// What a player reports about a book, and the listener's calendar day.
+pub struct Played { pub shape: progress.Shape, pub change: progress.Change, pub sought: bool, pub day: str }
+
+pub fn text(s: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.text(s) }
+
+pub fn number(n: i64) -> bsqlite.OwnedVal { bsqlite.OwnedVal.Int(n) }
+
+pub fn flag(b: bool) -> bsqlite.OwnedVal { bsqlite.OwnedVal.bool(b) }
+
+priv fn failure(e: bsqlite.Error) -> StoreError { StoreError { message: bsqlite.error_text(e) } }
+
+priv fn write_all(mut db: bsqlite.Database, statements: Vec<Statement>) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    let changed: i64 = 0
+    try {
+        for s in statements { changed += db.exec_params(s.text, s.values)? }
+        let _ = db.exec("COMMIT")?
+    } catch { e => {
+        if db.is_in_transaction() { let _ = try db.exec("ROLLBACK") }
+        fail e
+    } }
+    changed
+}
+
+priv fn read_together(mut db: bsqlite.Database, texts: Vec<str>) -> Vec<bsqlite.RowSet> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let out: Vec<bsqlite.RowSet> = []
+    for t in texts { out.push(db.query(t)?) }
+    out
+}
+
+priv fn configure(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA cache_size=-4096;")?
+}
+
+/// Reopens a database we already checked.
+priv fn connect(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    errdefer bsqlite.Database.close(move db)
+    db.set_busy_timeout(std.time.seconds(0))
+    configure(mut db)?
+    db
+}
+
+/// What SQLite keeps beside a database.
+pub fn beside(path: str) -> Vec<str> { ["$path-wal", "$path-shm", "$path-journal"] }
+
+/// Opens or creates the database at `path` with the server's settings and schema.
+pub fn open_store(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error, StoreError } {
+    // A first start that was ended at once leaves a journal of nothing. SQLite throws it away, bsqlite refuses to go on.
+    if is_empty_file(path) { for f in beside(path) { drop_file(f) } }
+    let db = bsqlite.Database.open_rw(path)?
+    errdefer bsqlite.Database.close(move db)
+    db.set_busy_timeout(std.time.seconds(0))
+    if !db.query("SELECT 1 FROM sqlite_master WHERE lower(name) = 'schema_version'")?.is_empty() { let _ = known_version(mut db)? }
+    configure(mut db)?
+    let _ = db.exec(SCHEMA)?
+    if db.query("SELECT version FROM schema_version")?.is_empty() {
+        let _ = db.exec("INSERT INTO schema_version (version) VALUES (${SCHEMA_VERSION})")?
+    }
+    // Makes the write-ahead log exist from the start. If another program opens the database first, it
+    // leaves an empty one, and bsqlite then refuses every write. It has
+    // to be a real change; one that alters nothing is skipped.
+    // Create and drop our own table in one transaction. A table left by another program is never ours to drop.
+    let probe = "operalibre_wal_probe"
+    while !db.query("SELECT 1 FROM sqlite_master WHERE lower(name) = '$probe'")?.is_empty() { probe = "${probe}_" }
+    let noted = try write_all(mut db, [Statement { text: "CREATE TABLE $probe (at INTEGER)", values: [] }, Statement { text: "DROP TABLE $probe", values: [] }])
+    if noted is .Err(e) { if !db.is_poisoned() { fail e } }
+    // With no room for that on the disk, everything can still be read.
+    if db.is_poisoned() { bsqlite.Database.close(move std.mem.replace(mut db, move connect(path)?)) }
+    db
+}
+
+priv fn close_shared(move shared: std.sync.Mutex<Desk>) needs { std.sys.Fs } { close_desk(move std.sync.Mutex.into_inner(move shared)) }
+
+/// How long a change waits for another program to let go of the database.
+priv const PATIENCE_NS: u64 = 5000000000
+
+/// How one try of something went.
+pub enum Try<T> { Done(T), Busy, Failed(str) }
+
+pub fn no_luck<T>(e: bsqlite.Error) -> Try<T> { if e is .Busy { .Busy } else { .Failed(bsqlite.error_text(e)) } }
+
+priv fn tried<T>(move r: Result<T, bsqlite.Error>) -> Try<T> { match move r { .Ok(v) => .Done(v), .Err(e) => no_luck(e) } }
+
+/// The answer of a try that went through. After one that met another program's lock it waits a little and answers nothing,
+/// for the caller to try again with the database free for others in between.
+priv fn went_through<T>(move t: Try<T>, until: u64) -> Option<T> needs { std.sys.Clock } fails { StoreError } {
+    match move t {
+        .Done(v) => return .Some(v),
+        .Busy => if std.sys.Clock.now() > until { fail StoreError { message: bsqlite.error_text(bsqlite.Error.Busy) } },
+        .Failed(message) => fail StoreError { message },
+    }
+    std.sys.Clock.sleep(std.time.millis(5))
+    .None
+}
+
+priv fn write_once(shared: std.sync.Mutex<Desk>, statements: Vec<Statement>) -> Try<i64> needs { std.sys.Fs } { shared.with { mut d => tried(try { mended(mut d)?; write_all(mut d.db, statements)? }) } }
+
+pub layer Store.Live(move d: Desk): Store needs { std.sys.Fs, std.sys.Clock } {
+    let count: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let wide: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    // Every try of a change passes this, so that whoever holds it keeps all of them out.
+    let door: std.sync.Semaphore = std.sync.Semaphore.new(1)
+    let shared: std.sync.Mutex<Desk> = std.sync.Mutex.new(move d)
+    defer close_shared(move shared)
+
+    fn rows(text: str, values: Vec<bsqlite.OwnedVal>) -> bsqlite.RowSet fails { StoreError } {
+        let until = std.sys.Clock.now() + PATIENCE_NS
+        loop { if went_through(shared.with { mut d => tried(try { mended(mut d)?; d.db.query_params(text, values)? }) }, until)? is .Some(v) { return v } }
+    }
+
+    fn snapshot(texts: Vec<str>) -> Vec<bsqlite.RowSet> fails { StoreError } {
+        let until = std.sys.Clock.now() + PATIENCE_NS
+        // One connection behind one lock, so nothing can change in between.
+        loop { if went_through(shared.with { mut d => tried(try { mended(mut d)?; read_together(mut d.db, texts)? }) }, until)? is .Some(v) { return v } }
+    }
+
+    fn write(statements: Vec<Statement>) -> i64 fails { StoreError } {
+        // Counted on failure too: it costs one listing and can never hide a change.
+        defer { let _ = wide.fetch_add(1, std.sync.Ordering.AcqRel); let _ = count.fetch_add(1, std.sync.Ordering.AcqRel) }
+        let until = std.sys.Clock.now() + PATIENCE_NS
+        loop { if went_through(door.with_permit(1) { write_once(shared, statements) }, until)? is .Some(n) { return n } }
+    }
+
+    fn change_place(user: str, book: str, change: progress.Change, now: u64) -> (Option<progress.Saved>, progress.Saved) fails { StoreError } {
+        defer { let _ = count.fetch_add(1, std.sync.Ordering.AcqRel) }
+        let until = std.sys.Clock.now() + PATIENCE_NS
+        loop { if went_through(door.with_permit(1) { shared.with { mut d => place_in_transaction(mut d, user, book, change, .None, now) } }, until)? is .Some(done) { return (done.0, done.1) } }
+    }
+    fn note_place(user: str, book: str, report: Played, now: u64) -> (Option<progress.Saved>, progress.Saved, f64) fails { StoreError } {
+        defer { let _ = count.fetch_add(1, std.sync.Ordering.AcqRel) }
+        let until = std.sys.Clock.now() + PATIENCE_NS
+        loop { if went_through(door.with_permit(1) { shared.with { mut d => place_in_transaction(mut d, user, book, report.change, .Some(report.clone()), now) } }, until)? is .Some(done) { return done } }
+    }
+    fn hold() { door.acquire(1) }
+    fn free() { door.release(1) }
+    fn write_held(statements: Vec<Statement>) -> i64 fails { StoreError } {
+        defer { let _ = wide.fetch_add(1, std.sync.Ordering.AcqRel); let _ = count.fetch_add(1, std.sync.Ordering.AcqRel) }
+        let until = std.sys.Clock.now() + PATIENCE_NS
+        loop { if went_through(write_once(shared, statements), until)? is .Some(n) { return n } }
+    }
+    fn account_changes() -> u64 { wide.load(std.sync.Ordering.Acquire) }
+    fn changes() -> u64 { count.load(std.sync.Ordering.Acquire) }
+}

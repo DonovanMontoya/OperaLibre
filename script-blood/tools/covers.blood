@@ -1,0 +1,60 @@
+/// Draws the covers: the title and the author on the book's colour. A browser sets the type, all of them on one large
+/// sheet, which ffmpeg then cuts up. Without a browser they are plain colour.
+namespace tools
+
+pub struct Cover { title: str, author: str, colour: str }
+
+priv const SIDE: u64 = 600
+priv const ACROSS: u64 = 8
+
+priv fn escaped(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;") }
+
+priv fn sheet(covers: Vec<Cover>) -> str {
+    let out = "<!doctype html><meta charset=utf-8><body style=\"margin:0;width:${ACROSS * SIDE}px;display:flex;flex-wrap:wrap\">"
+    for c in covers {
+        let bright: u64 = 0
+        for i in [1u64, 3, 5] { bright += hex_value(c.colour[i..i + 2]) ?? 0 }
+        let light = bright > 480
+        out.push("<div style=\"box-sizing:border-box;width:${SIDE}px;height:${SIDE}px;background:${c.colour};padding:56px 52px;display:flex;flex-direction:column;justify-content:space-between;color:${if light { "#2a2420" } else { "#f3e6cc" }}\"><div style=\"font:italic 64px/1.05 Georgia,serif\">${escaped(c.title)}</div><div style=\"font:500 22px Georgia,serif;letter-spacing:.18em;text-transform:uppercase;opacity:.85\">${escaped(c.author)}</div></div>")
+    }
+    out
+}
+
+/// A browser that can draw a page without a window: the one the web app's tests use, or one that is installed.
+priv fn browser() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let home = set("HOME") ?? ""
+    let places: Vec<str> = []
+    for base in [set("PLAYWRIGHT_BROWSERS_PATH") ?? "", "$home/.cache/ms-playwright", "$home/Library/Caches/ms-playwright"] {
+        if base == "" { continue }
+        for e in std.sys.Fs.list(base) ?? [] {
+            if !e.name.starts_with("chromium") { continue }
+            for f in ["chrome-linux64/chrome", "chrome-linux/chrome", "chrome-headless-shell-linux64/chrome-headless-shell", "chrome-linux/headless_shell", "chrome-headless-shell-mac-arm64/chrome-headless-shell", "chrome-headless-shell-mac-x64/chrome-headless-shell"] { places.push("$base/${e.name}/$f") }
+        }
+    }
+    for folder in (set("PATH") ?? "").split(":") { for f in ["google-chrome", "chromium", "chromium-browser"] { places.push("$folder/$f") } }
+    for p in places { if std.sys.Fs.exists(p) ?? false { return .Some(p.clone()) } }
+    .None
+}
+
+/// Writes the covers as `pattern` says, "%d.png" for example, counted from `first`.
+pub fn draw_covers(covers: Vec<Cover>, folder: str, pattern: str, first: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    make_folder(folder)?
+    if browser() is .Some(b) {
+        let rows = (covers.len() + ACROSS - 1) / ACROSS
+        let (page, picture) = ("$folder/sheet.html", "$folder/sheet.png")
+        write_text(page, sheet(covers))?
+        let drawn = try run_text(b, ["--headless", "--disable-gpu", "--no-first-run", "--hide-scrollbars", "--force-device-scale-factor=1", "--user-data-dir=$folder/browser", "--window-size=${ACROSS * SIDE},${rows * SIDE}", "--screenshot=$picture", "file://$page"])
+        let cut = if drawn is .Ok(_) { try run_text("ffmpeg", ["-y", "-loglevel", "error", "-i", picture.clone(), "-vf", "untile=${ACROSS}x$rows", "-frames:v", "${covers.len()}", "-start_number", "$first", "$folder/$pattern"]) } else { drawn }
+        let _ = try std.sys.Fs.remove_tree("$folder/browser")
+        for f in [page, picture] { let _ = try std.sys.Fs.remove(f) }
+        if cut is .Ok(_) { return }
+    }
+    say("No browser could draw the covers, so they are plain colour.")
+    let names: Vec<(str, str)> = []
+    for i in 0..covers.len() { names.push(("$folder/${numbered(pattern, first + i)}", covers[i].colour[1..].clone())) }
+    let ends = std.tasks.par_map(names, { n => try run_text("ffmpeg", ["-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=0x${n.1}:s=${SIDE}x$SIDE", "-frames:v", "1", n.0.clone()]) })
+    for e in ends { if e is .Err(why) { fail why.clone() } }
+}
+
+/// "%02d" and "%d" as ffmpeg reads them.
+pub fn numbered(pattern: str, n: u64) -> str { pattern.replace("%02d", if n < 10 { "0$n" } else { "$n" }).replace("%d", "$n") }

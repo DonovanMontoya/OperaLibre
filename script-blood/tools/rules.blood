@@ -1,0 +1,425 @@
+/// The rules every commit has to keep. Each one answers what breaks it.
+namespace tools
+
+priv const NEVER_TRACKED: [str; 6] = ["server.config", ".env", "data/", "output/", "dist/", "apps/web/dist/"]
+priv const NO_ALLOW: [str; 2] = ["allow_attributes", "allow_attributes_without_reason"]
+priv const MODULES: [str; 8] = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"]
+/// Each of these was there before its rule. Add none without a review.
+priv const SHARED_BEFORE: [(str, str); 2] = [("apps/server/src/main.rs", "apps/shared/update_backups.rs"), ("apps/launcher/src/main.rs", "apps/shared/update_backups.rs")]
+priv const UNDOCUMENTED: [str; 4] = ["/api/admin/shares/config", "/api/admin/shares/config/abandon", "/api/admin/shares/config/cleanup", "/api/admin/shares/config/recover"]
+
+/// The file's text, or `.None` when there is no such file.
+priv fn file_in(root: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    let r: Option<Vec<u8>> = try std.sys.Fs.read("$root/$name")
+    if r is .Some(b) { .Some(std.text.from_utf8_lossy(b)) } else { .None }
+}
+
+/// All files below `folder` with one of these endings, in the order the rules name them.
+priv fn files_below(root: str, folder: str, endings: Vec<str>, deep: bool) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let left: Vec<str> = [folder.clone()]
+    while last_of(mut left) is .Some(at) {
+        for e in std.sys.Fs.list("$root/$at") ?? [] {
+            let name = "$at/${e.name}"
+            if e.kind == std.sys.FileKind.Dir { if deep { left.push(name) } } else if endings.contains(ending_of(name)) { out.push(name) }
+        }
+    }
+    sort_paths(mut out)
+    out
+}
+priv fn last_of(mut v: Vec<str>) -> Option<str> { let r: Option<str> = try v.pop(); r }
+
+pub fn tracked_files(root: str) -> Vec<str> needs { std.sys.Process } fails { Wrong } { [f.clone() for f in run_text("git", ["-C", root.clone(), "ls-files", "-z"])?.split("\0") if f.len() > 0] }
+
+/// An action named by a tag can be changed by whoever owns it.
+pub fn pinned_actions(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for file in files_below(root, ".github/workflows", [".yml", ".yaml"], false) {
+        let lines = lines_of(file_in(root, file) ?? "")
+        for i in 0..lines.len() {
+            let whole = lines[i].clone()
+            let line = whole[..find_byte(whole, '#', 0) ?? whole.len()].clone()
+            if passes_all_secrets(line) { out.push("$file:${i + 1}: do not pass all secrets to reusable workflows") }
+            let .Some(j) = word_from(line, "uses:", 0) else { continue }
+            let from = past_spaces(line, j + 5)
+            let to = from
+            while to < line.len() && !is_space(line.byte(to)) { to += 1 }
+            while from < to && (line.byte(from) == '\'' || line.byte(from) == '"') { from += 1 }
+            while to > from && (line.byte(to - 1) == '\'' || line.byte(to - 1) == '"') { to -= 1 }
+            let used = line[from..to].clone()
+            if from == line.len() || used.starts_with("./") || used.starts_with("docker://") || is_pinned(used) { continue }
+            out.push("$file:${i + 1}: workflow action `$used` must be pinned to a 40-character commit SHA")
+        }
+    }
+    out
+}
+priv fn passes_all_secrets(line: str) -> bool {
+    let .Some(i) = past(line, 0, "secrets:") else { return false }
+    let j = past_quote(line, past_spaces(line, i))
+    at(line, j, "inherit") && past_spaces(line, past_quote(line, j + 7)) == line.len()
+}
+priv fn past_quote(s: str, i: u64) -> u64 { if at(s, i, "\"") || at(s, i, "'") { i + 1 } else { i } }
+priv fn is_pinned(used: str) -> bool {
+    if used.len() < 41 || used.byte(used.len() - 41) != '@' { return false }
+    for i in used.len() - 40..used.len() { let b = used.byte(i); if !(is_digit(b) || (b >= 'a' && b <= 'f')) { return false } }
+    true
+}
+/// Where `word` begins without another word going on into it.
+priv fn word_from(s: str, word: str, from: u64) -> Option<u64> { let i = from; while find(s, word, i) is .Some(j) { if begins(s, j) { return .Some(j) }; i = j + 1 }; .None }
+
+pub fn never_tracked(tracked: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in tracked { for p in NEVER_TRACKED { if f == p || (p.ends_with("/") && f.starts_with(p)) { out.push("$f: local config, runtime data, or build output must not be tracked in git") } } }
+    out
+}
+
+/// Two names that differ only by capitals are one on a Mac.
+pub fn names_apart(tracked: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let by_name: Map<str, Vec<str>> = Map.new()
+    for f in tracked { let k = std.text.lower(f); let all = by_name.get_cloned(k) ?? []; if !all.contains(f) { all.push(f.clone()) }; by_name.insert(k, all) }
+    by_name.for_each { _k, paths =>
+        let all = paths.clone()
+        all.sort()
+        for other in all[1..] { out.push("${all[0]} and $other differ only by case and cannot both be checked out on case-insensitive filesystems (macOS); rename one so the names differ by more than case") }
+    }
+    // What an import may name, and the files it may mean. A folder counts through its index file.
+    let modules: Map<str, Vec<(str, str)>> = Map.new()
+    for f in tracked {
+        if !(for m in MODULES { if ending_of(f) == m { break true } } else { false }) { continue }
+        let bare = without_ending(f)
+        let meant: Vec<(str, str)> = [(bare.clone(), f.clone())]
+        if name_of(bare) == "index" && folder_of(f) != "" { meant.push((folder_of(f), "${folder_of(f)}/")) }
+        for one in meant { let k = std.text.lower(one.0); let all = modules.get_cloned(k) ?? []; if !all.contains(one) { all.push(one.clone()) }; modules.insert(k, all) }
+    }
+    modules.for_each { _k, meant =>
+        let all = meant.clone()
+        all.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+        for i in 0..all.len() {
+            for j in i + 1..all.len() {
+                let (a, b) = (all[i].clone(), all[j].clone())
+                if a.0 == b.0 || (std.text.lower(a.1) == std.text.lower(b.1) && !a.1.ends_with("/")) { continue }
+                out.push("${a.1} and ${b.1} resolve to the same module on case-insensitive filesystems (macOS); rename one so the names differ by more than case")
+            }
+        }
+    }
+    out
+}
+
+/// A crate takes in no source of another one. The crate is the nearest folder above with a Cargo.toml.
+pub fn sources_within_crates(root: str, tracked: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let crates: Set<str> = Set.new()
+    for f in tracked { if name_of(f) == "Cargo.toml" { crates.insert(folder_of(f)) } }
+    for f in tracked {
+        if !f.ends_with(".rs") { continue }
+        let home = folder_of(f)
+        while !crates.contains(home) && home != "" { home = folder_of(home) }
+        if !crates.contains(home) { continue }
+        let source = file_in(root, f) ?? ""
+        if !source.contains("path") && !source.contains("include") { continue }
+        for it in included_sources(source) {
+            let target = plain(joined(if it.from_crate { home } else { folder_of(f) }, it.path))
+            if home == "" || target.starts_with("$home/") || (for b in SHARED_BEFORE { if b.0 == f && b.1 == target { break true } } else { false }) { continue }
+            out.push("$f:${it.line}: `${it.how}` includes $target, which is outside the crate at $home/; move $target into a crate under crates/ and add it as a path dependency (see crates/m4b-chapters)")
+        }
+    }
+    out
+}
+
+/// A lint is only silenced with `#[expect]` and a reason.
+pub fn no_bare_allow(root: str, tracked: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let all: Vec<str> = [f.clone() for f in tracked if name_of(f) == "Cargo.toml"]
+    all.sort()
+    for f in all {
+        let .Some(text) = file_in(root, f) else { out.push("$f: cannot parse Cargo manifest: it cannot be read"); continue }
+        let t = match (try read_toml(text)) { .Ok(t) => t, .Err(e) => { out.push("$f: cannot parse Cargo manifest: ${e.why}"); continue } }
+        if !t.has(["package"]) { continue }
+        let missing: Vec<str> = []
+        for lint in NO_ALLOW {
+            let level = t.text(["lints", "clippy", lint.clone()]) ?? t.text(["lints", "clippy", lint.clone(), "level"]) ?? ""
+            if level != "deny" && level != "forbid" { missing.push(lint.clone()) }
+        }
+        if missing.len() > 0 { out.push("$f: add [lints.clippy] allow_attributes = \"deny\" and allow_attributes_without_reason = \"deny\" (see apps/server/Cargo.toml); use #[expect(lint, reason = \"...\")] instead of #[allow] (missing: ${std.text.join(missing, ", ")})") }
+    }
+    out
+}
+
+/// The words between quotes that hold only small letters, digits and "_".
+priv fn quoted_names(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while find_byte(s, '"', i) is .Some(q) {
+        let j = q + 1
+        while j < s.len() && (is_small(s.byte(j)) || is_digit(s.byte(j)) || s.byte(j) == '_') { j += 1 }
+        if j > q + 1 && at(s, j, "\"") { out.push(s[q + 1..j].clone()); i = j + 1 } else { i = q + 1 }
+    }
+    out
+}
+/// The name before "=", when the line sets one.
+priv fn set_name(line: str) -> Option<str> {
+    if line.len() == 0 || !is_small(line.byte(0)) { return .None }
+    let j: u64 = 0
+    while j < line.len() && (is_small(line.byte(j)) || is_digit(line.byte(j)) || line.byte(j) == '_' || line.byte(j) == '-') { j += 1 }
+    if past(line, j, "=") is .Some(_) { let name = line[..j].clone(); .Some(name.replace("-", "_").clone()) } else { .None }
+}
+
+/// Every setting the server knows is in the documentation, and the templates name no other.
+pub fn known_settings(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let .Some(source) = file_in(root, "apps/server/src/config.rs") else { return out }
+    let list: Option<str> = .None
+    let i: u64 = 0
+    while list is .None && find(source, "let", i) is .Some(j) {
+        i = j + 1
+        let k = j + 3
+        if k >= source.len() || !is_space(source.byte(k)) { continue }
+        let .Some(a) = past(source, k, "allowed_keys") else { continue }
+        let .Some(b) = past(source, a, "=") else { continue }
+        let .Some(c) = past(source, b, "[") else { continue }
+        if find(source, "];", c) is .Some(end) { list = .Some(source[c..end].clone()) }
+    }
+    let .Some(names) = list else { return ["apps/server/src/config.rs: could not locate allowed_keys list"] }
+    let known = quoted_names(names)
+    for template in ["server.config.example", "release/combined.config"] {
+        let lines = lines_of(file_in(root, template) ?? "")
+        for n in 0..lines.len() {
+            let line = lines[n].trim().clone()
+            let from: u64 = 0
+            while from < line.len() && line.byte(from) == '#' { from += 1 }
+            let .Some(name) = set_name(line[from..].trim().clone()) else { continue }
+            if !known.contains(name) { out.push("$template:${n + 1}: unknown server.config key `$name` (not in apps/server/src/config.rs allowed_keys)") }
+        }
+    }
+    if file_in(root, "docs/configuration.md") is .Some(docs) {
+        let all: Set<str> = Set.new()
+        for k in known { all.insert(k.clone()) }
+        let sorted: Vec<str> = [k.clone() for k in all.items_view()]
+        sorted.sort()
+        for k in sorted { if !docs.contains(k) { out.push("docs/configuration.md: missing documentation for server.config key `$k`") } }
+    }
+    out
+}
+
+/// What was mapped once is mapped again only when somebody raised this number, never because of a release.
+pub fn plain_revision(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let name = "apps/server/crates/alignment/src/lib.rs"
+    let .Some(text) = file_in(root, name) else { return [] }
+    let i: u64 = 0
+    while find(text, "pub", i) is .Some(j) {
+        i = j + 1
+        if j > 0 && text.byte(j - 1) != '\n' { continue }
+        let k = j + 3
+        let good = for w in ["const", "MAPPING_REVISION:", "u32", "="] { let .Some(n) = past(text, k, w) else { break false }; if w == "const" && n == k + 5 { break false }; k = n } else { true }
+        if !good { continue }
+        let .Some(end) = find_byte(text, ';', k) else { continue }
+        if end == k { continue }
+        let value = text[k..end].trim().clone()
+        let is_number = value.len() > 0 && value.byte(0) != '0' && (for b in 0..value.len() { if !is_digit(value.byte(b)) { break false } } else { true })
+        return if is_number { [] } else { ["$name: MAPPING_REVISION must be a positive integer literal (found `$value`), never derived from a version"] }
+    }
+    ["$name: MAPPING_REVISION constant not found"]
+}
+
+/// The numbers between the brackets after `mark`, sorted.
+priv fn speeds_after(s: str, marks: Vec<str>) -> Option<Vec<f64>> {
+    let i: u64 = 0
+    while find(s, marks[0], i) is .Some(j) {
+        i = j + 1
+        let k = j + marks[0].len()
+        let found = for m in marks[1..] { let .Some(n) = past(s, k, m) else { break false }; k = n } else { true }
+        if !found { continue }
+        let .Some(end) = find_byte(s, ']', k) else { continue }
+        if end == k { continue }
+        let out: Vec<f64> = []
+        while k < end {
+            if !is_digit(s.byte(k)) { k += 1; continue }
+            let from = k
+            while k < end && is_digit(s.byte(k)) { k += 1 }
+            if k + 1 < end && s.byte(k) == '.' && is_digit(s.byte(k + 1)) { k += 1; while k < end && is_digit(s.byte(k)) { k += 1 } }
+            let f: Option<f64> = try std.num.parse_f64(s[from..k])
+            if f is .Some(x) { out.push(x) }
+        }
+        out.sort_by { a, b => if a < b { std.Ordering.Less } else if a > b { std.Ordering.Greater } else { std.Ordering.Equal } }
+        return .Some(out)
+    }
+    .None
+}
+priv fn show_speeds(all: Vec<f64>) -> str { let shown: Vec<str> = []; for x in all { let s = "$x"; shown.push(if s.contains(".") { s } else { "$s.0" }) }; "[${std.text.join(shown, ", ")}]" }
+
+/// The car offers the speeds the app offers.
+pub fn same_speeds(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let .Some(web) = file_in(root, "apps/web/src/playbackSpeed.ts") else { return [] }
+    let .Some(car) = file_in(root, "apps/web/ios/App/App/CarPlayCoordinator.swift") else { return [] }
+    let .Some(a) = speeds_after(web, ["PLAYBACK_SPEED_PRESETS", "=", "["]) else { return ["Could not parse playback speed presets from web and iOS sources"] }
+    let .Some(b) = speeds_after(car, ["playbackRates:", "[Double]", "=", "["]) else { return ["Could not parse playback speed presets from web and iOS sources"] }
+    if a == b { [] } else { ["Playback speed presets drifted: web=${show_speeds(a)} vs iOS CarPlay=${show_speeds(b)}"] }
+}
+
+/// ffmpeg opens addresses too, unless it is told to open files only.
+pub fn files_only_media(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let all = files_below(root, "apps/server/src", [".rs"], true)
+    for e in std.sys.Fs.list("$root/apps/server/crates") ?? [] { for f in files_below(root, "apps/server/crates/${e.name}/src", [".rs"], true) { all.push(f.clone()) } }
+    sort_paths(mut all)
+    for f in all {
+        if f.contains("unit_tests") || f.contains("http_tests") || f.ends_with("_tests.rs") || f.contains("/tests/") || f.ends_with("/tests.rs") { continue }
+        let source = file_in(root, f) ?? ""
+        if !source.contains("ffmpeg") && !source.contains("ffprobe") { continue }
+        let lines = lines_of(without_tests(source))
+        for i in 0..lines.len() {
+            if !starts_media(lines[i]) { continue }
+            let near = std.text.join([lines[k].clone() for k in std.num.max(i, 2) - 2..std.num.min(i + 20, lines.len())], "\n")
+            if !near.contains("FFMPEG_TRACK_INPUT_OPTIONS") && !near.contains("allow-unwhitelisted-media-tool:") { out.push("$f:${i + 1}: ffmpeg/ffprobe media command must pass FFMPEG_TRACK_INPUT_OPTIONS") }
+        }
+    }
+    out
+}
+priv fn starts_media(line: str) -> bool {
+    let i: u64 = 0
+    while find(line, "Command::new(", i) is .Some(j) {
+        let from = j + 13
+        let to = find_byte(line, ')', from) ?? line.len()
+        if line[from..to].contains("ffmpeg") || line[from..to].contains("ffprobe") { return true }
+        i = from
+    }
+    false
+}
+
+/// A test that sleeps instead of waiting for something fails on a slow day.
+pub fn no_sleeping_tests(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for f in files_below(root, "apps/web/test", [".ts"], true) {
+        let lines = lines_of(file_in(root, f) ?? "")
+        for i in 0..lines.len() {
+            if !lines[i].contains(".waitForTimeout(") || lines[i].contains("allow-sleep:") || (i > 0 && lines[i - 1].contains("allow-sleep:")) { continue }
+            out.push("$f:${i + 1}: wait on a real condition instead of waitForTimeout (or document with `// allow-sleep: <reason>`)")
+        }
+    }
+    out
+}
+
+/// Every route of the server is in docs/api.md, whatever its parts are called there.
+pub fn documented_routes(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let .Some(app) = file_in(root, "apps/server/src/app.rs") else { return [] }
+    let .Some(docs) = file_in(root, "docs/api.md") else { return [] }
+    let known: Set<str> = Set.new()
+    let i: u64 = 0
+    while find(docs, "/api/", i) is .Some(j) {
+        let k = j + 5
+        while k < docs.len() && (is_letter(docs.byte(k)) || is_digit(docs.byte(k)) || find_byte("_./{*}-", docs.byte(k), 0) is .Some(_)) { k += 1 }
+        if k > j + 5 { known.insert(without_names(docs[j..k].clone())) }
+        i = std.num.max(k, j + 1)
+    }
+    let source = without_tests(app)
+    let routes: Vec<str> = []
+    i = 0
+    while find(source, ".route(", i) is .Some(j) {
+        i = j + 1
+        let q = past_spaces(source, j + 7)
+        if !at(source, q, "\"/api/") { continue }
+        let .Some(end) = find_byte(source, '"', q + 1) else { continue }
+        let route = source[q + 1..end].clone()
+        if route.len() > 5 && !route.contains("{*path}") && !routes.contains(route) { routes.push(route) }
+        i = end
+    }
+    routes.sort()
+    let out: Vec<str> = []
+    for r in routes {
+        if known.contains(without_names(r)) || (for u in UNDOCUMENTED { if u == r { break true } } else { false }) { continue }
+        out.push("docs/api.md: missing documentation for server route `$r`")
+    }
+    out
+}
+/// "/api/books/{book_id}" as "/api/books/{}".
+priv fn without_names(route: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while find_byte(route, '{', i) is .Some(j) {
+        let .Some(end) = find_byte(route, '}', j) else { break }
+        out.push(route[i..j])
+        out.push(if end == j + 1 { "{}" } else { "{}" })
+        i = end + 1
+    }
+    out.push(route[i..])
+    out
+}
+
+/// The model checker's list names files that are there.
+pub fn models_exist(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let text = file_in(root, "verification/run.sh") ?? ""
+    let i: u64 = 0
+    while find_byte(text, '"', i) is .Some(q) {
+        i = q + 1
+        let line = text[i..find_byte(text, '"', i) ?? text.len()].clone()
+        // Where a name holds the mark as well, the last one counts.
+        let .Some(set_end) = find_last(line, ".cfg|", line.len()) else { continue }
+        let .Some(spec_end) = find_last(line, ".tla|", std.num.max(set_end, 1) - 1) else { continue }
+        if spec_end == 0 { continue }
+        let (spec, set) = (line[..spec_end + 4].clone(), line[spec_end + 5..set_end + 4].clone())
+        i += set_end + 5
+        if !is_file("$root/verification/$spec") { out.push("verification/run.sh: missing TLA+ spec `$spec`") }
+        if !is_file("$root/${joined(folder_of("verification/$spec"), set)}") { out.push("verification/run.sh: missing TLA+ config `$set` for `$spec`") }
+    }
+    out
+}
+pub fn is_file(p: str) -> bool needs { std.sys.Fs } { let r: Option<std.sys.Stat> = try std.sys.Fs.stat(std.sys.Fs.resolve(p) ?? p); if r is .Some(s) { s.kind == std.sys.FileKind.File } else { false } }
+
+@derive(std.Json, Copy)
+priv struct Promised { @std.Json(rename: "databaseSchema") schema: u64, @std.Json(rename: "storageVersion") storage: u64 }
+
+/// What the two servers promise each other, so that an owner can change from one to the other and back.
+pub fn one_contract(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let folder = "apps/server-blood/server"
+    let .Some(version) = file_in(root, "$folder/version.blood") else { return [] }
+    let out: Vec<str> = []
+    let said: Vec<str> = []
+    let i: u64 = 0
+    while i < version.len() {
+        let own = quoted(version, i, "VERSION: str = \"", "\"", "\"")
+        let mark = if own is .None { quoted(version, i, "operalibre-blood-server/", ";\"", ";") } else { own }
+        if mark is .Some((v, end)) { said.push(v.clone()); i = end } else { i += 1 }
+    }
+    let count = said.len()
+    let manifest: Option<Toml> = try read_toml(file_in(root, "apps/server/Cargo.toml") ?? "")
+    said.push(if manifest is .Some(t) { t.text(["package", "version"]) ?? "" } else { "" })
+    let named: Vec<str> = []
+    for v in said { if !named.contains(v) { named.push(v.clone()) } }
+    named.sort()
+    if count != 2 || named.len() != 1 { out.push("$folder/version.blood: its versions and apps/server/Cargo.toml differ: [${std.text.join([in_quotes(n) for n in named], ", ")}]") }
+    let schema = file_in(root, "$folder/schema.blood") ?? ""
+    let promised: Option<Promised> = try std.json.decode<Promised>(file_in(root, "release/data-compatibility.json") ?? "")
+    let .Some(p) = promised else { out.push("release/data-compatibility.json: cannot be read"); return out }
+    for (name, wanted) in [("SCHEMA_VERSION", p.schema), ("STORAGE_VERSION", p.storage)] {
+        if constant_in(schema, name) != Option<u64>.Some(wanted) { out.push("$folder/schema.blood: $name must be $wanted, as release/data-compatibility.json says") }
+    }
+    out
+}
+priv fn in_quotes(s: str) -> str { let mark = if s.contains("'") && !s.contains("\"") { "\"" } else { "'" }; "$mark${s.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")}$mark" }
+priv fn constant_in(s: str, name: str) -> Option<u64> {
+    let i: u64 = 0
+    while find(s, "const $name: ", i) is .Some(j) {
+        i = j + 1
+        let k = j + name.len() + 8
+        while k < s.len() && is_word(s.byte(k)) { k += 1 }
+        if !at(s, k, " = ") { continue }
+        let to = k + 3
+        while to < s.len() && is_digit(s.byte(to)) { to += 1 }
+        let n: Option<u64> = try std.num.parse_u64(s[k + 3..to])
+        if n is .Some(_) { return n }
+    }
+    .None
+}
+
+pub fn all_rules(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let tracked = tracked_files(root)?
+    let all: Vec<Vec<str>> = [
+        pinned_actions(root), never_tracked(tracked), names_apart(tracked), sources_within_crates(root, tracked), no_bare_allow(root, tracked), known_settings(root), plain_revision(root),
+        same_speeds(root), files_only_media(root), no_sleeping_tests(root), no_import_cycles(root), documented_routes(root), models_exist(root), one_contract(root),
+    ]
+    let out: Vec<str> = []
+    for some in all { for one in some { out.push(one.clone()) } }
+    out
+}

@@ -1,0 +1,83 @@
+/// What stands on a terminal's screen after all it was sent. Windows does not pass on what a program prints but says how its
+/// screen changes, and goes to the next line now with a line break and now by placing the cursor there.
+namespace operalibre
+
+priv const SCREEN_ROWS: u64 = 24
+/// Nothing sent may make a line longer than this, or more lines.
+priv const MOST_CELLS: u64 = 16384
+
+priv struct Screen { rows: Vec<Vec<std.text.Char>>, x: u64, y: u64 }
+
+/// The row that is at the top of what can be seen.
+priv fn Screen.top(s: Screen) -> u64 { if s.rows.len() > SCREEN_ROWS { s.rows.len() - SCREEN_ROWS } else { 0 } }
+priv fn Screen.put(mut s: Screen, c: std.text.Char) {
+    while s.rows.len() <= s.y { s.rows.push([]) }
+    if s.x >= MOST_CELLS { return }
+    while s.rows[s.y].len() <= s.x { s.rows[s.y].push(std.text.Char(32)) }
+    s.rows[s.y][s.x] = c
+    s.x += 1
+}
+priv fn Screen.go(mut s: Screen, x: u64, y: u64) { s.x = std.num.min(x, MOST_CELLS); s.y = std.num.min(y, MOST_CELLS) }
+priv fn Screen.erase(mut s: Screen, from: u64, to: u64) { if s.y < s.rows.len() { for i in from..std.num.min(to, s.rows[s.y].len()) { s.rows[s.y][i] = std.text.Char(32) } } }
+
+/// One "\x1b[" command: its numbers, and the letter that says what it does.
+priv fn Screen.obey(mut s: Screen, numbers: Vec<u64>, letter: u8) {
+    let first = if numbers.len() > 0 { numbers[0] } else { 0u64 }
+    let n = std.num.max(first, 1)
+    let second = std.num.max(if numbers.len() > 1 { numbers[1] } else { 0u64 }, 1)
+    let (x, y, top) = (s.x, s.y, s.top())
+    if letter == 'H' || letter == 'f' { s.go(second - 1, top + n - 1) }
+    else if letter == 'd' { s.go(x, top + n - 1) }
+    else if letter == 'G' { s.go(n - 1, y) }
+    else if letter == 'A' { s.go(x, if y > top + n { y - n } else { top }) }
+    else if letter == 'B' { s.go(x, y + n) }
+    else if letter == 'C' { s.go(x + n, y) }
+    else if letter == 'D' { s.go(if x > n { x - n } else { 0 }, y) }
+    else if letter == 'E' { s.go(0, y + n) }
+    else if letter == 'F' { s.go(0, if y > top + n { y - n } else { top }) }
+    else if letter == 'X' { s.erase(x, x + n) }
+    else if letter == 'K' { s.erase(if first == 0 { x } else { 0 }, if first == 1 { x + 1 } else { MOST_CELLS }) }
+    else if letter == 'J' && first >= 2 { s.rows.truncate(std.num.min(top, s.rows.len())) }
+}
+
+/// The lines on the screen after `sent`. A command that is not all there yet at its end is left out. The last line has no
+/// line break as long as the cursor is on it: more may come.
+pub fn on_screen(sent: str) -> str {
+    let s = Screen { rows: [], x: 0, y: 0 }
+    let d: Vec<std.text.Char> = [c for c in sent.chars()]
+    let i: u64 = 0
+    while i < d.len() {
+        let c = d[i]
+        i += 1
+        if c == 13 { s.x = 0; continue }
+        if c == 10 { s.go(s.x, s.y + 1); while s.rows.len() <= s.y { s.rows.push([]) }; continue }
+        if c == 8 { if s.x > 0 { s.x -= 1 }; continue }
+        if c != 27 { if c >= 32 && c != 127 { s.put(c) }; continue }
+        if i >= d.len() { break }
+        let kind = d[i]
+        i += 1
+        if kind == 91 {
+            let numbers: Vec<u64> = [0]
+            while i < d.len() && !(d[i] >= 64 && d[i] <= 126) {
+                let last = numbers.len() - 1
+                if d[i] >= 48 && d[i] <= 57 { numbers[last] = std.num.min(numbers[last] * 10 + (d[i] - 48).to_u64(), MOST_CELLS) } else if d[i] == 59 && numbers.len() < 16 { numbers.push(0) }
+                i += 1
+            }
+            if i >= d.len() { break }
+            s.obey(numbers, d[i].to_u8())
+            i += 1
+        } else if kind == 93 {
+            while i < d.len() && d[i] != 7 && !(d[i] == 92 && d[i - 1] == 27) { i += 1 }
+            i += 1
+        }
+    }
+    let out = ""
+    for i in 0..s.rows.len() {
+        let r = s.rows[i]
+        let end = r.len()
+        while end > 0 && r[end - 1] == 32 { end -= 1 }
+        for c in r[..end] { std.text.push_char(mut out, c) }
+        if i + 1 < s.rows.len() || s.y != i { out.push("\n") }
+    }
+    out
+}

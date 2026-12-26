@@ -1,0 +1,334 @@
+/// How the read-along page looks.
+namespace app
+
+priv fn icon_button(mut v: dom.View<Msg>, i: Icon, off: bool, name: str, title: str, m: MonitorMsg) { v.el("button", "admin-sync-icon-button") { mut v => v.flag("disabled", off); v.attr("aria-label", name); v.attr("title", title); plain(mut v, .Monitor(m)); icon(mut v, i, 14, true) } }
+priv fn warning(mut v: dom.View<Msg>, s: str) { if s.len() > 0 { v.el("p", "admin-sync-notice admin-sync-notice-warn") { mut v => v.attr("role", "alert"); icon(mut v, icon_alert_triangle(), 14, true); v.text(s) } } else { v.skip() } }
+priv fn book_link(mut v: dom.View<Msg>, title: str, i: u64) { v.el("button", "admin-sync-book-link") { mut v => plain(mut v, .Monitor(.OpenBook(i.to_u32()))); v.text(title); icon(mut v, icon_arrow_up_right(), 13, true) } }
+
+/// The word for a job's state and the end of its class.
+priv fn state_of(status: str) -> (str, str) { match status { "running" => ("Running", "running"), "queued" => ("Queued", "queued"), "paused" => ("Paused", "queued"), "completed" => ("Completed", "done"), "failed" => ("Failed", "failed"), "cancelled" => ("Cancelled", "queued"), _ => (status.clone(), "queued") } }
+
+/// `short` leaves out what something nearby already says.
+priv fn draw_problem(mut v: dom.View<Msg>, q: rules.SyncProblem, class: str, short: bool) {
+    let parts: Vec<str> = []
+    if !short && q.explanation.len() > 0 { parts.push(q.explanation.clone()) }
+    for n in q.notes { if n.len() > 0 { parts.push(n.clone()) } }
+    if !short && q.action.len() > 0 { parts.push(q.action.clone()) }
+    v.el("div", if class.len() > 0 { "sync-problem $class" } else { "sync-problem" }) { mut v =>
+        v.el("p", "") { mut v => v.words("span", "sync-problem-title", q.title); v.text(" "); v.text(rules.joined(parts, " ")) }
+        if (q.detail ?? "").len() > 0 { v.el("details", "sync-problem-details") { mut v => v.words("summary", "", "Technical details"); v.words("pre", "", q.detail ?? "") } }
+    }
+}
+
+fn App.draw_monitor(a: App, mut v: dom.View<Msg>, on: bool, installed: bool) {
+    let d = a.monitor
+    let running = 0u64
+    let queued = 0u64
+    let synced = 0u64
+    let plans = 0u64
+    if d.jobs is .Some(l) { for j in l { if j.status == "running" { running += 1 } else if j.status == "queued" { queued += 1 } } }
+    for i in d.able { if has_sync_map(a.library.books[i]) { synced += 1 } }
+    if d.plans is .Some(l) { for x in l { if x.waits() { plans += 1 } } }
+    v.el("div", "admin-sync-monitor") { mut v =>
+        v.el("dl", "admin-sync-summary") { mut v =>
+            let known = d.jobs is .Some
+            for s in [("Sync maps", "$synced"), ("Ready", "${d.able.len() - synced}"), ("Running", if known { "$running" } else { "—" }), ("Queued", if known { "$queued" } else { "—" }), ("Scheduled", if d.plans is .Some { "$plans" } else { "—" })] {
+                v.el("div", "admin-sync-stat") { mut v => v.words("dt", "", s.0); v.words("dd", "", s.1) }
+            }
+        }
+        if !on { v.el("p", "admin-sync-notice") { mut v =>
+            icon(mut v, icon_alert_triangle(), 14, true)
+            if installed { v.text("Turn on Follow along to start or schedule a sync.") } else { v.el("span", "") { mut v => v.text("Install Follow along from the "); button(mut v, "admin-sync-addon-link", false, .Labs(.ToAddonTab)) { mut v => v.text("Add-on tab") }; v.text(" to start or schedule a sync.") } }
+        } } else { v.skip() }
+        warning(mut v, if d.plans_error.len() > 0 { "Schedules unavailable: ${d.plans_error} Retrying automatically…" } else { "" })
+        warning(mut v, d.library_error)
+        warning(mut v, if d.error.len() > 0 { "${d.error} ${if d.jobs is .Some { "Showing the last received status. " } else { "" }}Retrying automatically…" } else { "" })
+        line(mut v, "admin-sync-notice admin-sync-notice-warn", "alert", d.queue_error)
+        a.draw_sweep(mut v, on)
+        a.draw_activity(mut v, on, running, queued)
+        a.draw_sync_books(mut v, on)
+        detail(mut v, "Jobs run one at a time and continue when you close this view. The queue and latest result for each book survive server restarts. A new result replaces older results for that book. Dismiss a finished result with ×; books still needing a sync remain in the book list. Interrupted books resume from the last completed chapter or track when Follow along is enabled. Pause finishes the current section before saving; books without matched chapters may need to finish the whole track. Paused jobs stay paused across restarts. Existing maps remain available.")
+    }
+}
+
+priv fn App.draw_sweep(a: App, mut v: dom.View<Msg>, on: bool) {
+    let d = a.monitor
+    let known = d.sweep is .Some
+    let x = d.sweep.clone() ?? Sweep {}
+    let zone = if x.zone.len() > 0 { x.zone.clone() } else { a.env.zone.clone() }
+    let off = !on || d.sweep_busy.len() > 0 || !known
+    let running = d.sweep_busy == "run"
+    v.el("section", "admin-sync-panel admin-sync-sweep") { mut v =>
+        v.el("div", "admin-sync-panel-head") { mut v => v.words("h4", "", "Full library sync"); v.words("span", "admin-sync-panel-status", if known { "${rules.number(x.waiting)} of ${rules.number(x.eligible)} ${if x.eligible == 1.0 { "book needs" } else { "books need" }} a sync" } else { "Loading…" }) }
+        v.el("div", "admin-sync-sweep-controls") { mut v =>
+            if known && x.waiting == 0.0 && !running { v.el("p", "admin-sync-sweep-outcome") { mut v => icon(mut v, icon_check(), 15, true); v.text(" No books need a new sync") } }
+            else { button(mut v, "admin-sync-sweep-run", off, .Monitor(.Run)) { mut v => busy_icon(mut v, running, icon_play_circle(), 15); v.text(if running { "Queueing…" } else if known { "Sync all ${rules.number(x.waiting)} now" } else { "Sync library now" }) } }
+            v.one_of("div", "admin-sync-sweep-nightly", "nightly") { mut v =>
+                v.el("label", "admin-sync-nightly-toggle") { mut v =>
+                    v.el("input", "") { mut v => v.attr("type", "checkbox"); v.checked(x.enabled); v.flag("disabled", off); v.on("change", .Monitor(.NightOn)) }
+                    v.el("span", "") { mut v => icon(mut v, icon_moon(), 13, true); v.text(" Nightly sync") }
+                }
+                v.el("label", "admin-sync-nightly-field") { mut v => v.text("Time"); v.el("input", "") { mut v => v.attr("type", "time"); v.attr("aria-label", "Nightly sync time"); v.flag("disabled", off); v.value(d.night_time); v.on("input", .Monitor(.NightTime)) } }
+                v.el("label", "admin-sync-nightly-field") { mut v => v.text("Books per night"); v.el("select", "") { mut v =>
+                    v.attr("aria-label", "Books per night"); v.flag("disabled", off); v.value(rules.number(d.per_night)); v.on("change", .Monitor(.NightBooks))
+                    let own = d.per_night
+                    for n in [1.0f64, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0] { if own < n { let s = rules.number(own); option(mut v, s, s); own = 1.0e9 }; if own == n { own = 1.0e9 }; let s = rules.number(n); option(mut v, s, s) }
+                    if own < 1.0e9 { let s = rules.number(own); option(mut v, s, s) }
+                } }
+                v.words("span", "admin-sync-time-zone", zone)
+            }
+        }
+        v.el("p", "admin-experiment-detail") { mut v =>
+            v.text(if x.enabled && x.next != 0.0 { "Next sweep ${moment_words(x.next)} · ${from_now(x.next, a.now)}. " } else { "Nightly batches map new books and remap outdated ones. " })
+            v.text(if x.last != 0.0 { "Last sweep ${date_words(x.last, ",\"dateStyle\":\"medium\"")} queued ${rules.number(x.queued)}." } else { "Current maps are left alone." })
+        }
+        detail(mut v, "${if x.waiting > 0.0 { "At ${rules.number(d.per_night)} books per night, allow at least ${rules.number(std.f64.ceil(x.waiting / d.per_night))} nights. " } else { "" }}Jobs run one at a time and may continue into the day. Disable the nightly rule to stop future batches.")
+        line(mut v, "admin-sync-sweep-outcome", "status", d.sweep_said)
+        warning(mut v, d.sweep_error)
+        warning(mut v, if d.sweep_error.len() == 0 { x.error } else { "" })
+    }
+}
+
+priv fn App.draw_activity(a: App, mut v: dom.View<Msg>, on: bool, running: u64, queued: u64) {
+    let d = a.monitor
+    v.el("section", "admin-sync-panel") { mut v =>
+        v.el("div", "admin-sync-panel-head") { mut v =>
+            v.words("h4", "", "Sync activity")
+            v.el("span", "admin-sync-panel-status") { mut v => v.attr("role", "status"); v.text(if d.jobs is .Some { if running + queued > 0 { "$running running · $queued queued" } else { "Idle" } } else if d.error.len() > 0 { "Unavailable" } else { "Loading…" }) }
+        }
+        let .Some(jobs) = d.jobs else { return }
+        if jobs.len() == 0 { v.words("p", "admin-sync-empty", "Nothing has been synced yet. Pick a book below, or use Improve sync in a book’s reader."); return }
+        let first = jobs.len()
+        let last = 0u64
+        for i in 0..jobs.len() { if jobs[i].status == "queued" { if first == jobs.len() { first = i }; last = i } }
+        v.one_of("div", "admin-sync-jobs", "jobs") { mut v => for i in 0..jobs.len() { a.draw_job(mut v, jobs[i], i.to_u32(), on, i == first, i == last) } }
+    }
+}
+
+priv fn App.draw_job(a: App, mut v: dom.View<Msg>, j: rules.Job, i: u32, on: bool, first: bool, last: bool) {
+    let d = a.monitor
+    let target = j.target_id ?? ""
+    let at: Option<u64> = .None
+    if target.len() > 0 { for k in 0..a.library.books.len() { if a.library.books[k].id == target { at = .Some(k); break } } }
+    let title = if at is .Some(k) { a.library.books[k].title.clone() } else if target.len() > 0 { "Unavailable book ($target)" } else { "Unknown book" }
+    let percent = j.percent()
+    let notice = j.attention() ?? ""
+    let problem = j.problem(language_name)
+    let still = d.busy_job.len() > 0
+    let going = j.status == "running"
+    let state = state_of(j.status)
+    // A finished sync with chapters it could not align is not all good news.
+    let tone = if notice.len() > 0 { "queued" } else { state.1 }
+    let finished = j.status == "completed" || j.status == "failed" || j.status == "cancelled"
+    v.one_of("article", "admin-sync-job admin-sync-job-$tone", j.id) { mut v =>
+        v.el("div", "admin-sync-job-heading") { mut v =>
+            if at is .Some(k) { book_link(mut v, title, k) } else { v.words("strong", "", title) }
+            v.el("div", "admin-sync-job-controls") { mut v =>
+                if j.status == "queued" { icon_button(mut v, icon_arrow_up(), still || first, "Move $title up in queue", "Move up", .Job(i, .Up)); icon_button(mut v, icon_arrow_down(), still || last, "Move $title down in queue", "Move down", .Job(i, .Down)) } else { v.skip(); v.skip() }
+                if j.is_pending() { icon_button(mut v, icon_pause(), still || j.pause_requested, "Pause sync for $title", "Pause sync and keep completed sections", .Job(i, .Pause)) } else { v.skip() }
+                if j.status == "paused" { icon_button(mut v, icon_play(), still || !on, "Resume sync for $title", "Resume sync", .Job(i, .Resume)) } else { v.skip() }
+                v.el("span", "admin-sync-job-state admin-sync-job-state-$tone") { mut v => if going { spin(mut v, 11) }; v.text(if j.pause_requested && going { "Pausing…" } else { state.0 }) }
+                if j.status == "queued" || j.status == "paused" { icon_button(mut v, icon_x(), still, "Remove $title from sync queue", "Remove from queue", .Job(i, .Remove)) } else { v.skip() }
+                if finished { icon_button(mut v, icon_x(), still, "Dismiss sync result for $title", "Dismiss result", .Job(i, .Remove)) }
+            }
+        }
+        line(mut v, "admin-sync-job-step", "", j.scope(title) ?? "")
+        if notice.len() > 0 { v.el("p", "admin-sync-job-attention") { mut v => icon(mut v, icon_alert_triangle(), 13, true); v.text(notice) } } else { v.skip() }
+        if going { draw_bar(mut v, j, title, percent, j.minutes(d.jobs_at)) } else { line(mut v, "admin-sync-job-step", "", if j.status == "queued" { j.step ?? "Waiting for another sync to finish." } else { "" }) }
+        line(mut v, "admin-sync-job-step", "", if going && j.pause_requested { "Stopping the current section; completed chapters or tracks stay saved." } else { "" })
+        line(mut v, "admin-sync-job-step", "", if j.status == "paused" { "${if percent is .Some(n) { "${rules.number(n)}% saved. " } else { "Completed sections are saved. " }}Resume when ready; this sync stays paused across server restarts." } else { "" })
+        if problem is .Some(q) { v.el("div", "admin-sync-job-failure") { mut v =>
+            draw_problem(mut v, q, "", false)
+            if at is .Some(k) { v.el("div", "admin-sync-job-failure-actions") { mut v =>
+                let off = !on || d.busy_book.len() > 0 || a.is_syncing(target)
+                let other = q.resync_language ?? ""
+                if other.len() > 0 { button(mut v, "quiet-button", off, .Monitor(.SyncAs(i))) { mut v => icon(mut v, icon_refresh_cw(), 12, true); v.text("Re-sync as ${language_name(other)}") } } else { v.skip() }
+                button(mut v, "quiet-button", off, .Monitor(.Sync(k.to_u32()))) { mut v => busy_icon(mut v, d.busy_book == target, icon_refresh_cw(), 12); v.text("Try again") }
+            } }
+        } } else { v.skip() }
+        let ended = rules.to_number(j.finished_at ?? "")
+        if ended > 0.0 { detail(mut v, "Finished ${moment_words(ended)}") }
+    }
+}
+
+priv fn draw_bar(mut v: dom.View<Msg>, j: rules.Job, title: str, percent: Option<f64>, minutes: Option<f64>) {
+    let n = if percent is .Some(x) { rules.number(x) } else { "" }
+    v.el("div", "sync-progress") { mut v =>
+        v.el("div", "sync-progress-head") { mut v => v.words("span", "sync-progress-step", j.step ?? "Aligning the narration to the text"); if n.len() > 0 { v.words("span", "sync-progress-percent", "$n%") } }
+        v.el("div", "sync-progress-track") { mut v =>
+            v.attr("role", "progressbar"); v.attr("aria-label", "Sync progress for $title"); v.attr("aria-valuemin", "0"); v.attr("aria-valuemax", "100"); if n.len() > 0 { v.attr("aria-valuenow", n) }; v.attr("aria-valuetext", if n.len() > 0 { "$n% aligned" } else { "Working" })
+            v.el("div", if n.len() > 0 { "sync-progress-fill" } else { "sync-progress-fill waiting" }) { mut v => if n.len() > 0 { v.attr("style", "width: $n%;") } }
+        }
+        if minutes is .Some(m) { v.words("div", "sync-progress-note", "${if m < 1.0 { "Less than a minute" } else { "${rules.number(m)} min" }} elapsed") }
+    }
+}
+
+/// The worst grade counts most, then how many chapters are below good.
+priv fn how_bad(b: rules.Book) -> (u64, f64) { if b.sync_file is .Some(s) { if s.quality is .Some(q) { return (if q.grade == "failed" { 3u64 } else { 2u64 }, q.flagged) } }; (0u64, 0.0f64) }
+
+priv fn App.draw_sync_books(a: App, mut v: dom.View<Msg>, on: bool) {
+    let d = a.monitor
+    let needle = rules.facet_key(d.query)
+    let bad = Vec.new<u64>()
+    let ready = Vec.new<u64>()
+    let fine = Vec.new<u64>()
+    for i in d.able {
+        let b = a.library.books[i]
+        if needle.len() > 0 && !rules.has_text(rules.lower(b.title), needle) && !rules.has_text(rules.lower(b.author ?? ""), needle) { continue }
+        if !has_sync_map(b) { ready.push(i) } else if b.needs_attention() { bad.push(i) } else { fine.push(i) }
+    }
+    let marks = [how_bad(a.library.books[i]) for i in bad]
+    // They come by title, so equals stay in that order.
+    let worst = [bad[k] for k in rules.order_of(bad.len(), { x, y => if marks[x].0 != marks[y].0 { marks[y].0.cmp(marks[x].0) } else if marks[x].1 == marks[y].1 { .Equal } else if marks[x].1 > marks[y].1 { .Less } else { .Greater } })]
+    // Which books have a job or a time set, by their ids.
+    let busy = rules.Names.new()
+    let busy_at = Vec.new<u64>()
+    let planned = rules.Names.new()
+    if d.jobs is .Some(l) { for i in 0..l.len() { if l[i].is_pending() || l[i].status == "paused" { let (at, new) = busy.add(l[i].target_id ?? ""); if new { busy_at.push(i) } else { busy_at[at] = i } } } }
+    if d.plans is .Some(l) { for x in l { let _ = planned.add(x.book) } }
+    v.el("section", "admin-sync-panel") { mut v =>
+        v.el("div", "admin-sync-panel-head") { mut v =>
+            v.words("h4", "", "Books")
+            v.el("label", "admin-sync-search") { mut v => icon(mut v, icon_search(), 13, true); v.el("input", "") { mut v => v.attr("type", "search"); v.attr("placeholder", "Filter by title or author"); v.attr("aria-label", "Filter books"); v.value(d.query); v.on("input", .Monitor(.Query)) } }
+        }
+        detail(mut v, "Sync a book now or schedule it for later. Books need audio and an EPUB companion.")
+        v.el("div", "admin-sync-library") { mut v => for g in 0..3u64 {
+            let l = if g == 0 { worst } else if g == 1 { ready } else { fine }
+            if g == 0 && l.len() == 0 { continue }
+            let kind = match g { 0 => "attention", 1 => "ready", _ => "synced" }
+            v.one_of("details", "admin-sync-book-group admin-sync-book-group-$kind", kind) { mut v =>
+                v.flag("open", true)
+                v.el("summary", "") { mut v =>
+                    icon(mut v, match g { 0 => icon_alert_triangle(), 1 => icon_book_open(), _ => icon_check() }, 16, true)
+                    v.words("span", "", match g { 0 => "Needs attention", 1 => "Ready to optimize", _ => "Already synced" }); v.words("span", "admin-sync-count", "${l.len()}"); glyph(mut v, icon_chevron_down(), 15, "2", "admin-sync-chevron")
+                }
+                v.el("div", "admin-sync-book-list") { mut v =>
+                    if l.len() == 0 { v.words("p", "admin-sync-empty", if needle.len() > 0 { "No matches." } else if g == 1 { "Every eligible book has been synced." } else { "Synced books will appear here." }) }
+                    for i in l {
+                        let id = a.library.books[i].id
+                        let job: Option<u64> = if busy.find(id) is .Some(k) { .Some(busy_at[k]) } else { .None }
+                        a.draw_sync_book(mut v, i, on, job, planned.find(id) is .Some)
+                    }
+                }
+            }
+        } }
+    }
+}
+
+priv fn App.draw_sync_book(a: App, mut v: dom.View<Msg>, i: u64, on: bool, job: Option<u64>, planned: bool) {
+    let b = a.library.books[i]
+    let d = a.monitor
+    let k = i.to_u32()
+    let plan = if planned { a.plan_of(b.id) ?? Plan {} } else { Plan {} }
+    let waits = plan.waits()
+    let still = d.busy_book.len() > 0
+    let mine = d.busy_book == b.id
+    let outdated = if b.sync_file is .Some(s) { s.outdated == Option<bool>.Some(true) } else { false }
+    let quality: Option<rules.SyncQuality> = if b.sync_file is .Some(s) { s.quality.clone() } else { .None }
+    let shown = d.report.book == b.id
+    v.one_of("div", "admin-sync-book-entry", b.id) { mut v =>
+        v.el("div", "admin-sync-book-row") { mut v =>
+            v.el("div", "admin-sync-book-info") { mut v =>
+                book_link(mut v, b.title, i)
+                if outdated || quality is .Some { v.el("span", "admin-sync-book-badges") { mut v =>
+                    if outdated { v.el("span", "admin-sync-job-state admin-sync-job-state-queued") { mut v => v.attr("title", "A mapping update is available. The existing map remains usable until you remap it."); v.text("Outdated map") } } else { v.skip() }
+                    if quality is .Some(q) { v.el("button", "admin-sync-job-state admin-sync-grade admin-sync-job-state-${rules.grade_tone(q.grade)}") { mut v =>
+                        let word = rules.grade_label(q.grade)
+                        v.attr("aria-expanded", yes_no(shown)); v.attr("aria-label", "$word sync. ${if shown { "Hide" } else { "Show" }} chapter grades for ${b.title}")
+                        v.attr("title", if q.flagged > 0.0 { "${rules.number(q.flagged)} ${if q.flagged == 1.0 { "chapter is" } else { "chapters are" }} below Good" } else { "Every chapter is Good" })
+                        plain(mut v, .Monitor(.GradeReport(k)))
+                        v.text(word); if q.flagged > 0.0 { v.text(" · ${rules.number(q.flagged)}") }
+                        icon(mut v, icon_chevron_down(), 11, true)
+                    } }
+                } } else { v.skip() }
+                if (b.author ?? "").len() > 0 { v.words("span", "admin-sync-author", b.author ?? "") }
+            }
+            v.el("div", "admin-sync-book-actions") { mut v =>
+                if job is .Some(n) { if d.jobs is .Some(l) {
+                    let going = l[n].status == "running"
+                    v.el("span", "admin-sync-state-active admin-sync-job-state-${if going { "running" } else { "queued" }}") { mut v => if going { spin(mut v, 11); v.text(if l[n].percent() is .Some(x) { "Syncing ${rules.number(x)}%" } else { "Syncing" }) } else { v.text(if l[n].status == "paused" { "Paused" } else { "Queued" }) } }
+                    return
+                } }
+                v.el("button", "quiet-button") { mut v => v.flag("disabled", !on || still || waits); v.attr("aria-label", "Sync ${b.title} now"); plain(mut v, .Monitor(.Sync(k))); busy_icon(mut v, mine, icon_refresh_cw(), 12); v.text(if b.sync_file is .Some { "Re-sync" } else { "Sync" }) }
+                if !waits { v.el("button", "quiet-button admin-sync-schedule-button") { mut v => v.flag("disabled", !on || still || d.plans is .None || d.plans_error.len() > 0); v.attr("aria-label", "Schedule sync for ${b.title}"); v.attr("title", "Schedule sync"); plain(mut v, .Monitor(.PlanBook(k))); icon(mut v, icon_clock(), 14, true) } }
+            }
+        }
+        if waits { v.el("div", "admin-sync-scheduled") { mut v =>
+            v.el("span", "") { mut v => icon(mut v, icon_clock(), 12, true); if plan.status == "dispatching" { v.text("Submitting to queue…") } else { v.text(moment_words(plan.at)); v.words("em", "", from_now(plan.at, a.now)) } }
+            v.el("button", "admin-sync-book-link") { mut v => v.flag("disabled", still); v.attr("aria-label", "Cancel scheduled sync for ${b.title}"); plain(mut v, .Monitor(.Unplan(k))); v.text("Cancel") }
+        } } else { v.skip() }
+        if shown { v.el("div", "admin-sync-chapters") { mut v => a.draw_report(mut v, i, on && job is .None) } } else { v.skip() }
+        line(mut v, "admin-sync-schedule-error", "alert", if d.wrong_book == b.id { d.wrong } else { "" })
+        a.draw_plan_result(mut v, b, plan, k)
+        if d.planning == b.id { v.el("form", "admin-sync-schedule-form") { mut v =>
+            v.on("submit.prevent", .Monitor(.PlanSend))
+            v.el("label", "") { mut v => v.attr("for", "sync-time-${b.id}"); v.text("Start time · ${a.env.zone}") }
+            v.el("input", "") { mut v => v.attr("id", "sync-time-${b.id}"); v.attr("type", "datetime-local"); v.flag("required", true); v.value(d.plan_time); v.on("input", .Monitor(.PlanTime)) }
+            v.words("p", "", "Joins the queue at this time. The server must be running; starts missed by over 15 minutes are skipped. A job may run past the night.")
+            v.el("div", "") { mut v => sends(mut v, "", still || !on) { mut v => v.text(if mine { "Scheduling…" } else { "Schedule sync" }) }; button(mut v, "quiet-button", still, .Monitor(.PlanCancel)) { mut v => v.text("Cancel") } }
+        } }
+    }
+}
+
+/// A planned sync that failed says why, in its job's words while that is still listed. Once its result was dismissed or
+/// replaced there, it is gone here too.
+priv fn App.draw_plan_result(a: App, mut v: dom.View<Msg>, b: rules.Book, plan: Plan, k: u32) {
+    if plan.error.len() == 0 { v.skip(); return }
+    let problem: Option<rules.SyncProblem> = .None
+    if a.monitor.jobs is .Some(l) {
+        let found = false
+        for j in l { if j.id == plan.job { found = true; problem = j.problem(language_name) } }
+        if plan.job.len() > 0 && !found { v.skip(); return }
+    }
+    v.el("div", "admin-sync-scheduled") { mut v =>
+        if problem is .Some(q) { draw_problem(mut v, q, "admin-sync-schedule-problem", false) } else { v.words("p", "admin-sync-schedule-error", plan.error) }
+        icon_button(mut v, icon_x(), a.monitor.busy_book.len() > 0 || a.monitor.busy_job.len() > 0, "Dismiss scheduled sync result for ${b.title}", "Dismiss result", .Dismiss(k))
+    }
+}
+
+priv fn chapters_note(mut v: dom.View<Msg>, s: str) { v.words("span", "admin-sync-chapters-note", s) }
+
+priv fn App.draw_report(a: App, mut v: dom.View<Msg>, i: u64, can_sync: bool) {
+    let x = a.monitor.report
+    if x.error.len() > 0 { line(mut v, "admin-sync-schedule-error", "alert", x.error); return }
+    if !x.known { v.el("p", "admin-sync-chapters-note") { mut v => spin(mut v, 12); v.text("Loading chapters…") }; return }
+    let picking = false
+    if a.can_rerun(i) { for c in x.chapters { if c.can_rerun() { picking = true } } }
+    let (l, heard) = x.misheard()
+    if x.estimate { v.words("p", "admin-sync-chapters-note", "Estimated grade, measured from the existing map. Re-sync for a full grade.") } else { v.skip() }
+    if x.language.len() > 0 { v.el("div", "admin-sync-chapter-actions") { mut v =>
+        button(mut v, "quiet-button", x.busy, .Monitor(.OwnLanguage)) { mut v => icon(mut v, icon_x(), 12, true); v.text("Use the EPUB’s language") }
+        chapters_note(mut v, "Narration is recognized as ${language_name(x.language)} for this book, not in the EPUB’s language.")
+    } } else { v.skip() }
+    if heard.len() > 0 { v.el("div", "admin-sync-chapter-actions") { mut v =>
+        button(mut v, "quiet-button", x.busy || !can_sync, .Monitor(.HeardLanguage)) { mut v => busy_icon(mut v, x.busy, icon_refresh_cw(), 12); v.text("Re-sync as ${language_name(heard)}") }
+        chapters_note(mut v, "The narration sounds like ${language_name(heard)}. This sets the book’s language and re-syncs ${if l.len() == 1 { "that chapter" } else { "those ${l.len()} chapters" }}; you can change it back here.")
+    } } else { v.skip() }
+    if x.chapters.len() == 0 { v.words("p", "admin-sync-chapters-note", "This book’s chapters could not be matched to its text, so they have no grades.") } else {
+        v.el("ol", if picking { "admin-sync-chapter-list admin-sync-chapter-list-pick" } else { "admin-sync-chapter-list" }) { mut v =>
+            v.el("li", "admin-sync-chapter-head") { mut v => v.attr("aria-hidden", "true"); if picking { v.bare("span", "") }; v.words("span", "admin-sync-chapter-label", "Chapter"); v.words("span", "", "Text"); v.words("span", "", "Unmatched"); v.words("span", "", "Grade") }
+            for k in rules.sort_sync_chapters(x.chapters) { draw_chapter(mut v, x, k, picking) }
+        }
+    }
+    if picking { v.el("div", "admin-sync-chapter-actions") { mut v =>
+        button(mut v, "quiet-button", x.busy || x.picked.len() == 0, .Monitor(.Rerun)) { mut v => busy_icon(mut v, x.busy, icon_refresh_cw(), 12); v.text("Re-run selected chapters") }
+        chapters_note(mut v, "Only these chapters are aligned again; the rest of the map stays as it is.")
+    } } else { v.skip() }
+    if x.said.len() > 0 { line(mut v, if x.failed { "admin-sync-schedule-error" } else { "admin-sync-sweep-outcome" }, if x.failed { "alert" } else { "status" }, x.said) }
+}
+
+priv fn draw_chapter(mut v: dom.View<Msg>, x: GradeReport, k: u64, picking: bool) {
+    let c = x.chapters[k]
+    let again = c.can_rerun()
+    let grade = c.grade ?? ""
+    v.one_of("li", "", rules.number(c.index)) { mut v =>
+        if picking { v.el("span", "") { mut v => if again { v.el("input", "") { mut v => v.attr("type", "checkbox"); v.attr("aria-label", "Re-run ${c.label}"); v.checked(x.picked.contains(c.index)); v.flag("disabled", x.busy); v.on("change", .Monitor(.Pick(k.to_u32()))) } } } }
+        v.words("span", "admin-sync-chapter-label", c.label)
+        if grade.len() > 0 {
+            v.el("span", "") { mut v => v.attr("title", "Share of the chapter’s text that is highlighted"); v.text(rules.coverage_percent(c.text_coverage)) }
+            v.el("span", "") { mut v => v.attr("title", "Audio no sentence was matched to"); v.text(rules.format_time(.Some(c.gap_seconds))) }
+            v.words("span", "admin-sync-job-state admin-sync-job-state-${rules.grade_tone(grade)}", rules.grade_label(grade))
+        } else { v.words("span", "admin-sync-chapter-empty", "No text to follow") }
+        if c.problem(language_name) is .Some(q) { draw_problem(mut v, q, if again { "admin-sync-chapter-error" } else { "admin-sync-chapter-error admin-sync-chapter-fixed" }, (q.resync_language ?? "").len() > 0) }
+    }
+}

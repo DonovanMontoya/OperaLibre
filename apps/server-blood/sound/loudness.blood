@@ -1,0 +1,191 @@
+/// Finds books that were mastered badly and a playback gain that brings them to a comfortable level.
+/// A few short windows of each book are measured by ffmpeg; this plans them and reads the results. The
+/// measurements are stored, not the verdicts, so the limits here can change without measuring again.
+namespace sound
+
+/// Raise when what is measured or how it is sampled changes, so every book is measured again.
+pub const ANALYZER: i64 = 1
+/// Where most well mastered narration lands, in LUFS.
+priv const TARGET: f64 = -18.0
+/// Closer to the target than this, a book is left alone.
+priv const CLOSE_ENOUGH: f64 = 3.0
+priv const QUIET: f64 = 6.0
+/// Short samples of speech vary by a couple of LU on their own.
+priv const UNEVEN: f64 = 5.0
+/// About where a voice is audibly off centre on headphones.
+priv const LOPSIDED: f64 = 3.0
+/// Reported when one side is silent.
+priv const ONE_SIDED: f64 = 60.0
+priv const PEAK_CEILING: f64 = -1.0
+/// Shorter tracks, such as credits, do not count toward the spread.
+priv const FULL_TRACK: f64 = 60.0
+/// Long enough for the gate to settle on speech.
+priv const WINDOW: f64 = 30.0
+priv const WINDOWS: u64 = 12
+priv const MOST_TRACKS: u64 = 24
+/// What ffmpeg reports for a window with nothing in it.
+priv const SILENT: f64 = -70.0
+pub const LOWEST_GAIN: f64 = 0.5
+pub const HIGHEST_GAIN: f64 = 16.0
+
+pub struct Measured {
+    pub lufs: f64
+    /// `.None` when nothing rose above silence.
+    pub peak: Option<f64>
+    pub spread: Option<f64>
+    /// Left minus right, in dB.
+    pub balance: Option<f64>
+}
+
+/// What a book's measurements say, as its page shows them.
+@derive(std.Json)
+pub struct Verdict {
+    @std.Json(rename_all: "camelCase") pub integrated_lufs: f64
+    pub true_peak_dbtp: Option<f64>
+    @std.Json(omit_empty: true) pub track_spread_lu: Option<f64>
+    @std.Json(omit_empty: true) pub channel_imbalance_db: Option<f64>
+    @std.Json(omit_empty: true) pub louder_channel: Option<str>
+    pub flags: Vec<str>
+    pub suggested_gain: f64
+}
+
+priv fn tenth(n: f64) -> f64 { (n * 10.0).round() / 10.0 }
+priv fn maybe_tenth(n: Option<f64>) -> Option<f64> { if n is .Some(v) { .Some(tenth(v)) } else { .None } }
+priv fn between(n: f64, low: f64, high: f64) -> f64 { std.num.min(std.num.max(n, low), high) }
+priv fn power(db: f64) -> f64 { std.f64.pow(10.0, db / 10.0) }
+priv fn known(n: Option<f64>) -> Option<f64> { if n is .Some(v) { if v.is_nan() || v.is_infinite() || v <= 0.0 { .None } else { .Some(v) } } else { .None } }
+
+pub fn Measured.verdict(m: Measured) -> Verdict {
+    let flags: Vec<str> = []
+    if m.lufs < TARGET - QUIET { flags.push("quiet") }
+    if (m.spread ?? 0.0) > UNEVEN { flags.push("inconsistent") }
+    let side: Option<str> = .None
+    let off: Option<f64> = .None
+    if m.balance is .Some(b) {
+        let size = std.num.max(b, 0.0 - b)
+        off = .Some(tenth(size))
+        if size > LOPSIDED { flags.push("lopsided") }
+        if b > 0.0 { side = .Some("left") } else if b < 0.0 { side = .Some("right") }
+    }
+    Verdict { integrated_lufs: tenth(m.lufs), true_peak_dbtp: maybe_tenth(m.peak), track_spread_lu: maybe_tenth(m.spread), channel_imbalance_db: off, louder_channel: side, flags, suggested_gain: gain_for(m.lufs, m.peak) }
+}
+
+/// The multiplier that moves a book toward the target without pushing its peak past the ceiling. A quiet
+/// book that already peaks near full scale is left alone rather than cut.
+pub fn gain_for(lufs: f64, peak: Option<f64>) -> f64 {
+    let wanted = TARGET - lufs
+    if wanted.is_nan() || (wanted <= CLOSE_ENOUGH && wanted >= 0.0 - CLOSE_ENOUGH) { return 1.0 }
+    let db = wanted
+    if wanted > 0.0 {
+        let room = if peak is .Some(p) { PEAK_CEILING - p } else { 0.0 }
+        db = std.num.max(std.num.min(wanted, room), 0.0)
+    }
+    db = between(db, 20.0 * std.f64.log10(LOWEST_GAIN), 20.0 * std.f64.log10(HIGHEST_GAIN))
+    // Nobody would notice half a decibel.
+    if db < 0.5 && db > -0.5 { return 1.0 }
+    between(std.f64.pow(10.0, db / 20.0), LOWEST_GAIN, HIGHEST_GAIN)
+}
+
+/// What one ffmpeg run over one window said.
+pub struct Report { pub lufs: f64, pub peak: Option<f64>, pub sides: Vec<Option<f64>> }
+
+priv fn decibels(s: str) -> Option<f64> {
+    let word = s.trim().clone().split(" ")[0].clone()
+    if word == "-inf" { return .None }
+    let n: Option<f64> = try std.num.parse_f64(word)
+    if n is .Some(v) { if v.is_nan() || v.is_infinite() { .None } else { .Some(v) } } else { .None }
+}
+
+/// Reads ffmpeg's `ebur128` summary and `astats` levels. Only lines after the filters' own markers count,
+/// so a tag printed from the file cannot pass for a measurement.
+pub fn read_report(log: str) -> Option<Report> {
+    let lufs: Option<f64> = .None
+    let peak: Option<f64> = .None
+    let sides: Vec<Option<f64>> = []
+    let (summary, section, side) = (false, "", 0u64)
+    for line in log.lines() {
+        if line.contains("Parsed_astats") {
+            let at = for i in 0..line.len() { if i + 1 < line.len() && line.byte(i) == ']' && line.byte(i + 1) == ' ' { break i + 2 } } else { 0 }
+            if at == 0 { continue }
+            let t = line[at..].trim().clone()
+            if t.starts_with("Channel:") {
+                let n: Option<u64> = try std.num.parse_u64(t[8..].trim())
+                side = n ?? 0
+            } else if t == "Overall" { side = 0 } else if t.starts_with("RMS level dB:") && side >= 1 && side <= 64 {
+                while sides.len() < side { sides.push(.None) }
+                sides[side - 1] = decibels(t[13..].clone())
+            }
+            continue
+        }
+        if line.contains("Parsed_ebur128") && line.contains("Summary:") { summary = true; continue }
+        if !summary { continue }
+        let t = line.trim().clone()
+        if t == "Integrated loudness:" || t == "Loudness range:" || t == "True peak:" { section = t.clone() }
+        if section == "Integrated loudness:" && t.starts_with("I:") { lufs = decibels(t[2..].clone()) }
+        if section == "True peak:" && t.starts_with("Peak:") { peak = decibels(t[5..].clone()) }
+    }
+    let .Some(l) = lufs else { return .None }
+    .Some(Report { lufs: l, peak, sides })
+}
+
+/// One stretch to measure.
+@derive(Eq)
+pub struct Stretch { pub track: u64, pub from: f64, pub seconds: f64 }
+
+/// Spreads the windows over the tracks and over each track, clear of the first and last tenth where intros
+/// and credits are.
+pub fn plan(tracks: Vec<Option<f64>>) -> Vec<Stretch> {
+    let n = tracks.len()
+    if n == 0 { return [] }
+    let picked: Vec<u64> = if n <= MOST_TRACKS { [i for i in 0..n] } else { [i * (n - 1) / (MOST_TRACKS - 1) for i in 0..MOST_TRACKS] }
+    let each = std.num.max(WINDOWS / picked.len(), 1)
+    let out: Vec<Stretch> = []
+    for t in picked {
+        // Without a length only the start is sure to be there.
+        let .Some(length) = known(tracks[t]) else { out.push(Stretch { track: t, from: 0.0, seconds: WINDOW }); continue }
+        if length <= WINDOW * each.to_f64() { out.push(Stretch { track: t, from: 0.0, seconds: length }); continue }
+        for i in 0..each {
+            let centre = length * (0.1 + 0.8 * (i.to_f64() + 0.5) / each.to_f64())
+            out.push(Stretch { track: t, from: between(centre - WINDOW / 2.0, 0.0, length - WINDOW), seconds: WINDOW })
+        }
+    }
+    out
+}
+
+pub struct Heard { pub at: Stretch, pub report: Report }
+
+/// Loudness averages as energy, not as decibels.
+priv fn mean(rows: Vec<Heard>) -> Option<f64> {
+    let (energy, weight) = (0.0f64, 0.0f64)
+    for h in rows { energy += power(h.report.lufs) * h.at.seconds; weight += h.at.seconds }
+    if weight > 0.0 && energy > 0.0 { .Some(10.0 * std.f64.log10(energy / weight)) } else { .None }
+}
+
+/// One set of measurements for the book, or `.None` when every window was silent.
+pub fn summarize(all: Vec<Heard>, tracks: Vec<Option<f64>>) -> Option<Measured> {
+    let audible: Vec<Heard> = [h.clone() for h in all if h.report.lufs > SILENT + 0.5]
+    let .Some(lufs) = mean(audible) else { return .None }
+    let peak: Option<f64> = .None
+    for h in all { if h.report.peak is .Some(p) { peak = .Some(if peak is .Some(q) { std.num.max(p, q) } else { p }) } }
+    let levels: Vec<f64> = []
+    for t in 0..tracks.len() {
+        if tracks[t] is .Some(n) { if !(n >= FULL_TRACK) { continue } }
+        let own: Vec<Heard> = [h.clone() for h in audible if h.at.track == t]
+        if mean(own) is .Some(l) { levels.push(l) }
+    }
+    let spread: Option<f64> = .None
+    if levels.len() >= 2 {
+        let (low, high) = (levels[0], levels[0])
+        for l in levels { low = std.num.min(low, l); high = std.num.max(high, l) }
+        spread = .Some(high - low)
+    }
+    // A mono file has no balance to judge.
+    let (left, right) = (0.0f64, 0.0f64)
+    for h in audible {
+        if h.report.sides.len() != 2 { continue }
+        if h.report.sides[0] is .Some(d) { left += power(d) * h.at.seconds }
+        if h.report.sides[1] is .Some(d) { right += power(d) * h.at.seconds }
+    }
+    let balance: Option<f64> = if left > 0.0 && right > 0.0 { .Some(between(10.0 * std.f64.log10(left / right), 0.0 - ONE_SIDED, ONE_SIDED)) } else if left > 0.0 { .Some(ONE_SIDED) } else if right > 0.0 { .Some(0.0 - ONE_SIDED) } else { .None }
+    .Some(Measured { lufs, peak, spread, balance })
+}

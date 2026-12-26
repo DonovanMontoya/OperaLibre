@@ -545,7 +545,20 @@ export type JobCreated = {
 
 export type UpdateChannel = "stable" | "nightly";
 
+/** The two servers that run on the same data: the standard one, and the one written in Blood. */
+export type ServerEngine = "rust" | "blood";
+
+/** The server a release offers to change to, which older servers do not know of. */
+export type OtherServer = {
+  engine: ServerEngine;
+  version: string;
+  canSwitch: boolean;
+  message: string | null;
+};
+
 export type UpdateStatus = {
+  engine?: ServerEngine;
+  otherServer?: OtherServer | null;
   channel?: UpdateChannel;
   currentChannel?: UpdateChannel;
   lastUpdateResult?: string | null;

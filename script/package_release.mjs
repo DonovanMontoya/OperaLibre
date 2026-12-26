@@ -71,7 +71,10 @@ async function writeMacApp({ destination, executable, name }) {
 // a headless install. It also carries what an in-app update applies
 // (operalibre-updater and UPDATE.json), so the update manifest points at it
 // directly; see docs/update-manifest.md.
-async function stageCombined({ binary, launcher, output, platform, version, web }) {
+//
+// `engine: "blood"` marks the package of the server written in Blood, which is
+// listed as `server-blood` and must never be taken for the Rust one.
+async function stageCombined({ binary, engine, launcher, output, platform, version, web }) {
   const windows = platform.startsWith("windows");
   const macos = platform.startsWith("macos");
   const binaryName = windows ? "operalibre-server.exe" : "operalibre-server";
@@ -85,7 +88,7 @@ async function stageCombined({ binary, launcher, output, platform, version, web 
   await writeFile(path.join(output, "VERSION.txt"), `${version}\n`);
   await writeFile(
     path.join(output, "UPDATE.json"),
-    `${JSON.stringify({ schemaVersion: 1, version, platform, dataCompatibility: JSON.parse(await readFile("release/data-compatibility.json", "utf8")) }, null, 2)}\n`,
+    `${JSON.stringify({ schemaVersion: 1, version, platform, ...(engine ? { engine } : {}), dataCompatibility: JSON.parse(await readFile("release/data-compatibility.json", "utf8")) }, null, 2)}\n`,
   );
   await mkdir(path.join(output, "audiobooks"), { recursive: true });
   await writeFile(
@@ -149,14 +152,17 @@ async function main() {
   const output = path.resolve(requireOption(options, "output"));
   const version = requireOption(options, "version");
 
-  if (!["frontend", "combined", "update"].includes(kind)) {
+  if (!["frontend", "combined", "blood", "update"].includes(kind)) {
     throw new Error(`Unsupported package kind: ${kind}`);
   }
 
-  await rm(output, { recursive: true, force: true });
-  await mkdir(output, { recursive: true });
+  const clear = async () => {
+    await rm(output, { recursive: true, force: true });
+    await mkdir(output, { recursive: true });
+  };
 
   if (kind === "frontend") {
+    await clear();
     await stageFrontend({
       output,
       version,
@@ -165,12 +171,28 @@ async function main() {
     return;
   }
 
+  const platform = requireOption(options, "platform");
+  const binary = requireOption(options, "binary");
+  // What `--version` prints on the Blood server, and nothing else contains.
+  const mark = (await readFile(binary)).toString("latin1").match(/operalibre-blood-server\/([^;\0]{1,80});/);
+  const isBlood = mark !== null;
+  if (isBlood !== (kind === "blood")) {
+    throw new Error(isBlood
+      ? `The Blood server can only be packaged with --kind blood, not ${kind}.`
+      : "--kind blood needs the server written in Blood.");
+  }
+  // It compares its version with VERSION.txt, and with another one it could neither be updated nor replaced.
+  if (isBlood && mark[1] !== version) {
+    throw new Error(`This Blood server was built as ${mark[1]}, not ${version}. Run apps/server-blood/set_version.sh ${version} and build it again.`);
+  }
+  await clear();
+
   if (kind === "update") {
     await stageUpdate({
-      binary: requireOption(options, "binary"),
+      binary,
       launcher: requireOption(options, "launcher"),
       output,
-      platform: requireOption(options, "platform"),
+      platform,
       version,
       web: requireOption(options, "web"),
     });
@@ -178,10 +200,11 @@ async function main() {
   }
 
   await stageCombined({
-    binary: requireOption(options, "binary"),
+    binary,
+    engine: kind === "blood" ? "blood" : undefined,
     launcher: requireOption(options, "launcher"),
     output,
-    platform: requireOption(options, "platform"),
+    platform,
     version,
     web: requireOption(options, "web"),
   });

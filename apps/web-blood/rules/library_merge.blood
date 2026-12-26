@@ -1,0 +1,160 @@
+/// One library from the server's books and the device's.
+namespace rules
+
+/// Books by their Audible number and by title. The number can match across titles; a copy without one is found by title.
+struct Editions { titles: Groups, numbers: Groups }
+
+priv fn editions(books: [Book]) -> Editions {
+    let e = Editions { titles: Groups.new(books.len()), numbers: Groups.new(books.len()) }
+    for i in 0..books.len() {
+        e.titles.add(plain_title(books[i].title), i)
+        if plain_asin(books[i].asin) is .Some(a) { e.numbers.add(a, i) }
+    }
+    e
+}
+
+/// The only book here that is a copy of this one, passing over those in `gone`. None when there are two.
+priv fn Editions.only_copy(e: Editions, books: [Book], b: Book, gone: [bool], on_device: bool) -> Option<u64> {
+    let found: Option<u64> = .None
+    let own = plain_asin(b.asin)
+    for by_number in [true, false] {
+        let at = if by_number { if own is .Some(a) { e.numbers.first_of(a) } else { Option<u64>.None } } else { e.titles.first_of(plain_title(b.title)) }
+        while at is .Some(i) {
+            let passed = (gone.len() > 0 && gone[i]) || (!by_number && own is .Some(_) && plain_asin(books[i].asin) is .Some(_))
+            if !passed && (if on_device { books[i].is_copy_of(b) } else { b.is_copy_of(books[i]) }) {
+                if found is .Some(_) { return .None }
+                found = .Some(i)
+            }
+            at = if by_number { e.numbers.after(i) } else { e.titles.after(i) }
+        }
+    }
+    found
+}
+
+/// Keeps a device's EPUB in sight when its audiobook turns out to be one of the server's.
+pub fn merge_reading_files(mut server: Book, device: Book) {
+    let .Some(theirs) = device.reading_file else { return }
+    let .Some(files) = device.companions else { return }
+    let epub: Option<CompanionFile> = .None
+    for f in files { if f.id == theirs.id && f.extension == "epub" && said(f.local_file_path) { epub = .Some(f.clone()); break } }
+    let .Some(first) = epub else { return }
+    if server.reading_file is .Some(f) { if f.extension == "epub" { return } }
+    let all: Vec<CompanionFile> = [first]
+    if server.companions is .Some(own) {
+        for f in own {
+            let c = f.clone()
+            if server.reading_file is .Some(r) { if r.id == c.id { c.kind = "supplement" } }
+            all.push(c)
+        }
+    } else if server.reading_file is .Some(r) {
+        all.push(CompanionFile { id: r.id.clone(), file_name: r.file_name.clone(), extension: r.extension.clone(), content_type: r.content_type.clone(), url: r.url.clone(), kind: "supplement", local_file_path: .None, page_count: .None, image_count: .None, text_characters: .None, unreadable: .None })
+    }
+    server.reading_file = .Some(theirs.clone())
+    server.companions = .Some(all)
+    server.sync_file = .None
+}
+
+/// The server's books, each with its copy on the device where there is exactly one, then the device's other books.
+pub fn merge_library(move server: Vec<Book>, device: [Book]) -> Vec<Book> {
+    let out = move server
+    if device.len() == 0 { for b in mut out { b.source = "server" }; return out }
+    let (here, there) = (editions(device), editions(out))
+    let gone = [false for _ in device]
+    let found: Vec<Option<u64>> = []
+    for b in out {
+        let copy = here.only_copy(device, b, gone, true)
+        if copy is .Some(i) { if there.only_copy(out, device[i], [], false) is .Some(_) { gone[i] = true } else { copy = .None } }
+        found.push(copy)
+    }
+    for i in 0..out.len() {
+        out[i].source = "server"
+        if found[i] is .Some(k) { attach_copy(mut out[i], device[k]) }
+    }
+    for i in 0..device.len() { if !gone[i] { out.push(device[i].clone()) } }
+    out
+}
+
+priv fn attach_copy(mut b: Book, d: Book) {
+    merge_reading_files(mut b, d)
+    b.device_book_id = .Some(d.id.clone())
+    let known = if b.progress is .Some(p) { p.server_revision() } else { Option<str>.None }
+    if d.progress is .Some(p) {
+        if b.progress is .None || progress_timestamp(p.updated_at) > (if b.progress is .Some(q) { progress_timestamp(q.updated_at) } else { 0.0 }) {
+            // The device's place is shown, but the server's revision just seen stays what the next edit builds on.
+            if p.known_revision() is .Some(r) { if r.len() > 0 && (!said(known) || progress_timestamp(r) > progress_timestamp(if known is .Some(k) { k.clone() } else { "" })) { known = .Some(r) } }
+            let q = p.clone()
+            q.server_updated_at = if known is .Some(k) { json_text(k) } else { "null" }
+            b.progress = .Some(q)
+        }
+    }
+    for i in 0..b.tracks.len() { b.tracks[i].local_file_path = if i < d.tracks.len() { d.tracks[i].local_file_path.clone() } else { .None } }
+}
+
+/// The library after an upload, which must not take back what was heard during it.
+pub fn library_after_upload(current: [Book], move server: Vec<Book>, device: [Book]) -> Vec<Book> {
+    let out = merge_library(move server, device)
+    let names = Names.new()
+    let last: Vec<u64> = []
+    for i in 0..current.len() { let (at, new) = names.add(current[i].id); if new { last.push(i) } else { last[at] = i } }
+    for i in 0..out.len() {
+        let .Some(at) = names.find(out[i].id) else { continue }
+        if current[last[at]].progress is .Some(p) {
+            let shown = if out[i].progress is .Some(q) { progress_timestamp(q.updated_at) } else { -INFINITY }
+            if progress_timestamp(p.updated_at) > shown { out[i].progress = .Some(p.clone()) }
+        }
+    }
+    out
+}
+
+/// Books under way, the one playing first, then the last heard. Answers their places in the list.
+pub fn books_in_progress(books: [Book], playing: Option<str>) -> Vec<u64> {
+    let going: Vec<u64> = []
+    let when: Vec<f64> = []
+    for i in 0..books.len() { if books[i].progress is .Some(p) { if p.status == "inProgress" { going.push(i); when.push(if playing == Option<str>.Some(books[i].id.clone()) { INFINITY } else { progress_timestamp(p.updated_at) }) } } }
+    [going[k] for k in order_of(going.len(), { a, b => compare_numbers(when[b], when[a]) })]
+}
+
+pub fn queue_key(server: str, user: str) -> str { "operalibre.readingQueue.[${json_text(server)},${json_text(user)}]" }
+
+pub fn read_queue(stored: Option<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(text) = stored else { return out }
+    let r = Reader.new(text)
+    for id in r.texts() { if id.len() > 0 && !out.contains(id) { out.push(id.clone()) } }
+    if !r.ends() { out.clear() }
+    out
+}
+
+/// The queued books that are there, by their places in the library.
+pub fn queued_books(ids: [str], books: [Book]) -> Vec<u64> {
+    let (names, last, out) = (Names.new(), Vec.new<u64>(), Vec.new<u64>())
+    if ids.len() == 0 { return out }
+    for i in 0..books.len() { let (at, new) = names.add(books[i].id); if new { last.push(i) } else { last[at] = i } }
+    for id in ids { if names.find(id) is .Some(at) { out.push(last[at]) } }
+    out
+}
+
+priv fn place_of(ids: [str], id: str) -> Option<u64> { for i in 0..ids.len() { if ids[i] == id { return .Some(i) } }; .None }
+
+/// One step up among those on screen.
+pub fn queue_earlier(mut ids: Vec<str>, id: str, shown: [str]) {
+    let .Some(at) = place_of(ids, id) else { return }
+    let .Some(seen) = place_of(shown, id) else { return }
+    if seen == 0 { return }
+    if place_of(ids, shown[seen - 1]) is .Some(before) { if before < at { ids[at] = ids[before].clone(); ids[before] = id.clone() } }
+}
+
+/// To place `to` among those on screen. Entries that are not shown keep their places around it.
+pub fn queue_move(mut ids: Vec<str>, id: str, to: f64, shown: [str]) {
+    let .Some(at) = place_of(ids, id) else { return }
+    let .Some(seen) = place_of(shown, id) else { return }
+    let others = [s.clone() for s in shown if s != id]
+    let i = if to.is_nan() { others.len() } else { between(0.0, to, others.len().to_f64()).to_u64() }
+    if i == seen { return }
+    let _ = ids.try_remove(at)
+    let goal = if i < others.len() { place_of(ids, others[i]) ?? ids.len() - 1 } else if i > 0 { if place_of(ids, others[i - 1]) is .Some(k) { k + 1 } else { 0 } } else { ids.len() }
+    ids.push(id.clone())
+    let k = ids.len() - 1
+    while k > goal { ids[k] = ids[k - 1].clone(); k -= 1 }
+    ids[goal] = id.clone()
+}

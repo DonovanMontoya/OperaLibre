@@ -247,11 +247,7 @@ pub fn validate_target(
         bail!("The release does not belong to the selected update channel.");
     }
     if channel == UpdateChannel::Nightly || target < current {
-        if manifest.data_compatibility != Some(DataCompatibility::current()) {
-            bail!(
-                "This release cannot safely use this server's data. Stay on the current build until a compatible release is available."
-            );
-        }
+        require_same_data(manifest)?;
         if channel == UpdateChannel::Nightly {
             let stable = manifest
                 .stable_version
@@ -264,6 +260,39 @@ pub fn validate_target(
         }
     }
     Ok(())
+}
+
+const STRANGE_DATA: &str = "This release cannot safely use this server's data. Stay on the current build until a compatible release is available.";
+
+fn require_same_data(manifest: &Manifest) -> anyhow::Result<()> {
+    if manifest.data_compatibility != Some(DataCompatibility::current()) {
+        bail!(STRANGE_DATA);
+    }
+    Ok(())
+}
+
+/// Whether the other server may take over. It reads and writes the same live
+/// data, and so must the one an owner goes back to, so this always needs the
+/// signed promise that both can, also when the version stays the same. A newer
+/// release may have raised the format: it brings the data up to it, as an
+/// ordinary update does, and the server to go back to is that release's too.
+pub fn validate_switch(
+    current: &Version,
+    target: &Version,
+    channel: UpdateChannel,
+    manifest: &Manifest,
+) -> anyhow::Result<()> {
+    let mine = DataCompatibility::current();
+    let readable = manifest.data_compatibility.is_some_and(|theirs| {
+        theirs == mine
+            || (target > current
+                && theirs.database_schema >= mine.database_schema
+                && theirs.storage_version >= mine.storage_version)
+    });
+    if !readable {
+        bail!(STRANGE_DATA);
+    }
+    validate_target(current, target, channel, manifest)
 }
 
 pub fn update_available(current: &Version, target: &Version, channel: UpdateChannel) -> bool {

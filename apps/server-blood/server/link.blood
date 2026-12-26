@@ -1,0 +1,448 @@
+/// How the process holding the connections talks to the one handling requests. Blood cannot catch a
+/// trap, so request code runs in a process that may die: its sockets close, the callers here see
+/// the end of the stream, and a new one takes over while every client stays connected.
+namespace operalibre
+
+pub const LINKS: u64 = LOOPS * WORKERS_PER_LOOP
+/// How long a request waits for a handler that is starting again.
+priv const START_WAIT_NS: u64 = 30000000000
+priv const TRIES: u64 = 3
+priv const LARGEST_ANSWER: u64 = 1073741824
+
+/// One stream to a request handler, which serves one request on it at a time.
+pub linear struct Link {
+    pub fd: std.os.Fd
+    pub pid: i32
+}
+
+pub fn Link.close(move l: Link) needs { std.sys.Net } {
+    let Link { fd, .. } = move l
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// The open streams nothing is using. The one used last goes out first, so a quiet server keeps few handler
+/// threads busy and the others hold no memory.
+pub shareable service Links {
+    fn put(move link: Link);
+    /// Waits up to `wait_ns` for a stream.
+    fn take(wait_ns: u64) -> Option<Link>;
+    /// A stream if one is free now and nobody is waiting for it.
+    fn take_free() -> Option<Link>;
+    /// Closes what the handler `pid` left behind.
+    fn forget(pid: i32);
+    /// Keeps a stream apart that is only there to tell when its handler ends.
+    fn watch(move link: Link);
+    fn take_watched() -> Option<Link>;
+}
+
+/// Takes out the streams of the handler `pid`.
+priv fn links_from(mut all: Vec<Link>, pid: i32) -> Vec<Link> {
+    let mine = Vec.new_linear<Link>()
+    let old = std.mem.replace(mut all, Vec.new_linear<Link>())
+    Vec.drain_with(move old) { move link => if link.pid == pid { mine.push_linear(move link) } else { all.push_linear(move link) } }
+    mine
+}
+
+/// Offers a stream for use, unless its handler has ended. Whichever comes second, this or the handler's end,
+/// sees the other.
+pub fn offer(move link: Link) needs { Links, Gone } {
+    let pid = link.pid
+    Links.put(move link)
+    if Gone.has(pid) { Links.forget(pid) }
+}
+
+priv fn close_links(move idle: std.sync.Mutex<Vec<Link>>) needs { std.sys.Net } {
+    Vec.drain_with(std.sync.Mutex.into_inner(move idle)) { move link => Link.close(move link) }
+}
+
+priv fn take_last(mut all: Vec<Link>) -> Option<Link> { try all.pop_linear() }
+
+pub layer Links.Live: Links needs { Bell, std.sys.Net } {
+    let idle: std.sync.Mutex<Vec<Link>> = std.sync.Mutex.new(Vec.new_linear<Link>())
+    defer close_links(move idle)
+    let watched: std.sync.Mutex<Vec<Link>> = std.sync.Mutex.new(Vec.new_linear<Link>())
+    defer close_links(move watched)
+    let ready: std.sync.Semaphore = std.sync.Semaphore.new(0)
+    let waiting: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+
+    fn put(move link: Link) {
+        idle.with { mut all => all.push_linear(move link) }
+        ready.release(1)
+    }
+    fn take_free() -> Option<Link> {
+        if waiting.load(std.sync.Ordering.Acquire) > 0 || !ready.try_acquire(1) { return .None }
+        idle.with { mut all => take_last(mut all) }
+    }
+    fn take(wait_ns: u64) -> Option<Link> {
+        let _ = waiting.fetch_add(1, std.sync.Ordering.AcqRel)
+        defer { let _ = waiting.fetch_sub(1, std.sync.Ordering.AcqRel) }
+        loop {
+            if !ready.acquire_timeout(1, std.time.Duration { ns: wait_ns.to_i64() }) { return .None }
+            // None is left when the stream counted here was forgotten in between.
+            let last = idle.with { mut all => take_last(mut all) }
+            match move last { .Some(link) => return .Some(move link), .None => () }
+        }
+    }
+    fn watch(move link: Link) { watched.with { mut all => all.push_linear(move link) }; Bell.ring() }
+    fn take_watched() -> Option<Link> { watched.with { mut all => take_last(mut all) } }
+    fn forget(pid: i32) {
+        Vec.drain_with(idle.with { mut all => links_from(mut all, pid) }) { move link =>
+            let _ = ready.try_acquire(1)
+            Link.close(move link)
+        }
+    }
+}
+
+pub struct Lost { pub during: str }
+
+/// Read at once with the numbers a message starts with. Most messages fit, so most take one read.
+pub const FIRST_READ: u64 = 8192
+
+priv fn put_u64(mut out: std.bytes.Bytes, n: u64) {
+    for i in 0..8u64 { out.push_byte(((n >> (i * 8)) & 255).to_u8()) }
+}
+
+priv fn take_u64(from: std.bytes.Bytes, at: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..8u64 { n = n | (from.view_of()[at + i].to_u64() << (i * 8)) }
+    n
+}
+
+/// Reads until `into` holds `size` bytes, taking up to `spare` in one go when that is more. Only one message
+/// is on its way at a time, so what comes along belongs to it.
+priv fn receive(fd: std.os.Fd, mut into: std.bytes.Bytes, size: u64, spare: u64) needs { std.sys.Net } fails { Lost } {
+    while into.len() < size {
+        let got = (try std.sys.Net.recv_upto(fd, mut into, std.num.max(size, spare) - into.len())).ok() ?? 0
+        if got == 0 { fail Lost { during: "read" } }
+    }
+}
+
+priv fn part(from: std.bytes.Bytes, at: u64, end: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(end - at)
+    out.push_bytes(from.view_of()[at..end])
+    out
+}
+
+priv fn transmit(fd: std.os.Fd, bytes: std.bytes.Bytes) needs { std.sys.Net } fails { Lost } {
+    if (try std.sys.Net.send(fd, bytes)).is_err() { fail Lost { during: "write" } }
+}
+
+/// Sends a request over `fd`.
+pub fn send_request(fd: std.os.Fd, req: Req) needs { std.sys.Net } fails { Lost } {
+    let out = std.bytes.Bytes.with_capacity(req.rx.len() + 256)
+    let spool = req.spool ?? ""
+    put_u64(mut out, req.peer.len())
+    put_u64(mut out, req.rx.len())
+    put_u64(mut out, (if req.asking { 1u64 } else { 0u64 }) | (if req.again { 2u64 } else { 0u64 }) | (if req.archive { 4u64 } else { 0u64 }))
+    put_u64(mut out, req.body_len)
+    put_u64(mut out, spool.len())
+    out.push_bytes(req.rx)
+    out.push_str(spool)
+    out.push_str(req.peer)
+    transmit(fd, out)?
+}
+
+/// The numbers an answer starts with.
+pub const ANSWER_HEAD: u64 = 56
+
+/// The longest list of an answer's parts, for a book of some ten thousand files.
+priv const MOST_PIECES: u64 = 16777216
+
+priv fn put_pieces(mut out: std.bytes.Bytes, all: Vec<SentPart>) {
+    for p in all {
+        for n in [p.before.len(), p.path.len(), p.dev, p.inode, p.at, p.end] { put_u64(mut out, n) }
+        out.push_bytes(p.before)
+        out.push_str(p.path)
+    }
+}
+
+/// The parts again. Fails when a file is not the one it was, so that nothing is promised that cannot be sent.
+priv fn take_pieces(from: std.bytes.Bytes, start: u64) -> Vec<SentPart> needs { std.sys.Fs } fails { Lost } {
+    let out: Vec<SentPart> = []
+    let i = start
+    while i < from.len() {
+        if from.len() - i < 48 { fail Lost { during: "answer" } }
+        let (first, name) = (take_u64(from, i), take_u64(from, i + 8))
+        if first > MOST_PIECES || name > MOST_PIECES || from.len() - i - 48 < first + name { fail Lost { during: "answer" } }
+        let p = SentPart { before: part(from, i + 48, i + 48 + first), path: std.text.from_utf8_lossy(from.view_of()[i + 48 + first..i + 48 + first + name]), dev: take_u64(from, i + 16), inode: take_u64(from, i + 24), at: take_u64(from, i + 32), end: take_u64(from, i + 40) }
+        if p.at < p.end && p.path.len() > 0 {
+            let now: Option<std.sys.Stat> = try std.sys.Fs.lstat(p.path)
+            let same = if now is .Some(s) { s.dev == p.dev && s.inode == p.inode && s.len >= p.end } else { false }
+            if !same { fail Lost { during: "file" } }
+        }
+        out.push(p)
+        i += 48 + first + name
+    }
+    out
+}
+
+/// How long the whole answer is whose first bytes are `got`, once that can be told.
+pub fn answer_length(got: std.bytes.Bytes) -> Option<u64> fails { Lost } {
+    if got.len() < ANSWER_HEAD { return .None }
+    let (size, name) = (take_u64(got, 8), take_u64(got, 16))
+    if size > LARGEST_ANSWER || name > (if take_u64(got, 0) & 8 != 0 { MOST_PIECES } else { 65536 }) { fail Lost { during: "answer" } }
+    .Some(ANSWER_HEAD + size + name)
+}
+
+/// Whether a whole answer is only bytes to pass on. Then says whether the connection stays open.
+pub fn plain_answer(got: std.bytes.Bytes) -> Option<bool> {
+    let marks = take_u64(got, 0)
+    if take_u64(got, 16) == 0 && marks & 2 == 0 { .Some(marks & 1 != 0) } else { .None }
+}
+
+/// Reads the answer to what was sent over `fd`.
+priv fn receive_answer(fd: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Net } fails { Lost } {
+    let got = std.bytes.Bytes.with_capacity(FIRST_READ)
+    receive(fd, mut got, ANSWER_HEAD, FIRST_READ)?
+    let size = answer_length(got)? ?? 0
+    let whole = std.bytes.Bytes.with_capacity(size)
+    whole.push_bytes(got)
+    receive(fd, mut whole, size, 0)?
+    whole
+}
+
+/// Makes a whole answer usable. Files come back by name and identity, and are opened here so that a stream
+/// outlives the handler that chose it.
+pub fn unpack(head: std.bytes.Bytes) -> Answer needs { std.sys.Fs } fails { Lost } {
+    let early = ANSWER_HEAD + take_u64(head, 8)
+    let bytes = part(head, ANSWER_HEAD, early)
+    // 1 keeps the connection, 2 lets a body in, 4 marks a file made for this answer, 8 one of several files.
+    let marks = take_u64(head, 0)
+    let keep = marks & 1 != 0
+    if early == head.len() { return Answer { bytes: move bytes, file: .None, keep, go: marks & 2 != 0 } }
+    if marks & 8 != 0 {
+        let pieces = take_pieces(head, early)?
+        if marks & 4 == 0 { return Answer { bytes: move bytes, file: .None, keep, pieces } }
+        // The first one names the file made for this answer.
+        let own = pieces[0].clone()
+        let opened = open_same(own.path, std.sys.FileId { dev: own.dev, low: own.inode })
+        let ours = library.file_name(own.path).starts_with(ARCHIVE_PREFIX)
+        if ours && outlives_its_name() { let _ = try std.sys.Fs.remove(own.path) }
+        let .Some(file) = move opened else { fail Lost { during: "file" } }
+        return Answer { bytes: move bytes, file: .Some(FileBody { fd: move file, path: own.path.clone(), at: 0, end: 0, temporary: ours }), keep, pieces: [pieces[i].clone() for i in 1..pieces.len()] }
+    }
+    let path = std.text.from_utf8_lossy(head.view_of()[early..])
+    let id = std.sys.FileId { dev: take_u64(head, 40), low: take_u64(head, 48) }
+    let opened = open_same(path, id)
+    if marks & 4 != 0 && library.file_name(path).starts_with(ARCHIVE_PREFIX) { let _ = try std.sys.Fs.remove(path) }
+    let .Some(file) = move opened else { fail Lost { during: "file" } }
+    Answer { bytes: move bytes, file: .Some(FileBody { fd: move file, path, at: take_u64(head, 24), end: take_u64(head, 32) }), keep }
+}
+
+priv fn exchange(fd: std.os.Fd, req: Req) -> Answer needs { std.sys.Net, std.sys.Fs } fails { Lost } {
+    send_request(fd, req)?
+    unpack(receive_answer(fd)?)?
+}
+
+/// Opens `path` if it is still the file `id` names.
+priv fn open_same(path: str, id: std.sys.FileId) -> Option<std.os.Fd> needs { std.sys.Fs } {
+    try {
+        let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        errdefer std.sys.close_quiet(move fd)
+        if std.sys.Fs.stat_fd(fd)?.file_id() == .Some(id) { return .Some(move fd) }
+        std.sys.close_quiet(move fd)
+        .None
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Handlers that ended. Their streams may still be waiting in the pool.
+pub shareable service Gone {
+    fn add(pid: i32);
+    fn remove(pid: i32);
+    fn has(pid: i32) -> bool;
+}
+
+pub layer Gone.Live: Gone {
+    let pids: std.sync.Mutex<Vec<i32>> = std.sync.Mutex.new<Vec<i32>>([])
+    // 0 is a handler whose number the system did not tell. Every later one would count as ended with it.
+    fn add(pid: i32) { if pid != 0 { pids.with { mut p => if !(for x in p { if x == pid { break true } } else { false }) { p.push(pid) } } } }
+    // The system may give a new handler an old one's number.
+    fn remove(pid: i32) { pids.with { mut p => p.retain { x => x != pid } } }
+    fn has(pid: i32) -> bool { pids.with { p => for x in p { if x == pid { break true } } else { false } } }
+}
+
+priv enum Tried { Answered, Lost, Absent }
+
+/// One attempt on the next live stream. The answer lands in `out`.
+priv fn attempt(req: Req, mut out: Option<Answer>) -> Tried needs { Links, Gone, std.sys.Net, std.sys.Fs } {
+    loop {
+        match move Links.take(START_WAIT_NS) {
+            .Some(link) => {
+                if Gone.has(link.pid) {
+                    Link.close(move link)
+                    continue
+                }
+                match move (try exchange(link.fd, req)) {
+                    .Ok(found) => {
+                        match move std.mem.replace(mut out, .Some(move found)) { .Some(old) => Answer.close(move old), .None => () }
+                        offer(move link)
+                        return .Answered
+                    },
+                    .Err(e) => {
+                        // Closed while it was idle: the request never arrived whole, so it was not handled.
+                        if e.during == "write" {
+                            Link.close(move link)
+                            continue
+                        }
+                        // Its other streams close a moment later; none of them is worth trying.
+                        if e.during != "file" { Gone.add(link.pid) }
+                        Link.close(move link)
+                        return .Lost
+                    },
+                }
+            },
+            .None => return .Absent,
+        }
+    }
+}
+
+/// Gets requests answered by the other process.
+pub shareable service Relay {
+    /// Counts a request in, until its answer is there.
+    fn begin();
+    fn end();
+    /// Counted by the process sending the bytes, even across a handler restart.
+    fn begin_archive() -> bool;
+    fn end_archive();
+    /// Serialize admission with the last nonblocking send. Another loop can
+    /// receive the client's next range as soon as it has these bytes.
+    fn send_archive_tail(socket: std.os.Fd, bytes: std.bytes.Bytes, at: u64) -> u64 fails { std.sys.IoError };
+    fn send_archive_file_tail(socket: std.os.Fd, file: std.os.Fd, at: u64, left: u64) -> u64 fails { std.sys.IoError };
+    /// Waits for the answer to `req`. `lost` says that a first try ended with the handler.
+    fn handle(req: Req, lost: bool) -> Answer;
+}
+
+/// When the handler dies, everything it was working on fails together and nothing says which request did it.
+/// So those requests go again one at a time: the culprit fails alone and the rest succeed. A request
+/// that fails twice more with nothing else running is the culprit; once could be a crash of another
+/// cause. Only
+/// methods that are safe to repeat go again; anything else may already have happened.
+pub layer Relay.Live(most: u64): Relay needs { VolumeSys, Links, Gone, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
+    let lane: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+    let running: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let archives: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+
+    fn begin() { let _ = running.fetch_add(1, std.sync.Ordering.AcqRel) }
+    fn end() { let _ = running.fetch_sub(1, std.sync.Ordering.AcqRel) }
+    fn begin_archive() -> bool { archives.with { mut n => if n >= most { false } else { n += 1; true } } }
+    fn end_archive() { archives.with { mut n => n -= 1 } }
+    fn send_archive_tail(socket: std.os.Fd, bytes: std.bytes.Bytes, at: u64) -> u64 fails { std.sys.IoError } {
+        archives.with { mut n =>
+            let sent = std.sys.Net.send_from(socket, bytes, at)?
+            if sent == bytes.len() - at { n -= 1 }
+            sent
+        }
+    }
+    fn send_archive_file_tail(socket: std.os.Fd, file: std.os.Fd, at: u64, left: u64) -> u64 fails { std.sys.IoError } {
+        archives.with { mut n =>
+            let sent = std.sys.Net.sendfile(socket, file, at, left)?
+            if sent == left { n -= 1 }
+            sent
+        }
+    }
+    fn handle(req: Req, lost: bool) -> Answer {
+        let out: Option<Answer> = .None
+        let end = if lost { Tried.Lost } else { attempt(req, mut out) }
+        if end is .Lost {
+            let method = req.head.method
+            // Asking whether a large body is welcome only makes a folder, which the next handler clears.
+            if req.asking || method == http.Method.Get || method == http.Method.Head || method == http.Method.Put {
+                let second = req.clone()
+                second.again = true
+                end = lane.with { mut count =>
+                    count += 1
+                    let again = Tried.Lost
+                    for n in 0..TRIES {
+                        again = attempt(second, mut out)
+                        if !(again is .Lost) || (n > 0 && running.load(std.sync.Ordering.Acquire) == 1) { break }
+                    }
+                    again
+                }
+            }
+        }
+        match move out { .Some(found) => return move found, .None => () }
+        if end is .Absent { return error_answer(503, "The server is starting again. Try again in a moment.", req) }
+        std.sys.Stdio.eprintln("operalibre: the request handler stopped during ${http.method_name(req.head.method)} ${req.shown_path()}")
+        error_answer(500, "Internal server error.", req)
+    }
+}
+
+/// Faults for tests, asked for by request header or file name. Off unless the environment sets them.
+pub struct Faults { pub on: bool, pub file: str, pub work: str }
+
+priv fn sink(depth: u64) -> u64 { if depth == 0 { 0 } else { sink(depth - 1) + std.u64.black_box(depth) } }
+
+pub fn Faults.raise(f: Faults, req: Req) {
+    if !f.on { return }
+    let .Some(kind) = req.header("x-test-fault") else { return }
+    let none: Vec<u64> = []
+    if kind == "trap" { let _ = std.u64.black_box(none[req.rx.len()]) }
+    if kind == "stack" { let _ = std.u64.black_box(sink(1000000000)) }
+}
+
+/// Answers the requests arriving on one stream until it closes.
+pub fn serve_link(fd: std.os.Fd, faults: Faults) needs { Handler, std.sys.Net, std.sys.Fs } fails { Lost } {
+    while !std.tasks.scope_cancelled() {
+        let head = std.bytes.Bytes.with_capacity(FIRST_READ)
+        receive(fd, mut head, 40, FIRST_READ)?
+        let rx_end = 40 + take_u64(head, 8)
+        let spool_end = rx_end + take_u64(head, 32)
+        let peer_end = spool_end + take_u64(head, 0)
+        receive(fd, mut head, peer_end, 0)?
+        let rx = part(head, 40, rx_end)
+        let spool = std.text.from_utf8_lossy(head.view_of()[rx_end..spool_end])
+        let peer = std.text.from_utf8_lossy(head.view_of()[spool_end..peer_end])
+        let (asking, again) = (take_u64(head, 16) & 1 == 1, take_u64(head, 16) & 2 == 2)
+        let end = head_end(rx)
+        let parsed = try { http.parse_head(rx, end, http.ConnLimits { max_head: MAX_HEAD, max_headers: 100 })? } catch { http.Rejected { .. } => fail Lost { during: "head" } }
+        // Refusing a body that was not read ends the connection.
+        if asking { parsed.keep_alive = false }
+        let size = if asking { take_u64(head, 24) } else { rx.len() - end }
+        let req = Req { rx: move rx, head: parsed, body_at: end, body_len: size, peer, asking, again, archive: take_u64(head, 16) & 4 == 4, spool: if spool.len() > 0 { .Some(spool) } else { .None } }
+        faults.raise(req)
+        let Answer { bytes, file, keep, go, body: rest, pieces } = move Handler.handle(req)
+        let more = if rest is .Some(r) { r.len() } else { 0u64 }
+        let brief = if file is .Some(f) { f.temporary } else { false }
+        let out = std.bytes.Bytes.with_capacity(bytes.len() + 512)
+        put_u64(mut out, (if keep { 1u64 } else { 0u64 }) | (if go { 2u64 } else { 0u64 }) | (if brief { 4u64 } else { 0u64 }) | (if pieces.len() > 0 { 8u64 } else { 0u64 }))
+        put_u64(mut out, bytes.len() + more)
+        match move file {
+            .None => {
+                let list = std.bytes.Bytes.new()
+                put_pieces(mut list, pieces)
+                put_u64(mut out, list.len())
+                for _ in 0..4u64 { put_u64(mut out, 0) }
+                out.push_bytes(bytes)
+                out.push_bytes(list)
+            },
+            .Some(body) => {
+                let FileBody { fd: opened, path, at, end: stop, .. } = move body
+                let several = pieces.len() > 0
+                let stat = try std.sys.Fs.stat_fd(opened)
+                std.sys.close_quiet(move opened)
+                let .Ok(s) = stat else { fail Lost { during: "file" } }
+                if several {
+                    let list = std.bytes.Bytes.new()
+                    put_pieces(mut list, [SentPart { before: std.bytes.Bytes.new(), path: path.clone(), dev: s.dev, inode: s.inode, at: 0, end: 0 }])
+                    put_pieces(mut list, pieces)
+                    put_u64(mut out, list.len())
+                    for _ in 0..4u64 { put_u64(mut out, 0) }
+                    out.push_bytes(bytes)
+                    out.push_bytes(list)
+                    transmit(fd, out)?
+                    continue
+                }
+                put_u64(mut out, path.len())
+                put_u64(mut out, at)
+                put_u64(mut out, stop)
+                put_u64(mut out, s.dev)
+                put_u64(mut out, s.inode)
+                out.push_bytes(bytes)
+                out.push_str(path)
+            },
+        }
+        transmit(fd, out)?
+        // Not copied behind the rest: a listing can be many megabytes.
+        if rest is .Some(r) { transmit(fd, r)? }
+    }
+}

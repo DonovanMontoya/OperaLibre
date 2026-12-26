@@ -1,0 +1,382 @@
+/// `BackgroundDownloads.swift`: one book at a time, the longest waiting first. The session's transfers are asked for
+/// before each decision, for they went on while the app was not there. Everything here runs on the main thread.
+namespace loads
+
+/// A transfer of Apple's session. `note` is the item it is for, which the session keeps with it.
+pub struct Transfer { pub id: i64, pub note: str, pub resting: bool, pub received: i64, pub expected: i64 }
+
+pub service Carrier {
+    /// Reports `heard_transfers` with this ticket.
+    fn list(ticket: u64);
+    /// Makes a transfer that rests until `go`. `resume`: what an earlier try left behind.
+    fn start(url: str, resume: Option<Vec<u8>>, note: str, first: bool) -> i64;
+    fn go(id: i64);
+    fn cancel(id: i64);
+    fn room() -> Option<u64>;
+    fn now() -> f64;
+    fn answer(call: u64, r: Result<str, str>);
+    fn note(s: str);
+}
+
+pub struct Loads { root: str, caches: str, tickets: u64 = 0, waiting: Vec<(u64, Purpose)> = [], most: i64 = MOST }
+priv enum Purpose { Recover, Status { call: u64, job: str }, Cancel { call: u64, job: str }, Oversized { item: Item } }
+
+pub bundle Around = { Carrier, car.Settings, std.sys.Fs, std.sys.Random }
+
+pub const LIMIT_WORDS: str = "The book exceeds the 25 GiB download limit."
+priv const RETRY: str = "This download was interrupted. Tap Download to retry."
+
+/// `root` is the folder of the books, `caches` the app's folder for what may be lost.
+pub fn Loads.new(root: str, caches: str) -> Loads { Loads { root: root.clone(), caches: caches.clone() } }
+pub fn Loads.small(root: str, caches: str, most: i64) -> Loads { Loads { root: root.clone(), caches: caches.clone(), most } }
+
+priv fn change<R>(f: |mut Jobs| -> R from { f }) -> R needs { car.Settings } {
+    let j = Jobs.read(car.Settings.data(JOBS))
+    let r = f(mut j)
+    car.Settings.set_data(JOBS, .Some(j.text()))
+    r
+}
+priv fn list() -> Jobs needs { car.Settings } { Jobs.read(car.Settings.data(JOBS)) }
+
+// Places.
+
+/// The file an item is for, if it lies below the books' folder. An update of the app can move all of its folders, so an
+/// address from before is read as the same place in today's.
+pub fn Loads.place(l: Loads, address: str) -> Option<str> needs { std.sys.Fs } {
+    let p = downloads.Places { files: l.root.clone(), cache: l.root.clone(), prefs: "", locks: "" }
+    let at: Option<str> = try downloads.destination(p, address)
+    if at is .Some(x) { return .Some(x.clone()) }
+    let mark = "/Documents/$MEDIA/"
+    if !address.starts_with("file:///") || !address.contains("/Containers/Data/Application/") { return .None }
+    let i: Option<u64> = try address.find(mark)
+    let .Some(k) = i else { return .None }
+    let moved: Option<str> = try downloads.destination(p, "file://${escaped(l.root)}/${address[k + mark.len()..]}")
+    moved
+}
+priv fn escaped(path: str) -> str { let out = ""; for i in 0..path.len() { let b = path.byte(i); if b == '%' || b == ' ' || b == '?' || b == '#' || b > 126 { let n = b.to_u64(); out.push("%"); out.push("0123456789ABCDEF"[n / 16..n / 16 + 1]); out.push("0123456789ABCDEF"[n % 16..n % 16 + 1]) } else { out.push(path[i..i + 1]) } }; out }
+priv fn Loads.is_there(l: Loads, i: Item) -> bool needs { std.sys.Fs } { if l.place(i.destination) is .Some(p) { downloads.length(p) is .Some(_) } else { false } }
+priv fn Loads.sizes(l: Loads, items: Vec<Item>) -> Vec<(str, i64)> needs { std.sys.Fs } { let out: Vec<(str, i64)> = []; for i in items { if l.place(i.destination) is .Some(p) { let n = downloads.length(p) ?? 0; out.push((i.destination.clone(), n.to_i64())) } }; out }
+
+/// Where the rest of a cut download is remembered: a number made from place and address, as Swift made it.
+pub fn resume_name(place: str, source: str) -> str { let h: u64 = 14695981039346656037; for c in "$place\n$source".chars() { h = mixed(h, c.to_u64()) }; let out = ""; while h > 0 || out.len() == 0 { let d = h % 16; out = "${"0123456789abcdef"[d..d + 1]}$out"; h = h / 16 }; "$out.resume" }
+@overflow(wrap) priv fn mixed(h: u64, c: u64) -> u64 { (h ^ c) * 1099511628211 }
+priv fn Loads.resume_file(l: Loads, i: Item) -> Option<str> { if i.source is .Some(s) { .Some("${l.caches}/$RESUME/${resume_name(i.destination, s)}") } else { .None } }
+priv fn Loads.forget_rest(l: Loads, i: Item) needs { std.sys.Fs } { if l.resume_file(i) is .Some(f) { let _ = try std.sys.Fs.remove(f) } }
+
+priv fn Loads.begin(l: Loads, i: Item) -> i64 needs { Around } {
+    let file = l.resume_file(i) ?? ""
+    let rest: Option<Vec<u8>> = if file.len() > 0 { try std.sys.Fs.read(file) } else { .None }
+    let good = if rest is .Some(r) { r.len() > 0 } else { false }
+    if good { let _ = try std.sys.Fs.remove(file) }
+    Carrier.start(i.source ?? "", if good { rest } else { .None }, std.json.encode(i), i.required)
+}
+
+// What the page asks.
+
+pub struct Wanted { pub url: str, pub path: str, pub label: str, pub required: bool }
+
+/// Puts a book in the list, or renews it there. Answers why not.
+pub fn Loads.enqueue(mut l: Loads, id: str, title: str, from: Allowed, wanted: Vec<Wanted>) -> Option<str> needs { Around } {
+    if wanted.len() == 0 { return .Some("At least one file is required.") }
+    for w in wanted { if !from.allows(w.url) || l.place(w.path) is .None { return .Some("A background download file is invalid.") } }
+    let items = [Item { job_id: id.clone(), attempt_id: .None, source: .Some(w.url.clone()), allowed_origin: .Some(from.origin.clone()), allowed_base_path: .Some(from.base.clone()), destination: w.path.clone(), label: w.label.clone(), required: w.required } for w in wanted]
+    let there = [i.destination.clone() for i in items if l.is_there(i)]
+    if from.is_libro() { let b = Budget.new(); if !b.reserve("", 0, l.sizes(items), l.most) { return .Some("At least one file is required.") } }
+    let needed: i64 = 0
+    let (done, done_needed) = (0i64, 0i64)
+    for i in items { if i.required { needed += 1 }; if there.contains(i.destination) { done += 1; if i.required { done_needed += 1 } } }
+    let attempt = try { std.Uuid.v4()?.text() } catch { _ => "${Carrier.now()}" }
+    let fresh = l.enter(id, title, items, there, attempt, needed, done, done_needed)
+    if fresh.0 is .None { if fresh.1 { l.recover() }; return .None }
+    // Only files that are neither here nor on their way get a transfer.
+    for i in fresh.0 ?? [] {
+        if l.place(i.destination) is .Some(p) { let _ = try { std.sys.Fs.make_dir_all(std.path.parent(p) ?? l.root)? } }
+        let t = l.begin(i)
+        if fresh.1 { Carrier.go(t) }
+    }
+    l.recover()
+    .None
+}
+
+/// Writes the job. Answers the items that need a transfer, or `.None` when nothing is to be started, and whether to begin
+/// at once or, without any, to look at the whole list again.
+priv fn Loads.enter(l: Loads, id: str, title: str, items: Vec<Item>, there: Vec<str>, attempt: str, needed: i64, done: i64, done_needed: i64) -> (Option<Vec<Item>>, bool) needs { Around } {
+    let all = list()
+    let r: (Option<Vec<Item>>, bool) = (.None, false)
+    let old = all.find(id)
+    if old is .Some(o) && o.waits() {
+        let j = o.clone()
+        let before = j.items()
+        let mine: Vec<Item> = []
+        for i in items { let x = i.clone(); x.attempt_id = j.attempt_id.clone(); mine.push(x) }
+        let changed = before.len() != mine.len() || (for k in 0..mine.len() { let (a, b) = (before[k].clone(), mine[k].clone()); if a.destination != b.destination || (a.source is .Some(_) && a.source != b.source) || a.required != b.required { break true } } else { false })
+        let added = [i.clone() for i in mine if !has(before, i.destination) && !there.contains(i.destination)]
+        // A finished file keeps no address, also when the page sends a new one along.
+        for k in 0..mine.len() { for b in before { if b.destination == mine[k].destination && b.source is .None { mine[k].source = .None } } }
+        j.files = .Some(mine)
+        j.total = items.len().to_i64()
+        j.required_total = needed
+        if changed { j.completed = done; j.completed_required = done_needed; j.errors = []; j.precounted_destinations = .Some(there.clone()) }
+        if j.enqueued_at is .None { j.enqueued_at = .Some(Carrier.now()) }
+        l.reconcile(mut j)
+        all.put(id, j)
+        r = if added.len() > 0 && j.waits() { (.Some(added), j.state == "running") } else { (.None, j.state == "completed" || j.too_large() || changed) }
+    } else {
+        let mine: Vec<Item> = []
+        for i in items { let x = i.clone(); x.attempt_id = .Some(attempt.clone()); mine.push(x) }
+        let first = for x in all.all { if x.1.state == "running" { break false } } else { true }
+        let whole = there.len() == items.len()
+        all.put(id, Job { title: title.clone(), attempt_id: .Some(attempt.clone()), byte_budget: .None, byte_budget_exceeded: .None, state: if whole { "completed" } else if first { "running" } else { "queued" }, total: items.len().to_i64(), required_total: needed, completed: done, completed_required: done_needed, handled_task_ids: [], errors: [], enqueued_at: .Some(Carrier.now()), files: .Some(mine.clone()), precounted_destinations: .None })
+        r = if whole { (.None, true) } else { (.Some([i.clone() for i in mine if !there.contains(i.destination)]), first) }
+    }
+    car.Settings.set_data(JOBS, .Some(all.text()))
+    r
+}
+priv fn has(items: Vec<Item>, place: str) -> bool { for i in items { if i.destination == place { return true } }; false }
+
+pub fn active_ids() -> Vec<str> needs { car.Settings } { [x.0.clone() for x in list().all if x.1.waits()] }
+pub fn Loads.status(mut l: Loads, call: u64, job: str) needs { Around } { l.ask(.Status { call, job: job.clone() }) }
+pub fn Loads.cancel(mut l: Loads, call: u64, job: str) needs { Around } { l.ask(.Cancel { call, job: job.clone() }) }
+
+/// Once after each start of the app. A finished book of the server is found on the disk from now on, so its record goes.
+/// The page still has to hear of finished books from Libro.fm.
+pub fn Loads.launched(mut l: Loads) needs { Around } {
+    change { mut j => j.all = [(x.0.clone(), x.1.clone()) for x in j.all if !is_over(x.1)] }
+    l.recover()
+}
+priv fn is_over(j: Job) -> bool { if j.state != "completed" { return false }; let f = j.items(); if f.len() == 0 { return false }; for i in f { if i.is_libro() { return false } }; true }
+pub fn Loads.recover(mut l: Loads) needs { Around } { l.ask(.Recover) }
+
+priv fn Loads.ask(mut l: Loads, p: Purpose) needs { Carrier } { l.tickets += 1; l.waiting.push((l.tickets, p.clone())); Carrier.list(l.tickets) }
+pub fn Loads.heard_transfers(mut l: Loads, ticket: u64, all: Vec<Transfer>) needs { Around } {
+    let k = for i in 0..l.waiting.len() { if l.waiting[i].0 == ticket { break i } } else { return }
+    let one: Option<(u64, Purpose)> = try l.waiting.remove(k)
+    let .Some(p) = one else { return }
+    match p.1 {
+        .Recover => l.go_on(all),
+        .Status { call, job } => l.tell(call, job, all),
+        .Cancel { call, job } => l.end(call, job, all),
+        .Oversized { item } => l.end_oversized(item, all),
+    }
+}
+priv fn item_of(note: str) -> Option<Item> { let i: Option<Item> = try std.json.decode<Item>(note); i }
+priv fn of_job(all: Vec<Transfer>, job: str) -> Vec<Transfer> { [t.clone() for t in all if item_of(t.note) is .Some(i) && i.job_id == job] }
+
+priv fn Loads.tell(mut l: Loads, call: u64, id: str, all: Vec<Transfer>) needs { Around } {
+    let mine = of_job(all, id)
+    let jobs = list()
+    let .Some(old) = jobs.find(id) else { Carrier.answer(call, .Err("The background download was not found.")); return }
+    let j = old.clone()
+    if j.items().len() == 0 { let f: Vec<Item> = []; for t in mine { if item_of(t.note) is .Some(i) { f.push(i.clone()) } }; if f.len() > 0 { j.files = .Some(f) } }
+    l.reconcile(mut j)
+    let again = false
+    if j.state == "running" && mine.len() == 0 { if j.items().len() > 0 { j.state = "queued"; j.errors = [] } else { j.state = "failed"; j.errors = [RETRY.clone()] }; again = true }
+    jobs.put(id, j)
+    car.Settings.set_data(JOBS, .Some(jobs.text()))
+    if j.state == "completed" || j.too_large() { for t in mine { Carrier.cancel(t.id) }; if j.too_large() { again = true } }
+    if again { l.recover() }
+    let under = 0.0
+    for t in mine { if j.handled_task_ids.contains(t.id) || t.expected <= 0 { continue }; if item_of(t.note) is .Some(i) { if i.required { let s = t.received.to_f64() / t.expected.to_f64(); under += if s > 1.0 { 1.0 } else { s } } } }
+    let share = if j.required_total == 0 { 1.0 } else { let s = (j.completed_required.to_f64() + under) / j.required_total.to_f64(); if s > 1.0 { 1.0 } else { s } }
+    let why = if j.errors.len() > 0 { ",\"error\":${std.json.encode(j.errors[0])}" } else { "" }
+    Carrier.answer(call, .Ok("{\"state\":${std.json.encode(j.state)},\"fraction\":${std.json.encode(share)}$why}"))
+}
+
+priv fn Loads.end(mut l: Loads, call: u64, id: str, all: Vec<Transfer>) needs { Around } {
+    let mine = of_job(all, id)
+    let jobs = list()
+    let items: Vec<Item> = if jobs.find(id) is .Some(j) { j.items() } else { [] }
+    if items.len() == 0 { for t in mine { if item_of(t.note) is .Some(i) { items.push(i.clone()) } } }
+    jobs.drop_job(id)
+    car.Settings.set_data(JOBS, .Some(jobs.text()))
+    for t in mine { Carrier.cancel(t.id) }
+    for i in items { l.forget_rest(i); if l.place(i.destination) is .Some(p) { downloads.drop_file(p) } }
+    l.recover()
+    Carrier.answer(call, .Ok(""))
+}
+
+/// Looks at everything: cancels transfers nobody wants, starts again what was cut, and begins with the next book.
+priv fn Loads.go_on(mut l: Loads, all: Vec<Transfer>) needs { Around } {
+    let good: Vec<(str, Transfer)> = []
+    for t in all {
+        let i = item_of(t.note)
+        let fine = if i is .Some(x) { if x.allowed() is .Some(w) { x.source is .Some(s) && w.allows(s) && l.place(x.destination) is .Some(_) } else { false } } else { false }
+        if fine && i is .Some(x) { good.push((x.job_id.clone(), t.clone())) } else { Carrier.cancel(t.id) }
+    }
+    let jobs = list()
+    let stop: Vec<i64> = []
+    for k in 0..jobs.all.len() {
+        let (id, j) = (jobs.all[k].0.clone(), jobs.all[k].1.clone())
+        let mine = [t.1.clone() for t in good if t.0 == id]
+        if j.items().len() == 0 { let f: Vec<Item> = []; for t in mine { if item_of(t.note) is .Some(i) { f.push(i.clone()) } }; if f.len() > 0 { j.files = .Some(f) } }
+        l.reconcile(mut j)
+        // What a transfer brings only counts for this attempt and a file that is still wanted. Swift let the others run on
+        // beside the next book.
+        for t in mine { if !j.waits() || !still_wanted(j, t) { stop.push(t.id) } }
+        let left = [t.id for t in mine if !stop.contains(t.id)].len()
+        if j.state == "running" && left == 0 { if j.items().len() > 0 { j.state = "queued"; j.errors = [] } else { j.state = "failed"; j.errors = [RETRY.clone()] } }
+        jobs.all[k].1 = j
+    }
+    let start: Vec<i64> = []
+    let busy = for x in jobs.all { if x.1.state == "running" && (for t in good { if t.0 == x.0 && !stop.contains(t.1.id) { break true } } else { false }) { break x.0.clone() } } else { "" }
+    if busy.len() > 0 { for t in good { if t.0 == busy && t.1.resting { start.push(t.1.id) } } } else {
+        let next: Option<u64> = .None
+        for k in 0..jobs.all.len() {
+            if jobs.all[k].1.state != "queued" { continue }
+            if next is .Some(n) { let (a, b) = (jobs.all[k].1.enqueued_at ?? 0.0, jobs.all[n].1.enqueued_at ?? 0.0); if a > b || a == b && jobs.all[k].0 > jobs.all[n].0 { continue } }
+            next = .Some(k)
+        }
+        if next is .Some(n) {
+            let (id, j) = (jobs.all[n].0.clone(), jobs.all[n].1.clone())
+            j.state = "running"
+            j.errors = []
+            for t in good { if t.0 == id && !stop.contains(t.1.id) { start.push(t.1.id) } }
+            if start.len() == 0 {
+                let there = [i.destination.clone() for i in j.items() if l.is_there(i)]
+                j.completed = there.len().to_i64()
+                j.completed_required = 0
+                j.handled_task_ids = []
+                j.precounted_destinations = .None
+                for i in j.items() {
+                    if there.contains(i.destination) { if i.required { j.completed_required += 1 }; continue }
+                    let may = if i.allowed() is .Some(w) { i.source is .Some(s) && w.allows(s) } else { false }
+                    if !may { if i.required { j.errors.push("Could not restart ${i.label}.") }; continue }
+                    start.push(l.begin(i))
+                }
+            }
+            jobs.all[n].1 = j
+        }
+    }
+    car.Settings.set_data(JOBS, .Some(jobs.text()))
+    for t in stop { Carrier.cancel(t) }
+    for t in start { if !stop.contains(t) { Carrier.go(t) } }
+}
+
+priv fn still_wanted(j: Job, t: Transfer) -> bool { let .Some(i) = item_of(t.note) else { return false }; if j.files is .None { return true }; i.attempt_id == j.attempt_id && has(j.items(), i.destination) }
+
+/// Brings a job in line with what lies on the disk, which counts for more than what was written down.
+priv fn Loads.reconcile(l: Loads, mut j: Job) needs { std.sys.Fs } {
+    let items = j.items()
+    if (for i in items { if i.is_libro() { break true } } else { false }) {
+        let b = if j.byte_budget is .Some(x) { x.clone() } else { Budget.new() }
+        if j.too_large() || !b.reserve("", 0, l.sizes(items), l.most) { l.give_up(mut j); return }
+        j.byte_budget = .Some(b)
+    }
+    let (there, needed) = (0i64, 0i64)
+    for i in items { if l.is_there(i) { there += 1; if i.required { needed += 1 } } }
+    if j.state == "completed" && needed < j.required_total { j.completed = there; j.state = "failed"; j.errors = ["A required download file is missing. Tap Download to retry."] }
+    else if items.len() > 0 && there == j.total && needed == j.required_total { j.completed = there; j.state = "completed"; j.errors = [] }
+    j.completed_required = needed
+    if j.state == "completed" && j.files is .Some(f) { let bare: Vec<Item> = []; for i in f { let x = i.clone(); x.source = .None; bare.push(x) }; j.files = .Some(bare) }
+}
+priv fn Loads.give_up(l: Loads, mut j: Job) needs { std.sys.Fs } {
+    j.byte_budget_exceeded = .Some(true)
+    j.state = "failed"
+    j.errors = [LIMIT_WORDS.clone()]
+    for i in j.items() { l.forget_rest(i); if l.place(i.destination) is .Some(p) { downloads.drop_file(p) } }
+}
+
+// What the session tells.
+
+/// Whether a redirect may be followed. It carries the listener's token.
+pub fn may_follow(note: str, to: str) -> bool { let .Some(i) = item_of(note) else { return false }; let .Some(w) = i.allowed() else { return false }; i.source is .Some(s) && w.allows(s) && w.allows(to) }
+
+/// A file has arrived at `file`, which is gone once this returns. `length` is what was announced, below zero for unknown.
+pub fn Loads.arrived(mut l: Loads, id: i64, note: str, status: i64, from: str, length: i64, file: str) needs { Around } {
+    let .Some(i) = item_of(note) else { return }
+    l.forget_rest(i)
+    if status < 200 || status >= 300 { l.settle(id, i, false); return }
+    let size = (downloads.length(file) ?? 0).to_i64()
+    if i.is_libro() {
+        if !Allowed.libro().allows(from) || size <= 0 || size > l.most || length >= 0 && size != length { l.settle(id, i, false); return }
+        let ok = l.publish(i, file, size)
+        if !ok { l.ask(.Oversized { item: i.clone() }) }
+        l.settle(id, i, ok)
+        return
+    }
+    let ok = l.publish(i, file, size)
+    if !ok { downloads.drop_file(file) }
+    l.settle(id, i, ok)
+}
+
+/// Puts a file in its place, if its job is still the one it was fetched for.
+pub fn Loads.publish(l: Loads, i: Item, file: str, size: i64) -> bool needs { Around } {
+    let jobs = list()
+    let .Some(old) = jobs.find(i.job_id) else { return false }
+    let j = old.clone()
+    if j.attempt_id != i.attempt_id || !j.waits() || !knows(j, i) { return false }
+    if i.is_libro() {
+        let b = if j.byte_budget is .Some(x) { x.clone() } else { Budget.new() }
+        if !b.reserve(i.destination, size, l.sizes(j.items()), l.most) { j.byte_budget_exceeded = .Some(true); j.state = "failed"; j.errors = [LIMIT_WORDS.clone()]; jobs.put(i.job_id, j); car.Settings.set_data(JOBS, .Some(jobs.text())); return false }
+        j.byte_budget = .Some(b)
+    }
+    let .Some(p) = l.place(i.destination) else { return false }
+    let moved = try { std.sys.Fs.make_dir_all(std.path.parent(p) ?? l.root)?; std.sys.Fs.rename(file, p)? }
+    if moved is .Err(e) { Carrier.note("A downloaded file could not be put in place: ${e.kind.message()}"); return false }
+    if i.is_libro() { jobs.put(i.job_id, j); car.Settings.set_data(JOBS, .Some(jobs.text())) }
+    true
+}
+/// Whether the job still wants this file. A bought book's address counts too, for a new one is another file.
+priv fn knows(j: Job, i: Item) -> bool { if j.files is .None { return !i.is_libro() }; for f in j.items() { if f.destination == i.destination && (!i.is_libro() || f.source == i.source) { return true } }; false }
+
+/// Counts a file as done with, well or not, once.
+pub fn Loads.settle(mut l: Loads, id: i64, i: Item, well: bool) needs { Around } {
+    let jobs = list()
+    let .Some(old) = jobs.find(i.job_id) else { return }
+    let j = old.clone()
+    if j.attempt_id != i.attempt_id || j.state == "completed" || j.too_large() || j.handled_task_ids.contains(id) || !knows(j, i) { return }
+    j.handled_task_ids.push(id)
+    let counted = if j.precounted_destinations is .Some(p) { p.contains(i.destination) } else { false }
+    if j.precounted_destinations is .Some(p) { j.precounted_destinations = .Some([x.clone() for x in p if x != i.destination]) }
+    if !counted { j.completed += 1; if i.required { if well { j.completed_required += 1 } else { j.errors.push("Could not download ${i.label}.") } } }
+    if well && j.files is .Some(f) { let next: Vec<Item> = []; for x in f { let y = x.clone(); if y.destination == i.destination { y.source = .None }; next.push(y) }; j.files = .Some(next) }
+    if j.completed >= j.total { j.state = if j.errors.len() == 0 { "completed" } else { "failed" }; l.reconcile(mut j) }
+    let over = j.state == "completed" || j.state == "failed"
+    jobs.put(i.job_id, j)
+    car.Settings.set_data(JOBS, .Some(jobs.text()))
+    if over { l.recover() }
+}
+
+/// A transfer has ended without a file. Only somebody's own cancelling throws away what had come; when the phone needed
+/// the room or the app was closed, the rest is fetched later.
+pub fn Loads.failed(mut l: Loads, id: i64, note: str, by_us: bool, rest: Option<Vec<u8>>) needs { Around } {
+    let .Some(i) = item_of(note) else { return }
+    if !by_us && rest is .Some(r) && r.len() > 0 { if l.resume_file(i) is .Some(f) { let _ = try { std.sys.Fs.make_dir_all("${l.caches}/$RESUME")?; std.sys.Fs.write_atomic(f, r)? } } }
+    l.settle(id, i, false)
+}
+
+/// How much has come. Ends what grows too large, or would fill the phone.
+pub fn Loads.grew(mut l: Loads, id: i64, note: str, so_far: i64, expected: i64) needs { Around } {
+    if so_far > l.most { Carrier.cancel(id) }
+    let .Some(i) = item_of(note) else { return }
+    if !i.is_libro() { return }
+    if !l.reserve(i, std.num.max(so_far, expected)) { Carrier.cancel(id); l.ask(.Oversized { item: i.clone() }) }
+    if (Carrier.room() ?? std.u64.MAX) < RESERVE { Carrier.cancel(id) }
+}
+pub fn Loads.reserve(l: Loads, i: Item, bytes: i64) -> bool needs { Around } {
+    let jobs = list()
+    let .Some(old) = jobs.find(i.job_id) else { return false }
+    let j = old.clone()
+    if j.attempt_id != i.attempt_id || !j.waits() || !knows(j, i) { return false }
+    let b = if j.byte_budget is .Some(x) { x.clone() } else { Budget.new() }
+    let before = b.received.get_cloned(i.destination) ?? -1
+    let ok = b.reserve(i.destination, bytes, l.sizes(j.items()), l.most)
+    // Told many times a second; the list is only written when something has changed.
+    if ok && before >= bytes { return true }
+    j.byte_budget = .Some(b)
+    if !ok { j.byte_budget_exceeded = .Some(true); j.state = "failed"; j.errors = [LIMIT_WORDS.clone()] }
+    jobs.put(i.job_id, j)
+    car.Settings.set_data(JOBS, .Some(jobs.text()))
+    ok
+}
+priv fn Loads.end_oversized(mut l: Loads, i: Item, all: Vec<Transfer>) needs { Around } {
+    let jobs = list()
+    if jobs.find(i.job_id) is .Some(old) { if old.attempt_id == i.attempt_id && old.too_large() {
+        for t in all { if item_of(t.note) is .Some(x) { if x.job_id == i.job_id && x.attempt_id == i.attempt_id { Carrier.cancel(t.id) } } }
+        let j = old.clone()
+        l.give_up(mut j)
+        jobs.put(i.job_id, j)
+        car.Settings.set_data(JOBS, .Some(jobs.text()))
+    } }
+    l.recover()
+}

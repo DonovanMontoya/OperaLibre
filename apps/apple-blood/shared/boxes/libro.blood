@@ -1,0 +1,78 @@
+/// Unpacks what was downloaded for one bought book: whole M4B files stay where they are, archives give their MP3s.
+namespace boxes
+
+pub struct Track { pub name: str, pub path: str }
+
+priv const MOST_FILES: u64 = 10000
+
+priv fn extension_is(name: str, ext: str) -> bool { std.text.ascii_lower_str(name.clone()).ends_with(ext) }
+
+/// Empties and removes the folder of an earlier try. Only plain files belong in it.
+priv fn clear(folder: str) needs { std.sys.Fs } fails { Bad } {
+    try {
+        for e in std.sys.Fs.list(folder)? {
+            if e.name == "." || e.name == ".." { continue }
+            if e.kind == std.sys.FileKind.Dir { fail bad("Could not clean extracted tracks.") }
+            std.sys.Fs.remove("$folder/${e.name}")?
+        }
+        std.sys.Fs.remove_tree(folder)?
+    } catch { Bad { why } => fail Bad { why }, std.sys.IoError { .. } => fail bad("Could not clean extraction folder.") }
+}
+
+pub fn unpack_book(folder: str, most: u64) -> Vec<Track> needs { std.sys.Fs, Room } fails { Bad } {
+    let out = "$folder/extracted"
+    if (try std.sys.Fs.lstat(out)) is .Ok(_) { clear(out)? }
+    try { std.sys.Fs.create_dir(out)? } catch { std.sys.IoError { .. } => fail bad("Could not create the extraction folder.") }
+    let r = try unpack_all(folder, out, most)
+    match r { .Ok(t) => t, .Err(e) => { let _ = try clear(out); fail e } }
+}
+
+priv fn unpack_all(folder: str, out: str, most: u64) -> Vec<Track> needs { std.sys.Fs, Room } fails { Bad } {
+    let names: Vec<str> = []
+    try { for e in std.sys.Fs.list(folder)? { if e.kind == std.sys.FileKind.File { names.push(e.name.clone()) } } } catch { std.sys.IoError { .. } => fail bad("Downloaded files are missing.") }
+    names.sort()
+    let tracks: Vec<Track> = []
+    let used: Set<str> = Set.new()
+    let (total, count) = (0u64, 0u64)
+    for n in names {
+        let path = "$folder/$n"
+        let size = try { std.sys.Fs.lstat(path)?.len } catch { std.sys.IoError { .. } => fail bad("Downloaded files are missing.") }
+        if n.ends_with(".m4b") {
+            if size > most - total { fail bad("Archive exceeds 25 GiB.") }
+            total += size
+            tracks.push(Track { name: n.clone(), path })
+            continue
+        }
+        if !n.ends_with(".zip") { continue }
+        let fd = try { std.sys.Fs.open(path, .Read)? } catch { std.sys.IoError { .. } => fail bad("Downloaded files are missing.") }
+        let r = try from_archive(fd, size, out, most, mut total, mut count, mut used, mut tracks)
+        std.sys.close_quiet(move fd)
+        if r is .Err(e) { fail Bad { why: e.why.clone() } }
+    }
+    if tracks.len() == 0 || tracks.len() > MOST_FILES { fail bad("No complete audio found.") }
+    tracks
+}
+
+priv fn from_archive(fd: std.os.Fd, size: u64, out: str, most: u64, mut total: u64, mut count: u64, mut used: Set<str>, mut tracks: Vec<Track>) needs { std.sys.Fs, Room } fails { Bad } {
+    for e in entries(fd, size, MOST_FILES, false)? {
+        count += 1
+        if count > MOST_FILES || e.name.starts_with("/") || e.name.contains("\\") || e.name.split("/").contains("..") { fail bad("Unsafe or oversized archive.") }
+        if e.name.ends_with("/") { continue }
+        if e.size > most - total { fail bad("Archive exceeds 25 GiB.") }
+        total += e.size
+        if !extension_is(e.name, ".mp3") { continue }
+        let parts = e.name.split("/")
+        let name = parts[parts.len() - 1].clone()
+        if !name_fits(name) { fail bad("Unsafe or oversized archive.") }
+        if !used.insert(std.text.lower(name)) { fail bad("Duplicate track names in archive.") }
+        if e.size == 0 { fail bad("Empty track in archive.") }
+        let path = "$out/$name"
+        let to = try { std.sys.Fs.open(path, .CreateNew)? } catch { std.sys.IoError { .. } => fail bad("Track already exists.") }
+        let r = try unpack(fd, e, to)
+        let safe = try std.sys.Fs.sync(to, .Stable)
+        std.sys.close_quiet(move to)
+        if r is .Err(x) { fail Bad { why: x.why.clone() } }
+        if safe is .Err(_) { fail bad("The file could not be written.") }
+        tracks.push(Track { name, path })
+    }
+}

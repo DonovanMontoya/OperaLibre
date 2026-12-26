@@ -1,0 +1,457 @@
+/// The page in the frame: how it is laid out, which part of it is seen, and turning to another. The browser measures and
+/// scrolls; what follows from that is worked out here.
+namespace app
+
+fn Volume.full(x: Volume) -> bool { x.focus || !x.fits || x.phone }
+/// A page on each side: in a wide window, and on a phone that is held open like a book. Flat on its side the reader chooses.
+@inline(never)
+fn Volume.spread(x: Volume, a: App) -> bool { if !x.phone { return x.full() && a.shell.wide }; let f = a.phone.fold; f.axis == "vertical" && (f.splits() || (lies_flat(f) && x.two)) }
+@inline(never)
+fn lies_flat(f: Fold) -> bool { f.axis == "vertical" && !f.splits() && f.posture == "flat" }
+priv fn Volume.fixed(x: Volume, section: u64) -> bool { x.epub.sections[section].fixed }
+
+/// The look of the page: paper, ink and links.
+@inline(never)
+fn Volume.theme_now(x: Volume) -> str { if x.theme == "auto" { if x.dark { "night" } else { "paper" } } else { x.theme.clone() } }
+priv fn page_colors(theme: str) -> (str, str, str) { match theme { "sepia" => ("#f2e5c9", "#3b2b1d", "#7d3f26"), "night" => ("#171411", "#e7dcc8", "#d9b574"), _ => ("#fffdf7", "#241b15", "#7c2f2a") } }
+@inline(never)
+fn accent(theme: str, colors: u64) -> str {
+    let night = theme == "night"
+    match colors { 1 => if night { "#90c9ff" } else { "#004f87" }, 2 => if night { "#ffb5be" } else { "#902343" }, 3 => if night { "#ffffff" } else { "#242424" }, _ => page_colors(theme).2 }
+}
+
+const LETTERS: str = "body { color: var(--reader-ink) !important; background: var(--reader-page) !important; font-family: Georgia, 'Times New Roman', serif !important; line-height: 1.78 !important; padding: 0 5% !important; text-align: left !important; -webkit-hyphens: auto; hyphens: auto; }\n.x-ebookmaker-cover { background: transparent !important; }\np { margin-bottom: 1.15em !important; text-align: left !important; -webkit-hyphens: auto; hyphens: auto; }\n"
+const IOS_LETTERS: str = "p { orphans: 2 !important; widows: 2 !important; }\nh1, h2, h3 { line-height: 1.25 !important; font-weight: 600 !important; margin-block-start: 0 !important; break-after: avoid; }\n"
+const MORE_LETTERS: str = "p, li, blockquote, div { text-align: left !important; }\na { color: var(--reader-link) !important; text-decoration: underline !important; }\nimg { max-width: 100% !important; height: auto !important; }\nhtml { touch-action: none !important; overscroll-behavior: none !important; -webkit-text-size-adjust: 100% !important; text-size-adjust: 100% !important; }"
+
+/// Columns as wide as the page, side by side. With `turned` the lines run downward and there are no columns.
+priv fn Volume.columns(x: Volume, a: App, turned: bool) -> str {
+    let (w, h) = (rules.number(x.width), rules.number(x.height))
+    let two = !turned && x.spread(a)
+    let gap = if two { if rules.rest(x.width, 2.0) == 0.0 { 32.0 } else { 31.0 } } else { 0.0 }
+    let own = if turned { "height: ${h}px !important; padding: 0 ${rules.number(x.width * 0.05)}px !important;" } else { "" }
+    let wide = if turned { "auto" } else if two { "${rules.number(rules.most(1.0, (x.width - gap) / 2.0))}px" } else { "${w}px" }
+    "html { height: ${h}px !important; margin: 0 !important; padding: 0 !important; box-sizing: border-box !important; column-width: $wide !important; column-gap: ${rules.number(gap)}px !important; column-fill: auto !important; overflow: hidden !important; } body { margin: 0 !important; box-sizing: border-box !important; min-height: ${h}px !important; $own } img, svg { max-height: ${rules.number(rules.most(40.0, x.height - 16.0))}px !important; break-inside: avoid; }"
+}
+/// A page with a size of its own is only made to fit.
+priv fn Volume.fitted(x: Volume) -> str {
+    let (w, h) = (x.own_width, x.own_height)
+    let base = "html, body { margin: 0 !important; padding: 0 !important; overflow: hidden !important; touch-action: none; } html { width: 100%; height: 100%; } "
+    if w >= 1.0 && h >= 1.0 && w <= 65536.0 && h <= 65536.0 {
+        let scale = rules.least(x.width / w, x.height / h)
+        return "${base}body { width: ${rules.number(w)}px !important; height: ${rules.number(h)}px !important; transform-origin: top left !important; transform: translate(${rules.number((x.width - w * scale) / 2.0)}px, ${rules.number((x.height - h * scale) / 2.0)}px) scale(${rules.number(scale)}) !important; }"
+    }
+    "${base}body { width: 100%; height: 100%; } body > img:only-child, body > svg:only-child { display: block; width: 100% !important; height: 100% !important; object-fit: contain; }"
+}
+/// What the page wears, as details for the browser's side.
+@inline(never)
+priv fn Volume.clothes(x: Volume, a: App, section: u64) -> str {
+    let o = rules.Out.new()
+    o.open('{')
+    o.field_number("width", x.width); o.field_number("height", x.height)
+    if x.sized { o.key("sized"); o.flag(true) }
+    o.key("sheets"); o.open('{')
+    if x.fixed(section) { o.field("__operalibre-layout-style", x.fitted()) } else {
+        o.field("__operalibre-theme-style", glue3(LETTERS, if a.is_ios() { IOS_LETTERS } else { "" }, MORE_LETTERS)); o.field("__operalibre-layout-style", x.columns(a, x.vertical))
+    }
+    o.close('}')
+    if !x.fixed(section) {
+        let theme = x.theme_now()
+        let c = page_colors(theme)
+        o.key("root"); o.open('{'); o.field("--reader-page", c.0); o.field("--reader-ink", c.1); o.field("--reader-link", accent(theme, a.color_choice())); o.close('}')
+        o.field("letters", "${rules.number(x.scale)}%")
+    }
+    o.close('}')
+    let s = o.done()
+    s[1u64..s.len() - 1].clone()
+}
+/// All that decides how a page is laid out.
+@inline(never)
+priv fn Volume.look_key(x: Volume, a: App) -> str { "${x.theme_now()} ${a.color_choice()} ${rules.number(x.scale)} ${x.spread(a)} ${rules.number(x.width)} ${rules.number(x.height)}" }
+
+/// Sends a section's page to the frame.
+fn Volume.lay_out(mut x: Volume, a: App, mut p: dom.Page<Msg>, section: u64, html: str) {
+    x.laying = true
+    x.shown = .Some(section)
+    x.place = .None
+    x.vertical = false
+    x.dressed = x.look_key(a)
+    asks(mut p, "page", "\"html\":${quoted(html)},\"title\":${quoted(x.epub.sections[section].href)},${x.clothes(a, section)}", .Some(.Shown))
+}
+/// Lays the page that is there out anew and comes back to the same place.
+priv fn Volume.lay_again(mut x: Volume, a: App, mut p: dom.Page<Msg>, late: bool) {
+    let .Some(s) = x.shown else { return }
+    if x.laying { x.late = true; return }
+    x.laying = true
+    x.dressed = x.look_key(a)
+    // While following narration a resize may arrive just after we turn to a
+    // spoken word. Resolve it in the new columns before saving the page start.
+    if x.goal is .None {
+        if x.came.clone() is .Some(g) {
+            let following = g.spot == "@" && x.tale.follow && x.tale.has_map(a) && x.told_place() is .Some(_)
+            if late || following {
+                x.goal = .Some(g.clone())
+                if !g.back { x.anchor = .None }
+            }
+        }
+    }
+    if x.goal is .None {
+        let spot = x.anchor.clone() ?? (if x.place is .Some(l) { l.start_cfi.clone() } else { "" })
+        x.goal = .Some(Goal { section: s, spot, back: true })
+    }
+    asks(mut p, "dress", x.clothes(a, s), .Some(.Dressed))
+}
+
+/// Works out the pages from how wide all of them came out.
+priv fn Volume.measured(mut x: Volume, a: App, mut p: dom.Page<Msg>, json: str, fresh: bool) {
+    let .Some(s) = x.shown else { return }
+    let r = rules.Reader.new(json)
+    let (wide, writing, way, body, set, tree) = (0.0f64, "", "", "", false, "")
+    if r.object() { while r.key() is .Some(k) { match k { "wide" => wide = r.number(), "line" => x.line = r.number(), "writing" => writing = r.text(), "way" => way = r.text(), "bodyWay" => body = r.text(), "set" => set = r.maybe_flag() ?? false, "tree" => tree = r.raw(), _ => r.skip() } } }
+    if fresh {
+        x.tree = epub.read_shown(tree)
+        x.texts = [i.to_u32() for i in 0..x.tree.nodes.len() if i > 0 && x.tree.nodes[i].name.len() == 0]
+        x.new_page()
+    }
+    let fixed = x.fixed(s)
+    let vertical = !fixed && writing.starts_with("vertical")
+    // Which way the pages follow each other belongs to the page as a whole, also when only its text or the book says it.
+    let turn_round = !fixed && !vertical && !set && (x.epub.backwards || body == "rtl")
+    if (fresh && (vertical || turn_round)) || x.late {
+        x.late = false
+        x.vertical = vertical
+        x.dressed = x.look_key(a)
+        asks(mut p, "dress", "${if turn_round { "\"way\":\"rtl\"," } else { "" }}${x.clothes(a, s)}", .Some(.Dressed))
+        return
+    }
+    x.backwards = !fixed && (if vertical { writing == "vertical-rl" } else { way == "rtl" })
+    let gap = if !fixed && !vertical && x.spread(a) { if rules.rest(x.width, 2.0) == 0.0 { 32.0 } else { 31.0 } } else { 0.0 }
+    // Lines that run downward flow on across the edge, so the last one is shown again at the beginning of the next page.
+    let again = if vertical { rules.least(std.f64.floor(x.width / 3.0), std.f64.ceil(x.line)) } else { 0.0 }
+    x.stride = rules.most(1.0, x.width + gap - again)
+    let all = if fixed { x.width } else { rules.most(x.width, wide) }
+    x.pages = rules.least(100000.0, rules.most(1.0, std.f64.ceil((all - x.width - 1.0) / x.stride) + 1.0)).to_u64()
+    x.laying = false
+    x.new_columns()
+    asks(mut p, "show", "\"wide\":${rules.number((x.pages - 1).to_f64() * x.stride + x.width)},\"height\":${rules.number(x.height)}", .None)
+    if x.goal is .None { x.goal = .Some(Goal { section: s }) }
+}
+
+/// Turns to where it should be within the page that is laid out.
+fn Volume.land(mut x: Volume, mut p: dom.Page<Msg>) {
+    let .Some(g) = x.goal else { return }
+    x.came = .Some(g.clone())
+    if g.spot.len() == 0 { x.stand(mut p, 0); return }
+    if g.spot == "$" { x.stand(mut p, x.pages - 1); return }
+    let found: Option<(u64, u64)> = if g.spot == "@" { x.told_place() } else if g.spot.starts_with("#") { let n = x.tree.with_id(rules.decoded(g.spot[1u64..g.spot.len()].clone())); if n > 0 { .Some((n, 0)) } else { .None } } else { x.tree.find_cfi(g.spot) }
+    if found is .Some(f) { asks(mut p, "where", "\"node\":${f.0},\"at\":${f.1}", .Some(.Where)) } else { x.stand(mut p, 0) }
+}
+priv fn Volume.mirrored(x: Volume, k: u64) -> u64 { if x.backwards { x.pages - 1 - std.num.min(k, x.pages - 1) } else { k } }
+/// Shows a page and asks what is on it.
+@inline(never)
+priv fn Volume.stand(mut x: Volume, mut p: dom.Page<Msg>, k: u64) {
+    x.page = std.num.min(k, x.pages - 1)
+    let at = x.mirrored(x.page)
+    let from = at.to_f64() * x.stride
+    let to = from + (if at == x.pages - 1 { x.width } else { rules.least(x.stride, x.width) })
+    asks(mut p, "show", "\"left\":${rules.number(from)},\"from\":${rules.number(from)},\"to\":${rules.number(to)},\"back\":${yes_no(x.backwards)}", .Some(.Seen))
+}
+
+/// The page stands, and this is on it.
+priv fn Volume.seen(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, said: str) {
+    let .Some(s) = x.shown else { return }
+    let back = if x.goal is .Some(g) { g.back } else { false }
+    x.goal = .None
+    let base = x.epub.sections[s].base.clone()
+    let n = [rules.to_number(w).to_u64() for w in rules.pieces(said, ' ') if w.len() > 0]
+    for i in n { if i >= 1000000000 { return } }
+    let (start, end, from, to) = ((0u64, 0u64), (0u64, 0u64), "", "")
+    if n.len() == 4 && n[0] < x.tree.nodes.len() && n[2] < x.tree.nodes.len() { start = (n[0], n[1]); end = (n[2], n[3]); from = x.tree.cfi(base, n[0], .Some(n[1])); to = x.tree.cfi(base, n[2], .Some(n[3])) } else {
+        // Nothing but a picture, or not even that.
+        let k = if n.len() == 1 && n[0] < x.tree.nodes.len() { n[0] } else { x.tree.body() }
+        start = (k, 0); end = (k, 0); from = x.tree.cfi(base, k, .None); to = from.clone()
+    }
+    let (page, pages, all) = (x.page.to_f64(), x.pages.to_f64(), rules.most(1.0, x.epub.sections.len().to_f64()))
+    x.place = .Some(Spot {
+        section: s, start, end, start_cfi: from.clone(), end_cfi: to.clone(), page: x.page + 1, pages: x.pages
+        share: rules.between(0.0, (s.to_f64() + (page + 1.0) / pages - 1.0 / pages) / all, 1.0)
+        at_start: x.page == 0 && x.epub.beside(s.to_i64(), -1) is .None, at_end: x.page + 1 == x.pages && x.epub.beside(s.to_i64(), 1) is .None
+    })
+    x.ready = true
+    x.slow = false
+    if x.flipping { x.flipping = false; let _ = phone_do(mut p, "placed", "", .None) }
+    // The next chapter is there before the last page of this one is turned.
+    if x.streams && !a.env.saves { if x.epub.beside(s.to_i64(), 1) is .Some(n) { if x.epub.sections[n].kind.starts_with("image/") == false { let _ = x.want(mut p, x.epub.sections[n].path.clone()) } } }
+    let shown = if x.anchor is .Some(c) { rules.on_page(epub.compare_cfi(c, from), epub.compare_cfi(c, to)) } else { false }
+    let next = rules.place_after_page(x.anchor, .Some(from), .Some(to), shown, back || a.now < x.restoring)
+    if next.1 { x.restoring = 0.0 }
+    x.anchor = next.0
+    if x.anchor is .Some(c) { let k = x.location_key(a); a.keep(mut p, k, c) }
+    if x.turns != 0 { let by = x.turns; x.turns = if by > 0 { by - 1 } else { by + 1 }; x.step(mut a, mut p, by > 0) }
+}
+
+/// Opening it, resizing it or changing its letters: until the page is back where it was, no other page counts as a place
+/// somebody went to. Not for ever, though.
+fn Volume.begin_restore(mut x: Volume, a: App) { x.restoring = a.now + 5000.0 }
+
+@inline(never)
+fn Volume.go_to(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, move g: Goal) { x.goal = .Some(move g); x.go_on(mut a, mut p) }
+
+/// Somebody turns pages themselves: the narrator does not turn them back, and where they stop is the place to remember.
+@inline(never)
+fn Volume.by_own_hand(mut x: Volume, mut a: App, mut p: dom.Page<Msg>) { if x.tale.has_map(a) { x.set_follow(mut a, mut p, false) }; x.by_hand = true; x.restoring = 0.0 }
+
+@inline(never)
+fn Volume.turn(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, ahead: bool) {
+    if x.shown is .None { return }
+    x.by_own_hand(mut a, mut p)
+    if x.phone && x.turns_as_paper(a, mut p, ahead) { return }
+    if x.goal is .Some || x.laying { x.turns += if ahead { 1 } else { -1 }; return }
+    x.step(mut a, mut p, ahead)
+}
+@inline(never)
+fn Volume.step(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, ahead: bool) {
+    let .Some(s) = x.shown else { return }
+    x.came = .None
+    if ahead && x.page + 1 < x.pages { x.stand(mut p, x.page + 1); return }
+    if !ahead && x.page > 0 { x.stand(mut p, x.page - 1); return }
+    if x.epub.beside(s.to_i64(), if ahead { 1 } else { -1 }) is .Some(n) { x.go_to(mut a, mut p, Goal { section: n, spot: if ahead { "" } else { "$" } }) }
+}
+
+/// Goes to a chapter of the contents.
+priv fn Volume.go_to_line(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, i: u64) {
+    if i >= x.epub.lines.len() { return }
+    let href = x.epub.lines[i].href.clone()
+    x.asked_link = href.clone()
+    x.leaf = .None
+    if href.len() == 0 { return }
+    x.by_own_hand(mut a, mut p)
+    x.anchor = .None
+    x.follow_link(mut a, mut p, href)
+}
+fn Volume.follow_link(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, href: str) {
+    let hash = rules.find_text(href, "#", 0) ?? href.len()
+    if x.epub.section_of(href) is .Some(s) { x.go_to(mut a, mut p, Goal { section: s, spot: if hash + 1 < href.len() { href[hash..href.len()].clone() } else { "" } }) }
+}
+
+/// Where the book opens: where it was left, or where the listener is when they chose that. False while that is not known.
+fn Volume.choose_start(mut x: Volume, mut a: App, mut p: dom.Page<Msg>) -> bool {
+    let kept = if x.anchor is .Some { x.anchor.clone() } else { a.stored(x.location_key(a)) }
+    let start = if kept is .Some(s) { if s.len() > 0 { kept.clone() } else { Option<str>.None } } else { Option<str>.None }
+    if x.listening && !(x.tale.follow && x.tale.has_map(a)) && !x.by_hand {
+        if x.contents < 3 { return false }
+        let title = a.listening_chapter()
+        let (known, to) = x.chapter_place(mut p, title)
+        if !known { return false }
+        if to is .Some(t) { if start is .Some(s) { if epub.compare_cfi(t, s) == Option<i64>.Some(1) {
+            let k = x.return_key(a)
+            a.keep(mut p, k, s)
+            x.back_to = .Some(s.clone())
+            x.notice = "Opened at ${title ?? ""}."
+            start = .Some(t)
+        } } }
+    }
+    x.first = false
+    x.anchor = start.clone()
+    let at = if start is .Some(s) { if epub.read_cfi(s) is .Some(c) { c.section() } else { x.epub.section_of(s) } } else { Option<u64>.None }
+    if at is .Some(i) { if i < x.epub.sections.len() { x.begin_restore(a); x.goal = .Some(Goal { section: i, spot: start ?? "", back: true }); return true } }
+    // A place that is no more, since the file was replaced, must not keep the book shut.
+    x.anchor = .None
+    if x.epub.beginning() is .Some(i) { x.goal = .Some(Goal { section: i }) }
+    true
+}
+
+/// The chapter of the contents with that name, when there is just one, as a place. The first says whether that is known yet.
+fn Volume.chapter_place(mut x: Volume, mut p: dom.Page<Msg>, title: Option<str>) -> (bool, Option<str>) {
+    let .Some(t) = title else { return (true, .None) }
+    if t.len() == 0 { return (true, .None) }
+    let (want, href) = (rules.read_label(t), "")
+    for l in x.epub.lines { if l.href.len() > 0 && l.href != href && rules.label_score(want, rules.read_label(l.label)) >= rules.LABEL_MATCH { if href.len() > 0 { return (true, .None) }; href = l.href.clone() } }
+    if href.len() == 0 { return (true, .None) }
+    let .Some(s) = x.epub.section_of(href) else { return (true, .None) }
+    let base = x.epub.sections[s].base.clone()
+    let hash = rules.find_text(href, "#", 0) ?? href.len()
+    if hash + 1 >= href.len() { return (true, .Some("epubcfi($base!/4/2)")) }
+    let i = x.want(mut p, x.epub.sections[s].path.clone()).to_u64()
+    if x.files[i].hold == Hold.Asked { return (false, .None) }
+    let t = epub.read_tree(x.files[i].text, true)
+    let n = t.with_id(rules.decoded(href[hash + 1..href.len()].clone()))
+    (true, if n > 0 { .Some(t.cfi(base, n, .None)) } else { .None })
+}
+
+/// Where the listener is in this book.
+@inline(never)
+fn App.listening_chapter(a: App) -> Option<str> {
+    let .Some(i) = a.selected_at() else { return .None }
+    let b = a.library.books[i]
+    if a.viewing_playing() { if a.clock() is .Some(c) { if c.chapter is .Some(k) { return .Some(b.chapters[k].title.clone()) } }; return .None }
+    let at = if b.progress is .Some(g) { g.book_position_seconds } else { 0.0 }
+    if rules.chapter_at(rules.chapter_segments(b.chapters, b.duration_seconds ?? b.length_of_tracks()), at) is .Some(s) { .Some(b.chapters[s.at].title.clone()) } else { .None }
+}
+
+/// From the listener's place in the contents to the page, or back to where they were before.
+priv fn Volume.move_to(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, to: str, returning: bool) {
+    let .Some(was) = x.anchor.clone() else { return }
+    if x.goal is .Some { return }
+    let at = if epub.read_cfi(to) is .Some(c) { c.section() ?? x.epub.sections.len() } else { x.epub.sections.len() }
+    if at >= x.epub.sections.len() { x.notice = "That place could not be opened. Your reading place is saved."; return }
+    if !returning { let k = x.return_key(a); a.keep(mut p, k, was); x.back_to = .Some(was) }
+    x.set_follow(mut a, mut p, false)
+    x.by_hand = true
+    x.anchor = .Some(to.clone())
+    x.begin_restore(a)
+    x.notice = if returning { "" } else { "Moved to ${a.listening_chapter() ?? "null"}." }
+    x.offers = !returning && !x.listening
+    x.go_to(mut a, mut p, Goal { section: at, spot: to.clone(), back: true })
+}
+fn Volume.can_catch_up(x: Volume) -> bool { if x.ahead is .Some(t) { if x.anchor is .Some(s) { return x.ready && epub.compare_cfi(t, s) == Option<i64>.Some(1) } }; false }
+
+/// What follows from the window, the choices and the page.
+fn Volume.settle_look(mut x: Volume, mut a: App, mut p: dom.Page<Msg>) {
+    if x.url.len() == 0 || !x.told { return }
+    // Not before it has begun, or it would begin after its end.
+    if x.error.len() > 0 && x.frame != 0 && x.width > 0.0 { p.stop(x.frame); x.frame = 0; x.shown = .None; x.goal = .None }
+    let closed = a.phone.fold.posture == "closed"
+    let bucket = rules.font_bucket(closed, x.landscape)
+    if bucket != x.bucket {
+        x.bucket = bucket
+        let kept: Option<str> = .None
+        for k in rules.font_keys(closed, x.landscape) { if kept is .None { kept = a.stored(k) } }
+        x.scale = rules.font_scale(kept)
+    }
+    a.keep(mut p, "operalibre.readerFontScale.${x.bucket}", rules.number(x.scale))
+    a.keep(mut p, THEME_KEY, x.theme)
+    if x.full() != x.still { x.still = x.full(); asks(mut p, "still", "\"on\":${yes_no(x.still)}", .None) }
+    let keys = x.full() || x.leaf != OverPage.None
+    if keys && x.escape == 0 { x.escape = p.watch("window", "{\"event\":\"keydown=Escape\"}", .Reader(.Escape)) }
+    if !keys && x.escape != 0 { p.stop(x.escape); x.escape = 0 }
+    if x.leaf != x.leaf_shown { x.leaf_shown = x.leaf; if x.leaf == OverPage.Contents { asks(mut p, "middle", "\"on\":\".epub-sheet\",\"to\":\".epub-toc button.current\",\"always\":true", .None) } }
+    x.find_line()
+    let line = "${x.line_now() ?? 0} ${x.full()}"
+    if line != x.line_seen && x.line_now() is .Some { x.line_seen = line; if !x.full() { asks(mut p, "middle", "\"on\":\".epub-rail\",\"to\":\".epub-toc button.current\"", .None) } }
+    if x.shown is .Some && !x.laying && x.dressed != x.look_key(a) { x.begin_restore(a); x.lay_again(a, mut p, false) }
+    // Whether the listener is further on than the page.
+    if x.ready && x.contents >= 3 {
+        let title = a.listening_chapter()
+        if title != x.chapter || x.chapter_waits { x.chapter = title.clone(); let (known, to) = x.chapter_place(mut p, title); x.chapter_waits = !known; x.ahead = to }
+    }
+}
+
+/// The line of the contents that the page belongs to: the last one that leads to its file.
+@inline(never)
+fn Volume.line_now(x: Volume) -> Option<u64> {
+    let .Some(l) = x.place else { return .None }
+    if l.section != x.line_of.section || x.line_of.of != x.epub.lines.len() { return .None }
+    x.line_of.line
+}
+priv fn Volume.find_line(mut x: Volume) {
+    let .Some(l) = x.place else { return }
+    if l.section == x.line_of.section && x.line_of.of == x.epub.lines.len() { return }
+    let href = x.epub.sections[l.section].href.clone()
+    let hit: Option<u64> = .None
+    for i in 0..x.epub.lines.len() { if rules.same_page(href, x.epub.lines[i].href) { hit = .Some(i) } }
+    x.line_of = LineOf { section: l.section, line: hit, of: x.epub.lines.len() }
+}
+
+/// What comes from the page and its buttons. False for what is about the narration.
+fn Volume.at_page(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, m: ReaderMsg, h: dom.Heard) -> bool {
+    match m {
+        .Page => x.told_by_page(mut a, mut p, h)
+        .Shown => { if h.status != 1 { x.laying = false; x.fail_with("EPUB iframe document lost after load"); return true }; x.measured(a, mut p, h.text, true); if x.laying { a.still = true } else { a.still = true; x.go_on(mut a, mut p) } }
+        .Dressed => { a.still = true; x.measured(a, mut p, h.text, false); if !x.laying { x.go_on(mut a, mut p) } }
+        .Where => {
+            a.still = true
+            let left = rules.to_number(rules.pieces(h.text, ' ')[0])
+            if h.status != 1 || !(left >= -1.0) { x.stand(mut p, 0); return true }
+            x.stand(mut p, x.mirrored(rules.least(100000.0, std.f64.floor((left + 1.0) / x.stride)).to_u64()))
+        }
+        .Seen => x.seen(mut a, mut p, h.text)
+        .Turn(ahead) => x.turn(mut a, mut p, ahead)
+        .Key => x.turn(mut a, mut p, h.text == "ArrowRight" || h.text == "PageDown")
+        .Go(i) => x.go_to_line(mut a, mut p, i.to_u64())
+        .Contents => x.leaf = .Contents
+        .Look => x.leaf = if x.leaf == OverPage.Look && !x.full() { OverPage.None } else { OverPage.Look }
+        .CloseSheet => x.leaf = .None
+        .Focus => { x.leaf = .None; x.focus = true }
+        .Escape => if x.leaf != OverPage.None { x.leaf = .None } else { x.focus = false }
+        .Theme(i) => x.theme = THEMES[i.to_u64()].clone()
+        .Size(up) => x.scale = if up { rules.least(300.0, x.scale + 10.0) } else { rules.most(50.0, x.scale - 10.0) }
+        .Down => x.finger = .Some((h.x, h.y, a.now))
+        .Cancel => x.finger = .None
+        .Up => { let .Some(f) = x.finger else { return true }; x.finger = .None; x.lifted(mut a, mut p, h.x - f.0, h.y - f.1, a.now - f.2, h.x, h.y) }
+        .Under => {
+            let n = [rules.to_number(w) for w in rules.pieces(h.text, ' ') if w.len() > 0]
+            // The first two are where on the stage it was, when that had to be found out. Beside the page means at its edge.
+            if n.len() == 2 || n.len() == 5 { let e = rules.edge_turn(rules.between(0.0, n[0], n[1]), n[1]); if e != rules.PageGesture.None { x.turn(mut a, mut p, e == rules.PageGesture.Next); return true } }
+            let k = if n.len() >= 3 { n.len() - 3 } else { 0u64 }
+            if n.len() >= 3 && n[k + 2] == 1.0 { if x.tell_from(mut a, mut p, n[k].to_u64(), n[k + 1].to_u64()) { return true } }
+            if x.full() { x.hidden = !x.hidden }
+        }
+        .Opening => x.prefer(mut a, mut p, h.text == "listening")
+        .Prefer(yes) => if yes { x.prefer(mut a, mut p, true) } else { x.offers = false }
+        .CatchUp => if x.ahead.clone() is .Some(t) { x.move_to(mut a, mut p, t, false) }
+        .Return => if x.back_to.clone() is .Some(t) { x.move_to(mut a, mut p, t, true) }
+        .Listen => if a.selected_at() is .Some(i) { a.at_player(mut p, .Play(i.to_u32()), h) }
+        _ => return false
+    }
+    true
+}
+/// A finger came down over the page, went that way and is up again.
+@inline(never)
+fn Volume.lifted(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, across: f64, down: f64, ms: f64, at: f64, high: f64) {
+    match rules.page_gesture(across, down, ms) { .Next => x.turn(mut a, mut p, true), .Prev => x.turn(mut a, mut p, false), .Tap => asks(mut p, "under", "\"on\":\".epub-tapzones\",\"x\":${rules.number(at)},\"y\":${rules.number(high)}", .Some(.Under)), .None => () }
+}
+priv fn Volume.prefer(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, on: bool) { x.listening = on; x.offers = false; let k = "operalibre.reader.${a.reader_scope()}.opening"; a.keep(mut p, k, if on { "listening" } else { "reading" }) }
+
+priv fn Volume.told_by_page(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    let r = rules.Reader.new(h.text)
+    if h.status != 2 || !r.list() || !r.more() { return }
+    let what = r.text()
+    let n: Vec<f64> = []
+    let link = ""
+    while r.more() { if r.kind() == "text" { link = r.text() } else { n.push(r.number()) } }
+    while n.len() < 6 { n.push(0.0) }
+    match what {
+        "size" => {
+            let (w, high) = (std.f64.floor(n[0]), std.f64.floor(n[1]))
+            if !(w >= 1.0 && high >= 1.0) { return }
+            if x.shown is .Some { x.sized = true }
+            x.width = w; x.height = high
+            if x.shown is .None { x.go_on(mut a, mut p) }
+        }
+        "late" => if x.moves && !x.laying { a.still = true; x.lay_again(a, mut p, true) } else if x.laying { x.late = x.moves }
+        "key" => x.turn(mut a, mut p, link == "ArrowRight" || link == "PageDown")
+        "mark" => x.tell_again(mut a, mut p)
+        "click" => {
+            if link.len() > 0 { x.tapped_link(mut a, mut p, link); return }
+            // The same tap may come as a click once more.
+            if n[2] == 0.0 && a.now - x.tapped >= 700.0 { x.tap(mut a, mut p, n[0], n[1]) }
+        }
+        "lift" => match rules.page_gesture(n[3], n[4], n[5]) {
+            .Tap => if n[2] == 0.0 { x.tapped = a.now; x.tap(mut a, mut p, n[0], n[1]) }
+            .Next => x.turn(mut a, mut p, true)
+            .Prev => x.turn(mut a, mut p, false)
+            .None => ()
+        }
+        _ => ()
+    }
+}
+/// A tap on the page itself: its margins turn it when it fills the window, words are read from there.
+priv fn Volume.tap(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, at: f64, down: f64) {
+    if x.full() {
+        let e = rules.edge_turn(rules.between(0.0, at - x.mirrored(x.page).to_f64() * x.stride, x.width), x.width)
+        if e != rules.PageGesture.None { x.turn(mut a, mut p, e == rules.PageGesture.Next); return }
+    }
+    if x.full() || x.tale.has_map(a) { asks(mut p, "under", "\"x\":${rules.number(at)},\"y\":${rules.number(down)}", .Some(.Under)) }
+}
+/// A link in the book leads to another place in it, and nowhere else.
+priv fn Volume.tapped_link(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, link: str) {
+    let .Some(s) = x.shown else { return }
+    if x.laying || x.goal is .Some { return }
+    if link.starts_with("#") { x.go_to(mut a, mut p, Goal { section: s, spot: link.clone() }); return }
+    let colon = rules.find_text(link, ":", 0) ?? link.len()
+    let slash = rules.find_text(link, "/", 0) ?? link.len()
+    if colon < slash || link.starts_with("//") || link.starts_with("\\\\") { return }
+    let hash = rules.find_text(link, "#", 0) ?? link.len()
+    x.follow_link(mut a, mut p, "${epub.resolve(epub.folder_of(x.epub.sections[s].path), link)}${link[hash..link.len()]}")
+}

@@ -1,0 +1,229 @@
+/// Reads a program as Blood's linker leaves it with `--emit-relocs`: every number in the code that stands for a function,
+/// an address or the like is listed, so that code can move without anything in it being understood.
+namespace split
+
+pub struct Unfit { why: str }
+
+/// Where something is in the file.
+@derive(Copy)
+struct Span { from: u64 = 0, end: u64 = 0 }
+fn Span.len(s: Span) -> u64 { s.end - s.from }
+
+@derive(Copy)
+struct Segment { address: u64, from: u64, size: u64 }
+struct Export { name: str, kind: u8, index: u64 }
+
+/// A function or a piece of data with a name. `index` is the function, or for data its segment.
+struct Symbol { kind: u8, name: str = "", index: u64 = 0, offset: u64 = 0, size: u64 = 0, here: bool = true }
+
+/// A number at `at` that stands for something else.
+@derive(Copy)
+struct Ref { kind: u8, at: u64, symbol: u64 }
+
+struct Program {
+    bytes: Vec<u8>
+    types: Vec<Span> = []
+    /// The type of each function, and where its body is.
+    functions: Vec<u64> = []
+    bodies: Vec<Span> = []
+    /// What a number in the function table leads to: a function's number plus one, 0 for nothing.
+    table: Vec<u64> = []
+    globals: Vec<Span> = []
+    memory: Span = Span {}
+    exports: Vec<Export> = []
+    data: Vec<Segment> = []
+    symbols: Vec<Symbol> = []
+    refs: Vec<Ref> = []
+    /// The same for data that says where other data is.
+    pointers: Vec<Ref> = []
+    /// For each function the first that is just like it, which stands for both.
+    same: Vec<u64> = []
+}
+
+const FUNCTION: u8 = 0
+const TABLE_SLOT: u8 = 1
+const ADDRESS: u8 = 3
+const SIGNED_ADDRESS: u8 = 4
+const TYPE: u8 = 6
+const GLOBAL: u8 = 7
+const TABLE: u8 = 20
+
+fn number(b: [u8], mut at: u64) -> u64 {
+    let (out, shift) = (0u64, 0u64)
+    while true {
+        let c = b[at]
+        at += 1
+        out = out | ((c & 127).to_u64() << shift)
+        shift += 7
+        if c < 128 { break }
+    }
+    out
+}
+
+/// A number that may be negative, as i32.const has it.
+fn signed(b: [u8], mut at: u64) -> i64 {
+    let (from, raw) = (at, number(b, mut at))
+    let bits = (at - from) * 7
+    if b[at - 1] & 64 != 0 { raw.to_i64() - (1i64 << bits.to_i64()) } else { raw.to_i64() }
+}
+
+fn put(mut out: Vec<u8>, n: u64) {
+    let left = n
+    while left >= 128 { out.push((left & 127).to_u8() | 128); left = left >> 7 }
+    out.push(left.to_u8())
+}
+
+fn put_signed(mut out: Vec<u8>, n: i64) {
+    let left = n
+    while left < -64 || left > 63 { out.push((left & 127).to_u8() | 128); left = left >> 7 }
+    out.push((left & 127).to_u8())
+}
+
+fn put_all(mut out: Vec<u8>, b: [u8]) { for x in b { out.push(x) } }
+fn put_text(mut out: Vec<u8>, t: str) { put(mut out, t.len()); put_all(mut out, std.bytes.of_str(t)) }
+
+priv fn text(b: [u8], mut at: u64) -> str { let n = number(b, mut at); at += n; std.text.from_utf8_lossy(b[at - n..at]) }
+
+/// The end of a constant that a global or a segment begins with.
+priv fn past_constant(b: [u8], mut at: u64) fails { Unfit } {
+    if b[at] != 0x41 { fail Unfit { why: "a start value is not a plain number" } }
+    at += 1
+    let _ = signed(b, mut at)
+    if b[at] != 0x0b { fail Unfit { why: "a start value is not a plain number" } }
+    at += 1
+}
+
+pub fn read_program(move bytes: Vec<u8>) -> Program fails { Unfit } {
+    let p = Program { bytes: move bytes }
+    let b = p.bytes.clone()
+    if b.len() < 8 || b[0] != 0 || b[1] != 'a' { fail Unfit { why: "this is no WebAssembly program" } }
+    let (at, code, data) = (8u64, 0u64, 0u64)
+    while at < b.len() {
+        let kind = b[at]
+        at += 1
+        let size = number(b, mut at)
+        let end = at + size
+        match kind {
+            0 => match text(b, mut at) {
+                "linking" => p.read_symbols(b, at, end)?
+                "reloc.CODE" => p.read_refs(b, at, code)?
+                "reloc.DATA" => p.read_refs(b, at, data)?
+                _ => ()
+            }
+            1 => for _ in 0..number(b, mut at) {
+                let from = at
+                at += 1
+                for _ in 0..2u64 { let n = number(b, mut at); at += n }
+                p.types.push(Span { from, end: at })
+            }
+            2 => fail Unfit { why: "the program needs something from outside" }
+            3 => for _ in 0..number(b, mut at) { p.functions.push(number(b, mut at)) }
+            5 => p.memory = Span { from: at, end }
+            6 => for _ in 0..number(b, mut at) { let from = at; at += 2; past_constant(b, mut at)?; p.globals.push(Span { from, end: at }) }
+            7 => for _ in 0..number(b, mut at) { let name = text(b, mut at); let kind = b[at]; at += 1; p.exports.push(Export { name, kind, index: number(b, mut at) }) }
+            9 => for _ in 0..number(b, mut at) {
+                if number(b, mut at) != 0 { fail Unfit { why: "the function table is filled in an unknown way" } }
+                let start = at + 1
+                past_constant(b, mut at)?
+                let slot = signed(b, mut start).to_u64()
+                for k in 0..number(b, mut at) { while p.table.len() <= slot + k { p.table.push(0) }; p.table[slot + k] = number(b, mut at) + 1 }
+            }
+            10 => { code = at; for _ in 0..number(b, mut at) { let n = number(b, mut at); p.bodies.push(Span { from: at, end: at + n }); at += n } }
+            11 => { data = at; for _ in 0..number(b, mut at) {
+                if number(b, mut at) != 0 { fail Unfit { why: "data is laid out in an unknown way" } }
+                let start = at + 1
+                past_constant(b, mut at)?
+                let address = signed(b, mut start).to_u64()
+                let size = number(b, mut at)
+                p.data.push(Segment { address, from: at, size })
+                at += size
+            } }
+            _ => ()
+        }
+        at = end
+    }
+    if p.symbols.len() == 0 || p.refs.len() == 0 { fail Unfit { why: "the program was linked without --emit-relocs" } }
+    p.find_same()
+    p
+}
+
+/// Blood writes a function for every type, and many of them do the same. Two are alike when they are of one type and
+/// differ in nothing, or only in calling others that are alike; so this is done until no more are found.
+priv fn Program.find_same(mut p: Program) {
+    let n = p.functions.len()
+    p.same = [f for f in 0..n]
+    let again = true
+    while again {
+        again = false
+        let known: Map<str, u64> = Map.new()
+        let next = 0u64
+        for f in 0..n {
+            let body = p.bodies[f]
+            let (text, done): (Vec<u8>, u64) = ([], body.from)
+            put(mut text, p.functions[f])
+            while next < p.refs.len() && p.refs[next].at < body.from { next += 1 }
+            while next < p.refs.len() && p.refs[next].at < body.end {
+                let r = p.refs[next]
+                next += 1
+                if r.kind != FUNCTION { continue }
+                let at = r.at
+                put_all(mut text, p.bytes[done..at])
+                put(mut text, p.same[number(p.bytes, mut at)])
+                done = at
+            }
+            if p.same[f] != f { continue }
+            put_all(mut text, p.bytes[done..body.end])
+            let key = ""
+            for x in std.crypto.sha256(text) { key.push("$x ") }
+            if known.get_cloned(key) is .Some(k) { p.same[f] = k; again = true } else { known.insert(key, f) }
+        }
+        // What stood for others may stand for nobody itself any more.
+        for f in 0..n { let k = p.same[f]; while p.same[k] != k { k = p.same[k] }; p.same[f] = k }
+    }
+}
+
+priv fn Program.read_symbols(mut p: Program, b: [u8], from: u64, end: u64) fails { Unfit } {
+    let at = from
+    let _ = number(b, mut at)
+    while at < end {
+        let kind = b[at]
+        at += 1
+        let size = number(b, mut at)
+        let next = at + size
+        if kind == 8 { for _ in 0..number(b, mut at) {
+            let what = b[at]
+            at += 1
+            let flags = number(b, mut at)
+            let here = flags & 0x10 == 0
+            match what {
+                1 => {
+                    let s = Symbol { kind: what, name: text(b, mut at), here }
+                    if here { s.index = number(b, mut at); s.offset = number(b, mut at); s.size = number(b, mut at) }
+                    p.symbols.push(s)
+                }
+                3 => p.symbols.push(Symbol { kind: what, index: number(b, mut at) })
+                _ => { let index = number(b, mut at); p.symbols.push(Symbol { kind: what, index, here, name: if here || flags & 0x40 != 0 { text(b, mut at) } else { "" } }) }
+            }
+        } }
+        at = next
+    }
+}
+
+/// `within` is where the section begins that they count from.
+priv fn Program.read_refs(mut p: Program, b: [u8], from: u64, within: u64) fails { Unfit } {
+    let at = from
+    let _ = number(b, mut at)
+    for _ in 0..number(b, mut at) {
+        let kind = b[at]
+        at += 1
+        let place = within + number(b, mut at)
+        let symbol = number(b, mut at)
+        match kind {
+            0 | 1 | 6 | 7 | 20 => p.refs.push(Ref { kind, at: place, symbol })
+            3 | 4 => { let _ = signed(b, mut at); p.refs.push(Ref { kind, at: place, symbol }) }
+            // Data that would name a function is of kind 2, and nothing here has it.
+            5 | 23 => { let _ = signed(b, mut at); p.pointers.push(Ref { kind, at: place, symbol }) }
+            _ => fail Unfit { why: "there is a reference of the unknown kind $kind" }
+        }
+    }
+}

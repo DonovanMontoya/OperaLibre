@@ -1,0 +1,106 @@
+/// The parts of the program that load when they are needed, or when nothing else is going on. A message for a part that is
+/// not here waits for it, and whoever draws or settles something of a part first asks whether it is here. The functions a
+/// part is entered by are in `parts.txt`; what only they need moves to it when the app is built.
+namespace app
+
+@derive(Copy, Eq)
+enum Part { Soon, Door, Menus, Story, Rooms, Office, Extras, Games, Reader, Phone, Present, Jelly }
+fn Part.name(x: Part) -> str { match x { .Soon => "soon", .Door => "door", .Menus => "menus", .Story => "story", .Rooms => "rooms", .Office => "office", .Extras => "extras", .Games => "games", .Reader => "reader", .Phone => "phone", .Present => "present", .Jelly => "jelly" } }
+/// The parts it calls, which have to be there too, as the browser is told.
+priv fn Part.needs(x: Part) -> str { match x { .Soon | .Door => "[]", .Menus => "[\"soon\"]", .Office => "[\"soon\",\"shared\",\"rooms\"]", .Jelly => "[\"soon\",\"shared\",\"phone\"]", _ => "[\"soon\",\"shared\"]" } }
+
+struct Held { part: Part, message: Msg, heard: dom.Heard }
+struct Parts {
+    here: Vec<Part> = []
+    /// Nothing is asked for twice by itself, only when somebody wants it.
+    asked: Vec<Part> = []
+    held: Vec<Held> = []
+    /// Could not be had when it was last asked for.
+    lost: Vec<Part> = []
+    /// What the server said about Audible before the page about it was here.
+    audible: Option<dom.Heard> = .None
+    /// What the player has to hear of when it comes: that there are books, and whether the server named them.
+    books: Option<bool> = .None
+    listed: bool = false
+    /// The first screen has been drawn.
+    shown: bool = false
+}
+
+fn App.has(a: App, x: Part) -> bool { a.parts.here.contains(x) }
+
+/// Fetches it now, or with `idle` once the browser has nothing better to do.
+fn App.fetch_part(mut a: App, mut p: dom.Page<Msg>, x: Part, idle: bool) {
+    if a.has(x) || (idle && a.parts.asked.contains(x)) { return }
+    // All but the pages before the library need what comes first, and are of no use without it.
+    let after = x != Part.Soon && x != Part.Door
+    if after { a.fetch_part(mut p, .Soon, idle) }
+    if !a.parts.asked.contains(x) { a.parts.asked.push(x) }
+    a.parts.lost = [y for y in a.parts.lost if y != x]
+    let _ = p.ask("part", "{\"name\":${quoted(x.name())},\"after\":${x.needs()},\"idle\":${yes_no(idle)}}", .Some(.Part(x)))
+}
+
+/// The pointer is on something that opens a part, so it is fetched before the click. A phone app has all parts with it, and
+/// loads them as soon as it has time.
+fn App.ahead(a: App, mut v: dom.View<Msg>, x: Part) { if !a.env.is_native() { v.on("pointerenter", .Want(x)) } }
+
+/// Which part a message is for.
+fn part_of(m: Msg) -> Option<Part> {
+    match m {
+        .Story(_) => .Some(.Story)
+        .Take(_) => .Some(.Present)
+        .Phone(.Jelly(_)) => .Some(.Jelly)
+        .Games(_) | .Phone(.Tab(.Games)) => .Some(.Games)
+        .Phone(.Tab(.Settings)) | .Phone(.Tab(.Ledger)) => .Some(.Rooms)
+        .Phone(.Tab(.Admin)) | .Phone(.AddUpload) => .Some(.Office)
+        .Player(.Preview(_)) | .Player(.Checked(_)) | .Player(.Open(_)) | .Player(.Sample(_)) | .Player(.Clip(_)) | .Player(.Pop(_)) => .Some(.Extras)
+        .Player(_) | .Queue(_) | .Details(_) | .Verdict(_) => .Some(.Soon)
+        .Feed(_) => .Some(.Menus)
+        .Menu(.Gifts) => .None
+        .Menu(_) => .Some(.Menus)
+        .Shelf(.Filters) | .Shelf(.CloseFilters) | .Shelf(.ClearFilters) | .Shelf(.Facet(_, _)) | .Shelf(.Drop(_, _)) | .Shelf(.FacetSearch(_)) | .Shelf(.FacetMore(_)) | .Shelf(.GenreOrder) | .Shelf(.TagOrder) => .Some(.Menus)
+        .Door(_) => .Some(.Door)
+        .Reader(.Toggle) | .Reader(.TogglePlaying) | .Reader(.Close) | .Reader(.Reload) => .None
+        .Reader(_) => .Some(.Reader)
+        .Later(.Finish) | .Later(.Unplay) => .Some(.Soon)
+        .Purchases(.Status) | .Notes(.Status) => .None
+        .Later(.Upload) | .Later(.Administration) | .Later(.AddEbook) | .Later(.EditBook) | .Saved(_) => .Some(.Office)
+        .Admin(_) | .Server(_) | .Move(_) | .Labs(_) | .Monitor(_) | .Upload(_) | .Edit(_) | .GiftSetup(_) | .Imports(_) => .Some(.Office)
+        .Settings(_) | .Ledger(_) | .Sharing(_) | .Later(_) | .Sure(_) | .Done(_) => .Some(.Rooms)
+        .Notes(_) | .Gift(_) | .Window(_) | .Libro(_) | .Audible(_) | .Purchases(_) => .Some(.Rooms)
+        _ => .None
+    }
+}
+
+/// Whether the message has to wait.
+fn App.waits(mut a: App, mut p: dom.Page<Msg>, m: Msg, h: dom.Heard) -> bool {
+    let .Some(x) = part_of(m) else { return false }
+    if a.has(x) { return false }
+    // Most servers have no year to show, and then the story is not needed either.
+    if m is .Story(.Asked) && h.status != 200 { return true }
+    if m is .Player(.Clip(_)) && !(a.has(.Soon) && a.menu.clipping) { return true }
+    // News can wait until the first screen has been shown.
+    let calm = m is .Feed(.News)
+    let first = !calm && (for y in a.parts.held { if y.part == x && !(y.message is .Feed(.News)) { break false } } else { true })
+    a.parts.held.push(Held { part: x, message: m, heard: h.clone() })
+    if first { a.fetch_part(mut p, x, false) }
+    true
+}
+
+/// It is here, or could not be had; then the next message for it tries again. A server with another version has other
+/// parts, and only loading the page again brings the two together.
+fn App.part_came(mut a: App, mut p: dom.Page<Msg>, x: Part, h: dom.Heard) {
+    if h.status == 1 && !(x is .Soon | .Door) && !a.has(.Soon) { a.part_came(mut p, .Soon, h) }
+    if h.status == 1 && x == Part.Office && !a.has(.Rooms) { a.part_came(mut p, .Rooms, h) }
+    let mine = [y.clone() for y in a.parts.held if y.part == x]
+    a.parts.held = [y.clone() for y in a.parts.held if y.part != x]
+    if h.status == 1 { if !a.has(x) { a.parts.here.push(x); if x == Part.Soon { a.soon_came(mut p) } } } else {
+        a.parts.lost.push(x)
+        let alone = x == Part.Door || (x == Part.Soon && a.phase == Phase.Loading)
+        if alone { let _ = p.ask("after", "{\"ms\":3000}", .Some(.Shell(.Door))) }
+        if h.status == 2 && (mine.len() > 0 || alone) { let _ = p.ask("reload", "{}", .None) }
+        return
+    }
+    if x == Part.Phone { a.dress(mut p) }
+    if x == Part.Jelly { a.at_jelly(mut p, .Begin, h) }
+    for y in mine { handle(mut a, mut p, y.message, y.heard) }
+}

@@ -1,0 +1,65 @@
+/// The messages of a gift under way: the preview only its recipient can read, the signed offer to connect, the proof
+/// that the answer came from whoever holds the link, and the frames the book travels in.
+/// `gifts_tests.blood` says what these were checked against.
+namespace gifts
+
+priv const PREVIEW_MARK: str = "operalibre-gift-preview-v1"
+priv const OFFER_MARK: str = "operalibre-gift-peer-offer-v1\0"
+priv const PROOF_KEY_MARK: str = "operalibre-peer-proof-key-v1"
+priv const MOST_PREVIEW: u64 = 131072
+priv const MOST_FRAME: u64 = 65536
+
+@derive(std.Json)
+pub struct SealedPreview { pub nonce: str, pub ciphertext: str }
+
+@derive(std.Json)
+pub struct Signed { pub payload: str, pub signature: str }
+
+/// Signs `payload` and encrypts both. The key belongs in the link's fragment, which no broker sees, and `nonce` must
+/// be new for every call.
+pub fn seal_preview(payload: str, seed: [u8; 32], key: [u8; 32], nonce: [u8; 12]) -> SealedPreview fails { Invalid } {
+    if payload.len() > MOST_PREVIEW / 2 { fail Invalid { why: "preview payload too large" } }
+    let plain = std.json.encode(Signed { payload: url64(payload), signature: url64(std.crypto.ed25519_sign_bytes(seed, payload)) })
+    if plain.len() + 16 > MOST_PREVIEW { fail Invalid { why: "preview envelope too large" } }
+    let out = std.bytes.Bytes.new()
+    try { std.crypto.aes_gcm_seal(key, nonce, PREVIEW_MARK, plain, mut out)? } catch { _ => fail Invalid { why: "preview encryption failed" } }
+    SealedPreview { nonce: url64(nonce), ciphertext: url64(out.view_of()) }
+}
+
+/// What both sides agree a connection is for. The recipient chose `challenge`, 32 random bytes.
+pub struct Binding { pub gift: str, pub room: str, pub expires_at: u64, pub archive_size: u64, pub archive_sha256: str, pub generation: u64, pub offset: u64, pub prefix_sha256: str, pub challenge: str }
+
+priv fn Binding.is_valid(b: Binding) -> bool {
+    let c = try { std.enc.base64_decode_vec(b.challenge, .UrlNoPad)? } catch { _ => return false }
+    is_identifier(b.gift) && is_identifier(b.room) && b.expires_at > 0 && b.expires_at <= MOST_COUNT && b.archive_size > 0 && b.archive_size <= MOST_ARCHIVE && is_digest(b.archive_sha256)
+        && b.generation <= MOST_COUNT && b.offset <= b.archive_size && is_digest(b.prefix_sha256) && c.len() == 32 && url64(c) == b.challenge
+}
+
+@derive(std.Json)
+priv struct Offer { @std.Json(rename_all: "camelCase") version: u8, gift_id: str, room: str, expires_at: u64, archive_size: u64, archive_sha256: str, generation: u64, offset: u64, prefix_sha256: str, challenge: str, offer: str }
+
+pub fn sign_offer(b: Binding, offer: str, seed: [u8; 32]) -> Signed fails { Invalid } {
+    if !b.is_valid() || offer.len() == 0 || offer.len() > MOST_FRAME { fail Invalid { why: "invalid peer offer" } }
+    let payload = std.json.encode(Offer { version: 1, gift_id: b.gift.clone(), room: b.room.clone(), expires_at: b.expires_at, archive_size: b.archive_size, archive_sha256: b.archive_sha256.clone(), generation: b.generation, offset: b.offset, prefix_sha256: b.prefix_sha256.clone(), challenge: b.challenge.clone(), offer: offer.clone() })
+    Signed { payload: url64(payload), signature: url64(std.crypto.ed25519_sign_bytes(seed, "$OFFER_MARK$payload")) }
+}
+
+/// Whether `proof` shows that the answer came from someone who holds the link's key, for exactly this connection.
+pub fn proves(key: [u8; 32], b: Binding, offer: str, answer: str, now: u64, proof: [u8]) -> bool {
+    if !b.is_valid() || b.expires_at <= now || offer.len() == 0 || offer.len() > 4096 || answer.len() == 0 || answer.len() > 4096 { return false }
+    let told = "operalibre-peer-proof-v1\n${b.room}\n${b.gift}\n${b.expires_at}\n${b.generation}\n${b.archive_size}\n${b.archive_sha256}\n${b.offset}\n${b.prefix_sha256}\n${b.challenge}\n${sha256_hex(offer)}\n${sha256_hex(answer)}"
+    std.crypto.hmac_sha256_verify(std.crypto.hmac_sha256(key, PROOF_KEY_MARK), told, proof)
+}
+
+/// One piece of the archive as it travels.
+pub fn frame(asset: str, offset: u64, last: bool, data: [u8]) -> std.bytes.Bytes fails { Invalid } {
+    if asset.len() == 0 || asset.len() > 255 || data.len() > MOST_FRAME { fail Invalid { why: "invalid frame" } }
+    let out = std.bytes.Bytes.with_capacity(14 + asset.len() + data.len())
+    out.push_byte(asset.len().to_u8())
+    out.push_str(asset)
+    out.push_u64_be(offset)
+    out.push_byte(if last { 1 } else { 0 })
+    out.push_u32_be(data.len().to_u32())
+    out.push_bytes(data)
+    out
+}

@@ -1,0 +1,40 @@
+/// What other listeners have done with a book.
+namespace rules
+
+/// Names on a row before the rest become "+n".
+priv const ROW_NAMES: u64 = 2
+
+@derive(std.Json, Eq)
+pub struct SharedSummary {
+    pub finished: u64
+    pub reading: u64
+    /// For the row: "Elena, Sam +2".
+    pub label: str
+    /// The whole sentence, for the tooltip and screen readers.
+    pub detail: str
+}
+
+pub fn SharedProgress.status_label(r: SharedProgress) -> str {
+    if r.status == "finished" { return "finished" }
+    if r.percent_complete is .Some(p) { if p.is_finite() { return part_read(p) } }
+    "reading"
+}
+
+pub fn summarize_shared(entries: [SharedProgress]) -> Option<SharedSummary> {
+    let (finished, readers, label, all) = (0u64, 0u64, "", "")
+    for r in entries {
+        if r.status == "notStarted" { continue }
+        if r.status == "finished" { finished += 1 }
+        if readers > 0 { all.push(", ") }
+        if readers < ROW_NAMES { if readers > 0 { label.push(", ") }; label.push(r.username) }
+        all.push(r.username); all.push(" ("); all.push(r.status_label()); all.push(")")
+        readers += 1
+    }
+    if readers == 0 { return .None }
+    let reading = readers - finished
+    if readers > ROW_NAMES { label.push(" +${whole(readers - ROW_NAMES)}") }
+    let detail = if finished > 0 { "${whole(finished)} finished" } else { "" }
+    if reading > 0 { if finished > 0 { detail.push(" · ") }; detail.push("${whole(reading)} reading") }
+    detail.push(": "); detail.push(all)
+    .Some(SharedSummary { finished, reading, label, detail })
+}

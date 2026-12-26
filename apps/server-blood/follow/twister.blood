@@ -1,0 +1,79 @@
+/// The random numbers of Python's `random.Random`, so that a seed picks the same chapters and windows as it does there.
+namespace follow
+
+pub struct Dice { state: Vec<u32>, at: u64 }
+
+priv fn seeded(first: u32) -> Vec<u32> {
+    let s: Vec<u32> = [first]
+    for i in 1..624u64 { let x = s[i - 1] ^ (s[i - 1] >> 30); s.push(((x.to_u64() * 1812433253 + i) & 0xFFFFFFFF).to_u32()) }
+    s
+}
+
+/// `key` is the seed as a number in 32-bit pieces, the lowest first.
+priv fn dice_of(key: Vec<u32>) -> Dice {
+    let s = seeded(19650218)
+    let (i, j): (u64, u64) = (1, 0)
+    for _ in 0..std.num.max(624u64, key.len()) {
+        let x = (s[i - 1] ^ (s[i - 1] >> 30)).to_u64() * 1664525
+        s[i] = (((s[i].to_u64() ^ (x & 0xFFFFFFFF)) + key[j].to_u64() + j) & 0xFFFFFFFF).to_u32()
+        i += 1
+        j += 1
+        if i == 624 { s[0] = s[623]; i = 1 }
+        if j == key.len() { j = 0 }
+    }
+    for _ in 0..623u64 {
+        let x = (s[i - 1] ^ (s[i - 1] >> 30)).to_u64() * 1566083941
+        s[i] = (((s[i].to_u64() ^ (x & 0xFFFFFFFF)) + 0x100000000 - i) & 0xFFFFFFFF).to_u32()
+        i += 1
+        if i == 624 { s[0] = s[623]; i = 1 }
+    }
+    s[0] = 0x80000000
+    Dice { state: s, at: 624 }
+}
+
+pub fn Dice.of_number(n: u32) -> Dice { dice_of([n]) }
+/// The text and its SHA-512, read as one number.
+pub fn Dice.of_text(seed: str) -> Dice {
+    let all: Vec<u8> = []
+    for b in std.bytes.of_str(seed) { all.push(b) }
+    for b in std.crypto.sha512(std.bytes.of_str(seed)) { all.push(b) }
+    let key: Vec<u32> = []
+    let end = all.len()
+    while end > 0 {
+        let n: u64 = 0
+        for k in 0..4u64 { if k < end { n |= all[end - 1 - k].to_u64() << (8 * k) } }
+        key.push(n.to_u32())
+        end -= std.num.min(end, 4)
+    }
+    // Noughts at the top are no part of a number.
+    while key.len() > 1 && key[key.len() - 1] == 0 { key.truncate(key.len() - 1) }
+    dice_of(key)
+}
+
+priv fn Dice.next(mut d: Dice) -> u32 {
+    if d.at == 624 {
+        for k in 0..624u64 {
+            let y = (d.state[k] & 0x80000000) | (d.state[(k + 1) % 624] & 0x7FFFFFFF)
+            d.state[k] = d.state[(k + 397) % 624] ^ (y >> 1) ^ (if y & 1 == 1 { 0x9908B0DFu32 } else { 0u32 })
+        }
+        d.at = 0
+    }
+    let y = d.state[d.at]
+    d.at += 1
+    y = y ^ (y >> 11)
+    y = y ^ ((y << 7) & 0x9D2C5680)
+    y = y ^ ((y << 15) & 0xEFC60000)
+    y ^ (y >> 18)
+}
+
+/// One of the numbers below `n`.
+pub fn Dice.below(mut d: Dice, n: u64) -> u64 {
+    let bits: u64 = 0
+    while n >> bits > 0 { bits += 1 }
+    loop { let r = d.next().to_u64() >> (32 - bits); if r < n { return r } }
+}
+/// A place between `a` and `b`.
+pub fn Dice.between(mut d: Dice, a: f64, b: f64) -> f64 {
+    let (high, low) = ((d.next() >> 5).to_u64(), (d.next() >> 6).to_u64())
+    a + (b - a) * ((high * 67108864 + low).to_f64() * (1.0 / 9007199254740992.0))
+}

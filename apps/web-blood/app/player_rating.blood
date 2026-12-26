@@ -1,0 +1,140 @@
+/// After a book is finished a small card asks how it was. It waits for a quiet moment, asks about the newest finish only,
+/// about each book once, and never stands in the way.
+namespace app
+
+struct Rating {
+    /// Whether any book is finished, so that there is something to ask. The reason to ask begins with the first.
+    any: bool = false
+    /// There is a reason to ask: the app was opened, came back, or a book was heard to its end just now.
+    armed: bool = true
+    completed: str = ""
+    key: str = ""
+    asked: Vec<str> = []
+    /// Books rated on their own page since the app was opened.
+    elsewhere: Vec<str> = []
+    /// The timers of waiting for a quiet moment, and of having played for a while, which ends the reason.
+    quiet: u32 = 0
+    lapse: u32 = 0
+    /// The book asked about at the server, and the one on the card.
+    asking: str = ""
+    book: str = ""
+    chosen: str = ""
+    thanks: bool = false
+    failed: bool = false
+    drag: Option<f64> = .None
+    down: f64 = 0.0
+}
+@derive(Copy)
+enum RatingMsg { Quiet, Lapsed, Known, Choose(u32), Kept, Thanked, Close, Touched, Moved, Let, Cancelled }
+
+const ANSWERS: [(str, str); 3] = [("loved", "Loved it"), ("liked", "Liked it"), ("fine", "Not for me")]
+
+fn App.open_rating(mut a: App) { a.player.rating.key = rules.asked_key(a.server_key(), a.user_id()) }
+
+/// On a phone it also waits for the cover to lift, and does not come over the player's own page.
+priv fn App.is_quiet(a: App) -> bool { (!a.env.is_native() || (a.phone.veil != Veil.Covers && a.settings.tab != Tab.Reading)) && !a.player.playing && !a.player.pending && a.player.done.busy.len() == 0 && !a.reader_open() && a.player.sheet == Sheet.None }
+priv fn App.modal_open(a: App) -> bool { a.shelf_book_open() || a.player.done.asks != Asking.Nothing || a.reader_open() }
+
+fn App.settle_rating(mut a: App, mut p: dom.Page<Msg>) {
+    if !a.player.rating.any && a.player.rating.completed.len() == 0 { return }
+    let sounds = a.player.playing || a.player.pending
+    if sounds { a.player.rating.book = "" }
+    if a.player.rating.armed && sounds { if a.player.rating.lapse == 0 { a.player.rating.lapse = soon(mut p, 4000, .Rating(.Lapsed)) } } else if a.player.rating.lapse != 0 { p.stop(a.player.rating.lapse); a.player.rating.lapse = 0 }
+    let waits = (a.player.rating.armed || a.player.rating.completed.len() > 0) && a.is_quiet() && a.player.rating.book.len() == 0 && a.library.books.len() > 0
+    if waits { if a.player.rating.quiet == 0 { a.player.rating.quiet = soon(mut p, 1500, .Rating(.Quiet)) } } else if a.player.rating.quiet != 0 { p.stop(a.player.rating.quiet); a.player.rating.quiet = 0 }
+}
+/// The books or their states are other ones: the moment begins again.
+fn App.rating_again(mut a: App, mut p: dom.Page<Msg>) {
+    let any = false
+    for b in a.library.books { if b.reading_status() == rules.ReadingStatus.Finished { any = true; break } }
+    if any && !a.player.rating.any { a.player.rating.armed = true }
+    a.player.rating.any = any
+    p.stop(a.player.rating.quiet); a.player.rating.quiet = 0 }
+
+priv fn App.remember_asked(mut a: App, mut p: dom.Page<Msg>, book: str) { let k = a.player.rating.key.clone(); let text = rules.write_asked(rules.read_asked(a.stored(k)), book); a.keep(mut p, k, text) }
+
+/// The row on a book's own page says what the card was told, and the card is not needed once the row was.
+priv fn App.verdict_told(mut a: App) {
+    if a.verdict.of != a.player.rating.book { return }
+    a.verdict.value = a.player.rating.chosen.clone(); a.verdict.kept = a.player.rating.chosen.clone(); a.verdict.turn += 1
+}
+fn App.rating_told(mut a: App, book: str, rating: str) {
+    a.player.rating.elsewhere = [x.clone() for x in a.player.rating.elsewhere if x != book]
+    if rating.len() == 0 { return }
+    a.player.rating.elsewhere.push(book.clone())
+    if a.player.rating.book == book && a.player.rating.chosen.len() == 0 { a.player.rating.book = ""; a.player.rating.down = 0.0; a.player.rating.drag = .None }
+}
+
+fn App.at_rating(mut a: App, mut p: dom.Page<Msg>, m: RatingMsg, h: dom.Heard) {
+    match m {
+        .Lapsed => { a.player.rating.lapse = 0; a.player.rating.armed = false }
+        .Quiet => {
+            a.player.rating.quiet = 0
+            a.player.rating.armed = false
+            let done = std.mem.replace(mut a.player.rating.completed, "")
+            let asked = rules.read_asked(a.stored(a.player.rating.key))
+            for x in a.player.rating.asked { asked.push(x.clone()) }
+            let among: Vec<rules.Book> = if done.len() > 0 { [b.clone() for b in a.library.books if b.id == done] } else { [] }
+            let id = if done.len() > 0 { if rules.book_to_rate(among, asked, a.now) is .Some(i) { among[i].id.clone() } else { "" } } else if rules.book_to_rate(a.library.books, asked, a.now) is .Some(i) { a.library.books[i].id.clone() } else { "" }
+            if id.len() == 0 { return }
+            a.player.rating.asked.push(id.clone())
+            a.player.rating.asking = id.clone()
+            // A server without ratings answers nothing of use, and then nobody is asked.
+            a.ask(mut p, "GET", glue3("/api/books/", rules.percent(id), "/rating"), .None, .Player(.Rating(.Known)))
+        }
+        .Known => {
+            let id = std.mem.replace(mut a.player.rating.asking, "")
+            if !went_well(h) { return }
+            if text_in(h.text, "rating").len() > 0 || a.player.rating.elsewhere.contains(id) { a.remember_asked(mut p, id); return }
+            if !a.is_quiet() || a.modal_open() { return }
+            a.remember_asked(mut p, id)
+            a.player.rating.book = id
+            a.player.rating.chosen = ""
+            a.player.rating.failed = false
+            a.player.rating.thanks = false
+        }
+        .Choose(k) => {
+            if a.player.rating.book.len() == 0 { return }
+            a.player.rating.chosen = ANSWERS[k.to_u64()].0.clone()
+            a.player.rating.failed = false
+            a.ask(mut p, "PUT", glue3("/api/books/", rules.percent(a.player.rating.book), "/rating"), .Some(one("rating", a.player.rating.chosen)), .Player(.Rating(.Kept)))
+        }
+        .Kept => if went_well(h) { a.verdict_told(); a.player.rating.thanks = true; let _ = soon(mut p, 1100, .Rating(.Thanked)) } else { a.player.rating.chosen = ""; a.player.rating.failed = true }
+        .Thanked | .Close => { a.player.rating.book = ""; a.player.rating.thanks = false; a.player.rating.drag = .None; a.player.rating.down = 0.0 }
+        .Touched => a.player.rating.drag = .Some(h.y)
+        .Moved => if a.player.rating.drag is .Some(from) { if h.y > from { a.player.rating.down = rules.least(h.y - from, 96.0) } }
+        .Let => { if a.player.rating.down > 36.0 { a.player.rating.book = "" }; a.player.rating.down = 0.0; a.player.rating.drag = .None }
+        .Cancelled => { a.player.rating.down = 0.0; a.player.rating.drag = .None }
+    }
+}
+
+fn App.draw_rating(a: App, mut v: dom.View<Msg>) {
+    let r = a.player.rating
+    if r.book.len() == 0 { v.skip(); return }
+    let .Some(i) = a.book_at(r.book) else { v.skip(); return }
+    let title = a.library.books[i].title
+    v.el("aside", glue4("rating-prompt", if a.now_playing() { " above-mini-player" } else { "" }, if r.thanks { " is-saved" } else { "" }, if r.down > 0.0 { " is-dragging" } else { "" })) { mut v =>
+        v.attr("aria-label", glue("Rate ", title))
+        if r.down > 0.0 { v.attr("style", "transform: translateY(${rules.number(r.down)}px); opacity: ${rules.number(rules.most(0.25, 1.0 - r.down / 110.0))};") }
+        v.on("keydown=Escape", .Player(.Rating(.Close)))
+        for (e, m) in [("touchstart", RatingMsg.Touched), ("touchmove", RatingMsg.Moved), ("touchend", RatingMsg.Let), ("touchcancel", RatingMsg.Cancelled)] { v.on(e, .Player(.Rating(m))) }
+        v.el("div", "rating-prompt-main") { mut v =>
+            v.el("span", "rating-prompt-cover") { mut v => a.cover(mut v, i, true) }
+            v.el("div", "rating-prompt-heading") { mut v =>
+                v.el("p", "rating-prompt-kicker") { mut v => if r.thanks { v.attr("role", "status") }; v.text(if r.thanks { "Saved · Thanks" } else { "You finished" }) }
+                v.words("p", "rating-prompt-title", title)
+            }
+            v.el("div", "rating-prompt-actions") { mut v => v.el("div", "rating-buttons") { mut v => for k in 0..3u64 {
+                let (word, label) = ANSWERS[k]
+                let on = r.chosen == word
+                v.el("button", glue("rating-button rating-button-", word)) { mut v =>
+                    v.attr("aria-pressed", yes_no(on)); v.attr("aria-label", label); v.attr("title", label); v.flag("disabled", r.chosen.len() > 0 && !r.failed)
+                    plain(mut v, .Player(.Rating(.Choose(k.to_u32()))))
+                    shape(mut v, if k == 0 { icon_heart() } else if k == 1 { icon_thumbs_up() } else { icon_thumbs_down() }, 17, "1.85", if on { "currentColor" } else { "none" }, "")
+                }
+            } } }
+            icon_press(mut v, "rating-prompt-close", "Close", .Player(.Rating(.Close)), icon_x(), 15)
+        }
+        if r.failed { marked(mut v, "p", "rating-prompt-error", "role=alert", "That didn't save. Try again.") }
+    }
+}

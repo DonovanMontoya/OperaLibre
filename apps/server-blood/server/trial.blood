@@ -1,0 +1,124 @@
+/// The start right after an update, and leaving for one.
+///
+/// The updater starts a new version with a token and watches it. Until it says that the version stays, nothing a
+/// client sends is acted on and nothing is changed that putting the old version back would not undo. The updater then
+/// removes the note of that, so what was decided is also kept beside it: a request handler or a whole server process
+/// that starts again later, with the token still in its environment, must not close itself again.
+namespace operalibre
+
+pub const COMMIT_PATH: str = "/api/update-trial/commit"
+priv const UPDATING: str = "OperaLibre is finishing an update."
+
+pub shareable service Trial {
+    fn is_trial() -> bool;
+    fn is_open() -> bool;
+    fn fits(token: str) -> bool;
+    /// Records that this version stays, and opens. The record is the moment that counts.
+    fn commit() fails { StoreError };
+}
+
+priv fn reads(file: str, token: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.read_text(file)).ok() == Option<str>.Some(token.clone()) }
+
+pub fn trial_was_kept(data: str, token: str) -> bool needs { std.sys.Fs } { token.len() == 0 || reads("$data/update-trial-committed", token) || reads("$data/update-trial-opened", token) }
+
+pub layer Trial.Live(token: str, data: str, kept: bool): Trial needs { Bell, Syncs, Libation, Packing, Store, VolumeSys, std.sys.Fs, std.sys.Stdio } {
+    let open: std.sync.Atomic<bool> = std.sync.Atomic.new(kept)
+    let one: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+    fn is_trial() -> bool { token.len() > 0 }
+    fn is_open() -> bool { open.load(std.sync.Ordering.Acquire) }
+    fn fits(given: str) -> bool { token.len() > 0 && std.crypto.ct_eq(token, given) }
+    fn commit() fails { StoreError } {
+        one.with { mut n =>
+            n += 1
+            if open.load(std.sync.Ordering.Acquire) { return }
+            Syncs.restore()?
+            prepare_libation()
+            let record = "$data/update-trial-committed"
+            let r = try std.sys.Fs.write_atomic(record, token)
+            // Once it can be read back it counts, whatever went wrong after that.
+            if r is .Err(e) { if !reads(record, token) { fail StoreError { message: "Could not record the update commit: ${e.kind.message()}" } } }
+            give_mode(record, 384)
+            if (try std.sys.Fs.write_atomic("$data/update-trial-opened", token)) is .Err(e) { std.sys.Stdio.eprintln("operalibre: could not note that the update stays: ${e.kind.message()}") }
+            open.store(true, std.sync.Ordering.Release)
+            Bell.ring()
+            std.sys.Stdio.eprintln("operalibre: the updater committed this build")
+        }
+    }
+}
+
+/// Waits until this version stays. Returns at once on an ordinary start.
+pub fn once_open() needs { Bell, Trial } {
+    while !std.tasks.scope_cancelled() {
+        let heard = Bell.rings()
+        if Trial.is_open() { return }
+        Bell.wait(heard)
+    }
+}
+
+pub fn commit_route(req: Req) -> Answer needs { Trial } fails { Refused, StoreError } {
+    if req.head.method != http.Method.Post || !Trial.is_trial() { fail stop_with(404, "No update is waiting to be committed.") }
+    // The address that connected, never one a header claims.
+    if !is_loopback(req.peer) || !Trial.fits(req.header("x-operalibre-update-trial") ?? "") { fail stop_with(403, "Only the updater can commit an update.") }
+    Trial.commit()?
+    answer(204, "", "", req)
+}
+
+/// Whether a request may be answered before this version stays: how it is doing, the commit itself, and the web app's files.
+priv fn goes_in_trial(req: Req) -> bool {
+    let p = req.path()
+    if p == COMMIT_PATH || (p == "/api/health" && req.head.method == http.Method.Get) { return true }
+    (req.head.method == http.Method.Get || req.head.method == http.Method.Head) && !(p == "/api" || p.starts_with("/api/") || p.starts_with("/abs/") || p.starts_with("/media/"))
+}
+
+/// A refusal while the server is between two versions, or `.None` when the request may go on.
+pub fn between_versions(req: Req) -> Option<str> needs { Trial, Updates } {
+    if (Trial.is_open() || goes_in_trial(req)) && !Updates.is_leaving() { .None } else { .Some(UPDATING) }
+}
+
+// Leaving.
+
+/// The first process, seen from the one with the connections or, with `twice`, from the one with the requests. It is
+/// gone only when all three are, so that is the one a launcher and an updater must know.
+pub fn first_process(twice: bool) -> Option<str> needs { VolumeSys, std.sys.Fs } {
+    let .Some(me) = process_facts(std.os.current_pid().to_u64()) else { return .None }
+    let .Some(up) = process_facts(me.parent) else { return .None }
+    let pid = me.parent
+    if twice {
+        pid = up.parent
+        let .Some(first) = process_facts(pid) else { return .None }
+        up = first
+    }
+    if me.path.len() > 0 && me.path == up.path { .Some("$pid") } else { .None }
+}
+
+/// Tells the launcher which process this server is, in the file the Rust server uses.
+pub fn note_first_process(data: str) needs { VolumeSys, std.sys.Fs, std.sys.Stdio } {
+    let .Some(pid) = first_process(false) else { return }
+    let file = "$data/operalibre-server.pid"
+    if (try std.sys.Fs.write_atomic(file, pid)) is .Err(e) { std.sys.Stdio.eprintln("operalibre: could not write $file: ${e.kind.message()}"); return }
+    give_mode(file, 384)
+}
+
+/// Where a request handler says that the whole server has to stop, not only itself.
+pub fn leave_note(folder: str) -> str { "$folder/leave" }
+
+priv const LONGEST_LEAVE: u64 = 25000000000
+
+/// Once an updater waits: lets the requests under way finish, then ends the server. The updater gives it 45 seconds.
+pub fn keep_leaving(folder: str) needs { Bell, Updates, History, Libation, Syncs, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    while !std.tasks.scope_cancelled() {
+        let heard = Bell.rings()
+        if !Updates.is_leaving() { Bell.wait(heard); continue }
+        let began = std.sys.Clock.now()
+        // One answer more has to reach the process with the connections: that the update began.
+        std.sys.Clock.sleep(std.time.millis(300))
+        while Updates.working() > 0 && std.sys.Clock.now() - began < LONGEST_LEAVE { std.sys.Clock.sleep(std.time.millis(50)) }
+        std.sys.Clock.sleep(std.time.millis(200))
+        let _ = try History.settle(.None)
+        std.sys.Stdio.eprintln("operalibre: stopping for an update")
+        let _ = try std.sys.Fs.write_atomic(leave_note(folder), "update")
+        Libation.stop()
+        Syncs.stop()
+        std.sys.Process.exit(0)
+    }
+}

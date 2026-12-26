@@ -1,0 +1,123 @@
+/// Pictures of books, and trying again those that did not come.
+namespace app
+
+/// `turns` counts the changes to it, so that only its own rows are drawn again.
+struct Missing { source: str, failures: u64 = 0, hidden: bool = false, timer: u32 = 0, turns: u64 = 0 }
+/// Pictures that failed. Opening the app often races the network, and without this they stayed away for good.
+struct Covers {
+    missing: Vec<Missing> = []
+    /// Where in the list a book's small and its large picture are.
+    small: Map<str, u64> = Map.new<str, u64>()
+    large: Map<str, u64> = Map.new<str, u64>()
+}
+
+@derive(Copy)
+enum CoverMsg {
+    /// The picture of this book failed, on the shelf or on its page.
+    Failed(u32, bool)
+    Again(u32)
+}
+
+fn App.at_cover(mut a: App, mut p: dom.Page<Msg>, m: CoverMsg, h: dom.Heard) {
+    match m {
+        .Failed(i, small) => {
+            if i.to_u64() >= a.library.books.len() { return }
+            let id = a.library.books[i.to_u64()].id.clone()
+            let source = a.cover_source(a.library.books[i.to_u64()], small)
+            a.cover_failed(mut p, id, source, small, h)
+        }
+        .Again(k) => if k.to_u64() < a.covers.missing.len() { a.covers.missing[k.to_u64()].hidden = false; a.covers.missing[k.to_u64()].turns += 1 }
+    }
+}
+
+/// Hides a picture that did not come, and tries again later. `id` is whose picture it is.
+fn App.cover_failed(mut a: App, mut p: dom.Page<Msg>, id: str, source: str, small: bool, h: dom.Heard) {
+    let k = a.covers.missing.len()
+    if (if small { a.covers.small.get_cloned(id) } else { a.covers.large.get_cloned(id) }) is .Some(j) { if a.covers.missing[j].source == source { k = j } }
+    if k == a.covers.missing.len() {
+        a.covers.missing.push(Missing { source: source.clone() })
+        if small { a.covers.small.insert(id.clone(), k) } else { a.covers.large.insert(id.clone(), k) }
+    }
+    if a.covers.missing[k].hidden { return }
+    a.covers.missing[k].hidden = true
+    a.covers.missing[k].turns += 1
+    a.covers.missing[k].failures += 1
+    let n = a.covers.missing[k].failures
+    // Any number will do, as long as it differs from picture to picture.
+    let .Some(ms) = rules.cover_retry_ms(n, ((h.now.to_u64() % 1000000 * 7919 + k * 104729 + n * 31) % 1000).to_f64() / 1000.0) else { return }
+    a.covers.missing[k].timer = p.ask("after", "{\"ms\":${ms.to_i64()}}", .Some(.Cover(.Again(k.to_u32()))))
+}
+fn App.cover_gone(a: App, id: str, source: str, small: bool) -> bool {
+    if a.covers.missing.len() == 0 { return false }
+    if (if small { a.covers.small.get_cloned(id) } else { a.covers.large.get_cloned(id) }) is .Some(k) { a.covers.missing[k].hidden && a.covers.missing[k].source == source } else { false }
+}
+
+/// The network or the listener is back: all of them get another chance.
+fn App.covers_again(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    if !seen(h) { return }
+    for m in a.covers.missing { p.stop(m.timer) }
+    a.covers = Covers {}
+}
+
+/// What a row's stamp has to know about its small picture.
+fn App.cover_mark(a: App, mark_: u64, id: str) -> u64 {
+    // Where a phone has it from changes with what is kept there.
+    let mark = if a.env.is_native() { dom.stamp(mark_, a.phone.files.turns) } else { mark_ }
+    if a.covers.missing.len() == 0 { return mark }
+    if a.covers.small.get_cloned(id) is .Some(k) { dom.stamp(mark, a.covers.missing[k].turns) } else { mark }
+}
+
+fn App.cover_source(a: App, b: rules.Book, small: bool) -> str {
+    // A phone has some of them itself.
+    if a.env.is_native() { let own = a.phone_cover(b, small, false); if own.len() > 0 { return own } }
+    a.far_cover(b, small)
+}
+fn App.far_cover(a: App, b: rules.Book, small: bool) -> str {
+    let .Some(path) = b.cover_art_url else { return "" }
+    if path.len() == 0 { "" } else { a.media_url(if small { rules.thumb_cover(path) } else { rules.display_cover(path) }) }
+}
+
+/// A server elsewhere cannot see this page's cookie, so its addresses carry a word that stands in for it.
+fn App.media_url(a: App, path: str) -> str {
+    if a.is_demo() { return "${a.env.origin}$path" }
+    let u = "${a.server_url()}$path"
+    if a.env.is_native() || a.server_url() != a.env.origin { let t = a.media_token(); if t.len() > 0 { u.push(if path.contains("?") { "&" } else { "?" }); u.push(if a.is_jelly() { "ApiKey=" } else { "token=" }); u.push(rules.percent(t)) } }
+    u
+}
+
+fn App.cover(a: App, mut v: dom.View<Msg>, at: u64, small: bool) {
+    let source = a.cover_source(a.library.books[at], small)
+    let class = if small { "cover-mark" } else { "large-cover" }
+    let gone = source.len() == 0 || a.cover_gone(a.library.books[at].id, source, small)
+    let native = a.env.is_native()
+    let waits = native && !a.phone.files.known
+    // What a phone still has of an earlier picture is better than none.
+    if gone && native && !waits { let old = a.phone_cover(a.library.books[at], small, true); if old.len() > 0 && old != source { source = old; gone = false } }
+    if gone || waits {
+        v.el("span", if waits { "$class cover-art-pending" } else { class.clone() }) { mut v => if !small { v.on("size", .Player(.Clip(.Fit))) }; v.attr("aria-hidden", "true"); glyph(mut v, icon_headphones(), if small { 22 } else { 42 }, "1.25", "") }
+        return
+    }
+    // The small picture is most often here already, and stands in until the large one is.
+    let soon = if small { "" } else { a.cover_source(a.library.books[at], true) }
+    cover_frame(mut v, class, source, small, if soon == source { "" } else { soon }, .Cover(.Failed(at.to_u32(), small)), if native { .Some(Msg.Phone(.CoverCame(at.to_u32(), small))) } else { .None })
+}
+
+@inline(never)
+fn cover_frame(mut v: dom.View<Msg>, class: str, source: str, small: bool, soon: str, failed: Msg, came: Option<Msg>) {
+    // The host adds what is only known once the picture is there, so the frame is made anew for another picture.
+    v.one_of("span", "$class cover-art-frame", source) { mut v =>
+        v.attrs("style=--cover-art-ratio: 1;|aria-hidden=true")
+        if !small { v.on("size", .Player(.Clip(.Fit))) }
+        glyph(mut v, icon_headphones(), if small { 22 } else { 42 }, "1.25", "cover-art-placeholder")
+        v.el("img", "cover-art-image") { mut v =>
+            v.attr("loading", if small { "lazy" } else { "eager" })
+            v.attr("decoding", if small { "async" } else { "sync" })
+            v.attr("fetchpriority", if small { "auto" } else { "high" })
+            v.attr("alt", "")
+            v.attr("src", source)
+            if soon.len() > 0 { v.first("cover", "200 $soon") } else { v.first("cover", "200") }
+            v.on("error", failed)
+            if came is .Some(m) { v.on("load", m) }
+        }
+    }
+}

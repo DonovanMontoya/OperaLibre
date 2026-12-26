@@ -1,0 +1,708 @@
+/// The scanned library, shared by every request, and the routes that list and play it.
+namespace operalibre
+
+/// A book ready to send: its JSON is built once per scan, not per request.
+pub struct Shelved {
+    pub id: str
+    /// What the files say, before any edits.
+    pub book: library.Book
+    pub edits: Edits
+    /// The cover in use, and the one inside the files.
+    pub cover: Option<Cover>
+    pub embedded: Option<Cover>
+    /// Whether an administrator chose the cover.
+    chosen: bool
+    pub shape: progress.Shape
+    /// What the library listing sends, but for the listener's own details, which close the object. The longer
+    /// form a book's own page gets is made when asked for: it would double what a library takes in memory.
+    pub listed: str
+    /// SHA-1 of `listed`, so that a listing's tag needs no second look at megabytes that only a scan changes.
+    mark: [u8; 20]
+    pub track_ids: Vec<str>
+    pub paths: Vec<str>
+    pub extras: Extras
+    /// Whether its loudness was measured since its audio last changed, and what that says.
+    pub measured: bool = false
+    pub sound: Option<sound.Verdict> = .None
+}
+
+priv fn Shelved.heard(mut b: Shelved, a: Analysed) {
+    b.measured = true
+    b.sound = if a.found is .Some(m) { .Some(m.verdict()) } else { .None }
+}
+
+/// Documents and pictures beside a book, and where each is.
+pub struct Extras { pub files: Vec<library.Companion>, pub paths: Vec<str>, pub map: Option<FoundMap> = .None }
+
+/// What earlier scans learned about files beside books, so only changed ones are read again.
+priv struct Learned { documents: Map<str, library.Looked>, pictures: Map<str, str>, maps: Map<str, KnownMap>, odd: Vec<str> }
+
+pub shareable service Catalogue {
+    fn ready() -> bool;
+    /// Whether the library was looked for and could not be read, so far.
+    fn missing() -> bool;
+    /// Says so without having looked.
+    fn go_without();
+    fn scanning() -> bool;
+    /// A copy of everything. Requests that run often use `shelf` instead.
+    fn all() -> Vec<Shelved>;
+    /// The books as they are now, shared rather than copied. Release it when done.
+    fn shelf() -> std.sync.Shared<Vec<Shelved>>;
+    /// Grows whenever anything about a book changes.
+    fn changes() -> u64;
+    /// The listing `key` names, if it was made when the server stood at `stamp`, without its packed bytes.
+    fn listed(key: str, stamp: str) -> Option<Sent>;
+    /// Its packed bytes, if they were kept.
+    fn packed(key: str, stamp: str) -> Option<Vec<u8>>;
+    fn note_listed(key: str, stamp: str, sent: Sent, move packed: Vec<u8>);
+    /// Waits for a turn to make a listing. Few are made at once, because each takes several megabytes.
+    fn begin_listing() -> bool;
+    fn end_listing();
+    fn find(id: str) -> Option<Shelved>;
+    /// Scans again. False when the scan was not trusted and the old catalogue stays.
+    fn rescan() -> bool fails { StoreError };
+    /// How many scans have been trusted so far.
+    fn scans() -> u64;
+    /// Shows a book's new measurements, unless its audio changed meanwhile.
+    fn measured(id: str, a: Analysed);
+    /// Shows what a new report says about a book's map, if that is still its map.
+    fn graded(id: str, path: str, about: readalong.MapFacts, r: readalong.Report);
+    /// Changes a book's stored edits and shows them at once. `.None` when the book is gone.
+    fn edit(id: str, change: EditChange) -> Option<Shelved> fails { StoreError };
+    /// Takes over a backup, database and library identities together. No scan and no other change comes between its safety
+    /// copy and its end.
+    fn restore(b: Backup, past: Past, session: str) -> Restored fails { Refused, StoreError, std.os.Errno };
+}
+
+priv linear struct Shelf { books: Option<std.sync.Shared<Vec<Shelved>>>, ready: bool }
+
+priv fn Shelf.close(move s: Shelf) {
+    let Shelf { books, .. } = move s
+    match move books { .Some(b) => std.sync.Shared.release(move b), .None => () }
+}
+
+priv fn close_shelf(move shelf: std.sync.Mutex<Shelf>) { Shelf.close(std.sync.Mutex.into_inner(move shelf)) }
+
+priv fn Shelf.share(s: Shelf) -> std.sync.Shared<Vec<Shelved>> { match s.books { .Some(b) => b.share(), .None => std.sync.Shared.new<Vec<Shelved>>([]) } }
+
+priv fn Shelf.set(mut s: Shelf, move books: Vec<Shelved>) {
+    match move std.mem.replace(mut s.books, .Some(std.sync.Shared.new<Vec<Shelved>>(move books))) { .Some(old) => std.sync.Shared.release(move old), .None => () }
+}
+
+/// Takes the books out to change them: the shared ones when no request is reading them, or else a copy.
+priv fn Shelf.take(mut s: Shelf) -> Vec<Shelved> {
+    match move std.mem.replace(mut s.books, .None) {
+        .None => [],
+        .Some(b) => match move std.sync.Shared.try_unwrap(move b) {
+            .Ok(own) => own,
+            .Err(busy) => {
+                let copy = busy.with { all => all.clone() }
+                std.sync.Shared.release(move busy)
+                copy
+            },
+        },
+    }
+}
+
+/// A copy of the book `id` names.
+priv fn found_in(all: Vec<Shelved>, id: str) -> Option<Shelved> { for b in all { if b.id == id { break Option<Shelved>.Some(b.clone()) } } else { .None } }
+
+priv fn copied(move s: std.sync.Shared<Vec<Shelved>>) -> Vec<Shelved> {
+    let out = s.with { all => all.clone() }
+    std.sync.Shared.release(move s)
+    out
+}
+
+/// The cover inside a book's files when they had this fingerprint.
+priv struct Inside { print: str, cover: Option<Cover> }
+
+priv fn embedded_covers(move s: std.sync.Shared<Vec<Shelved>>) -> Map<str, Inside> {
+    let out: Map<str, Inside> = s.with { all => covers_of(all) }
+    std.sync.Shared.release(move s)
+    out
+}
+
+priv fn covers_of(all: Vec<Shelved>) -> Map<str, Inside> {
+    let out: Map<str, Inside> = Map.new()
+    for b in all { out.insert(b.id.clone(), Inside { print: b.book.print.clone(), cover: b.embedded.clone() }) }
+    out
+}
+
+priv fn one_of_them(move s: std.sync.Shared<Vec<Shelved>>, id: str) -> Option<Shelved> {
+    let out = s.with { all => found_in(all, id) }
+    std.sync.Shared.release(move s)
+    out
+}
+
+/// What was said with a listing: its tag, and where the next page starts.
+pub struct Sent { pub tag: str, pub next: Option<str> }
+
+/// Listings made since anything last changed. All go together at the next change, so no old ones pile up.
+priv struct Listings { stamp: str, sent: Map<str, Sent>, packed: Map<str, Vec<u8>>, bytes: u64 }
+priv const MOST_LISTINGS: u64 = 256
+priv const MOST_PACKED: u64 = 8388608
+priv const LISTINGS_AT_ONCE: u64 = 2
+priv const LISTING_WAIT_SECONDS: i64 = 30
+
+priv fn no_listings(stamp: str) -> Listings { Listings { stamp: stamp.clone(), sent: Map.new(), packed: Map.new(), bytes: 0 } }
+
+/// Waits for the first look at the library. False when it is time to end instead.
+pub fn once_ready() -> bool needs { Bell, Catalogue } {
+    while !std.tasks.scope_cancelled() {
+        let heard = Bell.rings()
+        if Catalogue.ready() { return true }
+        Bell.wait(heard)
+    }
+    false
+}
+
+pub layer Catalogue.Live(root: str, data: str): Catalogue needs { Bell, std.tasks.Tasks, library.Whereabouts, std.sys.Stdio, std.os.Libc, Store, History, library.Caution, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let kept: std.sync.Mutex<Shelf> = std.sync.Mutex.new(Shelf { books: .None, ready: false })
+    defer close_shelf(move kept)
+    let version: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let tried: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    let listings: std.sync.Mutex<Listings> = std.sync.Mutex.new(no_listings(""))
+    let room: std.sync.Semaphore = std.sync.Semaphore.new(LISTINGS_AT_ONCE)
+    // One scan at a time; requests keep reading the old shelf meanwhile.
+    let turn: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+    let learned: std.sync.Mutex<Learned> = std.sync.Mutex.new(nothing_learned())
+    let trusted: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let busy: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+
+    fn ready() -> bool { kept.with { s => s.ready } }
+    fn missing() -> bool { tried.load(std.sync.Ordering.Acquire) && !kept.with { s => s.ready } }
+    fn go_without() { tried.store(true, std.sync.Ordering.Release) }
+    fn scanning() -> bool { busy.load(std.sync.Ordering.Acquire) }
+    fn all() -> Vec<Shelved> { copied(kept.with { s => s.share() }) }
+    fn shelf() -> std.sync.Shared<Vec<Shelved>> { kept.with { s => s.share() } }
+    fn changes() -> u64 { version.load(std.sync.Ordering.Acquire) }
+    fn listed(key: str, stamp: str) -> Option<Sent> { listings.with { l => if l.stamp == stamp { l.sent.get_cloned(key) } else { .None } } }
+    fn packed(key: str, stamp: str) -> Option<Vec<u8>> { listings.with { l => if l.stamp == stamp { l.packed.get_cloned(key) } else { .None } } }
+    fn note_listed(key: str, stamp: str, sent: Sent, move packed: Vec<u8>) {
+        listings.with { mut l =>
+            if l.stamp != stamp || l.sent.len() >= MOST_LISTINGS { l = no_listings(stamp) }
+            l.sent.insert(key.clone(), sent.clone())
+            if packed.len() > 0 && l.bytes + packed.len() <= MOST_PACKED && !l.packed.contains(key) {
+                l.bytes += packed.len()
+                l.packed.insert(key.clone(), packed.clone())
+            }
+        }
+    }
+    fn begin_listing() -> bool { room.acquire_timeout(1, std.time.seconds(LISTING_WAIT_SECONDS)) }
+    fn end_listing() { room.release(1) }
+    fn find(id: str) -> Option<Shelved> { one_of_them(kept.with { s => s.share() }, id) }
+    fn rescan() -> bool fails { StoreError } {
+        turn.with { mut count =>
+            count += 1
+            busy.store(true, std.sync.Ordering.Release)
+            defer { tried.store(true, std.sync.Ordering.Release); busy.store(false, std.sync.Ordering.Release) }
+            let found = learned.with { mut l => scan_library(root, data, embedded_covers(kept.with { s => s.share() }), mut l)? }
+            let .Some(books) = found else { return false }
+            // Publish before handing the turn to an edit or a second scan.
+            kept.with { mut s =>
+                Shelf.set(mut s, books)
+                s.ready = true
+            }
+            let _ = version.fetch_add(1, std.sync.Ordering.AcqRel)
+            let _ = trusted.fetch_add(1, std.sync.Ordering.AcqRel)
+            Bell.ring()
+            true
+        }
+    }
+    fn scans() -> u64 { trusted.load(std.sync.Ordering.Acquire) }
+    fn measured(id: str, a: Analysed) {
+        // Not while a scan runs: it would publish the book as it was before.
+        turn.with { mut _count => kept.with { mut s =>
+            let all = Shelf.take(mut s)
+            for i in 0..all.len() { if all[i].id == id && all[i].book.print == a.print { all[i].heard(a) } }
+            Shelf.set(mut s, all)
+        } }
+        let _ = version.fetch_add(1, std.sync.Ordering.AcqRel)
+    }
+    fn graded(id: str, path: str, about: readalong.MapFacts, r: readalong.Report) {
+        turn.with { mut _count => kept.with { mut s =>
+            let all = Shelf.take(mut s)
+            for i in 0..all.len() { if all[i].id == id { all[i] = all[i].with_report(path, about, r) } }
+            Shelf.set(mut s, all)
+        } }
+        let _ = version.fetch_add(1, std.sync.Ordering.AcqRel)
+    }
+    fn restore(b: Backup, past: Past, session: str) -> Restored fails { Refused, StoreError, std.os.Errno } {
+        turn.with { mut _count =>
+            // The history waits for the store while it changes, so it is held first.
+            History.hold()
+            defer History.free()
+            Store.hold()
+            defer Store.free()
+            take_over_backup(data, b, past, session)?
+        }
+    }
+    fn edit(id: str, change: EditChange) -> Option<Shelved> fails { StoreError } {
+        // Holding the scan's turn keeps a scan from publishing details read before this change.
+        turn.with { mut _count =>
+            let found = one_of_them(kept.with { s => s.share() }, id)
+            let .Some(old) = found else { return .None }
+            let all = all_edits()?
+            let e = (all.get_cloned(id) ?? Edits.none()).changed(change)
+            all.insert(id.clone(), e.clone())
+            save_edits(all)?
+            let b = shelve(old.book, e, old.embedded, chosen_cover(root, old.book, e.cover_file_name), old.extras)
+            b.measured = old.measured
+            b.sound = old.sound
+            kept.with { mut s =>
+                let all = Shelf.take(mut s)
+                for i in 0..all.len() { if all[i].id == id { all[i] = b.clone() } }
+                Shelf.set(mut s, all)
+            }
+            let _ = version.fetch_add(1, std.sync.Ordering.AcqRel)
+            Option<Shelved>.Some(b)
+        }
+    }
+}
+
+priv fn scan_library(root: str, data: str, known: Map<str, Inside>, mut learned: Learned) -> Option<Vec<Shelved>> needs { std.tasks.Tasks, library.Whereabouts, std.sys.Stdio, std.os.Libc, Store, History, library.Caution, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { StoreError } {
+    let file = "$data/library-identities.json"
+    defer library.Caution.done()
+    try {
+        let ids = stored_identities(file)?
+        let before = ids.books.clone()
+        let base = whole_path(root)?
+        let beside: Map<str, Vec<str>> = Map.new()
+        let odd: Vec<str> = []
+        let books = library.scan(base, mut ids, unix_now(), mut beside, mut odd)?
+        // Said once, not at every scan.
+        for line in odd { if !learned.odd.contains(line) { std.sys.Stdio.eprintln("operalibre: $line") } }
+        // A full disk does not close the library, as long as there is nothing new to remember.
+        if (try std.sys.Fs.write_durable(file, std.json.encode(ids), .Stable)) is .Err(e) { if library.what_is_known(ids.books) != library.what_is_known(before) { fail std.sys.IoError { kind: e.kind, path: e.path.clone() } } }
+        let .Some(found) = books else { return .None }
+        let edits = all_edits()?
+        let heard = analyses()?
+        let out: Vec<Shelved> = []
+        let fresh = nothing_learned()
+        fresh.odd = odd
+        for b in found {
+            let inside: Option<Cover> = .None
+            // Unchanged files keep the cover already taken from them.
+            let same = if known.get_view(b.id) is .Some(old) { if old.print == b.print { inside = old.cover.clone(); true } else { false } } else { false }
+            if !same { inside = embedded_cover("$data/covers", base, b) }
+            let e = edits.get_cloned(b.id) ?? Edits.none()
+            let extras = extras_of(b, e, base, inside, learned, mut fresh, mut beside)
+            extras.map = map_of(b, base, data, beside.get_cloned(folder_of(b.paths[0]) ?? base) ?? [], learned.maps, mut fresh.maps)
+            let one = shelve(b, e, inside, chosen_cover(base, b, e.cover_file_name), extras)
+            if heard.get_cloned(b.id) is .Some(a) { if a.print == b.print { one.heard(a) } }
+            out.push(one)
+        }
+        learned = fresh
+        History.resolve([edition_of(b) for b in out], unix_millis())?
+        .Some(out)
+    } catch {
+        std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" },
+        std.os.Errno { code } => fail StoreError { message: "no randomness: $code" },
+        _ => ?,
+    }
+}
+
+/// Preserve the original unversioned index, including all aliases, before a scan replaces it.
+priv fn stored_identities(file: str) -> library.Identities needs { std.sys.Fs } fails { StoreError } {
+    try {
+        if !std.sys.Fs.exists(file)? { return library.Identities.new() }
+        let raw = std.sys.Fs.read_text(file)?
+        let (ids, migrated) = library.read_identities(raw)?
+        if ids.version != library.FORMAT { fail StoreError { message: "$file was written by a different version of OperaLibre" } }
+        if migrated {
+            let backup = "$file.pre-v1"
+            let valid = false
+            if std.sys.Fs.exists(backup)? {
+                let original = std.sys.Fs.read_text(backup)?
+                if (try library.read_identities(original)) is .Ok(saved) { valid = saved.1 }
+            }
+            if !valid { std.sys.Fs.write_durable(backup, raw, .Stable)? }
+        }
+        ids
+    } catch {
+        std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" },
+        std.json.Bad { .. } => fail StoreError { message: "$file is not valid" },
+        std.Malformed { .. } => fail StoreError { message: "$file is not text" },
+        _ => ?,
+    }
+}
+
+@derive(std.Json)
+priv struct BookView {
+    @std.Json(rename_all: "camelCase") id: str
+    title: str
+    author: Option<str>
+    narrator: Option<str>
+    duration_seconds: Option<f64>
+    track_count: u64
+    cover_art_url: Option<str>
+    has_cover_override: bool
+    cover_art_content_type: Option<str>
+    description: Option<str>
+    genres: Vec<str>
+    tags: Vec<BookTag>
+    published_date: Option<str>
+    asin: Option<str>
+    added_at: str
+    @std.Json(raw: true) reading_file: str
+    @std.Json(raw: true) companions: str
+    @std.Json(raw: true) sync_file: str
+    chapters: Vec<library.Chapter>
+    @std.Json(raw: true) metadata: str
+    @std.Json(raw: true) tracks: str
+}
+
+/// The last second that nanoseconds can count to, in the year 2262.
+priv const LAST_SECOND: u64 = 9223372036
+/// `2026-12-22T21:05:00Z`
+pub fn rfc3339(seconds: u64) -> str {
+    let t = std.time.Timestamp { ns: std.num.min(seconds, LAST_SECOND).to_i64() * 1000000000 }
+    std.time.format_rfc3339(t)
+}
+
+@derive(std.Json)
+priv struct ListedTrack {
+    @std.Json(rename_all: "camelCase") id: str
+    title: str
+    file_name: str
+    index: u64
+    duration_seconds: Option<f64>
+    stream_url: str
+    @std.Json(raw: true) metadata: str
+    chapters: Vec<library.Chapter>
+}
+
+/// The details a listing shows. Absent ones are left out rather than sent as null.
+priv fn listed_summary(s: library.Summary) -> str {
+    let out = "{"
+    for pair in [("album", s.album.clone()), ("subtitle", s.subtitle.clone()), ("publisher", s.publisher.clone()), ("language", s.language.clone()), ("series", s.series.clone()), ("seriesPosition", s.series_position.clone())] {
+        if pair.1 is .Some(value) {
+            if out.len() > 1 { out.push(",") }
+            out.push("\"${pair.0}\":${std.json.encode(value)}")
+        }
+    }
+    out.push("}")
+    out
+}
+
+/// Tracks without their details. Older apps read both keys unguarded, so they stay, empty.
+priv fn listed_tracks(tracks: Vec<library.Track>) -> str {
+    let out: Vec<ListedTrack> = []
+    for t in tracks {
+        out.push(ListedTrack {
+            id: t.id.clone(), title: t.title.clone(), file_name: t.file_name.clone(), index: t.index, duration_seconds: t.duration_seconds,
+            stream_url: t.stream_url.clone(), metadata: "{}", chapters: [],
+        })
+    }
+    std.json.encode(out)
+}
+
+priv fn shelve(raw: library.Book, edits: Edits, embedded: Option<Cover>, chosen: Option<Cover>, extras: Extras) -> Shelved {
+    let b = apply_edits(raw, edits)
+    let cover = if chosen is .Some(_) { chosen.clone() } else { embedded.clone() }
+    let look = look_of(b.id, edits, cover, chosen is .Some(_), extras)
+    let listed = book_json(b, look, listed_summary(b.metadata), listed_tracks(b.tracks))
+    Shelved {
+        id: b.id.clone(),
+        book: raw.clone(), edits: edits.clone(), cover, embedded: embedded.clone(), chosen: chosen is .Some(_),
+        shape: progress.Shape { id: b.id.clone(), seconds: b.seconds, tracks: [progress.Part { id: t.id.clone(), seconds: t.duration_seconds } for t in b.tracks] },
+        mark: std.crypto.sha1(std.bytes.of_str(listed)), listed,
+        track_ids: [t.id.clone() for t in b.tracks],
+        paths: b.paths.clone(),
+        extras: extras.clone(),
+    }
+}
+
+priv fn look_of(id: str, edits: Edits, cover: Option<Cover>, chosen: bool, extras: Extras) -> Look {
+    Look { tags: shown_tags(edits), cover: cover.clone(), chosen, reading: reading_json(id, extras), companions: std.json.encode(extras.files), map: map_json(id, extras.map) }
+}
+
+/// The book's whole JSON but for the listener's own details, which close the object.
+pub fn Shelved.full(s: Shelved) -> str {
+    let b = apply_edits(s.book, s.edits)
+    book_json(b, look_of(b.id, s.edits, s.cover, s.chosen, s.extras), std.json.encode(b.metadata), std.json.encode(b.tracks))
+}
+
+/// The book again, saying what `r` found about its map.
+priv fn Shelved.with_report(b: Shelved, path: str, about: readalong.MapFacts, r: readalong.Report) -> Shelved {
+    let x = b.extras.clone()
+    let .Some(m) = x.map else { return b.clone() }
+    if m.path != path || m.facts != about { return b.clone() }
+    m.noted(r)
+    x.map = .Some(m)
+    let out = shelve(b.book, b.edits, b.embedded, if b.chosen { b.cover.clone() } else { .None }, x)
+    out.measured = b.measured
+    out.sound = b.sound.clone()
+    out
+}
+
+priv fn nothing_learned() -> Learned { Learned { documents: Map.new(), pictures: Map.new(), maps: Map.new(), odd: [] } }
+
+priv fn edition_of(b: Shelved) -> history.Edition {
+    let k = apply_edits(b.book, b.edits)
+    history.Edition { book_id: k.id.clone(), title: k.title.clone(), author: k.author.clone(), asin: k.asin.clone(), seconds: k.seconds }
+}
+
+pub fn Shelved.cover_url(b: Shelved) -> Option<str> { cover_link(b.id, b.cover) }
+
+priv fn cover_link(id: str, cover: Option<Cover>) -> Option<str> { if cover is .Some(c) { .Some("/api/books/$id/cover?v=${c.tag[1..c.tag.len() - 1]}") } else { .None } }
+
+@derive(std.Json)
+priv struct ReadingFile {
+    @std.Json(rename_all: "camelCase") id: str
+    file_name: str
+    extension: str
+    content_type: str
+    url: str
+}
+
+priv fn reading_json(book: str, x: Extras) -> str {
+    let .Some(c) = library.reading_copy(x.files) else { return "null" }
+    std.json.encode(ReadingFile { id: c.id, file_name: c.file_name, extension: c.extension, content_type: c.content_type, url: "/api/books/$book/readalong" })
+}
+
+/// Finds what sits beside a book and says what each file is.
+priv fn extras_of(b: library.Book, e: Edits, root: str, cover: Option<Cover>, before: Learned, mut now: Learned, mut beside: Map<str, Vec<str>>) -> Extras needs { library.Whereabouts, std.os.Libc, library.Caution, std.sys.Fs } {
+    let out = Extras { files: [], paths: [] }
+    let dir = folder_of(b.paths[0]) ?? root
+    let names = if beside.get_cloned(dir) is .Some(n) { n } else {
+        let n = library.others_in(dir)
+        beside.insert(dir.clone(), n.clone())
+        n
+    }
+    if names.len() == 0 { return out }
+    let title = apply_edits(b, e).title
+    let paired = if e.ebook_file_name is .Some(n) { if safe_name(n) == n { Option<str>.Some(n.clone()) } else { Option<str>.None } } else { Option<str>.None }
+    for path in library.companions_of(b, title, root, names, paired) {
+        if cover is .Some(c) { if library.is_picture(library.file_name(path)) && copies_cover(path, c, before, mut now) { continue } }
+        let c = library.companion(b.id, path, library.look_at(root, path, before.documents, mut now.documents), b.seconds)
+        // The one an administrator paired comes first and is the book, whatever it looks like.
+        if c.extension == "epub" && (e.ebook_file_name ?? "") == c.file_name {
+            c.kind = "book"
+            let _ = try out.files.insert(0, c)
+            let _ = try out.paths.insert(0, path.clone())
+        } else {
+            out.files.push(c)
+            out.paths.push(path.clone())
+        }
+    }
+    out
+}
+
+/// Whether a loose picture is the book's cover again under another name.
+priv fn copies_cover(path: str, cover: Cover, before: Learned, mut now: Learned) -> bool needs { library.Caution, std.sys.Fs } {
+    let .Ok(s) = (try std.sys.Fs.lstat(path)) else { return false }
+    if s.len > MAX_COVER { return false }
+    let ms = if s.modified.ns > 0 { (s.modified.ns / 1000000).to_u64() } else { 0 }
+    let key = "$path ${s.len} $ms"
+    let tag = before.pictures.get_cloned(key) ?? ""
+    if tag.len() == 0 {
+        tag = "none"
+        if library.Caution.allows(path, s.len, ms) { tag = try { covers.tag_of(covers.normalize(std.sys.Fs.read(path)?)?) } catch { _ => "none" } }
+    }
+    now.pictures.insert(key, tag.clone())
+    tag == cover.tag
+}
+
+/// What an administrator chose for a book's card.
+priv struct Look { tags: Vec<BookTag>, cover: Option<Cover>, chosen: bool, reading: str, companions: str, map: str }
+
+priv fn book_json(b: library.Book, look: Look, metadata: str, tracks: str) -> str {
+    let view = BookView {
+        id: b.id.clone(), title: b.title.clone(), author: b.author.clone(), narrator: b.narrator.clone(), duration_seconds: b.seconds,
+        track_count: b.tracks.len(), cover_art_url: cover_link(b.id, look.cover),
+        has_cover_override: look.chosen, cover_art_content_type: if look.cover is .Some(_) { .Some("image/png") } else { .None },
+        description: b.metadata.description.clone(), genres: b.metadata.genres.clone(), tags: look.tags.clone(), published_date: b.metadata.published_date.clone(),
+        asin: b.asin.clone(), added_at: rfc3339(b.added_at), reading_file: look.reading.clone(), companions: look.companions.clone(), sync_file: look.map.clone(), chapters: b.chapters.clone(),
+        metadata: metadata.clone(), tracks: tracks.clone(),
+    }
+    let whole = std.json.encode(view)
+    whole[..whole.len() - 1].clone()
+}
+
+priv const MOST_LISTED: u64 = 500
+/// Smaller than the level other answers get, because this one is large and is kept.
+priv const LISTING_LEVEL: u8 = 6
+
+/// Copies of the books `keep` picks, so a request for a few does not copy the library.
+pub fn books_where(keep: |Shelved| -> bool from { keep }) -> Vec<Shelved> needs { Catalogue } {
+    let shelf = Catalogue.shelf()
+    let out: Vec<Shelved> = shelf.with { all => [b.clone() for b in all if keep(b)] }
+    std.sync.Shared.release(move shelf)
+    out
+}
+
+/// Whether an account may see a book. Restrictions never apply to administrators.
+pub fn User.may_open(u: User, book: str) -> bool {
+    if u.is_admin || u.is_owner { return true }
+    if u.allowed_book_ids is .Some(ids) { ids.contains(book) } else { true }
+}
+
+/// Room for what a listener adds to each book, so that the text seldom has to move as it grows.
+priv const OWN_DETAILS: u64 = 400
+
+priv fn listing(books: Vec<Shelved>, user: User, who: Listener, limit: Option<u64>, cursor: str) -> (std.bytes.Bytes, Sent) {
+    let from: u64 = if cursor.len() > 0 && user.may_open(cursor) { for i in 0..books.len() { if books[i].id == cursor { break i + 1 } } else { 0 } } else { 0 }
+    let next: Option<str> = .None
+    let size: u64 = 2
+    let most = limit ?? std.u64.MAX
+    for i in from..books.len() { if i - from < most { size += books[i].listed.len() + OWN_DETAILS } }
+    let body = std.bytes.Bytes.with_capacity(size)
+    body.push_str("[")
+    let (count, last) = (0u64, from)
+    let sum = std.crypto.Sha1.new()
+    for i in from..books.len() {
+        if !user.may_open(books[i].id) { continue }
+        if count == most { next = .Some(books[last].id.clone()); break }
+        if count > 0 { body.push_str(",") }
+        body.push_str(books[i].listed)
+        let own = body.len()
+        who.finish(books[i], mut body)
+        sum.update(books[i].mark)
+        sum.update(body.view_of()[own..])
+        count += 1
+        last = i
+    }
+    body.push_str("]")
+    sum.update(next ?? "")
+    let tag = "\""
+    for b in sum.finish() { std.text.push_hex_u64(mut tag, b.to_u64(), 2) }
+    tag.push("\"")
+    (move body, Sent { tag, next })
+}
+
+priv fn listing_lines(sent: Sent) -> str {
+    "etag: ${sent.tag}\r\ncache-control: private, no-cache\r\n${if sent.next is .Some(n) { "x-next-cursor: $n\r\n" } else { "" }}content-type: application/json\r\n"
+}
+
+/// A listing with its body apart, so that megabytes are not copied to put a few lines before them.
+priv fn listing_answer(sent: Sent, move body: std.bytes.Bytes, packed: bool, req: Req) -> Answer {
+    // Caches must not hand a packed copy to a client that cannot unpack it.
+    let lines = "${listing_lines(sent)}${if packed { "content-encoding: gzip\r\n" } else { "" }}vary: accept-encoding\r\n"
+    Answer { bytes: head_bytes(200, body.len(), lines, req.head.keep_alive), file: .None, keep: req.head.keep_alive, body: .Some(move body) }
+}
+
+/// The listener's books, or with `limit` a page of them after the book `cursor` names. A cursor they may not
+/// see, or no longer there, starts over.
+pub fn list_books(req: Req, user: User) -> Answer needs { Catalogue, Store, History } fails { Refused, StoreError } {
+    let limit: Option<u64> = .None
+    for pair in req.query().split("&") {
+        if !pair.starts_with("limit=") { continue }
+        let n: Option<u64> = try std.num.parse_u64(pair[6..].clone())
+        let .Some(v) = n else { fail stop_with(400, "The query does not fit this route.") }
+        limit = .Some(std.num.min(std.num.max(v, 1), MOST_LISTED))
+    }
+    if !Catalogue.ready() { return error_answer(503, "The library is still being scanned.", req) }
+    // Every launch of an app asks again. When nothing at all was stored or scanned since this client's copy,
+    // that is known without making the listing. Read before the data, so a change in between shows next time.
+    let stamp = "${Store.changes()} ${Catalogue.changes()}"
+    let key = "${user.id} ${req.query()}"
+    let packs = accepts(req, "gzip") && req.head.method != http.Method.Head
+    match move kept_listing(key, stamp, packs, req) { .Some(found) => return move found, .None => () }
+    if !Catalogue.begin_listing() { return error_answer(503, "The server is busy. Try again in a moment.", req) }
+    defer Catalogue.end_listing()
+    // Someone else may have made the same one meanwhile.
+    match move kept_listing(key, stamp, packs, req) { .Some(found) => return move found, .None => () }
+    // Read again, now that the stamp is taken: what this account may open can have changed since the request came in, and
+    // the listing is kept for the next one.
+    let user = user_by_id(user.id)?
+    let who = listener(user, .None)?
+    let cursor = if limit is .Some(_) { percent_decoded(req.query_value("cursor") ?? "") ?? "" } else { "" }
+    let shelf = Catalogue.shelf()
+    let (body, sent) = shelf.with { books => listing(books, user, who, limit, cursor) }
+    std.sync.Shared.release(move shelf)
+    if req.has_tag(sent.tag) || body.len() < WORTH_PACKING || req.head.method == http.Method.Head {
+        Catalogue.note_listed(key, stamp, sent, [])
+        return tagged_page(std.text.from_utf8_lossy(body), sent.tag, sent.next, req)
+    }
+    if !packs {
+        Catalogue.note_listed(key, stamp, sent, [])
+        return listing_answer(sent, move body, false, req)
+    }
+    let small = std.compress.gzip.compress_level(body, LISTING_LEVEL)
+    let out = std.bytes.Bytes.with_capacity(small.len())
+    out.push_bytes(small)
+    Catalogue.note_listed(key, stamp, sent, move small)
+    listing_answer(sent, move out, true, req)
+}
+
+/// The answer without making the listing, when the client has it already or its packed bytes were kept.
+priv fn kept_listing(key: str, stamp: str, packs: bool, req: Req) -> Option<Answer> needs { Catalogue } {
+    let .Some(sent) = Catalogue.listed(key, stamp) else { return .None }
+    if req.has_tag(sent.tag) { return .Some(same_page(sent.tag, req)) }
+    if !packs { return .None }
+    let .Some(small) = Catalogue.packed(key, stamp) else { return .None }
+    let out = std.bytes.Bytes.with_capacity(small.len())
+    out.push_bytes(small)
+    .Some(listing_answer(sent, move out, true, req))
+}
+
+pub fn rescan_books(req: Req, user: User) -> Answer needs { Catalogue, Store, History } fails { Refused, StoreError } {
+    if !user.is_admin && !user.is_owner { fail Refused { status: 403, message: "Administrator access is required." } }
+    let _ = Catalogue.rescan()?
+    list_books(req, user)?
+}
+
+/// Everything under `/api/books/ID`. `.None` when no route has this path and method.
+pub fn book_route(root: str, data: str, limits: FileLimits, req: Req, user: User, path: str) -> Option<Answer> needs { library.Whereabouts, std.os.Libc, VolumeSys, Notes, Syncs, Addon, Maps, Catalogue, Store, History, Mover, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError, std.os.Errno } {
+    let parts = path.split("/")
+    let get = req.head.method == http.Method.Get || req.head.method == http.Method.Head
+    let put = req.head.method == http.Method.Put
+    let one = get && parts.len() == 4
+    let stream = get && parts.len() == 7 && parts[4] == "tracks" && parts[6] == "stream"
+    if get && parts.len() == 7 && parts[4] == "tracks" && parts[6] == "packet-stream" { return .Some(packet_stream(req, root, user, parts[3], parts[5])?) }
+    let leaf = if parts.len() == 5 { parts[4].clone() } else { "" }
+    if (parts.len() == 5 || parts.len() == 6) && parts[4] == "chapter-notes" { return book_notes_route(req, data, user, parts[3], if parts.len() == 6 { .Some(parts[5].clone()) } else { .None })? }
+    if parts.len() == 6 && parts[4] == "sync" && parts[5] == "generate" && req.head.method == http.Method.Post { return .Some(post_sync(req, root, data, user, parts[3])?) }
+    if parts.len() >= 5 && parts.len() <= 6 && parts[4] == "sync" { return map_route(req, root, data, user, parts[3], if parts.len() == 6 { parts[5].clone() } else { "" })? }
+    let place = leaf == "progress" && (get || put)
+    let setting = put && (leaf == "completion" || leaf == "volume" || leaf == "auto-volume")
+    let method = req.head.method
+    let art = leaf == "cover" && (get || method == http.Method.Post || method == http.Method.Delete)
+    let details = leaf == "metadata" && put
+    let post = method == http.Method.Post
+    if leaf == "download" && method == http.Method.Delete { return .Some(delete_book(req, root, user, parts[3])?) }
+    if get && (leaf == "readalong" || (parts.len() >= 6 && parts[4] == "companions" && (parts.len() == 6 || (parts.len() > 7 && parts[6] == "entries")))) { return .Some(get_extra(req, root, user, parts)?) }
+    if leaf == "ebook" && method == http.Method.Post { return .Some(if req.asking { admit_ebook(req, root, user, parts[3])? } else { finish_ebook(req, root, user, parts[3])? }) }
+    let pack = (leaf == "download" || leaf == "readalong.epub") && get
+    let rating = leaf == "rating" && (get || put)
+    let cut = get && parts.len() == 7 && parts[4] == "clips" && parts[6] == "audio"
+    let clips = (leaf == "clips" && (get || post)) || (parts.len() == 6 && parts[4] == "clips" && (put || method == http.Method.Delete))
+    if !one && !stream && !place && !setting && !art && !details && !rating && !clips && !cut && !pack { return .None }
+    if !Catalogue.ready() { return .Some(error_answer(503, "The library is still being scanned.", req)) }
+    // A book someone may not open looks the same as one that does not exist.
+    if !user.may_open(parts[3]) { fail Refused { status: 404, message: "Book not found" } }
+    let found = Catalogue.find(parts[3])
+    if place && get { return .Some(get_progress(req, user, parts[3], found)?) }
+    // A clip can go even when its book already has.
+    if clips && method == http.Method.Delete { return .Some(drop_clip(req, user, parts[3], parts[5])?) }
+    if cut { return .Some(clip_audio(req, root, user, parts[3], found, parts[5], limits)?) }
+    if art && get { return .Some(get_cover(req, "$data/covers", found)?) }
+    let .Some(book) = found else { fail Refused { status: 404, message: "Book not found" } }
+    if pack { return .Some(if leaf == "download" { download_book(req, root, book, limits)? } else { export_readalong(req, root, data, book, limits)? }) }
+    if rating { return .Some(if get { get_rating(req, user, book.id)? } else { put_rating(req, user, book.id)? }) }
+    if clips {
+        if get { return .Some(list_clips(req, user, book.id)?) }
+        if post { return .Some(add_clip(req, user, book)?) }
+        return .Some(change_clip(req, user, book, parts[5])?)
+    }
+    if one { return .Some(one_book(req, user, book)?) }
+    if place {
+        if !Mover.start_report() { fail stop_with(503, "The library is switching folders. Retry in a moment.") }
+        defer Mover.end_report()
+        return .Some(put_progress(req, user, book)?)
+    }
+    if details { return .Some(put_details(req, user, book)?) }
+    if art { return .Some(if method == http.Method.Post { put_cover(req, root, user, book)? } else { delete_cover(req, root, user, book)? }) }
+    if leaf == "completion" { return .Some(put_completion(req, user, book)?) }
+    if leaf == "volume" { return .Some(put_volume(req, user, book)?) }
+    if leaf == "auto-volume" { return .Some(put_auto_volume(req, user, book)?) }
+    for i in 0..book.track_ids.len() {
+        if book.track_ids[i] != parts[5] { continue }
+        match move open_contained(book.paths[i], root) {
+            .Some(file) => return .Some(if req.query().split("&").contains("compact=1") && media_type(book.paths[i]) == "audio/mp4" { compact_answer(move file, book.paths[i], req) } else { file_answer(move file, book.paths[i], req) }),
+            .None => fail Refused { status: 404, message: "Media file not found" },
+        }
+    }
+    fail Refused { status: 404, message: "Track not found" }
+}

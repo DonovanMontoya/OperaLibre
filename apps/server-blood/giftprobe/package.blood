@@ -1,0 +1,6 @@
+/// Prints the size and hash of the metadata of each gift named on standard input.
+Package {
+    name: "giftprobe"
+    entry: "giftprobe.main"
+    deps: [Dep { name: "gifts", caps: [] }]
+}

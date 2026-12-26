@@ -1,0 +1,303 @@
+/// The encoder on an NVIDIA card, through nothing but the card's driver: no CUDA toolkit, no cuDNN. The driver's library is
+/// looked for while the program runs, so the same program starts on machines that have none.
+///
+/// The card uses the model file the processor uses, with 8-bit weights. What goes through them stays in 32-bit floats here,
+/// where the processor rounds it to 8 bits, because on a card that is no slower.
+namespace recognizer
+
+/// `libcuda`'s functions are called by their addresses, `at`. `put` and `take` reach memory that is the driver's.
+pub shareable extern service Driver {
+    @target(os: "linux") fn open_library(name: std.ffi.CStr, how: i32) -> u64 = "dlopen"
+    @target(os: "linux") fn find(library: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    @target(os: "linux") fn put(to: u64, @ptr from: [u64], bytes: u64) -> u64 = "memcpy"
+    @target(os: "linux") fn take(@ptr mut to: [u8], from: u64, bytes: u64) -> u64 = "strncpy"
+    @indirect fn start(at: u64, flags: u32) -> i32
+    @indirect fn device(at: u64, mut out: i32, number: i32) -> i32
+    @indirect fn context(at: u64, mut out: u64, flags: u32, device: i32) -> i32
+    @indirect fn compile(at: u64, mut out: u64, @ptr text: [u8]) -> i32
+    @indirect fn program(at: u64, mut out: u64, module: u64, name: std.ffi.CStr) -> i32
+    @indirect fn alloc(at: u64, mut out: u64, bytes: u64) -> i32
+    @indirect fn free(at: u64, address: u64) -> i32
+    @indirect fn clear(at: u64, address: u64, byte: u8, bytes: u64) -> i32
+    @indirect fn send(at: u64, to: u64, @ptr from: [u8], bytes: u64) -> i32
+    @indirect fn send_floats(at: u64, to: u64, @ptr from: [f32], bytes: u64) -> i32
+    @indirect fn fetch(at: u64, @ptr mut to: [f32], from: u64, bytes: u64) -> i32
+    @indirect fn launch(at: u64, f: u64, x: u32, y: u32, z: u32, threads: u32, one: u32, one2: u32, shared: u32, stream: u64, values: u64, extra: u64) -> i32
+    @indirect fn explain(at: u64, code: i32, mut out: u64) -> i32
+    @indirect fn close(at: u64, context: u64) -> i32
+}
+
+/// Where the driver's functions are.
+@derive(Copy)
+priv struct Calls { alloc: u64, free: u64, clear: u64, send: u64, fetch: u64, launch: u64, explain: u64, close: u64 }
+/// The programs of `card_code.blood`, compiled.
+@derive(Copy)
+priv struct Programs { product: u64, norm: u64, shares: u64, gate: u64, raise: u64, near: u64, window: u64, turn: u64 }
+
+/// A matrix in the card's memory, see `product` there.
+@derive(Copy)
+priv struct Matrix { at: u64, stride: u64, kind: u64, inputs: u64, cols: u64, zero: f32, scale: f32 }
+/// A step of the encoder there: `Linear`.
+@derive(Copy)
+priv struct Put { w: Matrix, bias: u64 }
+@derive(Copy)
+priv struct PutNorm { gain: u64, offset: u64 }
+@derive(Copy)
+priv struct PutLayer {
+    norm1: PutNorm, wide1: Put, narrow1: Put, norm_att: PutNorm, query: Put, key: Put, value: Put, place: Put, bias_u: u64, bias_v: u64, join: Put
+    norm_conv: PutNorm, gate: Put, near: u64, near_bias: u64, span: u64, after: Put, norm2: PutNorm, wide2: Put, narrow2: Put, norm_out: PutNorm
+}
+
+/// Room for sounds of up to `rows` rows made from `frames` of the picture, and what every layer makes of the distances in them.
+@derive(Copy)
+priv struct Bench { base: u64, rows: u64, frames: u64, x: u64, h: u64, wide: u64, query: u64, key: u64, value: u64, u: u64, v: u64, fit: u64, far: u64, waves: u64, places: u64, sound: u64, one: u64, two: u64 }
+
+pub struct Card {
+    calls: Calls, run: Programs
+    /// What the driver keeps for this program, with all its memory on the card.
+    context: u64
+    /// Memory of this machine from which the driver takes a program's numbers.
+    desk: u64
+    /// The model's memory on the card, how much of it is taken, and all of it.
+    base: u64, used: u64, size: u64
+    first: Put, deep1: Put, cross1: Put, deep2: Put, cross2: Put, out: Put
+    pub layers: Vec<PutLayer>
+    bench: Option<Bench>
+    /// How many rows of an answer the card is making: 0 when it has nothing to do.
+    pub busy: u64
+}
+
+/// Which part of three matrices belongs to which head, in numbers.
+@derive(Copy)
+priv struct Heads { count: u64, a: u64, b: u64, out: u64 }
+priv const ALL: Heads = Heads { count: 1, a: 0, b: 0, out: 0 }
+
+priv fn padded(n: u64) -> u64 { (n + PADDING - 1) / PADDING * PADDING }
+priv fn tiles(n: u64, size: u64) -> u32 { ((n + size - 1) / size).to_u32() }
+
+pub const NO_CARD: str = "it needs an NVIDIA card and its driver on 64-bit Linux."
+
+/// Whether this machine could have such a card: today's servers show the switch in the same case.
+pub fn card_possible() -> bool needs { std.sys.Fs } { std.os.target() is .Linux && std.os.host_cpu() is .X86_64 && (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("/proc/driver/nvidia/version"))) is .Ok(_) }
+
+priv fn Calls.ok(c: Calls, code: i32) needs { Driver } fails { Wrong } {
+    if code == 0 { return }
+    let text: [u8; 200] = [0u8; 200]
+    let at: u64 = 0
+    if c.explain != 0 { let _ = Driver.explain(c.explain, code, mut at) }
+    if std.os.target() is .Linux { if at != 0 { let _ = Driver.take(mut text[..], at, 199) } }
+    fail wrong("the graphics card's driver says: ${std.text.from_utf8_lossy(text[0..text[..].find_byte(0, 200, 0u8)])} ($code)")
+}
+
+// The compiler wants to see beside each of these calls that the program is for Linux.
+priv fn open_library(name: std.ffi.CStr, how: i32) -> u64 needs { Driver } { if std.os.target() is .Linux { return Driver.open_library(name, how) }; 0 }
+priv fn find(library: u64, name: std.ffi.CStr) -> u64 needs { Driver } { if std.os.target() is .Linux { return Driver.find(library, name) }; 0 }
+
+/// Brings the encoder's weights to the first card, or says why it cannot be used.
+pub fn Card.open(e: Encoder, file: [u8]) -> Card needs { Driver } fails { Wrong } {
+    if !(std.os.target() is .Linux && std.os.host_cpu() is .X86_64) { fail wrong(NO_CARD) }
+    let library = open_library(c"libcuda.so.1", 2i32)
+    if library == 0 { fail wrong("libcuda.so.1, which is part of NVIDIA's driver, is not installed.") }
+    let calls = Calls {
+        alloc: find(library, c"cuMemAlloc_v2"), free: find(library, c"cuMemFree_v2"), clear: find(library, c"cuMemsetD8_v2"), send: find(library, c"cuMemcpyHtoD_v2")
+        fetch: find(library, c"cuMemcpyDtoH_v2"), launch: find(library, c"cuLaunchKernel"), explain: find(library, c"cuGetErrorString"), close: find(library, c"cuCtxDestroy_v2")
+    }
+    let (start, device, context, compile, program, desk) = (find(library, c"cuInit"), find(library, c"cuDeviceGet"), find(library, c"cuCtxCreate_v2"), find(library, c"cuModuleLoadData"), find(library, c"cuModuleGetFunction"), find(library, c"cuMemAllocHost_v2"))
+    for f in [calls.alloc, calls.free, calls.clear, calls.send, calls.fetch, calls.launch, calls.close, start, device, context, compile, program, desk] { if f == 0 { fail wrong("the graphics card's driver is not one this recognizer knows.") } }
+    calls.ok(Driver.start(start, 0u32))?
+    let which = 0i32
+    calls.ok(Driver.device(device, mut which, 0i32))?
+    let made: u64 = 0
+    // 4: this thread sleeps while the card works.
+    calls.ok(Driver.context(context, mut made, 4u32, which))?
+    errdefer { let _ = Driver.close(calls.close, made) }
+    let text = card_code()
+    text.push_byte(0u8)
+    let module: u64 = 0
+    calls.ok(Driver.compile(compile, mut module, text.view_of()))?
+    let found: [u64; 8] = [0u64; 8]
+    let names = [c"product", c"norm", c"shares", c"gate", c"raise", c"near", c"window", c"turn"]
+    for i in 0..names.len() { let f: u64 = 0; calls.ok(Driver.program(program, mut f, module, names[i]))?; found[i] = f }
+    let c = Card {
+        calls, context: made, run: Programs { product: found[0], norm: found[1], shares: found[2], gate: found[3], raise: found[4], near: found[5], window: found[6], turn: found[7] }
+        // All of it is in the file, but for the gaps between the parts and a few weights that become floats.
+        desk: 0, base: 0, used: 0, size: file.len() + file.len() / 64 + (4u64 << 20)
+        first: NOTHING, deep1: NOTHING, cross1: NOTHING, deep2: NOTHING, cross2: NOTHING, out: NOTHING, layers: [], bench: .None, busy: 0
+    }
+    let at: u64 = 0
+    calls.ok(Driver.alloc(desk, mut at, 4096))?
+    c.desk = at
+    calls.ok(Driver.alloc(calls.alloc, mut at, c.size))?
+    c.base = at
+    let depth = e.first.w.cols
+    if depth % PADDING != 0 || e.width % PADDING != 0 || e.layers[0].wide1.w.cols % PADDING != 0 || e.out.w.rows % 32 != 0 { fail wrong("this speech model has a shape that does not fit the card's programs.") }
+    c.first = c.put_window(file, e.first)?
+    c.deep1 = c.put_window(file, e.deep1)?
+    c.cross1 = c.put(file, e.cross1)?
+    c.deep2 = c.put_window(file, e.deep2)?
+    c.cross2 = c.put(file, e.cross2)?
+    c.out = c.put(file, e.out)?
+    for l in e.layers {
+        let near = c.put_window(file, l.near)?
+        c.layers.push(PutLayer {
+            norm1: c.put_norm(l.norm1)?, wide1: c.put(file, l.wide1)?, narrow1: c.put(file, l.narrow1)?, norm_att: c.put_norm(l.norm_att)?, query: c.put(file, l.query)?, key: c.put(file, l.key)?, value: c.put(file, l.value)?
+            place: c.put(file, l.place)?, bias_u: c.put_floats(l.bias_u.view_of())?, bias_v: c.put_floats(l.bias_v.view_of())?, join: c.put(file, l.join)?, norm_conv: c.put_norm(l.norm_conv)?, gate: c.put(file, l.gate)?
+            near: near.w.at, near_bias: near.bias, span: l.near.w.rows, after: c.put(file, l.after)?, norm2: c.put_norm(l.norm2)?, wide2: c.put(file, l.wide2)?, narrow2: c.put(file, l.narrow2)?, norm_out: c.put_norm(l.norm_out)?
+        })
+    }
+    move c
+}
+priv const NOTHING: Put = Put { w: Matrix { at: 0, stride: 0, kind: 0, inputs: 0, cols: 0, zero: 0.0f32, scale: 0.0f32 }, bias: 0 }
+
+/// The next free place in the model's memory for `bytes`.
+priv fn Card.place_for(mut c: Card, bytes: u64) -> u64 fails { Wrong } {
+    let at = c.used
+    c.used = (at + bytes + 255) / 256 * 256
+    if c.used > c.size { fail wrong("this speech model has a shape that does not fit the card's programs.") }
+    c.base + at
+}
+priv fn Card.put_floats(mut c: Card, xs: [f32]) -> u64 needs { Driver } fails { Wrong } {
+    let at = c.place_for(xs.len() * 4)?
+    c.calls.ok(Driver.send_floats(c.calls.send, at, xs, xs.len() * 4))?
+    at
+}
+priv fn Card.put_norm(mut c: Card, n: Norm) -> PutNorm needs { Driver } fails { Wrong } { PutNorm { gain: c.put_floats(n.gain.view_of())?, offset: c.put_floats(n.offset.view_of())? } }
+priv fn Card.put(mut c: Card, file: [u8], l: Linear) -> Put needs { Driver } fails { Wrong } {
+    let bytes = l.w.rows * l.w.cols
+    let at = c.place_for(bytes)?
+    c.calls.ok(Driver.send(c.calls.send, at, file[l.w.at..l.w.at + bytes], bytes))?
+    let w = Matrix { at, stride: if l.w.turned { l.w.rows } else { l.w.cols }, kind: if l.w.turned { BYTES_ALONG } else { BYTES_ACROSS }, inputs: l.w.rows, cols: l.w.cols, zero: l.w.zero.to_f32(), scale: l.w.scale }
+    Put { w, bias: c.put_floats(l.bias.view_of())? }
+}
+/// The weights of a convolution within channels, as floats, place by place.
+priv fn Card.put_window(mut c: Card, file: [u8], l: Linear) -> Put needs { Driver } fails { Wrong } {
+    let taps = [t.to_f32() * l.w.scale for t in taps_of(file, l)]
+    let w = Matrix { at: c.put_floats(taps.view_of())?, stride: l.w.cols, kind: FLOATS_ACROSS, inputs: l.w.rows, cols: l.w.cols, zero: 0.0f32, scale: 1.0f32 }
+    Put { w, bias: c.put_floats(l.bias.view_of())? }
+}
+
+/// Starts `x` by `y` by `z` groups of `threads` threads of a program on these numbers. The card does one after the other.
+priv fn Card.start(c: Card, f: u64, threads: u32, x: u32, y: u32, z: u32, numbers: [u64]) needs { Driver } fails { Wrong } {
+    // On the desk: where the numbers are (1) and how many bytes that is (2), which is given by its address; the end (0); that length; the numbers.
+    let desk: [u64; 24] = [0u64; 24]
+    for x in [(0u64, 1u64), (1, c.desk + 48), (2, 2), (3, c.desk + 40), (5, numbers.len() * 8)] { desk[x.0] = x.1 }
+    for i in 0..numbers.len() { desk[6 + i] = numbers[i] }
+    if std.os.target() is .Linux { let _ = Driver.put(c.desk, desk[..], 192) }
+    c.calls.ok(Driver.launch(c.calls.launch, f, x, y, z, threads, 1u32, 1u32, 0u32, 0, 0, c.desk))?
+}
+
+priv fn bits(x: f32) -> u64 { x.to_bits().to_u64() }
+
+priv fn Card.product(c: Card, a: u64, stride: u64, w: Matrix, bias: u64, out: u64, out_stride: u64, rows: u64, finish: u64, by: f32, h: Heads) needs { Driver } fails { Wrong } {
+    c.start(c.run.product, 128u32, tiles(w.cols, TILE_COLS), tiles(rows, TILE_ROWS), h.count.to_u32(), [a, w.at, out, bias, stride, w.stride, out_stride, w.inputs, w.kind, finish, bits(w.zero), bits(w.scale), bits(by), h.a, h.b, h.out, w.cols, rows][..])?
+}
+/// A step of the encoder from `a`, whose rows are as long as the step takes them, to `out`, whose rows are as long as it makes them.
+priv fn Card.step(c: Card, a: u64, s: Put, out: u64, rows: u64, finish: u64, by: f32) needs { Driver } fails { Wrong } { c.product(a, s.w.inputs, s.w, s.bias, out, s.w.cols, rows, finish, by, ALL)? }
+priv fn Card.norm(c: Card, a: u64, n: PutNorm, out: u64, rows: u64, width: u64) needs { Driver } fails { Wrong } { c.start(c.run.norm, 32u32, rows.to_u32(), 1u32, 1u32, [a, n.gain, n.offset, out, width][..])? }
+priv fn Card.window(c: Card, a: u64, s: Put, out: u64, times: u64, bands: u64, depth: u64, cut: u64) needs { Driver } fails { Wrong } {
+    c.start(c.run.window, 32u32, tiles(s.w.cols, 128), half(bands).to_u32(), half(times).to_u32(), [a, s.w.at, s.bias, out, times, bands, depth, half(bands), s.w.cols, cut][..])?
+}
+
+/// Makes sure there is room for a sound of `total` rows from `frames` frames.
+priv fn Card.make_room(mut c: Card, e: Encoder, file: [u8], total: u64, frames: u64) -> Bench needs { Driver } fails { Wrong } {
+    if c.bench is .Some(b) { if b.rows >= total && b.frames >= frames { return b }; c.bench = .None; c.calls.ok(Driver.free(c.calls.free, b.base))? }
+    let (width, depth, inner) = (e.width, e.first.w.cols, e.layers[0].wide1.w.cols)
+    // Longest first would be best; pieces of a sound differ by a few rows only, so a whole tile more is enough.
+    let most = (e.wave_rows + 1) / 2
+    let rows = std.num.min(padded(total), most)
+    let tall = padded(rows)
+    let far = padded(rows * 2 - 1)
+    let (t, f) = (half(frames), half(e.bands))
+    let flat = tall * width * 4
+    let sizes = [
+        flat, flat * std.num.max(2u64, inner / width), flat * std.num.max(2u64, inner / width), flat, flat, flat, flat, flat, e.heads * tall * tall * 4, e.heads * tall * far * 4, far * width * 4, far * width * 4 * e.layers.len(), frames * e.bands * 4
+        padded(t * f) * depth * 4, std.num.max(padded(half(t) * half(f)) * depth, tall * e.out.w.rows) * 4
+    ]
+    let at = Vec.with_capacity<u64>(sizes.len())
+    let all: u64 = 0
+    for s in sizes { at.push(all); all = all + (s + 255) / 256 * 256 }
+    let base: u64 = 0
+    c.calls.ok(Driver.alloc(c.calls.alloc, mut base, all))?
+    // The rows and columns that fill up a tile are read as well: they have to be numbers.
+    c.calls.ok(Driver.clear(c.calls.clear, base, 0u8, all))?
+    let b = Bench { base, rows, frames, x: base + at[0], h: base + at[1], wide: base + at[2], query: base + at[3], key: base + at[4], value: base + at[5], u: base + at[6], v: base + at[7], fit: base + at[8], far: base + at[9], waves: base + at[10], places: base + at[11], sound: base + at[12], one: base + at[13], two: base + at[14] }
+    // How far apart two rows are, from the farthest ahead to the farthest behind, through each layer's step for it.
+    let count = rows * 2 - 1
+    let from = e.waves + (e.wave_rows - count) / 2 * width * 4
+    c.calls.ok(Driver.send(c.calls.send, b.waves, file[from..from + count * width * 4], count * width * 4))?
+    for i in 0..c.layers.len() { c.step(b.waves, c.layers[i].place, b.places + i * far * width * 4, count, AS_IS, 0.0f32)? }
+    c.bench = .Some(b)
+    b
+}
+
+/// Gives back all that this program holds on the card.
+pub fn Card.close(c: Card) needs { Driver } { let _ = Driver.close(c.calls.close, c.context) }
+
+/// Gives the card a picture for which it makes what `Encoder.run` makes, and does not wait for it.
+pub fn Card.begin(mut c: Card, e: Encoder, file: [u8], picture: [f32]) needs { Driver } fails { Wrong } {
+    let frames = picture.len() / e.bands
+    let width = e.width
+    let total = encoded_rows(frames)
+    if total == 0 || total * 2 - 1 > e.wave_rows { return }
+    let b = c.make_room(e, file, total, frames)?
+    c.calls.ok(Driver.send_floats(c.calls.send, b.sound, picture, frames * e.bands * 4))?
+    // The convolutions, from one half of the room to the other.
+    let depth = c.first.w.cols
+    let (t, f) = (half(frames), half(e.bands))
+    c.window(b.sound, c.first, b.one, frames, e.bands, 1, 1)?
+    c.window(b.one, c.deep1, b.two, t, f, depth, 0)?
+    t = half(t); f = half(f)
+    c.step(b.two, c.cross1, b.one, t * f, CUT, 0.0f32)?
+    c.window(b.one, c.deep2, b.two, t, f, depth, 0)?
+    t = half(t); f = half(f)
+    c.step(b.two, c.cross2, b.one, t * f, CUT, 0.0f32)?
+    c.start(c.run.turn, 32u32, tiles(depth, 32), f.to_u32(), t.to_u32(), [b.one, b.two, f, depth][..])?
+    c.step(b.two, c.out, b.x, total, AS_IS, 0.0f32)?
+    for i in 0..c.layers.len() { c.layer(b, i, total, width, e.heads)? }
+    c.busy = total
+}
+
+/// Waits for what the card is making.
+pub fn Card.finish(mut c: Card, e: Encoder) -> Vec<f32> needs { Driver } fails { Wrong } {
+    let .Some(b) = c.bench else { return [] }
+    let count = std.mem.replace(mut c.busy, 0) * e.width
+    let out = Vec.filled<f32>(count, 0.0f32)
+    if count == 0 { return out }
+    c.calls.ok(Driver.fetch(c.calls.fetch, mut out.view_of_mut(), b.x, count * 4))?
+    // Nothing less itself is 0, except for what is no number.
+    let odd = 0.0f32
+    for x in out { odd = odd + (x - x) }
+    if !(odd == 0.0f32) { fail wrong("the graphics card answered with something that is no number.") }
+    out
+}
+
+priv fn Card.layer(c: Card, b: Bench, i: u64, total: u64, width: u64, heads: u64) needs { Driver } fails { Wrong } {
+    let l = c.layers[i]
+    let (tall, far) = (padded(b.rows), padded(b.rows * 2 - 1))
+    let size = width / heads
+    c.norm(b.x, l.norm1, b.h, total, width)?
+    c.step(b.h, l.wide1, b.wide, total, BENT, 0.0f32)?
+    c.step(b.wide, l.narrow1, b.x, total, ADDED, 0.5f32)?
+    c.norm(b.x, l.norm_att, b.h, total, width)?
+    c.step(b.h, l.query, b.query, total, AS_IS, 0.0f32)?
+    c.step(b.h, l.key, b.key, total, AS_IS, 0.0f32)?
+    c.step(b.h, l.value, b.value, total, AS_IS, 0.0f32)?
+    c.start(c.run.raise, 32u32, tiles(width, 128), total.to_u32(), 1u32, [b.query, l.bias_u, b.u, width][..])?
+    c.start(c.run.raise, 32u32, tiles(width, 128), total.to_u32(), 1u32, [b.query, l.bias_v, b.v, width][..])?
+    c.product(b.u, width, Matrix { at: b.key, stride: width, kind: FLOATS_ALONG, inputs: size, cols: total, zero: 0.0f32, scale: 1.0f32 }, 0, b.fit, tall, total, AS_IS, 0.0f32, Heads { count: heads, a: size, b: size, out: tall * tall })?
+    // The distances of this sound are the middle ones of those the room was made for.
+    let places = b.places + (i * far + b.rows - total) * width * 4
+    c.product(b.v, width, Matrix { at: places, stride: width, kind: FLOATS_ALONG, inputs: size, cols: total * 2 - 1, zero: 0.0f32, scale: 1.0f32 }, 0, b.far, far, total, AS_IS, 0.0f32, Heads { count: heads, a: size, b: size, out: tall * far })?
+    c.start(c.run.shares, 32u32, total.to_u32(), 1u32, heads.to_u32(), [b.fit, b.far, total, tall, far, bits(1.0f32 / size.to_f32().sqrt()), tall * tall, tall * far][..])?
+    c.product(b.fit, tall, Matrix { at: b.value, stride: width, kind: FLOATS_ACROSS, inputs: total, cols: size, zero: 0.0f32, scale: 1.0f32 }, 0, b.h, width, total, AS_IS, 0.0f32, Heads { count: heads, a: tall * tall, b: size, out: size })?
+    c.step(b.h, l.join, b.x, total, ADDED, 1.0f32)?
+    c.norm(b.x, l.norm_conv, b.h, total, width)?
+    c.step(b.h, l.gate, b.wide, total, AS_IS, 0.0f32)?
+    c.start(c.run.gate, 32u32, tiles(width, 128), total.to_u32(), 1u32, [b.wide, b.h, width, width * 2][..])?
+    c.start(c.run.near, 32u32, tiles(width, 128), total.to_u32(), 1u32, [b.h, l.near, l.near_bias, b.query, total, width, l.span][..])?
+    c.step(b.query, l.after, b.x, total, ADDED, 1.0f32)?
+    c.norm(b.x, l.norm2, b.h, total, width)?
+    c.step(b.h, l.wide2, b.wide, total, BENT, 0.0f32)?
+    c.step(b.wide, l.narrow2, b.x, total, ADDED, 0.5f32)?
+    c.norm(b.x, l.norm_out, b.x, total, width)?
+}

@@ -1,0 +1,10 @@
+/// The queue of books being kept on the phone: which addresses may be asked, what is on disk, resuming, and the worker
+/// that drains it. Knows nothing of Android, so the iPhone and Mac apps can use it too.
+Package {
+    name: "downloads"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

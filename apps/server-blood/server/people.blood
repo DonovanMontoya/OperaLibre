@@ -1,0 +1,288 @@
+/// Accounts as administrators and their owners manage them.
+namespace operalibre
+
+priv const NO_USER: str = "User not found."
+priv const COUNT_OWNERS: str = "(SELECT count(*) FROM users WHERE is_owner != 0)"
+
+priv fn stop_with(status: u16, message: str) -> Refused { Refused { status, message: message.clone() } }
+
+priv fn is_admin(u: User) -> bool { u.is_admin || u.is_owner }
+
+priv fn user_by_id(id: str) -> User needs { Store } fails { Refused, StoreError } {
+    let found = users_where("WHERE id = ?1", [text(id)])?
+    let .Some(u) = found.get_cloned(0) else { fail stop_with(404, NO_USER) }
+    u
+}
+
+priv fn public_answer(req: Req, id: str) -> Answer needs { Store } fails { Refused, StoreError } {
+    let u = user_by_id(id)?
+    json_answer(200, std.json.encode(u.public(u.created_at)), req)
+}
+
+priv fn done(req: Req) -> Answer { json_answer(200, "{\"ok\":true}", req) }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct NewUser {
+    @std.Json(rename_all: "camelCase") username: str
+    password: str
+    @std.Json(default: true) is_admin: bool
+    @std.Json(default: true) is_owner: bool
+    @std.Json(default: true) can_approve_libation_requests: bool
+    @std.Json(default: true) libation_access: Option<str>
+    @std.Json(default: true) allowed_book_ids: Option<Vec<str>>
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RoleUpdate {
+    @std.Json(rename_all: "camelCase") is_admin: bool
+    @std.Json(default: true) is_owner: bool
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct AccessUpdate { @std.Json(rename_all: "camelCase", default: true) allowed_book_ids: Option<Vec<str>> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct LibationUpdate { @std.Json(rename_all: "camelCase") libation_access: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ApprovalUpdate { @std.Json(rename_all: "camelCase") can_approve_libation_requests: bool }
+
+@derive(std.Json)
+priv struct PasswordUpdate {
+    @std.Json(rename_all: "camelCase", default: true) current_password: Option<str>
+    new_password: str
+}
+
+@derive(std.Json)
+priv struct SharingUpdate {
+    @std.Json(rename_all: "camelCase") share_progress: bool
+    @std.Json(default: true) announce_finishes: Option<bool>
+    @std.Json(default: true) notify_finishes: Option<bool>
+}
+
+@derive(std.Json)
+priv struct AvatarUpdate { avatar: Option<str> }
+
+/// `direct` or `approval`; anything else does not fit the request.
+priv fn known_access(s: str) -> str fails { Refused } {
+    if s == "direct" || s == "approval" { return s.clone() }
+    fail stop_with(422, "The request body does not fit this route.")
+}
+
+priv fn list_people(req: Req) -> Answer needs { Store } fails { StoreError } {
+    let out = "["
+    for u in users_where("", [])? {
+        if out.len() > 1 { out.push(",") }
+        out.push(std.json.encode(u.public(u.created_at)))
+    }
+    out.push("]")
+    json_answer(200, out, req)
+}
+
+priv fn grants(id: str, books: Vec<str>) -> Vec<Statement> {
+    [Statement { text: "INSERT OR IGNORE INTO book_access (user_id, book_id) VALUES (?1, ?2)", values: [text(id), text(b)] } for b in books]
+}
+
+priv fn add_person(req: Req, me: User) -> Answer needs { Accounts, Store, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno, std.crypto.Argon2Error } {
+    let n = read_body<NewUser>(req)?
+    let asked = if n.libation_access is .Some(a) { Option<str>.Some(known_access(a)?) } else { Option<str>.None }
+    let admin = n.is_admin || n.is_owner
+    if admin && !me.is_owner { fail stop_with(403, "Only an owner can create an administrator or owner account.") }
+    if !me.is_owner && asked == Option<str>.Some("direct") { fail stop_with(403, "Only an owner can grant direct Libation access.") }
+    let name = n.username.trim().clone()
+    if username_problem(name) is .Some(why) { fail stop_with(400, why) }
+    if password_problem(n.password) is .Some(why) { fail stop_with(400, why) }
+    let now = "${unix_now()}"
+    let id = stable_id("user:$name:$now")
+    let access = if n.is_owner { "direct" } else { asked ?? (if admin { "direct" } else { "approval" }) }
+    let limited = !admin && n.allowed_book_ids is .Some(_)
+    let hash = new_hash(n.password)?
+    let steps: Vec<Statement> = [Statement {
+        text: "INSERT INTO users (id, username, password_hash, is_admin, is_owner, can_approve_libation_requests, libation_access, share_progress, announce_finishes, notify_finishes, created_at, restricted) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, 1, 1, ?8, ?9 WHERE NOT EXISTS (SELECT 1 FROM users WHERE username = ?2 COLLATE NOCASE)",
+        values: [text(id), text(name), text(hash), flag(admin), flag(n.is_owner), flag(n.is_owner || (me.is_owner && admin && n.can_approve_libation_requests)), text(access), text(now), flag(limited)],
+    }]
+    // Only for the account made here: its salted hash is like no other's.
+    if limited { for b in n.allowed_book_ids ?? [] { steps.push(Statement { text: "INSERT OR IGNORE INTO book_access (user_id, book_id) SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?1 AND password_hash = ?3)", values: [text(id), text(b), text(hash)] }) } }
+    if Store.write(steps)? == 0 { fail stop_with(400, "That username is already taken.") }
+    public_answer(req, id)?
+}
+
+priv fn remove_person(req: Req, me: User, id: str) -> Answer needs { Libation, Store, History, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    if id == me.id { fail stop_with(400, "You cannot delete your own account while signed in.") }
+    if !hold("libro:$id", 60) { fail stop_with(503, "This account's Libro.fm library is being loaded. Try again shortly.") }
+    defer Libation.give("libro:$id")
+    delete_account(me.id, id)?
+    History.forget(id)?
+    drop_assistants_of(id)?
+    done(req)
+}
+
+/// Recheck both roles after waiting for Libro.fm. Release the write guard before taking History's lock.
+priv fn delete_account(actor: str, id: str) needs { Libation, Store, std.sys.Fs, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    Store.hold()
+    defer Store.free()
+    let me = user_by_id(actor)?
+    require_admin(me)?
+    let u = user_by_id(id)?
+    if is_admin(u) && !me.is_owner { fail stop_with(403, "Only an owner can delete an administrator or owner.") }
+    let gone = "NOT EXISTS (SELECT 1 FROM users WHERE id = ?1)"
+    // Asked again where it counts: the account may have been promoted since it was read.
+    let mine = if me.is_owner { "" } else { " AND is_admin = 0 AND is_owner = 0" }
+    let steps: Vec<Statement> = [Statement { text: "DELETE FROM users WHERE id = ?1 AND (is_owner = 0 OR ${COUNT_OWNERS} > 1)$mine", values: [text(id)] }]
+    // Everything of theirs goes in the same transaction, or nothing does.
+    for t in ["book_access", "sessions", "progress", "progress_backups", "book_settings", "clips", "book_ratings", "listening_events", "activity"] {
+        steps.push(Statement { text: "DELETE FROM $t WHERE user_id = ?1 AND $gone", values: [text(id)] })
+    }
+    steps.push(Statement { text: "UPDATE documents SET payload = json_remove(payload, '$$.\"' || ?1 || '\"') WHERE name = 'users-avatars' AND $gone", values: [text(id)] })
+    // If the database refuses the deletion, the user's sign-in must still be usable.
+    let file = libro_file(libro_folder(), id)
+    let held = set_aside_libro(file)?
+    errdefer { if held is .Some(path) { let _ = try std.sys.Fs.rename(path, file) } }
+    if Store.write_held(steps)? == 0 {
+        if !me.is_owner && is_admin(user_by_id(id)?) { fail stop_with(403, "Only an owner can delete an administrator or owner.") }
+        fail stop_with(409, "The final owner cannot be deleted.")
+    }
+    if held is .Some(path) { drop_file(path) }
+}
+
+priv fn needs_owner(u: User) -> bool { is_admin(u) || u.libation_access == "direct" }
+
+priv fn change_password(req: Req, caller: Caller, id: str) -> Answer needs { Store, Accounts, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno, std.crypto.Argon2Error } {
+    let p = read_body<PasswordUpdate>(req)?
+    let own = caller.user.id == id
+    if !own && !is_admin(caller.user) { fail stop_with(403, "You can only change your own password.") }
+    if password_problem(p.new_password) is .Some(why) { fail stop_with(400, why) }
+    let u = user_by_id(id)?
+    if !own && needs_owner(u) && !caller.user.is_owner {
+        fail stop_with(403, "Only an owner can reset the password of an administrator, an owner, or an account with direct Libation access.")
+    }
+    if own {
+        // Throttled like signing in, so an open session is no faster way to guess.
+        let keys = ThrottleKeys.new(req.client(), u.username)
+        let charge = match Accounts.charge(keys, unix_now()) { .Charged(c) => c, .Refused(why) => fail stop_with(429, why) }
+        let current = p.current_password ?? ""
+        if current.len() > MAX_PASSWORD_CHARS * 4 || !password_fits(current, u.password_hash)? { fail stop_with(401, "Current password is incorrect.") }
+        Accounts.settle(keys, charge)
+    }
+    let hash = new_hash(p.new_password)?
+    // Only once the new password is in place.
+    let after = " AND EXISTS (SELECT 1 FROM users WHERE id = ?1 AND password_hash = ?3)"
+    // The account may have been promoted since it was read.
+    let mine = if own || caller.user.is_owner { "" } else { " AND is_admin = 0 AND is_owner = 0 AND libation_access != 'direct'" }
+    let changed = Store.write([
+        Statement { text: "UPDATE users SET password_hash = ?2 WHERE id = ?1 AND password_hash = ?3$mine", values: [text(id), text(hash), text(u.password_hash)] },
+        // Whoever knew the old password is signed out; the session making the change stays.
+        Statement { text: "DELETE FROM sessions WHERE user_id = ?1 AND token != ?2$after", values: [text(id), text(if own { caller.session.clone() } else { "" }), text(hash)] },
+    ])?
+    if changed == 0 { fail if own { stop_with(401, "Current password is incorrect.") } else { stop_with(409, "This account changed meanwhile. Try again.") } }
+    // Someone else reset it, and the listener has not yet seen what the account holds.
+    if !own { drop_assistants_of(id)? }
+    done(req)
+}
+
+priv fn change_role(req: Req, id: str) -> Answer needs { Store } fails { Refused, StoreError } {
+    let r = read_body<RoleUpdate>(req)?
+    let u = user_by_id(id)?
+    let admin = r.is_admin || r.is_owner
+    let sets = if r.is_owner { "libation_access = 'direct', can_approve_libation_requests = 1, restricted = 0" } else if admin { "restricted = 0" } else if u.is_admin { "can_approve_libation_requests = 0, libation_access = 'approval'" } else { "can_approve_libation_requests = 0" }
+    let steps: Vec<Statement> = [Statement {
+        text: "UPDATE users SET is_admin = ?2, is_owner = ?3, $sets WHERE id = ?1 AND (?3 = 1 OR is_owner = 0 OR ${COUNT_OWNERS} > 1)",
+        values: [text(id), flag(admin), flag(r.is_owner)],
+    }]
+    if admin { steps.push(Statement { text: "DELETE FROM book_access WHERE user_id = ?1 AND EXISTS (SELECT 1 FROM users WHERE id = ?1 AND is_admin = 1)", values: [text(id)] }) }
+    let _ = Store.write(steps)?
+    if user_by_id(id)?.is_owner && !r.is_owner { fail stop_with(409, "The final owner cannot be demoted.") }
+    public_answer(req, id)?
+}
+
+priv fn change_books(req: Req, id: str) -> Answer needs { Store, Catalogue } fails { Refused, StoreError } {
+    let a = read_body<AccessUpdate>(req)?
+    let kept: Vec<str> = []
+    for b in a.allowed_book_ids ?? [] {
+        if Catalogue.find(b) is .None { fail stop_with(400, "Book `$b` is not in the library.") }
+        if !kept.contains(b) { kept.push(b.clone()) }
+    }
+    let u = user_by_id(id)?
+    let limited = !u.is_admin && a.allowed_book_ids is .Some(_)
+    let steps: Vec<Statement> = [
+        Statement { text: "UPDATE users SET restricted = ?2 WHERE id = ?1", values: [text(id), flag(limited)] },
+        Statement { text: "DELETE FROM book_access WHERE user_id = ?1", values: [text(id)] },
+    ]
+    if limited { for g in grants(id, kept) { steps.push(g.clone()) } }
+    let _ = Store.write(steps)?
+    public_answer(req, id)?
+}
+
+priv fn change_libation(req: Req, me: User, id: str) -> Answer needs { Store } fails { Refused, StoreError } {
+    let access = known_access(read_body<LibationUpdate>(req)?.libation_access)?
+    let u = user_by_id(id)?
+    if u.is_owner { fail stop_with(400, "Owners always have direct Libation access.") }
+    if u.is_admin && !me.is_owner { fail stop_with(403, "Only an owner can change an administrator's Libation access.") }
+    if !me.is_owner && access == "direct" { fail stop_with(403, "Only an owner can grant direct Libation access.") }
+    let _ = Store.write([Statement { text: "UPDATE users SET libation_access = ?2 WHERE id = ?1", values: [text(id), text(access)] }])?
+    public_answer(req, id)?
+}
+
+priv fn change_approval(req: Req, id: str) -> Answer needs { Store } fails { Refused, StoreError } {
+    let on = read_body<ApprovalUpdate>(req)?.can_approve_libation_requests
+    let u = user_by_id(id)?
+    if !is_admin(u) { fail stop_with(400, "Only administrators can approve Libation requests.") }
+    if u.is_owner && !on { fail stop_with(400, "Owners always have permission to approve Libation requests.") }
+    let _ = Store.write([Statement { text: "UPDATE users SET can_approve_libation_requests = ?2 WHERE id = ?1", values: [text(id), flag(on)] }])?
+    public_answer(req, id)?
+}
+
+pub fn change_sharing(req: Req, me: User) -> Answer needs { Store } fails { Refused, StoreError } {
+    let s = read_body<SharingUpdate>(req)?
+    let _ = Store.write([Statement {
+        text: "UPDATE users SET share_progress = ?2, announce_finishes = ?3, notify_finishes = ?4 WHERE id = ?1",
+        values: [text(me.id), flag(s.share_progress), flag(s.announce_finishes ?? me.announce_finishes), flag(s.notify_finishes ?? me.notify_finishes)],
+    }])?
+    public_answer(req, me.id)?
+}
+
+pub fn change_avatar(req: Req, me: User) -> Answer needs { Store } fails { Refused, StoreError } {
+    let a = read_body<AvatarUpdate>(req)?
+    // `null` takes the picture away, so leaving it out must not.
+    if !has_field(req, "avatar") { fail stop_with(422, "The request body does not fit this route.") }
+    if a.avatar is .Some(name) {
+        let plain = name.len() > 0 && name.len() <= 32
+        for i in 0..name.len() { let b = name.byte(i); if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-') { plain = false } }
+        if !plain { fail stop_with(400, "A picture is named with lowercase letters, digits, and hyphens.") }
+        let _ = Store.write([Statement {
+            text: "INSERT INTO documents (name, payload) VALUES ('users-avatars', json_object(?1, ?2)) ON CONFLICT (name) DO UPDATE SET payload = json_set(payload, '$$.\"' || ?1 || '\"', ?2)",
+            values: [text(me.id), text(name)],
+        }])?
+    } else {
+        let _ = Store.write([Statement { text: "UPDATE documents SET payload = json_remove(payload, '$$.\"' || ?1 || '\"') WHERE name = 'users-avatars'", values: [text(me.id)] }])?
+    }
+    public_answer(req, me.id)?
+}
+
+/// Everything under `/api/users`. `.None` when no route has this path and method.
+pub fn people_route(req: Req, caller: Caller) -> Option<Answer> needs { Libation, std.sys.Fs, Store, History, Accounts, Catalogue, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno, std.crypto.Argon2Error } {
+    let parts = req.path().split("/")
+    let method = req.head.method
+    let me = caller.user
+    let n = parts.len()
+    let id = if n > 3 { parts[3].clone() } else { "" }
+    let leaf = if n == 5 { parts[4].clone() } else { "" }
+    if n == 5 && leaf == "password" && method == http.Method.Post { return .Some(change_password(req, caller, id)?) }
+    let owners = n == 5 && method == http.Method.Put && (leaf == "role" || leaf == "libation-approval")
+    let admins = (n == 3 && (method == http.Method.Get || method == http.Method.Post)) || (n == 4 && method == http.Method.Delete)
+        || (n == 5 && method == http.Method.Put && (leaf == "book-access" || leaf == "libation-access"))
+    if !owners && !admins { return .None }
+    if admins && !is_admin(me) { fail stop_with(403, "Administrator access is required.") }
+    if owners && !me.is_owner { fail stop_with(403, "Owner access is required.") }
+    if n == 3 { return .Some(if method == http.Method.Get { list_people(req)? } else { add_person(req, me)? }) }
+    if n == 4 { return .Some(remove_person(req, me, id)?) }
+    if leaf == "role" { return .Some(change_role(req, id)?) }
+    if leaf == "book-access" { return .Some(change_books(req, id)?) }
+    if leaf == "libation-access" { return .Some(change_libation(req, me, id)?) }
+    .Some(change_approval(req, id)?)
+}

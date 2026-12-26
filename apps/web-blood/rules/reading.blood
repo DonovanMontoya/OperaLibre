@@ -1,0 +1,323 @@
+/// The server's answers, field by field. `types.blood` says what they mean.
+namespace rules
+
+pub fn read_chapter(mut r: Reader) -> Chapter {
+    let c = Chapter { id: "", end_seconds: .None }
+    if r.object() { while r.key() is .Some(k) { match k {
+        "id" => c.id = r.text(), "title" => c.title = r.text(), "trackId" => c.track_id = r.text(), "trackIndex" => c.track_index = r.number(),
+        "startSeconds" => c.start_seconds = r.number(), "endSeconds" => c.end_seconds = r.maybe_number(), "source" => c.source = r.text(), _ => r.skip(),
+    } } }
+    c
+}
+pub fn read_chapters(mut r: Reader) -> Vec<Chapter> { let out: Vec<Chapter> = []; if r.list() { while r.more() { out.push(read_chapter(mut r)) } }; out }
+
+priv fn read_fields(mut r: Reader) -> Vec<MetadataField> {
+    let out: Vec<MetadataField> = []
+    if r.list() { while r.more() {
+        let f = MetadataField { key: "", value: "", description: .None }
+        if r.object() { while r.key() is .Some(k) { match k { "key" => f.key = r.text(), "value" => f.value = r.text(), "description" => f.description = r.maybe_text(), _ => r.skip() } } }
+        out.push(f)
+    } }
+    out
+}
+
+pub fn read_metadata(mut r: Reader) -> Metadata {
+    let m = Metadata.empty()
+    if r.object() { while r.key() is .Some(k) { match k {
+        "album" => m.album = r.maybe_text(), "subtitle" => m.subtitle = r.maybe_text(), "publisher" => m.publisher = r.maybe_text(), "publishedDate" => m.published_date = r.maybe_text(), "description" => m.description = r.maybe_text(),
+        "language" => m.language = r.maybe_text(), "series" => m.series = r.maybe_text(), "seriesPosition" => m.series_position = r.maybe_text(), "genres" => m.genres = r.texts(), "rawFields" => m.raw_fields = read_fields(mut r), _ => r.skip(),
+    } } }
+    m
+}
+
+pub fn read_track(mut r: Reader) -> Track {
+    let t = Track { id: "", duration_seconds: .None, download_url: .None, chapters: [], metadata: .None, local_file_path: .None }
+    if r.object() { while r.key() is .Some(k) { match k {
+        "id" => t.id = r.text(), "title" => t.title = r.text(), "fileName" => t.file_name = r.text(), "index" => t.index = r.number(), "durationSeconds" => t.duration_seconds = r.maybe_number(), "streamUrl" => t.stream_url = r.text(),
+        "downloadUrl" => t.download_url = r.maybe_text(), "chapters" => t.chapters = read_chapters(mut r), "metadata" => t.metadata = .Some(read_metadata(mut r)), "localFilePath" => t.local_file_path = r.maybe_text(), _ => r.skip(),
+    } } }
+    t
+}
+pub fn read_tracks(mut r: Reader) -> Vec<Track> { let out: Vec<Track> = []; if r.list() { while r.more() { out.push(read_track(mut r)) } }; out }
+
+/// One document beside the audio; the one to read has the same fields as far as it goes.
+pub fn read_companion(mut r: Reader) -> Option<CompanionFile> {
+    if !r.object() { return .None }
+    let c = CompanionFile { local_file_path: .None, page_count: .None, image_count: .None, text_characters: .None, unreadable: .None }
+    while r.key() is .Some(k) { match k {
+        "id" => c.id = r.text(), "fileName" => c.file_name = r.text(), "extension" => c.extension = r.text(), "contentType" => c.content_type = r.text(), "url" => c.url = r.text(), "kind" => c.kind = r.text(), "sizeBytes" => c.size_bytes = r.number(),
+        "localFilePath" => c.local_file_path = r.maybe_text(), "pageCount" => c.page_count = r.maybe_number(), "imageCount" => c.image_count = r.maybe_number(), "textCharacters" => c.text_characters = r.maybe_number(), "unreadable" => c.unreadable = r.maybe_flag(), _ => r.skip(),
+    } }
+    .Some(c)
+}
+
+pub fn read_reading_file(mut r: Reader) -> Option<ReadingFile> {
+    let .Some(c) = read_companion(mut r) else { return .None }
+    let CompanionFile { id, file_name, extension, content_type, url, .. } = move c
+    .Some(ReadingFile { id, file_name, extension, content_type, url })
+}
+
+pub fn read_sync_quality(mut r: Reader) -> Option<SyncQuality> {
+    if !r.object() { return .None }
+    let q = SyncQuality { grade: "" }
+    while r.key() is .Some(k) { match k { "grade" => q.grade = r.text(), "flagged" => q.flagged = r.number(), _ => r.skip() } }
+    .Some(q)
+}
+
+pub fn read_sync_file(mut r: Reader) -> Option<SyncFile> {
+    if !r.object() { return .None }
+    let s = SyncFile { readalong_export_url: .None, outdated: .None, quality: .None }
+    while r.key() is .Some(k) { match k {
+        "readalongExportUrl" => s.readalong_export_url = r.maybe_text(), "outdated" => s.outdated = r.maybe_flag(), "fileName" => s.file_name = r.text(), "source" => s.source = r.text(), "url" => s.url = r.text(), "quality" => s.quality = read_sync_quality(mut r), _ => r.skip(),
+    } }
+    .Some(s)
+}
+
+pub fn read_shared(mut r: Reader) -> Vec<SharedProgress> {
+    let out: Vec<SharedProgress> = []
+    if r.list() { while r.more() {
+        let s = SharedProgress { percent_complete: .None, rating: .None }
+        if r.object() { while r.key() is .Some(k) { match k {
+            "userId" => s.user_id = r.text(), "username" => s.username = r.text(), "status" => s.status = r.text(), "percentComplete" => s.percent_complete = r.maybe_number(), "updatedAt" => s.updated_at = r.text(), "rating" => s.rating = r.maybe_text(), _ => r.skip(),
+        } } }
+        out.push(s)
+    } }
+    out
+}
+
+pub fn read_analysis(mut r: Reader) -> Option<AudioAnalysis> {
+    if !r.object() { return .None }
+    let a = AudioAnalysis { track_spread_lu: .None, channel_imbalance_db: .None, louder_channel: .None }
+    while r.key() is .Some(k) { match k {
+        "integratedLufs" => a.integrated_lufs = r.number(), "truePeakDbtp" => a.true_peak_dbtp = r.number(), "trackSpreadLu" => a.track_spread_lu = r.maybe_number(), "channelImbalanceDb" => a.channel_imbalance_db = r.maybe_number(),
+        "louderChannel" => a.louder_channel = r.maybe_text(), "flags" => a.flags = r.texts(), "suggestedGain" => a.suggested_gain = r.number(), _ => r.skip(),
+    } }
+    .Some(a)
+}
+
+pub fn read_summary(mut r: Reader) -> Option<BookProgress> {
+    if !r.object() { return .None }
+    let p = BookProgress { status: "", finished_override: .None, duration_seconds: .None, remaining_seconds: .None, percent_complete: .None, server_updated_at: "", base_updated_at: .None }
+    while r.key() is .Some(k) { match k {
+        "status" => p.status = r.text(), "finishedOverride" => p.finished_override = r.maybe_flag(), "bookPositionSeconds" => p.book_position_seconds = r.number(), "durationSeconds" => p.duration_seconds = r.maybe_number(), "remainingSeconds" => p.remaining_seconds = r.maybe_number(),
+        "percentComplete" => p.percent_complete = r.maybe_number(), "updatedAt" => p.updated_at = r.text(), "serverUpdatedAt" => p.server_updated_at = r.raw(), "baseUpdatedAt" => p.base_updated_at = r.maybe_text(), _ => r.skip(),
+    } }
+    .Some(p)
+}
+
+priv fn read_tags(mut r: Reader) -> Vec<BookTag> {
+    let out: Vec<BookTag> = []
+    if r.list() { while r.more() {
+        let t = BookTag { name: "", position: .None }
+        if r.object() { while r.key() is .Some(k) { match k { "name" => t.name = r.text(), "position" => t.position = r.maybe_text(), _ => r.skip() } } }
+        out.push(t)
+    } }
+    out
+}
+
+pub fn Book.empty() -> Book {
+    Book {
+        id: "", author: .None, narrator: .None, duration_seconds: .None, cover_art_url: .None, cover_art_content_type: .None, has_cover_override: .None, description: .None, published_date: .None, asin: .None, reading_file: .None, companions: .None,
+        sync_file: .None, progress: .None, shared_progress: [], source: "", device_book_id: .None, local_cover_path: .None, local_sync_map: "", volume_gain: .None, volume_gain_source: .None, auto_volume: .None, audio_analysis: .None,
+    }
+}
+
+pub fn read_book(mut r: Reader) -> Book {
+    let b = Book.empty()
+    if r.object() { while r.key() is .Some(k) { match k {
+        "id" => b.id = r.text(), "title" => b.title = r.text(), "author" => b.author = r.maybe_text(), "narrator" => b.narrator = r.maybe_text(), "durationSeconds" => b.duration_seconds = r.maybe_number(), "trackCount" => b.track_count = r.number(),
+        "coverArtUrl" => b.cover_art_url = r.maybe_text(), "coverArtContentType" => b.cover_art_content_type = r.maybe_text(), "hasCoverOverride" => b.has_cover_override = r.maybe_flag(), "description" => b.description = r.maybe_text(), "genres" => b.genres = r.texts(),
+        "tags" => b.tags = read_tags(mut r), "publishedDate" => b.published_date = r.maybe_text(), "asin" => b.asin = r.maybe_text(), "addedAt" => b.added_at = r.text(), "readingFile" => b.reading_file = read_reading_file(mut r),
+        "companions" => b.companions = read_companions(mut r), "syncFile" => b.sync_file = read_sync_file(mut r), "chapters" => b.chapters = read_chapters(mut r), "metadata" => b.metadata = read_metadata(mut r), "tracks" => b.tracks = read_tracks(mut r),
+        "progress" => b.progress = read_summary(mut r), "sharedProgress" => b.shared_progress = read_shared(mut r), "localSyncMap" => b.local_sync_map = r.raw(), "source" => b.source = r.text(), "deviceBookId" => b.device_book_id = r.maybe_text(), "localCoverPath" => b.local_cover_path = r.maybe_text(), "volumeGain" => b.volume_gain = r.maybe_number(), "volumeGainSource" => b.volume_gain_source = r.maybe_text(),
+        "autoVolume" => b.auto_volume = r.maybe_flag(), "audioAnalysis" => b.audio_analysis = read_analysis(mut r), _ => r.skip(),
+    } } }
+    b
+}
+
+pub fn read_companions(mut r: Reader) -> Option<Vec<CompanionFile>> {
+    if !r.list() { return .None }
+    let out: Vec<CompanionFile> = []
+    while r.more() { if read_companion(mut r) is .Some(c) { out.push(c) } }
+    .Some(out)
+}
+
+/// The library, or none when the text is no list of books.
+pub fn read_library(text: [u8]) -> Option<Vec<Book>> {
+    let r = Reader.new(text)
+    if !r.list() { return .None }
+    let out: Vec<Book> = []
+    while r.more() { out.push(read_book(mut r)) }
+    if r.ends() { .Some(out) } else { .None }
+}
+
+priv fn read_recording(mut r: Reader) -> Option<Recording> {
+    if !r.object() { return .None }
+    let x = Recording { id: "", sequence: 0.0, edit_id: .None, parent_edit_id: .None, branch_id: .None, prior_branches: .None, deliberate: .None }
+    while r.key() is .Some(k) { match k {
+        "id" => x.id = r.text(), "sequence" => x.sequence = r.number(), "editId" => x.edit_id = r.maybe_text(), "parentEditId" => x.parent_edit_id = r.maybe_text(), "branchId" => x.branch_id = r.maybe_text(), "priorBranches" => x.prior_branches = .Some(r.numbers()),
+        "deliberate" => x.deliberate = r.maybe_flag(), _ => r.skip(),
+    } }
+    .Some(x)
+}
+
+/// A place, from the server or this device. None without its book, track, position or time.
+pub fn read_progress(mut r: Reader) -> Option<Progress> { let sound = true; read_place(mut r, mut sound) }
+
+/// The same, telling also whether the length and the reader's own word are of a kind that this app writes.
+fn read_place(mut r: Reader, mut sound: bool) -> Option<Progress> {
+    if !r.object() { return .None }
+    let timed = false
+    let p = Progress { book_id: "", track_id: "", position_seconds: 0.0, book_position_seconds: 0.0, duration_seconds: .None, updated_at: "", accepted: .None, recording: .None, sync_status: .None, base_updated_at: .None, acknowledged_updated_at: .None, local_updated_at: .None, local_recording_id: .None, local_writer_id: .None, finished_override: .None }
+    let (book, track, at, clock, updated) = (Option<str>.None, Option<str>.None, Option<f64>.None, Option<f64>.None, Option<str>.None)
+    while r.key() is .Some(k) { match k {
+        "bookId" => book = r.maybe_text(), "trackId" => track = r.maybe_text(), "positionSeconds" => at = r.maybe_number(), "bookPositionSeconds" => clock = r.maybe_number(), "durationSeconds" => { timed = r.kind() == "number" || r.kind() == "null"; p.duration_seconds = r.maybe_number() }, "updatedAt" => updated = r.maybe_text(),
+        "accepted" => p.accepted = r.maybe_flag(), "recording" => p.recording = read_recording(mut r), "syncStatus" => p.sync_status = r.maybe_text(), "baseUpdatedAt" => p.base_updated_at = r.maybe_text(), "acknowledgedUpdatedAt" => p.acknowledged_updated_at = r.maybe_text(),
+        "localUpdatedAt" => p.local_updated_at = r.maybe_text(), "localRecordingId" => p.local_recording_id = r.maybe_text(), "localWriterId" => p.local_writer_id = r.maybe_text(), "unansweredSeek" => p.unanswered_seek = read_unanswered(mut r), "finishedOverride" => { if r.kind() != "flag" && r.kind() != "null" { sound = false }; p.finished_override = r.maybe_flag() }, _ => r.skip(),
+    } }
+    if !timed { sound = false }
+    if move book is .Some(a) { p.book_id = a } else { return .None }
+    if move track is .Some(a) { p.track_id = a } else { return .None }
+    if move updated is .Some(a) { p.updated_at = a } else { return .None }
+    if at is .Some(x) { p.position_seconds = x } else { return .None }
+    if clock is .Some(x) { p.book_position_seconds = x } else { return .None }
+    .Some(p)
+}
+
+fn read_unanswered(mut r: Reader) -> Option<Unanswered> {
+    if !r.object() { return .None }
+    let (id, to) = (Option<str>.None, Option<f64>.None)
+    while r.key() is .Some(k) { match k { "editId" => id = r.maybe_text(), "targetBookPosition" => to = r.maybe_number(), _ => r.skip() } }
+    if move id is .Some(x) { .Some(Unanswered { edit_id: x, target_book_position: to }) } else { .None }
+}
+
+pub fn Recording.write(r: Recording, mut o: Out) {
+    o.open('{')
+    o.field("id", r.id); o.field_number("sequence", r.sequence); o.field_if("editId", r.edit_id); o.field_if("parentEditId", r.parent_edit_id); o.field_if("branchId", r.branch_id)
+    if r.prior_branches is .Some(m) { o.key("priorBranches"); o.numbers(m) }
+    o.field_flag_if("deliberate", r.deliberate)
+    o.close('}')
+}
+
+/// A place for the device's journal or, as the server ignores what it does not know, for the server.
+pub fn Progress.write(p: Progress, mut o: Out) {
+    o.open('{')
+    o.field("bookId", p.book_id); o.field("trackId", p.track_id); o.field_number("positionSeconds", p.position_seconds); o.field_number("bookPositionSeconds", p.book_position_seconds)
+    o.field_number("durationSeconds", p.duration_seconds ?? NAN); o.field("updatedAt", p.updated_at); o.field_flag_if("accepted", p.accepted)
+    if p.recording is .Some(r) {
+        o.key("recording"); r.write(mut o)
+    }
+    o.field_if("syncStatus", p.sync_status); o.field_if("baseUpdatedAt", p.base_updated_at); o.field_if("acknowledgedUpdatedAt", p.acknowledged_updated_at); o.field_if("localUpdatedAt", p.local_updated_at)
+    o.field_if("localRecordingId", p.local_recording_id); o.field_if("localWriterId", p.local_writer_id); o.field_flag_if("finishedOverride", p.finished_override)
+    if p.unanswered_seek is .Some(s) { o.key("unansweredSeek"); o.open('{'); o.field("editId", s.edit_id); o.field_number("targetBookPosition", s.target_book_position ?? NAN); o.close('}') }
+    o.close('}')
+}
+
+/// A stored or served clip; none unless it says what it is and where.
+pub fn read_clip(mut r: Reader) -> Option<Clip> {
+    if !r.object() { return .None }
+    let c = Clip { title: .None, note: .None, pending: .None, deleted: .None }
+    let (id, book, start, end) = (Option<str>.None, Option<str>.None, Option<f64>.None, Option<f64>.None)
+    while r.key() is .Some(k) { match k {
+        "id" => id = r.maybe_text(), "bookId" => book = r.maybe_text(), "startSeconds" => start = r.maybe_number(), "endSeconds" => end = r.maybe_number(), "title" => c.title = r.maybe_text(), "note" => c.note = r.maybe_text(),
+        "createdAt" => c.created_at = r.text(), "updatedAt" => c.updated_at = r.text(), "pending" => c.pending = r.maybe_flag(), "deleted" => c.deleted = r.maybe_flag(), _ => r.skip(),
+    } }
+    if move id is .Some(x) { c.id = x } else { return .None }
+    if move book is .Some(x) { c.book_id = x } else { return .None }
+    if start is .Some(x) { c.start_seconds = x } else { return .None }
+    if end is .Some(x) { c.end_seconds = x } else { return .None }
+    .Some(c)
+}
+pub fn read_clips(mut r: Reader) -> Vec<Clip> { let out: Vec<Clip> = []; if r.list() { while r.more() { if read_clip(mut r) is .Some(c) { out.push(c) } } }; out }
+
+pub fn Clip.write(c: Clip, mut o: Out) {
+    o.open('{')
+    o.field("id", c.id); o.field("bookId", c.book_id); o.field_number("startSeconds", c.start_seconds); o.field_number("endSeconds", c.end_seconds)
+    o.field_or_null("title", c.title); o.field_or_null("note", c.note); o.field("createdAt", c.created_at); o.field("updatedAt", c.updated_at); o.field_flag_if("pending", c.pending); o.field_flag_if("deleted", c.deleted)
+    o.close('}')
+}
+
+pub fn read_finishes(mut r: Reader) -> Vec<FinishEvent> {
+    let out: Vec<FinishEvent> = []
+    if r.list() { while r.more() {
+        let e = FinishEvent {}
+        if r.object() { while r.key() is .Some(k) { match k {
+            "id" => e.id = r.text(), "userId" => e.user_id = r.text(), "username" => e.username = r.text(), "bookId" => e.book_id = r.text(), "bookTitle" => e.book_title = r.text(), "finishedAt" => e.finished_at = r.text(), "unseen" => e.unseen = r.maybe_flag() ?? false, _ => r.skip(),
+        } } }
+        out.push(e)
+    } }
+    out
+}
+
+pub fn read_job_chapters(mut r: Reader) -> Vec<JobChapter> {
+    let out: Vec<JobChapter> = []
+    if r.list() { while r.more() {
+        let c = JobChapter { cause: .None }
+        if r.object() { while r.key() is .Some(k) { match k { "index" => c.index = r.number(), "label" => c.label = r.text(), "cause" => c.cause = r.maybe_text(), _ => r.skip() } } }
+        out.push(c)
+    } }
+    out
+}
+
+pub fn read_job(mut r: Reader) -> Option<Job> {
+    if !r.object() { return .None }
+    let j = Job { target_id: .None, running_at: .None, queue_position: .None, finished_at: .None, exit_code: .None, error: .None, step: .None, fraction: .None, cause: .None, heard_language: .None }
+    while r.key() is .Some(k) { match k {
+        "id" => j.id = r.text(), "kind" => j.kind = r.text(), "targetId" => j.target_id = r.maybe_text(), "status" => j.status = r.text(), "startedAt" => j.started_at = r.text(), "runningAt" => j.running_at = r.maybe_text(), "queuePosition" => j.queue_position = r.maybe_number(),
+        "pauseRequested" => j.pause_requested = r.maybe_flag() ?? false, "finishedAt" => j.finished_at = r.maybe_text(), "exitCode" => j.exit_code = r.maybe_number(), "output" => j.output = r.text(), "error" => j.error = r.maybe_text(),
+        "progress" => { if r.object() { while r.key() is .Some(p) { match p { "step" => j.step = r.maybe_text(), "fraction" => j.fraction = r.maybe_number(), _ => r.skip() } } } },
+        "chapters" => j.chapters = read_job_chapters(mut r), "failedChapters" => j.failed_chapters = read_job_chapters(mut r), "cause" => j.cause = r.maybe_text(), "heardLanguage" => j.heard_language = r.maybe_text(), _ => r.skip(),
+    } }
+    .Some(j)
+}
+pub fn read_jobs(mut r: Reader) -> Vec<Job> { let out: Vec<Job> = []; if r.list() { while r.more() { if read_job(mut r) is .Some(j) { out.push(j) } } }; out }
+
+pub fn read_libation_book(mut r: Reader) -> LibationBook {
+    let b = LibationBook { account_id: .None, subtitle: .None, authors: .None, narrators: .None, length_minutes: .None, description: .None, publisher: .None, book_status: .None, pdf_status: .None, content_type: .None, locale: .None, last_downloaded: .None, cover_art_url: .None, local_book_id: .None }
+    if r.object() { while r.key() is .Some(k) { match k {
+        "catalogId" => b.catalog_id = r.text(), "profileId" => b.profile_id = r.text(), "profileName" => b.profile_name = r.text(), "accountId" => b.account_id = r.maybe_text(), "asin" => b.asin = r.text(), "title" => b.title = r.text(), "subtitle" => b.subtitle = r.maybe_text(),
+        "authors" => b.authors = r.maybe_text(), "narrators" => b.narrators = r.maybe_text(), "lengthMinutes" => b.length_minutes = r.maybe_number(), "description" => b.description = r.maybe_text(), "publisher" => b.publisher = r.maybe_text(), "bookStatus" => b.book_status = r.maybe_text(),
+        "pdfStatus" => b.pdf_status = r.maybe_text(), "contentType" => b.content_type = r.maybe_text(), "locale" => b.locale = r.maybe_text(), "lastDownloaded" => b.last_downloaded = r.maybe_text(), "isAudiblePlus" => b.is_audible_plus = r.maybe_flag() ?? false,
+        "coverArtUrl" => b.cover_art_url = r.maybe_text(), "localBookId" => b.local_book_id = r.maybe_text(), _ => r.skip(),
+    } } }
+    b
+}
+pub fn read_libation_books(mut r: Reader) -> Vec<LibationBook> { let out: Vec<LibationBook> = []; if r.list() { while r.more() { out.push(read_libation_book(mut r)) } }; out }
+
+priv fn read_diagnosis(mut r: Reader) -> Option<SyncDiagnosis> {
+    if !r.object() { return .None }
+    let d = SyncDiagnosis { heard_language: .None, labelled_language: .None, matching_chapter: .None, words_in_text: .None, windows: .None, unanchored_windows: .None, action: .None }
+    while r.key() is .Some(k) { match k {
+        "cause" => d.cause = r.text(),
+        "evidence" => { if r.object() { while r.key() is .Some(e) { match e {
+            "heardLanguage" => d.heard_language = r.maybe_text(), "labelledLanguage" => d.labelled_language = r.maybe_text(), "wordsInText" => d.words_in_text = r.maybe_number(), "windows" => d.windows = r.maybe_number(), "unanchoredWindows" => d.unanchored_windows = r.maybe_number(),
+            "matchingChapter" => { if r.object() { while r.key() is .Some(m) { if m == "label" { d.matching_chapter = r.maybe_text() } else { r.skip() } } } }, _ => r.skip(),
+        } } } },
+        "fix" => { if r.object() { while r.key() is .Some(f) { match f { "action" => d.action = r.maybe_text(), "attempted" => d.attempted = r.maybe_flag() ?? false, "applied" => d.applied = r.maybe_flag() ?? false, _ => r.skip() } } } },
+        _ => r.skip(),
+    } }
+    .Some(d)
+}
+
+pub fn read_sync_chapters(mut r: Reader) -> Vec<SyncChapter> {
+    let out: Vec<SyncChapter> = []
+    if r.list() { while r.more() {
+        let c = SyncChapter { error: .None, error_detail: .None, diagnosis: .None, grade: .None }
+        if r.object() { while r.key() is .Some(k) { match k {
+            "index" => c.index = r.number(), "label" => c.label = r.text(), "startSeconds" => c.start_seconds = r.number(), "endSeconds" => c.end_seconds = r.number(), "textCoverage" => c.text_coverage = r.number(), "gapSeconds" => c.gap_seconds = r.number(), "skippedText" => c.skipped_text = r.number(),
+            "status" => c.status = r.text(), "error" => c.error = r.maybe_text(), "errorDetail" => c.error_detail = r.maybe_text(), "diagnosis" => c.diagnosis = read_diagnosis(mut r), "grade" => c.grade = r.maybe_text(), _ => r.skip(),
+        } } }
+        out.push(c)
+    } }
+    out
+}
+
+pub fn read_chapter_notes(mut r: Reader) -> Vec<ChapterNote> {
+    let out: Vec<ChapterNote> = []
+    if r.list() { while r.more() {
+        let n = ChapterNote { summary: .None }
+        if r.object() { while r.key() is .Some(k) { match k { "index" => n.index = r.maybe_number() ?? NAN, "title" => n.title = r.text(), "startSeconds" => n.start_seconds = r.number(), "summary" => n.summary = r.maybe_text(), _ => r.skip() } } }
+        out.push(n)
+    } }
+    out
+}

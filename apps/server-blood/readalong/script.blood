@@ -1,0 +1,222 @@
+/// The text a narrator is expected to read, and which part of the book each piece comes from.
+namespace readalong
+
+/// A part of the script. `href` is empty for words that are spoken but not in the book.
+@derive(Eq)
+pub struct Part { pub href: str, pub from: u64, pub to: u64 }
+
+pub struct Script { pub text: str, pub parts: Vec<Part> }
+
+pub fn script_of(sections: Vec<library.Section>) -> Script {
+    let size: u64 = 0
+    for i in 0..sections.len() { size += sections[i].text.len() + 2 }
+    let out = Script { text: std.text.with_capacity(size), parts: [] }
+    let at: u64 = 0
+    for i in 0..sections.len() {
+        let (from, to) = inner(sections[i].text)
+        if from == to { continue }
+        if out.text.len() > 0 { out.text.push("\n\n"); at += 2 }
+        let n = units(sections[i].text[from..to])
+        out.parts.push(Part { href: sections[i].href.clone(), from: at, to: at + n })
+        out.text.push(sections[i].text[from..to])
+        at += n
+    }
+    out
+}
+
+/// The byte where unit `at` begins, or the length of the text.
+pub fn byte_at(text: str, at: u64) -> u64 { place_of_unit(text, at).0 }
+
+pub fn after_blanks(text: str, at: u64) -> u64 {
+    let n = at
+    let from = byte_at(text, at)
+    for c in std.text.chars(text[from..]) { if !std.text.is_whitespace(std.text.Char(c)) { break }; n += units_of(c) }
+    n
+}
+
+pub fn Script.length(s: Script) -> u64 { units(s.text) }
+
+priv fn Script.part_at(s: Script, at: u64) -> u64 {
+    let (lo, hi) = (0u64, s.parts.len())
+    while lo < hi { let mid = (lo + hi) / 2; if s.parts[mid].to <= at { lo = mid + 1 } else { hi = mid } }
+    if lo < s.parts.len() && at >= s.parts[lo].from { lo } else { NOWHERE }
+}
+
+/// The part unit `at` is in.
+pub fn Script.href(s: Script, at: u64) -> Option<str> {
+    let i = s.part_at(at)
+    if i == NOWHERE { .None } else { .Some(s.parts[i].href.clone()) }
+}
+
+/// Whether two places are in one part of the book.
+pub fn Script.same_part(s: Script, a: u64, b: u64) -> bool {
+    let (x, y) = (s.part_at(a), s.part_at(b))
+    // Words the book does not have are in no part of it.
+    if x == NOWHERE { return y == NOWHERE }
+    if s.parts[x].href.len() == 0 { return y == NOWHERE }
+    y != NOWHERE && (x == y || s.parts[x].href == s.parts[y].href)
+}
+
+/// Whether unit `at` is in the book, not in words only spoken.
+pub fn Script.is_in_book(s: Script, at: u64) -> bool {
+    let i = s.part_at(at)
+    i != NOWHERE && s.parts[i].href.len() > 0
+}
+
+/// Puts a spoken heading in front that the book's text does not have.
+pub fn Script.add_heading(mut s: Script, raw: str) {
+    let heading = raw.clone()
+    if series_number(raw) is .Some(n) { if n.series == "i" && library.trimmed(raw[..n.from].clone()).len() == 0 { heading = "Interlude ${n.number}${raw[n.to..]}" } }
+    heading = library.trimmed(heading)
+    let end = heading.len()
+    while end > 0 && (heading.byte(end - 1) == '.' || heading.byte(end - 1) == '!' || heading.byte(end - 1) == '?') { end -= 1 }
+    let first = "${heading[..end]}.\n\n"
+    let n = units(first)
+    let parts: Vec<Part> = [Part { href: "", from: 0, to: n }]
+    for p in s.parts { parts.push(Part { href: p.href.clone(), from: p.from + n, to: p.to + n }) }
+    s.parts = parts
+    s.text = "$first${s.text}"
+}
+
+priv fn joined_words(heard: Vec<HeardWord>, from: u64, to: u64) -> str {
+    let out = ""
+    for i in from..to { if i > from { out.push(" ") }; out.push(heard[i].text) }
+    out
+}
+
+/// Keeps what is spoken before the text begins apart from the text. Answers whether there was any.
+pub fn Script.keep_opening(mut s: Script, heard: Vec<HeardWord>) -> u64 {
+    let b = both_whole(heard, s.text)
+    if b.book.len() < ANCHOR { return 0 }
+    if lone_place(b.book, 0, b.book, ANCHOR) != 0 { return 0 }
+    let start = lone_place(b.book, 0, b.said, ANCHOR)
+    if start == NOWHERE || start == 0 || start > 128 || !in_step(heard, 0, start + ANCHOR) { return 0 }
+    s.add_heading(joined_words(heard, 0, start))
+    1
+}
+
+/// Whether the words from `from` to `to` come in order and take three seconds or more.
+priv fn is_long_speech(heard: Vec<HeardWord>, from: u64, to: u64) -> bool {
+    if !(heard[to - 1].to - heard[from].from >= 3.0) { return false }
+    for i in from + 1..to { if heard[i - 1].from > heard[i].from { return false } }
+    true
+}
+
+/// Whether any run of the book is spoken between the two places. `runs` are the book's.
+priv fn Both.is_scripted(b: Both, runs: Table, from: u64, to: u64) -> bool {
+    let hashes = run_hashes(b.said.slice(from, to), ANCHOR)
+    for i in 0..hashes.len() { if runs.look(b.book, b.said, from + i, hashes[i]) != 0 { return true } }
+    false
+}
+
+priv struct Extra { at: u64, text: str }
+
+/// Keeps speech between two sentences that the book does not have apart from the text. Answers how often.
+pub fn Script.keep_asides(mut s: Script, heard: Vec<HeardWord>) -> u64 {
+    let b = both_whole(heard, s.text)
+    let book = Table.of(b.book, 3)
+    let spoken = Table.of(b.said, 3)
+    let runs: Option<Table> = .None
+    let extra: Vec<Extra> = []
+    if b.book.len() >= 6 { for i in 0..b.book.len() - 5 {
+        if !b.spots[i + 2].ends { continue }
+        let left = only_place(spoken.look(b.said, b.book, i, book.hashes[i]))
+        if left == NOWHERE { continue }
+        let right = only_place(spoken.look(b.said, b.book, i + 3, book.hashes[i + 3]))
+        let start = left + 3
+        if right == NOWHERE || right < start + 6 || right > start + 128 { continue }
+        if !book.is_once(b.book, i) || !book.is_once(b.book, i + 3) || !is_long_speech(heard, start, right) { continue }
+        if runs is .None { runs = .Some(Table.of(b.book, ANCHOR)) }
+        if runs is .Some(t) { if b.is_scripted(t, start, right) { continue } }
+        let at = b.spots[i + 3].from
+        if !s.same_part(b.spots[i + 2].from, at) { continue }
+        extra.push(Extra { at, text: "${joined_words(heard, start, right)}.\n\n" })
+    } }
+    for back in 0..extra.len() {
+        let e = extra[extra.len() - 1 - back].clone()
+        let n = units(e.text)
+        let cut = byte_at(s.text, e.at)
+        s.text = "${s.text[..cut]}${e.text}${s.text[cut..]}"
+        let parts: Vec<Part> = []
+        for p in s.parts {
+            if p.from >= e.at { parts.push(Part { href: p.href.clone(), from: p.from + n, to: p.to + n }) } else if p.to > e.at {
+                parts.push(Part { href: p.href.clone(), from: p.from, to: e.at })
+                parts.push(Part { href: p.href.clone(), from: e.at + n, to: p.to + n })
+            } else { parts.push(p.clone()) }
+        }
+        parts.push(Part { href: "", from: e.at, to: e.at + n })
+        parts.sort_by { a, b => a.from.cmp(b.from) }
+        s.parts = parts
+    }
+    extra.len()
+}
+
+/// Where speech goes on after the last words of the text.
+priv fn Script.closing_from(s: Script, heard: Vec<HeardWord>) -> Option<u64> {
+    let b = both_whole(heard, s.text)
+    if b.book.len() < ANCHOR { return .None }
+    let last = b.book.len() - ANCHOR
+    if !s.is_in_book(b.spots[last].from) || lone_place(b.book, last, b.book, ANCHOR) != last { return .None }
+    let at = lone_place(b.book, last, b.said, ANCHOR)
+    if at == NOWHERE { return .None }
+    let start = at + ANCHOR
+    if heard.len() < start + 6 || heard.len() > start + 512 { return .None }
+    if !is_long_speech(heard, start, heard.len()) || b.is_scripted(Table.of(b.book, ANCHOR), start, heard.len()) { return .None }
+    .Some(start)
+}
+
+/// When the text's last word was spoken, if more is said after it.
+pub fn Script.spoken_until(s: Script, heard: Vec<HeardWord>) -> Option<f64> {
+    let .Some(start) = s.closing_from(heard) else { return .None }
+    let end = heard[start - 1].to
+    if end > 0.0 { .Some(end) } else { .None }
+}
+
+/// Keeps what is said after the text ends apart from it. Answers whether there was any.
+pub fn Script.keep_closing(mut s: Script, heard: Vec<HeardWord>) -> u64 {
+    let .Some(start) = s.closing_from(heard) else { return 0 }
+    let from = s.length()
+    s.text.push("\n\n${joined_words(heard, start, heard.len())}.")
+    s.parts.push(Part { href: "", from, to: s.length() })
+    1
+}
+
+/// Blanks sentences the narrator plainly skipped. Answers how many stretches.
+pub fn Script.blank_unspoken(mut s: Script, heard: Vec<HeardWord>) -> u64 {
+    let b = both_whole(heard, s.text)
+    let words = b.spots
+    let places = Table.of(b.book, 3)
+    let spoken = Table.of(b.said, 3)
+    let gone: Vec<(u64, u64)> = []
+    if heard.len() >= 6 { for i in 0..heard.len() - 5 {
+        let left = only_place(places.look(b.book, b.said, i, spoken.hashes[i]))
+        if left == NOWHERE { continue }
+        let right = only_place(places.look(b.book, b.said, i + 3, spoken.hashes[i + 3]))
+        if right == NOWHERE || right < left + 9 { continue }
+        if !spoken.is_once(b.said, i) || !spoken.is_once(b.said, i + 3) { continue }
+        if !(for q in i..i + 6 { if !clock_is_sound(heard[q]) { break false } } else { true }) { continue }
+        let after = left + 3
+        if right < after + 6 || right > after + 128 { continue }
+        let missing = right - after
+        let silence = heard[i + 3].from - heard[i + 2].to
+        if !words[after - 1].ends || !words[right - 1].ends || !(silence >= 0.0 && silence <= 1.5) || missing.to_f64() <= (silence + 0.25) * 8.0 { continue }
+        let (from, to) = (words[after].from, words[right].from)
+        if s.same_part(from, if to > 0 { to - 1 } else { 0 }) { gone.push((from, to)) }
+    } }
+    gone.sort()
+    let each: Vec<(u64, u64)> = []
+    for g in gone { if each.len() == 0 || each[each.len() - 1] != g { each.push(g) } }
+    for back in 0..each.len() {
+        let g = each[each.len() - 1 - back]
+        s.text = "${s.text[..byte_at(s.text, g.0)]}${std.text.repeat(" ", g.1 - g.0)}${s.text[byte_at(s.text, g.1)..]}"
+    }
+    each.len()
+}
+
+/// The script between two places, counted from the first.
+pub fn Script.window(s: Script, from: u64, until: u64) -> Script {
+    let to = std.num.max(until, from)
+    let out = Script { text: s.text[byte_at(s.text, from)..byte_at(s.text, to)].clone(), parts: [] }
+    for p in s.parts { if p.to > from && p.from < to { out.parts.push(Part { href: p.href.clone(), from: std.num.max(p.from, from) - from, to: std.num.min(p.to, to) - from }) } }
+    out
+}

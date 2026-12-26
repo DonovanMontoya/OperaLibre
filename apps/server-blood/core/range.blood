@@ -1,0 +1,83 @@
+/// Byte ranges and validators for media responses.
+namespace operalibre
+
+/// How a `Range` header is answered. RFC 9110 ignores a range the server does not understand and
+/// sends the whole body, but refuses a well-formed range outside the file with 416.
+@derive(Copy, Eq, Show)
+pub enum ByteRange {
+    /// Inclusive first and last byte.
+    Satisfiable(u64, u64)
+    Unsatisfiable
+    Unsupported
+}
+
+/// An unsigned decimal, with the optional leading `+` that Rust's `u64` parser accepts.
+priv fn decimal(s: view str) -> Option<u64> {
+    let at: u64 = if s.len() > 0 && s.byte(0) == '+' { 1 } else { 0 }
+    if at == s.len() { return .None }
+    let value: u64 = 0
+    while at < s.len() {
+        let c = s.byte(at)
+        if c < '0' || c > '9' { return .None }
+        let digit = (c - '0').to_u64()
+        if value > (std.u64.MAX - digit) / 10 { return .None }
+        value = value * 10 + digit
+        at += 1
+    }
+    .Some(value)
+}
+
+pub fn parse_byte_range(header: str, file_size: u64) -> ByteRange {
+    if !header.starts_with("bytes=") || header.contains(",") { return .Unsupported }
+    let spec: view str = header[6..]
+    let dash = std.text.find_byte_in(spec, 0, spec.len(), '-')
+    if dash == spec.len() { return .Unsupported }
+    let first: view str = spec[..dash]
+    let second: view str = spec[dash + 1..]
+    if first.len() == 0 {
+        let .Some(suffix) = decimal(second) else { return .Unsupported }
+        if file_size == 0 || suffix == 0 { return .Unsatisfiable }
+        let start = if suffix >= file_size { 0 } else { file_size - suffix }
+        return .Satisfiable(start, file_size - 1)
+    }
+    let .Some(start) = decimal(first) else { return .Unsupported }
+    let end = std.u64.MAX
+    if second.len() > 0 {
+        let .Some(given) = decimal(second) else { return .Unsupported }
+        if given < start { return .Unsupported }
+        end = given
+    }
+    if file_size == 0 || start >= file_size { return .Unsatisfiable }
+    .Satisfiable(start, std.num.min(end, file_size - 1))
+}
+
+pub fn push_hex(mut out: str, value: u64) {
+    let shift: u64 = 60
+    while shift > 0 && (value >> shift) == 0 { shift -= 4 }
+    loop {
+        let digit = ((value >> shift) & 15).to_u8()
+        out.push_byte(if digit < 10 { '0' + digit } else { 'a' + (digit - 10) })
+        if shift == 0 { break }
+        shift -= 4
+    }
+}
+
+/// A cheap strong validator, so an interrupted download can resume.
+pub fn resume_etag(len: u64, modified_ns: i64, removed: u64) -> Option<str> {
+    if modified_ns < 0 { return .None }
+    let tag = "\""
+    push_hex(mut tag, len)
+    tag.push("-")
+    push_hex(mut tag, modified_ns.to_u64())
+    tag.push("-")
+    push_hex(mut tag, removed)
+    tag.push("\"")
+    .Some(tag)
+}
+
+/// Whether `If-Range` lets the range apply. Weak validators never do.
+pub fn if_range_allows(if_range: Option<str>, validator: Option<str>) -> bool {
+    let .Some(value) = if_range else { return true }
+    let .Some(tag) = validator else { return false }
+    !tag.starts_with("W/") && value.trim() == tag
+}

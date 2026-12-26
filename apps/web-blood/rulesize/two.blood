@@ -1,0 +1,41 @@
+/// Everything in group 2, on top of `wire`.
+namespace rulesize.two
+@export("use_two")
+pub fn use_two(text: [u8], which: u32, x: f64, y: f64) -> u64 {
+    if which == 1000 { return rulesize.wire.use_wire(text).to_u64() }
+    let t = std.text.from_utf8_lossy(text)
+    let ot = Option<str>.Some(t.clone())
+    let on = y > 0.0
+    let r = rules.Reader.new(text)
+    if which < 100 {
+        let books = rules.read_library(text) ?? []
+        if books.len() == 0 { return 0 }
+        let b = books[0]
+        let g: rules.FacetGroup = if on { .Genres } else { .Tags }
+        return match which {
+            0 => rules.count_facets(books, g).len(), 1 => { let c = rules.count_facets(books, g); rules.update_facets(mut c, books, g); c.len() }, 2 => if b.has_facet(g, [t.clone()]) { 1 } else { 0 }, 3 => if b.has_reading(.Ebook, on) { 1 } else { 0 },
+            4 => if rules.matches_search(b.search_text(), rules.search_words(t)) { 1 } else { 0 }, 5 => if b.group_label(t, [t.clone()]) is .Some(s) { s.len() } else { 0 }, 6 => rules.merge_library(books.clone(), books).len(), 7 => rules.library_after_upload(books, books.clone(), books).len(),
+            8 => rules.books_in_progress(books, ot).len(), 9 => rules.queued_books([t.clone()], books).len(), 10 => if b.shown_description() is .Some(s) { s.len() } else { 0 }, 11 => { let o = rules.Out.new(); b.form().write(mut o); o.done().len() }, 12 => rules.used_names(books, on).len(),
+            13 => { let c = books[0].clone(); c.take_edit(b, on); c.title.len() }, 14 => if b.needs_attention() { 1 } else { 0 }, 15 => rules.group_synced(books).0.len(), 16 => rules.note_coverage(t, b.chapters, []).count, _ => 0,
+        }
+    }
+    if which < 120 {
+        let jobs = rules.read_jobs(mut r)
+        if jobs.len() == 0 { return 0 }
+        let j = jobs[0]
+        return match which {
+            100 => j.title().len(), 101 => j.state_label().len(), 102 => j.detail_lines().len(), 103 => j.summary().len(), 104 => rules.libation_jobs(jobs, jobs).len(), 105 => rules.sort_jobs(jobs)[0], 106 => rules.job_poll_ms(jobs), 107 => (j.percent() ?? 0.0).to_u64(),
+            108 => if rules.jobs_changed(.Some(jobs.clone()), x, jobs, y) { 1 } else { 0 }, 109 => rules.sync_job_view(t, .Some(j.clone()), x).note.len(), 110 => if (j.problem { c => c.clone() }) is .Some(p) { p.title.len() } else { 0 }, 111 => if j.scope(t) is .Some(s) { s.len() } else { 0 }, 112 => if j.attention() is .Some(s) { s.len() } else { 0 }, _ => 0,
+        }
+    }
+    let v = r.texts()
+    match which {
+        120 => rules.title_initial(t).len(), 121 => rules.letter_index(v, on).len(), 122 => { let f = rules.read_folded(ot); rules.toggle_folded(mut f, t, t); rules.unfold_all(mut f, t); rules.write_folded(f).len() + (if rules.is_folded(f, t, t) { 1 } else { 0 }) }, 123 => rules.first_rows([rules.Run { rows: 5, folded: on }], 9)[0],
+        124 => if rules.covers_to_drop([rules.CachedCover { path: t.clone(), size: x, mtime: y }], x) is .Some(d) { d.len() } else { 0 }, 125 => { rules.queue_earlier(mut v, t, v.clone()); rules.queue_move(mut v, t, x, v.clone()); v.len() }, 126 => rules.read_queue(ot).len() + rules.queue_key(t, t).len(), 127 => if rules.shown_date(ot) is .Some(s) { s.len() } else { 0 },
+        128 => rules.matching_names(v, t).len(), 129 => { let c = rules.read_pending_clips(ot); let n = rules.clips_of_book(c, c, t).len(); if rules.write_pending_clips(c) is .Some(s) { n += s.len() }; n }, 130 => rules.clip_file_name(t, ot, x).len(), 131 => { let c = rules.ClipRange { start_seconds: x, end_seconds: y }; c.shown().2.len() + c.resized(x, y).end_seconds.to_u64() },
+        132 => { let f = rules.read_finishes(mut r); (if rules.finish_banner(rules.new_finishes(.Some(f.clone()), f)) is .Some(s) { s.len() } else { 0 }) + rules.finished_ago(t, x).len() }, 133 => rules.avatar_of(ot) ?? 0, 134 => rules.initial_of(t).len(), 135 => rules.display_cover(t).len() + rules.thumb_cover(t).len() + rules.cover_media_kind(ot).len(),
+        136 => if rules.cover_file_error(t, x, t) is .Some(s) { s.len() } else { 0 }, 137 => rules.cover_sources(ot, ot, on, on).len(), 138 => (rules.cover_retry_ms(2, x) ?? 0.0).to_u64(), 139 => { let c = rules.read_libation_books(mut r); let n = rules.group_audible(c).len(); if c.len() > 0 { n += c[0].facts(v).title.len() }; let books = rules.read_library(text) ?? []; if rules.enrich_from_libation(mut books, c) { n += 1 }; n },
+        140 => rules.libation_help(t).len(), 141 => if rules.is_audible_answer(t) { 1 } else { 0 }, 142 => if rules.can_check_audible(rules.read_libation_state(mut r), on) { 1 } else { 0 }, 143 => if rules.libro_download(ot) is .Ok(s) { s.len() } else { 0 }, 144 => if rules.read_libro_page(text) is .Ok(p) { if p.books.len() > 0 { p.books[0].facts(ot).title.len() } else { 0 } } else { 0 },
+        145 => { let c = rules.read_sync_chapters(mut r); if c.len() == 0 { return 0 }; rules.sort_sync_chapters(c)[0] + rules.coverage_percent(x).len() + (if (c[0].problem { l => l.clone() }) is .Some(p) { p.title.len() } else { 0 }) + rules.grade_label(t).len() + rules.grade_tone(t).len() }, 146 => rules.compare_added(t, t).to_u64(), _ => 0,
+    }
+}

@@ -1,0 +1,70 @@
+/// A Libro.fm purchase as its service describes it, which is also kept beside the imported book.
+namespace library
+
+pub const LIBRO_RECORD: str = ".libro-book.json"
+priv const MOST_LIBRO: u64 = 8388608
+
+@derive(std.Json)
+pub struct LibroInfo { @std.Json(default: true) pub narrators: Vec<str>, @std.Json(default: true) pub duration: Option<f64> }
+
+@derive(std.Json)
+pub struct LibroGenre { pub name: str }
+
+@derive(std.Json)
+pub struct LibroBook {
+    pub isbn: str
+    pub title: str
+    @std.Json(default: true) pub authors: Vec<str>
+    @std.Json(default: true) pub cover_url: Option<str>
+    @std.Json(default: true) pub audiobook_info: Option<LibroInfo>
+    @std.Json(default: true) pub description: str
+    @std.Json(default: true) pub publisher: str
+    @std.Json(default: true) pub publication_date: str
+    @std.Json(default: true) pub series: Option<str>
+    @std.Json(default: true) pub series_num: Option<std.json.Value>
+    @std.Json(default: true) pub genres: Vec<LibroGenre>
+}
+
+pub fn LibroBook.info(b: LibroBook) -> LibroInfo { b.audiobook_info.clone() ?? LibroInfo { narrators: [], duration: .None } }
+
+/// The place in its series as text, whatever kind of value it came as.
+pub fn LibroBook.place(b: LibroBook) -> Option<str> {
+    match b.series_num { .None => .None, .Some(.Null) => .None, .Some(.Str { value }) => .Some(value.clone()), .Some(v) => .Some(std.json.encode(v)) }
+}
+
+priv fn is_isbn(s: str) -> bool {
+    if s.len() < 10 || s.len() > 13 { return false }
+    for i in 0..s.len() { let b = s.byte(i); if !((b >= '0' && b <= '9') || b == 'X') { break false } } else { true }
+}
+
+/// Reads one book. The number that names it can come as a number or as text. `.None` when it does not fit.
+pub fn libro_book(v: std.json.Value) -> Option<LibroBook> {
+    let fixed = std.json.object()
+    match v {
+        .Object { keys, values } => for i in 0..keys.len() {
+            if keys.get(i) == "isbn" {
+                let id = match values.get(i) { .Str { value } => value.clone(), .Number { value } => value.text.clone(), _ => return .None }
+                if !is_isbn(id) { return .None }
+                fixed.push("isbn", .Str { value: id })
+            } else if keys.get(i) == "audiobook_info" && values.get(i) is .Null { return .None } else { fixed.push(keys.get(i), values.get(i)) }
+        },
+        _ => return .None,
+    }
+    let read: Option<LibroBook> = try std.json.decode<LibroBook>(std.json.encode(std.json.ObjectBuilder.finish(move fixed)))
+    let .Some(b) = read else { return .None }
+    let whole = b.clone()
+    whole.audiobook_info = .Some(b.info())
+    .Some(whole)
+}
+
+pub fn libro_record(root: str, folder: str) -> Option<LibroBook> needs { Whereabouts, std.os.Libc, std.sys.Fs } {
+    let .Some(text) = text_inside(root, "$folder/$LIBRO_RECORD", MOST_LIBRO) else { return .None }
+    let whole: Option<std.json.Value> = try std.json.decode<std.json.Value>(text)
+    if whole is .Some(v) { libro_book(v) } else { .None }
+}
+
+priv fn if_any(s: str) -> Option<str> { if s.len() > 0 { .Some(s.clone()) } else { .None } }
+
+pub fn LibroBook.summary(b: LibroBook) -> Summary {
+    Summary { description: if_any(b.description), publisher: if_any(b.publisher), published_date: if_any(b.publication_date), series: b.series.clone(), series_position: b.place(), genres: [g.name.clone() for g in b.genres], raw_fields: [Field { key: "ISBN", value: b.isbn.clone(), description: .None }] }
+}

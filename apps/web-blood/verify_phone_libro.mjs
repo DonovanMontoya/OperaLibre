@@ -1,0 +1,41 @@
+// Libro.fm on the phone itself: signing in, the list of what was bought, fetching a book onto the phone's own shelf, and
+// what goes wrong on the way. Usage: see verify_lib_phone.mjs.
+import { scenario, signed, done } from "./verify_lib_phone.mjs"; import { m4b, mp3 } from "./phone_sound.mjs";
+const wait = ms => p => p.waitForTimeout(ms), all = (...l) => async p => { for (const f of l) await f(p); }, click = s => p => p.locator(s).first().click(), press = n => p => p.getByRole("button", { name: n, exact: true }).first().click(), fill = (n, v) => p => p.getByLabel(n, { exact: true }).fill(v), yes = p => { p.once("dialog", d => d.accept()); };
+const tab = (id, name) => async p => { await (p.$phone.platform === "ios" ? p.evaluate(x => $tell("NativeTabs", "select", { id: x }), id) : p.locator(".spine-tab", { hasText: name }).click()); await p.waitForTimeout(400); }, settings = all(tab("settings", "Settings"), wait(300), p => p.locator(".store-settings-group summary").first().evaluate(x => { x.parentElement.open = true; }), wait(200)), shelf = tab("shelf", "Shelf");
+const bought = (n, more = {}) => ({ isbn: `978000000000${n}`, title: `Bought ${n}`, authors: ["Ida Marsh", "R. Low"], cover_url: n % 2 ? null : "http://covers.libro.fm/a.jpg", audiobook_info: { narrators: ["Sam Reed"], duration: 3600 * n }, description: "<p>About it.</p>", price: 5, ...more });
+// Libro.fm as the phone's own code answers for it.
+class Libro {
+  constructor(o) { Object.assign(this, { accounts: {}, books: [bought(1), bought(2), bought(3)], per: 2, m4b: true, wrong: {} }, o); }
+  do(phone, how) {
+    const w = this.wrong[how.action]; if (w) { const x = typeof w === "function" ? w(how) : w; if (typeof x === "string") throw Error(x); if (x) return x; } const l = Object.entries(this.accounts).map(([email, nickname]) => ({ email, ...(nickname && { nickname }) }));
+    switch (how.action) {
+      case "status": return { connected: l.length > 0, email: l[0]?.email ?? null, accounts: l };
+      case "connect": if (how.password !== "right") throw Error("Libro.fm did not accept that email and password."); this.accounts[how.email] ??= ""; return {};
+      case "disconnect": delete this.accounts[how.email]; return {};
+      case "rename": this.accounts[how.email] = how.nickname; return {};
+      case "page": return { total_pages: Math.ceil(this.books.length / this.per), audiobooks: this.books.slice((how.page - 1) * this.per, how.page * this.per) };
+      case "m4b": return this.m4b ? { m4b_url: "https://audio.libro.fm/a.m4b?sig=1" } : {};
+      case "manifest": return { parts: [{ url: "https://x.cloudfront.net/1.zip" }, { url: "https://x.cloudfront.net/2.zip" }] };
+      case "extract": { const names = this.m4b ? ["part-000.m4b"] : ["10.mp3", "2.mp3", "note.txt"]; phone.from ??= {}; return { files: names.map(n => { const path = `file:///unpacked/${n}`; phone.from[path] = this.silent ? Buffer.from("nothing") : /m4b$/.test(n) ? m4b({ title: "Bought", album: "Bought", artist: "Someone", seconds: 60 }) : mp3({ title: n, artist: "Ann", album: "Sea", seconds: 30 }); return { name: n, path }; }) }; }
+    }
+  }
+}
+const LOOKS = [/^Filesystem\.(stat|readdir|getUri|readFile|mkdir)/, /^BackgroundDownloads\.(getStatus|getActive)/, /^App\./, /^GiftImport/, /^CarPlayBridge/, /^NativeTabs/, /^StatusBar/, /^DeviceFold/, /^LibroDevice\.request \{"action":"status"/], tidy = x => x.replace(/(startedAt|finishedAt|syncedAt)(\\*":\\*")\d{13}/g, "$1$2NOW").replace(/("addedAt\\*":\\*")[^"\\]+/g, "$1NOW").replace(/libro-[0-9a-f]{8}-[0-9a-f-]{27}/g, "libro-UUID");
+const base = (platform, libro = {}, more = {}, phone = {}) => ({ store: { "operalibre.localMode": "true" }, api: {}, leave: LOOKS, tidy, ignore: [/./], hide: ["main > audio", ".settings-upper"], drop: [], disk: { skip: /library-|cover-cache/ }, limit: 9000, phone: { platform, without: ["NativeAudio"], prepare: x => { x.libro = new Libro(libro); x.answers = { ...x.answers, "LibroDevice.request": (how, me) => me.libro.do(me, how) ?? null }; x.downloads.sound = f => f.url; }, ...phone }, ...more });
+const joined = { accounts: { "ida@example.com": "" } }, join = all(fill("Email", "ida@example.com"), fill("Password", "right"), press("Connect Libro.fm"), wait(500));
+for (const platform of ["ios", "android"]) {
+  scenario(`${platform}: signs in`, { ...base(platform), steps: [["the settings", settings], ["a wrong word", all(fill("Email", "ida@example.com"), fill("Password", "wrong"), press("Connect Libro.fm"), wait(300))], ["the right one", all(fill("Password", "right"), press("Connect Libro.fm"), wait(500))], ["another name for it", all(press("Rename ida@example.com"), fill("Nickname for ida@example.com", "Ida"), press("Save nickname"), wait(300))], ["again", all(press("Refresh all accounts"), wait(400))], ["and out", all(press("Disconnect ida@example.com"), wait(400))]] });
+  const out = { ...base(platform, joined), hide: ["main > audio", ".settings-upper", ".library-pane"] }, store = all(shelf, press("Get books"), wait(700)), get = n => all(press(`Download Bought ${n}`), wait(2600)), listed = all(settings, press("Refresh all accounts"), wait(400));
+  for (const [n, o] of Object.entries({ "one file": {}, "parts": { m4b: false } })) scenario(`${platform}: fetches ${n}`, { ...out, ...base(platform, { ...joined, ...o }), hide: out.hide, steps: [["listed", listed], ["fetched", all(store, get(2))], ["and there", all(press("Open Bought 2"), wait(400))], ["opened anew", all(p => p.reload(), wait(900))]] });
+  scenario(`${platform}: step by step`, { ...out, phone: { ...out.phone, prepare: x => { out.phone.prepare(x); x.downloads.auto = false; } }, steps: [["listed", listed], ["asked for", all(store, get(1))], ["half way", all(async p => p.$phone.downloads.step(0.42), wait(2400))], ["stopped", all(press("Cancel download of Bought 1"), wait(500))], ["again", all(get(1), async p => p.$phone.downloads.fail("The connection was lost."), wait(2600))], ["once more", all(press("Download Bought 1"), wait(400), async p => p.$phone.downloads.finish(), wait(2800))]] });
+  scenario(`${platform}: closed meanwhile`, { ...out, phone: { ...out.phone, prepare: x => { out.phone.prepare(x); x.downloads.auto = false; } }, steps: [["asked for", all(listed, store, get(3))], ["it ends while closed", all(p => p.goto("about:blank"), async p => p.$phone.downloads.finish(), async p => p.goto(p.$server.url), wait(700))], ["and is taken in", all(store, wait(2600), press("Open Bought 3"), wait(300))]] });
+  // What Libro.fm says that is not what was agreed on. Nothing of it is repeated to the reader.
+  const odd = { "no pages": { page: { audiobooks: [] } }, "a strange book": { page: { total_pages: 1, audiobooks: [bought(1), { isbn: "secret", title: "x" }] } }, "a number for a book": { page: { total_pages: 1, audiobooks: [bought(1, { isbn: 9780000000001 })] } }, "no title": { page: { total_pages: 1, audiobooks: [bought(1, { title: null })] } }, "too many pages": { page: { total_pages: 201, audiobooks: [] } }, "signed out": { page: "Sign in again." } };
+  for (const [k, wrong] of Object.entries(odd)) scenario(`${platform}: ${k}`, { ...base(platform, { ...joined, wrong }), steps: [["listed", listed]] });
+  const bad = { "another host": { m4b: { m4b_url: "https://libro.fm.example.com/a" } }, "no safe address": { m4b: { m4b_url: "http://libro.fm/a" } }, "someone's name": { m4b: { m4b_url: "https://a@libro.fm/a" } }, "nothing to fetch": { m4b: {}, manifest: { parts: [] } }, "nothing in it": { extract: { files: [] } }, "it will not unpack": { extract: "The archive is damaged." }, "no sound": { extract: { files: [{ name: "a.txt", path: "file:///a.txt" }] } } };
+  for (const [k, wrong] of Object.entries(bad)) scenario(`${platform}: ${k}`, { ...out, ...base(platform, { ...joined, wrong }), hide: out.hide, steps: [["fetched", all(listed, store, get(2))]] });
+  scenario(`${platform}: sound without a length`, { ...out, ...base(platform, { ...joined, silent: true }), hide: out.hide, steps: [["fetched", all(listed, store, get(2))]] });
+  scenario(`${platform}: a phone that will not fetch`, { ...out, phone: { ...out.phone, fails: ["BackgroundDownloads.enqueueBook"] }, steps: [["fetched", all(listed, store, get(2))]] });
+}
+await done();

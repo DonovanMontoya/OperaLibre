@@ -1,0 +1,87 @@
+/// The two ways into what a page needs soon after its first screen. The first holds the player, a book's own page and changes
+/// to Up Next, the second the menu, the filters and the news. They load as soon as the first screen has been shown, or the
+/// first at once when a book is in the player; see parts.blood. All other parts come after the first of them, so they may
+/// call what is in it.
+namespace app
+
+@inline(never)
+fn App.at_soon(mut a: App, mut p: dom.Page<Msg>, m: Msg, h: dom.Heard) {
+    match m {
+        .Player(x) => a.at_player(mut p, x, h)
+        .Queue(.Dropped) => a.queue_dropped(mut p, h)
+        .Queue(q) => a.at_queue(mut p, q, h)
+        .Details(d) => a.at_details(mut p, d, h)
+        .Verdict(r) => a.at_verdict(mut p, r, h)
+        .Later(.Finish) => a.asks_finish(false)
+        .Later(.Unplay) => a.ask_done(.Unplay, false)
+        _ => ()
+    }
+}
+
+/// What the first program tells it in between. `Books` says whether the server just named them.
+@derive(Copy, Eq)
+enum Soon { Open, Close, Books(bool), Listed, Settle, Look }
+@inline(never)
+fn App.do_soon(mut a: App, mut p: dom.Page<Msg>, x: Soon) {
+    match x {
+        .Open => { a.open_menu(); if !a.env.is_native() { a.open_invitation(mut p) }; a.open_player(mut p); a.ask_gifts(mut p) }
+        .Close => a.leave_pages(mut p)
+        .Books(fresh) => { if fresh { a.player_heard_list() }; a.player_books(mut p, fresh) }
+        .Listed => a.player_listed(mut p)
+        .Settle => a.settle_player(mut p)
+        .Look => { a.settle_details(mut p); a.settle_verdict(mut p) }
+    }
+}
+
+/// Where in the page something of it is drawn.
+@derive(Copy, Eq)
+enum Piece { Sound, Page, Mini, Done, Rating }
+@inline(never)
+fn App.draw_soon(a: App, mut v: dom.View<Msg>, x: Piece) {
+    match x {
+        .Sound => a.draw_sound(mut v)
+        .Page => if a.details.at is .Some(i) { a.draw_now(mut v); a.draw_details(mut v, i, a.shelf_book_open()) }
+        .Mini => a.draw_mini_player(mut v)
+        .Done => a.draw_done(mut v)
+        .Rating => a.draw_rating(mut v)
+    }
+}
+
+/// The same from outside, where the part may still be missing.
+fn App.spot(a: App, mut v: dom.View<Msg>, x: Piece) { if a.has(.Soon) { a.draw_soon(mut v, x) } else { v.skip() } }
+fn App.soon(mut a: App, mut p: dom.Page<Msg>, x: Soon) {
+    if a.has(.Soon) { a.do_soon(mut p, x); return }
+    // What it missed is made up for when it comes. A list from the store says less than one from the server.
+    match x { .Books(fresh) => a.parts.books = .Some(fresh || a.parts.books == Option<bool>.Some(true)), .Listed => a.parts.listed = true, _ => () }
+}
+fn App.soon_came(mut a: App, mut p: dom.Page<Msg>) {
+    if a.phase == Phase.Loading && a.is_demo() && (!a.env.is_native() || a.phone.dressed) { a.open_demo(mut p); return }
+    if a.phase != Phase.Ready || a.user is .None { return }
+    a.do_soon(mut p, .Open)
+    if a.parts.books is .Some(fresh) { a.do_soon(mut p, .Books(fresh)) }
+    if a.parts.listed { a.do_soon(mut p, .Listed) }
+    a.parts.books = .None; a.parts.listed = false
+}
+
+/// All that these pages, and those that come after them, knew of the account.
+fn App.leave_pages(mut a: App, mut p: dom.Page<Msg>) {
+    a.menu = Menu {}
+    a.feed = Feed {}
+    a.details = Details {}
+    a.player = Player {}
+    a.leave_settings(mut p)
+    a.leave_windows()
+    a.reading = Reading { box: a.reading.box }
+}
+
+@inline(never)
+fn App.at_menus(mut a: App, mut p: dom.Page<Msg>, m: Msg, h: dom.Heard) {
+    match m { .Menu(u) => a.at_menu(mut p, u, h), .Feed(f) => a.at_feed(mut p, f, h), .Shelf(s) => a.at_filters(mut p, s, h), _ => () }
+}
+@derive(Copy, Eq)
+enum Panel { Menu, Feed, Filters, Chips }
+@inline(never)
+fn App.draw_menus(a: App, mut v: dom.View<Msg>, x: Panel) {
+    match x { .Menu => a.draw_menu(mut v), .Feed => a.draw_finishes(mut v), .Filters => a.draw_filters(mut v), .Chips => a.draw_chips(mut v) }
+}
+fn App.panel(a: App, mut v: dom.View<Msg>, x: Panel) { if a.has(.Menus) { a.draw_menus(mut v, x) } else { v.skip() } }

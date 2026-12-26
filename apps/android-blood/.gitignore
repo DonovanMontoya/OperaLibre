@@ -1,0 +1,4 @@
+.blood*
+out/
+*.apk
+__pycache__/

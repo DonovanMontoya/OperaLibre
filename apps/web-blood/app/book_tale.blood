@@ -1,0 +1,277 @@
+/// Following the narrator: the sentence that is heard is marked and kept in sight, pictures are turned to while they are
+/// described, and words tapped are read from there.
+namespace app
+
+/// How many seconds before a sentence begins its mark may move on.
+const LEADS: [f64; 3] = [0.0, 0.15, 0.5]
+
+struct Tale {
+    follow: bool = false
+    map: Option<rules.SyncMap> = .None
+    /// Whose map it is, the server's mark for it, and whether that was asked in this opening.
+    map_of: str = ""
+    tag: str = ""
+    asked: bool = false
+    /// It is the one on the phone, which serves until the server has another.
+    own: bool = false
+    /// It came with a gift, and no server knows of it.
+    gift: bool = false
+
+    /// The pictures between the sentences, once they are known, and for which map and contents.
+    pictures: Vec<epub.PictureGap> = []
+    searched: bool = false
+    looked: epub.Looked = epub.Looked { pages: Map.new<u64, epub.Glance>(), wants: [] }
+
+    /// The page's text and where its sentences are in it, worked out when first needed.
+    text: Option<rules.PageText> = .None
+    places: Vec<rules.SentenceRange> = []
+    placed: bool = false
+    /// The sentence and the picture heard now, by number.
+    now: Option<u64> = .None
+    picture: Option<u64> = .None
+    lost: bool = false
+    /// What is marked and how, "" for nothing.
+    marked: str = ""
+    /// Where the narrator was last followed to, so that a page that cannot show it is not turned to again and again.
+    turned: str = ""
+    round: u64 = 0
+}
+
+/// Whether narration can be followed on this server at all.
+priv fn Volume.may_follow(x: Volume, a: App) -> bool { if a.selected_at() is .Some(i) { a.follows_in(i) && x.is_text(a.library.books[i]) } else { false } }
+fn Volume.is_text(x: Volume, b: rules.Book) -> bool { if b.reading_file is .Some(f) { if x.paper(b) is .Some(c) { c.id == f.id } else { false } } else { false } }
+/// Whether there is a map to follow for the book that is heard.
+@inline(never)
+fn Tale.has_map(t: Tale, a: App) -> bool { if t.map is .Some(m) { (a.shelf.follows || t.gift) && a.viewing_playing() && a.player.book == Option<str>.Some(t.map_of.clone()) && m.is_followed() } else { false } }
+
+@inline(never)
+fn Volume.set_follow(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, on: bool) { x.tale.follow = on; a.keep(mut p, FOLLOW_KEY, if on { "1" } else { "0" }) }
+fn Volume.new_page(mut x: Volume) { x.tale.text = .None; x.tale.places = []; x.tale.placed = false; x.tale.marked = ""; x.tale.round += 1 }
+/// The same page in new columns: marks were drawn for the old ones.
+fn Volume.new_columns(mut x: Volume) { x.tale.marked = ""; x.tale.round += 1 }
+
+priv fn Volume.read_page(mut x: Volume) { if x.tale.text is .None { let all: Vec<str> = [x.tree.nodes[i.to_u64()].text.clone() for i in x.texts]; let t = rules.page_text(all); x.tale.text = .Some(t) } }
+/// Where this page's sentences are. They are looked for in their order, so that one that is said twice finds its own.
+priv fn Volume.find_sentences(mut x: Volume) {
+    if x.tale.placed { return }
+    let .Some(s) = x.shown else { return }
+    x.read_page()
+    x.tale.placed = true
+    let (href, out, last, same) = (x.epub.sections[s].href.clone(), Vec.new<rules.SentenceRange>(), "", false)
+    if x.tale.map is .Some(m) { if x.tale.text is .Some(t) {
+        let from: u64 = 0
+        for i in 0..m.sentences.len() {
+            let f = m.sentences[i]
+            if f.href != last || i == 0 { last = f.href.clone(); same = rules.same_page(href, last) }
+            if !same { continue }
+            let needle = rules.page_needle(f.text)
+            if t.find(needle, from) is .Some(r) { from = r.next; out.push(rules.SentenceRange { index: i, start: r.next - needle.len(), end: r.next }) }
+        }
+    } }
+    x.tale.places = [out[i] for i in rules.order_of(out.len(), { a, b => out[a].start.cmp(out[b].start) })]
+}
+priv fn Volume.range_of(x: Volume, i: u64) -> Option<rules.SentenceRange> { for r in x.tale.places { if r.index == i { return .Some(r) } }; .None }
+/// A byte of the page's text as a node of the page and a letter in it.
+@inline(never)
+priv fn Volume.spot(x: Volume, at: u64) -> (u64, u64) { if x.tale.text is .Some(t) { let s = t.spot(at); (x.texts[s.0].to_u64(), s.1) } else { (0, 0) } }
+
+/// The word that is being read now, on this page.
+fn Volume.told_place(mut x: Volume) -> Option<(u64, u64)> { x.find_sentences(); let .Some(i) = x.tale.now else { return .None }; x.word_now(i) }
+priv fn Volume.word_now(x: Volume, i: u64) -> Option<(u64, u64)> {
+    let .Some(r) = x.range_of(i) else { return .None }
+    let .Some(m) = x.tale.map else { return .None }
+    let f = m.sentences[i]
+    let n = rules.narrated_letter(f, x.heard, x.lead)
+    if n <= 0.0 { return .Some(x.spot(r.start)) }
+    // Up to that letter as the page's text has it, with one more so that a blank before it counts.
+    let (cut, units) = (0u64, 0.0f64)
+    while cut < f.text.len() && units < n { let d = std.text.decode_char(f.text, cut); cut += d.len; units += if d.c > 0xFFFF { 2.0 } else { 1.0 } }
+    let before = rules.page_needle(glue(f.text[0u64..cut].clone(), "x")).len() - 1
+    let at = r.start + std.num.min(before, r.end - r.start - 1)
+    if x.tale.text is .Some(t) { if !t.text.is_char_boundary(at) { return .Some(x.spot(r.start)) } }
+    .Some(x.spot(at))
+}
+
+/// What the map, the clock and the page together ask for. Most of the time that is nothing.
+fn Volume.settle_tale(mut x: Volume, mut a: App, mut p: dom.Page<Msg>) {
+    let .Some(i) = a.selected_at() else { return }
+    let may = x.may_follow(a)
+    x.settle_map(a, mut p, i, may)
+    let known = x.tale.has_map(a)
+    if !known || !x.ready || x.error.len() > 0 { x.tale.now = .None; x.tale.picture = .None; x.unmark(mut p); return }
+    if x.contents >= 3 && !x.tale.searched { x.find_the_pictures(a, mut p, i) }
+    x.heard = if a.clock() is .Some(c) { c.position } else { 0.0 }
+    x.lead = LEADS[std.num.min(a.menu.eagerness, 2)]
+    let before = x.tale.now
+    x.tale.now = .None
+    x.tale.picture = .None
+    if x.tale.map is .Some(m) {
+        x.tale.lost = rules.in_gap(m.gaps, x.heard)
+        if x.tale.searched {
+            if !x.tale.lost { for k in 0..x.tale.pictures.len() { let g = x.tale.pictures[k]; if x.heard >= g.start && x.heard < g.end { x.tale.picture = .Some(k); break } } }
+            if x.tale.picture is .None { x.tale.now = rules.sentence_at(m.sentences, x.heard, x.lead, m.gaps) }
+        }
+    }
+    if before != x.tale.now { x.tale.turned = "" }
+    if !x.tale.follow { x.unmark(mut p); return }
+    // One thing at a time: a page on its way comes first.
+    if x.goal is .Some || x.laying { return }
+    if x.tale.now is .Some(n) { x.follow_words_of(mut a, mut p, n) } else { x.unmark(mut p); if x.tale.picture is .Some(k) { x.follow_picture(mut a, mut p, k) } }
+}
+@inline(never)
+priv fn Volume.unmark(mut x: Volume, mut p: dom.Page<Msg>) { if x.tale.marked.len() > 0 { x.tale.marked = ""; asks(mut p, "mark", "", .None) } }
+
+/// The narrator has the page now, and the place to remember is where they lead.
+@inline(never)
+priv fn Volume.lead_to(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, move g: Goal) { x.anchor = .None; x.restoring = 0.0; x.go_to(mut a, mut p, move g) }
+
+priv fn Volume.follow_words_of(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, n: u64) {
+    let .Some(s) = x.shown else { return }
+    let .Some(l) = x.place else { return }
+    let href = if x.tale.map is .Some(m) { m.sentences[n].href.clone() } else { "" }
+    if !rules.same_page(x.epub.sections[s].href, href) {
+        if x.tale.turned == href { return }
+        x.tale.turned = href.clone()
+        x.unmark(mut p)
+        if x.epub.section_of(href) is .Some(to) { x.lead_to(mut a, mut p, Goal { section: to, spot: "@" }) }
+        return
+    }
+    x.find_sentences()
+    let .Some(r) = x.range_of(n) else { x.unmark(mut p); return }
+    let look = "$n ${x.tale.round} ${x.theme_now()} ${a.color_choice()} ${a.stronger_cues()}"
+    if x.tale.marked != look {
+        x.tale.marked = look
+        let (from, to) = (x.spot(r.start), x.spot(r.end - 1))
+        // The last letter is part of it, however long it is.
+        let end = if x.tale.text is .Some(t) { let s = t.spot(r.end - 1); let w = rules.units(x.tree.nodes[x.texts[s.0].to_u64()].text); std.num.min(s.1 + 1, w) } else { to.1 + 1 }
+        asks(mut p, "mark", "\"from\":[${from.0},${from.1}],\"to\":[${to.0},$end],\"name\":\"readalong-highlight\",${mark_look(x.theme_now(), a.color_choice(), a.stronger_cues())}", .None)
+    }
+    let .Some(w) = x.word_now(n) else { return }
+    if !is_before(w, l.start) && is_before(w, l.end) { x.tale.turned = ""; return }
+    // A word that the page's edge cuts would be turned to for ever.
+    let turn = "${w.0} ${w.1} ${l.start_cfi} ${x.tale.round}"
+    if x.tale.turned == turn { return }
+    x.tale.turned = turn
+    x.lead_to(mut a, mut p, Goal { section: s, spot: "@" })
+}
+priv fn is_before(a: (u64, u64), b: (u64, u64)) -> bool { a.0 < b.0 || (a.0 == b.0 && a.1 < b.1) }
+priv fn mark_look(theme: str, colors: u64, strong: bool) -> str {
+    let night = theme == "night"
+    let line = if strong || colors > 0 { ",\"stroke\":\"${accent(theme, colors)}\",\"stroke-width\":\"1.5\",\"stroke-opacity\":\"1\"" } else { "" }
+    "\"look\":{\"fill\":\"${if colors == 0 { if night { "#e8b64c" } else { "#d9a441" } } else { accent(theme, colors) }}\",\"fill-opacity\":\"${if night { "0.4" } else if colors == 0 { "0.32" } else { "0.2" }}\"$line},\"blend\":\"${if night { "screen" } else { "multiply" }}\""
+}
+
+priv fn Volume.follow_picture(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, k: u64) {
+    let .Some(l) = x.place else { return }
+    let g = x.tale.pictures[k].clone()
+    let href = x.epub.sections[g.section].href.clone()
+    let to = if g.place.len() > 0 { g.place.clone() } else { href.clone() }
+    let here = g.place.len() > 0 && rules.on_page(epub.compare_cfi(g.place, l.start_cfi), epub.compare_cfi(g.place, l.end_cfi))
+    if x.tale.turned == to || !rules.turns_to_picture(href, g.place.len() > 0, g.heading, x.epub.sections[l.section].href, .Some(l.page.to_f64()), here) { return }
+    x.tale.turned = to
+    x.lead_to(mut a, mut p, Goal { section: g.section, spot: g.place.clone() })
+}
+
+/// Which pictures the narrator describes. The pages in question are looked at once; until then nothing is followed.
+priv fn Volume.find_the_pictures(mut x: Volume, a: App, mut p: dom.Page<Msg>, i: u64) {
+    let b = a.library.books[i]
+    // Pages asked for earlier, as far as they have come.
+    let left: Vec<u64> = []
+    for s in x.tale.looked.wants {
+        let n = x.want(mut p, x.epub.sections[s].path.clone()).to_u64()
+        if x.files[n].hold == Hold.Asked { left.push(s) } else { x.tale.looked.pages.insert(s, epub.glance(epub.read_tree(x.files[n].text, true))) }
+    }
+    if left.len() > 0 { return }
+    x.tale.looked.wants = []
+    let marks = [epub.Mark { title: c.title.clone(), start: c.start_seconds, end: c.end_seconds } for c in b.chapters]
+    if x.tale.map is .Some(m) { x.tale.pictures = epub.find_pictures(x.epub, m.sentences, marks, mut x.tale.looked) }
+    if x.tale.looked.wants.len() == 0 { x.tale.searched = true; x.tale.looked = epub.Looked { pages: Map.new<u64, epub.Glance>(), wants: [] }; return }
+    for s in x.tale.looked.wants { let _ = x.want(mut p, x.epub.sections[s].path.clone()) }
+}
+
+fn Volume.seek(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, n: u64) {
+    let .Some(i) = a.selected_at() else { return }
+    let to = if x.tale.map is .Some(m) { m.sentences[n].start } else { return }
+    let steps = a.player.diary.listening.skip_to(x.book, to, "readAlong")
+    a.tell(mut p, steps)
+    a.seek_in_book(mut p, i, to, true, .None, true)
+    x.tale.turned = ""
+}
+/// Reads on from the words that were tapped. False when no sentence is there.
+fn Volume.tell_from(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, node: u64, letter: u64) -> bool {
+    if !x.tale.has_map(a) { return false }
+    x.find_sentences()
+    let k = for i in 0..x.texts.len() { if x.texts[i].to_u64() == node { break i } } else { return false }
+    let at: Option<u64> = if x.tale.text is .Some(t) { t.at(k, letter) } else { .None }
+    let .Some(b) = at else { return false }
+    let .Some(n) = rules.sentence_of_tap(x.tale.places, b) else { return false }
+    x.seek(mut a, mut p, n)
+    true
+}
+fn Volume.tell_again(mut x: Volume, mut a: App, mut p: dom.Page<Msg>) { if x.tale.now is .Some(n) { x.seek(mut a, mut p, n) } }
+
+/// The map is asked for whenever the reader opens; the one of last time serves until the answer is there.
+priv fn Volume.settle_map(mut x: Volume, a: App, mut p: dom.Page<Msg>, i: u64, may: bool) {
+    if x.tale.map_of != x.book { let follow = x.tale.follow; x.tale = Tale { follow, map_of: x.book.clone() } }
+    if x.tale.asked || !may || a.library.books[i].sync_file is .None { return }
+    x.tale.asked = true
+    x.tale.gift = a.library.books[i].source == "device"
+    if x.tale.gift { x.new_map(.None); let _ = p.ask("after", "{\"ms\":0}", .Some(.Take(.Parcel))); return }
+    if x.phone && x.asks_own_map(a, mut p) { return }
+    x.ask_map(a, mut p)
+}
+fn Volume.ask_map(x: Volume, a: App, mut p: dom.Page<Msg>) {
+    let _ = a.ask_again(mut p, "/api/books/${rules.percent(x.book)}/sync", if x.tale.map is .Some { x.tale.tag.clone() } else { "" }, "", .Reader(.Map))
+}
+
+@inline(never)
+fn Volume.new_map(mut x: Volume, move got: Option<rules.SyncMap>) {
+    x.tale.map = move got
+    x.tale.own = false
+    x.tale.searched = false
+    x.tale.pictures = []
+    x.tale.looked = epub.Looked { pages: Map.new<u64, epub.Glance>(), wants: [] }
+    x.new_page()
+}
+
+fn Volume.at_tale(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, m: ReaderMsg, h: dom.Heard) {
+    match m {
+        .Follow => if x.tale.follow { x.set_follow(mut a, mut p, false) } else { x.tale.turned = ""; x.tale.marked = ""; x.set_follow(mut a, mut p, true) }
+        .Map => {
+            if h.status == 304 { return }
+            if x.phone { x.keeps_map(mut a, mut p, h) }
+            let got: Option<rules.SyncMap> = if went_well(h) { rules.read_sync_map(h.text) } else { .None }
+            // Without an answer the one that is here stays.
+            if got is .None && (h.status == 0 || no_server(h) || (x.tale.own && !went_well(h))) && x.tale.map is .Some { return }
+            x.tale.tag = h.tag.clone()
+            x.new_map(move got)
+        }
+        // The map that the phone has kept, and now the server is asked for a newer one.
+        .Kept => {
+            if went_well(h) { let got = rules.read_sync_map(h.text); if got is .Some { x.new_map(move got); x.tale.own = true; x.tale.tag = a.stored(a.scoped("syncEtag:${x.book}")) ?? "" } }
+            if !x.tale.gift { x.ask_map(a, mut p) }
+        }
+        // The text was aligned anew.
+        .Anew => { x.tale.tag = ""; x.tale.map = .None; x.tale.asked = false; x.tale.searched = false; x.new_page() }
+        _ => ()
+    }
+}
+/// The words for how following stands.
+fn Volume.tale_state(x: Volume) -> str {
+    if !x.tale.follow { return "Reading freely" }
+    if x.tale.now is .Some { return "Following narration" }
+    if x.tale.picture is .Some(k) { let g = x.tale.pictures[k]; return if g.divider { "Illustrated page" } else if g.heading { "Chapter heading" } else { "Narrated illustration" } }
+    if x.tale.lost { "Waiting for a reliable match" } else { "Waiting for narration" }
+}
+fn Volume.tale_bar(x: Volume) -> str { if !x.tale.follow { "Reading freely" } else if x.tale.now is .Some { "Following by sentence" } else if x.tale.lost { "Waiting for a reliable match" } else { "Waiting for narration" } }
+fn Volume.is_away(x: Volume) -> bool { !x.tale.follow && x.tale.now is .Some }
+fn Volume.sync_tools(x: Volume, a: App) -> bool { x.may_follow_book(a) }
+/// Follow along is there for this server, also while another file of the book is open.
+priv fn Volume.may_follow_book(x: Volume, a: App) -> bool { if a.selected_at() is .Some(i) { if a.library.books[i].source == "device" { x.tale.map is .Some } else { a.shelf.follows } } else { false } }
+
+/// Those who may align a book get the button for it, which is one of the rooms.
+fn Volume.draw_sync_tools(x: Volume, a: App, mut v: dom.View<Msg>) {
+    if !x.sync_tools(a) { return }
+    if x.can_sync(a) { a.room(mut v, .SyncTools) } else { v.bare("div", "epub-sheet-row") }
+}
+fn Volume.can_sync(x: Volume, a: App) -> bool { a.is_admin() && !x.tale.gift && x.may_follow(a) && (if a.selected_at() is .Some(i) { if a.library.books[i].reading_file is .Some(f) { f.extension == "epub" } else { false } } else { false }) }

@@ -1,0 +1,53 @@
+/// Which addresses a download may come from: `BackgroundDownloadPolicy.swift`. Stricter than Android's rules, which let any
+/// address of the connected server pass.
+namespace loads
+
+pub const MOST: i64 = 26843545600
+/// Room that is always left for the rest of the phone.
+pub const RESERVE: u64 = 268435456
+
+/// Where a job's files may come from. The origin is `libro-device` for Libro.fm.
+pub struct Allowed { pub origin: str, pub base: str }
+pub fn Allowed.server(address: str) -> Option<Allowed> {
+    let .Some(a) = downloads.address(address) else { return .None }
+    let end = a.path.len()
+    while end > 0 && a.path.byte(end - 1) == '/' { end -= 1 }
+    .Some(Allowed { origin: a.origin(), base: downloads.decoded(a.path[..end].clone()) ?? "" })
+}
+pub fn Allowed.libro() -> Allowed { Allowed { origin: LIBRO, base: "" } }
+pub fn Allowed.is_libro(a: Allowed) -> bool { a.origin == LIBRO }
+
+priv fn same(a: str, b: str) -> bool { std.text.eq_ignore_ascii_case(a, b) }
+/// The media a server gives out, by the form of its address, below the folder it is served from.
+pub fn is_media(parts: Vec<str>, base: str) -> bool {
+    let b = [x.clone() for x in base.split("/") if x.len() > 0]
+    if parts.len() < b.len() { return false }
+    for i in 0..b.len() { if parts[i] != b[i] { return false } }
+    let p: Vec<str> = []
+    for i in b.len()..parts.len() { p.push(parts[i].clone()) }
+    let n = p.len()
+    if n >= 4 && p[0] == "api" && p[1] == "books" {
+        return n == 4 && (p[3] == "cover" || p[3] == "readalong" || p[3] == "sync" || p[3] == "download") || n == 6 && p[3] == "tracks" && p[5] == "stream" || n == 5 && p[3] == "companions"
+    }
+    n == 3 && same(p[0], "Audio") && same(p[2], "stream") || n == 3 && same(p[0], "Items") && same(p[2], "Download") || n == 4 && same(p[0], "Items") && same(p[2], "Images")
+}
+pub fn Allowed.allows(w: Allowed, url: str) -> bool {
+    let .Some(a) = downloads.address(url) else { return false }
+    if w.is_libro() { return downloads.libro_address(a) }
+    a.origin() == w.origin && is_media(a.parts, w.base)
+}
+
+/// How many bytes one bought book may take in all its parts, counting what is announced and what lies there already.
+@derive(std.Json)
+pub struct Budget { pub received: Map<str, i64> }
+pub fn Budget.new() -> Budget { Budget { received: Map.new() } }
+pub fn Budget.reserve(mut b: Budget, place: str, bytes: i64, there: Vec<(str, i64)>, most: i64) -> bool {
+    if bytes < 0 || most < 0 { return false }
+    let next: Map<str, i64> = Map.new()
+    for t in there { if t.1 < 0 { return false }; next.insert(t.0.clone(), std.num.max(b.received.get_cloned(t.0) ?? 0, t.1)) }
+    if place.len() > 0 || bytes > 0 { next.insert(place.clone(), std.num.max(next.get_cloned(place) ?? 0, bytes)) }
+    let total: i64 = 0
+    for k in next.keys() { let n = next.get_cloned(k) ?? 0; if n > most - total { return false }; total += n }
+    b.received = next
+    true
+}

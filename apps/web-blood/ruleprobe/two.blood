@@ -1,0 +1,144 @@
+/// Group 2: the shelf, clips, covers, shops, jobs and sync quality.
+namespace ruleprobe
+
+priv fn texts(a: Args, i: u64) -> Vec<str> { let t = a.text(i); let r = rules.Reader.new(t); r.texts() }
+priv fn sign(o: std.Ordering) -> str { match o { .Less => "-1", .Equal => "0", .Greater => "1" } }
+priv fn group(s: str) -> rules.FacetGroup { if s == "genres" { .Genres } else { .Tags } }
+priv fn wanted(s: str) -> rules.ReadingFilter { match s { "ebook" => .Ebook, "followAlong" => .FollowAlong, _ => .All } }
+priv fn picked(v: [u64]) -> str { "[${std.text.join(["$i" for i in v], ",")}]" }
+priv fn jobs_at(a: Args, i: u64) -> Vec<rules.Job> { let t = a.text(i); let r = rules.Reader.new(t); rules.read_jobs(mut r) }
+priv fn job(a: Args, i: u64) -> rules.Job fails { std.json.Bad } { let t = a.text(i); let r = rules.Reader.new(t); let .Some(j) = rules.read_job(mut r) else { fail std.json.Bad { at: 0, field: .None, expected: "", found: .Other } }; j }
+priv fn clips_at(a: Args, i: u64) -> Vec<rules.Clip> { let t = a.text(i); let r = rules.Reader.new(t); rules.read_clips(mut r) }
+priv fn catalog(a: Args, i: u64) -> Vec<rules.LibationBook> { let t = a.text(i); let r = rules.Reader.new(t); rules.read_libation_books(mut r) }
+priv fn chapters_at(a: Args, i: u64) -> Vec<rules.SyncChapter> { let t = a.text(i); let r = rules.Reader.new(t); rules.read_sync_chapters(mut r) }
+priv fn finishes(a: Args, i: u64) -> Vec<rules.FinishEvent> { let t = a.text(i); let r = rules.Reader.new(t); rules.read_finishes(mut r) }
+priv fn tongue(c: str) -> str { match c { "en" => "English", "de" => "German", "fr" => "French", "nl" => "Dutch", "es" => "Spanish", _ => c.clone() } }
+
+priv fn covers(a: Args) -> str fails { std.json.Bad } {
+    let q = rules.CoverQueue.new()
+    let out: Vec<str> = []
+    for s in texts(a, 0) { out.push(json(if s == "done" { q.done() } else { q.add(s) })) }
+    "[${std.text.join(out, ",")}]"
+}
+
+priv fn preview(a: Args) -> str fails { std.json.Bad } {
+    let p = rules.ClipPreview.Idle
+    let out: Vec<str> = []
+    let steps = a.j<Vec<std.json.Value>>(0)?
+    for v in steps {
+        let b = Args { all: v.clone() }
+        let op = b.s(0)
+        let said = if op == "begin" { p.begin(b.os(1)) } else if op == "return" { p.return_to(b.n(1)); false } else { p.confirm(b.s(1), b.n(2)) }
+        out.push("[$said,${json(p.book())},${p is .Playing { .. }}]")
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+fn two(f: str, a: Args) -> Option<str> fails { std.json.Bad } {
+    .Some(match f {
+        "compareText" => sign(rules.compare_text(a.s(0), a.s(1))),
+        "compareShelfLabels" => sign(rules.compare_labels(a.s(0), a.s(1))),
+        "titleInitial" => json(rules.title_initial(a.s(0))),
+        "shelfFacetKey" => json(rules.facet_key(a.s(0))),
+        "bookFacetValues" => { let v = ["[${json(f.key)},${json(f.label)}]" for f in a.book(0)?.facets(group(a.s(1)))]; "[${std.text.join(v, ",")}]" },
+        "bookMatchesFacet" => json(a.book(0)?.has_facet(group(a.s(1)), texts(a, 2))),
+        "bookReadingAvailability" => json(match a.book(0)?.reading_kind(a.b(1)) { .None => "none", .Some(k) => if k == .FollowAlong { "followAlong" } else { "ebook" } }),
+        "bookMatchesShelfReading" => json(a.book(0)?.has_reading(wanted(a.s(1)), a.b(2))),
+        "shelfSearchWords" => json(rules.search_words(a.s(0))),
+        "bookMatchesShelfSearch" => json(rules.matches_search(a.book(0)?.search_text(), if a.os(1) is .Some(q) { rules.search_words(q) } else { texts(a, 1) })),
+        "countShelfFacet" => json(rules.count_facets(a.books(0)?, group(a.s(1)))),
+        "updateShelfFacetCounts" => { let chips = a.j<Vec<rules.Facet>>(0)?; rules.update_facets(mut chips, a.books(1)?, group(a.s(2))); json(chips) },
+        "tagForShelfSort" => json(a.book(0)?.shelf_tag(texts(a, 1))),
+        "compareShelfAddedAt" => num(rules.compare_added(a.s(0), a.s(1))),
+        "toggle" => { let v = texts(a, 0); rules.toggle_facet(mut v, a.s(1)); json(v) },
+        "countActive" => "${rules.ShelfFilters { status: if a.s(0) == "all" { .None } else { .Some(.Finished) }, downloaded_only: a.b(1), reading: wanted(a.s(2)), genres: texts(a, 3), tags: texts(a, 4) }.count()}",
+        "readCollapsedShelfGroups" => rules.write_folded(rules.read_folded(a.os(0))),
+        "isShelfGroupCollapsed" => json(rules.is_folded(rules.read_folded(.Some(a.text(0))), a.s(1), a.s(2))),
+        "expandShelfGroups" => { let v = rules.read_folded(.Some(a.text(0))); rules.unfold_all(mut v, a.s(1)); rules.write_folded(v) },
+        "toggleCollapsedShelfGroup" => { let v = rules.read_folded(.Some(a.text(0))); rules.toggle_folded(mut v, a.s(1), a.s(2)); rules.write_folded(v) },
+        "shelfLetterIndex" => json(rules.letter_index(texts(a, 0), a.b(1))),
+        "viewMode" => json(rules.view_mode(a.os(0))),
+        "firstShelfRows" => { let runs = [rules.Run { rows: Args { all: r.clone() }.n(0).to_u64(), folded: Args { all: r.clone() }.b(1) } for r in a.j<Vec<std.json.Value>>(0)?]; picked(rules.first_rows(runs, a.n(1).to_u64())) },
+        "shelfCoverEvictions" => json(rules.covers_to_drop(a.j<Vec<rules.CachedCover>>(0)?, a.n(1))),
+        "coverScript" => covers(a)?,
+        "isSortModeSupported" => json(rules.can_sort_by(a.s(0), a.s(1))),
+        "bookSortGroupLabel" => json(a.book(0)?.group_label(a.s(1), texts(a, 2))),
+        "mergeLibraryBooks" => json(rules.merge_library(a.books(0)?, a.books(1)?)),
+        "libraryAfterUpload" => json(rules.library_after_upload(a.books(0)?, a.books(1)?, a.books(2)?)),
+        "booksInProgress" => picked(rules.books_in_progress(a.books(0)?, a.os(1))),
+        "readingQueueKey" => json(rules.queue_key(a.s(0), a.s(1))),
+        "parseReadingQueue" => json(rules.read_queue(a.os(0))),
+        "queuedBooks" => picked(rules.queued_books(texts(a, 0), a.books(1)?)),
+        "moveQueuedBookEarlier" => { let v = texts(a, 0); rules.queue_earlier(mut v, a.s(1), texts(a, 2)); json(v) },
+        "moveQueuedBook" => { let v = texts(a, 0); rules.queue_move(mut v, a.s(1), a.n(2), texts(a, 3)); json(v) },
+        "displayBookDescription" => json(a.book(0)?.shown_description()),
+        "cleanCatalogDescription" => json(rules.catalog_text(a.s(0))),
+        "displayPublishedDate" => json(rules.shown_date(a.os(0))),
+        "enrichBooksFromLibation" => { let v = a.books(0)?; let c = rules.enrich_from_libation(mut v, catalog(a, 1)); "[$c,${json(v)}]" },
+        "metadataEditorFromBook" => json(a.book(0)?.form()),
+        "metadataUpdateFromEditor" => { let o = rules.Out.new(); a.j<rules.MetadataForm>(0)?.write(mut o); o.done() },
+        "existingMetadataNames" => json(rules.used_names(a.books(0)?, a.s(1) == "tag")),
+        "matchingMetadataNames" => json(rules.matching_names(texts(a, 0), a.s(1))),
+        "clipLengthLabel" => json(rules.clip_length(a.n(0))),
+        "clipSpan" => { let s = rules.ClipRange { start_seconds: a.n(0), end_seconds: a.n(1) }.shown(); "[${num(s.0)},${num(s.1)},${json(s.2)}]" },
+        "clipName" => json(rules.clip_name(a.os(0), a.os(1))),
+        "chapterRunStarts" => json(rules.chapter_run_starts(a.j<Vec<Option<str>>>(0)?)),
+        "clipAround" => json(rules.clip_around(a.n(0), a.n(1))),
+        "slideClip" => json(a.j<rules.ClipRange>(0)?.slid(a.n(1), a.n(2))),
+        "resizeClip" => json(a.j<rules.ClipRange>(0)?.resized(a.n(1), a.n(2))),
+        "pendingClipStorageKey" => json(rules.pending_clips_key(a.s(0), a.s(1))),
+        "readPendingClips" => json(rules.read_pending_clips(a.os(0))),
+        "writePendingClips" => json(rules.write_pending_clips(clips_at(a, 0))),
+        "previewScript" => preview(a)?,
+        "clipsForBook" => json(rules.clips_of_book(clips_at(a, 0), clips_at(a, 1), a.s(2))),
+        "clipFileName" => json(rules.clip_file_name(a.s(0), a.os(1), a.n(2))),
+        "arrivedSince" => json(rules.new_finishes(if a.text(0) == "null" { .None } else { .Some(finishes(a, 0)) }, finishes(a, 1))),
+        "finishBannerText" => json(rules.finish_banner(finishes(a, 0))),
+        "finishedAgoLabel" => json(rules.finished_ago(a.s(0), a.n(1))),
+        "avatarFor" => if rules.avatar_of(a.os(0)) is .Some(i) { "[${json(rules.AVATARS[i].0)},${json(rules.AVATARS[i].1)},${json(rules.AVATARS[i].2)}]" } else { "null" },
+        "initialOf" => json(rules.initial_of(a.s(0))),
+        "displayCoverPath" => json(rules.display_cover(a.s(0))),
+        "thumbCoverPath" => json(rules.thumb_cover(a.s(0))),
+        "coverFileError" => json(rules.cover_file_error(a.s(0), a.n(1), a.s(2))),
+        "coverRevision" => json(rules.cover_revision(a.os(0))),
+        "coverMediaKind" => json(rules.cover_media_kind(a.os(0))),
+        "mergeBookEdit" => { let b = a.book(0)?; b.take_edit(a.book(1)?, a.s(2) == "cover"); json(b) },
+        "orderCoverSources" => json(rules.cover_sources(a.os(0), a.os(1), a.b(2), a.b(3))),
+        "coverRetryDelay" => json(rules.cover_retry_ms(a.n(0).to_u64(), a.n(1))),
+        "libroBookFacts" => json(a.j<rules.LibroPurchase>(0)?.facts(a.os(1))),
+        "audibleBookFacts" => json(catalog(a, 0)[0].facts(texts(a, 1))),
+        "groupAudibleBooks" => json(rules.group_audible(catalog(a, 0))),
+        "audiblePurchaseStatus" => json(rules.audible_status(a.os(0), a.os(1))),
+        "libroAccounts" => { if rules.libro_accounts_to_refresh(texts(a, 0), a.os(1)) is .Some(v) { picked(v) } else { "null" } },
+        "libationHelp" => json(rules.libation_help(a.s(0))),
+        "validAudibleResponse" => json(rules.is_audible_answer(a.s(0))),
+        "isLibationAdding" => json(rules.is_libation_adding(a.b(0), a.b(1), a.b(2))),
+        "canCheckAudible" => { let t = a.text(0); let r = rules.Reader.new(t); json(rules.can_check_audible(rules.read_libation_state(mut r), a.b(1))) },
+        "libroCoverURL" => json(rules.libro_cover(a.os(0))),
+        "libroDownloadURL" => { if rules.libro_download(a.os(0)) is .Ok(u) { json(u) } else { "null" } },
+        "libroPage" => match rules.read_libro_page(std.bytes.of_str(a.text(0))) { .Ok(p) => "{\"pages\":${num(p.pages)},\"books\":${json(p.books)}}", .Err(why) => json(why) },
+        "webUrl" => if rules.web_url(a.s(0), "") is .Some(u) { json(if u.signed { "signed" } else { u.text() }) } else { "null" },
+        "jobWords" => { let j = job(a, 0)?; "[${json(j.title())},${j.is_pending()},${json(j.state_label())},${json(j.detail_lines())},${json(j.summary())}]" },
+        "reconcileLibationJobs" => { let v = ["[${json(j.id)},${json(j.target_id)}]" for j in rules.libation_jobs(jobs_at(a, 0), jobs_at(a, 1))]; "[${std.text.join(v, ",")}]" },
+        "jobElapsedMinutes" => onum(job(a, 0)?.minutes(a.n(1))),
+        "sortSyncJobs" => picked(rules.sort_jobs(jobs_at(a, 0))),
+        "syncJobPollDelay" => "${rules.job_poll_ms(jobs_at(a, 0))}",
+        "syncJobPercent" => onum(job(a, 0)?.percent()),
+        "syncFeedChanged" => json(rules.jobs_changed(if a.text(0) == "null" { .None } else { .Some(jobs_at(a, 0)) }, a.n(1), jobs_at(a, 2), a.n(3))),
+        "describeSyncJob" => json(rules.sync_job_view(a.s(0), if a.text(1) == "null" { .None } else { .Some(job(a, 1)?) }, a.n(2))),
+        "gradeLabel" => "[${json(rules.grade_label(a.s(0)))},${json(rules.grade_tone(a.s(0)))}]",
+        "needsAttention" => json(a.book(0)?.needs_attention()),
+        "groupSyncedBooks" => { let g = rules.group_synced(a.books(0)?); "[${picked(g.0)},${picked(g.1)}]" },
+        "sortChapters" => picked(rules.sort_sync_chapters(chapters_at(a, 0))),
+        "coveragePercent" => json(rules.coverage_percent(a.n(0))),
+        "canRerunChapter" => json(chapters_at(a, 0)[0].can_rerun()),
+        "causeCopy" => { let w = rules.cause_words(a.s(0)); "[${json(w.0)},${json(w.1)},${json(w.2)}]" },
+        "jobProblem" => json(job(a, 0)?.problem { c => tongue(c) }),
+        "chapterProblem" => json(chapters_at(a, 0)[0].problem { c => tongue(c) }),
+        "chapterNames" => { let t = a.text(0); let r = rules.Reader.new(t); json(rules.chapter_names(rules.read_job_chapters(mut r))) },
+        "syncJobScope" => json(job(a, 0)?.scope(a.s(1))),
+        "syncJobAttention" => json(job(a, 0)?.attention()),
+        "chapterNoteCoverage" => { let t = a.text(2); let r = rules.Reader.new(t); json(rules.note_coverage(a.s(0), a.chapters(1), rules.read_chapter_notes(mut r))) },
+        _ => return .None,
+    })
+}

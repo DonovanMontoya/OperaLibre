@@ -1,0 +1,570 @@
+/// Updates: what the signed manifest offers, and installing it. The web files and the read-along add-on are the same
+/// packages the Rust server installs. A server package is not: the manifest's `server` holds the Rust server, so an
+/// update only ever takes a package listed as `server-blood`, which says so again inside. No release has one yet.
+/// The Rust server takes this one's place only when the owner asks for it by name.
+/// UPDATES.md describes how the parts work together.
+namespace operalibre
+
+priv const MOST_WEB: u64 = 52428800
+priv const MOST_ADDON: u64 = 943718400
+priv const MOST_ADDON_UNPACKED: u64 = 2147483648
+/// How long an answer about releases is used again.
+priv const NEWS_NS: u64 = 900000000000
+/// This server's own packages, and the mark in their UPDATE.json. The Rust server ignores a component it does not know.
+priv const OWN_PACKAGE: str = "server-blood"
+priv const OWN_ENGINE: str = "blood"
+/// The Rust server's packages, whose UPDATE.json names no engine.
+priv const OTHER_PACKAGE: str = "server"
+priv const OTHER_ENGINE: str = "rust"
+priv const ALREADY: str = "An OperaLibre update is already being installed."
+
+pub struct UpdateSettings {
+    /// The folder this program is in.
+    pub root: str
+    /// The web app's folder from server.config.
+    pub web: Option<str>
+    pub data: str
+    pub port: u16
+    pub source: UpdateSource
+}
+
+/// The Rust server, when this release has it for this platform.
+@derive(std.Json)
+pub struct OtherServer {
+    @std.Json(rename_all: "camelCase") pub engine: str
+    pub version: str
+    pub can_switch: bool
+    pub message: Option<str>
+}
+
+@derive(std.Json)
+pub struct ServerNews {
+    @std.Json(rename_all: "camelCase") pub engine: str
+    pub other_server: Option<OtherServer>
+    pub channel: str
+    pub current_channel: str
+    pub current_version: str
+    pub latest_version: str
+    pub update_available: bool
+    pub can_auto_update: bool
+    pub platform: Option<str>
+    pub release_url: str
+    pub published_at: Option<str>
+    pub notes: Option<str>
+    pub message: Option<str>
+    pub last_update_result: Option<str>
+}
+
+@derive(std.Json)
+pub struct WebNews {
+    @std.Json(rename_all: "camelCase") pub current_version: str
+    pub latest_version: str
+    pub update_available: bool
+    pub can_auto_update: bool
+    pub release_url: str
+    pub published_at: Option<str>
+    pub notes: Option<str>
+    pub message: Option<str>
+}
+
+@derive(std.Json)
+priv struct ChannelFile { channel: str }
+
+priv struct HeldWeb { at: u64, nightly: bool, asked: Option<str>, news: WebNews }
+priv struct HeldServer { at: u64, nightly: bool, news: ServerNews }
+priv struct HeldAddon { at: u64, news: AddonShown }
+
+/// `busy` while something is being installed, `whole` when that is the server itself. `gone` once an updater waits for this server to end.
+priv struct UpdatesNow { busy: bool, whole: bool, gone: bool, backups: u64, writable: bool, server: Option<HeldServer>, web: Option<HeldWeb>, addon: Option<HeldAddon> }
+
+pub shareable service Updates {
+    fn settings() -> UpdateSettings;
+    /// Only one thing is installed at a time. False when something is. `whole` for the server itself.
+    fn claim(whole: bool) -> bool;
+    fn give();
+    /// An updater waits for this server to end. Nothing is given back after this.
+    fn go();
+    fn is_leaving() -> bool;
+    /// Counts requests under way.
+    fn enter();
+    fn leave();
+    fn working() -> u64;
+    /// Backups and server updates keep out of each other's way. Answers why a backup has to wait.
+    fn backup_begin() -> Option<str>;
+    fn backup_end();
+    fn backups() -> u64;
+    /// The manifest for this part of the server, checked, wherever redirects and bridges lead.
+    fn manifest(nightly: bool, component: str, installed: Option<Release>) -> Manifest fails { NoUpdate };
+    /// Fetches a package to `file` and checks its size and SHA-256.
+    fn fetch(p: Package, file: str, most: u64) fails { NoUpdate };
+    fn known_server(nightly: bool) -> Option<ServerNews>;
+    fn know_server(nightly: bool, n: ServerNews);
+    fn known_web(nightly: bool, asked: Option<str>) -> Option<WebNews>;
+    fn know_web(nightly: bool, asked: Option<str>, n: WebNews);
+    fn known_addon() -> Option<AddonShown>;
+    fn know_addon(n: AddonShown);
+    fn forget();
+    /// Whether the installation folder was found writable before.
+    fn was_writable(now: bool) -> bool;
+}
+
+pub layer Updates.Live(s: UpdateSettings): Updates needs { shield.Lib, VolumeSys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let state: std.sync.Mutex<UpdatesNow> = std.sync.Mutex.new(UpdatesNow { busy: false, whole: false, gone: false, backups: 0, writable: false, server: .None, web: .None, addon: .None })
+    let requests: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let gone: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    // One at a time, so that a manifest with fewer key changes can neither undo a newer one nor be checked by older keys.
+    let keys: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+
+    fn settings() -> UpdateSettings { s.clone() }
+    fn claim(whole: bool) -> bool { state.with { mut n => if n.busy { false } else { n.busy = true; n.whole = whole; true } } }
+    fn give() { state.with { mut n => n.busy = n.gone } }
+    fn go() { state.with { mut n => n.gone = true }; gone.store(true, std.sync.Ordering.Release) }
+    fn is_leaving() -> bool { gone.load(std.sync.Ordering.Acquire) }
+    fn enter() { let _ = requests.fetch_add(1, std.sync.Ordering.AcqRel) }
+    fn leave() { let _ = requests.fetch_sub(1, std.sync.Ordering.AcqRel) }
+    fn working() -> u64 { requests.load(std.sync.Ordering.Acquire) }
+    fn backup_begin() -> Option<str> {
+        state.with { mut n =>
+            if n.gone { return .Some("The server is restarting for an update. Retry after it restarts.") }
+            if n.busy && n.whole { return .Some("An OperaLibre update is being installed. Try again when it has finished.") }
+            n.backups += 1
+            Option<str>.None
+        }
+    }
+    fn backup_end() { state.with { mut n => n.backups -= std.num.min(n.backups, 1) } }
+    fn backups() -> u64 { state.with { n => n.backups } }
+    fn manifest(nightly: bool, component: str, installed: Option<Release>) -> Manifest fails { NoUpdate } {
+        let url = s.source.feed(nightly)
+        for _ in 0..MOST_HOPS {
+            let raw = provide { http.DnsLookup, shield.Live } { provide { OneName } { fetch_small(s.source, url)? } }
+            let m = keys.with { mut n => n += 1; checked_manifest(s, raw)? }
+            let .Some(next) = m.elsewhere(component, installed) else { return m }
+            url = next
+        }
+        fail no_update("The update manifest redirected too many times.")
+    }
+    fn fetch(p: Package, file: str, most: u64) fails { NoUpdate } { provide { http.DnsLookup, shield.Live } { provide { OneName } { fetch_package(s.source, p, file, most)? } } }
+    fn known_server(nightly: bool) -> Option<ServerNews> { let t = now_ns(); state.with { n => if n.server is .Some(h) { if h.nightly == nightly && t - std.num.min(h.at, t) < NEWS_NS { return .Some(h.news.clone()) } }; Option<ServerNews>.None } }
+    fn know_server(nightly: bool, n: ServerNews) { let at = now_ns(); state.with { mut x => x.server = .Some(HeldServer { at, nightly, news: n.clone() }) } }
+    fn known_web(nightly: bool, asked: Option<str>) -> Option<WebNews> { let t = now_ns(); state.with { n => if n.web is .Some(h) { if h.nightly == nightly && h.asked == asked && t - std.num.min(h.at, t) < NEWS_NS { return .Some(h.news.clone()) } }; Option<WebNews>.None } }
+    fn know_web(nightly: bool, asked: Option<str>, n: WebNews) { let at = now_ns(); state.with { mut x => x.web = .Some(HeldWeb { at, nightly, asked: asked.clone(), news: n.clone() }) } }
+    fn known_addon() -> Option<AddonShown> { let t = now_ns(); state.with { n => if n.addon is .Some(h) { if t - std.num.min(h.at, t) < NEWS_NS { return .Some(h.news.clone()) } }; Option<AddonShown>.None } }
+    fn know_addon(n: AddonShown) { let at = now_ns(); state.with { mut x => x.addon = .Some(HeldAddon { at, news: n.clone() }) } }
+    fn forget() { state.with { mut n => { n.server = .None; n.web = .None; n.addon = .None } } }
+    fn was_writable(yes: bool) -> bool { state.with { mut n => { if yes { n.writable = true }; n.writable } } }
+}
+
+// Fetching.
+
+/// Checks a manifest from the keys this installation has come to trust, and stores the ones it moved on to first: an
+/// update that went ahead on new keys this server then forgot could be undone by the old ones.
+priv fn checked_manifest(s: UpdateSettings, raw: Vec<u8>) -> Manifest needs { std.sys.Fs } fails { NoUpdate } {
+    let file = "${s.data}/update-roots.json"
+    let kept: KeptRoots = try {
+        if std.sys.Fs.exists(file)? { std.json.decode<KeptRoots>(std.sys.Fs.read_text(file)?)? } else { KeptRoots { rotations: [] } }
+    } catch {
+        std.sys.IoError { kind, .. } => fail no_update("Could not read the saved update keys: ${kind.message()}"),
+        // A damaged file moves nothing. The next manifest teaches the same changes again.
+        _ => KeptRoots { rotations: [] },
+    }
+    try {
+        let root = root_of(1, 1, s.source.keys)?.follow(kept.rotations)
+        let before = root.version
+        let m = open_manifest(raw, mut root)?
+        if root.version > before {
+            if (try std.sys.Fs.write_durable(file, std.json.encode(KeptRoots { rotations: root.rotations.clone() }), .Stable)) is .Err(e) { fail no_update("Could not save the new update keys: ${e.kind.message()}") }
+        }
+        m
+    } catch { Untrusted { why } => fail no_update(why), NoUpdate { why, status } => fail NoUpdate { why, status } }
+}
+
+priv fn fetch_package(s: UpdateSource, p: Package, file: str, most: u64) needs { VolumeSys, http.Tls, http.HostLookup, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { NoUpdate } {
+    if p.size > most { fail no_update("The ${p.component} package is larger than this server accepts.") }
+    // Said now, not after most of it was fetched.
+    if (free_space(folder_of(file) ?? "/") ?? std.u64.MAX) < p.size + 16777216 { fail no_update("There is not enough free space for the ${p.component} package.") }
+    fetch_file(s, p.url, p.size, p.sha256, file)?
+}
+
+// This installation.
+
+priv fn my_release(s: UpdateSettings) -> Release fails { NoUpdate } { let .Some(r) = read_release(s.source.version) else { fail no_update("Invalid current version") }; r }
+priv fn channel_word(nightly: bool) -> str { if nightly { "nightly" } else { "stable" } }
+
+/// Whether the owner chose nightly builds. Without a choice, the kind that is running.
+priv fn takes_nightly(s: UpdateSettings) -> bool needs { std.sys.Fs } fails { NoUpdate } {
+    let file = "${s.data}/update-channel.json"
+    try {
+        if !std.sys.Fs.exists(file)? { return my_release(s)?.is_nightly() }
+        let c = std.json.decode<ChannelFile>(std.sys.Fs.read_text(file)?)?.channel
+        if c == "nightly" { true } else if c == "stable" { false } else { fail no_update("Could not read the saved update channel") }
+    } catch { std.sys.IoError { kind, .. } => fail no_update(kind.message()), NoUpdate { why, status } => fail NoUpdate { why, status }, _ => fail no_update("Could not read the saved update channel") }
+}
+
+priv fn channel_manifest(s: UpdateSettings, nightly: bool) -> Manifest needs { Updates } fails { NoUpdate } {
+    try { Updates.manifest(nightly, OWN_PACKAGE, read_release(s.source.version))? } catch { NoUpdate { why, status } => {
+        if nightly && status == 404 { fail no_update("No nightly release is available yet. Your server has not changed; you can select Stable again.") }
+        fail NoUpdate { why, status }
+    } }
+}
+
+/// The real place of a path, also when nothing is there.
+priv fn true_place(path: str) -> str needs { std.sys.Fs } { (try whole_path(path)).ok() ?? path }
+
+/// Whether this is a release's folder, and if so whether the web app in it is the one that is served.
+priv fn is_combined(s: UpdateSettings) -> bool needs { std.sys.Fs } fails { NoUpdate } {
+    let file = "${s.root}/VERSION.txt"
+    if !is_program(file) { fail no_update("Automatic install is available for OperaLibre release packages only.") }
+    let text = try { std.sys.Fs.read_text(file)? } catch { _ => fail no_update("VERSION.txt could not be read.") }
+    if plain_version(text) != s.source.version { fail no_update("VERSION.txt does not match the running server version.") }
+    if s.web is .Some(w) { true_place(w) == true_place("${s.root}/web") } else { false }
+}
+
+priv fn check_writable(s: UpdateSettings) needs { std.sys.Fs, std.sys.Random } fails { NoUpdate } {
+    if no_room_for_files(s.root) is .Some(_) {
+        fail no_update("${s.root} is not writable by this server. If OperaLibre runs under the hardened systemd unit, add the install folder to ReadWritePaths to allow in-app updates.")
+    }
+}
+
+/// Fails with the reason when this installation cannot be changed from here.
+pub fn check_managed(s: UpdateSettings) needs { Updates, std.sys.Fs, std.sys.Random } fails { NoUpdate } {
+    let _ = is_combined(s)?
+    if Updates.was_writable(false) { return }
+    check_writable(s)?
+    let _ = Updates.was_writable(true)
+}
+
+/// The served web app's folder, once it holds a build that can be replaced.
+priv fn web_place(s: UpdateSettings) -> str needs { std.sys.Fs } fails { NoUpdate } {
+    let .Some(w) = s.web else { fail no_update("This server does not serve the web frontend.") }
+    if !is_program("$w/index.html") { fail no_update("The configured web frontend has no index.html.") }
+    true_place(w)
+}
+
+priv fn web_version(s: UpdateSettings) -> str needs { std.sys.Fs } fails { NoUpdate } {
+    let w = web_place(s)?
+    let file = "$w/VERSION.txt"
+    if !is_program(file) { file = "${folder_of(w) ?? "/"}/VERSION.txt" }
+    if !is_program(file) { fail no_update("The installed web frontend has no VERSION.txt marker.") }
+    let v = plain_version(try { std.sys.Fs.read_text(file)? } catch { _ => fail no_update("The installed web frontend version is invalid") })
+    if read_release(v) is .None { fail no_update("The installed web frontend version is invalid") }
+    v
+}
+
+// What there is.
+
+priv fn last_result(data: str) -> Option<str> needs { std.sys.Fs } {
+    let file = "$data/update-result.txt"
+    let size = if (try std.sys.Fs.stat(file)) is .Ok(x) { x.len } else { return .None }
+    if size > 65536 { return .None }
+    let t: Option<str> = try std.sys.Fs.read_text(file)
+    if t is .Some(x) { .Some(x.trim().clone()) } else { .None }
+}
+
+priv fn target_of(m: Manifest, p: Option<Package>) -> Release fails { NoUpdate } {
+    let .Some(r) = read_release(if p is .Some(x) { x.version.clone() } else { m.version.clone() }) else { fail no_update("Invalid release version") }
+    r
+}
+
+priv fn own_data() -> Compatibility { Compatibility { database_schema: SCHEMA_VERSION, storage_version: STORAGE_VERSION } }
+
+/// Both servers work on the same live data, so changing always needs the signed promise that both can read it.
+priv fn other_server(s: UpdateSettings, m: Manifest, nightly: bool) -> Option<OtherServer> needs { std.sys.Random, Updates, std.sys.Fs, std.sys.Process } fails { NoUpdate } {
+    let .Some(p) = m.package(OTHER_PACKAGE, platform(), .None, s.source.stand_in) else { return .None }
+    let why: Option<str> = if m.misfit_other(my_release(s)?, target_of(m, .Some(p.clone()))?, nightly, own_data()) is .Some(w) { .Some(w.clone()) } else {
+        let r = try check_managed(s)
+        if r is .Err(e) { .Some(e.why.clone()) } else { .None }
+    }
+    .Some(OtherServer { engine: OTHER_ENGINE.clone(), version: p.version.clone(), can_switch: why is .None, message: why })
+}
+
+priv fn server_news(s: UpdateSettings, m: Manifest, nightly: bool) -> ServerNews needs { std.sys.Random, Updates, std.sys.Fs, std.sys.Process } fails { NoUpdate } {
+    let mine = my_release(s)?
+    let p = m.package(OWN_PACKAGE, platform(), .None, s.source.stand_in)
+    let target = target_of(m, p)?
+    let other = other_server(s, m, nightly)?
+    let why: Option<str> = if p is .None {
+        let back = if other is .Some(o) { if o.can_switch { " The standard server has one: to go back to it, turn off Blood server under Experiments." } else { "" } } else { "" }
+        let own = "This is the Blood build of OperaLibre, and release ${target.text()} has no package for it.$back"
+        .Some(if m.words() is .Some(w) { "$own $w" } else { own })
+    } else if m.misfit(mine, target, nightly, own_data()) is .Some(w) { .Some(w.clone()) } else {
+        let r = try check_managed(s)
+        if r is .Err(e) { .Some(e.why.clone()) } else { .None }
+    }
+    ServerNews {
+        engine: OWN_ENGINE.clone(), other_server: other,
+        channel: channel_word(nightly), current_channel: channel_word(mine.is_nightly()), current_version: mine.text(), latest_version: target.text(), update_available: is_update(mine, target, nightly), can_auto_update: why is .None,
+        platform: .Some(platform()), release_url: m.release_url.clone(), published_at: m.published.clone(), notes: m.short_notes(), message: why, last_update_result: .None,
+    }
+}
+
+priv fn see_server(refresh: bool) -> ServerNews needs { std.sys.Random, Updates, std.sys.Fs, std.sys.Process } fails { NoUpdate } {
+    let s = Updates.settings()
+    let nightly = takes_nightly(s)?
+    let known = if refresh { Option<ServerNews>.None } else { Updates.known_server(nightly) }
+    let n = if known is .Some(k) { k.clone() } else {
+        let fresh = server_news(s, channel_manifest(s, nightly)?, nightly)?
+        Updates.know_server(nightly, fresh)
+        fresh
+    }
+    n.last_update_result = last_result(s.data)
+    n
+}
+
+/// A bundled web app follows the server's channel. One that is installed by itself has only the stable releases.
+priv fn web_manifest(s: UpdateSettings, asked: Option<str>, nightly: bool) -> Manifest needs { Updates, std.sys.Fs } fails { NoUpdate } {
+    if (try is_combined(s)).ok() == Option<bool>.Some(true) { return channel_manifest(s, nightly)? }
+    let have: Option<str> = if asked is .Some(a) { .Some(a.clone()) } else { try web_version(s) }
+    Updates.manifest(false, "frontend", if have is .Some(h) { read_release(h) } else { Option<Release>.None })?
+}
+
+priv fn web_news(s: UpdateSettings, m: Manifest, asked: Option<str>) -> WebNews needs { std.sys.Fs } fails { NoUpdate } {
+    let have = try web_version(s)
+    let text = if asked is .Some(a) { a.clone() } else if have is .Ok(h) { h.clone() } else { s.source.version.clone() }
+    let .Some(mine) = read_release(text) else { fail no_update("Invalid installed frontend version") }
+    let p = m.package("frontend", "", .None, s.source.stand_in)
+    let target = target_of(m, p)?
+    // The server update replaces a bundled web app. By itself it could run ahead of the server it talks to.
+    let combined = (try is_combined(s)).ok() == Option<bool>.Some(true)
+    let why: Option<str> = if p is .None { .Some(m.words() ?? "No automatic web frontend package is available for this release.") } else { match have {
+        .Err(e) => .Some(e.why.clone()),
+        .Ok(h) => if combined { .Some("This installation's web frontend ships with the server package. Install the server update instead.") } else if asked is .Some(a) { if a != h { .Some("This browser is running web frontend $a, but this server is serving $h. Reload the page to pick up the served version; if the mismatch persists, this frontend is hosted separately and must be updated through its hosting provider.") } else { .None } } else { .None },
+    } }
+    WebNews {
+        current_version: mine.text(), latest_version: target.text(), update_available: if combined { is_update(mine, target, target.is_nightly()) } else { target.order(mine) > 0 }, can_auto_update: why is .None,
+        release_url: m.release_url.clone(), published_at: m.published.clone(), notes: m.short_notes(), message: why,
+    }
+}
+
+// Installing.
+
+/// A new, empty folder in `updates`. Everything else there is from installs that ended, and goes.
+priv fn new_staging(s: UpdateSettings, name: str) -> str needs { VolumeSys, std.sys.Fs, std.sys.Stdio } fails { NoUpdate } {
+    let all = "${s.data}/updates"
+    let mine = "$all/$name"
+    for e in std.sys.Fs.list(all) ?? [] { if (try remove_folder("$all/${e.name}")) is .Err(x) { std.sys.Stdio.eprintln("operalibre: could not remove old update files in $all/${e.name}: ${x.kind.message()}") } }
+    if (try std.sys.Fs.make_dir_all(mine)) is .Err(e) { fail no_update("Could not make $mine: ${e.kind.message()}") }
+    mine
+}
+
+/// Fetches and unpacks a package below `staging`. Answers the folder it came to.
+priv fn unpacked(p: Package, staging: str, most: u64, most_out: u64) -> str needs { Updates, VolumeSys, std.sys.Fs } fails { NoUpdate } {
+    let (file, out) = ("$staging/package", "$staging/extracted")
+    Updates.fetch(p, file, most)?
+    try {
+        if (try std.sys.Fs.make_dir_all(out)) is .Err(e) { fail no_update("Could not make $out: ${e.kind.message()}") }
+        if p.format == "zip" { library.unpack_zip(file, out, most_out)? } else { for f in library.unpack_tar(file, out, most_out)? { give_mode("$out/$f", 493) } }
+    } catch { library.BadArchive { why } => fail no_update(why), NoUpdate { why, status } => fail NoUpdate { why, status } }
+    // It is not needed any more, and the add-on's is large.
+    drop_file(file)
+    "$out/${p.root}"
+}
+
+@derive(std.Json)
+priv struct PackageFacts {
+    @std.Json(rename_all: "camelCase") schema_version: u32
+    version: str
+    platform: str
+    @std.Json(default: true) engine: Option<str>
+}
+
+/// Whatever a manifest says, only a package with the server that was asked for goes on.
+priv fn check_server_package(at: str, version: str, engine: str) needs { std.sys.Fs } fails { NoUpdate } {
+    let f = try { std.json.decode<PackageFacts>(std.sys.Fs.read_text("$at/UPDATE.json")?)? } catch { _ => fail no_update("The update package has no UPDATE.json that can be read.") }
+    if f.schema_version != 1 || plain_version(f.version) != version || f.platform != platform() { fail no_update("The update package metadata does not match this release.") }
+    if (f.engine ?? OTHER_ENGINE) != engine { fail no_update("The update package holds another kind of server, so it was not installed.") }
+    for name in [program("operalibre-server"), program("operalibre-updater"), "web/index.html", "VERSION.txt"] { if !is_program("$at/$name") { fail no_update("The update package is incomplete.") } }
+}
+
+@derive(std.Json)
+priv struct UpdateWish { @std.Json(default: true) channel: Option<str>, @std.Json(default: true) version: Option<str>, @std.Json(default: true) engine: Option<str> }
+
+/// Starts the updater that came with the new version. It waits for this server to end, puts the new files in place,
+/// starts them, and puts the old ones back when that fails.
+priv fn start_updater(s: UpdateSettings, at: str, combined: bool) needs { VolumeSys, std.sys.Fs, std.sys.Process } fails { NoUpdate } {
+    let .Some(first) = first_process(true) else { fail no_update("Could not find the process an updater has to wait for.") }
+    let log = "${s.data}/update.log"
+    let updater = "$at/${program("operalibre-updater")}"
+    let c = std.sys.command(updater)
+    c.args = ["--apply-update", at.clone(), "--install-root", s.root.clone(), "--layout", if combined { "combined" } else { "server-only" }, "--server-pid", first, "--port", "${s.port}"]
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: log.clone(), append: true }, stderr: .File { path: log.clone(), append: true }, own_group: true, reset_sigpipe: true, detached: true }
+    let child = match move (try std.sys.spawn_io(c, options)) { .Ok(x) => move x, .Err(e) => fail no_update("Could not start $updater: ${e.kind.message()}") }
+    // An updater that gives up does so at once. Better to stay up than to stop for nobody.
+    let early = (try std.sys.IoChild.wait_within(mut child, 1500000000)).ok()
+    if early is .Some(over) { if over is .Some(_) { let _ = try std.sys.IoChild.wait(move child); fail no_update("The updater stopped at once, so nothing was changed. $log says why.") } }
+    match move std.sys.IoChild.detach(move child) { .Ok(_) => (), .Err(e) => { let std.sys.IoDetachError { child: left, .. } = move e; std.sys.IoChild.abort(move left); fail no_update("Could not let the updater run by itself.") } }
+}
+
+priv fn install_server(wish: UpdateWish) -> str needs { Bell, std.sys.Random, Updates, Syncs, VolumeSys, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { NoUpdate } {
+    let s = Updates.settings()
+    let nightly = takes_nightly(s)?
+    if wish.channel is .Some(c) { if c != channel_word(nightly) { fail no_update("The selected channel changed. Check for updates again before installing.") } }
+    let m = channel_manifest(s, nightly)?
+    let n = server_news(s, m, nightly)?
+    let engine = wish.engine ?? OWN_ENGINE
+    let change = engine != OWN_ENGINE
+    let (offered, can, why) = if !change { (n.latest_version.clone(), n.can_auto_update, n.message.clone()) } else if n.other_server is .Some(o) { (o.version.clone(), o.can_switch, o.message.clone()) } else { fail no_update("This release does not have that server for this platform.") }
+    if wish.version is .Some(v) { if v != offered { fail no_update("The available release changed. Check for updates again before installing.") } }
+    if !change && !n.update_available { fail no_update("OperaLibre is already up to date.") }
+    if !can { fail no_update(why ?? "This installation must be updated manually.") }
+    let .Some(p) = m.package(if change { OTHER_PACKAGE } else { OWN_PACKAGE }, platform(), .None, s.source.stand_in) else { fail no_update("This server platform does not have an update package.") }
+    let combined = is_combined(s)?
+    // An answer from before may be hours old.
+    check_writable(s)?
+    let staging = new_staging(s, "staging-${p.version}-${platform()}")?
+    let r = try {
+        let at = unpacked(p, staging, MOST_SERVER, MOST_UNPACKED)?
+        check_server_package(at, p.version, engine)?
+        for name in ["operalibre-server", "operalibre-updater"] { give_mode("$at/${program(name)}", 493) }
+        // Nothing new is taken up. A book that is being synced goes on after the restart from what it has stored.
+        Syncs.freeze(true)
+        start_updater(s, at, combined)?
+    }
+    if r is .Err(e) { Syncs.freeze(false); clear_away(staging); fail NoUpdate { why: e.why.clone(), status: e.status } }
+    Updates.go()
+    Bell.ring()
+    p.version.clone()
+}
+
+priv fn install_web() -> str needs { Updates, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { NoUpdate } {
+    let s = Updates.settings()
+    let m = web_manifest(s, .None, takes_nightly(s)?)?
+    let n = web_news(s, m, .None)?
+    if !n.update_available { fail no_update("The web frontend is already up to date.") }
+    if !n.can_auto_update { fail no_update(n.message ?? "This web frontend installation must be updated manually.") }
+    let .Some(p) = m.package("frontend", "", .None, s.source.stand_in) else { fail no_update("This release has no web frontend package.") }
+    let place = web_place(s)?
+    let staging = new_staging(s, "frontend-staging-${p.version}")?
+    defer { clear_away(staging) }
+    let at = unpacked(p, staging, MOST_WEB, MOST_UNPACKED)?
+    let mark = try { std.sys.Fs.read_text("$at/VERSION.txt")? } catch { _ => fail no_update("The frontend package has no VERSION.txt marker.") }
+    if plain_version(mark) != p.version { fail no_update("The frontend package version does not match this release.") }
+    if !is_program("$at/web/index.html") { fail no_update("The frontend package is incomplete.") }
+    if (try std.sys.Fs.write_atomic("$at/web/VERSION.txt", "${p.version}\n")) is .Err(e) { fail no_update("Could not mark the new web frontend: ${e.kind.message()}") }
+    give_mode("$at/web/VERSION.txt", 420)
+    try { swap_in("$at/web", place, "${s.data}/update-backups/${unix_millis()}-frontend", "web", "web frontend")? } catch { NotInstalled { why } => fail no_update(why) }
+    Updates.forget()
+    p.version.clone()
+}
+
+/// The newest add-on for this server. Nightly manifests list it between stable releases too.
+priv fn addon_offer(s: UpdateSettings) -> (Manifest, Result<Package, NoUpdate>) needs { Updates, std.sys.Fs } fails { NoUpdate } {
+    if takes_nightly(s)? {
+        let m: Option<Manifest> = try channel_manifest(s, true)
+        if m is .Some(x) { if x.package("readalong-sync", platform(), .Some(1), s.source.stand_in) is .Some(p) { return (x.clone(), .Ok(p.clone())) } }
+    }
+    let m = channel_manifest(s, false)?
+    let p = m.package("readalong-sync", platform(), .Some(1), s.source.stand_in)
+    let r: Result<Package, NoUpdate> = if p is .Some(x) { .Ok(x.clone()) } else { .Err(no_update(m.words() ?? "No sync add-on package is available for this server platform.")) }
+    (m, r)
+}
+
+/// Fills in what the releases have to say about the add-on.
+pub fn offer_addon(mut out: AddonShown) needs { std.sys.Random, Updates, std.sys.Fs, std.sys.Process } {
+    let s = Updates.settings()
+    let able = try check_managed(s)
+    if able is .Err(e) { out.managed = false; out.can_toggle = false; out.message = .Some(e.why.clone()) }
+    let r = try addon_offer(s)
+    match r {
+        .Err(e) => out.message = .Some("Could not check for a sync add-on package: ${e.why}"),
+        .Ok(found) => {
+            out.release_url = .Some(found.0.release_url.clone())
+            match found.1 {
+                .Ok(p) => {
+                    out.latest_version = .Some(p.version.clone())
+                    out.package_bytes = .Some(p.size)
+                    out.can_install = able is .Ok(_)
+                    if out.installed_version is .Some(v) { if read_release(v) is .Some(mine) { if read_release(p.version) is .Some(new) { out.update_available = new.order(mine) > 0 } } }
+                },
+                .Err(e) => if out.message is .None { out.message = .Some(e.why.clone()) },
+            }
+        },
+    }
+}
+
+pub fn install_addon() needs { std.sys.Random, Updates, Addon, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { NoUpdate } {
+    let s = Updates.settings()
+    let p = match addon_offer(s)?.1 { .Ok(x) => x.clone(), .Err(e) => fail e.clone() }
+    let _ = is_combined(s)?
+    check_writable(s)?
+    let when = unix_millis()
+    let staging = new_staging(s, "readalong-sync-$when")?
+    defer { clear_away(staging) }
+    let at = unpacked(p, staging, MOST_ADDON, MOST_ADDON_UNPACKED)?
+    let run = checked_addon(at, .Some(p.version.clone()))?.runtime
+    give_mode(run.cli, 493)
+    if run.ffmpeg is .Some(f) { give_mode(f, 493) }
+    try { swap_in(at, Addon.settings().root, "${s.data}/update-backups/$when-readalong-sync", "readalong-sync", "sync add-on")? } catch { NotInstalled { why } => fail no_update(why) }
+}
+
+pub fn remove_addon() needs { Updates, Addon, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { NoUpdate } {
+    let root = Addon.settings().root
+    if (try checked_addon(root, .None)) is .Err(_) { fail no_update("The follow-along sync add-on is not installed.") }
+    try { put_away(root, "${Updates.settings().data}/update-backups/${unix_millis()}-readalong-sync", "readalong-sync")? } catch { NotInstalled { why } => fail no_update(why) }
+}
+
+// The routes.
+
+/// `?refresh=true`
+pub fn wants_fresh(req: Req) -> bool fails { Refused } {
+    let .Some(v) = asked_for(req, "refresh")? else { return false }
+    if v == "true" { true } else if v == "false" { false } else { fail stop_with(400, "The query does not fit this route.") }
+}
+
+priv fn begun(version: str, restarting: bool, req: Req) -> Answer { json_answer(200, "{\"version\":${std.json.encode(version)},\"restarting\":$restarting}", req) }
+
+pub fn updates_route(req: Req, me: User, path: str) -> Option<Answer> needs { Bell, std.sys.Random, Updates, Mover, Syncs, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Refused, StoreError } {
+    let m = req.head.method
+    let get = m == http.Method.Get || m == http.Method.Head
+    let post = m == http.Method.Post
+    if get && path == "/api/update" {
+        require_admin(me)?
+        let r = try see_server(wants_fresh(req)?)
+        match r { .Ok(n) => return .Some(json_answer(200, std.json.encode(n), req)), .Err(e) => fail stop_with(502, "Could not check for updates: ${e.why}") }
+    }
+    if get && path == "/api/frontend-update" {
+        require_admin(me)?
+        let fresh = wants_fresh(req)?
+        let raw = asked_for(req, "currentVersion")?
+        let asked: Option<str> = if raw is .Some(v) { .Some(plain_version(v)) } else { .None }
+        let r: Result<WebNews, NoUpdate> = try {
+            let s = Updates.settings()
+            let nightly = takes_nightly(s)?
+            let known = if fresh { Option<WebNews>.None } else { Updates.known_web(nightly, asked) }
+            if known is .Some(k) { k.clone() } else {
+                let n = web_news(s, web_manifest(s, asked, nightly)?, asked)?
+                Updates.know_web(nightly, asked, n)
+                n
+            }
+        }
+        match r { .Ok(n) => return .Some(json_answer(200, std.json.encode(n), req)), .Err(e) => fail stop_with(502, "Could not check for frontend updates: ${e.why}") }
+    }
+    if path == "/api/update/channel" && (get || m == http.Method.Put) {
+        let s = Updates.settings()
+        if get {
+            require_admin(me)?
+            let r = try takes_nightly(s)
+            match r { .Ok(n) => return .Some(json_answer(200, "{\"engine\":\"$OWN_ENGINE\",\"channel\":\"${channel_word(n)}\",\"currentVersion\":${std.json.encode(s.source.version)}}", req)), .Err(e) => fail stop_with(400, e.why) }
+        }
+        if !me.is_owner { fail stop_with(403, "Owner access is required.") }
+        let c = read_body<ChannelFile>(req)?
+        if c.channel != "stable" && c.channel != "nightly" { fail stop_with(422, "The request body does not fit this route.") }
+        if !Updates.claim(false) { fail stop_with(400, "Wait for the current update to finish before changing channels.") }
+        defer Updates.give()
+        if (try std.sys.Fs.write_durable("${s.data}/update-channel.json", std.json.encode(c), .Stable)) is .Err(e) { fail stop_with(400, "Could not save the update channel: ${e.kind.message()}") }
+        Updates.forget()
+        return .Some(json_answer(200, std.json.encode(c), req))
+    }
+    if !post || (path != "/api/update/install" && path != "/api/frontend-update/install") { return .None }
+    if !me.is_owner { fail stop_with(403, "Owner access is required.") }
+    let whole = path == "/api/update/install"
+    let words = if whole { "Could not install the update" } else { "Could not install the frontend update" }
+    let wish = if whole && req.body_len > 0 { read_body<UpdateWish>(req)? } else { UpdateWish { channel: .None, version: .None, engine: .None } }
+    if wish.channel is .Some(c) { if c != "stable" && c != "nightly" { fail stop_with(422, "The request body does not fit this route.") } }
+    if wish.engine is .Some(e) { if e != OWN_ENGINE && e != OTHER_ENGINE { fail stop_with(422, "The request body does not fit this route.") } }
+    if whole && Mover.is_moving() { fail stop_with(409, "A library move is in progress.") }
+    if !Updates.claim(whole) { fail stop_with(400, "$words: $ALREADY") }
+    defer Updates.give()
+    if whole && Updates.backups() > 0 { fail stop_with(409, "A backup or restore is in progress. Wait for it to finish before updating.") }
+    let r = if whole { try install_server(wish) } else { try install_web() }
+    match r { .Ok(v) => .Some(begun(v, whole, req)), .Err(e) => fail stop_with(400, "$words: ${e.why}") }
+}

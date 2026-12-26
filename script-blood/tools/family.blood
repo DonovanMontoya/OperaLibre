@@ -1,0 +1,77 @@
+/// The programs this one starts. When one of them stops, or this one is asked to, they all do.
+namespace tools
+
+priv const LOOK_NS: u64 = 500000000
+/// How long one may take to leave. The server stores what was played last.
+priv const LEAVES_NS: u64 = 20000000000
+
+pub struct Member { name: str, child: std.sys.IoChild }
+
+/// Starts a program that writes where this one does, or into `log`, and hears Ctrl-C with it.
+pub fn start(name: str, command: Vec<str>, folder: str, env: Vec<str>, keys: bool, log: Option<str>) -> Member needs { std.sys.Process } fails { Wrong } {
+    let c = std.sys.command(command[0])
+    c.args = command.slice(1, command.len())
+    c.cwd = folder.clone()
+    c.env = .Some(env.clone())
+    let to = if log is .Some(path) { std.sys.Stream.File { path: path.clone(), append: true } } else { std.sys.Stream.Inherit }
+    let stdin = if keys { std.sys.StdinMode.Inherit } else { std.sys.StdinMode.Null }
+    match move (try std.sys.spawn_io(c, std.sys.SpawnOptions { stdin, stdout: to.clone(), stderr: to, own_group: false, reset_sigpipe: true })) {
+        .Ok(child) => Member { name: name.clone(), child: move child },
+        .Err(e) => fail wrong("${command[0]} could not be started: ${e.kind.message()}"),
+    }
+}
+
+/// Runs one program to its end. What it says is shown.
+pub fn run_in(command: Vec<str>, folder: str, env: Vec<str>) needs { std.sys.Process } fails { Wrong } {
+    let m = start("", command, folder, env, false, .None)?
+    let ended = try std.sys.IoChild.wait(move m.child)
+    if !(ended is .Ok(e) && e == std.sys.Exit.Code { code: 0 }) { fail wrong("${std.text.join(command, " ")} failed.") }
+}
+
+/// The same for a program somebody talks to.
+pub fn run_shown(command: Vec<str>, folder: str, env: Vec<str>) needs { std.sys.Process } fails { Wrong } {
+    let m = start("", command, folder, env, true, .None)?
+    let ended = try std.sys.IoChild.wait(move m.child)
+    if !(ended is .Ok(e) && e == std.sys.Exit.Code { code: 0 }) { fail wrong("${command[0]} failed.") }
+}
+
+/// The same for a long one. When this program is asked to stop, that one is.
+pub fn run_heard(command: Vec<str>, folder: str, env: Vec<str>, asked: std.sys.SignalWatcher) needs { std.sys.Process, std.sys.Signals } fails { Wrong } {
+    let m = start("", command, folder, env, false, .None)?
+    let family = Vec.new_linear<Member>()
+    family.push_linear(move m)
+    let end: Option<std.sys.Exit> = .None
+    let stop = false
+    while end is .None && !stop {
+        stop = (try std.sys.Signals.wait(asked, .Some(LOOK_NS / 5))) is .Ok(.Some(_))
+        for m in mut family { if (try m.child.try_wait()) is .Ok(.Some(e)) { end = .Some(e) } }
+    }
+    see_off(move family)
+    if stop { fail wrong("Stopped.") }
+    if end != Option<std.sys.Exit>.Some(.Code { code: 0 }) { fail wrong("${std.text.join(command, " ")} failed.") }
+}
+
+/// Waits until a member stops or somebody asks for it, then ends the others. What the program ends with.
+pub fn watch(move family: Vec<Member>, asked: std.sys.SignalWatcher) -> u8 needs { std.sys.Signals, std.sys.Process, std.sys.Stdio } {
+    let code: u8 = 0
+    loop {
+        if (try std.sys.Signals.wait(asked, .Some(LOOK_NS))) is .Ok(.Some(_)) { break }
+        let gone: Option<(str, std.sys.Exit)> = .None
+        for m in mut family { if gone is .None { if (try m.child.try_wait()) is .Ok(.Some(e)) { gone = .Some((m.name.clone(), e)) } } }
+        if gone is .Some(g) {
+            let how = match g.1 { .Code { code: c } => { code = if c == 0 { 1 } else { c }; "$c" }, _ => { code = 1; "signal" } }
+            std.sys.Stdio.eprintln("The ${g.0} stopped ($how).")
+            break
+        }
+    }
+    see_off(move family)
+    code
+}
+
+pub fn see_off(move family: Vec<Member>) needs { std.sys.Process } {
+    for m in family { let _ = try std.sys.Process.kill(m.child.pid().to_u64(), 15) }
+    Vec.drain_with(move family) { move m =>
+        let Member { child, .. } = move m
+        if (try child.wait_within(LEAVES_NS)) is .Ok(.Some(_)) { let _ = try std.sys.IoChild.wait(move child) } else { std.sys.IoChild.abort(move child) }
+    }
+}

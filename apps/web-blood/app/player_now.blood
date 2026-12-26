@@ -1,0 +1,317 @@
+/// What is playing: its own page, the parts of a book's page that belong to the sound, and the bar at the bottom.
+namespace app
+
+/// More pieces than this in the row of chapters could not be told apart.
+const MOST_PIECES: u64 = 32
+
+fn time(x: f64) -> str { rules.format_time(.Some(x)) }
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+fn percent_of(x: f64, all: f64) -> f64 { if all > 0.0 { rules.between(0.0, x / all * 100.0, 100.0) } else { 0.0 } }
+
+/// The bar for the place in the chapter. It moves the sound only when let go, so that brushing against it can be undone
+/// by dragging it back. `k` tells the four of them apart.
+fn App.scrub_bar(a: App, mut v: dom.View<Msg>, k: u32, label: str, c: Clock) {
+    let most = rules.most(1.0, c.span)
+    let shown = a.player.drags[k.to_u64()].value ?? rules.least(c.elapsed, most)
+    v.el("input", "") { mut v =>
+        v.attr("aria-label", label); v.attrs("type=range|min=0"); v.attr("max", rules.number(most)); v.attr("step", "1")
+        v.attr("style", glue3("--scrub-progress: ", rules.number(percent_of(shown, most)), "%;"))
+        v.value(rules.number(shown))
+        v.on("input", .Player(.Drag(k)))
+        for e in ["pointerdown", "touchstart", "keydown"] { v.on(e, .Player(.Hold(k))) }
+        for e in ["pointerup", "touchend", "keyup", "blur"] { v.on(e, .Player(.Commit(k))) }
+        for e in ["pointercancel", "touchcancel"] { v.on(e, .Player(.Release(k))) }
+    }
+}
+fn App.position_label(a: App, c: Clock) -> str { if c.chapter is .Some(k) { glue("Playback position in ", a.library.books[c.book].chapters[k].title) } else { "Playback position" } }
+
+fn App.draw_play_button(a: App, mut v: dom.View<Msg>, class: str, size: u64, typed: bool) {
+    let (on, waits) = (a.player.playing, a.player.pending)
+    v.el("button", glue(class, if waits { " play-pending" } else { "" })) { mut v =>
+        if typed { v.attr("type", "button") }
+        v.attr("aria-label", if waits { "Cancel play" } else if on { "Pause" } else { "Play" }); v.attr("aria-busy", yes_no(waits))
+        v.on("click", .Player(.Toggle))
+        filled(mut v, if on || waits { icon_pause() } else { icon_play() }, size)
+        if waits { v.el("span", "play-pending-ring") { mut v => v.attr("aria-hidden", "true") } }
+    }
+}
+
+/// The two buttons that go to another chapter. `words` in how it is said below them, if at all.
+fn chapter_button(mut v: dom.View<Msg>, class: str, back: bool, c: Clock, enabled: bool, size: u64, line: str, words: str, typed: bool) {
+    let restarts = c.elapsed > 5.0
+    v.el("button", class) { mut v =>
+        if typed { v.attr("type", "button") }
+        v.attr("aria-label", if !back { "Next chapter" } else if restarts { "Restart chapter" } else { "Previous chapter" }); v.flag("disabled", !enabled)
+        v.on("click", .Player(if back { .Before } else { .Next }))
+        glyph(mut v, if back { icon_skip_back() } else { icon_skip_forward() }, size, line, "")
+        if words.len() > 0 { v.words(words, "", if !back { "Next" } else if restarts { "Restart" } else { "Previous" }) }
+    }
+}
+priv fn jump_button(mut v: dom.View<Msg>, class: str, back: bool, size: u64, line: str, words: str, text: str, typed: bool) {
+    v.el("button", class) { mut v =>
+        if typed { v.attr("type", "button") }
+        v.attr("aria-label", if back { "Rewind 15 seconds" } else { "Forward 30 seconds" }); v.on("click", .Player(if back { .Back } else { .Ahead }))
+        glyph(mut v, if back { icon_rotate_ccw() } else { icon_rotate_cw() }, size, line, "")
+        v.words(words, "", text)
+    }
+}
+
+/// A book with a number for a title of its chapters would say the same twice.
+priv fn numbered(title: str, n: u64) -> bool {
+    let t = rules.lower(rules.trim(title).to_owned())
+    let start = "chapter $n"
+    t.starts_with(start) && !(t.len() > start.len() && t.byte(start.len()) >= '0' && t.byte(start.len()) <= '9')
+}
+
+priv fn App.draw_playing(a: App, mut v: dom.View<Msg>, c: Clock) {
+    let b = a.library.books[c.book]
+    let t = b.tracks[c.track]
+    let x = a.player
+    v.el("section", "native-now-playing") { mut v =>
+        v.attr("aria-label", "Now playing")
+        v.el("div", "native-now-half native-now-lead") { mut v =>
+            a.draw_artwork(mut v, c.book)
+            v.el("div", "native-now-copy") { mut v =>
+                let own = if c.chapter is .Some(k) { !numbered(b.chapters[k].title, k + 1) } else { false }
+                v.words("span", "native-now-kicker", if own { "Chapter ${(c.chapter ?? 0) + 1}" } else { "Now playing" })
+                v.words("h2", "", if c.chapter is .Some(k) { b.chapters[k].title.clone() } else { t.title.clone() })
+                v.words("p", "", b.title)
+                let album = if t.metadata is .Some(m) { m.album.clone() } else { Option<str>.None }
+                v.words("span", "", b.author.clone() ?? album ?? b.metadata.album.clone() ?? "Audiobook")
+            }
+        }
+        if a.can_pop() { a.draw_pop_button(mut v, false) } else { v.skip() }
+        v.el("div", "native-now-half native-now-controls") { mut v =>
+            v.el("div", "native-now-timeline") { mut v =>
+                let label = a.position_label(c)
+                a.scrub_bar(mut v, 0, label, c)
+                v.el("div", "native-now-time-row") { mut v =>
+                    v.words("span", "", time(c.shown))
+                    v.words("span", "", glue("−", time(rules.listening_seconds((if c.chapter is .Some { c.span } else { c.slider }) - c.shown, x.speed))))
+                }
+                if c.left is .Some(left) { if c.percent is .Some(n) {
+                    v.el("div", "book-time-row") { mut v =>
+                        v.attr("aria-label", glue4(time(left), " remaining in the book, ", rules.number(n), "% complete"))
+                        v.words("span", "", glue(rules.duration_label(.Some(left)) ?? "", " left in book"))
+                        v.words("span", "", glue(if n == 0.0 && x.position > 0.0 { "<1" } else { rules.number(n) }, "% complete"))
+                    }
+                } }
+            }
+            v.el("div", "native-now-transport") { mut v =>
+                if c.chapter is .Some { chapter_button(mut v, "native-now-chapter", true, c, c.before(), 27, "1.65", "span", true) } else { v.skip() }
+                jump_button(mut v, "native-now-seek", true, 24, "1.7", "span", "15s", true)
+                a.draw_play_button(mut v, "native-now-play", 39, true)
+                jump_button(mut v, "native-now-seek", false, 24, "1.7", "span", "30s", true)
+                if c.chapter is .Some { chapter_button(mut v, "native-now-chapter", false, c, a.has_next(c), 27, "1.65", "span", true) }
+            }
+            a.draw_utilities(mut v, b)
+        }
+        if !a.env.is_native() { a.draw_extras(mut v, c) }
+    }
+}
+
+priv fn App.draw_utilities(a: App, mut v: dom.View<Msg>, b: rules.Book) {
+    let s = a.player.sleep
+    v.el("div", "native-now-utility") { mut v =>
+        v.el("button", "") { mut v => plain(mut v, .Player(.Open(.Speed))); icon(mut v, icon_gauge(), 16, true); v.text(" "); v.words("span", "native-now-speed", glue(rules.number(a.player.speed), "×")) }
+        v.el("button", "") { mut v => plain(mut v, .Player(.Open(.Sleep))); icon(mut v, icon_timer(), 16, true); v.text(" "); v.words("span", "", if s.at_chapter { "End of chapter" } else if s.left > 0.0 { glue(rules.number(std.f64.ceil(s.left / 60.0)), "m left") } else { "Sleep timer" }) }
+        v.el("button", "") { mut v => plain(mut v, .Player(.Open(.Details))); icon(mut v, icon_bookmark(), 16, true); v.text(" Details") }
+        v.el("button", "") { mut v => plain(mut v, .Player(.Open(.Chapters))); icon(mut v, icon_list_music(), 16, true); v.text(" Chapters") }
+        if b.reading_file is .Some { v.el("button", "") { mut v => v.attr("class", if a.reading.open { "native-now-read active" } else { "native-now-read " }); v.attr("aria-pressed", yes_no(a.reading.open)); plain(mut v, .Reader(.TogglePlaying)); icon(mut v, icon_book_open(), 16, true); v.text(" Read along") } }
+    }
+}
+
+priv fn panel_head(mut v: dom.View<Msg>, i: Icon, kicker: str, id: str, title: str, more: |mut dom.View<Msg>| -> ()) {
+    v.el("header", "web-now-panel-head") { mut v =>
+        v.el("div", "") { mut v =>
+            v.el("span", "web-now-panel-kicker") { mut v => icon(mut v, i, 13, true); v.text(" "); v.text(kicker) }
+            v.el("h3", "") { mut v => v.attr("id", id); v.text(title) }
+        }
+        more(mut v)
+    }
+}
+
+priv fn App.draw_extras(a: App, mut v: dom.View<Msg>, c: Clock) {
+    let b = a.library.books[c.book]
+    let x = a.player
+    let percent = rules.number(c.percent ?? 0.0)
+    let left = if c.left is .Some(n) { rules.duration_label(.Some(n)) ?? time(n) } else { "—" }
+    v.el("div", "web-now-extras") { mut v =>
+        v.el("section", "web-now-panel web-now-about") { mut v =>
+            v.attr("aria-labelledby", "web-now-about-title")
+            panel_head(mut v, icon_scroll_text(), "Edition", "web-now-about-title", "About this book") { mut v => press(mut v, "", "", .Player(.Open(.Details)), "View details") }
+            let by = if (b.author ?? "").len() > 0 { glue(" by ", b.author ?? "") } else { "" }
+            let read = if (b.narrator ?? "").len() > 0 { glue(", narrated by ", b.narrator ?? "") } else { "" }
+            v.words("p", "", if x.about.len() > 0 { x.about.clone() } else { glue4(b.title, by, read, ".") })
+            v.el("div", "web-now-tags") { mut v =>
+                v.attr("aria-label", "Book metadata")
+                if (b.published_date ?? "").len() > 0 { v.words("span", "", x.published) }
+                if (b.metadata.publisher ?? "").len() > 0 { v.words("span", "", b.metadata.publisher ?? "") }
+                for i in 0..std.num.min(3u64, b.genres.len()) { v.words("span", "", b.genres[i]) }
+            }
+        }
+        v.el("section", "web-now-panel web-now-session") { mut v =>
+            v.attr("aria-labelledby", "web-now-session-title")
+            panel_head(mut v, icon_headphones(), "Session", "web-now-session-title", "Listening progress") { mut v => v.words("strong", "", glue(percent, "%")) }
+            v.el("div", "web-now-progressbar") { mut v => v.attr("role", "img"); v.attr("aria-label", glue(percent, "% complete")); v.el("span", "") { mut v => v.attr("style", glue3("width: ", percent, "%;")) } }
+            v.el("dl", "web-now-facts") { mut v =>
+                v.el("div", "") { mut v => v.words("dt", "", "Remaining"); v.words("dd", "", left) }
+                v.el("div", "") { mut v => v.words("dt", "", "Runtime"); v.words("dd", "", rules.duration_label(.Some(c.length)) ?? time(c.length)) }
+                v.el("div", "") { mut v => v.words("dt", "", "Chapter"); v.words("dd", "", if c.chapter is .Some(k) { "${k + 1} of ${x.segments.len()}" } else { "—" }) }
+            }
+            v.el("label", "web-now-volume") { mut v =>
+                v.attr("for", "web-now-volume")
+                v.el("span", "") { mut v => icon(mut v, icon_volume2(), 13, true); v.text(" Volume") }
+                a.volume_bar(mut v, "web-now-volume")
+                v.words("strong", "", glue(rules.number(rules.round(x.volume * 100.0)), "%"))
+            }
+        }
+        v.el("section", "web-now-panel web-now-up-next") { mut v =>
+            v.attr("aria-labelledby", "web-now-up-next-title")
+            panel_head(mut v, icon_list_music(), "Contents", "web-now-up-next-title", "Up next") { mut v => press(mut v, "", "", .Player(.Open(.Chapters)), "All chapters") }
+            let from = if c.chapter is .Some(k) { k + 1 } else { 0u64 }
+            if from >= x.segments.len() { v.words("p", "web-now-end-copy", "You’re in the final chapter of this book."); return }
+            v.el("div", "web-now-chapter-list") { mut v => for k in from..std.num.min(from + 3, x.segments.len()) {
+                v.one_of("button", "", b.chapters[k].id) { mut v =>
+                    plain(mut v, .Player(.SheetChapter(k.to_u32())))
+                    v.words("span", "", two(k + 1)); v.words("strong", "", b.chapters[k].title); v.words("em", "", time(x.segments[k].seconds)); icon(mut v, icon_chevron_right(), 15, true)
+                }
+            } }
+        }
+    }
+}
+
+priv fn App.volume_bar(a: App, mut v: dom.View<Msg>, id: str) {
+    v.el("input", "") { mut v => v.attr("id", id); v.attrs("type=range|min=0|max=1|step=0.01"); v.value(rules.number(a.player.volume)); v.on("input", .Player(.Volume)) }
+}
+
+/// What is playing, above the rest of its book's page.
+fn App.draw_now(a: App, mut v: dom.View<Msg>) { if a.shell.face == Face.Now && a.viewing_playing() { if a.clock() is .Some(c) { a.draw_playing(mut v, c) } } }
+
+/// The transport on the page of the book that plays.
+fn App.draw_transport(a: App, mut v: dom.View<Msg>) {
+    let .Some(c) = a.clock() else { return }
+    let b = a.library.books[c.book]
+    let x = a.player
+    v.el("div", "track-line") { mut v => v.words("span", "title", b.tracks[c.track].title); v.words("span", "ordinal", glue3(two(c.track + 1), " / ", two(b.tracks.len()))) }
+    v.el("div", "transport") { mut v =>
+        if c.chapter is .Some { chapter_button(mut v, "round-button secondary transport-skip", true, c, c.before(), 22, "1.7", "small", false) } else { v.skip() }
+        jump_button(mut v, "round-button secondary transport-skip", true, 22, "1.7", "small", "15s", false)
+        a.draw_play_button(mut v, "round-button primary", 30, false)
+        jump_button(mut v, "round-button secondary transport-skip", false, 22, "1.7", "small", "30s", false)
+        if c.chapter is .Some { chapter_button(mut v, "round-button secondary transport-skip", false, c, a.has_next(c), 22, "1.7", "small", false) }
+    }
+    v.el("div", "timeline") { mut v =>
+        if c.chapter is .Some(now) { if x.segments.len() > 1 {
+            v.el("div", "chapter-now") { mut v => v.words("span", "", b.chapters[now].title); v.words("span", "", "Chapter ${now + 1} / ${x.segments.len()}") }
+            if x.segments.len() <= MOST_PIECES {
+                v.el("div", "chapter-segments") { mut v =>
+                    v.attr("aria-label", "Book chapter progress")
+                    for k in 0..x.segments.len() {
+                        let s = x.segments[k]
+                        let done = c.position >= s.end
+                        v.one_of(if a.env.is_native() { "div" } else { "button" }, glue4("chapter-segment ", if k == now { "active" } else { "" }, " ", if done { "complete" } else { "" }), b.chapters[k].id) { mut v =>
+                            v.attr("style", glue3("flex-grow: ", rules.number(s.seconds), ";"))
+                            // Too thin for a finger.
+                            if a.env.is_native() { v.attr("aria-hidden", "true") } else { v.attr("title", glue3(b.chapters[k].title, " · ", time(s.start))); v.attr("aria-label", glue("Jump to ", b.chapters[k].title)); v.on("click", .Player(.Jump(k.to_u32()))) }
+                            v.el("span", "") { mut v => v.attr("style", glue3("width: ", rules.number(if done { 100.0 } else if k == now { percent_of(c.elapsed, c.span) } else { 0.0 }), "%;")) }
+                        }
+                    }
+                }
+            } else { v.el("div", "book-progressbar") { mut v => v.attrs("aria-label=Book progress|role=img"); v.el("span", "") { mut v => v.attr("style", glue3("width: ", rules.number(percent_of(c.position, c.length)), "%;")) } } }
+        } }
+        let label = a.position_label(c)
+        a.scrub_bar(mut v, 1, label, c)
+        v.el("div", "time-row") { mut v => v.words("span", "elapsed", time(c.shown)); v.words("span", "", time(if c.chapter is .Some { c.span } else { c.slider })) }
+        if c.left is .Some(left) { if c.percent is .Some(n) {
+            let whole = rules.number(n)
+            v.el("div", "book-time-row") { mut v => v.attr("aria-label", glue4(time(left), " remaining in the book, ", whole, "% complete")); v.words("span", "", glue(time(left), " left in book")); v.words("span", "", glue(whole, "% complete")) }
+        } }
+    }
+}
+
+/// Speed, volume and the sleep timer below it.
+fn App.draw_controls(a: App, mut v: dom.View<Msg>) {
+    let s = a.player.sleep
+    let in_chapter = if a.clock() is .Some(c) { c.chapter is .Some } else { false }
+    v.el("div", "controls-grid") { mut v =>
+        v.el("section", "control-section") { mut v => v.el("div", "section-label") { mut v => icon(mut v, icon_gauge(), 13, true); v.text(" Cadence") }; a.draw_speed(mut v, a.env.is_native()) }
+        // A phone has buttons for it.
+        if a.env.is_native() { v.skip() } else { v.el("section", "control-section") { mut v => v.el("label", "section-label") { mut v => v.attr("for", "volume"); icon(mut v, icon_volume2(), 13, true); v.text(" Volume") }; a.volume_bar(mut v, "volume") } }
+        v.el("section", "control-section") { mut v =>
+            v.el("label", "section-label") { mut v => v.attr("for", "sleep"); icon(mut v, icon_timer(), 13, true); v.text(" Nightfall") }
+            v.el("select", "") { mut v =>
+                v.attr("id", "sleep")
+                v.value(if s.custom { "custom" } else if s.at_chapter { "chapter" } else { rules.number(s.minutes) })
+                v.on("change", .Player(.SleepPick))
+                marked(mut v, "option", "", "value=0", "—")
+                for n in rules.sleep_choices(s.kept) { let w = rules.number(n); v.one_of("option", "", w) { mut v => v.attr("value", w); v.text(rules.sleep_label(n)) } }
+                if in_chapter || s.at_chapter { v.one_of("option", "", "chapter") { mut v => v.attr("value", "chapter"); v.text("End of chapter") } }
+                v.one_of("option", "", "custom") { mut v => v.attr("value", "custom"); v.text("Custom…") }
+            }
+            if s.custom {
+                v.el("form", "sleep-custom") { mut v =>
+                    v.on("submit.prevent", .Player(.SleepStart))
+                    v.el("input", "") { mut v => v.attr("type", "number"); minutes_field(mut v); v.attrs("placeholder=Minutes|aria-label=Custom sleep timer in minutes"); v.value(s.draft); v.on("input", .Player(.SleepDraft)); v.focus_first() }
+                    v.el("button", "") { mut v => v.attr("type", "submit"); v.flag("disabled", rules.typed_sleep_minutes(s.draft) is .None); v.text("Set") }
+                    icon_press(mut v, "sleep-custom-cancel", "Cancel custom timer", .Player(.SleepCancel), icon_x(), 16)
+                }
+            } else { v.skip() }
+            if s.left > 0.0 { v.words("span", "sleep-copy", glue(time(s.left), " remaining")) } else { v.skip() }
+            if s.at_chapter { v.words("span", "sleep-copy", "Stops when this chapter ends") }
+        }
+    }
+}
+fn minutes_field(mut v: dom.View<Msg>) { v.attrs("inputmode=numeric|enterkeyhint=done|min=1|max=600|step=1") }
+
+fn App.draw_speed(a: App, mut v: dom.View<Msg>, turns: bool) {
+    let x = a.player.speed
+    let label = rules.speed_label(x)
+    v.el("div", "speed-control") { mut v =>
+        if turns { a.draw_phone(mut v, .Speed) } else { v.el("div", "speed-slider-heading") { mut v => marked(mut v, "output", "", "aria-live=polite", glue(label, "×")); v.words("span", "", "0.05× steps") }
+        v.el("input", "") { mut v =>
+            v.attrs("type=range|min=0.75|max=2|step=0.05|aria-label=Playback speed"); v.attr("aria-valuetext", glue3(label, " times", if x == 1.0 { ", normal" } else { "" }))
+            v.value(rules.number(x))
+            v.on("input", .Player(.Speed))
+        }
+        v.el("div", "speed-range-labels") { mut v => v.attr("aria-hidden", "true"); v.words("span", "", "0.75×"); v.words("span", "", "2×") } }
+        v.el("div", "speed-presets") { mut v =>
+            v.attr("aria-label", "Playback speed presets")
+            for k in 0..rules.SPEED_PRESETS.len() { let n = rules.SPEED_PRESETS[k]; classed(mut v, "button", if n == x { "selected" } else { "" }) { mut v => v.attr("aria-pressed", yes_no(n == x)); plain(mut v, .Player(.SpeedTo(k.to_u32()))); v.text(glue(rules.speed_label(n), "×")) } }
+        }
+    }
+}
+
+fn App.draw_mini_player(a: App, mut v: dom.View<Msg>) {
+    let .Some(c) = a.clock() else { v.skip(); return }
+    let b = a.library.books[c.book]
+    v.el("aside", "mini-player") { mut v =>
+        v.attr("aria-label", "Mini player")
+        v.el("button", "mini-cover-button") { mut v => v.attr("aria-label", "Open current book"); plain(mut v, .Player(.ToPlayer)); a.cover(mut v, c.book, true) }
+        v.el("button", "mini-meta") { mut v => plain(mut v, .Player(.ToPlayer)); v.words("strong", "", b.title); v.words("span", "", if c.chapter is .Some(k) { b.chapters[k].title.clone() } else { b.tracks[c.track].title.clone() }) }
+        v.el("div", "mini-progress") { mut v =>
+            a.scrub_bar(mut v, 2, "Mini player progress", c)
+            v.words("span", "", glue3(time(c.shown), " / ", time(if c.chapter is .Some { c.span } else { c.slider })))
+        }
+        v.el("div", "mini-actions") { mut v =>
+            if c.chapter is .Some { chapter_button(mut v, "mini-chapter", true, c, c.before(), 17, "2", "", true) } else { v.skip() }
+            jump_button(mut v, "mini-seek", true, 16, "2", "small", "15", true)
+            a.draw_play_button(mut v, "mini-play", 18, true)
+            jump_button(mut v, "mini-seek", false, 16, "2", "small", "30", true)
+            if c.chapter is .Some { chapter_button(mut v, "mini-chapter", false, c, a.has_next(c), 17, "2", "", true) } else { v.skip() }
+            a.draw_pop_button(mut v, true)
+        }
+        a.draw_reader_tools(mut v)
+    }
+}
+
+/// The picture, and the ribbon on it that saves a clip.
+priv fn App.draw_artwork(a: App, mut v: dom.View<Msg>, at: u64) {
+    v.el("div", if a.can_clip() { "native-now-artwork has-clips" } else { "native-now-artwork" }) { mut v =>
+        v.on("size", .Player(.Clip(.Fit)))
+        if a.player.fitted.len() > 0 { v.attr("style", a.player.fitted) }
+        if a.player.fit_beside { v.attr("data-clip-beside", "") }
+        a.cover(mut v, at, false)
+        a.extra_shown(mut v, .Ribbon)
+    }
+}

@@ -1,0 +1,313 @@
+/// Words as numbers. Matching asks again and again whether two runs of words are the same, so each text is read
+/// once into numbers, equal for equal words, and runs are looked up in tables that hold nothing but places.
+namespace readalong
+
+/// For each ASCII byte the letter it stands for in a bare word, or one of the marks below.
+priv const LETTERS: [u8; 128] = letter_table()
+priv const NOTHING: u8 = 0
+priv const BLANK: u8 = 1
+/// Closes a quotation or a bracket, so what came before it decides whether a sentence ended.
+priv const CLOSER: u8 = 2
+/// Ends a sentence.
+priv const ENDER: u8 = 3
+
+priv fn letter_table() -> [u8; 128] {
+    let t: [u8; 128] = [0u8; 128]
+    for i in 0u64..128 {
+        let b = i.to_u8()
+        let c = i.to_u32()
+        t[i] = if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') { b } else if b >= 'A' && b <= 'Z' { b + 32 } else if b == ' ' || (b >= 9 && b <= 13) { 1 } else if closes(c) { 2 } else if ends(c) { 3 } else { 0 }
+    }
+    t
+}
+
+/// Adds the letters and digits of a character that is not ASCII, in lowercase.
+priv fn push_letter(mut out: std.bytes.Bytes, c: u32) {
+    if c == 304 {
+        // Blood lowers the Turkish İ to a plain i; Unicode's full rule, which Rust follows, keeps its dot.
+        out.push_str("i\u{307}")
+    } else if std.text.is_alphanumeric(std.text.Char(c)) { let _ = out.push_scalar(std.text.lower_char(std.text.Char(c))) }
+}
+
+priv fn push_bare(mut out: std.bytes.Bytes, s: str) {
+    let b: [u8] = s
+    let at: u64 = 0
+    while at < b.len {
+        if b[at] < 128 { let l = LETTERS[b[at].to_u64()]; if l > ENDER { out.push_byte(l) }; at += 1; continue }
+        let d = std.text.decode_char(s, at)
+        push_letter(mut out, d.c)
+        at += d.len
+    }
+}
+
+/// Where a word of the book is, in UTF-16 units, and whether a sentence ends with it.
+@derive(Copy)
+priv struct Spot { from: u64, to: u64, ends: bool }
+
+/// Every word seen so far, one after another in `letters`, and a table to find them by their hash.
+pub struct Names { letters: std.bytes.Bytes, ends: Vec<u64>, hashes: Vec<u32>, slots: Vec<u32> }
+
+priv const UNKNOWN: u32 = 4294967295
+
+pub fn Names.new() -> Names { Names { letters: std.bytes.Bytes.with_capacity(16384), ends: [], hashes: [], slots: Vec.filled(1024, 0u32) } }
+
+pub fn Names.known_bytes(n: Names) -> u64 { if n.ends.len() == 0 { 0 } else { n.ends[n.ends.len() - 1] } }
+
+priv const HASH_START: u64 = 14695981039346656037
+priv const HASH_STEP: u64 = 1099511628211
+
+@inline(always) @overflow(wrap)
+priv fn hashed(h: u64, letter: u8) -> u64 { (h ^ letter.to_u64()) * HASH_STEP }
+
+@inline(always)
+priv fn hash_end(h: u64) -> u32 { ((h ^ (h >> 32)) & 4294967295).to_u32() }
+
+priv fn hash_of_word(b: [u8]) -> u32 {
+    let h = HASH_START
+    for i in 0..b.len { h = hashed(h, b[i]) }
+    hash_end(h)
+}
+
+/// The slot of the word at the end of `letters`, or the free one where it belongs.
+@overflow(wrap)
+pub fn Names.slot(n: Names, hash: u32) -> u64 {
+    let all = n.letters.view_of()
+    let word = all[n.known_bytes()..]
+    let mask = n.slots.len() - 1
+    let at = hash.to_u64() & mask
+    while n.slots[at] != 0 {
+        let k = n.slots[at].to_u64() - 1
+        if n.hashes[k] == hash && std.bytes.eq(all[(if k == 0 { 0u64 } else { n.ends[k - 1] })..n.ends[k]], word) { break }
+        at = (at + 1) & mask
+    }
+    at
+}
+
+/// The number of the word whose letters were just added; a new one when it was not seen before.
+@overflow(wrap)
+pub fn Names.number(mut n: Names, hash: u32) -> u32 {
+    let from = n.known_bytes()
+    let at = n.slot(hash)
+    if n.slots[at] != 0 { n.letters.truncate(from); return n.slots[at] - 1 }
+    n.ends.push(n.letters.len())
+    n.hashes.push(hash)
+    let count = n.ends.len()
+    n.slots[at] = count.to_u32()
+    if count * 2 > n.slots.len() {
+        let size = n.slots.len() * 4
+        n.slots = Vec.filled(size, 0u32)
+        for k in 0..count {
+            let i = n.hashes[k].to_u64() & (size - 1)
+            while n.slots[i] != 0 { i = (i + 1) & (size - 1) }
+            n.slots[i] = (k + 1).to_u32()
+        }
+    }
+    count.to_u32() - 1
+}
+
+/// The number of a word as `bare_word` makes it, or `UNKNOWN`.
+pub fn Names.known(mut n: Names, raw: str) -> u32 {
+    let from = n.known_bytes()
+    push_bare(mut n.letters, raw)
+    let at = n.slot(hash_of_word(n.letters.view_of()[from..]))
+    n.letters.truncate(from)
+    if n.slots[at] == 0 { UNKNOWN } else { n.slots[at] - 1 }
+}
+
+pub fn Names.hear(mut n: Names, heard: Vec<HeardWord>) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(heard.len())
+    for i in 0..heard.len() { n.letters.push_str(heard[i].text); out.push(n.number(hash_of_word(heard[i].text))) }
+    out
+}
+
+/// Reads the words `book_words` would answer, as numbers in `ids` and places in what it returns.
+@overflow(wrap)
+pub fn Names.read(mut n: Names, text: str, start: u64, most: u64, mut ids: Vec<u32>) -> Vec<Spot> {
+    let limit = if most > NOWHERE - start { NOWHERE } else { start + most }
+    let b: [u8] = text
+    // English has a word every six letters or so.
+    let out: Vec<Spot> = Vec.with_capacity(b.len / 5)
+    ids.reserve(b.len / 5)
+    let (at, unit) = place_of_unit(text, start)
+    let (began, inside, stop, hash) = (0u64, false, false, HASH_START)
+    let mark = n.known_bytes()
+    while at < b.len {
+        if unit >= limit { inside = false; break }
+        let c = b[at].to_u32()
+        let l: u8 = 0
+        let (bytes, wide) = (1u64, 1u64)
+        if c < 128 {
+            l = LETTERS[c.to_u64()]
+            if l > ENDER {
+                if !inside { inside = true; began = unit; hash = HASH_START }
+                stop = false
+                n.letters.push_byte(l)
+                hash = hashed(hash, l)
+                at += 1
+                unit += 1
+                continue
+            }
+        } else {
+            let d = std.text.decode_char(text, at)
+            let whole: u32 = d.c
+            c = whole
+            bytes = d.len
+            wide = units_of(c)
+            l = if std.text.is_whitespace(d.c) { BLANK } else if closes(c) { CLOSER } else if ends(c) { ENDER } else { NOTHING }
+        }
+        if l == BLANK {
+            if inside && n.letters.len() > mark { ids.push(n.number(hash_end(hash))); mark = n.known_bytes(); out.push(Spot { from: began, to: unit, ends: stop || c == 10 || c == 13 }) }
+            inside = false
+        } else {
+            if !inside { inside = true; began = unit; stop = false; hash = HASH_START }
+            if l != CLOSER { stop = l == ENDER }
+            if c >= 128 && l == NOTHING {
+                let from = n.letters.len()
+                push_letter(mut n.letters, c)
+                for i in from..n.letters.len() { hash = hashed(hash, n.letters.byte(i)) }
+            }
+        }
+        at += bytes
+        unit += wide
+    }
+    if inside && n.letters.len() > mark { ids.push(n.number(hash_end(hash))); out.push(Spot { from: began, to: unit, ends: true }) }
+    // A word the limit cut leaves its letters behind.
+    n.letters.truncate(n.known_bytes())
+    out
+}
+
+/// Where each run of `n` words is. A slot holds the first place of a run plus one, and `SEVERAL` when there are more.
+pub struct Table { n: u64, hashes: Vec<u32>, slots: Vec<u32> }
+
+priv const SEVERAL: u32 = 2147483648
+
+/// A hash for the run of `n` words at each place, each made from the last.
+@overflow(wrap)
+priv fn run_hashes(w: Vec<u32>, n: u64) -> Vec<u32> {
+    if w.len() < n { return [] }
+    let out: Vec<u32> = Vec.with_capacity(w.len() - n + 1)
+    let m: u64 = 11400714819323198485
+    let (h, top) = (0u64, 1u64)
+    for i in 0..n { h = h * m + w[i].to_u64() + 1; top = top * m }
+    let i = n
+    loop {
+        out.push(((h * 15111065706836454655) >> 32).to_u32())
+        if i == w.len() { break }
+        h = h * m + w[i].to_u64() + 1 - top * (w[i - n].to_u64() + 1)
+        i += 1
+    }
+    out
+}
+
+@inline(always) @overflow(wrap)
+priv fn same_run(a: Vec<u32>, i: u64, b: Vec<u32>, j: u64, n: u64) -> bool {
+    for q in 0..n { if a[i + q] != b[j + q] { return false } }
+    true
+}
+
+@overflow(wrap)
+pub fn Table.of(w: Vec<u32>, n: u64) -> Table {
+    let hashes = run_hashes(w, n)
+    let size: u64 = 16
+    while size < hashes.len() * 2 { size *= 2 }
+    let slots: Vec<u32> = Vec.filled(size, 0u32)
+    for i in 0..hashes.len() {
+        let at = hashes[i].to_u64() & (size - 1)
+        loop {
+            let p = slots[at]
+            if p == 0 { slots[at] = (i + 1).to_u32(); break }
+            let first = (p & (SEVERAL - 1)).to_u64() - 1
+            if hashes[first] == hashes[i] && same_run(w, first, w, i, n) { slots[at] = p | SEVERAL; break }
+            at = (at + 1) & (size - 1)
+        }
+    }
+    Table { n, hashes, slots }
+}
+
+/// The slot value for the run at `j` of `v`, whose hash is `hash`; `w` are the words the table was made of. 0 for none.
+@overflow(wrap)
+pub fn Table.look(t: Table, w: Vec<u32>, v: Vec<u32>, j: u64, hash: u32) -> u32 {
+    let mask = t.slots.len() - 1
+    let at = hash.to_u64() & mask
+    loop {
+        let p = t.slots[at]
+        if p == 0 { return 0 }
+        let first = (p & (SEVERAL - 1)).to_u64() - 1
+        if t.hashes[first] == hash && same_run(w, first, v, j, t.n) { return p }
+        at = (at + 1) & mask
+    }
+}
+
+/// The one place a slot value names, or `NOWHERE` for none or several.
+priv fn only_place(p: u32) -> u64 { if p == 0 || p >= SEVERAL { NOWHERE } else { p.to_u64() - 1 } }
+
+/// Whether the run at `i` of the table's own words is there once.
+pub fn Table.is_once(t: Table, w: Vec<u32>, i: u64) -> bool { only_place(t.look(w, w, i, t.hashes[i])) != NOWHERE }
+
+/// The only place in `v` of the run at `i` of `w`, or `NOWHERE`.
+priv fn lone_place(w: Vec<u32>, i: u64, v: Vec<u32>, n: u64) -> u64 {
+    let found = NOWHERE
+    if v.len() < n { return found }
+    for j in 0..v.len() - n + 1 { if v[j] == w[i] && same_run(w, i, v, j, n) { if found != NOWHERE { return NOWHERE }; found = j } }
+    found
+}
+
+/// What was heard and what is written, in the same numbers.
+pub struct Both { names: Names, said: Vec<u32>, book: Vec<u32>, spots: Vec<Spot> }
+
+priv fn both(heard: Vec<HeardWord>, text: str, start: u64, most: u64) -> Both {
+    let b = Both { names: Names.new(), said: [], book: [], spots: [] }
+    b.said = b.names.hear(heard)
+    b.spots = b.names.read(text, start, most, mut b.book)
+    b
+}
+
+priv fn both_whole(heard: Vec<HeardWord>, text: str) -> Both { both(heard, text, 0, NOWHERE) }
+
+priv fn both_of_words(heard: Vec<HeardWord>, words: Vec<BookWord>) -> Both {
+    let b = Both { names: Names.new(), said: [], book: Vec.with_capacity(words.len()), spots: [] }
+    b.said = b.names.hear(heard)
+    for i in 0..words.len() { b.names.letters.push_str(words[i].text); b.book.push(b.names.number(hash_of_word(words[i].text))) }
+    b
+}
+
+/// The runs both share, in the book's order. `hashes` are those of the runs heard.
+pub fn Both.rise(b: Both, hashes: Vec<u32>) -> Vec<(u64, u64)> {
+    let places = Table.of(b.book, ANCHOR)
+    let m: Vec<(u64, u64)> = Vec.with_capacity(hashes.len())
+    for i in 0..hashes.len() { let at = only_place(places.look(b.book, b.said, i, hashes[i])); if at != NOWHERE { m.push((i, at)) } }
+    longest_rise(m)
+}
+
+pub fn Both.anchors(b: Both) -> Vec<(u64, u64)> { b.rise(run_hashes(b.said, ANCHOR)) }
+
+/// The shared runs that were heard only once.
+pub fn Both.sure(b: Both) -> Vec<(u64, u64)> {
+    let runs = Table.of(b.said, ANCHOR)
+    let m = b.rise(runs.hashes)
+    m.retain { x => runs.is_once(b.said, x.0) }
+    m
+}
+
+/// For each of `count` words of the book the word heard for it, or `NOWHERE`, going by the runs in `sure`.
+priv fn spoken_by(sure: Vec<(u64, u64)>, heard: Vec<HeardWord>, count: u64, clocks: bool) -> Vec<u64> {
+    let out: Vec<u64> = Vec.filled(count, NOWHERE)
+    let torn: Vec<bool> = Vec.filled(count, false)
+    for m in sure {
+        if clocks && !in_step(heard, m.0, m.0 + ANCHOR) { continue }
+        for q in 0..ANCHOR {
+            let i = m.1 + q
+            if torn[i] || (out[i] != NOWHERE && out[i] != m.0 + q) { torn[i] = true; out[i] = NOWHERE } else { out[i] = m.0 + q }
+        }
+    }
+    out
+}
+
+pub fn Both.spoken(b: Both, heard: Vec<HeardWord>) -> Vec<u64> { spoken_by(b.sure(), heard, b.book.len(), true) }
+
+/// The word of the book that begins last at or before `at`.
+pub fn Both.word_before(b: Both, at: u64) -> Option<u64> {
+    let (lo, hi) = (0u64, b.spots.len())
+    while lo < hi { let mid = (lo + hi) / 2; if b.spots[mid].from <= at { lo = mid + 1 } else { hi = mid } }
+    if lo > 0 { .Some(lo - 1) } else { .None }
+}

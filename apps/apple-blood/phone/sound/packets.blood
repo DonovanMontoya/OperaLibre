@@ -1,0 +1,202 @@
+/// Feeds AVPlayer a track in windows, so that a book starts before its whole index has come. AVPlayer asks for pieces of
+/// the file; the server is asked for windows of it, and never for much more than is about to be played.
+/// `PacketAudioAsset.swift` did the same. Whatever goes wrong here ends in `Broke`, and the player then streams the file itself.
+namespace sound
+
+pub enum PacketDo {
+    /// Fetch `url`: at most `most` bytes of this kind, exactly `exact` where that is known. Answered by `arrived` or `lost`.
+    Fetch { ticket: u64, url: str, most: u64, kind: str, exact: Option<u64> },
+    Cancel { ticket: u64 },
+    /// Tell AVPlayer what the file is.
+    Info { ask: u64, length: i64 },
+    Data { ask: u64, bytes: Vec<u8> },
+    Done { ask: u64 },
+    Refuse { ask: u64, why: str },
+    Broke,
+}
+
+/// One question of AVPlayer's: bytes `at` to `end`. It answers in pieces and moves on.
+priv struct Ask { id: u64, from: i64, at: i64, end: Option<i64>, info: bool, data: bool, ticket: u64, count: u64, waits: bool }
+priv struct Under { ticket: u64, url: str, most: u64, kind: str, exact: Option<u64>, left: u64 }
+
+pub struct Packets {
+    source: str
+    revision: str = ""
+    prefix: Vec<u8> = []
+    length: Option<i64> = .None
+    booting: u64 = 0
+    playhead: Option<f64> = .None
+    asks: Vec<Ask> = []
+    under: Vec<Under> = []
+    tickets: u64 = 0
+    ahead: i64 = 4194304
+    stopped: bool = false
+    broken: bool = false
+}
+
+priv const WINDOW: i64 = 65536
+priv const MOST_BOOT: u64 = 262144
+priv const MOST_ASKS: u64 = 8
+priv const EXACT: f64 = 9007199254740991.0
+
+pub fn Packets.new(source: str, ahead: i64) -> Packets { Packets { source: source.clone(), ahead } }
+
+/// The address of a window. What an earlier address already asked for is replaced.
+priv fn Packets.address(p: Packets, op: str, offset: i64, count: i64) -> str {
+    let .Some(u) = parts_of(p.source) else { return "" }
+    let q = [x.clone() for x in (u.query ?? "").split("&") if x.len() > 0 && !x.starts_with("op=") && !x.starts_with("offset=") && !x.starts_with("count=") && !x.starts_with("revision=")]
+    q.push("op=$op")
+    q.push("offset=$offset")
+    q.push("count=$count")
+    if p.revision.len() > 0 { q.push("revision=${escaped(p.revision)}") }
+    u.query = .Some(std.text.join(q, "&"))
+    u.text()
+}
+/// A value inside a query.
+pub fn escaped(s: str) -> str { let out = ""; for i in 0..s.len() { let b = s.byte(i); if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '.' || b == '_' || b == '~' { out.push(s[i..i + 1]) } else { let n = b.to_u64(); out.push("%"); out.push("0123456789ABCDEF"[n / 16..n / 16 + 1]); out.push("0123456789ABCDEF"[n % 16..n % 16 + 1]) } }; out }
+
+priv fn Packets.fetch(mut p: Packets, url: str, most: u64, kind: str, exact: Option<u64>, again: u64, mut out: Vec<PacketDo>) -> u64 {
+    p.tickets += 1
+    let t = p.tickets
+    p.under.push(Under { ticket: t, url: url.clone(), most, kind: kind.clone(), exact, left: again })
+    out.push(.Fetch { ticket: t, url: url.clone(), most, kind: kind.clone(), exact })
+    t
+}
+
+/// AVPlayer asks. False: not answered here, which makes it give the file up.
+pub fn Packets.asked(mut p: Packets, id: u64, from: i64, length: i64, to_end: bool, info: bool, data: bool, mut out: Vec<PacketDo>) -> bool {
+    if p.stopped || p.broken || p.asks.len() >= MOST_ASKS { return false }
+    let end: Option<i64> = if to_end { .None } else { let e: Option<i64> = try from.checked_add(length); e }
+    let bad = data && (from < 0 || length < 0 || (!to_end && end is .None))
+    p.asks.push(Ask { id, from, at: from, end, info, data, ticket: 0, count: 0, waits: false })
+    if bad { p.refuse(id, "Invalid audio range", mut out); return true }
+    if p.length is .Some(_) { p.pump(id, mut out) } else if p.booting == 0 {
+        let url = p.address("bootstrap", 0, 0)
+        // Not tried twice: a server without windows should be left for plain streaming at once.
+        p.booting = p.fetch(url, MOST_BOOT, "application/json", .None, 0, mut out)
+    }
+    true
+}
+pub fn Packets.dropped(mut p: Packets, id: u64, mut out: Vec<PacketDo>) { let i = p.find(id); if i < p.asks.len() { p.end_fetch(i, mut out); let _ = try p.asks.remove(i) } }
+priv fn Packets.find(p: Packets, id: u64) -> u64 { for i in 0..p.asks.len() { if p.asks[i].id == id { return i } }; p.asks.len() }
+priv fn Packets.end_fetch(mut p: Packets, i: u64, mut out: Vec<PacketDo>) { let t = p.asks[i].ticket; if t != 0 { p.under.retain { u => u.ticket != t }; out.push(.Cancel { ticket: t }) } }
+
+priv fn Packets.refuse(mut p: Packets, id: u64, why: str, mut out: Vec<PacketDo>) {
+    let i = p.find(id)
+    if i == p.asks.len() { return }
+    p.end_fetch(i, mut out)
+    let _ = try p.asks.remove(i)
+    out.push(.Refuse { ask: id, why: why.clone() })
+    if !p.broken && !p.stopped { p.broken = true; out.push(.Broke) }
+}
+
+/// Goes on with one question as far as it goes without waiting.
+priv fn Packets.pump(mut p: Packets, id: u64, mut out: Vec<PacketDo>) {
+    let .Some(length) = p.length else { return }
+    loop {
+        let i = p.find(id)
+        if p.stopped || i == p.asks.len() || p.asks[i].ticket != 0 { return }
+        if p.asks[i].info { p.asks[i].info = false; out.push(.Info { ask: id, length }) }
+        let a = p.asks[i].clone()
+        let end = std.num.min(a.end ?? length, length)
+        if !a.data || a.at >= end { let _ = try p.asks.remove(i); out.push(.Done { ask: id }); return }
+        if a.at < p.prefix.len().to_i64() {
+            let to = std.num.min(end, p.prefix.len().to_i64())
+            out.push(.Data { ask: id, bytes: p.prefix.view_of()[a.at.to_u64()..to.to_u64()].to_vec() })
+            p.asks[i].at = to
+            continue
+        }
+        if !p.may_read(a, length) { p.asks[i].waits = true; return }
+        let count = std.num.min(WINDOW, end - a.at)
+        let url = p.address("range", a.at, count)
+        let t = p.fetch(url, count.to_u64(), "application/octet-stream", .Some(count.to_u64()), 1, mut out)
+        p.asks[i].ticket = t
+        p.asks[i].count = count.to_u64()
+        return
+    }
+}
+
+/// A question may always read a budget from where it began, so that a seek never waits for the playhead to follow. Past
+/// that, windows stay within the budget of the playhead: AVPlayer keeps everything and would fetch the whole book.
+priv fn Packets.may_read(p: Packets, a: Ask, length: i64) -> bool {
+    if a.at - a.from < p.ahead { return true }
+    let head = p.prefix.len().to_f64()
+    let media = std.num.max(0i64, length - p.prefix.len().to_i64()).to_f64()
+    let play = if p.playhead is .Some(f) { (head + f * media).to_i64() } else { 0i64 }
+    (a.at - play).abs() < p.ahead
+}
+
+/// Where the player is, from 0 to 1.
+pub fn Packets.plays_at(mut p: Packets, fraction: f64, mut out: Vec<PacketDo>) {
+    if p.stopped || fraction - fraction != 0.0 { return }
+    p.playhead = .Some(held(fraction, 0.0, 1.0))
+    let waiting = [a.id for a in p.asks if a.waits]
+    for id in waiting { let i = p.find(id); if i < p.asks.len() { p.asks[i].waits = false; p.pump(id, mut out) } }
+}
+
+@derive(std.Json) priv struct Boot { @std.Json(raw: true) length: str, revision: str, data: str }
+fn Packets.booted(mut p: Packets, bytes: [u8]) -> bool {
+    let b: Option<Boot> = try std.json.decode<Boot>(std.text.from_utf8_lossy(bytes))
+    let .Some(x) = b else { return false }
+    let n: Option<f64> = try std.num.parse_f64(x.length)
+    let .Some(l) = n else { return false }
+    let raw: Option<Vec<u8>> = try std.enc.base64_decode_vec(x.data, .Standard)
+    let .Some(prefix) = raw else { return false }
+    if !(l > 0.0 && l <= EXACT) || l != l.to_i64().to_f64() || x.revision.len() == 0 || x.revision.len() > 128 || prefix.len() == 0 || prefix.len() > 65536 || prefix.len().to_i64() > l.to_i64() { return false }
+    p.length = .Some(l.to_i64())
+    p.revision = x.revision.clone()
+    p.prefix = prefix.clone()
+    true
+}
+
+/// A fetch has ended well.
+pub fn Packets.arrived(mut p: Packets, ticket: u64, bytes: [u8], mut out: Vec<PacketDo>) {
+    let i = for k in 0..p.under.len() { if p.under[k].ticket == ticket { break k } } else { return }
+    let u = p.under[i].clone()
+    if u.exact is .Some(n) { if n != bytes.len() { p.lost(ticket, true, "Truncated audio range", mut out); return } }
+    if bytes.len() > u.most { p.lost(ticket, false, "Oversized audio response", mut out); return }
+    let _ = try p.under.remove(i)
+    if ticket == p.booting {
+        p.booting = 0
+        let ids = [a.id for a in p.asks]
+        let good = p.booted(bytes)
+        for id in ids { if good { p.pump(id, mut out) } else { p.refuse(id, "Invalid audio bootstrap", mut out) } }
+        return
+    }
+    let k = for n in 0..p.asks.len() { if p.asks[n].ticket == ticket { break n } } else { return }
+    let id = p.asks[k].id
+    p.asks[k].ticket = 0
+    p.asks[k].at += bytes.len().to_i64()
+    out.push(.Data { ask: id, bytes: bytes.to_vec() })
+    p.pump(id, mut out)
+}
+
+/// A fetch has failed. `passing`: a cut or a silence, which may be over already; a refusal is not.
+pub fn Packets.lost(mut p: Packets, ticket: u64, passing: bool, why: str, mut out: Vec<PacketDo>) {
+    let i = for k in 0..p.under.len() { if p.under[k].ticket == ticket { break k } } else { return }
+    let one: Option<Under> = try p.under.remove(i)
+    let .Some(u) = one else { return }
+    if passing && u.left > 0 {
+        // From the start: nothing of the failed try has reached AVPlayer.
+        let t = p.fetch(u.url, u.most, u.kind, u.exact, u.left - 1, mut out)
+        for k in 0..p.asks.len() { if p.asks[k].ticket == ticket { p.asks[k].ticket = t } }
+        return
+    }
+    if ticket == p.booting { p.booting = 0; for id in [a.id for a in p.asks] { p.refuse(id, why, mut out) }; return }
+    for k in 0..p.asks.len() { if p.asks[k].ticket == ticket { p.asks[k].ticket = 0; let id = p.asks[k].id; p.refuse(id, why, mut out); return } }
+}
+
+/// The player wants nothing more of this file. Not an error.
+pub fn Packets.stop(mut p: Packets, mut out: Vec<PacketDo>) {
+    if p.stopped { return }
+    p.stopped = true
+    for u in p.under { out.push(.Cancel { ticket: u.ticket }) }
+    for a in p.asks { out.push(.Refuse { ask: a.id, why: "Audio load cancelled" }) }
+    p.under = []
+    p.asks = []
+}
+
+/// Whether an answer's head fits what was asked for.
+pub fn head_fits(status: i64, kind: str, length: i64, wanted: str, most: u64) -> bool { status == 200 && std.text.ascii_lower_str(kind.clone()).starts_with(wanted) && length <= most.to_i64() + 1024 }
+/// A redirect may not carry the token to anybody else.
+pub fn same_origin(a: str, b: str) -> bool { let (Option.Some(x), Option.Some(y)) = (parts_of(a), parts_of(b)) else { return false }; x.scheme == y.scheme && x.host == y.host }

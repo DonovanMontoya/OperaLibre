@@ -1,0 +1,113 @@
+/// The web app's modules may not import each other in a circle, or one of them runs before what it needs is there.
+namespace tools
+
+/// The source without its comments. Strings stay as they are.
+priv fn without_comments(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '"' || b == '\'' || b == '`' {
+            let j = i + 1
+            while j < s.len() && s.byte(j) != b { j += if s.byte(j) == '\\' { 2 } else { 1 } }
+            if j < s.len() { for k in i..j + 1 { out.push_byte(s.byte(k)) }; i = j + 1; continue }
+        }
+        if at(s, i, "//") { i = find_byte(s, '\n', i) ?? s.len(); continue }
+        if at(s, i, "/*") { if find(s, "*/", i + 2) is .Some(end) { i = end + 2; continue } }
+        out.push_byte(b)
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// `type { A }`, `{ type A, type B }`: nothing that is there when the program runs.
+priv fn is_types_only(clause: str) -> bool {
+    let c = clause.trim().clone()
+    if at(c, 0, "type") && c.len() > 4 && (is_space(c.byte(4)) || c.byte(4) == '{' || c.byte(4) == '*') { return true }
+    if !c.starts_with("{") || !c.ends_with("}") || c.len() < 2 { return false }
+    let some = false
+    let inside = c[1..c.len() - 1].clone()
+    for part in inside.split(",") {
+        let one = part.trim().clone()
+        if one == "" { continue }
+        some = true
+        if !at(one, 0, "type") || one.len() < 6 || !is_space(one.byte(4)) { return false }
+        let j = past_spaces(one, 4)
+        if !is_name(one, j) { return false }
+        // `type as X` imports something that is called `type`.
+        if at(one, j, "as") && j + 2 < one.len() && is_space(one.byte(j + 2)) && is_name(one, past_spaces(one, j + 2)) { return false }
+    }
+    some
+}
+priv fn is_name(s: str, i: u64) -> bool { i < s.len() && (is_letter(s.byte(i)) || s.byte(i) == '_' || s.byte(i) == '$') }
+
+/// The files next to this one that it imports or passes on, as they are named there.
+priv fn imported(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let j = if i == 0 && !is_space(s.byte(0)) && s.byte(0) != ';' { 0 } else if s.byte(i) == ';' || s.byte(i) == '\n' || i == 0 { i + 1 } else { i += 1; continue }
+        i += 1
+        j = past_spaces(s, j)
+        if !at(s, j, "import") && !at(s, j, "export") { continue }
+        j += 6
+        if j >= s.len() || !is_space(s.byte(j)) { continue }
+        let from = past_spaces(s, j)
+        let q = from
+        while q < s.len() && s.byte(q) != ';' && s.byte(q) != '"' && s.byte(q) != '\'' { q += 1 }
+        if q >= s.len() || s.byte(q) == ';' || !at(s, q + 1, "./") { continue }
+        if q > from {
+            // The clause and " from ".
+            let said = s[from..q].trim_end().clone()
+            if said.len() + from == q || !said.ends_with("from") { continue }
+            let clause = said[..said.len() - 4].clone()
+            if clause.len() > 0 && !is_space(clause.byte(clause.len() - 1)) { continue }
+            if is_types_only(clause) { i = q; continue }
+        }
+        let to = q + 3
+        while to < s.len() && s.byte(to) != '"' && s.byte(to) != '\'' { to += 1 }
+        if to == q + 3 || to >= s.len() { continue }
+        out.push(s[q + 3..to].clone())
+        i = to + 1
+    }
+    out
+}
+
+pub fn no_import_cycles(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let folder = "apps/web/src"
+    let files = files_below(root, folder, [".ts"], false)
+    for f in files_below(root, folder, [".tsx"], false) { files.push(f.clone()) }
+    let graph: Map<str, Vec<str>> = Map.new()
+    let known: Vec<str> = [without_ending(name_of(f)) for f in files]
+    for f in files {
+        let to: Vec<str> = []
+        for name in imported(without_comments(file_in(root, f) ?? "")) {
+            let bare = name.clone()
+            for end in [".tsx", ".ts", ".mjs", ".js"] { if name.ends_with(end) { bare = name[..name.len() - end.len()].clone(); break } }
+            if known.contains(bare) && !to.contains(bare) { to.push(bare) }
+        }
+        to.sort()
+        graph.insert(without_ending(name_of(f)), to)
+    }
+    known.sort()
+    let done: Map<str, bool> = Map.new()
+    let out: Vec<str> = []
+    for k in known { if !done.contains(k) { follow(graph, k, [k.clone()], mut done, mut out) } }
+    out
+}
+
+/// Goes down every import once. One that leads back to where this way came from closes a circle.
+priv fn follow(graph: Map<str, Vec<str>>, node: str, way: Vec<str>, mut done: Map<str, bool>, mut out: Vec<str>) {
+    done.insert(node.clone(), false)
+    for next in graph.get_cloned(node) ?? [] {
+        let state = done.get_cloned(next)
+        if state is .None { let on = way.clone(); on.push(next.clone()); follow(graph, next, on, mut done, mut out) }
+        if state == Option<bool>.Some(false) {
+            let from: u64 = 0
+            while way[from] != next { from += 1 }
+            out.push("$folder_name: circular value import detected: ${std.text.join(way.slice(from, way.len()), " -> ")} -> $next")
+        }
+    }
+    done.insert(node.clone(), true)
+}
+priv const folder_name: str = "apps/web/src"

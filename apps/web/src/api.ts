@@ -43,6 +43,7 @@ import type {
   UpdateInstallStarted,
   FrontendUpdateStatus,
   UpdateStatus,
+  ServerEngine,
   UpdateChannel,
   BookRating
 } from "./types";
@@ -1190,7 +1191,7 @@ export async function getUpdateStatus(timeoutMs = 30_000, refresh = false) {
 }
 
 export async function getUpdateChannel(timeoutMs = 30_000) {
-  return request<{ channel: UpdateChannel; currentVersion: string }>("/api/update/channel", undefined, timeoutMs);
+  return request<{ engine?: ServerEngine; channel: UpdateChannel; currentVersion: string }>("/api/update/channel", undefined, timeoutMs);
 }
 
 export async function setUpdateChannel(channel: UpdateChannel) {
@@ -1199,9 +1200,10 @@ export async function setUpdateChannel(channel: UpdateChannel) {
   });
 }
 
-export async function installServerUpdate(channel?: UpdateChannel, version?: string) {
+/** Installs an update, or with `engine` the other server in place of this one. */
+export async function installServerUpdate(channel?: UpdateChannel, version?: string, engine?: ServerEngine) {
   return request<UpdateInstallStarted>("/api/update/install", {
-    method: "POST", body: JSON.stringify({ channel, version })
+    method: "POST", body: JSON.stringify({ channel, version, engine })
   }, 10 * 60_000);
 }
 

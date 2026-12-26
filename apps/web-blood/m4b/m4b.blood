@@ -1,0 +1,174 @@
+/// QuickTime chapter sample locations. The caller owns the file and its read budget.
+namespace m4b
+
+@derive(Copy, Eq)
+pub struct Sample {
+    pub offset: u64
+    pub size: u32
+    pub ticks: u64
+}
+
+pub struct Chapter {
+    pub start_ticks: u64
+    pub title: str
+}
+
+/// The scanner rejects inconsistent tables. A device preview can still show the prefix of a
+/// damaged table within its smaller display budget.
+@derive(Copy)
+pub enum ReadMode {
+    Scan(u64)
+    Preview(u64)
+}
+
+pub const CHPL_TIMESCALE: f64 = 10000000.0
+
+/// Big-endian u32 at `at`, or `.None` past the end.
+priv fn word(d: [u8], at: u64) -> Option<u64> {
+    if d.len() < 4 || at > d.len() - 4 { return .None }
+    .Some((d[at].to_u64() << 24) | (d[at + 1].to_u64() << 16) | (d[at + 2].to_u64() << 8) | d[at + 3].to_u64())
+}
+
+/// Big-endian u64 at `at`. The caller has checked the bounds.
+priv fn wide_word(d: [u8], at: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..8u64 { v = (v << 8) | d[at + i].to_u64() }
+    v
+}
+
+/// Usable row count of a full-box table whose rows are `width` bytes.
+priv fn row_count(table: [u8], width: u64) -> Option<u64> {
+    let .Some(count) = word(table, 4) else { return .None }
+    .Some(std.num.min(count, (table.len() - 8) / width))
+}
+
+pub fn samples(sizes: [u8], runs: [u8], times: [u8], offsets: [u8], wide: bool, mode: ReadMode) -> Option<Vec<Sample>> {
+    let limit: u64 = match mode { .Scan(n) => n, .Preview(n) => n }
+    let strict = mode is .Scan(_)
+    let .Some(uniform) = word(sizes, 4) else { return .None }
+    let .Some(declared) = word(sizes, 8) else { return .None }
+    let count = std.num.min(declared, limit)
+    if uniform == 0 { count = std.num.min(count, (sizes.len() - 12) / 4) }
+    let .Some(run_rows) = row_count(runs, 12) else { return .None }
+    let .Some(time_rows) = row_count(times, 8) else { return .None }
+    let width: u64 = if wide { 8 } else { 4 }
+    let .Some(chunks) = row_count(offsets, width) else { return .None }
+    if strict && (chunks > limit || run_rows == 0 || word(runs, 8) != Option<u64>.Some(1)) { return .None }
+
+    let previous: u64 = 0
+    for i in 0..run_rows {
+        let first = word(runs, 8 + i * 12) ?? 0
+        if first <= previous || first > chunks { return .None }
+        previous = first
+    }
+
+    let result: Vec<Sample> = Vec.with_capacity(count)
+    let run: u64 = 0
+    let ticks: u64 = 0
+    let time_row: u64 = 0
+    let time_used: u64 = 0
+    for index in 0..chunks {
+        if !strict && result.len() == count { break }
+        if run + 1 < run_rows && (word(runs, 8 + (run + 1) * 12) ?? 0) == index + 1 { run += 1 }
+        let offset = if wide { wide_word(offsets, 8 + index * 8) } else { word(offsets, 8 + index * 4) ?? 0 }
+        let per_chunk: u64 = 1
+        if run < run_rows && (word(runs, 8 + run * 12) ?? 0) <= index + 1 {
+            per_chunk = word(runs, 12 + run * 12) ?? 1
+        }
+        for _ in 0..per_chunk {
+            if result.len() == count {
+                if strict { return .None }
+                break
+            }
+            let size = if uniform != 0 { uniform } else { word(sizes, 12 + result.len() * 4) ?? 0 }
+            result.push(Sample { offset, size: size.to_u32(), ticks })
+            while time_row < time_rows && time_used == (word(times, 8 + time_row * 8) ?? 0) {
+                time_row += 1
+                time_used = 0
+            }
+            let duration: u64 = 0
+            if time_row < time_rows {
+                duration = word(times, 12 + time_row * 8) ?? 0
+                time_used += 1
+            } else if strict {
+                return .None
+            }
+            if ticks > std.u64.MAX - duration || offset > std.u64.MAX - size { return .None }
+            ticks += duration
+            offset += size
+        }
+    }
+    if result.len() == count { .Some(move result) } else { .None }
+}
+
+priv fn push_scalar(mut out: std.bytes.Bytes, c: u32) {
+    if c < 128 {
+        out.push_byte(c.to_u8())
+    } else if c < 2048 {
+        out.push_byte((192 | (c >> 6)).to_u8())
+        out.push_byte((128 | (c & 63)).to_u8())
+    } else if c < 65536 {
+        out.push_byte((224 | (c >> 12)).to_u8())
+        out.push_byte((128 | ((c >> 6) & 63)).to_u8())
+        out.push_byte((128 | (c & 63)).to_u8())
+    } else {
+        out.push_byte((240 | (c >> 18)).to_u8())
+        out.push_byte((128 | ((c >> 12) & 63)).to_u8())
+        out.push_byte((128 | ((c >> 6) & 63)).to_u8())
+        out.push_byte((128 | (c & 63)).to_u8())
+    }
+}
+
+priv fn utf8(d: [u8]) -> Option<str> {
+    try { .Some(std.text.from_utf8_slice(d)?) } catch { std.Malformed { .. } => .None }
+}
+
+/// UTF-16 with a byte order mark, else UTF-8. Unpaired surrogates become U+FFFD.
+pub fn title(text: [u8]) -> Option<str> {
+    let marked = text.len() >= 2 && ((text[0] == 254 && text[1] == 255) || (text[0] == 255 && text[1] == 254))
+    if !marked { return utf8(text) }
+    if text.len() % 2 != 0 { return .None }
+    let hi: u64 = if text[0] == 254 { 0 } else { 1 }
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let at: u64 = 2
+    while at < text.len() {
+        let unit = (text[at + hi].to_u32() << 8) | text[at + 1 - hi].to_u32()
+        at += 2
+        if unit < 0xd800 || unit > 0xdfff {
+            push_scalar(mut out, unit)
+        } else {
+            let scalar: u32 = 0xfffd
+            if unit < 0xdc00 && at < text.len() {
+                let low = (text[at + hi].to_u32() << 8) | text[at + 1 - hi].to_u32()
+                if low >= 0xdc00 && low <= 0xdfff {
+                    scalar = 0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00)
+                    at += 2
+                }
+            }
+            push_scalar(mut out, scalar)
+        }
+    }
+    utf8(out)
+}
+
+/// Parses a Nero `chpl` full-box payload (bytes after the box header).
+pub fn chapter_list(chpl: [u8], limit: u64) -> Option<Vec<Chapter>> {
+    if chpl.len() == 0 { return .None }
+    let header: u64 = match chpl[0] { 0 => 5, 1 => 9, _ => return .None }
+    if chpl.len() < header { return .None }
+    let count = chpl[header - 1].to_u64()
+    if count > limit { return .None }
+    let chapters: Vec<Chapter> = Vec.with_capacity(count)
+    let at = header
+    for _ in 0..count {
+        if chpl.len() - at < 9 { return .None }
+        let start_ticks = wide_word(chpl, at)
+        let end = at + 9 + chpl[at + 8].to_u64()
+        if end > chpl.len() { return .None }
+        let .Some(name) = utf8(chpl[at + 9..end]) else { return .None }
+        chapters.push(Chapter { start_ticks, title: move name })
+        at = end
+    }
+    chapters.sort_by { a, b => a.start_ticks.cmp(b.start_ticks) }
+    .Some(move chapters)
+}

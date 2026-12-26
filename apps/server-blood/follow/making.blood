@@ -1,0 +1,138 @@
+/// Dividing a book into chapters and timing them as the server does, without a server.
+namespace follow
+
+/// A stretch of audio and the text that is read in it, as the server found them.
+@derive(std.Json)
+pub struct Stretch {
+    @std.Json(rename_all: "camelCase") pub index: u64
+    pub label: str
+    pub audio_range: Option<Vec<f64>>
+    pub section_range: Vec<u64>
+    pub text: str
+    pub mapped_text: str
+    pub hrefs: Vec<str>
+}
+/// From when to when it is read.
+pub fn Stretch.range(s: Stretch) -> Option<(f64, f64)> { if s.audio_range is .Some(r) { if r.len() == 2 { return .Some((r[0], r[1])) } }; .None }
+pub fn read_scopes(p: str) -> Vec<Stretch> needs { std.sys.Fs } fails { Wrong } { try { std.json.decode<Vec<Stretch>>(text_in(p)?)? } catch { std.json.Bad { .. } => fail wrong("$p holds no chapters."), _ => ? } }
+
+@derive(std.Json)
+priv struct Listed { title: str, spine: u64 }
+@derive(std.Json)
+priv struct Page { href: str, text: str }
+@derive(std.Json)
+priv struct Told { title: str, start: f64, end: Option<f64> }
+/// What the chapters are made from. `audio_duration_seconds` is only there when the audio is cut into clips.
+@derive(std.Json)
+pub struct Input { toc: Vec<Listed>, pub sections: Vec<Page>, chapters: Vec<Told>, @std.Json(rename: "audioDurationSeconds", default: true, omit_empty: true) seconds: Option<f64> }
+pub fn read_input(p: str) -> Input needs { std.sys.Fs } fails { Wrong } { try { std.json.decode<Input>(text_in(p)?)? } catch { std.json.Bad { .. } => fail wrong("$p does not describe a book."), _ => ? } }
+
+priv fn open_book(p: str) -> library.Epub needs { std.sys.Fs } fails { Wrong } {
+    let fd = match move (try std.sys.Fs.open(p, .Read)) { .Ok(f) => move f, .Err(e) => fail wrong("$p: ${e.kind.message()}") }
+    defer std.sys.close_quiet(move fd)
+    try { library.read_epub(fd, (try std.sys.Fs.size(fd)).ok() ?? 0u64)? } catch { library.BadZip { why } => fail wrong(why) }
+}
+priv fn track_in(p: str) -> readalong.Audio needs { std.sys.Fs } fails { Wrong } {
+    let fd = match move (try std.sys.Fs.open(p, .Read)) { .Ok(f) => move f, .Err(e) => fail wrong("$p: ${e.kind.message()}") }
+    defer std.sys.close_quiet(move fd)
+    let i = library.info_of(fd, (try std.sys.Fs.size(fd)).ok() ?? 0u64, p)
+    track(i.title ?? "Book", i.seconds, [Told { title: c.title.clone(), start: c.start, end: c.end } for c in i.chapters])
+}
+priv fn track(title: str, seconds: Option<f64>, chapters: Vec<Told>) -> readalong.Audio {
+    readalong.Audio { title: title.clone(), seconds, chapters: [library.Chapter { id: "", title: c.title.clone(), track_id: "", track_index: 0, start_seconds: c.start, end_seconds: c.end, source: "" } for c in chapters] }
+}
+/// The chapters of a book in one file. A server would also take a book whose chapters it cannot tell apart as a whole;
+/// there is nothing to sample in one.
+priv fn chapters_of(b: library.Epub, t: readalong.Audio) -> Vec<readalong.Scope> fails { Wrong } {
+    let p = try { readalong.plan_of(b, [t.clone()], true)? } catch { readalong.NoMatch { why } => fail wrong(why) }
+    if p.scopes.len() == 1 && p.scopes[0].range is .None { fail wrong(p.note ?? "The chapters could not be matched.") }
+    p.scopes
+}
+
+/// Finds a book's chapters and writes them to `scopes.json`, and what they were found in to `input.json`.
+pub fn lay_out(epub: str, audio: str, folder: str) -> Vec<Stretch> needs { std.sys.Fs } fails { Wrong } {
+    let b = open_book(epub)?
+    let t = track_in(audio)?
+    let input = Input { toc: [Listed { title: x.title.clone(), spine: x.section } for x in b.toc], sections: [Page { href: s.href.clone(), text: s.text.clone() } for s in b.sections], chapters: [Told { title: c.title.clone(), start: c.start_seconds, end: c.end_seconds } for c in t.chapters], seconds: .None }
+    write_text("$folder/input.json", std.json.encode(input))?
+    let out: Vec<Stretch> = []
+    for c in chapters_of(b, t)? {
+        let words = readalong.script_of([b.sections[i].clone() for i in c.from..c.to]).text
+        out.push(Stretch { index: out.len(), label: c.label.clone(), audio_range: if c.range is .Some(r) { .Some([r.0, r.1]) } else { .None }, section_range: [c.from, c.to], text: words.clone(), mapped_text: words, hrefs: [b.sections[i].href.clone() for i in c.from..c.to] })
+    }
+    write_text("$folder/scopes.json", std.json.encode(out))?
+    write_text("$folder/probe.log", "audio_chapters=${t.chapters.len()} epub_toc=${b.toc.len()} epub_sections=${b.sections.len()} scopes=${out.len()}\n")?
+    out
+}
+
+/// Times the planned chapters of a book. The number of each, and where its map is.
+pub fn time_scopes(b: std.json.Value, folder: str, t: Tools) -> Vec<(u64, str)> needs { operalibre.Cloud, operalibre.Voices, operalibre.VolumeSys, operalibre.Syncs, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { Wrong } {
+    let book = open_book(needed(b, "epub")?)?
+    let audio = needed(b, "audio")?
+    let (samples, clips) = (member(b, "audioSamples") ?? .Null, member(b, "audioClips") ?? .Null)
+    let its = if clips.len() > 0 {
+        let input = read_input("${folder_of(needed(b, "scopeManifest")?)}/input.json")?
+        track("Book", input.seconds, input.chapters)
+    } else { track_in(audio)? }
+    let scopes = chapters_of(book, its)?
+    let work = "$folder/work"
+    new_folder(work)?
+    defer { let _ = try std.sys.Fs.remove_tree(work) }
+    let bench = operalibre.Bench { job: "$folder/probe.log", run: operalibre.Runtime { cli: t.cli.clone(), args: [], ffmpeg: .Some(t.ffmpeg.clone()), recognizer: .None }, folder: work.clone(), env: t.env.clone(), ahead: false, kept: .Some(folder.clone()) }
+    let out: Vec<(u64, str)> = []
+    for i in planned_scopes(b)? {
+        if i >= scopes.len() { fail wrong("The book has no chapter $i.") }
+        let c = scopes[i].clone()
+        let (source, seconds) = (audio.clone(), its.seconds)
+        if range_at(samples, "$i") is .Some(r) {
+            let (from, to) = c.range ?? (0.0, 0.0)
+            if !(from <= r.0 && r.0 < r.1 && r.1 <= to) { fail wrong("The window in chapter $i is not inside it.") }
+            c.range = .Some(r)
+            c.offset = r.0
+        }
+        if member(clips, "$i") is .Some(clip) {
+            let r = c.range ?? (0.0, 0.0)
+            if number(clip, "start") != Option<f64>.Some(r.0) || number(clip, "end") != Option<f64>.Some(r.1) { fail wrong("The clip of chapter $i is not the window that was planned.") }
+            c.range = .Some((0.0, r.1 - r.0))
+            source = needed(clip, "path")?
+            seconds = .Some(r.1 - r.0)
+        }
+        let map = try { operalibre.map_of_stretch(bench, book, c, source, seconds, i, scopes.len())? } catch { operalibre.Trouble { why } => fail wrong(why), operalibre.Paused {} => fail wrong("Stopped") }
+        write_text("$folder/scope-$i.json", map)?
+        out.push((i, "$folder/scope-$i.json"))
+    }
+    out
+}
+
+/// No service that hears for money.
+pub layer NoCloud: operalibre.Cloud {
+    fn key() -> Option<str> { .None }
+    fn hear(_job: str, _key: str, _path: str, _language: Option<str>) -> Vec<readalong.HeardWord> fails { operalibre.Trouble, operalibre.Paused } { fail operalibre.Trouble { why: "nobody hears here" } }
+}
+
+/// A sync's bookkeeping without a queue: what it says goes to the file its job is named after, and a stop ends what runs.
+pub layer Alone(stopping: std.sync.Atomic<bool>): operalibre.Syncs needs { operalibre.VolumeSys, std.sys.Fs } {
+    let running: std.sync.Mutex<Vec<u32>> = std.sync.Mutex.new([])
+    fn all() -> Vec<operalibre.JobStatus> { [] }
+    fn look(_id: str) -> Option<operalibre.JobStatus> { .None }
+    fn of(_book: str) -> Option<operalibre.JobStatus> { .None }
+    fn busy() -> bool { false }
+    fn add(_books: Vec<str>, _chapters: Vec<readalong.NamedChapter>, _ids: Vec<str>) -> (u64, Option<operalibre.JobStatus>) { (0u64, .None) }
+    fn control(id: str, _action: str) -> operalibre.JobStatus fails { operalibre.Refused, operalibre.StoreError } { fail operalibre.StoreError { message: id.clone() } }
+    fn remove(_id: str) {}
+    fn unseen() -> Vec<operalibre.JobStatus> { [] }
+    fn seen(_id: str) {}
+    fn take() -> Option<operalibre.JobStatus> { .None }
+    fn freeze(_on: bool) {}
+    fn is_running() -> bool { true }
+    fn say(id: str, words: str) { let .Ok(fd) = move (try std.sys.Fs.open(id, .Append)) else { return }; let _ = try std.sys.Fs.write_all(fd, words); std.sys.close_quiet(move fd) }
+    fn step(_id: str, _p: operalibre.JobProgress) {}
+    fn wants_pause(_id: str) -> bool { stopping.load(std.sync.Ordering.Acquire) }
+    fn pause_here(_id: str) -> bool { stopping.load(std.sync.Ordering.Acquire) }
+    fn finish(_id: str, _ok: bool, _error: Option<str>, _about: operalibre.SyncEnd) {}
+    fn tidy() {}
+    fn restore() {}
+    fn began(pid: u32) { running.with { mut r => r.push(pid) } }
+    fn ended(pid: u32) { running.with { mut r => r.retain { p => p != pid } } }
+    fn stop() { let left = running.with { r => r.clone() }; for p in left { operalibre.end_group(p) } }
+}

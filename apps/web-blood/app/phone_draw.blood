@@ -1,0 +1,203 @@
+/// The phone's pages: its shell, the shelf and the cards that hang below the shelf's buttons.
+namespace app
+
+/// Where in the page something of the phone's is drawn. Those that name a book say where it is among all.
+@derive(Copy)
+enum Nook { All, Loading, Shell, Rows, Row(u32), Subjects(u32), Playing(u32), Facts(u32), Keep(u32), Speed, Desk, AdminBar, Downloads, Own, Notice, Welcome, Bare, Offline, Car }
+
+@inline(never)
+fn App.draw_phone(a: App, mut v: dom.View<Msg>, n: Nook) {
+    match n {
+        .All => a.draw_with_gift(mut v)
+        .Loading => a.draw_veil(mut v)
+        .Car => a.draw_car(mut v)
+        .Shell => a.draw_phone_shell(mut v)
+        .Rows => a.draw_phone_rows(mut v)
+        .Row(k) => a.draw_phone_row(mut v, k.to_u64())
+        .Subjects(i) => v.el("div", "metadata-strip book-cover-subjects") { mut v => a.draw_subjects(mut v, i.to_u64()) }
+        .Playing(i) => a.draw_still_playing(mut v, i.to_u64())
+        .Facts(i) => a.draw_phone_facts(mut v, i.to_u64())
+        .Keep(i) => a.draw_keep(mut v, i.to_u64())
+        .Speed => a.draw_wheel(mut v)
+        .Desk => a.draw_desk(mut v)
+        .Downloads => a.draw_downloads(mut v)
+        .Own => a.draw_own_card(mut v)
+        .Notice => a.draw_import_notice(mut v)
+        .Welcome => a.draw_welcome(mut v)
+        .Bare => a.draw_bare_shelf(mut v)
+        .Offline => a.draw_offline_way(mut v)
+        .AdminBar => a.draw_compact_bar(mut v, "Administration", "Settings", .Admin(.Close))
+    }
+}
+
+/// The cover over a launch. On iOS it goes on from the launch screen; elsewhere it plays a short opening.
+priv fn App.draw_veil(a: App, mut v: dom.View<Msg>) {
+    if a.phone.veil == Veil.Gone { v.skip(); return }
+    let ios = a.is_ios()
+    let since = if ios { a.phone.line_for } else { rules.least(980.0, a.phone.drawn_for) }
+    v.el("div", if a.phone.veil == Veil.Lifts { "native-launch-cover lifting" } else { "native-launch-cover" }) { mut v =>
+        v.attrs("role=status|aria-label=Opening OperaLibre")
+        if since > 0.0 { v.attr("style", "--launch-elapsed: -${rules.number(since)}ms;") }
+        v.el("span", "native-launch-word") { mut v =>
+            v.attr("aria-hidden", "true"); v.text("OperaLibre")
+            if ios { v.bare("span", "native-launch-rule") } else { v.words("span", "native-launch-ink", "OperaLibre"); v.el("span", "native-launch-playhead") { mut v => v.bare("i", "") } }
+        }
+    }
+}
+
+priv fn App.draw_phone_shell(a: App, mut v: dom.View<Msg>) {
+    let tab = a.settings.tab
+    let class = "shell native-shell tab-${tab.word()} shelf-${a.phone.layout.word()}"
+    if a.is_ipad() { class.push(" device-ipad") }
+    if a.is_landscape() { class.push(" shelf-landscape") }
+    if a.is_folded() { class.push(" shelf-folded") }
+    if tab == Tab.Games { class.push(" games-${a.games.game.about().0}") }
+    if tab == Tab.Shelf && a.shell.face == Face.Details { class.push(" library-book-open") }
+    if a.now_playing() { class.push(" has-mini-player") }
+    v.el("main", class) { mut v =>
+        a.draw_veil(mut v)
+        v.el("div", "ios-status-veil") { mut v => v.attr("aria-hidden", "true") }
+        if a.is_ipad() && tab is .Shelf | .Reading && a.phone.layout == Layout.Player {
+            v.el("button", "shelf-reveal-button") { mut v => v.attr("aria-label", "Show the shelf"); plain(mut v, .Phone(.Reveal)); icon(mut v, icon_panel_left_open(), 17, true); v.words("span", "", "Shelf") }
+        } else { v.skip() }
+        a.draw_sound(mut v)
+        classed(mut v, "button", if a.shell.library_open { "library-scrim show" } else { "library-scrim " }) { mut v => v.attr("aria-label", "Close library"); v.attr("aria-hidden", yes_no(!a.shell.library_open)); v.attr("tabindex", "-1"); plain(mut v, .Shell(.CloseLibrary)) }
+        a.draw_phone_shelf(mut v)
+        a.draw_phone_player(mut v)
+        if a.reading.open && a.has(.Reader) && a.fills_screen() && a.reader_mounts() { a.draw_book_room(mut v) } else { v.skip() }
+        a.draw_mini_player(mut v)
+        if a.phone.desk.on { a.draw_desk(mut v) } else { v.skip() }
+        a.draw_dialogs(mut v)
+        a.draw_presence(mut v, a.phone.leaving != Sheet.None && a.player.sheet_shown == Sheet.None, false) { mut v => if a.phone.leaving != Sheet.None { a.extra_shown(mut v, .Sheets) } }
+        a.room(mut v, .Ledger)
+        a.room(mut v, .Windows)
+        a.draw_phone_tabs(mut v)
+    }
+    if a.is_ios() { a.draw_cards(mut v) } else { a.draw_plain_menus(mut v) }
+}
+
+/// Holds a sheet while it plays its way out; a shield over the page catches what is tapped meanwhile.
+priv fn App.draw_presence(_a: App, mut v: dom.View<Msg>, leaves: bool, beside: bool, body: |mut dom.View<Msg>| -> ()) {
+    v.el("div", "sheet-presence") { mut v =>
+        if beside { v.beside() }
+        v.flag("data-closing", leaves)
+        v.el("div", "sheet-presence-content") { mut v => v.flag("inert", leaves); body(mut v) }
+        if leaves { v.el("div", "sheet-presence-shield") { mut v => v.attr("aria-hidden", "true") } }
+    }
+}
+
+/// The page's own tab bar, where iOS has none of its own to draw.
+priv fn App.draw_phone_tabs(a: App, mut v: dom.View<Msg>) {
+    if a.settings.tab == Tab.Settings { a.room(mut v, .Settings) } else { v.skip() }
+    if a.settings.tab == Tab.Games && a.has(.Games) { a.draw_games(mut v) } else { v.skip() }
+    if !a.phone.ready || a.phone.veil == Veil.Covers || a.phone.bar.ready { return }
+    let on = a.shown_tab()
+    let broken = if a.is_admin() { a.purchases.broken } else { 0 }
+    v.el("nav", "spine-tabs") { mut v =>
+        v.attr("aria-label", "Primary")
+        for t in a.tabs() {
+            let here = t == on || (t == Tab.Settings && on == Tab.Admin)
+            v.one_of("button", if here { "spine-tab active" } else { "spine-tab " }, t.word()) { mut v =>
+                if here { v.attr("aria-current", "page") }
+                plain(mut v, .Phone(.Tab(t)))
+                glyph(mut v, match t { .Shelf => icon_library(), .Reading => icon_headphones(), .Games => icon_gamepad2(), .Ledger => icon_scroll_text(), _ => icon_settings() }, 20, "1.6", "")
+                v.words("span", "", t.title())
+                if t == Tab.Shelf && broken > 0 { v.words("em", "nav-alert-badge", "$broken") }
+            }
+        }
+    }
+}
+
+priv fn App.draw_phone_shelf(a: App, mut v: dom.View<Msg>) {
+    let local = a.purchases.source == Source.Local
+    let empty = local && !a.library.loading && a.library.books.len() == 0
+    v.el("aside", "library-pane ${if a.shell.library_open { "open" } else { "" }} ${if local { "" } else { "purchase-browsing" }}${if empty { " shelf-is-empty" } else { "" }}") { mut v =>
+        v.el("div", if a.phone.pulling { "pull-indicator refreshing" } else { "pull-indicator " }) { mut v =>
+            if !a.phone.pulling { v.attr("style", "opacity: 0; transform: translateX(-50%) rotate(0deg);") }
+            v.attr("aria-hidden", "true"); icon(mut v, icon_refresh_ccw(), 17, true)
+        }
+        v.el("div", "pane-title") { mut v =>
+            v.el("div", "") { mut v => v.words("h1", "", "OperaLibre") }
+            if a.is_ipad() && a.phone.layout != Layout.Library { v.el("div", "shelf-layout-controls") { mut v => v.el("button", "icon-button") { mut v => v.attrs("aria-label=Hide the shelf|title=Hide the shelf"); plain(mut v, .Phone(.Hide)); icon(mut v, icon_panel_left_close(), 16, true) } } } else { v.skip() }
+            a.draw_shelf_buttons(mut v)
+        }
+        a.draw_tools(mut v)
+        a.draw_results(mut v, local)
+    }
+}
+
+priv fn App.draw_shelf_buttons(a: App, mut v: dom.View<Msg>) {
+    let kind = if a.is_ios() { "dialog" } else { "menu" }
+    v.el("div", "pane-actions") { mut v =>
+        v.el("button", "icon-button add-books-button") { mut v =>
+            v.attr("aria-haspopup", kind); v.attr("aria-expanded", yes_no(a.phone.adding)); plain(mut v, .Phone(.Add))
+            if a.importing() { glyph(mut v, icon_loader_circle(), 16, "2", "spin-icon") } else { icon(mut v, icon_plus(), 16, true) }
+            v.words("span", "", "Add")
+        }
+        if a.feed.on { if a.is_ios() { v.el("div", "finish-feed-wrap") { mut v => a.draw_feed_button(mut v) } } else { a.draw_feed(mut v) } } else { v.skip() }
+        v.el("div", "user-menu-wrap") { mut v =>
+            v.el("button", "icon-button account-button") { mut v =>
+                v.attr("aria-label", "Account menu"); v.attr("aria-haspopup", kind); v.attr("aria-expanded", yes_no(a.menu.open))
+                v.on("click", .Menu(.Toggle))
+                v.el("span", "user-avatar") { mut v => if a.user.clone() is .Some(u) { let id = u.picture(); face(mut v, u, id) } }
+            }
+        }
+        v.el("button", "icon-button library-close") { mut v => v.attr("aria-label", "Close library"); v.on("click", .Shell(.CloseLibrary)); icon(mut v, icon_x(), 16, true) }
+    }
+}
+/// A picture the phone has itself, also an old one if asked for.
+@inline(never)
+fn App.phone_cover(a: App, b: rules.Book, small: bool, old: bool) -> str { a.local_cover(b, small, old) }
+
+priv fn add_item(mut v: dom.View<Msg>, i: Icon, words: str, off: bool, m: PhoneMsg) { v.el("button", "") { mut v => v.attr("role", "menuitem"); v.flag("disabled", off); plain(mut v, .Phone(m)); icon(mut v, i, 16, true); v.text(" "); v.text(words) } }
+priv fn App.draw_add(a: App, mut v: dom.View<Msg>) {
+    v.el("div", "user-menu add-books-menu") { mut v =>
+        v.attrs("role=menu|aria-label=Add books")
+        add_item(mut v, icon_folder_open(), "Add files to this device", a.importing(), .AddFiles)
+        if a.is_admin() { add_item(mut v, icon_upload(), "Upload to the server", false, .AddUpload) } else { v.skip() }
+        add_item(mut v, icon_refresh_ccw(), if a.purchases.source != Source.Local { "Refresh purchases" } else if a.is_admin() { "Rescan library" } else { "Refresh library" }, false, .AddRefresh)
+    }
+}
+
+/// On iOS each button's card is a dialog of its own at the end of the page, and stays there, empty, while it is closed.
+priv fn App.draw_cards(a: App, mut v: dom.View<Msg>) {
+    let open = a.open_menu_now()
+    // The last one drawn stands first in the page.
+    for m in [Menus.Account, .Feed, .Add] {
+        if m == Menus.Feed && !a.feed.on { v.skip(); continue }
+        let shown = open == m || (a.phone.menu_leaves == m && a.phone.menu_for != 0)
+        a.draw_presence(mut v, shown && open != m, true) { mut v => if shown {
+            v.el("div", "user-menu-layer shelf-menu-layer") { mut v =>
+                v.attrs("tabindex=-1|role=dialog|aria-modal=true"); v.attr("aria-label", match m { .Add => "Add books", .Feed => "Shared reading", _ => "Account menu" })
+                v.el("button", "user-menu-scrim") { mut v => v.attrs("aria-label=Close menu|tabindex=-1"); plain(mut v, .Phone(.CloseMenu)) }
+                v.el("div", if m == Menus.Feed { "shelf-menu-card is-popover" } else { "shelf-menu-card" }) { mut v =>
+                    match m { .Add => a.draw_add(mut v), .Feed => v.el("div", "finish-feed-panel") { mut v => a.draw_feed_list(mut v) }, _ => a.draw_phone_menu(mut v) }
+                }
+            }
+        } }
+    }
+}
+/// Android has them as plain menus over the page.
+priv fn App.draw_plain_menus(a: App, mut v: dom.View<Msg>) {
+    for m in [Menus.Add, .Account] {
+        if (m == Menus.Add && !a.phone.adding) || (m == Menus.Account && !a.menu.open) { v.skip(); continue }
+        v.el("div", "user-menu-layer") { mut v =>
+            v.beside()
+            v.el("button", "user-menu-scrim") { mut v => v.attr("aria-label", "Close menu"); plain(mut v, .Phone(.CloseMenu)) }
+            if m == Menus.Add { a.draw_add(mut v) } else { a.draw_phone_menu(mut v) }
+        }
+    }
+}
+
+/// Fewer choices than in a browser: the rest is in the settings.
+priv fn App.draw_phone_menu(a: App, mut v: dom.View<Msg>) {
+    let .Some(u) = a.user.clone() else { return }
+    let broken = a.purchases.broken
+    v.el("div", "user-menu") { mut v =>
+        v.attr("role", "menu")
+        a.draw_account(mut v, u)
+        if a.has_ledger() { item(mut v, icon_scroll_text(), "Reader's ledger", .Open(.Ledger)) } else { v.skip() }
+        if a.is_admin() && broken > 0 { v.el("button", "") { mut v => v.attr("role", "menuitem"); plain(mut v, .Purchases(.Accounts)); icon(mut v, icon_alert_circle(), 16, true); v.text(" Audible accounts ($broken)") } }
+        v.el("button", "user-menu-leave") { mut v => v.attr("role", "menuitem"); plain(mut v, .Menu(.Leave)); icon(mut v, icon_log_out(), 16, true); v.text(if a.is_local() { " Leave local mode" } else { " Sign out" }) }
+    }
+}

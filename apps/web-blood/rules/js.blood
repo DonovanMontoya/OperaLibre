@@ -1,0 +1,201 @@
+/// Numbers and texts the way JavaScript has them, where std differs and somebody can see it.
+namespace rules
+
+pub const NAN: f64 = 0.0 / 0.0
+pub const INFINITY: f64 = 1.0 / 0.0
+
+/// Math.max and Math.min: not a number wins.
+@inline
+pub fn most(a: f64, b: f64) -> f64 { if a.is_nan() || b.is_nan() { NAN } else if a > b { a } else { b } }
+@inline
+pub fn least(a: f64, b: f64) -> f64 { if a.is_nan() || b.is_nan() { NAN } else if a < b { a } else { b } }
+@inline
+pub fn between(low: f64, x: f64, high: f64) -> f64 { least(high, most(low, x)) }
+
+/// Math.round: halves go up, also below zero.
+pub fn round(x: f64) -> f64 {
+    let whole = std.f64.floor(x)
+    if x - whole >= 0.5 { whole + 1.0 } else { whole }
+}
+
+/// The remainder of whole numbers no larger than 2^53, or of anything else as `%` gives it.
+@inline
+pub fn rest(x: f64, by: f64) -> f64 { x % by }
+
+/// Whether JavaScript trims this character or matches it with `\s`.
+pub fn is_blank(c: u32) -> bool {
+    c == 32 || (c >= 9 && c <= 13) || c == 0xA0 || c == 0xFEFF || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000
+}
+
+/// `s.trim()`, without a copy.
+pub fn trim(s: str) -> view str {
+    let (from, to) = (0u64, s.len())
+    while from < to {
+        let d = std.text.decode_char(s, from)
+        if !is_blank(d.c) { break }
+        from += d.len
+    }
+    while to > from {
+        let at = s.floor_char_boundary(to - 1)
+        if !is_blank(std.text.decode_char(s, at).c) { break }
+        to = at
+    }
+    s[from..to]
+}
+
+/// `Number(s)`: blanks are nought, and anything that is not wholly a number is none.
+pub fn to_number(text: str) -> f64 {
+    let s = trim(text)
+    if s.len() == 0 { return 0.0 }
+    if s.len() > 2 && s.byte(0) == '0' {
+        let base: f64 = match s.byte(1) { 'x' | 'X' => 16.0, 'o' | 'O' => 8.0, 'b' | 'B' => 2.0, _ => 0.0 }
+        if base > 0.0 { return whole_in(s, base) }
+    }
+    if s == "Infinity" || s == "+Infinity" { return INFINITY }
+    if s == "-Infinity" { return -INFINITY }
+    let bytes: [u8] = s
+    let at: u64 = if bytes[0] == '+' || bytes[0] == '-' { 1 } else { 0 }
+    let start = at
+    // Digits with at most one point among them, then a power.
+    let (digits, points) = (0u64, 0u64)
+    while at < bytes.len() && (bytes[at] == '.' || (bytes[at] >= '0' && bytes[at] <= '9')) { if bytes[at] == '.' { points += 1 } else { digits += 1 }; at += 1 }
+    if digits == 0 || points > 1 { return NAN }
+    if at < bytes.len() {
+        if bytes[at] != 'e' && bytes[at] != 'E' { return NAN }
+        at += 1
+        if at < bytes.len() && (bytes[at] == '-' || bytes[at] == '+') { at += 1 }
+        if at == bytes.len() { return NAN }
+        while at < bytes.len() { if bytes[at] < '0' || bytes[at] > '9' { return NAN }; at += 1 }
+    }
+    let size = read_decimal(bytes, mut start)
+    if bytes[0] == '-' { -size } else { size }
+}
+
+priv fn whole_in(s: str, base: f64) -> f64 {
+    let n = 0.0f64
+    for i in 2..s.len() {
+        let b = s.byte(i)
+        let d: f64 = if b >= '0' && b <= '9' { (b - '0').to_f64() } else if b >= 'a' && b <= 'f' { (b - 'a').to_f64() + 10.0 } else if b >= 'A' && b <= 'F' { (b - 'A').to_f64() + 10.0 } else { 99.0 }
+        if d >= base { return NAN }
+        n = n * base + d
+    }
+    n
+}
+
+// Small stand-ins for std functions that are made for megabytes of text and take up to 9 KB each in the browser.
+
+/// Where `part` begins in `s`, from byte `from` on.
+pub fn find_text(s: str, part: str, from: u64) -> Option<u64> {
+    let a: [u8] = s
+    let b: [u8] = part
+    let i = from
+    while i + b.len() <= a.len() {
+        let k: u64 = 0
+        while k < b.len() && a[i + k] == b[k] { k += 1 }
+        if k == b.len() { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+pub fn has_text(s: str, part: str) -> bool { find_text(s, part, 0) is .Some(_) }
+
+pub fn joined(all: [str], between: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..all.len() { if i > 0 { out.push_str(between) }; out.push_str(all[i]) }
+    out.to_str() ?? ""
+}
+
+/// The parts of a text between one sign.
+pub fn pieces(s: str, sign: u8) -> Vec<str> {
+    let (out, from) = (Vec.new<str>(), 0u64)
+    for i in 0..s.len() + 1 { if i == s.len() || s.byte(i) == sign { out.push(s[from..i].clone()); from = i + 1 } }
+    out
+}
+
+/// The 26 letters from `first` on in their other size, everything else as it is.
+priv fn shift_case(s: str, first: u8) -> str {
+    let bytes: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    for b in bytes { out.push_byte(if b >= first && b < first + 26 { b ^ 32 } else { b }) }
+    out.to_str() ?? ""
+}
+pub fn plain_lower(s: str) -> str { shift_case(s, 'A') }
+
+/// `s.toLowerCase()`.
+pub fn lower(s: str) -> str {
+    let bytes: [u8] = s
+    let plain = true
+    for b in bytes { if b >= 128 { plain = false; break } }
+    // Names pass here by the thousand, so this one of std's is worth its 3 KB.
+    if plain { return std.text.ascii_lower_str(s) }
+    let out = std.bytes.Bytes.with_capacity(s.len() + 4)
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        // The two letters whose small form depends on more than themselves.
+        if d.c == 0x130 { out.push_str("i\u{307}") } else if d.c == 0x3A3 { out.push_str(if ends_word(s, at) { "ς" } else { "σ" }) } else { push_char(mut out, std.text.lower_char(d.c)) }
+        at += d.len
+    }
+    out.to_str() ?? ""
+}
+
+priv fn push_char(mut out: std.bytes.Bytes, c: std.text.Char) { let s = ""; std.text.push_char(mut s, c); out.push_str(s) }
+
+/// The letters whose capital is more than one letter, each followed by it.
+priv const LONG_CAPITALS: str = " ßSS ŉʼN ǰJ\u{30c} ΐΙ\u{308}\u{301} ΰΥ\u{308}\u{301} ևԵՒ ẖH\u{331} ẗT\u{308} ẘW\u{30a} ẙY\u{30a} ẚAʾ ὐΥ\u{313} ὒΥ\u{313}\u{300} ὔΥ\u{313}\u{301} ὖΥ\u{313}\u{342} ᾀἈΙ ᾁἉΙ ᾂἊΙ ᾃἋΙ ᾄἌΙ ᾅἍΙ ᾆἎΙ ᾇἏΙ ᾈἈΙ ᾉἉΙ ᾊἊΙ ᾋἋΙ ᾌἌΙ ᾍἍΙ ᾎἎΙ ᾏἏΙ ᾐἨΙ ᾑἩΙ ᾒἪΙ ᾓἫΙ ᾔἬΙ ᾕἭΙ ᾖἮΙ ᾗἯΙ ᾘἨΙ ᾙἩΙ ᾚἪΙ ᾛἫΙ ᾜἬΙ ᾝἭΙ ᾞἮΙ ᾟἯΙ ᾠὨΙ ᾡὩΙ ᾢὪΙ ᾣὫΙ ᾤὬΙ ᾥὭΙ ᾦὮΙ ᾧὯΙ ᾨὨΙ ᾩὩΙ ᾪὪΙ ᾫὫΙ ᾬὬΙ ᾭὭΙ ᾮὮΙ ᾯὯΙ ᾲᾺΙ ᾳΑΙ ᾴΆΙ ᾶΑ\u{342} ᾷΑ\u{342}Ι ᾼΑΙ ῂῊΙ ῃΗΙ ῄΉΙ ῆΗ\u{342} ῇΗ\u{342}Ι ῌΗΙ ῒΙ\u{308}\u{300} ΐΙ\u{308}\u{301} ῖΙ\u{342} ῗΙ\u{308}\u{342} ῢΥ\u{308}\u{300} ΰΥ\u{308}\u{301} ῤΡ\u{313} ῦΥ\u{342} ῧΥ\u{308}\u{342} ῲῺΙ ῳΩΙ ῴΏΙ ῶΩ\u{342} ῷΩ\u{342}Ι ῼΩΙ ﬀFF ﬁFI ﬂFL ﬃFFI ﬄFFL ﬅST ﬆST ﬓՄՆ ﬔՄԵ ﬕՄԻ ﬖՎՆ ﬗՄԽ "
+
+/// Where a letter stands among them (at the blank before it), or their length.
+priv fn long_capital(letter: str) -> u64 { let s = " "; s.push(letter); find_text(LONG_CAPITALS, s, 0) ?? LONG_CAPITALS.len() }
+
+/// `s.toUpperCase()`.
+pub fn upper(s: str) -> str {
+    let bytes: [u8] = s
+    let plain = true
+    for b in bytes { if b >= 128 { plain = false; break } }
+    if plain { return shift_case(s, 'a') }
+    let out = std.bytes.Bytes.with_capacity(s.len() + 4)
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let long = if d.c < 128 { LONG_CAPITALS.len() } else { long_capital(s[at..at + d.len]) }
+        if long < LONG_CAPITALS.len() {
+            let from = long + 1 + d.len
+            out.push_str(LONG_CAPITALS[from..find_text(LONG_CAPITALS, " ", from) ?? LONG_CAPITALS.len()])
+        } else { push_char(mut out, std.text.upper_char(d.c)) }
+        at += d.len
+    }
+    out.to_str() ?? ""
+}
+
+/// Letters with a size, also those without a partner: mathematical and raised ones.
+priv fn has_case(c: std.text.Char) -> bool {
+    if std.text.lower_char(c) != c || std.text.upper_char(c) != c || (c >= 0x1D400 && c <= 0x1D7CB) || c == 0xAA || c == 0xBA || (c >= 0x1D00 && c <= 0x1DBF) { return true }
+    let s = ""
+    std.text.push_char(mut s, c)
+    c >= 128 && long_capital(s) < LONG_CAPITALS.len()
+}
+
+/// Marks that stand inside a word without ending it.
+priv fn is_passed_over(c: u32) -> bool {
+    c == 0x27 || c == 0x2E || c == 0x3A || c == 0x5E || c == 0x60 || c == 0xA8 || c == 0xAD || c == 0xAF || c == 0xB4 || c == 0xB7 || c == 0xB8 || (c >= 0x2B0 && c <= 0x36F)
+        || (c >= 0x483 && c <= 0x489) || (c >= 0x591 && c <= 0x5C7) || (c >= 0x64B && c <= 0x65F) || (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) || c == 0x2018 || c == 0x2019 || c == 0x2024 || c == 0x2027 || (c >= 0x20D0 && c <= 0x20F0) || (c >= 0xFE00 && c <= 0xFE0F) || c == 0xFEFF
+}
+
+/// Whether the sigma at `at` is the last letter of a word.
+priv fn ends_word(s: str, at: u64) -> bool {
+    let i = at
+    let before = false
+    while i > 0 {
+        i = s.floor_char_boundary(i - 1)
+        let c = std.text.decode_char(s, i).c
+        if !is_passed_over(c) { before = has_case(c); break }
+    }
+    if !before { return false }
+    i = at + 2
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        if !is_passed_over(d.c) { return !has_case(d.c) }
+        i += d.len
+    }
+    true
+}

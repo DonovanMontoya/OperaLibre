@@ -1,0 +1,152 @@
+/// Chapter notes: the model that writes them and the nightly run.
+namespace app
+
+const CLAUDE: str = "claude-opus-5-5"
+const NOTES_MODEL: str = "/api/experimental-features/chapter-notes/provider"
+const NOTES_PLAN: str = "/api/experimental-features/chapter-notes/schedule"
+
+struct ModelForm { open: bool = false, kind: str = "anthropic", model: str = "", url: str = "", key: str = "", busy: bool = false, error: str = "" }
+fn model_form(saved: Option<Provider>) -> ModelForm { if saved is .Some(x) { ModelForm { open: true, kind: x.kind.clone(), model: x.model.clone(), url: x.base_url.clone() } } else { ModelForm { open: true, model: CLAUDE } } }
+
+struct NotesRule { enabled: bool = false, time: str = "", zone: str = "", books: f64 = 0.0, next: Option<f64> = .None, queued: Option<f64> = .None, error: str = "" }
+struct NotesPlan { open: bool = false, rule: Option<NotesRule> = .None, time: str = "02:00", books: str = "2", adopted: bool = false, busy: bool = false, error: str = "", load_error: str = "" }
+priv fn read_rule(text: str) -> Option<NotesRule> {
+    let r = rules.Reader.new(text)
+    let x = NotesRule {}
+    if !r.object() { return .None }
+    while r.key() is .Some(k) { match k {
+        "enabled" => x.enabled = r.maybe_flag() ?? false, "localTime" => x.time = r.text(), "timeZone" => x.zone = r.text(), "booksPerRun" => x.books = r.number(), "nextRunAt" => x.next = r.maybe_number(), "lastQueued" => x.queued = r.maybe_number(), "lastError" => x.error = r.text(), _ => r.skip(),
+    } }
+    if r.ends() { .Some(x) } else { .None }
+}
+
+fn App.ask_plan(a: App, mut p: dom.Page<Msg>) { a.ask(mut p, "GET", NOTES_PLAN, .None, .Labs(.Plan)) }
+
+fn App.at_notes(mut a: App, mut p: dom.Page<Msg>, m: ExperimentMsg, h: dom.Heard) {
+    match m {
+        .ModelKind => {
+            a.labs.model.kind = h.text.clone()
+            if h.text == "anthropic" && rules.trim(a.labs.model.model).len() == 0 { a.labs.model.model = CLAUDE }
+            if h.text == "openAiCompatible" && a.labs.model.model == CLAUDE { a.labs.model.model = "" }
+        }
+        .ModelName => a.labs.model.model = h.text.clone()
+        .ModelUrl => a.labs.model.url = h.text.clone()
+        .ModelKey => a.labs.model.key = h.text.clone()
+        .ModelSave => {
+            let d = a.labs.model
+            if d.busy || !a.is_owner() { return }
+            let o = rules.Out.new()
+            o.open('{'); o.field("kind", d.kind); o.field_if("model", or_none(rules.trim(d.model).to_owned())); if d.kind == "openAiCompatible" { o.field("baseUrl", rules.trim(d.url).to_owned()) }; o.field_if("apiKey", or_none(rules.trim(d.key).to_owned())); o.close('}')
+            a.change_model(mut p, "PUT", .Some(o.done()), "Could not save the model.")
+        }
+        .ModelDrop => if !a.labs.model.busy && a.is_owner() { a.change_model(mut p, "DELETE", .None, "Could not remove the model.") }
+        .Plan => {
+            let got: Option<NotesRule> = if went_well(h) { read_rule(h.text) } else { .None }
+            if got is .Some(x) {
+                a.labs.nightly.load_error = ""
+                if !a.labs.nightly.adopted { a.labs.nightly.adopted = true; a.labs.nightly.time = x.time.clone(); a.labs.nightly.books = rules.number(x.books) }
+                a.labs.nightly.rule = .Some(x)
+            } else { a.labs.nightly.load_error = said(h, "Could not load the schedule.") }
+            let _ = after(mut p, 15000.0, .Labs(.PlanTick))
+        }
+        .PlanTick => a.ask_plan(mut p)
+        .PlanTime => a.labs.nightly.time = h.text.clone()
+        .PlanBooks => a.labs.nightly.books = h.text.clone()
+        .PlanFlip => {
+            let .Some(x) = a.labs.nightly.rule.clone() else { return }
+            if a.labs.nightly.busy || (!x.enabled && a.labs.provider is .None) { return }
+            if x.enabled { a.save_plan(mut p, false, x.time, x.zone, x.books) } else { let _ = p.ask("valid", one("on", ".experiment-block + .experiment-block form"), .Some(.Labs(.PlanValid))) }
+        }
+        .PlanValid => if h.status == 1 { a.save_draft(mut p, true) }
+        .PlanSave => if a.labs.nightly.rule is .Some(x) { let on = x.enabled; a.save_draft(mut p, on) }
+        _ => ()
+    }
+}
+priv fn App.change_model(mut a: App, mut p: dom.Page<Msg>, method: str, body: Option<str>, otherwise: str) {
+    a.labs.model.busy = true; a.labs.model.error = ""
+    let n = a.note(.NotesModel, a.labs.round, "", "", otherwise)
+    a.send(mut p, n, method, NOTES_MODEL, body)
+}
+priv fn App.plan_zone(a: App) -> str { if a.labs.nightly.rule is .Some(x) { if x.zone.len() > 0 { return x.zone.clone() } }; a.env.zone.clone() }
+priv fn App.save_draft(mut a: App, mut p: dom.Page<Msg>, on: bool) { let t = a.labs.nightly.time.clone(); let z = a.plan_zone(); let n = rules.to_number(a.labs.nightly.books); a.save_plan(mut p, on, t, z, n) }
+priv fn App.save_plan(mut a: App, mut p: dom.Page<Msg>, on: bool, time: str, zone: str, books: f64) {
+    if a.labs.nightly.busy { return }
+    a.labs.nightly.busy = true; a.labs.nightly.error = ""
+    // The look that is under way would show the old rule again; another follows once this is saved.
+    p.stop_where { m => match m { .Labs(.Plan) | .Labs(.PlanTick) => true, _ => false } }
+    let o = rules.Out.new()
+    o.open('{'); o.key("enabled"); o.flag(on); o.field("localTime", time); o.field("timeZone", zone); o.field_number("booksPerRun", books); o.close('}')
+    let n = a.note(.NotesSchedule, a.labs.round, "", "", "Could not save the schedule.")
+    a.send(mut p, n, "PUT", NOTES_PLAN, .Some(o.done()))
+}
+
+fn App.notes_done(mut a: App, mut p: dom.Page<Msg>, e: Errand, h: dom.Heard) {
+    if e.deed == Deed.NotesModel {
+        a.labs.model.busy = false
+        if went_well(h) { a.labs.model.key = ""; a.take_notes(h.text); a.forget_notes() } else { a.labs.model.error = said(h, e.more) }
+        return
+    }
+    if !a.labs.nightly.open { return }
+    a.labs.nightly.busy = false
+    let got: Option<NotesRule> = if went_well(h) { read_rule(h.text) } else { .None }
+    if got is .Some(x) { a.labs.nightly.rule = .Some(x) } else { a.labs.nightly.error = said(h, e.more) }
+    a.ask_plan(mut p)
+}
+
+fn App.draw_notes(a: App, mut v: dom.View<Msg>) {
+    let owner = a.is_owner()
+    v.el("div", "experiment-block") { mut v =>
+        v.el("div", "experiment-block-head") { mut v => v.words("h3", "", "Model that writes the notes"); v.words("span", "", if a.labs.provider is .Some(x) { x.model.clone() } else { "Transcripts only" }) }
+        if owner { a.draw_model(mut v) }
+    }
+    if owner { a.draw_plan(mut v) }
+}
+
+priv fn App.draw_model(a: App, mut v: dom.View<Msg>) {
+    let d = a.labs.model
+    let other = d.kind == "openAiCompatible"
+    let saved = if a.labs.provider is .Some(x) { x.kind == d.kind && x.has_key } else { false }
+    v.el("form", "chapter-notes-provider") { mut v => v.on("submit.prevent", .Labs(.ModelSave)); v.el("fieldset", "") { mut v =>
+        v.flag("disabled", d.busy)
+        v.el("label", "") { mut v => v.words("span", "", "Provider"); v.el("select", "") { mut v => v.value(d.kind); v.on("change", .Labs(.ModelKind)); option(mut v, "anthropic", "Anthropic (Claude)"); option(mut v, "openAiCompatible", "OpenAI-compatible, such as Ollama or LM Studio") } }
+        if other { v.el("label", "") { mut v => v.words("span", "", "Endpoint"); v.el("input", "") { mut v => v.attr("type", "url"); v.attr("placeholder", "http://192.168.1.20:11434/v1"); v.flag("required", true); v.value(d.url); v.on("input", .Labs(.ModelUrl)) } } } else { v.skip() }
+        v.el("label", "") { mut v => v.words("span", "", "Model"); v.el("input", "") { mut v => v.attr("placeholder", if other { "llama3.1" } else { CLAUDE }); v.flag("required", other); v.value(d.model); v.on("input", .Labs(.ModelName)) } }
+        v.el("label", "") { mut v =>
+            v.words("span", "", if other { "API key (if the endpoint needs one)" } else { "API key" })
+            v.el("input", "") { mut v => v.attr("type", "password"); v.attr("autocomplete", "off"); v.attr("placeholder", if saved { "Saved. Paste a new key to replace it." } else { "" }); v.flag("required", !other && !saved); v.value(d.key); v.on("input", .Labs(.ModelKey)) }
+        }
+        line(mut v, "admin-experiment-detail", "alert", d.error)
+        v.el("div", "admin-update-actions") { mut v =>
+            sends(mut v, "", false) { mut v => if d.busy { spin(mut v, 15) }; v.text("Save model") }
+            if a.labs.provider is .Some { button(mut v, "quiet-button", false, .Labs(.ModelDrop)) { mut v => v.text("Use transcripts only") } }
+        }
+    } }
+}
+
+priv fn App.draw_plan(a: App, mut v: dom.View<Msg>) {
+    let d = a.labs.nightly
+    let has_model = a.labs.provider is .Some
+    let zone = a.plan_zone()
+    v.el("div", "experiment-block") { mut v =>
+        v.el("div", "experiment-block-head") { mut v =>
+            v.words("h3", "", "Schedule chapter note generation")
+            if d.rule is .Some(x) { v.el("div", "experiment-head-control") { mut v =>
+                v.words("span", "", if !x.enabled { "Off" } else if has_model { "On" } else { "Paused" })
+                experiment_switch(mut v, "Schedule chapter note generation", x.enabled, d.busy || (!x.enabled && !has_model), .Labs(.PlanFlip))
+            } }
+        }
+        detail(mut v, "Queue books with missing chapter notes. Books need a follow-along map or the transcription add-on. They run one at a time and may finish after the scheduled start.")
+        if !has_model { detail(mut v, "Save a model to run the schedule.") } else { v.skip() }
+        let (next, queued, error) = if d.rule is .Some(x) { (x.next ?? 0.0, x.queued, x.error.clone()) } else { (0.0f64, Option<f64>.None, "") }
+        line(mut v, "admin-experiment-detail", "", if next != 0.0 && has_model { "Next run ${date_words(next, ",\"timeZone\":${quoted(zone)}")} ($zone)" } else { "" })
+        line(mut v, "admin-experiment-detail", "", if queued is .Some(n) { "Last run queued ${rules.number(n)} ${if n == 1.0 { "book" } else { "books" }}." } else { "" })
+        line(mut v, "admin-experiment-detail", "", error)
+        line(mut v, "admin-experiment-detail", "alert", if d.error.len() > 0 { d.error.clone() } else { d.load_error.clone() })
+        if d.rule is .Some(x) { v.el("form", "chapter-notes-provider") { mut v => v.on("submit.prevent", .Labs(.PlanSave)); v.el("fieldset", "") { mut v =>
+            v.flag("disabled", d.busy)
+            v.el("label", "") { mut v => v.words("span", "", "Start time ($zone)"); v.el("input", "") { mut v => v.attr("type", "time"); v.flag("required", true); v.value(d.time); v.on("input", .Labs(.PlanTime)) } }
+            v.el("label", "") { mut v => v.words("span", "", "Books per run"); v.el("input", "") { mut v => v.attr("type", "number"); v.attr("min", "1"); v.attr("max", "100"); v.flag("required", true); v.value(d.books); v.on("input", .Labs(.PlanBooks)) } }
+            v.el("div", "admin-update-actions") { mut v => sends(mut v, "", (x.enabled && !has_model) || (d.time == x.time && rules.to_number(d.books) == x.books)) { mut v => v.text("Save schedule") } }
+        } } }
+    }
+}

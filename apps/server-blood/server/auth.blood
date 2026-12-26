@@ -1,0 +1,473 @@
+/// Accounts and sessions over HTTP: first-run setup, sign-in, sign-out and who is asking.
+namespace operalibre
+
+pub const COOKIE: str = "operalibre_session"
+pub const SESSION_SECONDS: u64 = 2592000
+priv const MAX_SESSIONS_PER_USER: u64 = 20
+priv const MAX_SESSIONS: u64 = 1000
+priv const BAD_LOGIN: str = "Invalid username or password."
+
+/// A stopped request: the status and what the client is told.
+pub struct Refused {
+    pub status: u16
+    pub message: str
+}
+
+pub struct User {
+    pub id: str
+    pub username: str
+    pub password_hash: str
+    pub is_admin: bool
+    pub is_owner: bool
+    pub can_approve: bool
+    pub libation_access: str
+    pub share_progress: bool
+    pub announce_finishes: bool
+    pub notify_finishes: bool
+    pub created_at: str
+    /// `.None` for every book.
+    pub allowed_book_ids: Option<Vec<str>>
+    pub avatar: Option<str>
+}
+
+/// An account as clients see it.
+@derive(std.Json)
+pub struct UserPublic {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub username: str
+    pub is_admin: bool
+    pub is_owner: bool
+    pub can_approve_libation_requests: bool
+    pub allowed_book_ids: Option<Vec<str>>
+    pub libation_access: str
+    pub share_progress: bool
+    pub announce_finishes: bool
+    pub notify_finishes: bool
+    pub avatar: Option<str>
+    pub created_at: str
+}
+
+/// The signed-in account and the media token for links in the answer.
+pub struct Caller {
+    pub user: User
+    pub session: str
+    pub media: str
+}
+
+/// Settings and counters every sign-in shares.
+pub shareable service Accounts {
+    /// Whether cookies carry `Secure`; off for plain HTTP on a trusted network.
+    fn secure_cookies() -> bool;
+    fn allows_remote_setup() -> bool;
+    fn origin_allowed(origin: str) -> bool;
+    fn charge(keys: ThrottleKeys, now: u64) -> Admission;
+    fn settle(keys: ThrottleKeys, charge: Charge);
+    /// Waits for a turn to check or make a password. False when too many wait already.
+    fn begin_password() -> bool;
+    fn end_password();
+    /// A hash no password matches, so an unknown name costs as much time as a wrong password.
+    fn dummy_hash() -> str;
+    /// First-run setup is waiting for the token printed at startup.
+    fn wants_setup_token() -> bool;
+    fn setup_token_matches(token: str, now: u64) -> bool;
+    fn setup_done();
+    /// Who a session belongs to and when it began, if that was read when accounts stood at `stamp`.
+    fn known(session: str, stamp: u64) -> Option<(User, u64)>;
+    fn remember(session: str, stamp: u64, user: User, created: u64);
+}
+
+/// Sessions read since accounts last changed. A request then needs no query to say who is asking.
+priv struct Signed { stamp: u64, by: Map<str, (User, u64)> }
+priv const MOST_SIGNED: u64 = 256
+/// As many as in the Rust server: four at work, and sixteen in all.
+priv const PASSWORDS_AT_ONCE: u64 = 4
+priv const PASSWORDS_WAITING: u64 = 16
+priv fn nobody_signed() -> Signed { Signed { stamp: 0, by: Map.new() } }
+
+pub struct AccountSettings {
+    pub secure_cookies: bool = true
+    pub allows_remote_setup: bool = false
+    pub origins: Vec<str> = []
+    /// Digest of the setup token and when it expires.
+    pub setup_token: Option<str> = .None
+    pub setup_expires: u64 = 0
+}
+
+pub layer Accounts.Live(settings: AccountSettings, move throttle: Throttle, dummy: str): Accounts {
+    let shared: std.sync.Mutex<Throttle> = std.sync.Mutex.new(move throttle)
+    let done: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    let signed: std.sync.Mutex<Signed> = std.sync.Mutex.new(nobody_signed())
+    let waiting: std.sync.Semaphore = std.sync.Semaphore.new(PASSWORDS_WAITING)
+    let working: std.sync.Semaphore = std.sync.Semaphore.new(PASSWORDS_AT_ONCE)
+
+    fn begin_password() -> bool {
+        if !waiting.try_acquire(1) { return false }
+        working.acquire(1)
+        true
+    }
+    fn end_password() { working.release(1); waiting.release(1) }
+    fn secure_cookies() -> bool { settings.secure_cookies }
+    fn allows_remote_setup() -> bool { settings.allows_remote_setup }
+    fn origin_allowed(origin: str) -> bool { settings.origins.contains(origin) }
+    fn charge(keys: ThrottleKeys, now: u64) -> Admission { shared.with { mut t => t.charge(keys, now) } }
+    fn settle(keys: ThrottleKeys, charge: Charge) { shared.with { mut t => t.settle(keys, charge) } }
+    fn dummy_hash() -> str { dummy.clone() }
+    fn wants_setup_token() -> bool { settings.setup_token is .Some(_) && !done.load(std.sync.Ordering.Acquire) }
+    fn setup_token_matches(token: str, now: u64) -> bool {
+        let .Some(want) = settings.setup_token else { return false }
+        now <= settings.setup_expires && std.crypto.ct_eq(setup_token_digest(token), want)
+    }
+    fn setup_done() { done.store(true, std.sync.Ordering.Release) }
+    fn known(session: str, stamp: u64) -> Option<(User, u64)> { signed.with { s => if s.stamp == stamp { s.by.get_cloned(session) } else { .None } } }
+    fn remember(session: str, stamp: u64, user: User, created: u64) {
+        signed.with { mut s =>
+            // A slower request may still bring what was read before the last change.
+            if stamp < s.stamp { return }
+            if stamp > s.stamp || s.by.len() >= MOST_SIGNED { s = Signed { stamp, by: Map.new() } }
+            s.by.insert(session.clone(), (user.clone(), created))
+        }
+    }
+}
+
+pub fn unix_now() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1000000000).to_u64() }
+
+priv fn cell_text(rows: bsqlite.RowSet, row: u64, column: u64) -> str {
+    if rows.cell(row, column) is .Some(v) { v.as_str() ?? "" } else { "" }
+}
+
+priv fn cell_flag(rows: bsqlite.RowSet, row: u64, column: u64) -> bool {
+    if rows.cell(row, column) is .Some(v) { (v.as_i64() ?? 0) != 0 } else { false }
+}
+
+priv fn cell_number(rows: bsqlite.RowSet, row: u64, column: u64) -> i64 {
+    if rows.cell(row, column) is .Some(v) { v.as_i64() ?? 0 } else { 0 }
+}
+
+priv const USER_COLUMNS: str = "SELECT id, username, password_hash, is_admin, is_owner, can_approve_libation_requests, libation_access, share_progress, announce_finishes, notify_finishes, created_at, restricted FROM users "
+
+/// Accounts matching `rest`, oldest first.
+priv fn users_where(rest: str, values: Vec<bsqlite.OwnedVal>) -> Vec<User> needs { Store } fails { StoreError } {
+    let rows = Store.rows("${USER_COLUMNS}$rest ORDER BY created_at, rowid", values)?
+    let users: Vec<User> = []
+    if rows.len() == 0 { return users }
+    let avatars = avatar_names()?
+    for i in 0..rows.len() {
+        let id = cell_text(rows, i, 0)
+        let allowed: Option<Vec<str>> = .None
+        if cell_flag(rows, i, 11) {
+            let ids: Vec<str> = []
+            let grants = Store.rows("SELECT book_id FROM book_access WHERE user_id = ?1", [text(id)])?
+            for g in 0..grants.len() { ids.push(cell_text(grants, g, 0)) }
+            allowed = .Some(move ids)
+        }
+        users.push(User {
+            avatar: avatars.get_cloned(id),
+            username: cell_text(rows, i, 1),
+            password_hash: cell_text(rows, i, 2),
+            is_admin: cell_flag(rows, i, 3),
+            is_owner: cell_flag(rows, i, 4),
+            can_approve: cell_flag(rows, i, 5),
+            libation_access: cell_text(rows, i, 6),
+            share_progress: cell_flag(rows, i, 7),
+            announce_finishes: cell_flag(rows, i, 8),
+            notify_finishes: cell_flag(rows, i, 9),
+            created_at: cell_text(rows, i, 10),
+            allowed_book_ids: allowed,
+            id: move id,
+        })
+    }
+    users
+}
+
+priv fn avatar_names() -> Map<str, str> needs { Store } fails { StoreError } {
+    let rows = Store.rows("SELECT payload FROM documents WHERE name = 'users-avatars'", [])?
+    if rows.is_empty() { return Map.new() }
+    try { std.json.decode<Map<str, str>>(cell_text(rows, 0, 0))? } catch { std.json.Bad { .. } => Map.new() }
+}
+
+/// An account with its effective permissions: an owner always has every one of them.
+pub fn User.public(u: User, created_at: str) -> UserPublic {
+    UserPublic {
+        id: u.id.clone(),
+        username: u.username.clone(),
+        is_admin: u.is_admin || u.is_owner,
+        is_owner: u.is_owner,
+        can_approve_libation_requests: u.is_owner || (u.is_admin && u.can_approve),
+        allowed_book_ids: u.allowed_book_ids.clone(),
+        libation_access: if u.is_owner { "direct" } else { u.libation_access.clone() },
+        share_progress: u.share_progress,
+        announce_finishes: u.announce_finishes,
+        notify_finishes: u.notify_finishes,
+        avatar: u.avatar.clone(),
+        created_at: created_at.clone(),
+    }
+}
+
+/// `Authorization: Bearer`, or `.None`.
+priv fn bearer(req: Req) -> Option<str> {
+    let .Some(value) = req.header("authorization") else { return .None }
+    if !value.starts_with("Bearer ") { return .None }
+    let token = value[7..].trim()
+    if token.len() == 0 { .None } else { .Some(token.clone()) }
+}
+
+priv fn cookie_token(req: Req) -> Option<str> {
+    let .Some(value) = req.header("cookie") else { return .None }
+    for part in value.split(";") {
+        let pair = part.trim()
+        if pair.starts_with("${COOKIE}=") && pair.len() > COOKIE.len() + 1 { return .Some(pair[COOKIE.len() + 1..].clone()) }
+    }
+    .None
+}
+
+/// Whether the page that sent this request is one the cookie may be trusted from.
+priv fn cookie_origin_allowed(req: Req) -> bool needs { Accounts } {
+    let .Some(source) = (if req.header("origin") is .Some(o) { Option<str>.Some(o.clone()) } else { req.header("referer") }) else { return false }
+    let origin = std.text.ascii_lower_str(source)
+    while origin.ends_with("/") { origin = origin[..origin.len() - 1].clone() }
+    if origin == "null" { return false }
+    if Accounts.origin_allowed(origin) { return true }
+    let from = (std.text.find(origin, "://") ?? origin.len())
+    if from == origin.len() { return false }
+    let authority = origin[from + 3..].clone()
+    let end = std.text.find_byte_in(authority, 0, authority.len(), '/')
+    let host = req.header("host") ?? ""
+    std.text.ascii_lower_str(host).trim() == authority[..end]
+}
+
+priv const APP_ORIGINS: [str; 3] = ["capacitor://localhost", "https://localhost", "http://127.0.0.1:49201"]
+
+/// The session token a request presents. The apps sign in with bearer tokens, so a cookie from
+/// one of their origins is not theirs and is ignored.
+priv fn request_token(req: Req) -> Option<str> needs { Accounts } {
+    if bearer(req) is .Some(token) { return .Some(token.clone()) }
+    if req.header("origin") is .Some(origin) {
+        let o = std.text.ascii_lower_str(origin)
+        for app in APP_ORIGINS { if o == app && !cookie_origin_allowed(req) { return .None } }
+    }
+    cookie_token(req)
+}
+
+/// The account behind a stored session, unless it expired.
+priv fn session_user(id: str) -> Option<User> needs { Store, Accounts, std.sys.Clock } fails { StoreError } {
+    // Read before the queries, so a change while they run is noticed next time.
+    let stamp = Store.account_changes()
+    if Accounts.known(id, stamp) is .Some(k) { if unix_now() <= k.1 + SESSION_SECONDS { return .Some(k.0.clone()) } }
+    let rows = Store.rows("SELECT user_id, created_at FROM sessions WHERE token = ?1", [text(id)])?
+    if rows.is_empty() { return .None }
+    let created = cell_number(rows, 0, 1).to_u64()
+    if unix_now() > created + SESSION_SECONDS {
+        let _ = Store.write([Statement { text: "DELETE FROM sessions WHERE token = ?1", values: [text(id)] }])?
+        return .None
+    }
+    let users = users_where("WHERE id = ?1", [text(cell_text(rows, 0, 0))])?
+    if users.get_view(0) is .Some(u) { Accounts.remember(id, stamp, u, created) }
+    users.get_cloned(0)
+}
+
+/// Who is asking, or why the request stops here.
+pub fn authenticate(req: Req) -> Caller needs { Store, Accounts, std.sys.Clock } fails { Refused, StoreError } {
+    let safe = req.head.method == http.Method.Get || req.head.method == http.Method.Head || req.head.method == http.Method.Options
+    if !safe && bearer(req) is .None && cookie_token(req) is .Some(_) && !cookie_origin_allowed(req) {
+        fail Refused { status: 403, message: "Cookie-authenticated changes must come from this server's web app. API clients should use Authorization: Bearer." }
+    }
+    if request_token(req) is .Some(token) {
+        let id = session_id(token)
+        let .Some(user) = session_user(id)? else { fail Refused { status: 401, message: "Session is invalid or expired." } }
+        return Caller { user, session: id, media: media_token(token) }
+    }
+    if safe && media_token_route(req.path()) {
+        if req.query_value("token") is .Some(token) {
+            let rows = Store.rows("SELECT token FROM sessions WHERE media_token = ?1", [text(media_lookup_key(token))])?
+            if !rows.is_empty() {
+                let id = cell_text(rows, 0, 0)
+                if session_user(id)? is .Some(user) { return Caller { user: user.clone(), session: id, media: token.clone() } }
+            }
+            fail Refused { status: 401, message: "Session is invalid or expired." }
+        }
+    }
+    fail Refused { status: 401, message: "Missing authentication token." }
+}
+
+/// The routes that take a media token in the query, for players that cannot send headers.
+pub fn media_token_route(path: str) -> bool {
+    let s: Vec<str> = []
+    for part in path.split("/") { if part.len() > 0 || s.len() > 0 { s.push(part.clone()) } }
+    while s.len() > 0 && s[s.len() - 1] == "" { s.truncate(s.len() - 1) }
+    let n = s.len()
+    if n >= 2 && s[0] == "api" && s[1] == "opds" { return n == 2 || (n == 3 && s[2] == "books") }
+    if n == 4 && s[0] == "api" && s[1] == "libation" && s[2] == "covers" { return true }
+    if n >= 5 && s[0] == "abs" && s[1] == "api" && s[2] == "books" {
+        return (n == 5 && s[4] == "cover") || (n == 7 && s[4] == "tracks" && (s[6] == "stream" || s[6] == "packet-stream"))
+    }
+    if n < 4 || s[0] != "api" || s[1] != "books" { return false }
+    if n == 4 { return s[3] == "cover" || s[3] == "readalong" || s[3] == "sync" || s[3] == "download" || s[3] == "readalong.epub" }
+    if s[3] == "companions" { return n == 5 || (n >= 7 && s[5] == "entries") }
+    n == 6 && s[3] == "tracks" && (s[5] == "stream" || s[5] == "packet-stream")
+}
+
+@derive(std.Json)
+priv struct Credentials {
+    @std.Json(rename_all: "camelCase") username: str
+    password: str
+    @std.Json(default: true) setup_token: Option<str>
+}
+
+priv fn read_credentials(req: Req) -> Credentials fails { Refused } {
+    if !req.is_json() { fail stop_with(415, NOT_JSON) }
+    let body = std.text.from_utf8_lossy(req.body())
+    try { std.json.decode<Credentials>(body)? } catch { std.json.Bad { .. } => {
+        // Well-formed JSON of the wrong shape is 422; anything else is 400.
+        let status: u16 = if (try std.json.format_pretty(body)).is_ok() { 422 } else { 400 }
+        fail Refused { status, message: "The request body does not fit this route." }
+    } }
+}
+
+priv fn cookie_line(token: str, age: u64) -> str needs { Accounts } {
+    let secure = if Accounts.secure_cookies() { "; Secure" } else { "" }
+    "set-cookie: ${COOKIE}=$token; Path=/; Max-Age=$age$secure; HttpOnly; SameSite=Lax\r\n"
+}
+
+/// Opens a session, first dropping expired ones and the oldest past each limit. `user` is the account as it was when its
+/// password was checked: if that has been changed since, or the account is gone, there is no session to be had.
+priv fn open_session(user: User) -> str needs { Store, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    let user_id = user.id.clone()
+    let token = new_session_token()?
+    let now = unix_now()
+    // All four statements see the same account. If its password changed, no pruning may count as a successful login.
+    let current = "EXISTS (SELECT 1 FROM users WHERE id = ?1 AND password_hash = ?2)"
+    let added = Store.write([
+        Statement { text: "DELETE FROM sessions WHERE created_at < ?3 AND $current", values: [text(user_id), text(user.password_hash), number((now - SESSION_SECONDS).to_i64())] },
+        Statement {
+            text: "DELETE FROM sessions WHERE user_id = ?1 AND $current AND token NOT IN (SELECT token FROM sessions WHERE user_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT ?3)",
+            values: [text(user_id), text(user.password_hash), number((MAX_SESSIONS_PER_USER - 1).to_i64())],
+        },
+        Statement {
+            text: "DELETE FROM sessions WHERE $current AND token NOT IN (SELECT token FROM sessions ORDER BY created_at DESC, rowid DESC LIMIT ?3)",
+            values: [text(user_id), text(user.password_hash), number((MAX_SESSIONS - 1).to_i64())],
+        },
+        Statement {
+            text: "INSERT INTO sessions (token, user_id, created_at, media_token) SELECT ?3, ?1, ?4, ?5 WHERE $current",
+            values: [text(user_id), text(user.password_hash), text(session_id(token)), number(now.to_i64()), text(media_lookup_key(media_token(token)))],
+        },
+    ])?
+    if added == 0 { fail stop_with(401, BAD_LOGIN) }
+    token
+}
+
+@derive(std.Json)
+priv struct LoginBody {
+    @std.Json(rename_all: "camelCase") token: str
+    media_token: str
+    user: UserPublic
+}
+
+priv fn login_answer(req: Req, user: User) -> Answer needs { Store, Accounts, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    let token = open_session(user)?
+    let lines = cookie_line(token, SESSION_SECONDS)
+    lines.push("content-type: application/json\r\ncache-control: no-store\r\npragma: no-cache\r\n")
+    let body = std.json.encode(LoginBody { media_token: media_token(token), user: user.public(user.created_at), token: token.clone() })
+    answer(200, lines, body, req)
+}
+
+priv const PASSWORDS_BUSY: str = "Password workers are busy. Try again shortly."
+/// Checks a password. Each check takes 19 MB and a processor, so only a few run at once and a few more wait.
+pub fn password_fits(given: str, hash: str) -> bool needs { Accounts } fails { Refused } {
+    if !Accounts.begin_password() { fail stop_with(429, PASSWORDS_BUSY) }
+    defer Accounts.end_password()
+    verify_password(given, hash)
+}
+/// The same for making one.
+pub fn new_hash(given: str) -> str needs { Accounts, std.sys.Random } fails { Refused, std.os.Errno, std.crypto.Argon2Error } {
+    if !Accounts.begin_password() { fail stop_with(429, PASSWORDS_BUSY) }
+    defer Accounts.end_password()
+    hash_password(given)?
+}
+
+/// The account a name and password open. Every way of signing in goes through here.
+pub fn sign_in(req: Req) -> User needs { Store, Accounts, std.sys.Clock } fails { Refused, StoreError } {
+    let given = read_credentials(req)?
+    let name = given.username.trim().clone()
+    let keys = ThrottleKeys.new(req.client(), name)
+    let charge = match Accounts.charge(keys, unix_now()) {
+        .Charged(c) => c,
+        .Refused(why) => fail Refused { status: 429, message: why.clone() },
+    }
+    // An oversized guess is checked, bounded, against nothing, so it costs the same time.
+    if password_problem(given.password) is .Some(_) && given.password.len() > MAX_PASSWORD_CHARS * 4 {
+        let _ = password_fits("oversized", Accounts.dummy_hash())?
+        fail Refused { status: 401, message: BAD_LOGIN }
+    }
+    let users = users_where("WHERE username = ?1 COLLATE NOCASE", [text(name)])?
+    let .Some(user) = users.get_cloned(0) else {
+        let _ = password_fits(given.password, Accounts.dummy_hash())?
+        fail Refused { status: 401, message: BAD_LOGIN }
+    }
+    if !password_fits(given.password, user.password_hash)? { fail Refused { status: 401, message: BAD_LOGIN } }
+    Accounts.settle(keys, charge)
+    user
+}
+
+pub fn login(req: Req) -> Answer needs { Store, Accounts, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } { login_answer(req, sign_in(req)?)? }
+
+pub fn setup(req: Req) -> Answer needs { Store, Accounts, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno, std.crypto.Argon2Error } {
+    if !Accounts.allows_remote_setup() && (!is_loopback(req.client()) || !req.names_this_machine()) {
+        fail Refused { status: 403, message: "First-run setup must be completed from the server itself in local mode." }
+    }
+    let given = read_credentials(req)?
+    if Accounts.wants_setup_token() && !Accounts.setup_token_matches(given.setup_token ?? "", unix_now()) {
+        fail Refused { status: 403, message: "The setup token is invalid or expired. Restart the server to generate a new token." }
+    }
+    if has_users()? { fail Refused { status: 400, message: "Setup has already been completed. Sign in instead." } }
+    let name = given.username.trim().clone()
+    if username_problem(name) is .Some(why) { fail Refused { status: 400, message: why.clone() } }
+    if password_problem(given.password) is .Some(why) { fail Refused { status: 400, message: why.clone() } }
+    let now = "${unix_now()}"
+    let id = stable_id("user:$name:$now")
+    let added = Store.write([Statement {
+        text: "INSERT INTO users (id, username, password_hash, is_admin, is_owner, can_approve_libation_requests, libation_access, share_progress, announce_finishes, notify_finishes, created_at, restricted) SELECT ?1, ?2, ?3, 1, 1, 1, 'direct', 1, 1, 1, ?4, 0 WHERE NOT EXISTS (SELECT 1 FROM users)",
+        values: [text(id), text(name), text(new_hash(given.password)?), text(now)],
+    }])?
+    if added == 0 { fail Refused { status: 409, message: "Setup was completed by another request. Sign in instead." } }
+    Accounts.setup_done()
+    let users = users_where("WHERE id = ?1", [text(id)])?
+    login_answer(req, users[0])?
+}
+
+priv fn has_users() -> bool needs { Store } fails { StoreError } { !Store.rows("SELECT 1 FROM users LIMIT 1", [])?.is_empty() }
+
+@derive(std.Json)
+priv struct StatusBody {
+    @std.Json(rename_all: "camelCase") setup_required: bool
+    setup_token_required: bool
+    setup_local_only: bool
+    user: Option<UserPublic>
+    media_token: Option<str>
+}
+
+pub fn auth_status(req: Req) -> Answer needs { Store, Accounts, std.sys.Clock } fails { StoreError } {
+    let empty = !has_users()?
+    let user: Option<UserPublic> = .None
+    let media: Option<str> = .None
+    if request_token(req) is .Some(token) {
+        if session_user(session_id(token))? is .Some(found) {
+            user = .Some(found.public(""))
+            media = .Some(media_token(token))
+        }
+    }
+    let body = StatusBody {
+        setup_required: empty,
+        setup_token_required: empty && Accounts.wants_setup_token(),
+        setup_local_only: empty && !is_loopback(req.client()) && !Accounts.allows_remote_setup(),
+        user,
+        media_token: media,
+    }
+    answer(200, "content-type: application/json\r\ncache-control: no-store\r\n", std.json.encode(body), req)
+}
+
+pub fn logout(req: Req) -> Answer needs { Store, Accounts } fails { StoreError } {
+    if request_token(req) is .Some(token) {
+        let _ = Store.write([Statement { text: "DELETE FROM sessions WHERE token = ?1", values: [text(session_id(token))] }])?
+    }
+    answer(200, "${cookie_line("", 0)}content-type: application/json\r\n", "{\"ok\":true}", req)
+}

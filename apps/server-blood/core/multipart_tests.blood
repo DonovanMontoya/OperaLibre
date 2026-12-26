@@ -1,0 +1,18 @@
+namespace operalibre
+
+priv const FORM: str = "--XX\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nhi\r\n--XX\r\ncontent-disposition: form-data; name=\"file\"; filename=\"a b.png\"\r\nContent-Type: image/png\r\n\r\n\r\n--X\r\n--XX--\r\n"
+
+test "a form is split at its boundary only" {
+    assert (form_boundary("multipart/form-data; boundary=XX") ?? "") == "XX"
+    assert (form_boundary("Multipart/Form-Data; charset=x; Boundary=\"a b\"") ?? "") == "a b"
+    assert form_boundary("application/json") is .None && form_boundary("multipart/form-data") is .None
+    let .Some(parts) = form_parts(FORM, "XX") else { fail std.NotFound {} }
+    assert parts.len() == 2
+    assert parts[0].name == "note" && parts[0].file_name is .None && FORM[parts[0].at..parts[0].at + parts[0].len] == "hi"
+    assert parts[1].name == "file" && (parts[1].file_name ?? "") == "a b.png"
+    assert FORM[parts[1].at..parts[1].at + parts[1].len] == "\r\n--X"
+}
+
+test "a form cut anywhere is refused" {
+    for end in 0..FORM.len() - 4 { assert form_parts(FORM[..end].clone(), "XX") is .None }
+}

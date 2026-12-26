@@ -1,0 +1,8 @@
+/// A test tool: puts what the reference saw and answered (see tools/ort_tap.c) beside what this recogniser makes of it.
+Package {
+    name: "judge"
+    version: "0.1.0"
+    entry: "judge.main"
+    ffi: Ffi {}
+    deps: [Dep { name: "recognizer", allow_ffi: true, source: .Path { path: "../recognizer" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+}

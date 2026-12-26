@@ -1,0 +1,2 @@
+/// Makes the program smaller while it is built. `tools/cc.sh` says when it runs.
+Package { name: "slim", version: "0.1.0", entry: "slim.main" }

@@ -1,0 +1,147 @@
+namespace slim
+
+priv fn joined(lines: Vec<str>) -> str { let out = ""; for i in 0..lines.len() { if i > 0 { out.push("\n") }; out.push(lines[i]) }; out }
+
+/// A function of these lines, and what is told of others before it.
+priv fn program(body: Vec<str>) -> str {
+    "declare fastcc i32 @look(ptr nocapture readonly, i32)\ndeclare fastcc i32 @take(ptr, i32)\n\ndefine i32 @f(ptr %arg_0, ptr %arg_1) {\nstart:\n${joined(body)}\n}\n"
+}
+priv const HEAD: str = "  %s = alloca { ptr, i32, i64, i64 }, align 8"
+
+test "a form fits only to the letter, and a hole holds one thing" {
+    let f = Found.new()
+    assert fits("  store i64 5, ptr %x, align 8", "  store i64 ~v, ptr ~p, align 8", mut f)
+    assert f.of('v') == "5" && f.of('p') == "%x"
+    assert !fits("  store i64 6, ptr %x, align 8", "  store i64 ~v, ptr ~p, align 8", mut f)
+    let g = Found.new()
+    assert fits("add %x, %x", "add ~a, ~a", mut g)
+    let h = Found.new()
+    assert !fits("add %x, %y", "add ~a, ~a", mut h)
+    let i = Found.new()
+    assert !fits("add , 1", "add ~a, 1", mut i)
+    let j = Found.new()
+    assert !fits("add 1, 1 more", "add ~a, 1", mut j)
+}
+
+test "lines are read for their names and arguments" {
+    assert names_in("  %a.b = add i32 %c_1, %a.b, !dbg !3") == ["%a.b", "%c_1", "%a.b"]
+    let line = "  %r = call fastcc { i32, i32 } @\"blood$$x\"(ptr nonnull %a, { i32, i32 } { i32 1, i32 2 }, i64 ptrtoint (ptr @b to i64)) #3"
+    let .Some(c) = called(line) else { assert false; return }
+    assert c.0 == "@\"blood$$x\""
+    assert arguments(line, c.1) is .Some(all) && all == ["ptr nonnull %a", "{ i32, i32 } { i32 1, i32 2 }", "i64 ptrtoint (ptr @b to i64)"]
+    assert arguments("f(a, b", 2) is .None
+    assert called("  %x = load ptr, ptr @table, align 4") is .None
+    assert bare("  ret void, !dbg !4") == "  ret void"
+    assert is_number("-12") && is_number("0") && !is_number("-") && !is_number("") && !is_number("%n")
+}
+
+test "what frees a text stays a function, and the library is no longer forced in" {
+    assert kept("define internal void @__blood_drop_t_Str_1(ptr %p) alwaysinline nounwind {") == "define internal void @__blood_drop_t_Str_1(ptr %p) noinline nounwind {"
+    assert kept("define fastcc i1 @\"blood$$std.text.starts\"(ptr %p) alwaysinline nounwind {") == "define fastcc i1 @\"blood$$std.text.starts\"(ptr %p) nounwind {"
+    assert kept("define fastcc i1 @\"blood$$app_app.mine\"(ptr %p) alwaysinline nounwind {") == "define fastcc i1 @\"blood$$app_app.mine\"(ptr %p) alwaysinline nounwind {"
+}
+
+/// The adding of a fixed text as `PUSH` says it, number `n`, by the function `slow`.
+priv fn push_of(n: str, slow: str) -> str {
+    joined([x.replace("?", "").replace("#", WORD).replace("~n", n).replace("~p", "%arg_0").replace("~l", "3").replace("~t", "@.words").replace("~s", "77").replace("~f", slow).replace("~a", "1$n").replace("~b", "2$n").replace("~c", "3$n").replace("~d", "4$n") for x in PUSH])
+}
+
+test "adding a fixed text becomes a call" {
+    let (out, count) = before(program([push_of("7", "@grow"), push_of("8", "@grow"), "  ret i32 0"]))
+    assert count == 2
+    assert out.contains("  call fastcc void @slim.push(ptr %arg_0, ptr @.words, i64 3, i64 ptrtoint (ptr inttoptr (i32 77 to ptr) to i64))\n  br label %sp_done_7\nsp_done_7:\n  call fastcc")
+    assert out.split("define linkonce_odr hidden fastcc void @slim.push(").len() == 2
+    assert out.contains("@grow(i64 %pi, i64 %ti, i64 %n, i64 %site)") && !out.contains("~") && !out.contains("%sp_ng_")
+}
+
+test "an adding that is written another way is left alone" {
+    let whole = push_of("7", "@grow")
+    for other in [
+        whole.replace("icmp sgt", "icmp sge"),
+        whole.replace("add nuw i64 %sp_n_7, 3", "add nuw i64 %sp_n_7, 4"),
+        "$whole\n  %n = phi i64 [ 1, %sp_fast_7 ], [ 2, %sp_slow_7 ]",
+        whole[..whole.len() - 12].clone(),
+    ] {
+        let text = program([other.clone(), "  ret i32 0"])
+        let (out, count) = before(text)
+        assert count == 0 && out == text
+    }
+    // One program has one way of growing.
+    let (out, count) = before(program([push_of("7", "@grow"), push_of("8", "@other"), "  ret i32 0"]))
+    assert count == 1 && out.contains("@other(")
+}
+
+priv const STORES: [str; 7] = [
+    "  store ptr @.words, ptr %s, align 8",
+    "  %h = getelementptr inbounds i8, ptr %s, i32 4",
+    "  store i32 0, ptr %h, align 4",
+    "  %n = getelementptr inbounds i8, ptr %s, i32 8",
+    "  store <2 x i64> <i64 3, i64 0>, ptr %n, align 8",
+    "  %r = call fastcc i32 @look(ptr nonnull %s, i32 1)",
+    "  ret i32 %r",
+]
+
+test "words that are only read become fixed data" {
+    let (out, words, _) = after(program([HEAD.clone(), "  call void @llvm.lifetime.start.p0(i64 24, ptr nonnull %s)", joined([x.clone() for x in STORES])]))
+    assert words == 1
+    assert out.contains("start:\n  %r = call fastcc i32 @look(ptr nonnull @\"slim..words.0.3.0\", i32 1)\n  ret i32 %r\n}")
+    assert out.contains("@\"slim..words.0.3.0\" = linkonce_odr hidden unnamed_addr constant { ptr, i32, i64, i64 } { ptr @.words, i32 0, i64 3, i64 0 }, align 8")
+    // What clears the end of a text at once says the same.
+    let (cleared, one, _) = after(program([HEAD.clone(), STORES[0].clone(), STORES[1].clone(), "  call void @llvm.memset.p0.i64(ptr noundef nonnull align 4 dereferenceable(20) %h, i8 0, i64 20, i1 false)", STORES[5].clone(), STORES[6].clone()]))
+    assert one == 1 && cleared.contains("{ ptr @.words, i32 0, i64 0, i64 0 }")
+}
+
+test "words that may change stay where they are" {
+    let all = [x.clone() for x in STORES]
+    let cases: Vec<Vec<str>> = [
+        // Handed to one that may write, or handed twice of which once to be written.
+        [x.replace("@look(", "@take(") for x in all],
+        [x.replace("@look(ptr nonnull %s, i32 1)", "@unknown(ptr nonnull %s)") for x in all],
+        // Not known, not all there, or put there twice.
+        [x.replace("ptr @.words, ptr %s", "ptr %arg_1, ptr %s") for x in all],
+        [x.replace("<i64 3, i64 0>", "<i64 3, i64 %k>") for x in all],
+        [all[0].clone(), all[3].clone(), all[4].clone(), all[5].clone(), all[6].clone()],
+        [all[0].clone(), all[1].clone(), all[2].clone(), all[2].clone(), all[3].clone(), all[4].clone(), all[5].clone(), all[6].clone()],
+        // Used in a way that is not looked at.
+        [all[0].clone(), all[1].clone(), all[2].clone(), all[3].clone(), all[4].clone(), "  %x = load i64, ptr %n, align 8", all[5].clone(), all[6].clone()],
+        [all[0].clone(), all[1].clone(), all[2].clone(), all[3].clone(), all[4].clone(), all[5].clone(), "  store ptr %s, ptr %arg_1, align 4", all[6].clone()],
+    ]
+    for body in cases {
+        let text = program([HEAD.clone(), joined(body)])
+        let (out, words, _) = after(text)
+        assert words == 0 && out == text
+    }
+}
+
+priv fn freeing(room: str, check: str, then: str, extra: str) -> str {
+    program(["  %rp = getelementptr inbounds i8, ptr %arg_0, i32 $room", "  %v = load i64, ptr %rp, align 8", "  %c = $check", "  br i1 %c, $then", "", "free:                       ; preds = %start", "  call void @__blood_drop_t_Str_9(ptr nonnull %arg_0)", "  br label %done", "", "done:                       ; preds = %free, %start", "$extra  ret i32 0"])
+}
+
+test "the check before a text is freed goes, as freeing checks the same" {
+    for x in [freeing("16", "icmp slt i64 %v, 1", "label %done, label %free", ""), freeing("16", "icmp sgt i64 %v, 0", "label %free, label %done", "")] {
+        let (out, _, checks) = after(x)
+        assert checks == 1 && out.contains("  br label %free\n") && !out.contains("br i1")
+    }
+}
+
+test "any other check stays" {
+    for x in [
+        freeing("8", "icmp slt i64 %v, 1", "label %done, label %free", ""),
+        freeing("16", "icmp slt i64 %v, 2", "label %done, label %free", ""),
+        freeing("16", "icmp slt i64 %v, 1", "label %free, label %done", ""),
+        freeing("16", "icmp slt i64 %v, 1", "label %done, label %free", "  %y = phi i32 [ 0, %free ], [ 1, %start ]\n"),
+        freeing("16", "icmp slt i64 %v, 1", "label %done, label %free", "").replace("drop_t_Str", "drop_t_Book"),
+    ] {
+        let (out, _, checks) = after(x)
+        assert checks == 0 && out == x
+    }
+}
+
+test "a room is found from the start of what holds it, or from what was just put there" {
+    let within = program(["  %p = getelementptr inbounds i8, ptr %arg_0, i32 24", "  %rp = getelementptr inbounds nuw i8, ptr %arg_0, i32 40", "  %v = load i64, ptr %rp, align 8", "  %c = icmp slt i64 %v, 1", "  br i1 %c, label %done, label %free", "", "free:", "  call void @__blood_drop_t_Str_9(ptr nonnull %p)", "  br label %done", "", "done:", "  ret i32 0"])
+    assert after(within).2 == 1
+    assert after(within.replace("i32 40", "i32 32")).2 == 0
+    let put = within.replace("%v = load i64, ptr %rp, align 8", "%v = call i64 @room()\n  store i64 %v, ptr %rp, align 8")
+    assert after(put).2 == 1
+    assert after(put.replace("store i64 %v,", "store i64 %w,")).2 == 0
+}

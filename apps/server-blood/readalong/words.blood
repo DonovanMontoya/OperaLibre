@@ -1,0 +1,242 @@
+/// Words, runs of words, and which runs the narration and the book have in common.
+namespace readalong
+
+/// This many words in a row say where in the book a narrator is.
+pub const ANCHOR: u64 = 5
+/// "None", where a list or map holds places.
+pub const NOWHERE: u64 = 18446744073709551615
+
+@derive(Eq)
+pub struct HeardWord { pub text: str, pub from: f64, pub to: f64 }
+
+/// A word of the book. Places count UTF-16 units, as the aligner and the readers do.
+pub struct BookWord { pub text: str, pub from: u64, pub to: u64, pub ends_sentence: bool }
+
+pub fn units_of(c: u32) -> u64 { if c < 65536 { 1 } else { 2 } }
+
+@overflow(wrap)
+pub fn units(s: str) -> u64 {
+    let b: [u8] = s
+    let (n, at) = (0u64, 0u64)
+    while at + 32 <= b.len { n += units_in(b, at); at += 32 }
+    while at < b.len { n += units_begun(b[at]); at += 1 }
+    n
+}
+
+/// How many units the character that begins with this byte has, or 0 when it only goes on from another.
+@inline(always)
+priv fn units_begun(b: u8) -> u64 { if b >= 240 { 2 } else if b & 192 == 128 { 0 } else { 1 } }
+
+/// The units of the characters that begin in the 32 bytes from `at`.
+@inline(always) @overflow(wrap)
+priv fn units_in(b: [u8], at: u64) -> u64 {
+    let x = std.simd.u8x32.load(b, at)
+    let on = (x & std.simd.u8x32.splat(192)) == std.simd.u8x32.splat(128)
+    let long = x >= std.simd.u8x32.splat(240)
+    (32 - on.bitmask().popcount() + long.bitmask().popcount()).to_u64()
+}
+
+/// The first character that begins at or after unit `at`: its byte and its unit. The end when there is none.
+@overflow(wrap)
+priv fn place_of_unit(text: str, at: u64) -> (u64, u64) {
+    let b: [u8] = text
+    let (byte, unit) = (0u64, 0u64)
+    // Whole blocks first, while the place is certain to lie beyond them.
+    while byte + 32 <= b.len && unit + 64 < at { unit += units_in(b, byte); byte += 32 }
+    // A block can end inside a character; that one is counted already.
+    while byte < b.len && b[byte] & 192 == 128 { byte += 1 }
+    while byte < b.len && unit < at {
+        unit += units_begun(b[byte])
+        byte += 1
+        while byte < b.len && b[byte] & 192 == 128 { byte += 1 }
+    }
+    (byte, unit)
+}
+
+/// Letters and digits only, in lowercase.
+pub fn bare_word(s: str) -> str {
+    // Most words are plain already, or are once the marks around them are gone.
+    let b: [u8] = s
+    let (from, to) = (0u64, b.len)
+    while from < to && b[from] < 128 && LETTERS[b[from].to_u64()] <= ENDER { from += 1 }
+    while to > from && b[to - 1] < 128 && LETTERS[b[to - 1].to_u64()] <= ENDER { to -= 1 }
+    if for i in from..to { if b[i] >= 128 || LETTERS[b[i].to_u64()] != b[i] || b[i] <= ENDER { break false } } else { true } { return s[from..to].clone() }
+    let out = std.bytes.Bytes.with_capacity(s.len() + 2)
+    push_bare(mut out, s)
+    std.text.from_utf8_lossy(out)
+}
+
+/// ” ’ " ' ) ] » 」 』
+priv fn closes(c: u32) -> bool { c == 8221 || c == 8217 || c == '"' || c == 39 || c == ')' || c == ']' || c == 187 || c == 12301 || c == 12303 }
+
+/// . ! ? … 。 ！ ？
+priv fn ends(c: u32) -> bool { c == '.' || c == '!' || c == '?' || c == 8230 || c == 12290 || c == 65281 || c == 65311 }
+
+/// The words of `text` from unit `start`, over at most `most` units. A word the end cuts is left out.
+pub fn book_words(text: str, start: u64, most: u64) -> Vec<BookWord> {
+    let limit = if most > NOWHERE - start { NOWHERE } else { start + most }
+    let out: Vec<BookWord> = []
+    let (at, unit) = (0u64, 0u64)
+    let (began, began_unit, inside) = (0u64, 0u64, false)
+    let last: std.text.Char = std.text.Char(0)
+    for c in std.text.chars(text) {
+        if unit >= limit { inside = false; break }
+        if unit >= start {
+            if std.text.is_whitespace(std.text.Char(c)) {
+                if inside { keep_word(mut out, text[began..at].clone(), began_unit, unit, c == 10 || c == 13 || ends(last)) }
+                inside = false
+            } else {
+                if !inside { inside = true; began = at; began_unit = unit; last = std.text.Char(0) }
+                if !closes(c) { last = std.text.Char(c) }
+            }
+        }
+        at += library.char_len(c)
+        unit += units_of(c)
+    }
+    if inside { keep_word(mut out, text[began..at].clone(), began_unit, unit, true) }
+    out
+}
+
+priv fn keep_word(mut out: Vec<BookWord>, raw: str, from: u64, to: u64, ends_sentence: bool) {
+    let text = bare_word(raw)
+    if text.len() > 0 { out.push(BookWord { text, from, to, ends_sentence }) }
+}
+
+/// Where `s` begins and ends without the white space around it.
+priv fn inner(s: str) -> (u64, u64) {
+    let b: [u8] = s
+    let (from, to) = (0u64, b.len)
+    while from < to { let d = std.text.decode_char(s, from); if !std.text.is_whitespace(d.c) { break }; from += d.len }
+    while to > from {
+        let at = to - 1
+        while b[at] & 192 == 128 { at -= 1 }
+        if !std.text.is_whitespace(std.text.decode_char(s, at).c) { break }
+        to = at
+    }
+    (from, to)
+}
+
+/// Words apart from white space of any kind.
+pub fn spaced_words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let (at, began, inside) = (0u64, 0u64, false)
+    for c in std.text.chars(s) {
+        let blank = std.text.is_whitespace(std.text.Char(c))
+        if blank && inside { out.push(s[began..at].clone()); inside = false }
+        if !blank && !inside { began = at; inside = true }
+        at += library.char_len(c)
+    }
+    if inside { out.push(s[began..].clone()) }
+    out
+}
+
+priv fn has_words(s: str, most: u64) -> bool {
+    let (n, inside) = (0u64, false)
+    for c in std.text.chars(s) {
+        let blank = std.text.is_whitespace(std.text.Char(c))
+        if !blank && !inside { n += 1; if n == most { return true } }
+        inside = !blank
+    }
+    false
+}
+
+/// Numbers words and runs of words, so that two runs are the same when their numbers are.
+pub struct Runs { priv words: Map<str, u64>, priv pairs: Map<(u64, u64), u64>, priv next: u64 }
+
+pub fn Runs.new() -> Runs { Runs { words: Map.new(), pairs: Map.new(), next: 0 } }
+
+pub fn Runs.word(mut r: Runs, w: str) -> u64 {
+    if r.words.get_cloned(w) is .Some(n) { return n }
+    let n = r.next
+    r.words.insert(w.clone(), n)
+    r.next += 1
+    n
+}
+
+pub fn Runs.book(mut r: Runs, words: Vec<BookWord>) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(words.len())
+    for i in 0..words.len() { out.push(r.word(words[i].text)) }
+    out
+}
+
+pub fn Runs.heard(mut r: Runs, words: Vec<HeardWord>) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(words.len())
+    for i in 0..words.len() { out.push(r.word(words[i].text)) }
+    out
+}
+
+/// Each run in `a`, which is `shift` words long, with the run of `b` right after it.
+priv fn Runs.joined(mut r: Runs, a: Vec<u64>, b: Vec<u64>, shift: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if b.len() <= shift { return out }
+    for i in 0..b.len() - shift {
+        let k = (a[i], b[i + shift])
+        if r.pairs.get_cloned(k) is .Some(n) { out.push(n) } else { r.pairs.insert(k, r.next); out.push(r.next); r.next += 1 }
+    }
+    out
+}
+
+/// The runs of 3, 4, 5, 8 or 10 words that start at each word.
+pub fn Runs.of(mut r: Runs, w: Vec<u64>, n: u64) -> Vec<u64> {
+    let two = r.joined(w, w, 1)
+    if n == 3 { return r.joined(two, w, 2) }
+    let four = r.joined(two, two, 2)
+    if n == 4 { return four }
+    if n == 8 { return r.joined(four, four, 4) }
+    let five = r.joined(four, w, 4)
+    if n == 5 { five } else { r.joined(five, five, 5) }
+}
+
+/// Where each run is, or `NOWHERE` when it is in several places.
+pub fn places_of(runs: Vec<u64>) -> Map<u64, u64> {
+    let out: Map<u64, u64> = Map.new()
+    for i in 0..runs.len() { if out.contains(runs[i]) { out.insert(runs[i], NOWHERE) } else { out.insert(runs[i], i) } }
+    out
+}
+
+pub fn counts_of(runs: Vec<u64>) -> Map<u64, u64> {
+    let out: Map<u64, u64> = Map.new()
+    for i in 0..runs.len() { out.insert(runs[i], (out.get_cloned(runs[i]) ?? 0) + 1) }
+    out
+}
+
+/// The one place of a run, or `.None`.
+pub fn place_in(places: Map<u64, u64>, run: u64) -> Option<u64> {
+    let .Some(i) = places.get_cloned(run) else { return .None }
+    if i == NOWHERE { .None } else { .Some(i) }
+}
+
+/// The longest list of matches whose places in the book only go up.
+pub fn longest_rise(m: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    let tails: Vec<u64> = []
+    let before: Vec<u64> = Vec.with_capacity(m.len())
+    for i in 0..m.len() {
+        let (lo, hi) = (0u64, tails.len())
+        // Nearly every match comes after all before it.
+        if hi > 0 { if m[tails[hi - 1]].1 < m[i].1 { lo = hi } }
+        while lo < hi { let mid = (lo + hi) / 2; if m[tails[mid]].1 < m[i].1 { lo = mid + 1 } else { hi = mid } }
+        if lo == tails.len() { tails.push(i) } else { tails[lo] = i }
+        before.push(if lo > 0 { tails[lo - 1] } else { NOWHERE })
+    }
+    let out: Vec<(u64, u64)> = []
+    let at = if tails.len() > 0 { tails[tails.len() - 1] } else { NOWHERE }
+    while at != NOWHERE { out.push(m[at]); at = before[at] }
+    out.reverse()
+    out
+}
+
+/// The runs that what was heard and the book share, in the book's order: places in each.
+pub fn anchors(heard: Vec<HeardWord>, words: Vec<BookWord>) -> Vec<(u64, u64)> { both_of_words(heard, words).anchors() }
+
+pub fn clock_is_sound(w: HeardWord) -> bool { w.from >= 0.0 && w.to > w.from && w.to - w.from <= 2.0 }
+
+priv fn in_step(heard: Vec<HeardWord>, from: u64, to: u64) -> bool {
+    for i in from..to {
+        if !clock_is_sound(heard[i]) { return false }
+        if i > from && (heard[i].from < heard[i - 1].from || heard[i].to < heard[i - 1].to) { return false }
+    }
+    true
+}
+
+/// For each word of the book, the word heard for it, or `NOWHERE`. With `clocks`, only where the times make sense.
+pub fn spoken_words(heard: Vec<HeardWord>, words: Vec<BookWord>, clocks: bool) -> Vec<u64> { spoken_by(both_of_words(heard, words).sure(), heard, words.len(), clocks) }

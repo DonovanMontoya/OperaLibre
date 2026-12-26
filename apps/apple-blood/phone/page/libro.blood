@@ -1,0 +1,158 @@
+/// Libro.fm straight from the phone, without a server. The accounts lie in the keychain, in the entry and form of
+/// `LibroDevice.swift`. Their tokens never reach the page.
+namespace page
+
+/// The names of the keychain's entry.
+pub const VAULT_SERVICE: str = "com.operalibre.libro-device"
+pub const VAULT_ACCOUNT: str = "connection"
+pub const MOST_ANSWER: u64 = 8388608
+
+pub service Vault {
+    /// What the entry holds, nothing when there is none, or why it cannot be read now.
+    fn read() -> Result<Option<str>, str>;
+    fn write(text: str) -> bool;
+    fn remove() -> bool;
+    /// Asks Libro.fm. Answers the status and at most `MOST_ANSWER` bytes and one more.
+    fn talk(url: str, token: str, body: Option<str>) -> Result<(i64, Vec<u8>), str>;
+}
+
+priv struct Said { why: str }
+priv fn said(why: str) -> Said { Said { why: why.clone() } }
+
+@derive(std.Json)
+priv struct Account { @std.Json(default: true) email: str, @std.Json(default: true) token: str, @std.Json(default: true) nickname: str }
+priv fn broken() -> Said { said("The device operation could not finish. Check storage and retry.") }
+
+priv fn accounts() -> Vec<Account> needs { Vault } fails { Said } {
+    let t = match Vault.read() { .Ok(x) => x.clone(), .Err(_) => fail said("Unlock this device to read the Libro.fm connection.") }
+    let .Some(text) = t else { return [] }
+    let all: Option<Vec<Account>> = try std.json.decode<Vec<Account>>(text)
+    if all is .Some(a) { return a.clone() }
+    // From when there could only be one.
+    let one: Option<Account> = try std.json.decode<Account>(text)
+    if one is .Some(a) { return [a.clone()] }
+    fail said("Could not read the Libro.fm connections.")
+}
+priv fn keep_accounts(all: Vec<Account>) needs { Vault } fails { Said } { if !Vault.write(std.json.encode(all)) { fail said("Could not securely save the Libro.fm connection.") } }
+
+priv fn same_mail(a: str, b: str) -> bool { std.text.lower(a) == std.text.lower(b) }
+
+priv fn chosen(all: Vec<Account>, email: Option<str>) -> Option<Account> fails { Said } {
+    let .Some(e) = email else {
+        if all.len() > 1 { fail said("Choose a Libro.fm account.") }
+        return if all.len() == 0 { .None } else { .Some(all[0].clone()) }
+    }
+    for a in all { if same_mail(a.email, e) { return .Some(a.clone()) } }
+    .None
+}
+
+priv fn without(all: Vec<Account>, email: str) -> Vec<Account> { let out: Vec<Account> = []; for a in all { if !same_mail(a.email, email) { out.push(a.clone()) } }; out }
+
+/// One request to Libro.fm. It never follows a redirect, so the token stays with Libro.fm.
+priv fn libro_ask(path: str, token: str, body: Option<str>) -> str needs { Vault } fails { Said } {
+    match Vault.talk("https://libro.fm/$path", token, body) {
+        .Err(_) => fail broken(),
+        .Ok(x) => {
+            if x.0 == 404 && path.contains("packaged_m4b") { return "{\"unavailable\":true}" }
+            if x.0 == 401 || x.0 == 403 { fail said("Libro.fm could not authorize this request. Reconnect the device account.") }
+            if x.0 < 200 || x.0 >= 300 { fail said("Libro.fm returned HTTP ${x.0}. Try again later.") }
+            // Only an object goes to the page.
+            let text = std.text.from_utf8_lossy(x.1)
+            let v: Option<std.json.Value> = if x.1.len() > MOST_ANSWER { .None } else { try std.json.decode_value_bytes(text, 64) }
+            if v is .Some(.Object { .. }) { text } else { fail said("Unexpected Libro.fm response.") }
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct Granted { @std.Json(default: true) access_token: str }
+
+pub fn libro_call(a: Asked, media: str) -> Reply needs { Vault, boxes.Room, std.sys.Fs } { try { Reply.Done(libro_step(a, media)?) } catch { Said { why } => no(why) } }
+
+fn libro_step(a: Asked, media: str) -> str needs { Vault, boxes.Room, std.sys.Fs } fails { Said } {
+    let email = a.text("email")
+    match a.text("action") ?? "" {
+        "status" => {
+            let all = accounts()?
+            let rows = ""
+            for x in all { let j = sound.Json.new(); j.put("email", x.email); j.put("nickname", x.nickname); if rows.len() > 0 { rows.push(",") }; rows.push(j.done()) }
+            let j = sound.Json.new()
+            j.flag("connected", all.len() > 0)
+            j.raw("accounts", "[$rows]")
+            j.put("email", if all.len() == 0 { "" } else { all[0].email.clone() })
+            return j.done()
+        }
+        "rename" => {
+            let nick = (a.text("nickname") ?? "").trim()
+            let (count, odd) = (0u64, false)
+            for c in nick.chars() { count += 1; if c < 32 || (c >= 127 && c < 160) { odd = true } }
+            let .Some(e) = email else { fail said("Use a nickname of at most 80 characters without control characters.") }
+            if count > 80 || odd { fail said("Use a nickname of at most 80 characters without control characters.") }
+            let all = accounts()?
+            let found = false
+            for i in 0..all.len() { if same_mail(all[i].email, e) { all[i].nickname = nick.clone(); found = true } }
+            if !found { fail said("Libro.fm account not found.") }
+            keep_accounts(all)?
+            return "{}"
+        }
+        "disconnect" => {
+            let all = accounts()?
+            let one = chosen(all, email)?
+            let rest = if one is .Some(x) { without(all, x.email) } else { all.clone() }
+            if rest.len() > 0 { keep_accounts(rest)? } else if !Vault.remove() { fail said("Could not remove the connection.") }
+            return "{}"
+        }
+        "connect" => {
+            let mail = (email ?? "").trim()
+            let word = a.text("password") ?? ""
+            if mail.len() == 0 || mail.len() > 320 || word.len() == 0 || word.len() > 1024 { fail said("Enter your Libro.fm email and password.") }
+            let j = sound.Json.new()
+            j.put("grant_type", "password")
+            j.put("username", mail)
+            j.put("password", word)
+            let g = try { std.json.decode<Granted>(libro_ask("oauth/token", "", .Some(j.done()))?)? } catch { Said { why } => fail Said { why }, std.json.Bad { .. } => fail said("Libro.fm did not provide a token.") }
+            if g.access_token.len() == 0 || g.access_token.len() >= 16384 { fail said("Libro.fm did not provide a token.") }
+            let all = accounts()?
+            let old = chosen(all, .Some(mail.clone()))?
+            let next = without(all, mail)
+            next.push(Account { email: mail.clone(), token: g.access_token.clone(), nickname: if old is .Some(x) { x.nickname.clone() } else { "" } })
+            keep_accounts(next)?
+            let r = sound.Json.new()
+            r.flag("connected", true)
+            r.put("email", mail)
+            return r.done()
+        }
+        "extract" => return libro_unpack(a.text("folder") ?? "", media)?,
+        _ => {}
+    }
+    let one = chosen(accounts()?, email)?
+    let .Some(who) = one else { fail said("Connect the device account first.") }
+    if a.text("action") is .Some("page") {
+        let n = a.whole("page") ?? 0
+        if n < 1 || n > 200 { fail said("Invalid library page.") }
+        return libro_ask("api/v10/library?page=$n", who.token, .None)?
+    }
+    let isbn = a.text("isbn") ?? ""
+    let good = isbn.len() >= 10 && isbn.len() <= 13
+    for i in 0..isbn.len() { let b = isbn.byte(i); if !((b >= '0' && b <= '9') || b == 'X') { good = false } }
+    if !good { fail said("Invalid book identifier.") }
+    match a.text("action") ?? "" {
+        "m4b" => libro_ask("api/v10/audiobooks/$isbn/packaged_m4b", who.token, .None)?,
+        "manifest" => libro_ask("api/v10/download-manifest?isbn=$isbn", who.token, .None)?,
+        _ => fail said("Unsupported device operation."),
+    }
+}
+
+priv fn libro_unpack(folder: str, media: str) -> str needs { boxes.Room, std.sys.Fs } fails { Said } {
+    let good = folder.len() == 42 && folder.starts_with("libro-")
+    if good { for i in 6..42u64 { let b = folder.byte(i); if !((b >= 'a' && b <= 'f') || (b >= '0' && b <= '9') || b == '-') { good = false } } }
+    if !good { fail said("Invalid download folder.") }
+    let root = media.clone()
+    try { std.sys.Fs.make_dir_all("$root/$folder")?; root = std.sys.Fs.resolve(root)? } catch { std.sys.IoError { .. } => fail said("Could not create the extraction folder.") }
+    if !boxes.real_folder("$root/$folder") { fail said("Invalid download folder.") }
+    let r = try boxes.unpack_book("$root/$folder", boxes.MOST)
+    let .Ok(tracks) = r else { fail said(if r is .Err(e) { e.why.clone() } else { "" }) }
+    let rows = ""
+    for x in tracks { let j = sound.Json.new(); j.put("name", x.name); j.put("path", sound.file_address(x.path)); if rows.len() > 0 { rows.push(",") }; rows.push(j.done()) }
+    "{\"files\":[$rows]}"
+}

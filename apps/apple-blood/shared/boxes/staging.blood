@@ -1,0 +1,322 @@
+/// A gift while it arrives. Its bytes are appended to one file by whoever holds the lease; a record beside it lets the
+/// transfer go on after a restart. A lease is an open, locked file, so a killed app leaves none behind.
+namespace boxes
+
+pub const MOST_CHUNK: u64 = 65536
+priv const MOST_LEASES: u64 = 16
+priv const MOST_STATE: u64 = 16384
+priv const EXACT: f64 = 9007199254740991.0
+
+/// One lease. The page that took it is `owner`; another page, or the same one after a reload, cannot use it.
+pub struct Lease { pub token: str, owner: u64, id: str, lock: i32, file: i32, parent: str, most: u64, offset: u64, failed: bool, verified: bool }
+pub struct Acquired { pub lease: str, pub offset: u64, pub sha256: str }
+
+priv fn refuse() -> Bad { bad("refused") }
+
+priv fn shut(raw: i32) needs { std.sys.Fs } { std.sys.close_quiet(std.os.from_raw(raw)) }
+
+/// `gift-incoming` under its real name, made when it is missing.
+priv fn incoming(data: str) -> str needs { std.sys.Fs } fails { Bad } {
+    let root = try { std.sys.Fs.resolve(data)? } catch { std.sys.IoError { .. } => fail refuse() }
+    let p = "$root/gift-incoming"
+    if (try std.sys.Fs.lstat(p)) is .Err(_) { let _ = try std.sys.Fs.create_dir_mode(p, 448) }
+    if !real_folder(p) { fail refuse() }
+    p
+}
+
+/// A plain file nobody else has a second name for, no longer than `most`.
+priv fn regular(fd: std.os.Fd, most: u64, path: str) -> std.sys.Stat needs { std.sys.Fs, Links } fails { Bad } {
+    let st = try { std.sys.Fs.stat_fd(fd)? } catch { std.sys.IoError { .. } => fail refuse() }
+    let named = try { std.sys.Fs.lstat(path)? } catch { std.sys.IoError { .. } => fail refuse() }
+    if st.kind != std.sys.FileKind.File || st.len > most || named.inode != st.inode || named.dev != st.dev || Links.count(path) != 1 { fail refuse() }
+    st
+}
+
+/// How many names a file has.
+pub service Links { fn count(path: str) -> u64; }
+
+/// Opens and locks the lock file of a gift. With `wait` it waits for others, otherwise a held lock refuses.
+priv fn locked(path: str, most: u64, wait: bool) -> std.os.Fd from {} needs { std.sys.Fs, Links } fails { Bad } {
+    let fd = try { std.sys.Fs.open(path, .ReadWriteCreateNoFollow)? } catch { std.sys.IoError { .. } => fail refuse() }
+    let r = try lock_open(fd, path, most, wait)
+    if r is .Err(_) { std.sys.close_quiet(move fd); fail refuse() }
+    fd
+}
+
+priv fn lock_open(fd: std.os.Fd, path: str, most: u64, wait: bool) needs { std.sys.Fs, Links } fails { Bad } {
+    let _ = regular(fd, most, path)?
+    try { std.sys.Fs.lock(fd, if wait { .Exclusive } else { .ExclusiveNonBlocking })? } catch { std.sys.IoError { .. } => fail refuse() }
+}
+
+/// What is there already, and the word for the new lease.
+priv fn look(fd: std.os.Fd, path: str, parent: str, id: str, create: bool, most: u64) -> Acquired needs { std.sys.Fs, std.sys.Random, Links } fails { Bad } {
+    let st = regular(fd, most, path)?
+    if create && (st.len != 0 || !fresh(parent, id)) { fail refuse() }
+    let hash = hash_open(fd, st.len) ?? fail refuse()
+    let secret = try { std.sys.Random.bytes(32)? } catch { _ => fail refuse() }
+    Acquired { lease: std.enc.base64_str(secret, .UrlNoPad), offset: st.len, sha256: hash }
+}
+
+pub fn acquire(mut all: Vec<Lease>, data: str, owner: u64, id: str, create: bool, most: u64) -> Acquired needs { std.sys.Fs, std.sys.Random, Links } fails { Bad } {
+    if !id_fits(id) || most > MOST || all.len() >= MOST_LEASES { fail refuse() }
+    let parent = incoming(data)?
+    for l in all { if l.id == id && l.parent == parent { fail refuse() } }
+    let lock = locked("$parent/.staging-$id.lock", 0, false)?
+    let path = "$parent/$id.zip"
+    if create && !fresh(parent, id) { std.sys.close_quiet(move lock); fail refuse() }
+    if create { match (try std.sys.Fs.open(path, .ReadWriteCreateNew)) { .Ok(f) => std.sys.close_quiet(move f), .Err(_) => {} } }
+    let got = try std.sys.Fs.open(path, .ReadWriteNoFollow)
+    let .Ok(fd) = move got else { std.sys.close_quiet(move lock); fail refuse() }
+    let r = try look(fd, path, parent, id, create, most)
+    if r is .Ok(g) {
+        all.push(Lease { token: g.lease.clone(), owner, id: id.clone(), lock: std.os.into_raw(move lock), file: std.os.into_raw(move fd), parent, most, offset: g.offset, failed: false, verified: false })
+        return Acquired { lease: g.lease.clone(), offset: g.offset, sha256: g.sha256.clone() }
+    }
+    std.sys.close_quiet(move fd)
+    std.sys.close_quiet(move lock)
+    fail refuse()
+}
+
+priv fn held(all: Vec<Lease>, data: str, owner: u64, id: str, token: str) -> u64 needs { std.sys.Fs } fails { Bad } {
+    let parent = incoming(data)?
+    for i in 0..all.len() { let l = all[i]; if l.token == token && l.owner == owner && l.id == id && l.parent == parent { return i } }
+    fail refuse()
+}
+
+/// Whether the leased file is still the one under its name, as long as this lease made it.
+priv fn unchanged(fd: std.os.Fd, l: Lease) -> bool needs { std.sys.Fs, Links } {
+    let st: Option<std.sys.Stat> = try regular(fd, l.most, "${l.parent}/${l.id}.zip")
+    real_folder(l.parent) && st is .Some(s) && s.len == l.offset
+}
+
+pub fn append(mut all: Vec<Lease>, data: str, owner: u64, id: str, token: str, offset: u64, encoded: str) -> u64 needs { std.sys.Fs, Links } fails { Bad } {
+    let i = held(all, data, owner, id, token)?
+    let l = all[i].clone()
+    if l.failed || l.verified || offset != l.offset || encoded.len() == 0 || encoded.len() > 87384 { fail refuse() }
+    let bytes = try { std.enc.base64_decode_vec(encoded, .Standard)? } catch { std.Malformed { .. } => fail refuse() }
+    if bytes.len() == 0 || bytes.len() > MOST_CHUNK || bytes.len() > l.most - offset || std.enc.base64_str(bytes, .Standard) != encoded { fail refuse() }
+    let fd = std.os.from_raw(l.file)
+    let good = unchanged(fd, l) && ((try {
+        let at: u64 = 0
+        while at < bytes.len() { at += std.sys.Fs.write_at(fd, offset + at, bytes.view_of()[at..])? }
+        std.sys.Fs.sync(fd, .Stable)?
+    }) is .Ok(_))
+    let _ = std.os.into_raw(move fd)
+    // After a write that failed nobody knows what is there, so this lease is over.
+    if !good { all[i].failed = true; fail refuse() }
+    all[i].offset = offset + bytes.len()
+    all[i].offset
+}
+
+pub fn verify(mut all: Vec<Lease>, data: str, owner: u64, id: str, token: str, size: u64, sha256: str) needs { std.sys.Fs, Links } fails { Bad } {
+    let i = held(all, data, owner, id, token)?
+    let l = all[i].clone()
+    if l.failed || l.verified || size != l.offset || !hash_fits(sha256) { fail refuse() }
+    let fd = std.os.from_raw(l.file)
+    let hash = if unchanged(fd, l) && ((try std.sys.Fs.sync(fd, .Stable)) is .Ok(_)) { hash_open(fd, size) } else { Option<str>.None }
+    let still = unchanged(fd, l)
+    let _ = std.os.into_raw(move fd)
+    if !still || (hash ?? "") != sha256 { all[i].failed = true; fail refuse() }
+    all[i].verified = true
+}
+
+pub fn Lease.owner_page(l: Lease) -> u64 { l.owner }
+priv fn let_go(l: Lease) needs { std.sys.Fs } { shut(l.file); shut(l.lock) }
+
+pub fn release(mut all: Vec<Lease>, data: str, owner: u64, id: str, token: str) needs { std.sys.Fs } fails { Bad } {
+    let i = held(all, data, owner, id, token)?
+    let_go(all[i])
+    let _ = try all.remove(i)
+}
+
+/// The page is gone, and its leases with it.
+pub fn release_owner(mut all: Vec<Lease>, owner: u64) needs { std.sys.Fs } {
+    let i: u64 = 0
+    while i < all.len() { if all[i].owner == owner { let_go(all[i]); let _ = try all.remove(i) } else { i += 1 } }
+}
+
+/// Takes the staging lock for work on a gift that nobody may be receiving. `done` gives it back.
+pub fn quiet(all: Vec<Lease>, data: str, id: str) -> std.os.Fd from {} needs { std.sys.Fs, Links } fails { Bad } {
+    if !id_fits(id) { fail refuse() }
+    let parent = incoming(data)?
+    for l in all { if l.id == id && l.parent == parent { fail refuse() } }
+    locked("$parent/.staging-$id.lock", 0, false)?
+}
+
+/// Whether nothing of an earlier transfer is there. Anything that cannot be looked at counts as something.
+priv fn fresh(parent: str, id: str) -> bool needs { std.sys.Fs } {
+    for end in ["json", "tmp"] {
+        let r = try std.sys.Fs.lstat("$parent/.recovery-$id.$end")
+        match r { .Ok(_) => return false, .Err(e) => if e.kind != std.sys.IoKind.NotFound { return false } }
+    }
+    true
+}
+
+pub fn sync_folder(path: str) needs { std.sys.Fs } fails { Bad } {
+    if !real_folder(path) { fail refuse() }
+    try { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(path))? } catch { std.sys.IoError { .. } => fail refuse() }
+}
+
+// The recovery record.
+
+/// Forgets a gift: its bytes and its record, after making sure that all of them are plain files of our own.
+pub fn forget(data: str, id: str) needs { std.sys.Fs, Links } fails { Bad } {
+    if !id_fits(id) { fail refuse() }
+    let parent = incoming(data)?
+    let lock = locked("$parent/.recovery-$id.lock", MOST_STATE, true)?
+    defer std.sys.close_quiet(move lock)
+    let there: Vec<str> = []
+    for n in ["$id.zip", ".recovery-$id.json", ".recovery-$id.tmp"] {
+        let path = "$parent/$n"
+        let r = try std.sys.Fs.lstat(path)
+        match r { .Ok(s) => { if s.kind != std.sys.FileKind.File || Links.count(path) != 1 { fail refuse() }; there.push(path) }, .Err(e) => if e.kind != std.sys.IoKind.NotFound { fail refuse() } }
+    }
+    for p in there { try { std.sys.Fs.remove(p)? } catch { std.sys.IoError { .. } => fail refuse() } }
+    sync_folder(parent)?
+}
+
+priv fn text_of(fd: std.os.Fd, path: str) -> str needs { std.sys.Fs, Links } fails { Bad } {
+    let st = regular(fd, MOST_STATE, path)?
+    try { std.text.from_utf8(std.sys.Fs.read_exact_at(fd, 0, st.len)?)? } catch { _ => fail refuse() }
+}
+
+priv fn read_state(parent: str, id: str) -> Option<str> needs { std.sys.Fs, Links } fails { Bad } {
+    let path = "$parent/.recovery-$id.json"
+    let there = try std.sys.Fs.lstat(path)
+    if there is .Err(e) { if e.kind == std.sys.IoKind.NotFound { return .None } }
+    let fd = try { std.sys.Fs.open(path, .ReadNonBlockNoFollow)? } catch { std.sys.IoError { .. } => fail refuse() }
+    let r = try text_of(fd, path)
+    std.sys.close_quiet(move fd)
+    match r { .Ok(t) => .Some(t), .Err(_) => fail refuse() }
+}
+
+priv fn archive_fits(parent: str, id: str, most: u64) needs { std.sys.Fs, Links } fails { Bad } {
+    let path = "$parent/$id.zip"
+    let fd = try { std.sys.Fs.open(path, .ReadNonBlockNoFollow)? } catch { std.sys.IoError { .. } => fail refuse() }
+    let r = try regular(fd, most, path)
+    std.sys.close_quiet(move fd)
+    if r is .Err(_) { fail refuse() }
+}
+
+pub fn load_state(data: str, id: str) -> Option<str> needs { std.sys.Fs, Links } fails { Bad } {
+    if !id_fits(id) { fail refuse() }
+    let parent = incoming(data)?
+    let lock = locked("$parent/.recovery-$id.lock", MOST_STATE, true)?
+    defer std.sys.close_quiet(move lock)
+    let s = read_state(parent, id)?
+    if s is .Some(t) { let v = record(id, t)?; archive_fits(parent, id, whole(v, "archive", "size", 1.0, MOST.to_f64())?)? }
+    s
+}
+
+priv fn overwrite(fd: std.os.Fd, path: str, text: str) needs { std.sys.Fs, Links } fails { Bad } {
+    let _ = regular(fd, MOST_STATE, path)?
+    try { std.sys.Fs.truncate(fd, 0)?; std.sys.Fs.write_all(fd, text)?; std.sys.Fs.sync(fd, .Stable)? } catch { std.sys.IoError { .. } => fail refuse() }
+}
+
+/// Replaces the record if it still is `before`. Who, what and where of a gift may never change.
+pub fn swap_state(data: str, id: str, before: Option<str>, next: str) -> bool needs { std.sys.Fs, Links } fails { Bad } {
+    if !id_fits(id) { fail refuse() }
+    let after = record(id, next)?
+    let old: Option<std.json.Value> = if before is .Some(b) { .Some(record(id, b)?) } else { .None }
+    if old is .Some(v) { for k in ["version", "broker", "token", "signingKey", "archive", "recoverySecret"] { if !alike(at_key(v, k), at_key(after, k)) { fail refuse() } } }
+    let parent = incoming(data)?
+    let lock = locked("$parent/.recovery-$id.lock", MOST_STATE, true)?
+    defer std.sys.close_quiet(move lock)
+    archive_fits(parent, id, whole(after, "archive", "size", 1.0, MOST.to_f64())?)?
+    let stored = read_state(parent, id)?
+    let now: Option<std.json.Value> = if stored is .Some(t) { .Some(record(id, t)?) } else { .None }
+    if !alike(old, now) { return false }
+    let tmp = "$parent/.recovery-$id.tmp"
+    let fd = try { std.sys.Fs.open(tmp, .ReadWriteCreateNoFollow)? } catch { std.sys.IoError { .. } => fail refuse() }
+    let r = try overwrite(fd, tmp, next)
+    std.sys.close_quiet(move fd)
+    if r is .Err(_) { fail refuse() }
+    try { std.sys.Fs.rename(tmp, "$parent/.recovery-$id.json")? } catch { std.sys.IoError { .. } => fail refuse() }
+    sync_folder(parent)?
+    true
+}
+
+fn at_key(v: std.json.Value, k: str) -> Option<std.json.Value> { let r: Option<std.json.Value> = try v.get(k); r }
+
+priv fn alike(a: Option<std.json.Value>, b: Option<std.json.Value>) -> bool {
+    if a is .Some(x) { if b is .Some(y) { return same_json(x, y) }; return false }
+    b is .None
+}
+
+priv fn same_json(a: std.json.Value, b: std.json.Value) -> bool {
+    if real(a) is .Some(n) { let m = real(b); return m is .Some(k) && n == k }
+    if a is .Object { .. } {
+        if !(b is .Object { .. }) { return false }
+        let (p, q) = (members(a), members(b))
+        if p.len() != q.len() { return false }
+        for m in p { if !alike(.Some(m.1.clone()), at_key(b, m.0)) { return false } }
+        return true
+    }
+    a == b
+}
+
+priv fn members(v: std.json.Value) -> Vec<(str, std.json.Value)> {
+    let out: Vec<(str, std.json.Value)> = []
+    if v is .Object { keys, values } { for i in 0..std.buf.view_of(keys).len() { out.push((std.buf.view_of(keys)[i].clone(), std.buf.view_of(values)[i].clone())) } }
+    out
+}
+priv fn real(v: std.json.Value) -> Option<f64> { if v is .Number { .. } { let r: Option<f64> = try std.num.parse_f64(std.json.encode(v)); r } else { .None } }
+priv fn words(v: std.json.Value) -> Option<str> { if v is .Str { value } { .Some(value.clone()) } else { .None } }
+
+/// The members of an object: all of `must`, perhaps some of `may`, nothing else.
+priv fn only(v: std.json.Value, must: Vec<str>, may: Vec<str>) fails { Bad } {
+    let have: Vec<str> = []
+    for m in members(v) { if !must.contains(m.0) && !may.contains(m.0) || have.contains(m.0) { fail refuse() }; have.push(m.0.clone()) }
+    for k in must { if !have.contains(k) { fail refuse() } }
+}
+priv fn part(v: std.json.Value, k: str) -> std.json.Value fails { Bad } { at_key(v, k) ?? fail refuse() }
+priv fn text(v: std.json.Value, k: str) -> str fails { Bad } { words(part(v, k)?) ?? fail refuse() }
+priv fn count(v: std.json.Value, k: str, low: f64, high: f64) -> f64 fails { Bad } { let n = real(part(v, k)?) ?? fail refuse(); if !(n >= low && n <= high) || n != n.to_i64().to_f64() { fail refuse() }; n }
+priv fn whole(v: std.json.Value, a: str, b: str, low: f64, high: f64) -> u64 fails { Bad } { count(part(v, a)?, b, low, high)?.to_u64() }
+/// 32 random bytes in base64 without padding: the last character has only so many values.
+priv fn key_fits(s: str) -> bool { s.len() == 43 && word_fits(s) && std.text.find_byte_in("AEIMQUYcgkosw048", 0, 16, s.byte(42)) < 16 }
+
+priv fn claim(c: std.json.Value, archive: std.json.Value) -> std.json.Value fails { Bad } {
+    only(c, ["payload", "signature"], [])?
+    let payload = text(c, "payload")?
+    if payload.len() > 4096 || !hash_fits(text(c, "signature")?) { fail refuse() }
+    let v = try { std.json.decode_value_bytes(payload, 8)? } catch { std.json.Bad { .. } => fail refuse() }
+    only(v, ["room", "role", "nonce", "expiresAt"], ["previousNonce"])?
+    if text(v, "role")? != "recipient" || text(v, "room")? != text(archive, "room")? || count(v, "expiresAt", 1.0, EXACT)? != count(archive, "expiresAt", 1.0, EXACT)? { fail refuse() }
+    let nonce = text(v, "nonce")?
+    if !id_fits(nonce) { fail refuse() }
+    if at_key(v, "previousNonce") is .Some(_) { let p = text(v, "previousNonce")?; if !id_fits(p) || p == nonce { fail refuse() } }
+    v
+}
+
+/// A record in the one form it may have.
+priv fn record(id: str, s: str) -> std.json.Value fails { Bad } {
+    if s.len() > MOST_STATE { fail refuse() }
+    let r = try { std.json.decode_value_bytes(s, 16)? } catch { std.json.Bad { .. } => fail refuse() }
+    only(r, ["version", "broker", "token", "signingKey", "archive", "current"], ["pending", "recoverySecret"])?
+    let _ = count(r, "version", 1.0, 1.0)?
+    let broker = text(r, "broker")?
+    if broker.len() > 512 || !broker.starts_with("https://") { fail refuse() }
+    let host = broker[8..].clone()
+    let colon = std.text.find_byte_in(host, 0, host.len(), ':')
+    for i in 0..host.len() { let b = host.byte(i); let fine = if i < colon { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '-' } else { i == colon || (b >= '0' && b <= '9') }; if !fine { fail refuse() } }
+    if colon == 0 { fail refuse() }
+    if colon + 1 < host.len() { let p: Option<u64> = try std.num.parse_u64(host[colon + 1..].clone()); if (p ?? 65536) > 65535 { fail refuse() } }
+    let token = text(r, "token")?
+    if token.len() < 32 || token.len() > 4096 || !word_fits(token) || !key_fits(text(r, "signingKey")?) { fail refuse() }
+    if at_key(r, "recoverySecret") is .Some(_) { if !key_fits(text(r, "recoverySecret")?) { fail refuse() } }
+    let a = part(r, "archive")?
+    only(a, ["giftId", "room", "size", "sha256", "expiresAt"], [])?
+    if text(a, "giftId")? != id || !id_fits(text(a, "room")?) || !hash_fits(text(a, "sha256")?) { fail refuse() }
+    let _ = count(a, "size", 1.0, MOST.to_f64())?
+    let _ = count(a, "expiresAt", 1.0, EXACT)?
+    let now = claim(part(r, "current")?, a)?
+    if at_key(r, "pending") is .Some(p) {
+        only(p, ["successor", "generation"], [])?
+        let _ = count(p, "generation", 0.0, EXACT - 1.0)?
+        let next = claim(part(p, "successor")?, a)?
+        let before = words(at_key(next, "previousNonce") ?? fail refuse()) ?? fail refuse()
+        if before != text(now, "nonce")? || text(next, "nonce")? == before { fail refuse() }
+    }
+    r
+}

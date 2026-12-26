@@ -1,0 +1,78 @@
+/// `probe NAME ...`, one answer to a line. What the rule is asked about comes in through the input, each part ended by a NUL.
+namespace probe
+
+priv fn given() -> Vec<str> needs { std.sys.Stdio } {
+    let all = std.bytes.Bytes.new()
+    while (std.sys.Stdio.read_in(mut all) ?? 0) > 0 {}
+    let out: Vec<str> = [p.clone() for p in std.text.from_utf8_lossy(all).split("\0")]
+    let _ = try out.pop()
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env } {
+    let args = std.os.args()
+    try {
+        for line in answers(args[0], if args.len() > 1 { args[1].clone() } else { "" })? { tools.say(line) }
+        0
+    } catch { tools.Wrong { why } => { std.sys.Stdio.eprintln(why); 1 } }
+}
+
+priv fn answers(name: str, root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { tools.Wrong } {
+    match name {
+        "pinned_actions" => tools.pinned_actions(root),
+        "never_tracked" => tools.never_tracked(given()),
+        "names_apart" => tools.names_apart(given()),
+        "sources_within_crates" => tools.sources_within_crates(root, given()),
+        "no_bare_allow" => tools.no_bare_allow(root, given()),
+        "known_settings" => tools.known_settings(root),
+        "plain_revision" => tools.plain_revision(root),
+        "same_speeds" => tools.same_speeds(root),
+        "files_only_media" => tools.files_only_media(root),
+        "no_sleeping_tests" => tools.no_sleeping_tests(root),
+        "no_import_cycles" => tools.no_import_cycles(root),
+        "documented_routes" => tools.documented_routes(root),
+        "models_exist" => tools.models_exist(root),
+        "one_contract" => tools.one_contract(root),
+        "select" => [tools.chosen(tools.select(given()))],
+        "version" => { let g = given(); ["${tools.only_package_version(root, g[0], g[1])}"] },
+        "retry" => { let at: Option<std.time.Timestamp> = try std.time.parse_rfc3339(root); let .Some(now) = at else { fail tools.wrong("not a time: $root") }; ["${r.id ?? 0}" for r in tools.runs_to_retry(now)?] },
+        "settings" => tools.check_settings()?,
+        "android_code" => { let g = given(); let n: Option<u64> = try std.num.parse_u64(g[1]); ["${tools.android_code(g[0], n ?? 0)?}"] },
+        "fields" => ["${std.json.encode(tools.fields_of(version_files(given()))?)}"],
+        "with_changes" => { let g = given(); let changes: Vec<(str, str)> = [(g[i].clone(), g[i + 1].clone()) for i in VERSIONED.len()..g.len() if (i - VERSIONED.len()) % 2 == 0]; ["${std.json.encode(tools.with_changes(version_files(g), changes))}"] },
+        "public_key" => { let seed = tools.seed_of(given()[0])?; [tools.public_of(seed), tools.key_id(std.crypto.ed25519_public(seed))] },
+        "sign" => { let g = given(); [tools.signature(tools.seed_of(g[0])?, if g.len() == 4 { tools.legacy_words(g[1], g[2], g[3]) } else { tools.covered(g[1], g[2]) })] },
+        "is_legacy" => ["${tools.is_legacy(given()[0])}"],
+        "addresses" => addresses(given()),
+        "catalogue" => [catalogue()],
+        _ => fail tools.wrong("There is no $name."),
+    }
+}
+
+/// The files with a version in them, in the order `version` names them.
+priv const VERSIONED: [str; 7] = ["server", "serverLock", "blood", "launcher", "launcherLock", "android", "ios"]
+priv fn version_files(g: Vec<str>) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for i in 0..VERSIONED.len() { out.insert(VERSIONED[i].clone(), g[i].clone()) }
+    out
+}
+
+/// Three parts to a question: the settings, "-" when there are none, then PORT and HOST.
+priv fn addresses(all: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..all.len() / 3 {
+        let settings: Option<str> = if all[i * 3] == "-" { .None } else { .Some(all[i * 3][1..].clone()) }
+        out.push(try { let (host, port) = tools.server_address(settings, .Some(all[i * 3 + 1].clone()), .Some(all[i * 3 + 2].clone()))?; "http://${tools.Server { host, port }.address()}" } catch { tools.Wrong { why } => "! $why" })
+    }
+    out
+}
+
+priv fn row(of: Vec<str>) -> str { "[${std.text.join(of, ",")}]" }
+/// The books as `script/testenv/catalog.mjs` has them.
+priv fn catalogue() -> str {
+    let library = [row([tools.quote(t) for t in [b.title.clone(), b.author.clone(), b.narrator.clone(), b.genre.clone(), b.series.clone(), b.position.clone(), b.colour.clone()]]) for b in tools.shelf()]
+    let audible = [row([tools.quote(b.account), tools.quote(b.title), tools.quote(b.subtitle), tools.quote(b.authors), tools.quote(b.narrators), "${b.minutes}", tools.quote(b.publisher), "${b.had}", tools.quote(b.colour), "${b.plus}"]) for b in tools.audible()]
+    let accounts = [row([tools.quote(a.0), tools.quote(a.1)]) for a in tools.LIBRO_ACCOUNTS]
+    let libro = [row([tools.quote(b.account), tools.quote(b.isbn), tools.quote(b.title), std.json.encode(b.authors), std.json.encode(b.narrators), "${b.seconds}", tools.quote(b.publisher), tools.quote(b.published), tools.quote(b.series), tools.quote(b.position), tools.quote(b.genre)]) for b in tools.libro()]
+    row([row(library), row(audible), row(accounts), row(libro)])
+}

@@ -1,0 +1,117 @@
+/// Before the optimizer: keeps small helpers from being written out wherever they are used, which `--opt z` alone does not
+/// prevent, since Blood marks them to be.
+namespace slim
+
+/// Adding a fixed text to another, as Blood writes it out each time: at once where there is room, and by a call otherwise.
+/// `?` begins a line that may be missing.
+const PUSH: [str; 29] = [
+    "  %sp_ng_~n = getelementptr inbounds #, ptr ~p, i64 0, i32 2",
+    "  %sp_n_~n = load i64, ptr %sp_ng_~n, align 8",
+    "  %sp_cg_~n = getelementptr inbounds #, ptr ~p, i64 0, i32 3",
+    "  %sp_c_~n = load i64, ptr %sp_cg_~n, align 8",
+    "  %sp_pos_~n = icmp sgt i64 %sp_c_~n, 0",
+    "  br i1 %sp_pos_~n, label %sp_chk_~n, label %sp_slow_~n, !prof !1",
+    "sp_chk_~n:",
+    "  %sp_sum_~n = add nuw i64 %sp_n_~n, ~l",
+    "  %sp_go_~n = icmp ule i64 %sp_sum_~n, %sp_c_~n",
+    "  br i1 %sp_go_~n, label %sp_fast_~n, label %sp_slow_~n, !prof !1",
+    "sp_fast_~n:",
+    "  %sp_dg_~n = getelementptr inbounds #, ptr ~p, i64 0, i32 0",
+    "  %sp_d_~n = load ptr, ptr %sp_dg_~n, align 4",
+    "?  call void @llvm.assume(i1 true) [ \"separate_storage\"(ptr %sp_d_~n, ptr ~p) ]",
+    "  %sp_taili_~n = trunc i64 %sp_n_~n to i32",
+    "  %sp_tail_~n = getelementptr nuw i8, ptr %sp_d_~n, i32 %sp_taili_~n",
+    "  call void @llvm.memcpy.p0.p0.i64(ptr align 1 %sp_tail_~n, ptr align 1 ~t, i64 ~l, i1 false)",
+    "  store i64 %sp_sum_~n, ptr %sp_ng_~n, align 8",
+    "  br label %sp_done_~n",
+    "sp_slow_~n:",
+    "  %sp_cur_~n = load #, ptr ~p, align 8",
+    "  store # %sp_cur_~n, ptr %sptmp_~n, align 8",
+    "  %rtsite_~a = ptrtoint ptr inttoptr (i32 ~s to ptr) to i64",
+    "  %rtp2i_~b = ptrtoint ptr %sptmp_~n to i64",
+    "  %rtp2i_~c = ptrtoint ptr ~t to i64",
+    "  %sp_new_~d = call fastcc # ~f(i64 %rtp2i_~b, i64 %rtp2i_~c, i64 ~l, i64 %rtsite_~a) cold noinline",
+    "  store # %sp_new_~d, ptr ~p, align 8",
+    "  br label %sp_done_~n",
+    "sp_done_~n:",
+]
+
+/// The same once, for all to call. Its name is the same in every object, and the linker keeps one.
+const PUSHER: str = "
+define linkonce_odr hidden fastcc void @slim.push(ptr %p, ptr %t, i64 %n, i64 %site) noinline minsize nounwind {
+  %place = alloca #, align 8
+  %lg = getelementptr inbounds #, ptr %p, i64 0, i32 2
+  %l = load i64, ptr %lg, align 8
+  %cg = getelementptr inbounds #, ptr %p, i64 0, i32 3
+  %c = load i64, ptr %cg, align 8
+  %pos = icmp sgt i64 %c, 0
+  br i1 %pos, label %chk, label %slow
+chk:
+  %sum = add nuw i64 %l, %n
+  %go = icmp ule i64 %sum, %c
+  br i1 %go, label %fast, label %slow
+fast:
+  %d = load ptr, ptr %p, align 4
+  %li = trunc i64 %l to i32
+  %tail = getelementptr nuw i8, ptr %d, i32 %li
+  call void @llvm.memcpy.p0.p0.i64(ptr align 1 %tail, ptr align 1 %t, i64 %n, i1 false)
+  store i64 %sum, ptr %lg, align 8
+  ret void
+slow:
+  %cur = load #, ptr %p, align 8
+  store # %cur, ptr %place, align 8
+  %pi = ptrtoint ptr %place to i64
+  %ti = ptrtoint ptr %t to i64
+  %new = call fastcc # ~f(i64 %pi, i64 %ti, i64 %n, i64 %site) cold noinline
+  store # %new, ptr %p, align 8
+  ret void
+}
+"
+
+/// A function's first line. What frees and copies stays a function of its own. What is of Blood's library, and is to be written
+/// out always, is so only when that is no longer than a call.
+fn kept(line: str) -> str {
+    for x in ["@__blood_drop_t_", "@__blood_retain_t_", "@__blood_rehome_t_"] { if line.contains(x) { return line.replace(") alwaysinline ", ") noinline ") } }
+    if line.contains("@blood$$std.") || line.contains("@\"blood$$std.") { line.replace(") alwaysinline ", ") ").replace(") inlinehint ", ") ") } else { line.clone() }
+}
+
+/// Reads the adding of a fixed text that starts at line `at`. Answers the line after it.
+priv fn push_at(lines: Vec<str>, at: u64, forms: Vec<str>, mut f: Found) -> Option<u64> {
+    let k = at
+    for form in forms {
+        if k >= lines.len() { return .None }
+        if form.starts_with("?") { if fits(lines[k], form[1..], mut f) { k += 1 }; continue }
+        if !fits(lines[k], form, mut f) { return .None }
+        k += 1
+    }
+    // Some places go on with the length they know, by the way they came.
+    if k < lines.len() && lines[k].contains(" = phi ") { .None } else { .Some(k) }
+}
+
+/// What the optimizer gets to read, and how often a text is added by a call now.
+fn before(text: str) -> (str, u64) {
+    let lines = text.split("\n")
+    let forms = [x.replace("#", WORD) for x in PUSH]
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let (k, count, slow) = (0u64, 0u64, "")
+    while k < lines.len() {
+        if lines[k].starts_with("  %sp_ng_") {
+            let f = Found.new()
+            if push_at(lines, k, forms, mut f) is .Some(next) {
+                // One way of growing is all that a program has; another one is left alone.
+                if slow.len() == 0 { slow = f.of('f') }
+                if slow == f.of('f') {
+                    out.push_str("  call fastcc void @slim.push(ptr ${f.of('p')}, ptr ${f.of('t')}, i64 ${f.of('l')}, i64 ptrtoint (ptr inttoptr (i32 ${f.of('s')} to ptr) to i64))\n  br label %sp_done_${f.of('n')}\nsp_done_${f.of('n')}:\n")
+                    count += 1
+                    k = next
+                    continue
+                }
+            }
+        }
+        out.push_str(if lines[k].starts_with("define ") { kept(lines[k]) } else { lines[k].clone() })
+        k += 1
+        if k < lines.len() { out.push_byte('\n') }
+    }
+    if count > 0 { out.push_str(PUSHER.replace("#", WORD).replace("~f", slow)) }
+    (std.text.from_utf8_lossy(out), count)
+}

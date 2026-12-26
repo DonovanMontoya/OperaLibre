@@ -1,0 +1,9 @@
+/// `tools` is one program with the repository's own tools, and `probe` asks its rules one at a time for the tests.
+Workspace {
+    members: ["tools", "probe"]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["http.tls", "tls"], caps: [.Fs] }
+    ]
+}

@@ -1,0 +1,95 @@
+/// Whether the reader is open and for which book. The reader itself loads as a part of its own, and all it knows is in a box
+/// that only it looks into, so that the first program carries nothing of it.
+namespace app
+
+struct Reading {
+    open: bool = false
+    /// The book whose reader was last looked up, and whether it had anything to read.
+    of: str = ""
+    /// What the reader knows; 0 before it was ever open.
+    box: u64 = 0
+    /// How the reader's part was asked for: not yet, when there is time, or at once. One that cannot be had is not asked for
+    /// again by itself.
+    tried: u32 = 0
+    /// In a phone's shell: the file that is open is an EPUB, which fills the screen there, or one whose file is gone.
+    epub: bool = false
+    gone: bool = false
+}
+
+@derive(Copy)
+enum ReaderMsg {
+    // The first program's: the buttons on a book's page and in the player.
+    Toggle, TogglePlaying, Close, Reload
+    // From the page in its frame, and what was asked of it.
+    Page, Taken, Tail, List, Head(u32), Bytes(u32), Text(u32), Address(u32), Shown, Dressed, Where, Seen, Under, Settle(u32), Slow
+    // From the reader's own buttons.
+    Turn(bool), Go(u32), Contents, Look, CloseSheet, Focus, Leave, Escape, Follow, Theme(u32), Size(bool), Key
+    Down, Up, Cancel, Opening, CatchUp, Return, Prefer(bool), Listen, Companion(u32), Pictures
+    Room, Wide, Landscape, Dark
+    // Of a phone: a file of its own, a page that turns as paper, and where a finger went.
+    Stat, Flip(bool), Unflip(bool), Finger, Pages(bool), Kept, Saves, Again
+    // The narration.
+    Map, Anew
+}
+
+/// What the book looked at has to read or to look at.
+fn App.readable(a: App, i: u64) -> bool { let b = a.library.books[i]; b.reading_file is .Some || has_extras(b) }
+/// Whether the narrator of a book can be followed: where the server aligns texts, or where a gift brought its own map.
+fn App.follows_in(a: App, i: u64) -> bool { let b = a.library.books[i]; if b.source == "device" { b.local_sync_map.len() > 0 } else { a.shelf.follows } }
+fn App.reader_open(a: App) -> bool { a.reading.open }
+fn App.reader_scope(a: App) -> str { "${a.server_key()}.${a.user_id()}" }
+
+fn App.at_reading(mut a: App, mut p: dom.Page<Msg>, m: ReaderMsg) {
+    if m is .Reload { let _ = p.ask("reload", "{}", .None); return }
+    if a.env.is_native() { a.reads_here(mut p, m); return }
+    a.reading.tried = 0
+    if a.reading.open { a.close_reader(mut p); return }
+    if m is .TogglePlaying { if a.playing_book() is .Some(i) { a.shell.selected = .Some(a.library.books[i].id.clone()) } }
+    let .Some(i) = a.selected_at() else { return }
+    a.reading.of = a.library.books[i].id.clone()
+    a.reading.open = true
+    let k = rules.reader_key(a.reader_scope(), a.reading.of, "open")
+    a.keep(mut p, k, "1")
+}
+fn App.close_reader(mut a: App, mut p: dom.Page<Msg>) {
+    if a.env.is_native() { a.reads_here(mut p, .Close); return }
+    a.reading.open = false
+    let k = rules.reader_key(a.reader_scope(), a.reading.of, "open")
+    a.keep(mut p, k, "0")
+}
+
+/// Another book opens its reader if that was open when it was last looked at.
+fn App.settle_reading(mut a: App, mut p: dom.Page<Msg>) {
+    if a.env.is_native() { a.settle_reading_here(mut p); return }
+    let .Some(i) = a.selected_at() else { a.reading.open = false; a.reading.of = ""; return }
+    let can = a.readable(i)
+    if a.library.books[i].id != a.reading.of {
+        a.reading.of = a.library.books[i].id.clone()
+        a.reading.open = can && a.stored(rules.reader_key(a.reader_scope(), a.reading.of, "open")) == Option<str>.Some("1")
+    }
+    if !can { a.reading.open = false }
+    if a.has(.Reader) { return }
+    if a.reading.open { if a.reading.tried < 2 { a.reading.tried = 2; a.fetch_part(mut p, .Reader, false) } }
+}
+
+/// The reading room, over the whole shell.
+fn App.draw_reader(a: App, mut v: dom.View<Msg>) {
+    let .Some(i) = a.selected_at() else { v.skip(); return }
+    if !a.reading.open { v.skip(); return }
+    v.el("section", "readalong-panel reading-room") { mut v => v.attr("aria-label", glue(a.library.books[i].title, " read along")); 
+        if a.has(.Reader) { a.draw_book_room(mut v) } else if a.parts.lost.contains(.Reader) { v.el("div", "lazy-view-error") { mut v => v.attr("role", "alert"); v.words("span", "", "This screen could not load. OperaLibre may have been updated."); press(mut v, "", "", .Reader(.Reload), "Reload") } }
+    }
+}
+
+/// Speed, sleep timer and chapters below the open reader, which lies over the player that has them.
+fn App.draw_reader_tools(a: App, mut v: dom.View<Msg>) {
+    if !a.reading.open || !a.viewing_playing() { return }
+    v.el("div", "mini-tools") { mut v =>
+        let speed = glue(rules.number(a.player.speed), "×")
+        v.el("button", "mini-speed") { mut v => plain(mut v, .Player(.Open(.Speed))); v.attr("aria-label", glue("Playback speed, ", speed)); v.text(speed) }
+        v.el("button", "") { mut v => plain(mut v, .Player(.Open(.Sleep))); v.attr("aria-label", a.sleep_words()); icon(mut v, icon_timer(), 16, true); let s = a.sleep_short(); if s.len() > 0 { v.words("small", "", s) } }
+        v.el("button", "") { mut v => plain(mut v, .Player(.Open(.Chapters))); v.attr("aria-label", "Chapters"); icon(mut v, icon_list_music(), 16, true) }
+    }
+}
+fn App.sleep_words(a: App) -> str { let s = a.player.sleep; if s.at_chapter { "Sleep timer, stops at the end of the chapter" } else if s.left > 0.0 { "Sleep timer, ${rules.number(std.f64.ceil(s.left / 60.0))} minutes left" } else { "Sleep timer" } }
+fn App.sleep_short(a: App) -> str { let s = a.player.sleep; if s.at_chapter { "Ch." } else if s.left > 0.0 { glue(rules.number(std.f64.ceil(s.left / 60.0)), "m") } else { "" } }

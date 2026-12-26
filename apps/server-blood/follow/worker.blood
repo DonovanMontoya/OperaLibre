@@ -1,0 +1,113 @@
+/// The weekly check of a private library: never two at once, each kept under its date, and, when asked, of the newest code
+/// that was merged.
+namespace follow
+
+priv const RUNS: str = "follow"
+
+priv struct Subject { source: str, cli: str, program: str, about: std.json.Value }
+
+priv fn is_revision(s: str) -> bool { s.len() == 40 && (for i in 0..40u64 { let b = s.byte(i); if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { break false } } else { true }) }
+
+priv fn ended(program: str, args: Vec<str>, env: Vec<str>, folder: str) -> Option<u8> needs { std.sys.Process } {
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    c.cwd = folder.clone()
+    c.env = .Some(env.clone())
+    c.stdout = .Inherit
+    c.stderr = .Inherit
+    match move (try std.sys.run_bytes(c, 65536)) { .Ok(o) => match o.status { .Code { code } => .Some(code), _ => .Some(1) }, .Err(_) => .None }
+}
+priv fn must(program: str, args: Vec<str>, env: Vec<str>, folder: str) needs { std.sys.Process } fails { Wrong } {
+    let code = ended(program, args, env, folder)
+    if code != Option<u8>.Some(0) { fail wrong("$program ${std.text.join(args, " ")} ${if code is .Some(n) { "ended with $n" } else { "could not be started" }}") }
+}
+
+priv fn in_store(store: str, args: Vec<str>) -> Vec<str> { let all: Vec<str> = ["--git-dir=$store"]; for a in args { all.push(a.clone()) }; all }
+
+/// Fetches a trusted branch and lays its newest revision out in a folder of its own. Until the revision that is asked for has
+/// been merged, the source in the settings stays.
+priv fn newest_source(c: std.json.Value, root: str, env: Vec<str>, me: str) -> Subject needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let set = Subject { source: needed(c, "source")?, cli: needed(c, "cli")?, program: word(c, "program") ?? me, about: object_of([("mode", text("pinned")), ("source", text(needed(c, "source")?))]) }
+    let .Some(t) = member(c, "sourceTracking") else { return set }
+    if t.len() == 0 { return set }
+    let (least, branch) = (needed(t, "minimumRevision")?, word(t, "ref") ?? "main")
+    if !is_revision(least) || branch.starts_with("-") { fail wrong("Tracking requires a full minimum revision and a branch name") }
+    let store = "$root/source-cache.git"
+    if !is_there(store) { must("git", ["init", "--bare", store.clone()], env, root)? }
+    must("git", in_store(store, ["fetch", "--no-tags", "--", needed(t, "repository")?, branch.clone()]), env, root)?
+    let revision = library.trimmed(told("git", in_store(store, ["rev-parse", "FETCH_HEAD"]))?)
+    if !is_revision(revision) { fail wrong("Git names no revision.") }
+    let known = ended("git", in_store(store, ["cat-file", "-e", "$least^{commit}"]), env, root) ?? 1
+    if known != 0 && known != 128 { fail wrong("Cannot inspect minimum tracked revision") }
+    let merged: u8 = if known != 0 { 1 } else { ended("git", in_store(store, ["merge-base", "--is-ancestor", least.clone(), revision.clone()]), env, root) ?? 2 }
+    if merged > 1 { fail wrong("Cannot establish tracked source ancestry") }
+    if merged == 1 { set.about = object_of([("mode", text("awaiting-merge")), ("revision", text(revision)), ("minimumRevision", text(least))]); return set }
+    let source = "$root/sources/$revision"
+    if !is_there(source) {
+        let part = "$source.part"
+        let _ = try std.sys.Fs.remove_tree(part)
+        open_folder(part)?
+        must("git", ["--git-dir=$store", "--work-tree=$part", "checkout", "--force", revision.clone(), "--", "."], env, root)?
+        if (try std.sys.Fs.rename(part, source)) is .Err(e) { fail wrong("$source could not be made: ${e.kind.message()}") }
+    }
+    let runtime = "$source/addons/readalong-sync"
+    let program = if word(c, "blood") is .Some(_) { "$source/$RUNS" } else { set.program.clone() }
+    if !is_there("$runtime/.private-runtime-ready") {
+        must("npm", ["ci", "--prefix", runtime.clone()], env, root)?
+        must("npm", ["test", "--prefix", runtime.clone()], env, root)?
+        if word(c, "blood") is .Some(blood) { must(blood, ["build", "follow.main", "--release", "-o", program.clone()], env, "$source/apps/server-blood")? }
+        write_text("$runtime/.private-runtime-ready", "$revision\n")?
+    }
+    Subject { source, cli: "$runtime/node_modules/.bin/echogarden", program, about: object_of([("mode", text("tracked")), ("revision", text(revision)), ("ref", text(branch))]) }
+}
+
+/// "20261225T223000.123456Z", which sorts by time.
+priv fn stamp() -> str needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    let s = std.time.format_rfc3339(std.time.Timestamp { ns: t.ns / 1000000000 * 1000000000 })
+    "${s[..4]}${s[5..7]}${s[8..13]}${s[14..16]}${s[17..19]}.${"${(t.ns / 1000 % 1000000).to_u64() + 1000000}"[1..]}Z"
+}
+
+pub fn weekly(settings: str, given: Vec<str>, me: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Wrong } {
+    let c = json_in(settings)?
+    let root = folder_of(whole(settings))
+    let lock = match move (try std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$root/library-worker.lock"), .Append, 384)) { .Ok(f) => move f, .Err(e) => fail wrong("$root/library-worker.lock: ${e.kind.message()}") }
+    defer std.sys.close_quiet(move lock)
+    if (try std.sys.Fs.lock(lock, .ExclusiveNonBlocking)) is .Err(_) { say("A private library check is already running."); return 0 }
+    let first = object_of([("name", text("library")), ("plan", member(c, "plan") ?? .Null), ("reference", member(c, "reference") ?? .Null)])
+    let all: Vec<std.json.Value> = [first]
+    for s in list_at(c, "additionalSuites") { all.push(s.clone()) }
+    let names: Vec<str> = []
+    for s in all {
+        let n = needed(s, "name")?
+        let plain = n.len() > 0 && (for x in std.text.chars(n) { if !std.text.is_alphanumeric(std.text.Char(x)) && x != 45 && x != 95 { break false } } else { true })
+        if !plain || names.contains(n) { fail wrong("Suite names must be unique directory names") }
+        names.push(n)
+    }
+    let out = "$root/scheduled/${stamp()}"
+    open_folder(out)?
+    let env = given.clone()
+    if word(c, "node") is .Some(n) { for i in 0..env.len() { if env[i].starts_with("PATH=") { env[i] = "PATH=${folder_of(n)}:${env[i][5..]}" } } }
+    let report = object_of([("status", text("running")), ("output", text(out)), ("suites", list_of([]))])
+    let latest = "$root/latest-scheduled.json"
+    save(latest, report)?
+    let subject = match (try newest_source(c, root, env, me)) {
+        .Ok(s) => s,
+        .Err(e) => { save(latest, with(report, [("status", text("needs-review")), ("exitCode", count(1)), ("sourceError", text(e.why))]))?; return 1 },
+    }
+    report = with(report, [("sourceSelection", subject.about.clone())])
+    save(latest, report)?
+    let (worst, done): (u8, Vec<std.json.Value>) = (0, [])
+    for i in 0..all.len() {
+        let target = "$out/${names[i]}"
+        let args: Vec<str> = ["verify", "--plan", needed(all[i], "plan")?, "--output", target.clone(), "--cli", subject.cli.clone(), "--ffmpeg", word(c, "ffmpeg") ?? "ffmpeg", "--workers", "${(number(c, "workers") ?? 1.0).to_u64()}"]
+        if (word(all[i], "reference") ?? "") != "" { args.push("--reference"); args.push(word(all[i], "reference") ?? "") }
+        let code = ended(subject.program, args, env, subject.source) ?? 1
+        if worst == 0 { worst = code }
+        done.push(object_of([("name", text(names[i])), ("output", text(target)), ("exitCode", count(code.to_u64())), ("status", text(if code == 0 { "passed" } else { "needs-review" }))]))
+        report = with(report, [("suites", list_of(done))])
+        save(latest, report)?
+    }
+    save(latest, with(report, [("status", text(if worst == 0 { "passed" } else { "needs-review" })), ("exitCode", count(worst.to_u64()))]))?
+    worst
+}

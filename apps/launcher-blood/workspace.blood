@@ -1,0 +1,2 @@
+/// The program that starts, stops and updates an OperaLibre server. The Rust launcher in `apps/launcher` is the reference.
+Workspace { members: ["launcher", "copyprobe"] }

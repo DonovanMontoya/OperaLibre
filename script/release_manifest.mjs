@@ -8,6 +8,7 @@
 // description of the read-along sync add-on release the packages point at.
 // Sign the result with `release_signing.mjs sign-envelope manifest`.
 
+import { execFileSync } from "node:child_process";
 import { readFile, readdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
@@ -24,9 +25,27 @@ function escape(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+// Older Rust packages omit the engine field. A missing or unreadable UPDATE.json
+// must never count as a package of that server.
+function serverMetadata(file, root, format) {
+  const entry = `${root}/UPDATE.json`;
+  try {
+    const options = { stdio: ["ignore", "pipe", "ignore"] };
+    const bytes = format === "zip"
+      ? execFileSync("unzip", ["-p", file, entry], options)
+      : execFileSync("tar", ["-xzOf", file, entry], options);
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch (cause) {
+    throw new Error(`Could not read ${entry} from ${path.basename(file)}.`, { cause });
+  }
+}
+
 export async function releasePackages({ assets, version, tag, repository }) {
   const base = `https://github.com/${repository}/releases/download/${encodeURIComponent(tag)}/`;
   const server = new RegExp(`^operalibre-${escape(version)}-combined-${PLATFORM}\\.(tar\\.gz|zip)$`);
+  // The server written in Blood. It is a component of its own because every
+  // released Rust server installs whatever is listed as "server".
+  const blood = new RegExp(`^operalibre-${escape(version)}-blood-${PLATFORM}\\.(tar\\.gz|zip)$`);
   const frontend = `operalibre-${version}-frontend.zip`;
   const packages = [];
   for (const name of (await readdir(assets)).sort()) {
@@ -37,15 +56,18 @@ export async function releasePackages({ assets, version, tag, repository }) {
       sha256: await fileSha256Hex(file),
       size: (await stat(file)).size
     });
-    const match = name.match(server);
+    const match = name.match(server) ?? name.match(blood);
     if (match) {
-      packages.push({
-        component: "server",
-        platform: match[1],
-        ...(await common()),
-        format: match[2],
-        root: name.slice(0, -(match[2].length + 1))
-      });
+      const component = server.test(name) ? "server" : "server-blood";
+      const [, platform, format] = match;
+      const root = name.slice(0, -(format.length + 1));
+      const metadata = serverMetadata(file, root, format);
+      const { engine = "rust" } = metadata ?? {};
+      if (metadata?.schemaVersion !== 1 || metadata.version !== version || metadata.platform !== platform ||
+          engine !== (component === "server-blood" ? "blood" : "rust")) {
+        throw new Error(`${name} does not hold the server its name says, so it cannot be listed as ${component}.`);
+      }
+      packages.push({ component, platform, ...(await common()), format, root });
     } else if (name === frontend) {
       packages.push({
         component: "frontend",

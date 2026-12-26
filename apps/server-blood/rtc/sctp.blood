@@ -1,0 +1,514 @@
+/// SCTP inside DTLS (RFC 9260, RFC 8261), with the one data channel it carries (RFC 8831, RFC 8832).
+///
+/// This side waits for the other to begin, as webrtc-rs does on the DTLS server's side and as browsers allow, then
+/// opens stream 1. It sends large messages and takes small ones: whatever is longer than `MOST_HEARD` ends it.
+/// Everything here has already passed DTLS, so it was written by the peer the answer named. That peer is not
+/// trusted either: every number it sends is checked against what was really sent.
+namespace rtc
+
+/// The largest packet, so that with DTLS and a relay's header around it nothing is over 1240 bytes.
+pub const PACKET: u64 = 1191
+priv const COMMON: u64 = 12
+priv const DATA_HEADER: u64 = 16
+/// What fits in one packet beside the headers, kept to a multiple of four.
+priv const PIECE: u64 = 1160
+/// Slots for pieces that were not acknowledged yet. A power of two, so that counting past the end of 32 bits is harmless.
+priv const SLOTS: u64 = 512
+priv const MOST_WAITING: u64 = 524288
+priv const MOST_HEARD: u64 = 1024
+/// How far ahead of the next expected piece one may come. With this, what is held is under 70 KB.
+priv const MOST_EARLY: u32 = 64
+priv const OUR_ROOM: u32 = 65536
+priv const STREAM: u16 = 1
+priv const FIRST_RTO: u64 = 1000000000
+priv const LEAST_RTO: u64 = 400000000
+priv const MOST_RTO: u64 = 10000000000
+priv const MOST_FAILURES: u64 = 10
+
+priv const DATA_CHUNK: u8 = 0
+priv const INIT: u8 = 1
+priv const INIT_ACK: u8 = 2
+priv const SACK: u8 = 3
+priv const HEARTBEAT: u8 = 4
+priv const HEARTBEAT_ACK: u8 = 5
+priv const ABORT: u8 = 6
+priv const SHUTDOWN: u8 = 7
+priv const SHUTDOWN_ACK: u8 = 8
+priv const COOKIE_ECHO: u8 = 10
+priv const COOKIE_ACK: u8 = 11
+priv const RECONFIG: u8 = 130
+
+priv const CONTROL: u32 = 50
+priv const TEXT: u32 = 51
+priv const BINARY: u32 = 53
+
+/// One whole message from the other side.
+pub struct Heard { pub text: bool, pub data: Vec<u8> }
+
+@derive(Copy, Eq)
+priv enum Stage { Waiting, Open, Over }
+
+priv struct Caller { tag: u32, first: u32, room: u32, cookie: [u8; 32] }
+
+/// A piece on its way, as the whole chunk it travels in.
+priv struct Slot { chunk: Vec<u8>, size: u64, sent: u32, acked: bool, lost: bool, missing: u8, at: u64, after: u32 }
+
+priv struct Early { tsn: u32, stream: u16, flags: u8, kind: u32, data: Vec<u8> }
+
+pub struct Sctp {
+    priv stage: Stage
+    priv why: str
+    priv port: u16
+    priv label: str
+    priv secret: [u8; 32]
+    priv my_tag: u32
+    priv peer_tag: u32
+    priv caller: Option<Caller>
+    priv opened: bool
+    // What comes in.
+    priv got: u32
+    priv early: Vec<Early>
+    priv message: Vec<u8>
+    priv message_kind: u32
+    priv in_message: bool
+    priv owe_sack: bool
+    // What goes out. `acked` <= `sent` <= `last`, counted in pieces and around the end of 32 bits.
+    priv slots: Vec<Slot>
+    priv acked: u32
+    priv sent: u32
+    priv last: u32
+    priv order: u16
+    priv waiting: u64
+    priv flight: u64
+    priv lost: u64
+    priv window: u64
+    priv threshold: u64
+    priv partial: u64
+    priv recover: Option<u32>
+    priv room: u64
+    priv rto: u64
+    priv smooth: u64
+    priv varies: u64
+    priv timer: u64
+    priv failures: u64
+    pub resent: u64
+}
+
+/// `first` is the number of the first piece, which is random except in tests.
+pub fn Sctp.new(mut dice: Dice, label: str, first: Option<u32>) -> Sctp requires label.len() <= 255 {
+    let tag = dice.u32()
+    let start = (first ?? dice.u32()).wrapping_sub(1)
+    Sctp {
+        stage: .Waiting, why: "", port: 5000, label: label.clone(), secret: dice.draw(), my_tag: if tag == 0 { 1 } else { tag }, peer_tag: 0, caller: .None, opened: false,
+        got: 0, early: [], message: [], message_kind: 0, in_message: false, owe_sack: false,
+        slots: [Slot { chunk: [], size: 0, sent: 0, acked: false, lost: false, missing: 0, at: 0, after: 0 } for _ in 0..SLOTS],
+        acked: start, sent: start, last: start, order: 0, waiting: 0, flight: 0, lost: 0, window: 10 * PACKET, threshold: std.u32.MAX.to_u64(), partial: 0, recover: .None,
+        room: 0, rto: FIRST_RTO, smooth: 0, varies: 0, timer: 0, failures: 0, resent: 0,
+    }
+}
+
+/// The other side's port, from its answer.
+pub fn Sctp.call(mut s: Sctp, port: u16) { s.port = port }
+
+/// Whether the channel is open: the other side has agreed to it.
+pub fn Sctp.is_open(s: Sctp) -> bool { s.stage == Stage.Open && s.opened }
+pub fn Sctp.over(s: Sctp) -> Option<str> { if s.stage == Stage.Over { .Some(s.why.clone()) } else { .None } }
+/// Bytes given to `send` that the other side has not acknowledged.
+pub fn Sctp.waiting(s: Sctp) -> u64 { s.waiting }
+
+priv fn slot_of(tsn: u32) -> u64 { tsn.to_u64() % SLOTS }
+
+priv fn begin(port: u16, tag: u32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(PACKET)
+    b.push_u16_be(5000)
+    b.push_u16_be(port)
+    b.push_u32_be(tag)
+    b.push_u32_be(0)
+    b
+}
+
+priv fn complete(move b: std.bytes.Bytes) -> Vec<u8> {
+    let sum = std.hash.crc32c(b.view_of())
+    b.put_u32_le(8, sum)
+    b.into_vec()
+}
+
+priv fn push_chunk(mut b: std.bytes.Bytes, kind: u8, flags: u8, body: [u8]) requires body.len <= 1400 {
+    b.push_byte(kind)
+    b.push_byte(flags)
+    b.push_u16_be((body.len + 4).to_u16())
+    b.push_bytes(body)
+    while b.len() % 4 != 0 { b.push_byte(0) }
+}
+
+priv fn Sctp.reply(s: Sctp, kind: u8, body: [u8], mut out: Vec<Vec<u8>>) {
+    let b = begin(s.port, s.peer_tag)
+    push_chunk(mut b, kind, 0, body)
+    out.push(complete(move b))
+}
+
+priv fn Sctp.end(mut s: Sctp, why: str) {
+    if s.stage == Stage.Over { return }
+    s.stage = .Over
+    s.why = why.clone()
+    s.timer = 0
+}
+
+/// Ends it because the other side broke a rule, and says so.
+priv fn Sctp.refuse(mut s: Sctp, why: str, mut out: Vec<Vec<u8>>) {
+    if s.stage == Stage.Over { return }
+    s.reply(ABORT, b"", mut out)
+    s.end(why)
+}
+
+pub fn Sctp.close(mut s: Sctp, mut out: Vec<Vec<u8>>) { if s.stage == Stage.Open { s.refuse("closed here", mut out) } else { s.end("closed here") } }
+
+/// Queues one message. False when there is no room for it now.
+pub fn Sctp.send(mut s: Sctp, text: bool, data: [u8]) -> bool { s.is_open() && data.len > 0 && s.queue(if text { TEXT } else { BINARY }, data) }
+
+priv fn Sctp.queue(mut s: Sctp, kind: u32, data: [u8]) -> bool {
+    let pieces = (data.len + PIECE - 1) / PIECE
+    if s.last.wrapping_sub(s.acked).to_u64() + pieces > SLOTS || s.waiting + data.len > MOST_WAITING { return false }
+    for i in 0..pieces {
+        let from = i * PIECE
+        let to = std.num.min(from + PIECE, data.len)
+        s.last = s.last.wrapping_add(1)
+        let c = std.bytes.Bytes.with_capacity(DATA_HEADER + PIECE)
+        c.push_byte(DATA_CHUNK)
+        c.push_byte((if i == 0 { 2u8 } else { 0 }) | (if i + 1 == pieces { 1u8 } else { 0 }))
+        c.push_u16_be((DATA_HEADER + to - from).to_u16())
+        c.push_u32_be(s.last)
+        c.push_u16_be(STREAM)
+        c.push_u16_be(s.order)
+        c.push_u32_be(kind)
+        c.push_bytes(data[from..to])
+        while c.len() % 4 != 0 { c.push_byte(0) }
+        s.slots[slot_of(s.last)] = Slot { chunk: c.into_vec(), size: to - from, sent: 0, acked: false, lost: false, missing: 0, at: 0, after: 0 }
+    }
+    s.order = s.order.wrapping_add(1)
+    s.waiting += data.len
+    true
+}
+
+/// Sends what the other side's room and the network's allow: first what was lost, then what is new.
+pub fn Sctp.flush(mut s: Sctp, now: u64, mut out: Vec<Vec<u8>>) {
+    if s.stage != Stage.Open { return }
+    let search = s.acked.wrapping_add(1)
+    loop {
+        let b = begin(s.port, s.peer_tag)
+        if s.owe_sack { s.push_sack(mut b); s.owe_sack = false }
+        loop {
+            let again = s.lost > 0
+            let tsn: u32 = if again {
+                // Every lost piece is among those sent, so this stops before it leaves them.
+                while !s.slots[slot_of(search)].lost && search != s.sent { search = search.wrapping_add(1) }
+                search
+            } else { s.sent.wrapping_add(1) }
+            if !again && s.sent == s.last { break }
+            let i = slot_of(tsn)
+            let size = s.slots[i].size
+            // With nothing on its way one piece may always go: it asks a peer without room whether that is still so.
+            if s.flight > 0 && (s.flight >= s.window || s.flight + size > s.room) { break }
+            if b.len() + s.slots[i].chunk.len() > PACKET { break }
+            b.push_bytes(s.slots[i].chunk)
+            if again { s.slots[i].lost = false; s.lost -= 1; s.resent += 1 } else { s.sent = tsn }
+            s.slots[i].sent += 1
+            s.slots[i].at = now
+            s.slots[i].missing = 0
+            s.slots[i].after = s.sent
+            s.flight += size
+            if s.timer == 0 { s.timer = now + s.rto }
+        }
+        if b.len() == COMMON { return }
+        out.push(complete(move b))
+    }
+}
+
+/// Everything unanswered counts as lost once the time for an answer has passed.
+pub fn Sctp.tick(mut s: Sctp, now: u64, mut out: Vec<Vec<u8>>) {
+    if s.stage != Stage.Open || s.timer == 0 || now < s.timer { return }
+    if s.room > 0 { s.failures += 1 }
+    if s.failures > MOST_FAILURES { s.refuse("the other side stopped answering", mut out); return }
+    s.rto = std.num.min(s.rto * 2, MOST_RTO)
+    s.threshold = std.num.max(s.window / 2, 4 * PACKET)
+    s.window = PACKET
+    s.partial = 0
+    s.recover = .None
+    let t = s.acked
+    while t != s.sent {
+        t = t.wrapping_add(1)
+        let i = slot_of(t)
+        if !s.slots[i].acked && !s.slots[i].lost { s.slots[i].lost = true; s.lost += 1 }
+    }
+    s.flight = 0
+    s.timer = now + s.rto
+    s.flush(now, mut out)
+}
+
+priv fn Sctp.push_sack(s: Sctp, mut b: std.bytes.Bytes) {
+    let ahead = [e.tsn.wrapping_sub(s.got) for e in s.early]
+    ahead.sort()
+    let body = std.bytes.Bytes.with_capacity(64)
+    body.push_u32_be(s.got)
+    body.push_u32_be(OUR_ROOM)
+    body.push_u16_be(0)
+    body.push_u16_be(0)
+    let blocks: u16 = 0
+    let i: u64 = 0
+    while i < ahead.len() {
+        let from = i
+        while i + 1 < ahead.len() && ahead[i + 1] == ahead[i] + 1 { i += 1 }
+        body.push_u16_be(ahead[from].to_u16())
+        body.push_u16_be(ahead[i].to_u16())
+        blocks += 1
+        i += 1
+    }
+    body.put_u16_be(8, blocks)
+    push_chunk(mut b, SACK, 0, body.view_of())
+}
+
+/// Takes one packet. Answers go to `out`, whole messages to `heard`.
+pub fn Sctp.receive(mut s: Sctp, now: u64, p: [u8], mut out: Vec<Vec<u8>>, mut heard: Vec<Heard>) {
+    if s.stage == Stage.Over || p.len < COMMON + 4 || p.len > 65535 { return }
+    if std.bytes.load_u16_be(p, 0) != s.port || std.bytes.load_u16_be(p, 2) != 5000 { return }
+    let sum = std.hash.crc32c(p[..8])
+    sum = std.hash.crc32c_from(sum, [0u8; 4])
+    sum = std.hash.crc32c_from(sum, p[12..])
+    if std.bytes.load_u32_le(p, 8) != sum { return }
+    let tag = std.bytes.load_u32_be(p, 4)
+    let at = COMMON
+    // One is answered for each packet: small ones without end would bring back many times what was sent.
+    let beaten = false
+    while s.stage != Stage.Over && p.len - at >= 4 {
+        let kind = p[at]
+        let flags = p[at + 1]
+        let len = std.bytes.load_u16_be(p, at + 2).to_u64()
+        if len < 4 || len > p.len - at { return }
+        let body = p[at + 4..at + len]
+        at = std.num.min(at + (len + 3) / 4 * 4, p.len)
+        if kind == INIT {
+            if tag == 0 { s.called(body, mut out) }
+            return
+        }
+        if tag != s.my_tag { return }
+        if kind == COOKIE_ECHO { s.accept(body, mut out); continue }
+        if s.stage != Stage.Open { return }
+        if kind == DATA_CHUNK { s.take_data(flags, body, mut out, mut heard) }
+        else if kind == SACK { s.take_sack(now, body) }
+        else if kind == HEARTBEAT { if body.len <= PACKET - 16 && !beaten { beaten = true; s.reply(HEARTBEAT_ACK, body, mut out) } }
+        else if kind == ABORT { s.end("closed by the other side") }
+        else if kind == SHUTDOWN { s.reply(SHUTDOWN_ACK, b"", mut out); s.end("closed by the other side") }
+        else if kind == RECONFIG { s.take_reset(body, mut out) }
+        // A kind nobody here knows says in its first bit whether the rest may still be read.
+        else if kind > 11 && kind < 128 { return }
+    }
+    if s.stage == Stage.Open { s.flush(now, mut out) }
+}
+
+/// The other side wants to begin. Only its last wish is kept.
+priv fn Sctp.called(mut s: Sctp, b: [u8], mut out: Vec<Vec<u8>>) {
+    if s.stage != Stage.Waiting || b.len < 16 { return }
+    let c = Caller { tag: std.bytes.load_u32_be(b, 0), room: std.bytes.load_u32_be(b, 4), first: std.bytes.load_u32_be(b, 12), cookie: std.crypto.hmac_sha256(s.secret, b[..16]) }
+    // It must be able to take our stream, and to send at all.
+    if c.tag == 0 || c.room < 1500 || std.bytes.load_u16_be(b, 8) == 0 || std.bytes.load_u16_be(b, 10) <= STREAM { return }
+    let r = std.bytes.Bytes.with_capacity(80)
+    r.push_u32_be(s.my_tag)
+    r.push_u32_be(OUR_ROOM)
+    r.push_u16_be(65535)
+    r.push_u16_be(65535)
+    r.push_u32_be(s.acked.wrapping_add(1))
+    r.push_u16_be(7)
+    r.push_u16_be(36)
+    r.push_bytes(c.cookie)
+    // The one extension used: resetting a stream, which is how a channel is closed.
+    r.push_bytes([0x80u8, 0x08, 0, 5, RECONFIG, 0, 0, 0])
+    let p = begin(s.port, c.tag)
+    push_chunk(mut p, INIT_ACK, 0, r.view_of())
+    out.push(complete(move p))
+    s.caller = .Some(c)
+}
+
+priv fn Sctp.accept(mut s: Sctp, cookie: [u8], mut out: Vec<Vec<u8>>) {
+    let (tag, first, room) = if s.caller is .Some(c) { if !std.crypto.ct_eq(c.cookie, cookie) { return }; (c.tag, c.first, c.room) } else { return }
+    if s.stage == Stage.Waiting {
+        s.stage = .Open
+        s.peer_tag = tag
+        s.got = first.wrapping_sub(1)
+        s.room = room.to_u64()
+        let open = std.bytes.Bytes.new()
+        // Open, reliable and in order, ordinary priority, no protocol.
+        open.push_bytes([3u8, 0, 0, 0, 0, 0, 0, 0])
+        open.push_u16_be(s.label.len().to_u16())
+        open.push_u16_be(0)
+        open.push_str(s.label)
+        let _ = s.queue(CONTROL, open.view_of())
+    }
+    s.reply(COOKIE_ACK, b"", mut out)
+}
+
+priv fn Sctp.take_data(mut s: Sctp, flags: u8, b: [u8], mut out: Vec<Vec<u8>>, mut heard: Vec<Heard>) {
+    if b.len < 13 { s.refuse("an empty piece", mut out); return }
+    if b.len - 12 > MOST_HEARD { s.refuse("a message that is too long", mut out); return }
+    let tsn = std.bytes.load_u32_be(b, 0)
+    let ahead = tsn.wrapping_sub(s.got)
+    s.owe_sack = true
+    if ahead == 0 || ahead > MOST_EARLY { return }
+    for e in s.early { if e.tsn == tsn { return } }
+    s.early.push(Early { tsn, stream: std.bytes.load_u16_be(b, 4), flags, kind: std.bytes.load_u32_be(b, 8), data: b[12..].to_vec() })
+    while s.stage == Stage.Open {
+        let next = s.got.wrapping_add(1)
+        let found = for i in 0..s.early.len() { if s.early[i].tsn == next { break Option<u64>.Some(i) } } else { .None }
+        let .Some(i) = found else { return }
+        let .Ok(e) = move (try s.early.swap_remove(i)) else { return }
+        s.got = next
+        s.assemble(e, mut out, mut heard)
+    }
+}
+
+priv fn Sctp.assemble(mut s: Sctp, e: Early, mut out: Vec<Vec<u8>>, mut heard: Vec<Heard>) {
+    // Other channels are not asked for and not answered.
+    if e.stream != STREAM { return }
+    if e.flags & 2 != 0 {
+        if s.in_message { s.refuse("a message inside a message", mut out); return }
+        s.message.clear()
+        s.message_kind = e.kind
+        s.in_message = true
+    }
+    if !s.in_message || s.message_kind != e.kind { s.refuse("a message without a beginning", mut out); return }
+    if s.message.len() + e.data.len() > MOST_HEARD { s.refuse("a message that is too long", mut out); return }
+    s.message.append_copy(e.data)
+    if e.flags & 1 == 0 { return }
+    s.in_message = false
+    if s.message_kind == CONTROL {
+        if s.message.len() != 1 || s.message[0] != 2 { s.refuse("a channel message that makes no sense here", mut out); return }
+        s.opened = true
+        return
+    }
+    let text = s.message_kind == TEXT
+    if !s.opened || (!text && s.message_kind != BINARY) || heard.len() >= 64 { s.refuse("a message that was not expected", mut out); return }
+    heard.push(Heard { text, data: s.message.clone() })
+}
+
+/// The piece in slot `i` has arrived. Answers its size, and how long the trip took if that is certain.
+priv fn Sctp.landed(mut s: Sctp, i: u64, now: u64) -> (u64, Option<u64>) {
+    if s.slots[i].acked { return (0, .None) }
+    let size = s.slots[i].size
+    s.slots[i].acked = true
+    if s.slots[i].lost { s.slots[i].lost = false; s.lost -= 1 } else { s.flight -= size }
+    (size, if s.slots[i].sent == 1 && now >= s.slots[i].at { .Some(now - s.slots[i].at) } else { .None })
+}
+
+priv fn Sctp.take_sack(mut s: Sctp, now: u64, b: [u8]) {
+    if b.len < 12 { return }
+    let upto = std.bytes.load_u32_be(b, 0)
+    let blocks = std.bytes.load_u16_be(b, 8).to_u64()
+    let doubles = std.bytes.load_u16_be(b, 10).to_u64()
+    if b.len < 12 + 4 * (blocks + doubles) { return }
+    let on_way = s.sent.wrapping_sub(s.acked)
+    let news = upto.wrapping_sub(s.acked)
+    // Older than one already seen, or about something never sent.
+    if news > on_way { return }
+    let end: u32 = 0
+    for k in 0..blocks {
+        let from = std.bytes.load_u16_be(b, 12 + 4 * k).to_u32()
+        let to = std.bytes.load_u16_be(b, 14 + 4 * k).to_u32()
+        if from <= end || to < from || to > on_way - news { return }
+        end = to
+    }
+    let full = s.flight + PACKET > s.window
+    let (arrived, trip): (u64, Option<u64>) = (0, .None)
+    for _ in 0..news {
+        s.acked = s.acked.wrapping_add(1)
+        let i = slot_of(s.acked)
+        let (size, took) = s.landed(i, now)
+        arrived += size
+        if took is .Some(_) { trip = took }
+        s.waiting -= s.slots[i].size
+        s.slots[i].chunk = []
+    }
+    let highest: Option<u32> = .None
+    for k in 0..blocks {
+        let from = std.bytes.load_u16_be(b, 12 + 4 * k).to_u32()
+        let to = std.bytes.load_u16_be(b, 14 + 4 * k).to_u32()
+        for n in from..=to {
+            let t = upto.wrapping_add(n)
+            let (size, took) = s.landed(slot_of(t), now)
+            if size == 0 { continue }
+            arrived += size
+            if took is .Some(_) { trip = took }
+            highest = .Some(t)
+        }
+    }
+    if trip is .Some(took) { s.learn(took) }
+    s.room = std.bytes.load_u32_be(b, 4).to_u64()
+    if s.recover is .Some(r) { if s.sent.wrapping_sub(s.acked) <= s.sent.wrapping_sub(r) { s.recover = .None } }
+    if highest is .Some(h) { s.count_missing(h) }
+    if news > 0 && s.recover is .None && full {
+        // webrtc-rs answers a whole burst at once, so growing by one packet for each answer would take many trips. Like
+        // it, this grows by what arrived. What is on its way is bounded by the sender's own window in any case.
+        if s.window <= s.threshold { s.window += std.num.min(arrived, s.window) } else {
+            s.partial += arrived
+            if s.partial >= s.window { s.partial -= s.window; s.window += PACKET }
+        }
+        s.window = std.num.min(s.window, 2 * MOST_WAITING)
+    }
+    if arrived > 0 || s.room == 0 { s.failures = 0 }
+    if s.acked == s.sent { s.timer = 0 } else if news > 0 { s.timer = now + s.rto }
+}
+
+/// Three reports that later pieces came and this one did not make it lost. Only pieces sent after its own last
+/// sending count, so a piece can be found lost a second time without waiting for the clock.
+priv fn Sctp.count_missing(mut s: Sctp, highest: u32) {
+    let any = false
+    let t = s.acked.wrapping_add(1)
+    while t != highest && t != s.sent {
+        let i = slot_of(t)
+        let since = highest.wrapping_sub(s.slots[i].after)
+        if !s.slots[i].acked && !s.slots[i].lost && since > 0 && since < 0x80000000 {
+            s.slots[i].missing += 1
+            if s.slots[i].missing >= 3 {
+                s.slots[i].lost = true
+                s.lost += 1
+                s.flight -= s.slots[i].size
+                any = true
+            }
+        }
+        t = t.wrapping_add(1)
+    }
+    if any && s.recover is .None {
+        s.threshold = std.num.max(s.window / 2, 4 * PACKET)
+        s.window = s.threshold
+        s.partial = 0
+        s.recover = .Some(s.sent)
+    }
+}
+
+/// RFC 9260, 6.3.1.
+priv fn Sctp.learn(mut s: Sctp, took: u64) {
+    if s.smooth == 0 { s.smooth = took; s.varies = took / 2 } else {
+        let off = if s.smooth > took { s.smooth - took } else { took - s.smooth }
+        s.varies = (s.varies * 3 + off) / 4
+        s.smooth = (s.smooth * 7 + took) / 8
+    }
+    s.rto = std.num.min(std.num.max(s.smooth + 4 * s.varies, LEAST_RTO), MOST_RTO)
+}
+
+/// The other side resets its streams, which is how it closes a channel (RFC 6525).
+priv fn Sctp.take_reset(mut s: Sctp, b: [u8], mut out: Vec<Vec<u8>>) {
+    if b.len < 16 || std.bytes.load_u16_be(b, 0) != 13 { return }
+    let len = std.bytes.load_u16_be(b, 2).to_u64()
+    if len < 16 || len > b.len { return }
+    let behind = std.bytes.load_u32_be(b, 12).wrapping_sub(s.got)
+    let done = behind == 0 || behind >= 0x80000000
+    let ours = len == 16
+    let at: u64 = 16
+    while at + 2 <= len { if std.bytes.load_u16_be(b, at) == STREAM { ours = true }; at += 2 }
+    let r = std.bytes.Bytes.new()
+    r.push_u16_be(16)
+    r.push_u16_be(12)
+    r.push_u32_be(std.bytes.load_u32_be(b, 4))
+    // Done, or not before everything it sent has come.
+    r.push_u32_be(if done { 1 } else { 6 })
+    s.reply(RECONFIG, r.view_of(), mut out)
+    if done && ours { s.end("the channel was closed by the other side") }
+}

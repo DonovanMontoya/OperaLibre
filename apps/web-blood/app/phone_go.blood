@@ -1,0 +1,185 @@
+/// Going from page to page on a phone, and how the pages move.
+namespace app
+
+/// Does what a way says, all at once.
+fn App.take_way(mut a: App, mut p: dom.Page<Msg>, w: Way) {
+    if w.layout is .Some(l) { a.set_layout(l) }
+    if w.book is .Some(b) { a.shell.selected = .Some(b.clone()) }
+    if w.tab is .Some(t) { a.settings.tab = t; a.phone.chosen = true }
+    if w.face is .Some(f) { a.shell.face = f }
+    if w.chapters is .Some(c) { a.details.chapters_open = c; a.phone.jumps = false }
+    if w.top { let _ = p.ask("scroll", "{\"on\":\"$PLAYER_PANE\",\"top\":0,\"behavior\":\"auto\"}", .None) }
+    if a.phone.row_top.len() > 0 && w.face == Option<Face>.Some(.Details) { if w.book is .Some(b) { let _ = phone_do(mut p, "stand", "\"on\":\".library-pane\",\"row\":${quoted("[data-book-id=${quoted(b)}]")},\"top\":${a.phone.row_top}", .None) } }
+    a.phone.row_top = ""
+}
+
+/// The iPad's shelf is a wall of covers while it has the screen, and what it was before when it folds back.
+priv fn App.set_layout(mut a: App, to: Layout) {
+    let from = a.phone.layout
+    if from == to { return }
+    if to == Layout.Library { a.phone.before_wide = .Some(a.shelf.view); a.shelf.view = .Grid } else if from == Layout.Library { if a.phone.before_wide is .Some(v) { a.shelf.view = v; a.phone.before_wide = .None } }
+    a.phone.layout = to
+    a.arrange_shelf()
+}
+priv fn App.moves(a: App) -> bool { a.is_ios() && !a.shell.calm }
+
+/// One page of the iPad's spread turns away while the other takes the screen.
+fn App.lay_out(mut a: App, mut p: dom.Page<Msg>, to: Layout, moving: bool) {
+    let from = a.phone.layout
+    let w = Way { layout: .Some(to) }
+    if from == to { return }
+    let pages = a.settings.tab is .Shelf | .Reading
+    // The shelf and the spread both hold the books, so on an iPad they change places at once.
+    let plain = a.is_ipad() && (from == Layout.Library || to == Layout.Library)
+    if moving && a.moves() && a.env.turns && pages && !plain && !a.reader_open() { a.phone.way = w.clone(); let _ = phone_do(mut p, "motion", "\"attr\":\"data-shelf-transition\",\"value\":\"${from.word()}-${to.word()}\",\"cover\":true", .Some(.Phone(.Moved))) } else { a.take_way(mut p, w) }
+}
+
+fn App.got_wide(mut a: App, on: bool) {
+    let first = !a.phone.asked_wide
+    a.phone.asked_wide = true
+    a.phone.wide = on
+    // An iPad opens on the whole shelf.
+    if first && on && a.is_ipad() { a.set_layout(.Library); return }
+    if !on && a.phone.layout != Layout.Split { a.set_layout(.Split) }
+}
+
+/// Notes where the shelf stood, to go back to when the book's page is left.
+priv fn App.note_way_back(mut a: App, mut p: dom.Page<Msg>, id: str) {
+    if a.shell.face == Face.Details { return }
+    a.phone.from_listening = a.settings.tab == Tab.Reading
+    if !(a.settings.tab is .Shelf | .Reading) { return }
+    let row = a.phone.fold.axis == "vertical" && a.phone.fold.posture != "closed"
+    let _ = phone_do(mut p, "stood", "\"on\":\".library-pane\"${if row { ",\"row\":${quoted("[data-book-id=${quoted(id)}]")}" } else { "" }}", .Some(.Phone(.StoodAt)))
+}
+
+/// Opens a book's page. `feels` when it was not the shelf's own row.
+fn App.pick(mut a: App, mut p: dom.Page<Msg>, at: u64, feels: bool) {
+    if at >= a.library.books.len() { return }
+    let b = a.library.books[at]
+    let id = b.id.clone()
+    let w = Way { book: .Some(id.clone()), tab: .Some(.Shelf), face: .Some(.Details), chapters: .Some(a.player.book == Option<str>.Some(id.clone()) && b.chapters.len() > 0), top: true }
+    a.note_way_back(mut p, id)
+    a.shell.library_open = false
+    if feels { a.knock(mut p, "LIGHT") }
+    if a.settings.tab == Tab.Shelf && a.phone.layout == Layout.Library && a.moves() && a.env.turns && a.is_ipad() { w.layout = .Some(.Split); a.ipad_sheet(mut p, w, false); return }
+    if a.phone.layout == Layout.Library { a.set_layout(.Split) }
+    a.move_page(mut p, w, false)
+}
+fn App.pick_news(mut a: App, mut p: dom.Page<Msg>, i: u64) {
+    if i < a.feed.news.entries.len() { if a.book_at(a.feed.news.entries[i].book_id) is .Some(at) { a.pick(mut p, at, false) } }
+    a.feed.open = false
+}
+
+priv fn App.ipad_sheet(mut a: App, mut p: dom.Page<Msg>, w: Way, back: bool) {
+    a.phone.way = w.clone()
+    let _ = phone_do(mut p, "motion", "\"attr\":\"data-ipad-sheet\",\"value\":\"${if back { "back" } else { "open" }}\",\"measure\":\"ipad\",\"back\":${yes_no(back)}", .Some(.Phone(.Moved)))
+}
+
+/// A book's page and the shelf change places. An iPhone pushes it over the shelf; an iPad and an open foldable ease it in
+/// beside.
+priv fn App.move_page(mut a: App, mut p: dom.Page<Msg>, w: Way, back: bool) {
+    if a.settings.tab != Tab.Shelf || !a.moves() { a.take_way(mut p, w); return }
+    let word = if back { "back" } else { "open" }
+    let f = a.phone.fold
+    a.phone.way = w.clone()
+    let then: Option<Msg> = .Some(.Phone(.Moved))
+    if a.is_ipad() { let _ = phone_do(mut p, "step", "\"attr\":\"data-ipad-step\",\"back\":${yes_no(back)},\"slow\":true", then) } else if f.axis.len() == 0 && f.posture == "unknown" {
+        let _ = if a.env.turns { phone_do(mut p, "motion", "\"attr\":\"data-phone-sheet\",\"value\":\"$word\",\"measure\":\"phone\",\"back\":${yes_no(back)},\"cover\":${yes_no(!back)},\"unless\":\"side-rail\"", then) } else { phone_do(mut p, "step", "\"attr\":\"data-phone-step\",\"back\":${yes_no(back)},\"unless\":\"side-rail\"", then) }
+    } else if f.axis == "vertical" && f.posture != "closed" && back && a.env.turns { let _ = phone_do(mut p, "motion", "\"attr\":\"data-duo-sheet\",\"value\":\"back\",\"measure\":\"duo\",\"back\":true", then) } else {
+        if f.axis.len() > 0 && f.posture != "closed" { let _ = phone_do(mut p, "brief", "\"attr\":\"data-book-reveal\",\"value\":\"$word\",\"ms\":300", .None) }
+        a.phone.way = Way {}
+        a.take_way(mut p, w)
+    }
+}
+
+/// The page of what is playing takes the place of a book only looked at.
+priv fn App.closed_page(a: App) -> Way { Way { book: if a.playing_book() is .Some { a.player.book.clone() } else { .None }, face: .Some(.Now) } }
+
+fn App.back_to_shelf(mut a: App, mut p: dom.Page<Msg>) {
+    a.knock(mut p, "LIGHT")
+    a.phone.gives_back = a.phone.stood is .Some
+    let w = a.closed_page()
+    if a.phone.from_listening { w.tab = .Some(.Reading); if a.phone.layout == Layout.Library { w.layout = .Some(.Split) }; a.take_way(mut p, w); return }
+    if a.spread() {
+        w = Way { layout: .Some(.Library), tab: .Some(.Shelf), face: .Some(.Now) }
+        if a.moves() && a.env.turns { a.ipad_sheet(mut p, w, true) } else { a.move_page(mut p, w, true) }
+        return
+    }
+    a.move_page(mut p, w, true)
+}
+
+/// To the page of what is playing.
+fn App.to_playing(mut a: App, mut p: dom.Page<Msg>, view: Face) {
+    let w = a.closed_page()
+    w.tab = .Some(.Reading)
+    w.face = .Some(view)
+    if view == Face.Chapters { w.chapters = .Some(true) }
+    w.top = true
+    if a.phone.layout == Layout.Library { w.layout = .Some(.Split) }
+    a.take_way(mut p, w)
+}
+
+fn App.open_tab(mut a: App, mut p: dom.Page<Msg>, t: Tab) {
+    if t == Tab.Games && !a.settings.games { return }
+    a.knock(mut p, "LIGHT")
+    a.phone.chosen = true
+    let (now, seen) = (a.settings.tab, a.shown_tab())
+    let on_page = now == Tab.Shelf && a.shell.face == Face.Details
+    if t == Tab.Shelf && on_page { a.phone.gives_back = a.phone.stood is .Some }
+    // A second tap leads back from the stores, and to the top.
+    if t == Tab.Shelf && seen == Tab.Shelf && a.purchases.source != Source.Local { a.show_source(.Local) }
+    if t == Tab.Shelf && seen == Tab.Shelf && a.shell.face == Face.Now { let _ = p.ask("scroll", "{\"on\":\".library-pane\",\"top\":0,\"behavior\":\"smooth\"}", .None) }
+    let w = if t is .Shelf | .Reading { a.closed_page() } else { Way {} }
+    w.tab = .Some(t)
+    if t == Tab.Shelf && a.spread() && a.phone.layout != Layout.Library {
+        w.layout = .Some(.Library)
+        if on_page && a.moves() { if a.env.turns { a.ipad_sheet(mut p, w, true) } else { a.move_page(mut p, w, true) } } else { a.take_way(mut p, w) }
+        return
+    }
+    if t == Tab.Reading && a.phone.layout == Layout.Library { w.layout = .Some(.Split) }
+    a.take_way(mut p, w)
+    if t == now { return }
+    match t {
+        .Settings => { a.sharing = Sharing {}; a.ask_icon(mut p) }
+        .Games => a.at_games(mut p, .Open, dom.Heard {})
+        .Ledger => a.open_ledger(mut p)
+        .Admin => if a.has(.Office) { a.at_office(mut p, .Later(.Administration), dom.Heard {}) }
+        _ => ()
+    }
+}
+/// Pulled down, the shelf looks for news of everything it shows.
+fn App.pull_refresh(mut a: App, mut p: dom.Page<Msg>) { if a.purchases.source == Source.Local { a.refresh_library(mut p) } else { a.at_rooms(mut p, .Purchases(.Refresh), dom.Heard {}) } }
+
+fn read_fold(text: str) -> Fold {
+    let f = Fold {}
+    let r = rules.Reader.new(text)
+    if r.object() { while r.key() is .Some(k) { match k {
+        "posture" => f.posture = r.text(), "angle" => f.angle = r.maybe_number()
+        "fold" => if r.object() { f.there = true; while r.key() is .Some(k) { match k { "x" => f.x = r.number(), "y" => f.y = r.number(), "width" => f.w = r.number(), "height" => f.h = r.number(), "axis" => f.axis = r.text(), "active" => f.active = r.maybe_flag() ?? false, _ => r.skip() } } }
+        _ => r.skip()
+    } } }
+    f
+}
+fn Fold.splits(f: Fold) -> bool { f.there && (f.posture == "half-open" || f.active) }
+
+/// The phone is opened or closed. While its halves still move, a small angle counts as closed, and the two angles lie
+/// apart so that a hand that hovers near one does not make the page jump to and fro.
+fn App.got_fold(mut a: App, mut p: dom.Page<Msg>, text: str) {
+    let (old, f) = (a.phone.fold.clone(), read_fold(text))
+    if f.active { f.posture = "half-open" } else if f.posture == "half-open" { if f.angle is .Some(n) { if n <= (if old.posture == "closed" { 82.0 } else { 70.0 }) { f.posture = "closed" } } }
+    let _ = phone_do(mut p, "skip", "", .None)
+    let turned = old.posture != "unknown" && (old.posture != f.posture || (f.posture != "closed" && old.axis != f.axis))
+    if a.is_ios() && !a.shell.calm && a.env.turns && old.posture != "closed" && f.posture != "closed" && turned && !a.reader_open() { a.phone.next_fold = f; let _ = phone_do(mut p, "motion", "\"attr\":\"data-fold-transition\",\"value\":\"view\"", .Some(.Phone(.Folded))) } else { a.show_fold(mut p, f) }
+}
+
+/// Tells the stylesheet where the fold is.
+fn App.show_fold(mut a: App, mut p: dom.Page<Msg>, f: Fold) {
+    let old = a.phone.fold.clone()
+    a.phone.fold = f.clone()
+    root(mut p, "data-fold-active", if f.splits() { .Some("") } else { .None })
+    root(mut p, "data-fold-posture", if f.posture == "unknown" && !f.there { .None } else { .Some(f.posture.clone()) })
+    root(mut p, "data-fold-axis", if f.there { .Some(f.axis.clone()) } else { .None })
+    for (name, x) in [("x", f.x), ("y", f.y), ("width", f.w), ("height", f.h)] { let _ = phone_do(mut p, "set", "\"name\":\"--fold-$name\"${if f.there { ",\"value\":\"${rules.number(x)}px\"" } else { "" }}", .None) }
+    // Two leaves hold the shelf otherwise than one.
+    if old.axis != f.axis || old.posture != f.posture { a.arrange_shelf() }
+}

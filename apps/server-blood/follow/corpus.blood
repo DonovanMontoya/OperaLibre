@@ -1,0 +1,316 @@
+/// Choosing books, chapters and stretches of audio before anything is timed, and judging the maps made of them afterwards.
+/// A first attempt is kept, also when it failed.
+namespace follow
+
+priv const AUDIO: [str; 5] = [".m4b", ".m4a", ".mp3", ".flac", ".wav"]
+/// Of the sentences somebody marked by ear, this part has to be right.
+pub const ENOUGH: f64 = 0.97
+
+/// What a check was made with: this program holds the server's own matching.
+pub fn made_with() -> std.json.Value needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let me: Option<str> = (try std.sys.Process.self_path()).ok()
+    let .Some(p) = me else { fail wrong("This program does not know where it is.") }
+    object_of([("follow", text(digest_of(p)?))])
+}
+
+// What there is.
+
+priv fn text_below(d: xml.Doc, i: u64) -> str {
+    let out = ""
+    let k = d.first_child(i)
+    while k != 0 && !d.is_element(k) { if d.is_text(k) { out.push(d.text(k)) }; k = d.next(k) }
+    out
+}
+
+priv fn page(z: library.Zip, fd: std.os.Fd, name: str) -> xml.Doc needs { std.sys.Fs, std.sys.Random } fails { Wrong } {
+    let .Some(i) = z.find(name) else { fail wrong("The e-book holds no $name.") }
+    try {
+        z.files[i].check()?
+        let raw = std.text.from_utf8_lossy(z.read(fd, i)?)
+        let bare = if raw.starts_with("\u{FEFF}") { raw[3..].clone() } else { raw }
+        xml.parse(xml.without_type(bare.clone())?, std.crypto.SipKey.random()?)?
+    } catch { library.BadZip { why } => fail wrong(why), xml.Fault { why, .. } => fail wrong("$name: $why"), std.os.Errno { .. } => fail wrong("The system gave no random numbers.") }
+}
+
+/// What an e-book says of itself.
+priv fn described(path: str) -> Vec<(str, std.json.Value)> needs { std.sys.Fs, std.sys.Random } fails { Wrong } {
+    let fd = match move (try std.sys.Fs.open(path, .Read)) { .Ok(f) => move f, .Err(e) => fail wrong(e.kind.message()) }
+    defer std.sys.close_quiet(move fd)
+    let z = try { library.open_zip(fd, (try std.sys.Fs.size(fd)).ok() ?? 0u64)? } catch { library.BadZip { why } => fail wrong(why) }
+    let container = page(z, fd, "META-INF/container.xml")?
+    let at: Option<str> = .None
+    for i in 0..container.len() { if at is .None && container.is_element(i) && container.name(i).ends_with("rootfile") { at = container.attr(i, "full-path") } }
+    let .Some(opf) = at else { fail wrong("The e-book does not say where its contents are listed.") }
+    let d = page(z, fd, opf)?
+    let (titles, authors, languages): (Vec<std.json.Value>, Vec<std.json.Value>, Vec<std.json.Value>) = ([], [], [])
+    let (spine, images): (u64, u64) = (0, 0)
+    for i in 0..d.len() {
+        if !d.is_element(i) { continue }
+        let name = d.name(i)
+        if name == "title" || name == "creator" || name == "language" {
+            let said = text_below(d, i)
+            if said.len() > 0 { let v = text(library.trimmed(said)); if name == "title" { titles.push(v) } else if name == "creator" { authors.push(v) } else { languages.push(v) } }
+        }
+        if name.ends_with("itemref") { spine += 1 }
+        if (d.attr(i, "media-type") ?? "").starts_with("image/") { images += 1 }
+    }
+    [("title", if titles.len() > 0 { titles[0].clone() } else { text(stem_of(path)) }), ("authors", list_of(authors)), ("languages", list_of(languages)), ("spineItems", count(spine)), ("images", count(images))]
+}
+
+/// Every e-book below `folder`, with the audiobook that goes with it.
+pub fn inventory(folder: str) -> std.json.Value needs { std.sys.Fs, std.sys.Random } {
+    let root = whole(folder)
+    let l = Letters.new()
+    let books: Vec<std.json.Value> = []
+    for epub in all_below(root) {
+        if ending_of(epub) != ".epub" { continue }
+        let beside = std.sys.Fs.list(folder_of(epub)) ?? []
+        beside.sort_by { a, b => a.name.cmp(b.name) }
+        let audio: Vec<str> = []
+        for e in beside { for a in AUDIO { if ending_of(e.name) == a { audio.push("${folder_of(epub)}/${e.name}") } } }
+        let same = [a.clone() for a in audio if l.plain(stem_of(a)) == l.plain(stem_of(epub))]
+        let its: Option<str> = if same.len() == 1 { .Some(same[0].clone()) } else if audio.len() == 1 { .Some(audio[0].clone()) } else { .None }
+        let row: Vec<(str, std.json.Value)> = [("id", text(digest_of_text(epub[root.len() + 1..].clone())[..12].clone())), ("epub", text(epub)), ("audio", if its is .Some(a) { text(a) } else { .Null }), ("audioCandidates", list_of([text(a) for a in audio])), ("role", text("unclassified"))]
+        try {
+            for m in described(epub)? { row.push(m.clone()) }
+            row.push(("status", text(if its is .Some(_) { "ready" } else if audio.len() > 0 { "ambiguous" } else { "missing-audio" })))
+        } catch { Wrong { why } => { row.push(("status", text("invalid-epub"))); row.push(("error", text(why))) } }
+        books.push(object_of(row))
+    }
+    object_of([("schema", count(1)), ("library", text(root)), ("books", list_of(books))])
+}
+
+// Choosing.
+
+/// The chapters that are long and wordy enough to check, by their number and length.
+priv fn chosen(scopes: Vec<Stretch>, seed: str, most: u64, longest: f64) -> Vec<u64> {
+    let l = Letters.new()
+    let fit: Vec<u64> = []
+    for s in scopes {
+        let .Some(r) = s.range() else { continue }
+        if r.1 - r.0 >= 30.0 && r.1 - r.0 <= longest && l.words(s.mapped_text, false).len() >= 40 { fit.push(s.index) }
+    }
+    // One from the beginning, one from the middle and so on, before anybody has seen a result: never only the easy ones.
+    let d = Dice.of_text(seed)
+    let bins = std.num.min(most, fit.len())
+    [fit[n * fit.len() / bins + d.below((n + 1) * fit.len() / bins - n * fit.len() / bins)] for n in 0..bins]
+}
+
+/// A stretch of `seconds` in each of these chapters. The whole text of the chapter stays, so that the place is found by ear.
+priv fn windows(scopes: Vec<Stretch>, some: Vec<u64>, seconds: f64, seed: str) -> std.json.Value {
+    let d = Dice.of_text(seed)
+    let out: Vec<(str, std.json.Value)> = []
+    for i in some {
+        let (from, to) = scopes[i].range() ?? (0.0, 0.0)
+        let at = from + d.between(0.0, std.num.max(0.0, to - from - seconds))
+        out.push(("$i", list_of([real(at), real(std.num.min(at + seconds, to))])))
+    }
+    object_of(out)
+}
+
+/// The books of a list that are named, or all.
+pub fn named_books(all: std.json.Value, ids: Vec<str>) -> Vec<std.json.Value> fails { Wrong } {
+    let out = [b.clone() for b in list_at(all, "books") if ids.len() == 0 || ids.contains(word(b, "id") ?? "")]
+    let missing = for i in ids { if !(for b in out { if word(b, "id") == Option<str>.Some(i.clone()) { break true } } else { false }) { break true } } else { false }
+    if out.len() == 0 || missing { fail wrong("No books, or book IDs that are not in the list.") }
+    out
+}
+
+pub struct Sampling { pub seed: str, pub scopes: u64, pub longest: f64, pub seconds: Option<f64> }
+
+priv fn planned(b: std.json.Value, folder: str, how: Sampling) -> std.json.Value needs { std.sys.Fs } fails { Wrong } {
+    let state = needed(b, "status")?
+    if state != "ready" { fail wrong("Book is $state") }
+    let id = needed(b, "id")?
+    let scopes = lay_out(needed(b, "epub")?, needed(b, "audio")?, folder)?
+    let some = chosen(scopes, "${how.seed}:$id", how.scopes, if how.seconds is .Some(_) { std.f64.INFINITY } else { how.longest })
+    if some.len() == 0 { fail wrong("No bounded prose scopes; needs an explicit fixture") }
+    let new: Vec<(str, std.json.Value)> = [("status", text("planned")), ("scopes", list_of([count(i) for i in some])), ("scopeManifest", text("${whole(folder)}/scopes.json")), ("epubSha256", text(digest_of(needed(b, "epub")?)?))]
+    if how.seconds is .Some(s) { new.push(("audioSamples", windows(scopes, some, s, "${how.seed}:$id:windows"))) }
+    with(b, new)
+}
+
+/// Freezes what will be checked. The plan is stored after every book.
+pub fn prepare(catalog: std.json.Value, out: str, ids: Vec<str>, how: Sampling) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Wrong } {
+    new_folder(out)?
+    let some = named_books(catalog, ids)?
+    let plan = object_of([("schema", count(1)), ("seed", text(how.seed)), ("source", made_with()?), ("books", list_of([]))])
+    save("$out/plan.json", plan)?
+    let rows: Vec<std.json.Value> = []
+    for b in some {
+        let folder = "$out/${needed(b, "id")?}"
+        new_folder(folder)?
+        let row = try { planned(b, folder, how)? } catch { Wrong { why } => with(b, [("status", text("blocked")), ("error", text(why))]) }
+        rows.push(row.clone())
+        plan = with(plan, [("books", list_of(rows))])
+        save("$out/plan.json", plan)?
+        let chosen = member(row, "scopes")
+        say("${word(row, "title") ?? needed(row, "id")?}: ${needed(row, "status")?} ${if chosen is .Some(c) { std.json.encode(c) } else { "" }}")
+    }
+    plan
+}
+
+// Judging.
+
+@derive(std.Json)
+pub struct Spoken {
+    @std.Json(rename_all: "camelCase") pub start_seconds: f64
+    pub end_seconds: f64
+    pub href: str
+    pub text: str
+    @std.Json(default: true) pub words: Vec<Vec<f64>>
+}
+@derive(std.Json)
+pub struct Lost { @std.Json(rename_all: "camelCase") pub start_seconds: f64, pub end_seconds: f64 }
+@derive(std.Json)
+pub struct Heard { @std.Json(rename_all: "camelCase", default: true) pub fragments: Vec<Spoken>, @std.Json(default: true) pub recovery_gaps: Option<Vec<Lost>> }
+pub fn Heard.gaps(h: Heard) -> Vec<Lost> { if h.recovery_gaps is .Some(g) { g.clone() } else { [] } }
+
+pub fn read_map(p: str) -> Heard needs { std.sys.Fs } fails { Wrong } { try { std.json.decode<Heard>(text_in(p)?)? } catch { std.json.Bad { .. } => fail wrong("$p is not a read-along map."), _ => ? } }
+
+priv fn is_whole(x: f64) -> bool { x == std.f64.floor(x) }
+
+/// What is wrong with a map, whatever was said in the audio.
+pub fn faults_of(m: Heard, s: Stretch, l: Letters) -> Vec<str> {
+    let out: Vec<str> = []
+    let (from, to) = s.range() ?? (0.0, 0.0)
+    let before = from
+    let whole_text = l.plain(s.mapped_text)
+    for i in 0..m.fragments.len() {
+        let f = m.fragments[i]
+        let (a, b) = (f.start_seconds, f.end_seconds)
+        if !(from - 0.000001 <= a && a < b && b <= to + 0.05) || a < before - 0.000001 { out.push("fragment $i: clock bounds/order") }
+        before = a
+        if !s.hrefs.contains(f.href) { out.push("fragment $i: outside chapter") }
+        if !whole_text.contains(l.plain(f.text)) { out.push("fragment $i: text absent from mapped scope") }
+        let size = readalong.units(f.text).to_f64()
+        for w in f.words {
+            let good = w.len() == 4 && (a - 0.01 <= w[0] && w[0] < w[1] && w[1] <= b + 0.01) && is_whole(w[2]) && is_whole(w[3]) && w[2] >= 0.0 && w[3] > 0.0 && w[2] + w[3] <= size
+            if !good { out.push("fragment $i: word bounds") }
+        }
+    }
+    for g in m.gaps() {
+        let (a, b) = (g.start_seconds, g.end_seconds)
+        if !(from - 0.000001 <= a && a < b && b <= to + 0.05) { out.push("recovery gap outside chapter") }
+        if (for f in m.fragments { if f.start_seconds < b - 0.001 && f.end_seconds > a + 0.001 { break true } } else { false }) { out.push("recovery gap overlaps trusted timing") }
+    }
+    if m.fragments.len() == 0 { out.push("no usable fragments") }
+    out
+}
+
+/// Holds a map against what somebody marked by ear. Every mark counts, also where the map has nothing: missing marks must
+/// never look like success.
+pub fn marked(m: Heard, marks: Vec<std.json.Value>, l: Letters) -> std.json.Value fails { Wrong } {
+    if marks.len() == 0 { return object_of([("status", text("unverified")), ("reason", text("No independent labels"))]) }
+    let checks: Vec<std.json.Value> = []
+    let (prose, right, bad): (u64, u64, bool) = (0, 0, false)
+    for k in marks {
+        let .Some(t) = number(k, "at") else { fail wrong("A label does not say when.") }
+        let kind = needed(k, "kind")?
+        let gap = for g in m.gaps() { if g.start_seconds <= t && t < g.end_seconds { break true } } else { false }
+        let here = [f.clone() for f in m.fragments if f.start_seconds <= t && t < f.end_seconds]
+        let elsewhere = false
+        let good = if kind == "hold" { gap && here.len() == 0 } else if kind == "unmatched" {
+            if (word(k, "reason") ?? "").len() == 0 { fail wrong("Unmatched material needs an independently verified reason") }
+            here.len() == 0
+        } else if kind == "prose" {
+            let (href, said) = (needed(k, "href")?, needed(k, "text")?)
+            elsewhere = for f in here { if f.href != href { break true } } else { false }
+            !gap && here.len() == 1 && !elsewhere && l.plain(here[0].text).contains(l.plain(said)) && (if number(k, "startSeconds") is .Some(s) { std.f64.abs(here[0].start_seconds - s) <= (number(k, "toleranceSeconds") ?? 0.5) } else { true })
+        } else { fail wrong("Unsupported label kind: $kind") }
+        if kind == "prose" { prose += 1; if good { right += 1 } } else if !good { bad = true }
+        if elsewhere { bad = true }
+        checks.push(object_of([("label", k.clone()), ("passed", .Bool { value: good }), ("wrongChapter", .Bool { value: elsewhere })]))
+    }
+    let part: Option<f64> = if prose > 0 { .Some(right.to_f64() / prose.to_f64()) } else { .None }
+    object_of([("status", text(if (part ?? 0.0) >= ENOUGH && !bad { "passed" } else { "failed" })), ("eligible", count(prose)), ("correct", count(right)), ("accuracy", maybe_real(part)), ("checks", list_of(checks))])
+}
+
+// Running.
+
+/// The digests of a book's audio. Clips have to be the ones that were planned, from the same places.
+pub fn audio_digests(b: std.json.Value) -> Vec<(str, std.json.Value)> needs { std.sys.Fs } fails { Wrong } {
+    let clips = member(b, "audioClips") ?? .Null
+    if clips.len() == 0 { return [("audioSha256", text(digest_of(needed(b, "audio")?)?))] }
+    let sums: Vec<(str, std.json.Value)> = []
+    for i in planned_scopes(b)? {
+        let clip = member(clips, "$i") ?? .Null
+        let sample = range_at(member(b, "audioSamples") ?? .Null, "$i")
+        if sample is .None || sample != both(number(clip, "start"), number(clip, "end")) { fail wrong("Clip does not preserve the frozen sample bounds") }
+        let sum = digest_of(needed(clip, "path")?)?
+        if word(clip, "sha256") != Option<str>.Some(sum.clone()) { fail wrong("Audio clip changed after planning") }
+        sums.push(("$i", text(sum)))
+    }
+    [("audioSha256", member(b, "sourceAudioSha256") ?? .Null), ("clipSha256", object_of(sums))]
+}
+priv fn both(a: Option<f64>, b: Option<f64>) -> Option<(f64, f64)> { if a is .Some(x) { if b is .Some(y) { return .Some((x, y)) } }; .None }
+pub fn range_at(v: std.json.Value, key: str) -> Option<(f64, f64)> { let r = list_at(v, key); if r.len() == 2 { both(r[0].as_f64(), r[1].as_f64()) } else { .None } }
+pub fn planned_scopes(b: std.json.Value) -> Vec<u64> fails { Wrong } { [match n.as_u64() { .Some(i) => i, .None => fail wrong("The plan names a chapter that is no number.") } for n in list_at(b, "scopes")] }
+
+/// The first attempt at a book leaves a note that nothing overwrites. Whether this is the first.
+priv fn note_first(ledger: str, id: str, note: std.json.Value) -> bool needs { std.sys.Fs } fails { Wrong } {
+    match move (try std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$ledger/$id.json"), .CreateNew, 384)) {
+        .Ok(fd) => { let done = (try std.sys.Fs.write_all(fd, std.json.encode(note))).is_ok(); std.sys.close_quiet(move fd); if !done { fail wrong("The first attempt could not be noted.") }; true },
+        .Err(e) => if e.kind == std.sys.IoKind.Exists { false } else { fail wrong("The first attempt could not be noted: ${e.kind.message()}") },
+    }
+}
+
+/// What to time with: the add-on's program, and ffmpeg.
+pub struct Tools { pub cli: str, pub ffmpeg: str, pub env: Vec<str> }
+
+priv fn checked(b: std.json.Value, folder: str, about: (str, std.json.Value, str), t: Tools, labels: std.json.Value, mut row: std.json.Value) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks, operalibre.Cloud, operalibre.Voices, operalibre.VolumeSys, operalibre.Syncs } fails { Wrong } {
+    let id = needed(b, "id")?
+    if word(b, "status") != Option<str>.Some("planned") { fail wrong("Book was not successfully planned") }
+    if digest_of(needed(b, "epub")?)? != needed(b, "epubSha256")? { fail wrong("EPUB changed after planning") }
+    let sums = audio_digests(b)?
+    row = with(row, sums)
+    let (run, source, ledger) = about.clone()
+    let first = note_first(ledger, id, object_of([("run", text(run)), ("source", source), ("audioSha256", sums[0].1.clone())]))?
+    row = with(row, [("attempt", text(if first { "first-recorded" } else { "repeat" })), ("role", text(word(b, "role") ?? "unclassified"))])
+    let maps = time_scopes(b, folder, t)?
+    let scopes = read_scopes(needed(b, "scopeManifest")?)?
+    let l = Letters.new()
+    let done: Vec<std.json.Value> = []
+    row = with(row, [("scopes", list_of(done))])
+    let (failed, open) = (false, false)
+    for i in 0..maps.len() {
+        let (n, m) = (maps[i].0, read_map(maps[i].1)?)
+        if n >= scopes.len() { fail wrong("The book has no chapter $n.") }
+        let s = scopes[n].clone()
+        if range_at(member(b, "audioSamples") ?? .Null, "$n") is .Some(r) { s.audio_range = .Some([r.0, r.1]) }
+        let faults = faults_of(m, s, l)
+        let quality = marked(m, list_at(member(labels, id) ?? .Null, "$n"), l)?
+        let said = word(quality, "status") ?? ""
+        if faults.len() > 0 || said == "failed" { failed = true }
+        if said != "passed" { open = true }
+        done.push(object_of([("index", count(n)), ("fragments", count(m.fragments.len())), ("structuralErrors", list_of([text(f) for f in faults])), ("quality", quality)]))
+        row = with(row, [("scopes", list_of(done))])
+    }
+    row = with(row, [("status", text(if failed { "failed" } else if open { "unverified" } else { "passed" }))])
+}
+
+/// Times every book of a plan and judges the maps. The report is stored after every book.
+pub fn run_plan(plan_file: str, out: str, t: Tools, ids: Vec<str>, labels_file: Option<str>) -> std.json.Value needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, operalibre.Cloud, operalibre.Voices, operalibre.VolumeSys, operalibre.Syncs } fails { Wrong } {
+    let some = named_books(json_in(plan_file)?, ids)?
+    let labels: std.json.Value = if labels_file is .Some(p) { json_in(p)? } else { .Null }
+    new_folder(out)?
+    let source = made_with()?
+    let report = object_of([("schema", count(1)), ("startedAt", now()), ("source", source.clone()), ("planSha256", text(digest_of(plan_file)?)), ("labelsSha256", if labels_file is .Some(p) { text(digest_of(p)?) } else { .Null }), ("books", list_of([]))])
+    let ledger = "${folder_of(plan_file)}/attempts"
+    open_folder(ledger)?
+    let rows: Vec<std.json.Value> = []
+    for b in some {
+        let id = needed(b, "id")?
+        let row = object_of([("id", text(id)), ("title", member(b, "title") ?? .Null), ("status", text("running"))])
+        new_folder("$out/$id")?
+        rows.push(row.clone())
+        save("$out/report.json", with(report, [("books", list_of(rows))]))?
+        if (try checked(b, "$out/$id", (whole(out), source.clone(), ledger.clone()), t, labels, mut row)) is .Err(e) { row = with(row, [("status", text("failed")), ("error", text(e.why))]) }
+        rows[rows.len() - 1] = row.clone()
+        save("$out/report.json", with(report, [("books", list_of(rows))]))?
+        say("${word(b, "title") ?? "None"}: ${word(row, "status") ?? ""}")
+    }
+    report = with(report, [("books", list_of(rows)), ("completedAt", now())])
+    save("$out/report.json", report)?
+    report
+}

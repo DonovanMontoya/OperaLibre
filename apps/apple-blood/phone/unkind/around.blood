@@ -1,0 +1,32 @@
+/// The rest of the phone for the car's tests: settings, the folder shared with the widgets, and covers that are only counted.
+namespace unkind
+
+pub struct Rest { pub texts: Map<str, str>, pub numbers: Map<str, f64>, pub flags: Map<str, bool>, pub maps: Map<str, Vec<(str, str)>>, pub redrawn: Vec<str>, pub looks: Vec<str>, pub mark: u64, pub reads: Vec<str>, pub nobody: bool, pub ready: Vec<str>, pub gone: Vec<str> }
+pub fn the_rest() -> u64 { std.hot.box_new_shared<Rest>(Rest { texts: Map.new(), numbers: Map.new(), flags: Map.new(), maps: Map.new(), redrawn: [], looks: [], mark: 1, reads: [], nobody: false, ready: [], gone: [] }) }
+pub fn rest<R>(id: u64, f: |mut Rest| -> R from { f }) -> R { std.hot.with_box_mut<Rest, R>(id, f) }
+
+pub layer car.Settings.Here(id: u64): car.Settings {
+    fn text(key: str) -> Option<str> { rest(id, { mut r => r.texts.get_cloned(key) }) }
+    fn set_text(key: str, value: Option<str>) { rest(id, { mut r => if value is .Some(v) { r.texts.insert(key.clone(), v.clone()) } else { let _ = r.texts.remove(key) } }) }
+    fn data(key: str) -> Option<str> { rest(id, { mut r => r.texts.get_cloned(key) }) }
+    fn set_data(key: str, value: Option<str>) { rest(id, { mut r => if value is .Some(v) { r.texts.insert(key.clone(), v.clone()) } else { let _ = r.texts.remove(key) } }) }
+    fn number(key: str) -> f64 { rest(id, { mut r => r.numbers.get_cloned(key) ?? 0.0 }) }
+    fn set_number(key: str, value: f64) { rest(id, { mut r => r.numbers.insert(key.clone(), value) }) }
+    fn flag(key: str) -> bool { rest(id, { mut r => r.flags.get_cloned(key) ?? false }) }
+    fn set_flag(key: str, value: bool) { rest(id, { mut r => r.flags.insert(key.clone(), value) }) }
+    fn texts(key: str) -> Vec<(str, str)> { rest(id, { mut r => r.maps.get_cloned(key) ?? [] }) }
+    fn set_texts(key: str, value: Option<Vec<(str, str)>>) { rest(id, { mut r => if value is .Some(v) { r.maps.insert(key.clone(), v.clone()) } else { let _ = r.maps.remove(key) } }) }
+}
+pub layer car.Shared.Here(id: u64): car.Shared { fn folder() -> Option<str> { .Some("/shared") } fn redraw(kind: str) { rest(id, { mut r => r.redrawn.push(kind.clone()) }) } }
+pub layer car.Covers.Here(id: u64): car.Covers {
+    fn mark_of(b: car.Book) -> u64 { rest(id, { mut r => r.mark }) }
+    fn small(b: car.Book) -> Option<Vec<u8>> { .Some([1, 2, 3]) }
+    fn refresh(l: car.Library, all: bool, book: Option<str>) { let line = "${if all { "all" } else { "one" }} ${book ?? "none"} of ${l.books.len()}"; rest(id, { mut r => r.looks.push(line.clone()) }) }
+    fn forget() { rest(id, { mut r => r.looks.push("forget") }) }
+}
+pub layer car.Pictures.Here(id: u64): car.Pictures {
+    fn fetch(url: str) -> car.Fetched { rest(id, { mut r => { r.reads.push(url.clone()); if r.nobody { car.Fetched.Nobody } else if url.contains("missing") { .Missing } else { .Loaded(std.bytes.of_str(url)) } } }) }
+    fn shrink(picture: Vec<u8>, side: f64) -> Option<Vec<u8>> { if std.text.from_utf8_lossy(picture).contains("nonsense") { .None } else { .Some(picture.clone()) } }
+    fn ready(book: str, identity: str) { rest(id, { mut r => r.ready.push(book.clone()) }) }
+    fn gone(book: str) { rest(id, { mut r => r.gone.push(book.clone()) }) }
+}

@@ -1,0 +1,18 @@
+namespace recognizer
+
+priv fn number_or(given: str) -> u64 { try { language_number(given)? } catch { Wrong { .. } => 999u64 } }
+priv fn english(t: str) -> Option<bool> { is_english(t, read_script(t)) }
+
+test "languages by code, region, long code and name" {
+    assert number_or("en") == 0 && number_or("en-GB") == 0 && number_or("eng") == 0 && number_or("English") == 0 && number_or(" EN_us ") == 0
+    assert number_or("de") == 2 && number_or("he") == number_or("iw") && number_or("Norwegian Nynorsk") == 83 && number_or("su") == 98
+    assert number_or("tlh") == 999 && number_or("") == 999 && number_or("-") == 999
+}
+
+test "English text is told from other languages" {
+    assert english("It was the best of times, it was the worst of times, it was the age of wisdom.") == .Some(true)
+    assert english("Als Gregor Samsa eines Morgens aus unruhigen Träumen erwachte, fand er sich in seinem Bett zu einem ungeheueren Ungeziefer verwandelt.") == .Some(false)
+    assert english("Longtemps, je me suis couché de bonne heure. Parfois, à peine ma bougie éteinte, mes yeux se fermaient si vite.") == .Some(false)
+    assert english("En un lugar de la Mancha, de cuyo nombre no quiero acordarme, no ha mucho tiempo que vivía un hidalgo.") == .Some(false)
+    assert english("Chapter One") is .None && english("") is .None
+}

@@ -1,0 +1,236 @@
+/// The page's own files: its library, covers and imports. From the Android app, with an iPhone's folders and the words of
+/// Capacitor's plugin there. What the page goes by are the numbers.
+namespace page
+
+/// The app's folders. `DATA` is Documents on an iPhone, and always was.
+pub struct Homes { pub documents: str, pub caches: str, pub library: str, pub temporary: str }
+
+priv struct Wrong { code: i32, why: str }
+priv fn wrong(code: i32, why: str) -> Wrong { Wrong { code, why: why.clone() } }
+priv fn invalid(method: str) -> Wrong { wrong(5, "The '$method' input parameters aren't valid.") }
+priv fn missing(method: str, path: str) -> Wrong { wrong(8, "'$method' failed because file at '${sound.file_address(path)}' does not exist.") }
+priv fn broke(method: str, e: std.sys.IoError) -> Wrong { wrong(13, "'$method' failed with: ${e.kind.message()}") }
+
+/// Where a call points. A path inside a named folder can never lead out of it.
+priv fn place_of(p: Homes, a: Asked, name: str, folder: str) -> str needs { std.sys.Fs } fails { Wrong } {
+    let .Some(given) = a.text(name) else { fail invalid(a.method) }
+    let alias = a.text(folder) ?? (if folder == "toDirectory" { a.text("directory") ?? "" } else { "" })
+    let root = match alias {
+        "" => "",
+        "DATA" | "DOCUMENTS" | "EXTERNAL" | "EXTERNAL_STORAGE" | "EXTERNAL_CACHE" => p.documents.clone(),
+        "CACHE" => p.caches.clone(),
+        "LIBRARY" => p.library.clone(),
+        "LIBRARY_NO_CLOUD" => "${p.library}/NoCloud",
+        "TEMPORARY" => p.temporary.clone(),
+        _ => fail wrong(9, "'${a.method}' not supported for this folder."),
+    }
+    let path = given.clone()
+    if root.len() == 0 {
+        if given.starts_with("file://") { path = sound.file_path(given) ?? "" }
+        if !path.starts_with("/") { fail wrong(6, "Invalid '$given' path.") }
+    } else { path = "$root/$given" }
+    // Two names for one place, and dots, are settled here.
+    let parts: Vec<str> = []
+    let depth = if root.len() == 0 { 0u64 } else { root.split("/").len() - 1 }
+    for s in path.split("/") {
+        if s.len() == 0 || s == "." { continue }
+        if s == ".." { if parts.len() <= depth { fail wrong(13, "'${a.method}' failed with: Path escapes its directory.") }; parts.truncate(parts.len() - 1); continue }
+        parts.push(s.clone())
+    }
+    let full = "/${std.text.join(parts, "/")}"
+    let st: Option<std.sys.Stat> = try std.sys.Fs.lstat(full)
+    let leaf = if parts.len() > 0 { parts[parts.len() - 1].clone() } else { "" }
+    let folderish = if st is .Some(s) { s.kind == std.sys.FileKind.Dir } else { std.text.find_byte_in(leaf, 0, leaf.len(), '.') == leaf.len() || leaf.ends_with(".") }
+    if folderish && full != "/" { "$full/" } else { full }
+}
+
+priv fn bare(path: str) -> str { if path.len() > 1 && path.ends_with("/") { path[..path.len() - 1].clone() } else { path.clone() } }
+priv fn kind_at(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } { let r: Option<std.sys.Stat> = try std.sys.Fs.lstat(bare(path)); r }
+priv fn is_dir(path: str) -> bool needs { std.sys.Fs } { if kind_at(path) is .Some(s) { s.kind == std.sys.FileKind.Dir } else { false } }
+
+priv fn row(path: str, s: std.sys.Stat) -> str {
+    let clean = bare(path)
+    let at = clean.len()
+    while at > 0 && clean.byte(at - 1) != '/' { at -= 1 }
+    let folder = s.kind == std.sys.FileKind.Dir
+    let j = sound.Json.new()
+    j.put("name", clean[at..].clone())
+    j.put("type", if folder { "directory" } else { "file" })
+    j.whole("size", s.len.to_i64())
+    j.whole("mtime", s.modified.ns / 1000000)
+    j.whole("ctime", s.modified.ns / 1000000)
+    j.put("uri", sound.file_address(clean))
+    j.done()
+}
+
+priv fn need_parent(path: str, make: bool) needs { std.sys.Fs } fails { Wrong } {
+    let up: Option<str> = try std.path.parent(bare(path))
+    let .Some(p) = up else { return }
+    if is_dir(p) { return }
+    if !make { fail wrong(11, "Missing parent directory - possibly recursive=false was passed or parent directory creation failed.") }
+    try { std.sys.Fs.make_dir_all(p)? } catch { std.sys.IoError { .. } => fail wrong(11, "Missing parent directory - possibly recursive=false was passed or parent directory creation failed.") }
+}
+
+priv fn unpacked(a: Asked) -> Vec<u8> fails { Wrong } {
+    let .Some(data) = a.text("data") else { fail invalid(a.method) }
+    if a.text("encoding") is .Some(e) {
+        if e == "utf8" || e == "ascii" { return std.bytes.of_str(data) }
+        fail invalid(a.method)
+    }
+    let comma: Option<u64> = try data.find(",")
+    let body = if comma is .Some(c) { data[c + 1..].trim() } else { data.trim() }
+    try { std.enc.base64_decode_vec_with(body, .Standard, .Lenient)? } catch { std.Malformed { .. } => fail wrong(13, "'${a.method}' failed with: bad base-64") }
+}
+
+pub fn file_call(p: Homes, a: Asked) -> Reply needs { std.sys.Fs } {
+    if a.plugin == "FilePicker" { return copy_picked(p, a) }
+    if a.method == "checkPermissions" || a.method == "requestPermissions" { return .Done("{\"publicStorage\":\"granted\"}") }
+    try { .Done(file_step(p, a)?) } catch { Wrong { code, why } => Reply.No { why, code: if code > 9 { "OS-PLUG-FILE-00$code" } else { "OS-PLUG-FILE-000$code" } } }
+}
+
+priv fn file_step(p: Homes, a: Asked) -> str needs { std.sys.Fs } fails { Wrong } {
+    match a.method {
+        "getUri" => { let j = sound.Json.new(); j.put("uri", sound.file_address(place_of(p, a, "path", "directory")?)); j.done() }
+        "stat" => { let at = place_of(p, a, "path", "directory")?; let .Some(s) = kind_at(at) else { fail missing(a.method, at) }; row(at, s) }
+        "readdir" => {
+            let at = place_of(p, a, "path", "directory")?
+            let .Some(s) = kind_at(at) else { fail missing(a.method, at) }
+            if s.kind != std.sys.FileKind.Dir { fail wrong(9, "'readdir' not supported for files, only directories are supported.") }
+            let all = try { std.sys.Fs.list(bare(at))? } catch { e => fail broke(a.method, e) }
+            let rows = ""
+            for e in all {
+                if e.name == "." || e.name == ".." { continue }
+                let full = "${bare(at)}/${e.name}"
+                if kind_at(full) is .Some(k) { if rows.len() > 0 { rows.push(",") }; rows.push(row(if k.kind == std.sys.FileKind.Dir { "$full/" } else { full.clone() }, k)) }
+            }
+            "{\"files\":[$rows]}"
+        }
+        "readFile" => {
+            let at = place_of(p, a, "path", "directory")?
+            let .Some(s) = kind_at(at) else { fail missing(a.method, at) }
+            if s.kind == std.sys.FileKind.Dir { fail wrong(9, "'readFile' not supported for directories.") }
+            let start = std.num.max(0i64, a.whole("offset") ?? 0).to_u64()
+            let most = a.whole("length") ?? -1
+            let end = if most > 0 { std.num.min(s.len, start.saturating_add(most.to_u64())) } else { s.len }
+            // The answer has to fit into the page's memory three times over.
+            if end > start && end - start > 536870912 { fail wrong(13, "'readFile' failed with: The file is too large.") }
+            let bytes = std.bytes.Bytes.new()
+            if end > start { try {
+                let fd = std.sys.Fs.open(at, .Read)?
+                defer std.sys.close_quiet(move fd)
+                while bytes.len() < end - start { if std.sys.Fs.read_at(fd, start + bytes.len(), end - start - bytes.len(), mut bytes)? == 0 { break } }
+            } catch { e => fail broke(a.method, e) } }
+            let j = sound.Json.new()
+            if a.text("encoding") is .Some(_) { j.put("data", std.text.from_utf8_lossy(bytes)) } else { j.put("data", std.enc.base64_str(bytes, .Standard)) }
+            j.done()
+        }
+        "writeFile" | "appendFile" => {
+            let at = place_of(p, a, "path", "directory")?
+            let bytes = unpacked(a)?
+            let more = a.method == "appendFile"
+            if is_dir(at) { fail wrong(9, "'${a.method}' not supported for directories.") }
+            need_parent(at, a.flag("recursive") ?? false)?
+            let clean = bare(at)
+            try {
+                if more { let fd = std.sys.Fs.open(clean, .Append)?; defer std.sys.close_quiet(move fd); std.sys.Fs.write_all(fd, bytes)? }
+                // Under another name first: a kill or a full disk leaves the old file, never half of the new one.
+                else { std.sys.Fs.write_atomic(clean, bytes)? }
+            } catch { e => fail broke(a.method, e) }
+            if more { return "" }
+            let j = sound.Json.new()
+            j.put("uri", sound.file_address(at))
+            j.done()
+        }
+        "deleteFile" | "rmdir" => {
+            let at = place_of(p, a, "path", "directory")?
+            let .Some(s) = kind_at(at) else { fail missing(a.method, at) }
+            if s.kind == std.sys.FileKind.Dir {
+                let inside = try { std.sys.Fs.list(bare(at))? } catch { e => fail broke(a.method, e) }
+                let some = false
+                for e in inside { if e.name != "." && e.name != ".." { some = true } }
+                if some && !(a.method == "rmdir" && (a.flag("recursive") ?? false)) { fail wrong(12, "Cannot delete directory with children; received recursive=false but directory has contents.") }
+                try { std.sys.Fs.remove_tree(bare(at))? } catch { e => fail broke(a.method, e) }
+            } else { try { std.sys.Fs.remove(bare(at))? } catch { e => fail broke(a.method, e) } }
+            ""
+        }
+        "mkdir" => {
+            let at = place_of(p, a, "path", "directory")?
+            if kind_at(at) is .Some(_) { fail wrong(10, "Directory at '${sound.file_address(at)}' already exists, cannot be overwritten.") }
+            need_parent(at, a.flag("recursive") ?? false)?
+            try { std.sys.Fs.create_dir(bare(at))? } catch { e => fail broke(a.method, e) }
+            ""
+        }
+        "rename" | "copy" => {
+            let from = place_of(p, a, "from", "directory")?
+            let to = place_of(p, a, "to", "toDirectory")?
+            let .Some(s) = kind_at(from) else { fail missing(a.method, from) }
+            let folder = s.kind == std.sys.FileKind.Dir
+            if bare(from) != bare(to) {
+                if !folder && is_dir(to) || folder && kind_at(to) is .Some(_) && !is_dir(to) { fail wrong(9, "'${a.method}' not supported for the provided source and destinations.") }
+                if folder && is_dir(to) { fail wrong(10, "Directory at '${sound.file_address(to)}' already exists, cannot be overwritten.") }
+                need_parent(to, false)?
+                try {
+                    if a.method == "rename" { std.sys.Fs.rename(bare(from), bare(to))? }
+                    else if folder { copy_tree(bare(from), bare(to))? } else { let _ = std.sys.Fs.copy_file(bare(from), bare(to))? }
+                } catch { e => fail broke(a.method, e) }
+            }
+            if a.method == "rename" { return "" }
+            let j = sound.Json.new()
+            j.put("uri", sound.file_address(to))
+            j.done()
+        }
+        _ => fail invalid(a.method),
+    }
+}
+
+priv fn copy_tree(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.create_dir(to)?
+    for e in std.sys.Fs.list(from)? {
+        if e.name == "." || e.name == ".." { continue }
+        if e.kind == std.sys.FileKind.Dir { copy_tree("$from/${e.name}", "$to/${e.name}")? } else { let _ = std.sys.Fs.copy_file("$from/${e.name}", "$to/${e.name}")? }
+    }
+}
+
+/// Where one file from the listener's server goes, and what is sent along.
+pub struct Errand { pub url: str, pub to: str, pub headers: Vec<(str, str)> }
+pub fn errand_of(p: Homes, a: Asked) -> Option<Errand> needs { std.sys.Fs } {
+    let to = try { bare(place_of(p, a, "path", "directory")?) } catch { Wrong { .. } => return .None }
+    let .Some(source) = downloads.address(a.text("url") ?? "") else { return .None }
+    let head: Option<Map<str, str>> = if a.raw("headers") is .Some(h) { try std.json.decode<Map<str, str>>(h) } else { .None }
+    let all: Vec<(str, str)> = []
+    if head is .Some(m) { for k in m.keys() { all.push((k.clone(), m.get_cloned(k) ?? "")) } }
+    .Some(Errand { url: source.text(), to, headers: all })
+}
+
+// Files the listener has chosen. The system has put copies of them into the app's temporary folder.
+
+/// What the page is told of them.
+pub fn picked(paths: Vec<str>) -> Reply needs { std.sys.Fs } {
+    let rows: Vec<str> = []
+    for p in paths {
+        let .Some(s) = kind_at(p) else { return no("An unknown error occurred while creating a temporary copy of the file.") }
+        let w = p.split("/")
+        let name = w[w.len() - 1].clone()
+        let e = name.split(".")
+        let j = sound.Json.new()
+        j.whole("modifiedAt", s.modified.ns / 1000000)
+        j.put("mimeType", if e.len() < 2 { "" } else { kind_of(std.text.ascii_lower_str(e[e.len() - 1].clone())) })
+        j.put("name", name)
+        j.put("path", sound.file_address(p))
+        j.whole("size", s.len.to_i64())
+        rows.push(j.done())
+    }
+    .Done("{\"files\":[${std.text.join(rows, ",")}]}")
+}
+priv fn copy_picked(p: Homes, a: Asked) -> Reply needs { std.sys.Fs } {
+    try {
+        let from = bare(place_of(p, a, "from", "-")?)
+        let to = bare(place_of(p, a, "to", "-")?)
+        let .Some(s) = kind_at(from) else { return no("File does not exist.") }
+        if s.kind != std.sys.FileKind.File || is_dir(to) { return no("File could not be converted.") }
+        if kind_at(to) is .Some(_) && !(a.flag("overwrite") ?? true) { return no("File already exists.") }
+        need_parent(to, true)?
+        if from != to { let _ = try { std.sys.Fs.copy_file(from, to)? } catch { e => fail broke(a.method, e) } }
+        .Done("")
+    } catch { Wrong { why, .. } => no(why) }
+}

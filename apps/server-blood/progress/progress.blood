@@ -1,0 +1,541 @@
+/// Decides what happens to a listener's place when a device reports one. Devices go offline, clocks
+/// disagree and two may play at once, so a report never simply overwrites what is stored.
+///
+/// The rules are the Rust server's.
+namespace progress
+
+priv const STALE_SLACK: f64 = 300.0
+priv const BACKUP_AFTER: f64 = 300.0
+/// How far a playback clock may step back by itself.
+priv const DRIFT: f64 = 2.0
+priv const NEAR_ZERO: f64 = 60.0
+priv const MAX_SEQUENCE: u64 = 9007199254740991
+
+/// A book as far as positions are concerned.
+pub struct Shape {
+    pub id: str
+    pub seconds: Option<f64>
+    pub tracks: Vec<Part>
+}
+
+pub struct Part {
+    pub id: str
+    pub seconds: Option<f64>
+}
+
+@derive(Eq, std.Json)
+pub struct Receipt {
+    @std.Json(rename_all: "camelCase") branch_id: str
+    sequence: u64
+    @std.Json(default: true) edit_id: Option<str>
+}
+
+/// What the stored place was when a device's edits split off from another's.
+@derive(Eq, std.Json)
+pub struct Fork {
+    @std.Json(rename_all: "camelCase") revision: str
+    @std.Json(default: true) seek: Option<Receipt>
+}
+
+/// One device's numbered edits, so its own reports are never mistaken for a rival's.
+@derive(std.Json)
+pub struct Recording {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub sequence: u64
+    @std.Json(default: true) pub edit_id: Option<str>
+    @std.Json(default: true) pub parent_edit_id: Option<str>
+    @std.Json(default: true) pub branch_id: Option<str>
+    @std.Json(default: true) pub prior_branches: Map<str, u64>
+    @std.Json(default: true) pub deliberate: bool
+    @std.Json(default: true) pub fork_base: Option<Fork>
+}
+
+pub struct Saved {
+    pub book_id: str
+    pub track_id: str
+    pub position: f64
+    pub book_position: f64
+    pub seconds: Option<f64>
+    pub updated_at: str
+    pub finished: Option<bool>
+    pub recording: Option<Recording>
+}
+
+@derive(std.Json)
+pub struct Checkpoint {
+    @std.Json(rename_all: "camelCase") pub track_id: str
+    pub position_seconds: f64
+    @std.Json(default: true) pub book_position_seconds: Option<f64>
+    @std.Json(default: true) pub duration_seconds: Option<f64>
+    @std.Json(default: true) pub updated_at_ms: Option<u64>
+    @std.Json(default: true) pub intentional_regression: bool
+    @std.Json(default: true) pub intentional_seek: bool
+    @std.Json(default: true) pub tz_offset_minutes: Option<i32>
+    @std.Json(default: true) pub speed: Option<f64>
+    @std.Json(default: true) pub client: Option<str>
+    @std.Json(default: true) pub sent_at_ms: Option<u64>
+    @std.Json(default: true) pub base_updated_at: Option<str>
+    @std.Json(default: true) pub recording: Option<Recording>
+}
+
+@derive(std.Json)
+pub struct Completion {
+    @std.Json(rename_all: "camelCase") pub finished: bool
+    @std.Json(default: true) pub track_id: Option<str>
+    @std.Json(default: true) pub position_seconds: Option<f64>
+    @std.Json(default: true) pub book_position_seconds: Option<f64>
+    @std.Json(default: true) pub duration_seconds: Option<f64>
+    @std.Json(default: true) pub tz_offset_minutes: Option<i32>
+}
+
+/// A request to change a place, with everything the decision needs.
+pub enum Change {
+    Report { shape: Shape, checkpoint: Checkpoint, now: u64 }
+    /// Marks a book finished or not, optionally at a final position.
+    Finish { shape: Shape, update: Completion, now: u64 }
+    /// A report from an Audiobookshelf player, on the book's clock.
+    Shelf { shape: Shape, at: Option<f64>, finished: Option<bool>, updated: Option<u64>, now: u64 }
+}
+
+pub enum Decision {
+    Keep
+    /// `backup` keeps the old place too, because the new one is far behind it.
+    Store { saved: Saved, backup: bool }
+}
+
+priv fn is_id(s: str) -> bool {
+    if s.len() != 32 { return false }
+    for i in 0..32u64 {
+        let b = s.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) { return false }
+    }
+    true
+}
+
+priv fn is_id_or_none(s: Option<str>) -> bool { if s is .Some(id) { is_id(id) } else { true } }
+
+pub fn Recording.is_valid(r: Recording) -> bool {
+    let ok = is_id(r.id) && is_id_or_none(r.edit_id) && is_id_or_none(r.parent_edit_id) && is_id_or_none(r.branch_id)
+        && r.sequence >= 1 && r.sequence <= MAX_SEQUENCE
+    r.prior_branches.for_each { id, through => if !is_id(id) || through >= r.sequence { ok = false } }
+    ok
+}
+
+/// Whether this edit was made knowing edit `sequence` of `branch`.
+priv fn Recording.observed(r: Recording, branch: str, sequence: u64, edit: Option<str>) -> bool {
+    if r.sequence <= sequence { return false }
+    if r.branch_id is .Some(own) { if own == branch { return true } }
+    if edit is .Some(_) && r.parent_edit_id == edit { return true }
+    if r.prior_branches.get_cloned(branch) is .Some(through) { through >= sequence } else { false }
+}
+
+priv fn Recording.fork_at(r: Recording, revision: str, deliberate: bool) -> Fork {
+    let seek: Option<Receipt> = .None
+    if deliberate { if r.branch_id is .Some(b) { seek = .Some(Receipt { branch_id: b.clone(), sequence: r.sequence, edit_id: r.edit_id.clone() }) } }
+    Fork { revision: revision.clone(), seek }
+}
+
+priv fn revision(s: str) -> Option<u64> { if s.len() == 0 { .Some(0) } else { try std.num.parse_u64(s) } }
+
+priv fn Fork.observed_by(f: Fork, incoming: Recording, base: Option<str>, current: str) -> bool {
+    if f.seek is .Some(s) { if incoming.observed(s.branch_id, s.sequence, s.edit_id) { return true } }
+    let .Some(said) = base else { return false }
+    let .Some(floor) = revision(f.revision) else { return false }
+    let .Some(seen) = revision(said) else { return false }
+    let .Some(now) = revision(current) else { return false }
+    floor <= seen && seen <= now
+}
+
+/// Seconds, whichever unit an old row was written in.
+pub fn stamp_seconds(s: str) -> f64 {
+    let n = std.num.parse_f64(s) ?? 0.0
+    if n >= 1000000000000.0 { n / 1000.0 } else { n }
+}
+
+pub fn stamp_millis(s: str) -> u64 {
+    let whole: Option<u64> = try std.num.parse_u64(s)
+    if whole is .Some(n) { return if n < 1000000000000 { n * 1000 } else { n } }
+    let n = std.num.parse_f64(s) ?? 0.0
+    if n <= 0.0 { 0 } else if n >= 1000000000000.0 { n.to_u64() } else { (n * 1000.0).to_u64() }
+}
+
+/// Now, or just after the stored revision when clocks disagree: revisions only ever rise.
+priv fn next_stamp(previous: Option<Saved>, now: u64) -> str {
+    let .Some(p) = previous else { return "$now" }
+    let last = stamp_millis(p.updated_at)
+    if last == std.u64.MAX { return "$last" }
+    "${std.num.max(now, last + 1)}"
+}
+
+priv fn known(seconds: Option<f64>) -> Option<f64> { if seconds is .Some(s) { if s > 0.0 { return .Some(s) } }; .None }
+
+priv fn Shape.part(b: Shape, id: str) -> Option<Part> {
+    for p in b.tracks { if p.id == id { return .Some(p.clone()) } }
+    .None
+}
+
+/// Where `position` in a track falls on the whole book's clock.
+priv fn Shape.place(b: Shape, track: str, position: f64) -> f64 {
+    let sum: f64 = 0.0
+    for p in b.tracks {
+        if p.id == track { break }
+        sum += p.seconds ?? 0.0
+    }
+    sum + std.num.max(position, 0.0)
+}
+
+/// The book clock, trusting the device's own only when an earlier track's length is unknown.
+priv fn Shape.checked_place(b: Shape, track: str, position: f64, reported: Option<f64>) -> f64 {
+    for p in b.tracks {
+        if p.id == track { break }
+        if known(p.seconds) is .None { return std.num.max(reported ?? b.place(track, position), 0.0) }
+    }
+    b.place(track, position)
+}
+
+priv fn in_track(position: f64, seconds: Option<f64>) -> f64 {
+    let p = std.num.max(position, 0.0)
+    if known(seconds) is .Some(s) { std.num.min(p, s) } else { p }
+}
+
+/// Fills in the book clock on rows that predate it.
+pub fn Shape.enrich(b: Shape, s: Saved) -> Saved {
+    let out = s.clone()
+    if out.book_position <= 0.0 && b.part(s.track_id) is .Some(_) { out.book_position = b.place(s.track_id, s.position) }
+    out
+}
+
+priv fn drifted(previous: f64, incoming: f64) -> bool { incoming <= previous && incoming + DRIFT >= previous }
+
+priv fn within_drift(s: Saved, position: f64, book_position: f64) -> bool { drifted(s.position, position) && drifted(s.book_position, book_position) }
+
+/// The plain rules, before recordings are considered.
+priv fn decide_write(b: Shape, track: Part, stored: Option<Saved>, c: Checkpoint, at: Option<u64>, now: u64) -> Decision {
+    if stored is .Some(p) {
+        if at is .Some(ms) {
+            // Written before what is stored, by more than clocks usually disagree.
+            let incoming = std.num.min(ms.to_f64() / 1000.0, now.to_f64() / 1000.0)
+            if incoming + STALE_SLACK < stamp_seconds(p.updated_at) { return .Keep }
+        }
+    }
+    let previous: Option<Saved> = if stored is .Some(p) { .Some(b.enrich(p)) } else { .None }
+    let position = in_track(c.position_seconds, track.seconds)
+    let place = b.checked_place(track.id, position, c.book_position_seconds)
+    let finished: Option<bool> = .None
+    if previous is .Some(p) {
+        // Seeking a finished book back to the start is starting it again.
+        let again = c.intentional_seek && p.finished == Option<bool>.Some(true) && place < NEAR_ZERO
+        if !again { finished = p.finished }
+    }
+    let saved = Saved {
+        book_id: b.id.clone(), track_id: track.id.clone(), position, book_position: place,
+        seconds: if c.duration_seconds is .Some(_) { c.duration_seconds } else { track.seconds },
+        updated_at: next_stamp(previous, now), finished, recording: .None,
+    }
+    let backup = false
+    if previous is .Some(p) {
+        // A sudden jump to the start is a player that lost its place, not a listener.
+        if !c.intentional_regression && place < NEAR_ZERO && p.book_position - place > BACKUP_AFTER { return .Keep }
+        let back = place < p.book_position || (track.id == p.track_id && position < p.position)
+        if !c.intentional_seek && !c.intentional_regression && back {
+            if track.id != p.track_id || !within_drift(p, position, place) { return .Keep }
+            // Acknowledge the wobble, but never let it become the new baseline.
+            saved.position = p.position
+            saved.book_position = p.book_position
+        }
+        backup = p.book_position - saved.book_position > BACKUP_AFTER
+    }
+    .Store { saved, backup }
+}
+
+/// Whether `incoming` is another device's edit of the same recording that got further.
+priv fn rival_ahead(stored: Recording, incoming: Recording, row: Saved, base: Option<str>) -> bool {
+    if stored.deliberate || stored.edit_id is .None || incoming.edit_id is .None || incoming.edit_id == stored.edit_id { return false }
+    if incoming.sequence == stored.sequence && stored.parent_edit_id is .Some(_) && incoming.parent_edit_id == stored.parent_edit_id { return true }
+    if stored.branch_id is .None || incoming.branch_id is .None || stored.branch_id == incoming.branch_id { return false }
+    if stored.fork_base is .Some(f) { f.observed_by(incoming, base, row.updated_at) } else { false }
+}
+
+priv fn decide_report(b: Shape, track: Part, previous: Option<Saved>, c: Checkpoint, now: u64) -> Decision {
+    let prior: Option<Recording> = .None
+    let newer = false
+    let descendant = false
+    let ahead = false
+    let intentional = c.intentional_seek || c.intentional_regression
+    if previous is .Some(row) {
+        if row.recording is .Some(stored) {
+            if c.recording is .Some(incoming) {
+                if stored.id == incoming.id {
+                    prior = .Some(stored.clone())
+                    newer = incoming.sequence > stored.sequence
+                    descendant = newer && (if stored.branch_id is .Some(branch) { incoming.observed(branch, stored.sequence, stored.edit_id) } else { true })
+                    ahead = !intentional && !descendant && rival_ahead(stored, incoming, row, c.base_updated_at)
+                }
+            }
+        }
+    }
+    let continues = descendant || ahead
+    if prior is .Some(_) && !newer && !ahead { return .Keep }
+    if previous is .Some(row) { if c.base_updated_at is .Some(base) { if base != row.updated_at && !continues { return .Keep } } }
+    if newer && !continues && c.base_updated_at is .None { return .Keep }
+    let at: Option<u64> = .None
+    if c.base_updated_at is .None && !continues { at = server_time(c.updated_at_ms, c.sent_at_ms, now) }
+    match decide_write(b, track, previous, c, at, now) {
+        .Keep => .Keep,
+        .Store { saved, backup } => {
+            if ahead { if previous is .Some(row) { if saved.book_position <= b.enrich(row).book_position { return .Keep } } }
+            let out = saved.clone()
+            if c.recording is .Some(incoming) { out.recording = .Some(receipt(incoming, prior, previous, out.updated_at, intentional)) }
+            .Store { saved: out, backup }
+        },
+    }
+}
+
+/// The recording as stored: what the client claims about forks is never trusted.
+priv fn receipt(incoming: Recording, prior: Option<Recording>, previous: Option<Saved>, stamp: str, intentional: bool) -> Recording {
+    let r = incoming.clone()
+    r.prior_branches = Map.new()
+    r.deliberate = r.edit_id is .Some(_) && intentional
+    r.fork_base = .None
+    if r.branch_id is .None { return r }
+    if intentional {
+        r.fork_base = .Some(r.fork_at(stamp, true))
+        return r
+    }
+    let last = if previous is .Some(row) { row.updated_at.clone() } else { "" }
+    if prior is .Some(stored) {
+        r.fork_base = if stored.fork_base is .Some(f) { .Some(f.clone()) } else { .Some(stored.fork_at(last, stored.deliberate)) }
+    } else { r.fork_base = .Some(Fork { revision: last, seek: .None }) }
+    r
+}
+
+/// A device's time on this server's clock.
+priv fn server_time(updated: Option<u64>, sent: Option<u64>, now: u64) -> Option<u64> {
+    let .Some(at) = updated else { return .None }
+    let .Some(s) = sent else { return .Some(at) }
+    if now >= s {
+        let ahead = now - s
+        return .Some(if at > std.u64.MAX - ahead { std.u64.MAX } else { at + ahead })
+    }
+    let behind = s - now
+    .Some(if at > behind { at - behind } else { 0 })
+}
+
+priv fn decide_finish(b: Shape, previous: Option<Saved>, u: Completion, now: u64) -> Decision {
+    let first = b.tracks[0]
+    let saved = if previous is .Some(p) { p.clone() } else {
+        Saved { book_id: b.id.clone(), track_id: first.id.clone(), position: 0.0, book_position: 0.0, seconds: first.seconds, updated_at: next_stamp(.None, now), finished: .None, recording: .None }
+    }
+    if u.track_id is .Some(id) {
+        if b.part(id) is .Some(track) {
+            saved.track_id = id.clone()
+            saved.position = in_track(u.position_seconds ?? 0.0, track.seconds)
+            saved.book_position = b.checked_place(id, saved.position, u.book_position_seconds)
+            saved.seconds = if u.duration_seconds is .Some(_) { u.duration_seconds } else { track.seconds }
+            saved.updated_at = next_stamp(previous, now)
+        }
+    }
+    saved.finished = .Some(u.finished)
+    saved.recording = .None
+    let backup = if previous is .Some(p) { b.enrich(p).book_position - b.enrich(saved).book_position > BACKUP_AFTER } else { false }
+    .Store { saved, backup }
+}
+
+/// Seconds in the whole book, counting unknown tracks as nothing.
+pub fn Shape.length(b: Shape) -> f64 {
+    if b.seconds is .Some(s) { return s }
+    let sum: f64 = 0.0
+    for p in b.tracks { sum += p.seconds ?? 0.0 }
+    sum
+}
+
+/// A report with only the reporting app's name filled in.
+pub fn Checkpoint.from_app(name: str) -> Checkpoint {
+    Checkpoint {
+        track_id: "", position_seconds: 0.0, book_position_seconds: .None, duration_seconds: .None, updated_at_ms: .None, intentional_regression: false, intentional_seek: false,
+        tz_offset_minutes: .None, speed: .None, client: .Some(name.clone()), sent_at_ms: .None, base_updated_at: .None, recording: .None,
+    }
+}
+
+/// Whether a report starts a finished book again.
+pub fn is_restart(b: Shape, previous: Option<Saved>, at: Option<f64>, finished: Option<bool>) -> bool {
+    let .Some(p) = previous else { return false }
+    let .Some(place) = at else { return false }
+    finished == Option<bool>.Some(false) && place < NEAR_ZERO && b.standing(p).status == "finished"
+}
+
+/// Audiobookshelf players say where they are but not why, so a modest step back from a device that is
+/// up to date counts as the listener's own rewind.
+priv fn decide_shelf(b: Shape, previous: Option<Saved>, at: Option<f64>, finished: Option<bool>, updated: Option<u64>, now: u64) -> Decision {
+    let again = is_restart(b, previous, at, finished)
+    let first = b.tracks[0]
+    let saved = if previous is .Some(p) { p.clone() } else {
+        Saved { book_id: b.id.clone(), track_id: first.id.clone(), position: 0.0, book_position: 0.0, seconds: first.seconds, updated_at: next_stamp(.None, now), finished: .None, recording: .None }
+    }
+    let backup = false
+    if at is .Some(place) {
+        let (start, index) = (0.0f64, b.tracks.len() - 1)
+        for i in 0..b.tracks.len() {
+            let n = b.tracks[i].seconds ?? 0.0
+            if place < start + n || n <= 0.0 { index = i; break }
+            if i + 1 < b.tracks.len() { start += n }
+        }
+        let track = b.tracks[index]
+        let rewind = false
+        if previous is .Some(p) {
+            let old = b.enrich(p).book_position
+            let back = old - place
+            let lost = place < NEAR_ZERO && back > BACKUP_AFTER
+            let late = if updated is .Some(ms) { std.num.min(ms.to_f64() / 1000.0, now.to_f64() / 1000.0) + STALE_SLACK < stamp_seconds(p.updated_at) } else { false }
+            rewind = back > 0.0 && back < 1800.0 && !lost && !late
+        }
+        let c = Checkpoint.from_app("")
+        c.track_id = track.id.clone()
+        c.position_seconds = std.num.max(place - start, 0.0)
+        c.book_position_seconds = .Some(place)
+        c.duration_seconds = track.seconds
+        c.intentional_regression = again
+        c.intentional_seek = again || rewind
+        match decide_write(b, track, previous, c, updated, now) {
+            .Keep => return .Keep,
+            .Store { saved: next, backup: keep } => { saved = next.clone(); backup = keep },
+        }
+    }
+    if finished is .Some(f) {
+        saved.finished = .Some(f)
+        saved.updated_at = next_stamp(previous, now)
+    }
+    saved.recording = .None
+    .Store { saved, backup }
+}
+
+/// What to do with a change, given what is stored. The track must exist in the book.
+pub fn decide(change: Change, previous: Option<Saved>) -> Decision {
+    match change {
+        .Report { shape, checkpoint, now } => {
+            let .Some(track) = shape.part(checkpoint.track_id) else { return .Keep }
+            decide_report(shape, track, previous, checkpoint, now)
+        },
+        .Finish { shape, update, now } => decide_finish(shape, previous, update, now),
+        .Shelf { shape, at, finished, updated, now } => decide_shelf(shape, previous, at, finished, updated, now),
+    }
+}
+
+/// Whether the answer to a report should say it was taken.
+pub fn accepted(b: Shape, c: Checkpoint, previous: Option<Saved>, saved: Saved) -> bool {
+    let .Some(p) = previous else { return true }
+    if p.updated_at != saved.updated_at { return true }
+    // Nothing was written; a repeat of the very same edit still counts as taken.
+    let .Some(incoming) = c.recording else { return false }
+    let .Some(stored) = saved.recording else { return false }
+    if incoming.id != stored.id || incoming.sequence != stored.sequence || incoming.edit_id != stored.edit_id || saved.track_id != c.track_id { return false }
+    let .Some(track) = b.part(c.track_id) else { return false }
+    let position = in_track(c.position_seconds, track.seconds)
+    let place = b.checked_place(c.track_id, position, c.book_position_seconds)
+    (saved.position == position && saved.book_position == place) || (!c.intentional_seek && !c.intentional_regression && within_drift(saved, position, place))
+}
+
+/// Whether `saved` is the place this report asks for.
+pub fn holds(b: Shape, c: Checkpoint, saved: Saved) -> bool {
+    let .Some(track) = b.part(c.track_id) else { return false }
+    let position = in_track(c.position_seconds, track.seconds)
+    saved.track_id == c.track_id && saved.position == position && saved.book_position == b.checked_place(c.track_id, position, c.book_position_seconds)
+}
+
+/// Seconds listened between two places: no more than the clock allows at double speed.
+pub fn listened(b: Shape, previous: Option<Saved>, saved: Saved, seek: bool) -> f64 {
+    let .Some(old) = previous else { return 0.0 }
+    if seek { return 0.0 }
+    let moved = saved.book_position - b.enrich(old).book_position
+    if moved <= 0.0 { return 0.0 }
+    let passed = std.num.max(stamp_seconds(saved.updated_at) - stamp_seconds(old.updated_at), 0.0)
+    std.num.min(moved, passed * 2.1 + 5.0)
+}
+
+/// A place as a book card shows it.
+pub struct Standing {
+    pub status: str
+    pub finished: Option<bool>
+    pub position: f64
+    pub seconds: Option<f64>
+    pub remaining: Option<f64>
+    pub percent: Option<f64>
+    pub updated_at: str
+}
+
+pub fn Shape.standing(b: Shape, s: Saved) -> Standing {
+    let e = b.enrich(s)
+    let total = known(b.seconds)
+    if total is .None && b.tracks.len() > 0 {
+        let sum: f64 = 0.0
+        let whole = for p in b.tracks { if known(p.seconds) is .Some(n) { sum += n } else { break false } } else { true }
+        if whole { total = .Some(sum) }
+    }
+    let at = std.num.max(e.book_position, 0.0)
+    let remaining: Option<f64> = .None
+    let percent: Option<f64> = .None
+    if total is .Some(t) {
+        at = std.num.min(at, t)
+        remaining = .Some(std.num.max(t - at, 0.0))
+        percent = .Some(std.num.min(std.num.max(at / t * 100.0, 0.0), 100.0))
+    }
+    let done = if e.finished is .Some(f) { f } else if total is .Some(t) { t - at <= 30.0 || at / t >= 0.995 } else { false }
+    Standing {
+        status: if done { "finished" } else if at > 0.0 { "inProgress" } else { "notStarted" },
+        finished: e.finished, position: at, seconds: total, remaining, percent, updated_at: e.updated_at,
+    }
+}
+
+priv fn add(mut out: str, name: str, value: str) {
+    if out.len() > 1 { out.push(",") }
+    out.push("\"$name\":$value")
+}
+
+priv fn number(n: Option<f64>) -> str { std.json.encode(n) }
+
+/// Absent details are left out, as every client expects.
+pub fn Recording.json(r: Recording) -> str {
+    let out = "{"
+    add(mut out, "id", std.json.encode(r.id))
+    add(mut out, "sequence", "${r.sequence}")
+    if r.edit_id is .Some(v) { add(mut out, "editId", std.json.encode(v)) }
+    if r.parent_edit_id is .Some(v) { add(mut out, "parentEditId", std.json.encode(v)) }
+    if r.branch_id is .Some(v) { add(mut out, "branchId", std.json.encode(v)) }
+    if r.prior_branches.len() > 0 { add(mut out, "priorBranches", std.json.encode(r.prior_branches)) }
+    if r.deliberate { add(mut out, "deliberate", "true") }
+    if r.fork_base is .Some(f) {
+        let base = "{\"revision\":${std.json.encode(f.revision)}"
+        if f.seek is .Some(s) { base.push(",\"seek\":${std.json.encode(s)}") }
+        base.push("}")
+        add(mut out, "forkBase", base)
+    }
+    out.push("}")
+    out
+}
+
+pub fn Saved.json(s: Saved) -> str {
+    let out = "{"
+    add(mut out, "bookId", std.json.encode(s.book_id))
+    add(mut out, "trackId", std.json.encode(s.track_id))
+    add(mut out, "positionSeconds", std.json.encode(s.position))
+    add(mut out, "bookPositionSeconds", std.json.encode(s.book_position))
+    add(mut out, "durationSeconds", number(s.seconds))
+    add(mut out, "updatedAt", std.json.encode(s.updated_at))
+    if s.finished is .Some(f) { add(mut out, "finishedOverride", "$f") }
+    if s.recording is .Some(r) { add(mut out, "recording", r.json()) }
+    out.push("}")
+    out
+}
+
+pub fn Standing.json(s: Standing) -> str {
+    let out = "{"
+    add(mut out, "status", std.json.encode(s.status))
+    if s.finished is .Some(f) { add(mut out, "finishedOverride", "$f") }
+    add(mut out, "bookPositionSeconds", std.json.encode(s.position))
+    add(mut out, "durationSeconds", number(s.seconds))
+    add(mut out, "remainingSeconds", number(s.remaining))
+    add(mut out, "percentComplete", number(s.percent))
+    add(mut out, "updatedAt", std.json.encode(s.updated_at))
+    out.push("}")
+    out
+}

@@ -1,0 +1,15 @@
+__cfi_init
+__cfi_shadow_size
+__cfi_slowpath
+__cfi_slowpath_diag
+android_dlopen_ext
+android_get_LD_LIBRARY_PATH
+android_get_application_target_sdk_version
+android_handle_signal
+dl_iterate_phdr
+dladdr
+dlclose
+dlerror
+dlopen
+dlsym
+dlvsym

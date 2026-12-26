@@ -1,0 +1,50 @@
+/// Buttons, links and words that several of the administration's pages use.
+namespace app
+
+fn button(mut v: dom.View<Msg>, class: str, off: bool, m: Msg, body: |mut dom.View<Msg>| -> ()) { v.el("button", class) { mut v => plain(mut v, m); v.flag("disabled", off); body(mut v) } }
+/// The button that sends a form.
+fn sends(mut v: dom.View<Msg>, class: str, off: bool, body: |mut dom.View<Msg>| -> ()) { v.el("button", class) { mut v => v.attr("type", "submit"); v.flag("disabled", off); body(mut v) } }
+fn spin(mut v: dom.View<Msg>, size: u64) { glyph(mut v, icon_loader_circle(), size, "2", "spin-icon") }
+/// An icon that turns into the turning one while something is under way.
+fn busy_icon(mut v: dom.View<Msg>, busy: bool, i: Icon, size: u64) { if busy { spin(mut v, size) } else { icon(mut v, i, size, true) } }
+fn away(mut v: dom.View<Msg>, class: str, to: str, body: |mut dom.View<Msg>| -> ()) { v.el("a", class) { mut v => v.attr("href", to); v.attr("target", "_blank"); v.attr("rel", "noreferrer"); body(mut v) } }
+/// A line with a role, such as an alert; nothing when there is nothing to say.
+fn line(mut v: dom.View<Msg>, class: str, role: str, s: str) { if s.len() > 0 { v.el("p", class) { mut v => if role.len() > 0 { v.attr("role", role) }; v.text(s) } } else { v.skip() } }
+fn detail(mut v: dom.View<Msg>, s: str) { v.words("p", "admin-experiment-detail", s) }
+fn option(mut v: dom.View<Msg>, value: str, name: str) { v.el("option", "") { mut v => v.attr("value", value); v.text(name) } }
+fn kicker(mut v: dom.View<Msg>, i: Icon, words: str) { v.el("span", "section-label") { mut v => icon(mut v, i, 13, true); v.text(" "); v.text(words) } }
+
+/// What the browser words in the person's own language, written into a text or an attribute.
+fn worded(kind: str, rest: str) -> str { "\u{1}{\"kind\":\"$kind\",$rest}\u{2}" }
+fn date_words(ms: f64, how: str) -> str { worded("date", "\"x\":${rules.number(ms)}$how") }
+/// "Dec 23, 2026, 1:00 AM".
+fn moment_words(ms: f64) -> str { date_words(ms, ",\"dateStyle\":\"medium\",\"timeStyle\":\"short\"") }
+fn day_words(ms: f64) -> str { date_words(ms, ",\"month\":\"short\",\"day\":\"numeric\",\"year\":\"numeric\"") }
+fn grouped(n: f64) -> str { worded("number", "\"x\":${rules.number(n)}") }
+fn language_name(code: str) -> str { worded("language", "\"x\":${quoted(code)},\"or\":${quoted(code)}") }
+/// "in 7 hours".
+fn from_now(at: f64, now: f64) -> str {
+    let minutes = rules.round((at - now) / 60000.0)
+    let n = minutes
+    let unit = "minute"
+    if minutes.abs() >= 60.0 { n = rules.round(minutes / 60.0); unit = "hour"; if n.abs() >= 24.0 { n = rules.round(n / 24.0); unit = "day" } }
+    worded("ago", "\"x\":${rules.number(n)},\"unit\":\"$unit\"")
+}
+fn counted(n: u64, one: str) -> str { rules.count_label(n.to_f64(), one, .None) }
+fn many(n: f64) -> str { if n == 1.0 { "" } else { "s" } }
+/// The numbers in an object, by name.
+fn numbers_of(json: str) -> Map<str, f64> { let r = rules.Reader.new(json); r.numbers() }
+fn or_none(s: str) -> Option<str> { if s.len() > 0 { .Some(s.clone()) } else { .None } }
+/// `s.trimEnd()`.
+fn trimmed_end(s: str) -> str {
+    let to = s.len()
+    while to > 0 { let at = s.floor_char_boundary(to - 1); if !rules.is_blank(std.text.decode_char(s, at).c) { break }; to = at }
+    s[0u64..to].clone()
+}
+/// A switch as experiments have it.
+fn experiment_switch(mut v: dom.View<Msg>, name: str, on: bool, off_limits: bool, m: Msg) {
+    v.el("button", "experiment-switch") { mut v =>
+        v.attr("role", "switch"); v.attr("aria-checked", yes_no(on)); v.attr("aria-label", name); v.flag("disabled", off_limits); plain(mut v, m)
+        v.el("span", "") { mut v => v.attr("aria-hidden", "true") }
+    }
+}

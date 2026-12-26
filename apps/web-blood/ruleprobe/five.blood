@@ -1,0 +1,68 @@
+/// Group 5: the games.
+namespace ruleprobe
+
+priv fn cells(a: Args, i: u64) -> Vec<u8> { [x.to_u8() for x in a.numbers(i)] }
+priv fn board(a: Args, i: u64) -> rules.MatchBoard { let b = rules.MatchBoard { cells: [0u8; 49] }; let v = cells(a, i); for k in 0..std.num.min(v.len(), 49) { b.cells[k] = v[k] }; b }
+priv fn shown(v: [u8]) -> str { "[${std.text.join(["$x" for x in v], ",")}]" }
+/// Stacks as lists of colours, each list a text of digits.
+priv fn stacks(a: Args, i: u64) -> rules.Stacks { let t = a.text(i); let r = rules.Reader.new(t); let s = rules.Stacks { all: [0u16; 9], count: 0 }; for w in r.texts() { for k in 0..w.len() { s.all[s.count] = s.all[s.count] | ((w.byte(k) - '0' + 1).to_u16() << (k * 4).to_u16()) }; s.count += 1 }; s }
+priv fn stacks_text(s: rules.Stacks) -> str { let v: Vec<str> = []; for i in 0..s.count { let t = "\""; for k in 0..rules.stack_height(s.all[i]) { t.push("${rules.stack_book(s.all[i], k)}") }; t.push("\""); v.push(t) }; "[${std.text.join(v, ",")}]" }
+
+priv fn folio(a: Args) -> str fails { std.json.Bad } {
+    let c = rules.Chance { seed: a.n(0).to_u32() }
+    let f = if a.on(1) is .Some(best) { rules.Folio.new(best, mut c) } else { rules.read_folio(std.bytes.of_str(a.text(2)), mut c) }
+    let out: Vec<str> = [f.write()]
+    let steps = a.j<Vec<std.json.Value>>(3)?
+    for v in steps {
+        let b = Args { all: v.clone() }
+        let said = match b.s(0) {
+            "move" => "${f.shift(b.n(1).to_i64(), b.n(2).to_i64())}", "turn" => "${f.turn(b.n(1).to_i64())}", "hold" => "${f.set_aside(mut c)}", "ghost" => "${f.landing()}",
+            "lock" => { let l = f.land(b.n(1), mut c); "[${l.rows},${num(l.points)}]" }, _ => if f.drop(mut c) is .Some(l) { "[${l.rows},${num(l.points)}]" } else { "null" },
+        }
+        out.push("[$said,${f.write()}]")
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+priv fn world(o: rules.Orrery) -> str { "[${json(o.orbs)},${o.current},${o.next},${num(o.score)},${num(o.best)},${o.highest},${num(o.combo)},${num(o.combo_left)},${num(o.overflow)},${o.over},${num(o.waiting)}]" }
+
+priv fn orrery(a: Args) -> str fails { std.json.Bad } {
+    let c = rules.Chance { seed: a.n(0).to_u32() }
+    let o = if a.on(1) is .Some(best) { rules.Orrery.new(best, a.n(2), mut c) } else { rules.read_orrery(std.bytes.of_str(a.text(3)), mut c) }
+    let out: Vec<str> = [world(o)]
+    let steps = a.j<Vec<std.json.Value>>(4)?
+    for v in steps {
+        let b = Args { all: v.clone() }
+        match b.s(0) {
+            "drop" => { let y = o.landing(b.n(1), o.current); out.push("[${o.drop(b.n(1), mut c)},${num(y)}]") }, "swap" => out.push("${o.swap()}"), "save" => out.push(o.write()),
+            _ => { let all: Vec<rules.Merge> = []; for _ in 0..b.n(2).to_u64() { for e in o.step(b.n(1)) { all.push(e) } }; out.push("[${json(all)},${o.is_settled()},${world(o)}]") },
+        }
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+fn five(f: str, a: Args) -> Option<str> fails { std.json.Bad } {
+    .Some(match f {
+        "chance" => { let c = rules.Chance { seed: a.n(0).to_u32() }; let v = [c.next() for _ in 0..5u64]; nums(v) },
+        "cellsAreAdjacent" => json(rules.side_by_side(a.n(0).to_u64(), a.n(1).to_u64())),
+        "findMatches" => { let m = board(a, 0).lines(); let v: Vec<u64> = []; for i in 0..49u64 { if (m >> i) & 1 == 1 { v.push(i) } }; json(v) },
+        "hasLegalMove" => json(board(a, 0).has_move()),
+        "makeMatchBoard" => { let c = rules.Chance { seed: a.n(0).to_u32() }; shown(rules.new_match_board(mut c).cells) },
+        "collapseMatches" => { let c = rules.Chance { seed: a.n(1).to_u32() }; let b = board(a, 0); b.collapse(b.lines(), mut c); shown(b.cells) },
+        "shelfMoveCount" => "${stacks(a, 0).move_count(a.n(1).to_u64(), a.n(2).to_u64())}",
+        "moveShelfBooks" => { let s = stacks(a, 0); s.shift(a.n(1).to_u64(), a.n(2).to_u64()); stacks_text(s) },
+        "shelfWords" => { let s = stacks(a, 0); "[${s.is_sorted()},${s.done_count()},${s.has_move()}]" },
+        "shelfSolution" => match stacks(a, 0).solve(a.n(1).to_u64()) { .Moves { moves } => { let v = ["[${m.from},${m.to}]" for m in moves]; "[${std.text.join(v, ",")}]" }, .Stuck => "\"stuck\"", .Unknown => "null" },
+        "shelfColorsForLevel" => "${rules.shelf_colours(a.n(0).to_u64())}",
+        "dealShelves" => { let c = rules.Chance { seed: a.n(0).to_u32() }; stacks_text(rules.deal_stacks(a.n(1).to_u64(), mut c)) },
+        "slideTiles" => { let t = cells(a, 0); if a.n(2) >= 0.0 && rules.slide(mut t, a.n(1).to_u64(), a.n(2).to_u64()) { shown(t) } else { "null" } },
+        "slideFromArrow" => json(rules.slide_of_key(cells(a, 0), a.n(1).to_u64(), a.s(2))),
+        "slideWords" => "[${rules.can_slide_home(cells(a, 0), a.n(1).to_u64())},${rules.is_slide_solved(cells(a, 0))}]",
+        "shuffleSlide" => { let c = rules.Chance { seed: a.n(0).to_u32() }; shown(rules.mix_slide(a.n(1).to_u64(), mut c)) },
+        "folioScript" => folio(a)?,
+        "orreryScript" => orrery(a)?,
+        "dropIntervalMs" => num(rules.fall_ms(a.n(0))),
+        "BODIES" => { let v = ["[${json(b.0)},${num(b.1)},${num(b.2)},${json(b.3)},${json(b.4)},${json(b.5)},${json(b.6)}]" for b in rules.BODIES]; "[${std.text.join(v, ",")}]" },
+        _ => return .None,
+    })
+}

@@ -1,0 +1,303 @@
+/// The player's page and a book's page on a phone, and the view of a folded phone that stands like a tent.
+namespace app
+
+fn App.draw_compact_bar(a: App, mut v: dom.View<Msg>, title: str, back: str, m: Msg) {
+    v.el("div", "compact-navbar") { mut v =>
+        v.flag("data-shown", a.phone.past); v.flag("inert", !a.phone.past)
+        v.el("button", "") { mut v => plain(mut v, m); icon(mut v, icon_chevron_left(), 22, true); v.words("span", "", back) }
+        v.words("strong", "", title)
+    }
+}
+
+fn App.draw_phone_player(a: App, mut v: dom.View<Msg>) {
+    let face = match a.shell.face { .Now => "now", .Details => "details", .Chapters => "chapters" }
+    let f = a.phone.fold
+    let halves = a.settings.tab == Tab.Reading && f.splits() && f.axis == "horizontal"
+    let book = a.settings.tab == Tab.Shelf && a.shell.face == Face.Details
+    v.el("section", "player-pane native-player-view-$face ${if a.now_playing() && a.viewing_playing() { "has-native-player" } else { "" }} ${if halves { "" } else { "fit-playback" }}") { mut v =>
+        if book && a.details.at is .Some(i) { a.draw_compact_bar(mut v, a.library.books[i].title, if a.phone.from_listening { "Listening" } else { "Library" }, .Phone(.Back)) } else { v.skip() }
+        v.el("button", "library-open-btn") { mut v => v.attr("aria-label", "Open library"); plain(mut v, .Shell(.OpenLibrary)); icon(mut v, icon_library(), 16, true); v.words("span", "", "Library") }
+        if (a.shell.face != Face.Now || a.now_playing()) && a.details.at is .Some(i) { a.draw_now(mut v); a.draw_phone_book(mut v, i) } else if a.is_ios() { a.draw_empty_phone(mut v) } else { a.draw_empty_player(mut v) }
+    }
+}
+
+priv fn App.draw_empty_phone(a: App, mut v: dom.View<Msg>) {
+    let recent = a.queue.recent.len()
+    v.el("div", "empty-player") { mut v =>
+        if recent == 0 { glyph(mut v, icon_headphones(), 48, "1.25", "") } else { v.skip() }
+        if a.library.books.len() > 0 {
+            v.words("h2", "", if recent > 0 { "Continue listening" } else { "Choose a book" })
+            if recent > 0 { v.el("div", "empty-player-books") { mut v => for at in a.queue.recent { a.draw_recent(mut v, at) } } } else { v.skip() }
+            v.el("button", "empty-player-browse") { mut v => plain(mut v, .Shell(.OpenLibrary)); icon(mut v, icon_library(), 15, true); v.words("span", "", "Browse the library") }
+        } else if a.library.loading { v.el("p", "") { mut v => v.attr("role", "status"); v.text("Loading library…") } } else if a.is_local() { a.draw_start_listening(mut v) } else if a.library.error.len() > 0 { v.el("p", "") { mut v => v.attr("role", "status"); v.text(a.library.error) } } else {
+            v.el("h2", "") { mut v => v.text("An empty "); v.words("em", "", "shelf") }
+            v.words("p", "", if a.is_local() { "Choose audiobook files from this device to start listening." } else if a.is_jelly() { "Check your Jellyfin Books library and this account’s access, then refresh the library." } else { "Add audiobook files to your server’s library folder, then refresh the library." })
+        }
+    }
+}
+
+fn App.draw_subjects(a: App, mut v: dom.View<Msg>, at: u64) {
+    let b = a.library.books[at]
+    let (series, place) = (b.metadata.series.clone() ?? "", b.metadata.series_position.clone() ?? "")
+    if series.len() > 0 { v.words("span", "", if place.len() > 0 { "$series · #$place" } else { series }) }
+    for t in b.tags { let p = t.position ?? ""; v.words("span", "metadata-custom-tag", if p.len() > 0 { "${t.name} · #$p" } else { t.name.clone() }) }
+    if (b.published_date ?? "").len() > 0 { v.words("span", "", a.details.published) }
+    if (b.metadata.publisher ?? "").len() > 0 { v.words("span", "", b.metadata.publisher ?? "") }
+    for i in 0..std.num.min(2u64, b.genres.len()) { v.words("span", "", b.genres[i]) }
+}
+fn App.draw_still_playing(a: App, mut v: dom.View<Msg>, at: u64) {
+    if a.playing_book() is .Some(i) { if i != at { let t = a.library.books[i].title; v.el("button", "book-quick-return book-quick-now-playing") { mut v => plain(mut v, .Player(.ToPlayer)); icon(mut v, icon_headphones(), 14, true); v.el("span", "") { mut v => v.text("Now playing "); v.words("em", "", t) } } } }
+}
+fn App.draw_phone_facts(a: App, mut v: dom.View<Msg>, at: u64) {
+    let b = a.library.books[at]
+    if rules.duration_label(.Some(b.duration_seconds ?? b.length_of_tracks())) is .Some(d) { v.el("div", "book-runtime") { mut v => v.attr("aria-label", "Total runtime"); v.words("span", "book-runtime-label", "Runtime"); v.words("span", "book-runtime-value", d) } } else { v.skip() }
+    v.el("div", "metadata-strip book-heading-subjects") { mut v => a.draw_subjects(mut v, at) }
+}
+/// Jellyfin says of each account whether it may take files away.
+fn App.may_load(a: App) -> bool { !a.is_jelly() || flag_in(a.stored(a.scoped(CACHED_USER)) ?? "", "canDownload") == Option<bool>.Some(true) }
+/// Keeping a book on the phone: fetch it, watch it come or stop that, and take it away again.
+fn App.draw_keep(a: App, mut v: dom.View<Msg>, at: u64) {
+    let b = a.library.books[at]
+    if b.device_book_id is .Some { v.el("span", "book-action book-action-storage active device-status") { mut v => v.attrs("aria-label=Imported from this device|title=Imported from this device"); action_face(mut v, true, icon_folder_open(), "On device", "") }; return }
+    if a.is_local() || (!a.may_load() && !a.on_phone(b.id) && a.job_of(b.id) is .None) { v.el("span", "book-action book-action-storage is-unavailable") { mut v => v.attr("title", "Downloads are not available for this book"); action_face(mut v, true, icon_download(), "Stream only", "") }; return }
+    let (here, i) = (a.on_phone(b.id), at.to_u32())
+    let job = a.job_of(b.id)
+    v.el("button", "book-action book-action-storage ${if here { "active" } else { "" }} ${if job is .Some { "downloading" } else { "" }}") { mut v =>
+        if job is .Some(j) {
+            v.attr("aria-label", "Cancel device download of ${b.title}"); v.attr("title", "Cancel device download"); plain(mut v, .Phone(.Files(.Cancel(j.id))))
+            v.el("span", "book-action-dot") { mut v =>
+                if j.fraction is .Some(x) { v.el("svg", "book-action-progress") { mut v => v.attrs("viewBox=0 0 56 56|aria-hidden=true"); v.el("circle", "") { mut v => v.attrs("cx=28|cy=28|r=27|pathLength=100"); v.attr("stroke-dasharray", "${rules.number(rules.between(2.0, x * 100.0, 100.0))} 100") } } } else { v.skip() }
+                filled(mut v, icon_square(), 14)
+            }
+            v.words("span", "book-action-label", if j.fraction is .Some(x) { "${rules.number(rules.round(x * 100.0))}%" } else { "Waiting" })
+        } else {
+            v.attr("aria-label", if here { "Remove ${b.title} from this device" } else { "Download ${b.title} to this device for offline playback" }); v.attr("title", if here { "Remove from device; keep the server copy" } else { "Download to this device for offline listening" })
+            plain(mut v, .Phone(.Files(if here { .Remove(i) } else { .Get(i) })))
+            if here { action_face(mut v, true, icon_check(), "On device", "") } else { action_face(mut v, true, icon_download(), "Download", "") }
+        }
+    }
+}
+
+fn App.draw_readiness(_a: App, mut v: dom.View<Msg>, b: rules.Book, r: Option<rules.Readiness>) {
+    v.el("span", "offline-readiness") { mut v =>
+        let .Some(x) = r else { v.words("span", "", "Checking offline files…"); return }
+        for l in x.lines() { v.one_of("span", "", l) { mut v => v.attr("class", if l.ends_with(": missing") || l.ends_with(": needs ebook") { "is-missing" } else { "" }); v.text(l) } }
+        if x.missing.len() > 0 { v.one_of("span", "is-missing", "missing") { mut v => v.text("Missing: "); v.text(b.missing_labels(x)) } }
+    }
+}
+
+/// Only a copy that lacks something needs a word, and what was last said about this book's files.
+priv fn App.draw_offline(a: App, mut v: dom.View<Msg>, at: u64) {
+    let b = a.library.books[at]
+    if b.source != "device" && a.phone.files.ready.get_cloned(b.id) is .Some(r) && r.needs_attention() {
+        v.el("section", "book-offline-files") { mut v =>
+            v.attr("aria-label", "Offline files")
+            a.draw_readiness(mut v, b, .Some(r.clone()))
+            if r.missing.len() > 0 && a.may_load() {
+                v.el("button", "download-btn") { mut v => v.flag("disabled", a.job_of(b.id) is .Some || !a.env.online); v.attr("aria-label", "Retry missing files for ${b.title}"); plain(mut v, .Phone(.Files(.Retry(at.to_u32())))); v.text("Retry missing files") }
+                if !a.env.online { v.words("span", "download-status", "Connect to your server to retry missing files.") }
+            }
+        }
+    } else { v.skip() }
+    let n = a.phone.files.notice
+    if n.book == b.id && n.words.len() > 0 { v.el("span", "download-status book-download-status") { mut v => v.attr("role", "status"); v.text(n.words) } } else { v.skip() }
+}
+
+/// What is on its way and what is here, on the settings page.
+fn App.draw_downloads(a: App, mut v: dom.View<Msg>) {
+    let jobs = a.phone.files.jobs
+    let any = false
+    for b in a.library.books { if a.on_phone(b.id) && b.device_book_id is .None { any = true; break } }
+    if jobs.len() > 0 { v.el("div", "settings-downloads") { mut v => v.attr("aria-label", "Download queue"); for i in 0..jobs.len() {
+        let j = jobs[i]
+        let title = if j.title.len() > 0 { j.title.clone() } else { "Audiobook" }
+        v.one_of("div", "settings-download-row", j.book) { mut v =>
+            v.words("strong", "", title)
+            v.words("span", "download-status", if !j.running { if i > 0 { "Queued · ${i + 1}" } else { "Queued" } } else if j.fraction is .Some(x) { "${rules.number(rules.round(x * 100.0))}%" } else { "Starting…" })
+            v.el("button", "download-btn") { mut v => v.attr("aria-label", "Cancel download of $title"); plain(mut v, .Phone(.Files(.Cancel(j.id)))); icon(mut v, icon_x(), 13, true); v.words("span", "", "Cancel") }
+        }
+    } } } else { v.skip() }
+    if any { v.el("div", "settings-downloads") { mut v => for i in 0..a.library.books.len() {
+        let b = a.library.books[i]
+        if !a.on_phone(b.id) || b.device_book_id is .Some { continue }
+        let (busy, k) = (a.job_of(b.id) is .Some, i.to_u32())
+        v.one_of("div", "settings-download-row", b.id) { mut v =>
+            v.el("div", "settings-download-info") { mut v =>
+                v.words("strong", "", b.title)
+                let r = a.phone.files.ready.get_cloned(b.id)
+                let lacks = if r is .Some(x) { x.missing.len() > 0 && a.may_load() } else { false }
+                a.draw_readiness(mut v, b, r)
+                if lacks { v.el("button", "download-btn") { mut v => v.flag("disabled", busy || !a.env.online); v.attr("aria-label", "Retry missing files for ${b.title}"); plain(mut v, .Phone(.Files(.Retry(k)))); v.text("Retry missing files") } }
+            }
+            v.el("button", "download-btn") { mut v => v.flag("disabled", busy); v.attr("aria-label", "Remove ${b.title} from this device"); plain(mut v, .Phone(.Files(.Remove(k)))); icon(mut v, icon_trash2(), 13, true); v.words("span", "", "Remove from device") }
+        }
+    } } } else if jobs.len() == 0 { v.words("p", "settings-hint settings-download-empty", "No books are downloaded for offline listening yet.") }
+}
+
+priv fn App.draw_phone_book(a: App, mut v: dom.View<Msg>, at: u64) {
+    let b = a.library.books[at]
+    let d = a.details
+    let here = a.viewing_playing()
+    let shelf = a.settings.tab == Tab.Shelf
+    if a.shell.face != Face.Now && (shelf || a.playing_book() is .Some) {
+        v.el("button", "native-player-return") { mut v => plain(mut v, if shelf { .Phone(.Back) } else { .Player(.ToPlayer) }); v.el("span", "native-player-return-icon") { mut v => icon(mut v, icon_chevron_left(), 21, true) }; v.words("span", "", if !shelf { "Back to Now Playing" } else if a.phone.from_listening { "Back to Listening" } else { "Back to Library" }) }
+    } else { v.skip() }
+    a.draw_page_number(mut v, b)
+    a.draw_heading(mut v, at)
+    a.draw_offline(mut v, at)
+    v.el("div", "metadata-strip") { mut v => a.draw_subjects(mut v, at) }
+    a.draw_reactions(mut v, b)
+    a.draw_description(mut v)
+    a.room(mut v, .Notes)
+    if a.is_demo() { a.draw_credits_of_demo(mut v) }
+    if a.reading.open && a.has(.Reader) && !a.fills_screen() { a.draw_book_room(mut v) } else { v.skip() }
+    if here && a.now_playing() { a.draw_transport(mut v) } else { v.el("div", "book-preview-actions") { mut v =>
+        let left = time_left(b)
+        v.el("button", "preview-primary") { mut v =>
+            v.attr("aria-label", "Play ${b.title}"); plain(mut v, .Player(.Play(at.to_u32())))
+            v.el("span", "preview-primary-icon") { mut v => filled(mut v, icon_play(), 19) }
+            v.words("span", "", match b.reading_status() { .InProgress => if left.len() > 0 { "Resume · $left" } else { "Resume" }, .Finished => "Read it again", _ => "Begin this reading" })
+        }
+        if a.playing_book() is .Some(i) { if i != at { let t = a.library.books[i].title; v.el("button", "preview-return") { mut v => plain(mut v, .Player(.ToPlayer)); filled(mut v, icon_play(), 13); v.el("span", "") { mut v => v.text("Return to "); v.words("em", "", t) } } } }
+    }; v.skip(); v.skip() }
+    // What follows keeps its places when the controls come or go, or the page would jump under the finger.
+    if here { a.draw_controls(mut v) } else { v.skip() }
+    a.draw_contents(mut v, at)
+    if shelf && a.shell.face == Face.Details && a.phone.jumps { v.el("button", "chapter-jump-top") { mut v => v.attr("aria-label", "Jump to top of book details"); plain(mut v, .Phone(.JumpTop)); icon(mut v, icon_arrow_up(), 16, true); v.words("span", "", "Top") } }
+}
+
+/// The wheel that sets the speed under a finger. Between two steps it stands where the finger holds it.
+fn App.draw_wheel(a: App, mut v: dom.View<Msg>) {
+    let x = a.player.speed
+    let label = rules.speed_label(x)
+    let now = speed_index(x)
+    let shown = a.phone.desk.wheel ?? now.to_f64()
+    v.el("div", "speed-wheel-shell") { mut v =>
+        v.el("button", "") { mut v => v.attr("aria-label", "Decrease playback speed by 0.05 times"); v.flag("disabled", x <= 0.75); plain(mut v, .Phone(.DeskMsg(.Slower))); icon(mut v, icon_minus(), 17, true) }
+        v.el("div", if a.phone.desk.wheel is .Some { "speed-wheel dragging" } else { "speed-wheel" }) { mut v =>
+            v.attrs("role=slider|tabindex=0|aria-label=Playback speed|aria-orientation=horizontal|aria-valuemin=0.75|aria-valuemax=2"); v.attr("aria-valuenow", rules.number(x)); v.attr("aria-valuetext", "$label times${if x == 1.0 { ", normal" } else { "" }}")
+            v.on("keydown.prevent=ArrowLeft ArrowDown ArrowRight ArrowUp Home End", .Phone(.DeskMsg(.WheelKey)))
+            v.on("pointerdown.hold", .Phone(.DeskMsg(.WheelHeld))); v.on("pointermove", .Phone(.DeskMsg(.WheelMoved))); v.on("pointerup", .Phone(.DeskMsg(.WheelLeft))); v.on("pointercancel", .Phone(.DeskMsg(.WheelLeft)))
+            v.el("div", "speed-wheel-lens") { mut v => v.attr("aria-hidden", "true") }
+            v.el("div", "speed-wheel-pointer") { mut v => v.attr("aria-hidden", "true") }
+            for i in 0..SPEEDS {
+                let off = i.to_f64() - shown
+                if std.f64.abs(off) > 3.5 { continue }
+                v.one_of("span", "speed-wheel-value distance-${rules.number(rules.least(3.0, rules.round(std.f64.abs(off))))}${if i == now { " selected" } else { "" }}", "$i") { mut v =>
+                    v.attr("style", "--speed-x: ${rules.number(off * 48.0)}px; --speed-turn: ${rules.number(off * -32.0)}deg;"); v.attr("aria-hidden", "true"); v.text(rules.speed_label(speed_at(i)))
+                }
+            }
+        }
+        v.el("button", "") { mut v => v.attr("aria-label", "Increase playback speed by 0.05 times"); v.flag("disabled", x >= 2.0); plain(mut v, .Phone(.DeskMsg(.Faster))); icon(mut v, icon_plus(), 17, true) }
+    }
+    v.el("p", "speed-wheel-hint") { mut v => v.words("span", "", "Swipe to rotate"); v.words("span", "", "$label× · 0.05× steps") }
+}
+const SPEEDS: u64 = 26
+priv fn speed_at(i: u64) -> f64 { rules.round(75.0 + i.to_f64() * 5.0) / 100.0 }
+priv fn speed_index(x: f64) -> u64 { rules.between(0.0, rules.round((x - 0.75) / 0.05), 25.0).to_u64() }
+
+struct Desk {
+    on: bool = false
+    on_cover: bool = true
+    sideways: bool = false
+    cover_sideways: bool = false
+    parted: bool = false
+    /// How far the title runs over its line, and whether it is on its way through.
+    title: str = ""
+    over: f64 = 0.0
+    runs: bool = false
+    rest: u32 = 0
+    awake: u32 = 0
+    /// The speed's wheel while it is held: where it stands, where it and the finger began, and its last step.
+    levels: bool = false
+    wheel: Option<f64> = .None
+    from: f64 = 0.0
+    at: f64 = 0.0
+    step: u64 = 0
+}
+
+@derive(Copy)
+enum DeskTurn { Title, Run, Ran, Slower, Faster, WheelKey, WheelHeld, WheelMoved, WheelLeft, LevelHeld, LevelLeft }
+
+/// A folded phone that stands on its edges with the cover sideways shows only what is playing.
+fn App.settle_desk(mut a: App, mut p: dom.Page<Msg>) {
+    let f = a.phone.fold
+    let d = a.phone.desk.clone()
+    let parted = if f.angle is .Some(n) { n >= (if d.parted { 10.0 } else { 20.0 }) } else { f.posture == "half-open" || f.posture == "flat" }
+    a.phone.desk.parted = parted
+    // On its way open, a phone can show the inside for a moment before it settles.
+    let shows = if d.on_cover { d.sideways && parted } else { d.cover_sideways && f.angle is .Some(n) && n > 0.0 && n < 70.0 }
+    let on = shows && !a.is_ipad() && a.now_playing() && !a.reader_open()
+    if on != d.on { a.phone.desk.on = on; if !on { a.phone.desk.title = ""; a.phone.desk.runs = false } }
+    let lit = on && a.player.playing
+    if lit && d.awake == 0 { a.phone.desk.awake = phone_watch(mut p, "awake", "", .Hidden) }
+    if !lit && d.awake != 0 { p.stop(d.awake); a.phone.desk.awake = 0 }
+    let rests = lit && a.phone.desk.over > 0.0 && !a.phone.desk.runs
+    if rests && d.rest == 0 { a.phone.desk.rest = after_phone(mut p, 6000.0, .DeskMsg(.Run)) }
+    if !rests && d.rest != 0 { p.stop(d.rest); a.phone.desk.rest = 0 }
+}
+
+fn App.at_desk(mut a: App, mut p: dom.Page<Msg>, m: DeskTurn, h: dom.Heard) {
+    let now = speed_index(a.player.speed)
+    match m {
+        .Title => a.phone.desk.over = rules.most(0.0, h.x - h.w)
+        .Run => { a.phone.desk.rest = 0; a.phone.desk.runs = true }
+        .Ran => a.phone.desk.runs = false
+        .Slower => if now > 0 { a.set_step(mut p, now - 1, true) }
+        .Faster => a.set_step(mut p, now + 1, true)
+        .WheelKey => a.set_step(mut p, match h.text { "ArrowLeft" | "ArrowDown" => if now > 0 { now - 1 } else { 0 }, "Home" => 0, "End" => SPEEDS - 1, _ => now + 1 }, true)
+        .WheelHeld => { a.phone.desk.wheel = .Some(now.to_f64()); a.phone.desk.from = now.to_f64(); a.phone.desk.at = h.x; a.phone.desk.step = now; plugin(mut p, "Haptics", "selectionStart", "", .None) }
+        .WheelMoved => {
+            if a.phone.desk.wheel is .None { a.still = true; return }
+            let to = rules.between(0.0, a.phone.desk.from + (a.phone.desk.at - h.x) / 48.0, SPEEDS.to_f64() - 1.0)
+            a.phone.desk.wheel = .Some(to)
+            let i = rules.round(to).to_u64()
+            if i == a.phone.desk.step { return }
+            a.phone.desk.step = i
+            a.buzz(mut p, true)
+            a.set_step(mut p, i, false)
+        }
+        .LevelHeld => { a.phone.desk.levels = true; plugin(mut p, "Haptics", "selectionStart", "", .None) }
+        .LevelLeft => { a.phone.desk.levels = false; plugin(mut p, "Haptics", "selectionEnd", "", .None) }
+        .WheelLeft => if a.phone.desk.wheel is .Some { a.phone.desk.wheel = .None; plugin(mut p, "Haptics", "selectionEnd", "", .None) }
+    }
+}
+priv fn App.set_step(mut a: App, mut p: dom.Page<Msg>, i: u64, feels: bool) {
+    let x = speed_at(std.num.min(i, SPEEDS - 1))
+    if x == a.player.speed { return }
+    if feels { a.knock(mut p, "LIGHT") }
+    a.set_speed(mut p, x)
+}
+
+priv fn desk_button(mut v: dom.View<Msg>, name: str, i: Icon, n: str, m: PlayerMsg) { v.el("button", "") { mut v => v.attr("aria-label", name); plain(mut v, .Player(m)); icon(mut v, i, 52, true); v.words("small", "", n) } }
+fn App.draw_desk(a: App, mut v: dom.View<Msg>) {
+    let .Some(c) = a.clock() else { return }
+    let b = a.library.books[c.book]
+    let title = if c.chapter is .Some(k) { b.chapters[k].title.clone() } else { b.tracks[c.track].title.clone() }
+    let shown = if c.chapter is .Some { c.span } else { rules.most(1.0, c.slider) }
+    let elapsed = rules.least(c.shown, shown)
+    let d = a.phone.desk
+    v.el("section", "desk-view") { mut v => v.attr("aria-label", "Desk view"); v.el("div", "desk-stage") { mut v =>
+        v.el("div", "desk-cover") { mut v => a.cover(mut v, c.book, true) }
+        v.el("div", "desk-info") { mut v =>
+            v.one_of("h2", if d.runs { "desk-title-scrolling" } else { "" }, title) { mut v =>
+                v.on("size", .Phone(.DeskMsg(.Title))); v.on("animationend", .Phone(.DeskMsg(.Ran)))
+                if d.runs { v.attr("style", "--desk-title-shift: -${rules.number(d.over)}px; --desk-title-run: ${rules.fixed(rules.most(3.0, d.over / 40.0 / 0.4), 1)}s;") }
+                v.words("span", "", title)
+            }
+            if (b.author ?? "").len() > 0 { v.words("p", "", b.author ?? "") }
+            v.words("p", "", b.title)
+            v.el("div", "desk-progress") { mut v => v.attr("aria-hidden", "true"); v.el("span", "") { mut v => v.attr("style", "transform: scaleX(${rules.number(elapsed / shown)});") } }
+            v.el("div", "desk-progress-times") { mut v => v.words("span", "", time(elapsed)); v.words("span", "", "-${time(shown - elapsed)}") }
+            v.el("div", "desk-transport") { mut v =>
+                desk_button(mut v, "Rewind 15 seconds", icon_rotate_ccw(), "15", .Back)
+                let (on, waits) = (a.player.playing, a.player.pending)
+                v.el("button", if waits { "play-pending" } else { "" }) { mut v =>
+                    v.attr("aria-label", if waits { "Cancel play" } else if on { "Pause" } else { "Play" }); v.attr("aria-busy", yes_no(waits)); plain(mut v, .Player(.Toggle))
+                    shape(mut v, if on || waits { icon_pause() } else { icon_play() }, 64, "0", "currentColor", "")
+                }
+                desk_button(mut v, "Forward 30 seconds", icon_rotate_cw(), "30", .Ahead)
+            }
+        }
+    } }
+}

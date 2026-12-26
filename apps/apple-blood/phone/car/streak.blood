@@ -1,0 +1,80 @@
+/// Days with listening. The app counts them, the server's ledger corrects them, and the widget reads the same file.
+namespace car
+
+@derive(std.Json)
+pub struct Ledger { @std.Json(rename_all: "camelCase") pub requested_at: f64, pub day: i64, pub current: i64, pub longest: i64, pub active_days: Vec<i64> }
+/// `secondsByDay` is what Swift makes of a dictionary with numbers for keys: an object with their texts.
+@derive(std.Json)
+pub struct History { @std.Json(rename_all: "camelCase", default: true) pub seconds_by_day: Map<str, f64>, @std.Json(omit_empty: true) pub ledger: Option<Ledger> }
+
+@derive(Copy, std.Eq) pub enum Counted { AlreadyActive, Added, BecameActive }
+priv const ACTIVE: f64 = 30.0
+
+pub fn History.new() -> History { History { seconds_by_day: Map.new(), ledger: .None } }
+/// The day it is where the phone is.
+pub fn day_of(unix: f64, offset: f64) -> i64 { ((unix + offset) / 86400.0).floor().to_i64() }
+
+pub fn History.correct(mut h: History, l: Ledger) -> bool {
+    if h.ledger is .Some(old) { if old.requested_at >= l.requested_at { return false } }
+    // From now on only what is heard after this correction counts for its day.
+    let _ = h.seconds_by_day.remove("${l.day}")
+    h.ledger = .Some(l.clone())
+    true
+}
+pub fn History.heard(mut h: History, seconds: f64, day: i64) -> Counted {
+    let before = h.seconds_by_day.get_cloned("$day") ?? 0.0
+    if before > ACTIVE { return .AlreadyActive }
+    h.seconds_by_day.insert("$day", before + seconds)
+    if before + seconds > ACTIVE { .BecameActive } else { .Added }
+}
+
+pub struct Streak { pub current: i64, pub longest: i64, pub activity: Vec<bool> }
+/// The widget works this out in Swift; it is here so that both can be held against each other.
+pub fn History.streak(h: History, today: i64) -> Streak {
+    let l: Option<Ledger> = if h.ledger is .Some(x) { if x.day <= today { .Some(x.clone()) } else { .None } } else { .None }
+    let local: Vec<i64> = []
+    for k in h.seconds_by_day.keys() { let d: Option<i64> = try std.num.parse_i64(k); if d is .Some(n) { if n <= today && (h.seconds_by_day.get_cloned(k) ?? 0.0) > ACTIVE && (if l is .Some(x) { n >= x.day } else { true }) { local.push(n) } } }
+    local.sort()
+    let known: Vec<i64> = []
+    let (run, longest) = (0i64, 0i64)
+    let before: Option<i64> = .None
+    if l is .Some(x) { for d in x.active_days { if d <= x.day { known.push(d) } }; run = x.current; longest = x.longest; if x.current > 0 { before = .Some(if x.active_days.contains(x.day) { x.day } else { x.day - 1 }) } }
+    for d in local { if known.contains(d) { continue }; run = if before == Option<i64>.Some(d - 1) { run + 1 } else { 1 }; longest = std.num.max(longest, run); before = .Some(d) }
+    let activity: Vec<bool> = []
+    for d in today - 27..today + 1 { activity.push(local.contains(d) || known.contains(d)) }
+    Streak { current: if before is .Some(b) { if b >= today - 1 { run } else { 0 } } else { 0 }, longest, activity }
+}
+
+/// The history of the account that is signed in.
+pub struct Days { scope: Option<str>, history: History, unsaved: f64 }
+priv const ACTIVE_SCOPE: str = "reading-streak.active-scope"
+priv fn history_key(scope: str) -> str { "reading-streak.history.${identity(scope)}" }
+/// A name for a book or an account that gives neither away.
+pub fn identity(scope: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(scope).view_of())) }
+
+pub fn Days.open() -> Days needs { Settings } { let s = Settings.text(ACTIVE_SCOPE); Days { history: load_history(s), scope: s, unsaved: 0.0 } }
+priv fn load_history(scope: Option<str>) -> History needs { Settings } { let .Some(s) = scope else { return History.new() }; let .Some(t) = Settings.data(history_key(s)) else { return History.new() }; let h: Option<History> = try std.json.decode<History>(t); h ?? History.new() }
+priv fn Days.save(mut d: Days) needs { Settings } { if d.scope is .Some(s) { Settings.set_data(history_key(s), .Some(std.json.encode(d.history))) }; d.unsaved = 0.0 }
+priv fn Days.publish(d: Days) needs { Shared, std.sys.Fs } { if d.scope is .Some(_) { if Shared.folder() is .Some(f) { let _ = try std.sys.Fs.write_atomic("$f/$STREAK_FILE", std.json.encode(d.history)) } }; Shared.redraw(STREAK_KIND) }
+
+pub fn Days.select(mut d: Days, scope: Option<str>) needs { Settings, Shared, std.sys.Fs } {
+    if d.scope == scope { return }
+    if d.unsaved > 0.0 { d.save() }
+    d.scope = scope.clone()
+    Settings.set_text(ACTIVE_SCOPE, scope)
+    d.history = load_history(scope)
+    d.unsaved = 0.0
+    // Another account's days must not stand in the widget for a moment.
+    if Shared.folder() is .Some(f) { let _ = try std.sys.Fs.remove("$f/$STREAK_FILE") }
+    d.publish()
+}
+pub fn Days.correct(mut d: Days, l: Ledger, scope: str) needs { Settings, Shared, std.sys.Fs } { if d.scope != Option<str>.Some(scope.clone()) || !d.history.correct(l) { return }; d.save(); d.publish() }
+pub fn Days.heard(mut d: Days, seconds: f64, day: i64, playing: str) needs { Settings, Shared, std.sys.Fs } {
+    let .Some(s) = d.scope.clone() else { return }
+    if !playing.starts_with("$s:") { return }
+    let r = d.history.heard(seconds, day)
+    if r == .AlreadyActive { return }
+    d.unsaved += seconds
+    if d.unsaved >= 2.0 || r == .BecameActive { d.save() }
+    if r == .BecameActive { d.publish() }
+}

@@ -1,0 +1,354 @@
+namespace tabs
+
+pub const CHROME: str = "operalibre.nativeChrome"
+pub const BAR: str = "operalibre.nativeBarTint"
+pub const LAUNCH_GROUND: str = "operalibre.launchGround"
+/// Renamed when the word became fully inked, so that a saved translucent ink is not used again.
+pub const LAUNCH_INK: str = "operalibre.launchWordInk"
+pub const LAUNCH_RULE: str = "operalibre.launchRule"
+pub const APPEARANCE: str = "operalibre.appearance"
+priv const LEAST_RAIL: f64 = 60.0
+
+pub struct Tab { pub id: str, pub title: str, pub symbol: str, pub badge: Option<str> }
+/// A menu card beside the bar and how far it dims the page.
+@derive(Copy) pub struct Dim { pub card: Rect, pub strength: f64, pub at: f64, pub closing: bool }
+pub struct Wish {
+    pub tabs: Vec<Tab>
+    pub selected: str
+    pub visible: bool = false
+    pub blocked: bool = false
+    pub dim: Option<Dim> = .None
+    pub appearance: str = "system"
+    pub chrome: Option<str> = .None
+    pub bar: Option<str> = .None
+    pub accent: Option<str> = .None
+    pub uncovered: bool = false
+    pub status_bar_hidden: bool = false
+}
+
+/// A visible view under the bar's own, with its frame in the window's root view. `up` is its parent in the list, -1 for the
+/// bar's own view. Hidden views, those the bar shows for a tab, and what is inside a control are not listed.
+@derive(Copy) pub struct Seen { pub up: i64, pub frame: Rect, pub control: bool }
+/// What is on the screen at a layout.
+pub struct Look {
+    pub bounds: Rect
+    pub safe: Insets
+    /// The safe area of the selected tab's own page in the root view. Nothing while no tab is selected.
+    pub host: Option<Rect> = .None
+    /// Whether the bar's view is there at all, whatever it shows.
+    pub attached: bool = false
+    pub bar: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    /// Whether the UITabBar is still inside that view.
+    pub bar_inside: bool = false
+    /// iOS 18 and later, where a bar may float at the top.
+    pub floats: bool = true
+    pub views: Vec<Seen> = []
+    /// Where a vertical bar would be: true for left. Only iOS 27.1 and later say so.
+    pub edge_left: Option<bool> = .None
+    /// The clock and the camera, where the system says so.
+    pub in_the_way: Vec<Rect> = []
+    /// The page's view and what was added to its safe area.
+    pub page: Rect
+    pub added: Insets = Insets {}
+}
+priv enum Shown { Nothing, Reserved(Rect), Side(Rect) }
+
+/// What a layout asks for. Scripts are run in the page in this order.
+pub struct Laid { pub top: f64, pub left: f64, pub bottom: f64, pub right: f64, pub added: Insets, pub scripts: Vec<str>, pub rail: Option<(u64, str)>, pub look_again: bool }
+
+pub enum Fade {
+    Stay,
+    /// With the page's own dimming, on its curve, joined as far into it as the page is.
+    Follow { to: f64, long: f64, late: f64, coming: bool },
+    Away(f64),
+    /// `launch`: the first time, together with the page's launch cover.
+    Back { launch: bool },
+}
+pub struct Set { pub tabs_changed: bool, pub select: Option<str>, pub cover: bool, pub recolour_later: bool, pub fade: Fade, pub touch: bool, pub appearance: str, pub status_bar_changed: bool, pub shown: bool }
+/// New colours: `first` comes at once, others in a moment.
+pub struct Paint { pub bar: bool, pub ground: Option<Colour>, pub first: bool }
+
+pub struct Tabs {
+    pub ids: Vec<str>
+    pub visible: bool
+    pub status_bar_hidden: bool
+    pub chrome: Option<Colour>
+    pub bar_tint: Option<Colour>
+    pub accent: Option<Colour>
+    pub dark: bool
+    host_shown: bool
+    alpha: f64
+    asked: Option<str>
+    this_turn: Option<str>
+    configuring: bool
+    revealed: bool
+    sent_top: f64
+    sent_floating: Option<bool>
+    sent_home: f64
+    sent_rail: Option<Option<Rect>>
+    platter: f64
+    shown: Shown
+    controls: Option<Rect>
+    applied: Option<Rect>
+    generation: u64
+    applied_generation: u64
+    waiting: Vec<(u64, Option<Rect>)>
+}
+pub fn Tabs.new() -> Tabs { Tabs { ids: [], visible: false, status_bar_hidden: false, chrome: .None, bar_tint: .None, accent: .None, dark: true, host_shown: false, alpha: 1.0, asked: .None, this_turn: .None, configuring: false, revealed: false, sent_top: -1.0, sent_floating: .None, sent_home: -1.0, sent_rail: .None, platter: 0.0, shown: .Nothing, controls: .None, applied: .None, generation: 0, applied_generation: 0, waiting: [] } }
+
+/// Why a wish cannot be granted.
+pub fn Wish.wrong(w: Wish, sent: u64) -> bool {
+    if w.tabs.len() == 0 || w.tabs.len() > 5 || w.tabs.len() != sent { return true }
+    let ids: Vec<str> = []
+    for t in w.tabs { if ids.contains(t.id) { return true }; ids.push(t.id.clone()) }
+    !ids.contains(w.selected)
+}
+
+// Colours.
+
+pub fn Tabs.colours(mut t: Tabs, chrome: Option<str>, bar: Option<str>, accent: Option<str>) -> Paint needs { car.Settings } {
+    let tint: Option<Colour> = if bar is .Some(b) { colour(b) } else { .None }
+    let mark: Option<Colour> = if accent is .Some(b) { colour(b) } else { .None }
+    let again = (tint is .Some(_) && tint != t.bar_tint) || (mark is .Some(_) && mark != t.accent)
+    if tint is .Some(_) { t.bar_tint = tint }
+    if mark is .Some(_) { t.accent = mark }
+    let c: Option<Colour> = if chrome is .Some(x) { colour(x) } else { .None }
+    let .Some(ground) = c else { return Paint { bar: again, ground: .None, first: false } }
+    if t.chrome == c { return Paint { bar: again, ground: .None, first: false } }
+    let first = t.chrome is .None
+    t.chrome = c
+    car.Settings.set_text(CHROME, chrome)
+    car.Settings.set_text(BAR, bar)
+    t.dark = is_dark(ground)
+    Paint { bar: true, ground: c, first }
+}
+/// The colours of the last time.
+pub fn Tabs.recall(mut t: Tabs) -> Paint needs { car.Settings } { t.colours(car.Settings.text(CHROME), car.Settings.text(BAR), .None) }
+/// A screen before the shell, such as sign-in, sets only the ground. The bar keeps its saved tint.
+pub fn Tabs.ground(mut t: Tabs, chrome: Option<str>) -> Paint needs { car.Settings } { t.colours(chrome, car.Settings.text(BAR), .None) }
+
+pub struct Launch { pub ground: Option<Colour>, pub ink: Option<Colour>, pub rule: Colour }
+priv fn saved(key: str, dark: bool) -> Option<Colour> needs { car.Settings } { if car.Settings.text("$key${if dark { ".dark" } else { ".light" }}") is .Some(s) { colour(s) } else { .None } }
+pub fn launch_is_dark(system_dark: bool) -> bool needs { car.Settings } { match car.Settings.text(APPEARANCE) ?? "" { "dark" => true, "light" => false, _ => system_dark } }
+/// The launch screen's colours as the page last had them for this appearance.
+pub fn launch_colours(dark: bool) -> Launch needs { car.Settings } {
+    let gold = if dark { Colour { r: 201.0 / 255.0, g: 154.0 / 255.0, b: 75.0 / 255.0 } } else { Colour { r: 184.0 / 255.0, g: 137.0 / 255.0, b: 58.0 / 255.0 } }
+    Launch { ground: saved(LAUNCH_GROUND, dark), ink: saved(LAUNCH_INK, dark), rule: saved(LAUNCH_RULE, dark) ?? gold }
+}
+pub fn launch_cover_shown(ground: Option<str>, ink: Option<str>, rule: Option<str>) needs { car.Settings } {
+    let .Some(g) = ground else { return }
+    let .Some(i) = ink else { return }
+    let .Some(c) = colour(g) else { return }
+    if colour(i) is .None { return }
+    let end = if is_dark(c) { ".dark" } else { ".light" }
+    car.Settings.set_text("$LAUNCH_GROUND$end", .Some(g.clone()))
+    car.Settings.set_text("$LAUNCH_INK$end", .Some(i.clone()))
+    if rule is .Some(r) { if colour(r) is .Some(_) { car.Settings.set_text("$LAUNCH_RULE$end", .Some(r.clone())) } }
+}
+/// The gilt rule under the launch word: 10 points below it, 72 in 100 of its width.
+pub fn rule_under(word: Rect) -> Rect { Rect { x: word.x + word.w * 0.14, y: word.bottom() + 10.0, w: word.w * 0.72, h: 2.0 } }
+
+// What the page wishes.
+
+/// `attached`: the bar has been put on the screen before. `now` in seconds since 1970.
+pub fn Tabs.configure(mut t: Tabs, w: Wish, attached: bool, page: Rect, area: Option<Rect>, now: f64) -> Set needs { car.Settings } {
+    t.sent_top = -1.0
+    t.sent_floating = .None
+    t.sent_home = -1.0
+    t.sent_rail = .None
+    let bar_changed = w.status_bar_hidden != t.status_bar_hidden
+    t.status_bar_hidden = w.status_bar_hidden
+    let another = t.asked is .Some(_) && t.asked != Option<str>.Some(w.selected.clone())
+    let cover = w.visible != t.visible && attached && !w.uncovered
+    car.Settings.set_text(APPEARANCE, .Some(w.appearance.clone()))
+    let ids = [x.id.clone() for x in w.tabs]
+    let changed = ids != t.ids
+    if changed { t.ids = ids }
+    let select: Option<str> = if changed || t.asked != Option<str>.Some(w.selected.clone()) { Option<str>.Some(w.selected.clone()) } else { .None }
+    t.asked = .Some(w.selected.clone())
+    let on_screen = t.visible && attached
+    // A card over the bar, such as a phone's sheet, sends the bar away as a sheet does.
+    let beside: Option<Dim> = if w.dim is .Some(d) { let over = if area is .Some(r) { r.meets(d.card.moved(page.x, page.y)) } else { false }; if over { .None } else { .Some(d) } } else { .None }
+    let fade: Fade = .Stay
+    let follows = if beside is .Some(d) { on_screen && (!d.closing || !w.blocked) } else { false }
+    if follows {
+        if beside is .Some(d) {
+            let to = if w.blocked { 1.0 - least(most(d.strength, 0.0), 0.9) } else { 1.0 }
+            let long = if w.blocked { 0.24 } else { 0.2 }
+            fade = .Follow { to, long, late: least(most(now - d.at / 1000.0, 0.0), long), coming: w.blocked }
+            t.alpha = to
+        }
+    } else if w.blocked { fade = .Away(if on_screen { 0.2 } else { 0.0 }); t.alpha = 0.0 }
+    else if t.alpha != 1.0 { fade = .Back { launch: !t.revealed }; t.alpha = 1.0 }
+    if !w.blocked { t.revealed = true }
+    t.visible = w.visible
+    Set { tabs_changed: changed, select, cover, recolour_later: another, fade, touch: !w.blocked, appearance: w.appearance.clone(), status_bar_changed: bar_changed, shown: w.visible }
+}
+/// The bar chooses a tab by itself while it is being set up. That is no choice of the listener's.
+pub fn Tabs.busy(mut t: Tabs, yes: bool) { t.configuring = yes }
+pub fn Tabs.hide(mut t: Tabs) { t.status_bar_hidden = false; t.visible = false }
+
+/// Whether the page is to be told. Two callbacks for one tap are one choice, until the turn of the main thread is over.
+pub fn Tabs.chosen(mut t: Tabs, id: str) -> bool {
+    if t.configuring || !t.ids.contains(id) || t.this_turn == Option<str>.Some(id.clone()) { return false }
+    t.this_turn = .Some(id.clone())
+    t.asked = .Some(id.clone())
+    true
+}
+pub fn Tabs.turn_over(mut t: Tabs) { t.this_turn = .None }
+@derive(Copy, std.Eq) pub enum May { Yes, No, AtOnce }
+/// On the side rail a tab is chosen at the touch, not after UIKit's own press.
+pub fn Tabs.may_choose(t: Tabs, id: str, strayed: bool) -> May {
+    if strayed { return .No }
+    if t.shown is .Side(_) { if t.asked != Option<str>.Some(id.clone()) && !t.configuring { return .AtOnce } }
+    .Yes
+}
+/// A finger that left the tabs has chosen nothing.
+pub fn strayed(from_x: f64, from_y: f64, to_x: f64, to_y: f64, on_a_tab: bool) -> bool { let (x, y) = (to_x - from_x, to_y - from_y); !on_a_tab && x * x + y * y > 24.0 * 24.0 }
+
+/// Whether a touch belongs to the tabs. `hit` is what UIKit found under the finger, unless that is a tab's own page.
+pub fn Tabs.takes(t: Tabs, area: Option<Rect>, x: f64, y: f64, hit: Option<Rect>) -> bool {
+    let .Some(r) = area else { return false }
+    let .Some(f) = hit else { return false }
+    if !r.has(x, y) { return false }
+    // The rail the page has drawn is the page's until it moves it.
+    if t.applied is .Some(a) { if a.has(x, y) { return false } }
+    // Containers that reach past the region are not controls.
+    !(f.holds(r) && (f.w > r.w + 1.0 || f.h > r.h + 1.0))
+}
+pub fn Tabs.rail_drawn(t: Tabs) -> Option<Rect> { t.applied }
+
+// Layout.
+
+pub fn side_reserve(width: f64, on_left: bool, safe: Insets) -> Insets { if on_left { Insets { left: most(0.0, width - safe.left) } } else { Insets { right: most(0.0, width - safe.right) } } }
+/// The column the system keeps for a vertical bar while the reader hides it.
+pub fn hidden_column(bounds: Rect, safe: Insets, left: Option<bool>) -> Option<Rect> {
+    let .Some(l) = left else { return .None }
+    let w = if l { safe.left } else { safe.right }
+    if w < 60.0 { return .None }
+    .Some(Rect { x: if l { bounds.x } else { bounds.right() - w }, y: bounds.y, w, h: bounds.h })
+}
+
+/// The frame of the view that holds every tab, or nothing unless each tab has the same number of controls and that view
+/// lies in the column. UIKit names no frame for its tabs, but each is a control under the bar's own view.
+pub fn controls_in(views: Vec<Seen>, tabs: u64, limit: Rect) -> Option<Rect> {
+    let mine: Vec<u64> = []
+    for i in 0..views.len() { if views[i].control { mine.push(i) } }
+    // Liquid Glass draws each tab twice.
+    if tabs == 0 || mine.len() == 0 || mine.len() % tabs != 0 { return .None }
+    let c = views[mine[0]].up
+    while c >= 0 {
+        let every = true
+        for m in mine { if !inside(views, m.to_i64(), c) { every = false } }
+        if every { break }
+        c = views[c.to_u64()].up
+    }
+    if c < 0 { return .None }
+    let f = views[c.to_u64()].frame
+    // A press makes the platter larger than the slot the bar keeps for it. The rail is measured from the slot.
+    let slot = views[c.to_u64()].up
+    if slot >= 0 { let s = views[slot.to_u64()].frame; if s.meets(f) { f = f.common(s) } }
+    if at(limit.x - 1.0, limit.y - 1.0, limit.w + 2.0, limit.h + 2.0).holds(f) { .Some(f) } else { .None }
+}
+priv fn inside(v: Vec<Seen>, i: i64, of: i64) -> bool { let k = i; while k >= 0 { if k == of { return true }; k = v[k.to_u64()].up }; false }
+priv fn rail_top(l: Look, column: Rect, limit: f64) -> f64 { let top = l.safe.top; for r in l.in_the_way { if r.meets(column) && r.mid_y() < limit { top = most(top, r.bottom()) } }; top }
+priv fn whole(v: f64) -> i64 { v.to_i64() }
+
+pub fn Tabs.lay_out(mut t: Tabs, l: Look) -> Laid {
+    let b = l.bounds
+    let on = t.visible && l.attached
+    let frame = l.host ?? b
+    let host_top = frame.y
+    t.shown = .Nothing
+    t.controls = .None
+    frame.y = b.y
+    frame.h = b.h
+    let floating = false
+    let clear: f64 = 0.0
+    let top: f64 = 0.0
+    if on {
+        if l.host is .Some(_) { top = most(0.0, (host_top - l.safe.top).round()); floating = l.floats && top > 0.0 }
+        if floating { t.shown = .Reserved(Rect { x: b.x, y: b.y, w: b.w, h: host_top - b.y }) }
+        else if l.bar.meets(b) && l.bar.w >= b.w / 2.0 && l.bar.mid_y() >= b.mid_y() { clear = b.bottom() - l.bar.y; t.shown = .Reserved(l.bar.common(b)) }
+    }
+    let added = l.added
+    let reserve = most(0.0, clear - l.safe.bottom)
+    if (added.bottom - reserve).abs() > 0.5 { added.bottom = reserve }
+    let scripts: Vec<str> = []
+    if top != t.sent_top { t.sent_top = top; scripts.push("document.documentElement.style.setProperty('--native-tabs-top', '${whole(top)}px')") }
+    // The page's bottom safe area includes the bar, which stays while a sheet covers it. Sheets go by this one instead.
+    let home = l.safe.bottom.round()
+    if home != t.sent_home { t.sent_home = home; scripts.push("document.documentElement.style.setProperty('--native-home-inset', '${whole(home)}px')") }
+    if t.sent_floating != Option<bool>.Some(floating) { t.sent_floating = .Some(floating); scripts.push("document.documentElement.classList.toggle('floating-tabs', $floating)") }
+    let rail: Option<Rect> = .None
+    let (side, again) = (false, false)
+    let columns = Insets {}
+    let (lead, trail) = (frame.x > b.x + 0.5, frame.right() < b.right() - 0.5)
+    if on && (lead || trail) {
+        let on_left = lead && l.bar.right() < b.mid_x()
+        let on_right = trail && l.bar.x > b.mid_x()
+        let column = if on_left { Rect { x: b.x, y: 0.0, w: frame.x - b.x, h: b.h } } else { Rect { x: frame.right(), y: 0.0, w: b.right() - frame.right(), h: b.h } }
+        side = l.bar.h >= b.h / 2.0 && l.bar.w < b.w / 4.0 && (on_left || on_right)
+        if side {
+            t.shown = .Side(column)
+            t.controls = controls_in(l.views, t.ids.len(), column)
+            again = true
+            if t.controls is .Some(c) {
+                let from = rail_top(l, column, c.y)
+                if c.y - from >= LEAST_RAIL {
+                    rail = .Some(Rect { x: c.mid_x() - column.w / 2.0 - b.x, y: from, w: column.w, h: c.y - from })
+                    t.platter = if on_left { c.mid_x() - column.mid_x() } else { column.mid_x() - c.mid_x() }
+                    frame.x = b.x
+                    frame.w = b.w
+                    columns = side_reserve(column.w, on_left, l.safe)
+                }
+            }
+        }
+    } else if !t.visible {
+        if hidden_column(b, l.safe, l.edge_left) is .Some(column) {
+            let end = b.bottom() - l.safe.bottom
+            let from = rail_top(l, column, end)
+            if end - from >= 264.0 {
+                let left = column.x <= b.x + 0.5
+                let mid = column.mid_x() + (if left { t.platter } else { 0.0 - t.platter })
+                rail = .Some(Rect { x: mid - column.w / 2.0 - frame.x, y: from, w: column.w, h: end - from })
+            }
+        }
+    }
+    // An arrangement nobody knows keeps the tabs usable where UIKit put the bar.
+    if t.shown is .Nothing { if on && l.bar_inside && l.bar.meets(b) { t.shown = .Reserved(l.bar.common(b)) } }
+    if (added.left - columns.left).abs() > 0.5 { added.left = columns.left }
+    if (added.right - columns.right).abs() > 0.5 { added.right = columns.right }
+    let told: Option<(u64, str)> = .None
+    let sent = match t.sent_rail { .Some(s) => s == rail, .None => false }
+    if !sent {
+        t.sent_rail = .Some(rail)
+        t.generation += 1
+        // The page draws it later. Until then touches in the rail it still shows are the page's.
+        t.waiting.push((t.generation, rail))
+        told = .Some((t.generation, rail_script(rail)))
+    }
+    if !side { frame.x = b.x; frame.w = b.w }
+    Laid { top: frame.y, bottom: frame.bottom() - b.h, left: frame.x, right: frame.right() - b.w, added, scripts, rail: told, look_again: again }
+}
+priv fn rail_script(r: Option<Rect>) -> str {
+    let .Some(x) = r else { return "document.documentElement.classList.remove('side-rail'); delete document.documentElement.dataset.railControls" }
+    let which = if x.h >= 216.0 { "full" } else if x.h >= 164.0 { "transport" } else { "play" }
+    "(() => { const s = document.documentElement.style; s.setProperty('--rail-x', '${whole(x.x)}px'); s.setProperty('--rail-width', '${whole(x.w)}px'); s.setProperty('--rail-top', '${whole(x.y)}px'); s.setProperty('--rail-bottom', '${whole(x.bottom())}px'); document.documentElement.dataset.railControls = '$which'; document.documentElement.classList.add('side-rail'); })()"
+}
+/// The page has drawn a rail, or could not. `page` is where the page's view is now.
+pub fn Tabs.rail_done(mut t: Tabs, generation: u64, well: bool, page: Rect) {
+    let mine: Option<Option<Rect>> = .None
+    for w in t.waiting { if w.0 == generation { mine = .Some(w.1) } }
+    t.waiting = [(w.0, w.1) for w in t.waiting if w.0 > generation]
+    if !well || generation <= t.applied_generation { return }
+    if mine is .Some(r) { t.applied_generation = generation; t.applied = if r is .Some(x) { .Some(x.moved(page.x, page.y)) } else { .None } }
+}
+
+/// The one region both the page's layout and the touches give to the tabs. A side column without known tabs stays whole.
+pub fn Tabs.ground_of_tabs(t: Tabs) -> Option<Rect> { match t.shown { .Nothing => .None, .Reserved(a) => .Some(a), .Side(c) => if t.controls is .Some(x) { .Some(x) } else { .Some(c) } } }
+/// Whether the tabs moved since the last layout, as they do while they settle.
+pub fn Tabs.moved(t: Tabs, views: Vec<Seen>) -> bool { if t.shown is .Side(c) { controls_in(views, t.ids.len(), c) != t.controls } else { false } }
+
+/// A view that has one more size tells the page, but only when it is another one.
+pub fn resized(w: f64, h: f64) -> str { "window.dispatchEvent(new CustomEvent('operalibre:viewportchange', { detail: { width: ${std.json.encode(w)}, height: ${std.json.encode(h)} } }))" }

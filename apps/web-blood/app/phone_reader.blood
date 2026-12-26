@@ -1,0 +1,334 @@
+/// Reading on a phone: the book fills the screen, its files come from the phone where it has them, and a page turns as
+/// paper. The reader itself (book_*.blood) asks here for what a browser does not do; see parts.txt.
+namespace app
+
+const TWO_PAGES: str = "operalibre.reader.flatSpread"
+
+/// How the iPad's floating bar and the reader change places: the reader waits unseen for its first page, rises while the
+/// bar fades, and the bar goes once it is covered.
+@derive(Copy, Eq)
+enum Hand { None, Waits, Rises, Risen }
+
+struct Reader {
+    /// The books whose reader was opened since the app was; only those come back with their book.
+    opened: Vec<str> = []
+    /// It stays until the bar is back, or the page under it would be seen at two heights.
+    closing: bool = false
+    hand: Hand = .None
+    /// Opened below the floating bar, for as long as it is open.
+    floating: bool = false
+    timer: u32 = 0
+    /// The page can be seen, and it has its place in the book.
+    ready: bool = false
+    drawn: bool = false
+    /// When it was first drawn, and whether the picture held over the page waits for the book's first page.
+    since: f64 = 0.0
+    lifts: bool = false
+    lifting: u32 = 0
+}
+@derive(Copy)
+enum ReadMsg { Late, Risen, Lift, Reveal, ToPanel }
+
+@inline(never)
+fn App.fills_screen(a: App) -> bool { a.reading.epub && !a.reading.gone }
+fn App.reader_shows_bar(a: App) -> bool { a.phone.reader.closing || a.phone.reader.hand is .Waits | .Rises }
+/// The book is laid out once, at its last size: when the bar is gone. The iPad's leaves the page its size.
+fn App.reader_mounts(a: App) -> bool { let b = a.phone.bar; !(a.has_bar() && b.ready && b.shown && !a.phone.reader.floating && !(a.is_ipad() && a.phone.wide)) }
+/// The picture held over the page stays a little for the book's first page, so that it comes up once and finished.
+fn App.reader_waits_for_page(a: App) -> bool { let r = a.phone.reader; a.reading.open && a.fills_screen() && !r.closing && !r.ready && r.since > 0.0 && a.now - r.since < 500.0 }
+
+fn is_epub(b: rules.Book) -> bool { if b.reading_file is .Some(f) { f.extension == "epub" } else { false } }
+/// The reader is opened or closed. What a browser does then is in reading.blood.
+@inline(never)
+fn App.reads_here(mut a: App, mut p: dom.Page<Msg>, m: ReaderMsg) {
+    a.reading.tried = 0
+    let opens = !a.reading.open
+    if opens {
+        if m is .Close { return }
+        if m is .TogglePlaying { if a.playing_book() is .Some(i) { a.shell.selected = .Some(a.library.books[i].id.clone()) } }
+        let .Some(i) = a.selected_at() else { return }
+        a.reading.of = a.library.books[i].id.clone()
+        a.reading.open = true
+        a.opens_reader(mut p, i)
+    } else if !a.holds_reader() { a.reading.open = false }
+    let k = rules.reader_key(a.reader_scope(), a.reading.of, "open")
+    a.keep(mut p, k, if opens { "1" } else { "0" })
+}
+/// A book comes back with its reader only if that was opened since the app was.
+@inline(never)
+fn App.settle_reading_here(mut a: App, mut p: dom.Page<Msg>) {
+    let .Some(i) = a.selected_at() else { a.reading.open = false; a.reading.of = ""; return }
+    let b = a.library.books[i]
+    if b.id != a.reading.of {
+        a.reading.of = b.id.clone()
+        a.reading.open = a.phone.reader.opened.contains(b.id) && a.stored(rules.reader_key(a.reader_scope(), b.id, "open")) == Option<str>.Some("1")
+        a.reading.epub = is_epub(b)
+    }
+    if !a.readable(i) { a.reading.open = false }
+    if a.has(.Reader) { return }
+    if a.reading.open { if a.reading.tried < 2 { a.reading.tried = 2; a.fetch_part(mut p, .Reader, false) } } else if a.reading.tried == 0 && a.details.seen && !a.env.saves && is_epub(b) { a.reading.tried = 1; a.fetch_part(mut p, .Reader, true) }
+}
+
+/// The button was pressed for this book.
+fn App.opens_reader(mut a: App, mut p: dom.Page<Msg>, i: u64) {
+    let b = a.library.books[i]
+    if !a.phone.reader.opened.contains(b.id) { a.phone.reader.opened.push(b.id.clone()) }
+    a.phone.reader.closing = false
+    a.reading.epub = is_epub(b)
+    a.reading.gone = false
+    if a.reading.epub { return }
+    // Anything else is shown on the book's own page.
+    a.take_way(mut p, Way { tab: .Some(.Shelf), face: .Some(.Details) })
+    let _ = after_phone(mut p, 120.0, .Read(.ToPanel))
+}
+/// Whether it has to stay a moment longer.
+fn App.holds_reader(mut a: App) -> bool {
+    if !a.fills_screen() || !a.has_bar() || !a.phone.bar.ready { return false }
+    a.phone.reader.closing = true
+    true
+}
+
+fn App.at_phone_reader(mut a: App, mut p: dom.Page<Msg>, m: ReadMsg, _h: dom.Heard) {
+    match m {
+        .Late => { a.phone.reader.timer = 0; if a.phone.reader.hand == Hand.Waits { a.reader_rises(mut p) } }
+        .Risen => { a.phone.reader.timer = 0; if a.phone.reader.hand == Hand.Rises { a.phone.reader.hand = .Risen } }
+        .Lift => { a.phone.reader.lifting = 0; if a.phone.reader.lifts { a.phone.reader.lifts = false; let _ = phone_do(mut p, "frames", "\"n\":2", .Some(.Phone(.Read(.Reveal)))) } }
+        .Reveal => plugin(mut p, "NativeTabs", "reveal", "", .None)
+        .ToPanel => if a.reading.open { let _ = phone_do(mut p, "into", "\"on\":\".readalong-panel\"", .None) }
+    }
+}
+priv fn App.reader_rises(mut a: App, mut p: dom.Page<Msg>) {
+    p.stop(a.phone.reader.timer)
+    a.phone.reader.timer = 0
+    let _ = phone_do(mut p, "arrive", "", .None)
+    if a.shell.calm { a.phone.reader.hand = .Risen } else { a.phone.reader.hand = .Rises; a.phone.reader.timer = after_phone(mut p, 300.0, .Read(.Risen)) }
+}
+
+fn App.settle_phone_reader(mut a: App, mut p: dom.Page<Msg>) {
+    let open = a.reading.open && a.reading.epub
+    let r = a.phone.reader.clone()
+    if !open || r.closing {
+        if r.hand == Hand.Waits { a.reader_rises(mut p) }
+        if r.hand != Hand.None { p.stop(a.phone.reader.timer); a.phone.reader.timer = 0; a.phone.reader.hand = .None }
+        if !a.reading.open { a.phone.reader.floating = false; a.phone.reader.since = 0.0; a.phone.reader.ready = false; a.phone.reader.drawn = false }
+    } else {
+        let b = a.phone.bar
+        if r.hand == Hand.None && !r.floating && a.has_bar() && b.ready && b.shown && a.is_ipad() && a.phone.wide {
+            a.phone.reader.hand = .Waits
+            a.phone.reader.floating = true
+            root(mut p, "data-reader-waiting", .Some(""))
+            a.phone.reader.timer = after_phone(mut p, 1500.0, .Read(.Late))
+        }
+        if a.phone.reader.hand == Hand.Waits && r.drawn { a.reader_rises(mut p) }
+        if r.hand == Hand.Risen && !b.shown { a.phone.reader.hand = .None }
+        if r.since == 0.0 && a.reader_mounts() { a.phone.reader.since = a.now }
+    }
+    if a.phone.reader.lifts && !a.reader_waits_for_page() { a.at_phone_reader(mut p, .Lift, dom.Heard {}) } else if a.phone.reader.lifts && a.phone.reader.lifting == 0 { a.phone.reader.lifting = after_phone(mut p, rules.most(1.0, r.since + 500.0 - a.now), .Read(.Lift)) }
+}
+/// The bar is back, or there is none to wait for.
+fn App.settle_closing(mut a: App, mut p: dom.Page<Msg>) {
+    let b = a.phone.bar
+    if !a.phone.reader.closing || (b.ready && !b.shown) { return }
+    a.phone.reader.closing = false
+    a.reading.open = false
+    a.settle_phone_reader(mut p)
+    if a.has(.Reader) { a.settle_reader(mut p) }
+}
+
+// What the reader asks for.
+
+/// A file of a server's book in the book's folder on the phone, "" when it is not there.
+priv fn App.file_here(a: App, book: str, name: str) -> str {
+    let n = rules.safe_segment(book)
+    let Option.Some(f) = a.phone.files.folders.get_cloned(n) else { return "" }
+    if rules.listed(f.here, name) is .Some(i) { if f.here[i].size > 0.0 { return "${a.phone.files.from}/$n/$name" } }
+    ""
+}
+/// So that it is found the next time too.
+priv fn App.file_came(mut a: App, book: str, name: str, size: f64) {
+    let n = rules.safe_segment(book)
+    let f: Folder = if a.phone.files.folders.get_cloned(n) is .Some(x) { x.clone() } else { Folder { name: n.clone() } }
+    if rules.listed(f.here, name) is .Some(i) { f.here[i].size = size } else { f.here.push(rules.DiskFile { name: name.clone(), size, mtime: a.now, folder: false }) }
+    a.phone.files.folders.insert(n, f)
+}
+priv fn App.here_known(a: App) -> bool { a.phone.files.known && !a.phone.files.asking }
+
+/// Whether the phone has the book's file: its own copy is read rather than the server's. False while that is not known.
+@inline(never)
+fn Volume.finds_own(mut x: Volume, a: App, mut p: dom.Page<Msg>, b: rules.Book, c: Paper) -> bool {
+    // An iPhone's page is not there before the bar has gone.
+    if !a.reader_mounts() { return false }
+    if c.path.len() > 0 {
+        if x.asked_own || !a.phone.files.roots { return false }
+        x.asked_own = true
+        a.disk_for(mut p, [line2("stat", c.path)], .Stat)
+        return false
+    }
+    if !a.here_known() { return false }
+    x.own = a.file_here(b.id, companion_name(c))
+    true
+}
+priv fn companion_name(c: Paper) -> str { "companion-${rules.safe_segment(c.id)}.${rules.safe_segment(if c.extension.len() > 0 { c.extension.clone() } else { "bin" })}" }
+/// The same as `disk`, for the reader.
+priv fn App.disk_for(_a: App, mut p: dom.Page<Msg>, lines: Vec<str>, then: ReaderMsg) {
+    let all = ""
+    for i in 0..lines.len() { if i > 0 { all.push(",") }; all.push(lines[i]) }
+    let _ = phone_do(mut p, "disk", "\"row\":true,\"all\":[$all]", .Some(.Reader(then)))
+}
+
+/// Follows every finger over the page. host/phone.js moves the page with it and says what came of it.
+@inline(never)
+fn Volume.watch_fingers(mut x: Volume, a: App, mut p: dom.Page<Msg>) {
+    x.two = a.stored(TWO_PAGES) != Option<str>.Some("0")
+    x.watches.push(p.watch("phone", "{\"do\":\"fingers\",\"on\":\".epub-tapzones\",\"stage\":\"$STAGE\"}", .Reader(.Finger)))
+}
+priv fn Volume.may_turn(x: Volume, a: App, ahead: bool) -> bool { a.settings.turns && a.env.turns && !a.shell.calm && (if x.place is .Some(l) { !(if ahead { l.at_end } else { l.at_start }) } else { true }) }
+/// The page turns once the picture of the old one is taken; `Flip` says when.
+@inline(never)
+fn Volume.turns_as_paper(x: Volume, a: App, mut p: dom.Page<Msg>, ahead: bool) -> bool {
+    if !x.may_turn(a, ahead) { return false }
+    let _ = phone_do(mut p, "leaf", "\"to\":\"${if ahead { "next" } else { "prev" }}\",\"stage\":\"$STAGE\"", .Some(.Reader(.Flip(ahead))))
+    true
+}
+priv fn Volume.flip(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, ahead: bool) {
+    let (page, section) = (x.page, x.shown)
+    x.flipping = true
+    if x.goal is .Some || x.laying { x.turns += if ahead { 1 } else { -1 }; return }
+    x.step(mut a, mut p, ahead)
+    // Nothing more that way, so nothing will be shown.
+    if x.page == page && x.shown == section && x.goal is .None && !x.laying { x.flipping = false; let _ = phone_do(mut p, "placed", "", .None) }
+}
+
+/// The file on the phone was read, or was not: then the server has it, unless the book is the phone's own.
+@inline(never)
+fn Volume.took(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) -> bool {
+    if went_well(h) { return false }
+    if x.own.len() == 0 { if h.status == 0 { return false }; x.fail_with("Companion request failed with ${h.status}"); return true }
+    if x.own == x.url { x.fail_with("The EPUB could not be read from this device."); return true }
+    x.own = ""
+    x.reads_far(mut p)
+    x.go_on(mut a, mut p)
+    true
+}
+/// A book that an older server gave as a whole stays on the phone, so that it opens without one the next time.
+@inline(never)
+fn Volume.keeps_whole(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, size: str) {
+    if x.own.len() > 0 { return }
+    let .Some(i) = a.selected_at() else { return }
+    let b = a.library.books[i].clone()
+    let .Some(c) = x.paper(b) else { return }
+    if !a.keeps_books() { return }
+    let (folder, name) = ("${a.book_root()}/${rules.safe_segment(b.id)}", companion_name(c))
+    asks(mut p, "lend", "", .None)
+    a.disk(mut p, [line2("mkdir", folder), line3("keep", "$folder/$name", "whole")], true, .Files(.Removed))
+    a.file_came(b.id, name, rules.to_number(size))
+}
+
+/// Asks for the map kept with the book, before the server is asked. True when the server has to wait for that.
+@inline(never)
+fn Volume.asks_own_map(mut x: Volume, a: App, mut p: dom.Page<Msg>) -> bool {
+    if !a.here_known() { x.tale.asked = false; return true }
+    let from = a.file_here(x.book, "sync.json")
+    if from.len() == 0 { return false }
+    let _ = p.ask("fetch", "{\"method\":\"GET\",\"url\":${quoted(from)},\"credentials\":\"include\",\"timeout\":60000}", .Some(.Reader(.Kept)))
+    true
+}
+fn App.map_tag_key(a: App, book: str) -> str { a.scoped("syncEtag:$book") }
+/// A newer map takes the place of the one on the phone, and is remembered as the server names it once it is written.
+@inline(never)
+fn Volume.keeps_map(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    if h.status != 200 || !a.on_phone(x.book) || !h.text.starts_with("{") { return }
+    let k = a.map_tag_key(x.book)
+    let was = a.stored(k) ?? ""
+    if was.len() > 0 && was == h.tag { return }
+    a.forget(mut p, k)
+    x.map_tag = h.tag.clone()
+    let folder = "${a.book_root()}/${rules.safe_segment(x.book)}"
+    a.disk_for(mut p, [line2("mkdir", folder), line3("write", "$folder/sync.json", h.text)], .Saves)
+    let book = x.book.clone()
+    a.file_came(book, "sync.json", h.text.len().to_f64())
+}
+
+@inline(never)
+fn Volume.at_own(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, m: ReaderMsg, h: dom.Heard) {
+    match m {
+        .Stat => {
+            let d = read_done(h.text)
+            let there = d.len() > 0 && d[0].good
+            let .Some(i) = a.selected_at() else { return }
+            if x.paper(a.library.books[i]) is .Some(c) { if there { x.own = a.device_file(c.path); x.url = x.own.clone() } else { a.reading.gone = true } }
+            x.open(mut a, mut p)
+        }
+        .Flip(ahead) => x.flip(mut a, mut p, ahead)
+        // The page is put down again, and all is as if no finger had been there.
+        .Unflip(ahead) => { x.flip(mut a, mut p, !ahead); if x.led { x.led = false; x.set_follow(mut a, mut p, true) } }
+        .Finger => {
+            let n = h.text.split(" ")
+            if n[0] == "lift" {
+                let ahead = n[1] == "next"
+                if x.shown is .None || !x.may_turn(a, ahead) { return }
+                x.led = x.tale.follow
+                x.by_own_hand(mut a, mut p)
+                let _ = phone_do(mut p, "leaf", "\"to\":\"${n[1]}\",\"stage\":\"$STAGE\",\"held\":true", .Some(.Reader(.Flip(ahead))))
+            } else if n[0] == "back" { x.at_own(mut a, mut p, .Unflip(n[1] == "next"), h) } else if n.len() == 6 { let l = [rules.to_number(n[i]) for i in 1..6u64]; x.lifted(mut a, mut p, l[0], l[1], l[2], l[3], l[4]) }
+        }
+        .Pages(two) => { x.two = two; if two { a.forget(mut p, TWO_PAGES) } else { a.keep(mut p, TWO_PAGES, "0") } }
+        .Saves => { let d = read_done(h.text); if d.len() == 2 && d[1].good && x.map_tag.len() > 0 { let k = a.map_tag_key(x.book); a.keep(mut p, k, x.map_tag) } }
+        _ => ()
+    }
+}
+/// Tells the shell how far the page is.
+@inline(never)
+fn Volume.tell_shell(x: Volume, mut a: App) { a.phone.reader.ready = x.ready || x.error.len() > 0; a.phone.reader.drawn = (x.ready && x.place is .Some) || x.error.len() > 0 }
+
+// Files that are no EPUB, loose pictures, and an EPUB that is gone: below the book's own page.
+
+/// Where such a file is, and whether that is on the phone.
+priv fn App.paper_at(a: App, b: rules.Book, c: rules.CompanionFile) -> (str, bool) {
+    if c.local_file_path is .Some(x) { if x.len() > 0 { return (a.device_file(x), true) } }
+    let own = a.file_here(b.id, rules.companion_file(c))
+    // Nothing of the app itself is opened in a browser.
+    if own.len() > 0 { return (own, true) }
+    let to = a.media_url(c.url)
+    let same = to.starts_with(glue(a.env.origin, "/"))
+    (to, same)
+}
+
+@inline(never)
+fn Volume.draw_panel(x: Volume, a: App, mut v: dom.View<Msg>, i: u64) {
+    let b = a.library.books[i]
+    let pictures = x.gallery(b)
+    let c = x.paper(b) ?? Paper { id: "", name: "", extension: "", url: "", kind: "" }
+    if c.id.len() == 0 && !pictures { return }
+    let all = b.companions ?? []
+    let loose = b.companion_groups().pictures.clone()
+    let file: Option<rules.CompanionFile> = for y in b.offline_companions() { if y.id == c.id { break .Some(y.clone()) } } else { .None }
+    let (to, here) = if file is .Some(y) { a.paper_at(b, y) } else { ("", true) }
+    let extra = c.kind == "supplement"
+    v.el("section", "readalong-panel") { mut v =>
+        v.attr("aria-label", glue(b.title, " read along"))
+        v.el("div", "readalong-header") { mut v =>
+            v.el("div", "") { mut v =>
+                v.el("span", "section-label") { mut v => icon(mut v, if pictures { icon_images() } else { icon_book_open() }, 13, true); v.text(" "); v.text(if pictures { "Pictures" } else if extra { "Extras" } else { "Read along" }) }
+                v.words("strong", "", if pictures { "${loose.len()} ${if loose.len() == 1 { "picture" } else { "pictures" }}" } else { c.name.clone() })
+                let mode = if x.is_text(b) { "${reading_mode(a, b)} · " } else { "" }
+                v.words("span", "readalong-mode", if pictures { "Loose pictures found beside the audio" } else { glue(mode, words_of(b, c)) })
+            }
+            v.el("div", "readalong-actions") { mut v =>
+                if !pictures && !here { away(mut v, "download-btn", to) { mut v => icon(mut v, icon_external_link(), 13, true); v.words("span", "", "Open") } } else { v.skip() }
+                v.el("button", "download-btn") { mut v => plain(mut v, .Reader(.Close)); v.attr("aria-label", "Close the reader"); icon(mut v, icon_x(), 13, true); v.words("span", "", "Close") }
+            }
+        }
+        x.draw_tabs(a, mut v, i)
+        let kind = std.text.ascii_lower_str(c.extension)
+        if pictures { v.one_of("div", "readalong-gallery", "pictures") { mut v => for k in loose {
+            let (from, own) = a.paper_at(b, all[k])
+            v.el("a", "") { mut v => if !own { v.attr("href", from) }; v.attrs("target=_blank|rel=noreferrer"); v.el("img", "") { mut v => v.attr("src", from); v.attr("alt", all[k].file_name); v.attr("loading", "lazy") }; v.words("span", "", all[k].file_name) }
+        } } } else if !a.reading.gone && (kind == "pdf" || kind == "txt" || kind == "html" || kind == "htm") {
+            v.one_of("iframe", "readalong-frame", c.id) { mut v => v.attr("sandbox", ""); v.attr("referrerpolicy", "no-referrer"); v.attr("title", glue(b.title, if extra { " extras" } else { " readalong" })); v.attr("src", to) }
+        } else { v.one_of("div", "readalong-fallback", "fallback") { mut v => no_preview(mut v, c.extension) } }
+        if !pictures && a.listening_chapter() is .Some(t) && a.playing_chapter() { v.el("div", "readalong-sync") { mut v => v.words("span", "", t); v.words("span", "", if a.clock() is .Some(c) { time(c.position) } else { "" }) } }
+    }
+}
+priv fn App.playing_chapter(a: App) -> bool { if a.viewing_playing() && a.clock() is .Some(c) { c.chapter is .Some } else { false } }
+priv fn reading_mode(a: App, b: rules.Book) -> str { if !is_epub(b) { "Companion text" } else if a.reading_of(b) == rules.ReadingFilter.FollowAlong { "Sentence sync" } else { "Not synced" } }

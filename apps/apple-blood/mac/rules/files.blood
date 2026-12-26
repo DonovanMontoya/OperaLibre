@@ -1,0 +1,25 @@
+/// The few file operations the updater needs, with the manners of Apple's FileManager: a move never replaces anything.
+namespace macrules
+
+pub fn there(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.lstat(path)) is .Ok(_) }
+
+pub fn words_in(path: str) -> Option<str> needs { std.sys.Fs } { let t: Option<str> = try std.sys.Fs.read_text(path); if t is .Some(s) { .Some(s.trim().clone()) } else { .None } }
+
+/// `rename` alone would put a file in another's place.
+pub fn move_new(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if there(to) { fail std.sys.IoError { kind: std.sys.IoKind.Exists, path: to.clone() } }
+    std.sys.Fs.rename(from, to)?
+}
+
+pub fn drop_tree(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove_tree(path) }
+
+pub fn copy_tree(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.create_dir(to)?
+    for e in std.sys.Fs.list(from)? {
+        if e.name == "." || e.name == ".." { continue }
+        let (a, b) = ("$from/${e.name}", "$to/${e.name}")
+        if e.kind == std.sys.FileKind.Dir { copy_tree(a, b)? } else { let _ = std.sys.Fs.copy_file(a, b)? }
+    }
+}
+
+pub fn sha256_hex(b: [u8]) -> str { std.enc.hex_str(std.crypto.sha256(b)) }

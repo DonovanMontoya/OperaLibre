@@ -1,0 +1,602 @@
+/// Making a book's read-along map: each chapter in turn, with what is done so far kept on disk, so that a pause or
+/// a restart costs one chapter at most. Chapters that went badly are tried once more in a way that fits what went
+/// wrong. The map and its grades are stored as the Rust server stores them.
+namespace operalibre
+
+/// Raise this when a change to syncing makes chapters done before it unfit to go on with.
+priv const RUN_REVISION: u64 = 1
+priv const FIRST: f64 = 0.03
+priv const LAST: f64 = 0.95
+priv const ENOUGH_FAILURES: u64 = 3
+priv const BOOK_CHANGED: str = "This book changed since its last full sync. Re-sync the whole book."
+
+@derive(std.Json)
+priv struct Checkpoint {
+    fingerprint: str
+    completed_scopes: u64
+    fragments: Vec<readalong.Fragment>
+    recovery_gaps: Vec<readalong.Gap>
+    @std.Json(default: true) outcomes: Vec<readalong.ScopeOutcome>
+}
+
+@derive(std.Json)
+priv struct MadeMap {
+    @std.Json(rename_all: "camelCase") version: u64
+    @std.Json(default: true) mapping_revision: u64
+    @std.Json(default: true, omit_empty: true) generator: Option<str>
+    @std.Json(default: true, omit_empty: true) generated_at: Option<str>
+    @std.Json(default: true, omit_empty: true) precision: Option<str>
+    fragments: Vec<readalong.Fragment>
+    @std.Json(default: true, omit_empty: true) recovery_gaps: Vec<readalong.Gap>
+}
+
+priv struct Made { sentences: u64, failed: Vec<readalong.NamedChapter> }
+
+/// Nothing worth keeping came of it, for a reason most chapters share.
+priv struct Hopeless { why: str, cause: Option<str>, heard: Option<str> }
+
+/// Everything about the book that stays the same during a run.
+priv struct Task {
+    id: str
+    book: Shelved
+    root: str
+    data: str
+    text: library.Epub
+    tracks: Vec<readalong.Audio>
+    scopes: Vec<readalong.Scope>
+    spans: Vec<readalong.Span>
+    labels: Vec<str>
+    path: str
+}
+
+priv fn Task.script(t: Task, from: u64, to: u64) -> readalong.Script { readalong.script_of([t.text.sections[i].clone() for i in from..to]) }
+
+priv fn labels_of(all: Vec<readalong.NamedChapter>) -> str {
+    let n = all.len()
+    if n == 0 { return "" }
+    if n == 1 { return all[0].label.clone() }
+    "${std.text.join([all[i].label.clone() for i in 0..n - 1], ", ")} and ${all[n - 1].label}"
+}
+
+priv fn open_text(b: Shelved, root: str) -> library.Epub needs { library.Whereabouts, std.os.Libc, std.sys.Fs } fails { Trouble } {
+    let path = epub_of(b) ?? ""
+    let fd = match move open_contained(path, root) { .Some(f) => move f, .None => fail Trouble { why: "The EPUB cannot be opened." } }
+    defer std.sys.close_quiet(move fd)
+    try { library.read_epub(fd, (try std.sys.Fs.size(fd)).ok() ?? 0u64)? } catch { library.BadZip { why } => fail Trouble { why } }
+}
+
+// Making single chapters again.
+
+/// The report a re-run starts from. Only while the book still divides into exactly the chapters it describes:
+/// otherwise their sentences would land on the wrong stretch of audio.
+priv fn base_report(b: Shelved, root: str, data: str, spans: Vec<readalong.Span>, chosen: Vec<u64>) -> (readalong.MapFacts, readalong.Report) needs { library.Whereabouts, std.os.Libc, std.sys.Fs } fails { Refused } {
+    let .Some(m) = b.extras.map else { fail stop_with(409, "Only maps OperaLibre generated can re-run single chapters. Re-sync the whole book.") }
+    if !m.generated { fail stop_with(409, "Only maps OperaLibre generated can re-run single chapters. Re-sync the whole book.") }
+    if m.outdated { fail stop_with(409, "This book’s map is outdated. Re-sync the whole book.") }
+    let facts: Option<readalong.MapFacts> = .None
+    match move open_map(m, root, data) { .Some(fd) => { facts = readalong.map_facts(fd); std.sys.close_quiet(move fd) }, .None => () }
+    let .Some(f) = facts else { fail stop_with(409, BOOK_CHANGED) }
+    let .Some(r) = stored_report(data, b.id, f) else { fail stop_with(409, "This book’s chapter grades are still being updated. Try again shortly, or re-sync the whole book.") }
+    let same = r.chapters.len() == spans.len() && (for i in 0..spans.len() {
+        let c = r.chapters[i]
+        if c.label != spans[i].label || !close_to(c.start_seconds, spans[i].from) || (!spans[i].to.is_infinite() && !close_to(c.end_seconds, spans[i].to)) { break false }
+    } else { true })
+    if !same { fail stop_with(409, BOOK_CHANGED) }
+    for i in chosen { if i >= r.chapters.len() { fail stop_with(409, BOOK_CHANGED) } }
+    (f, r)
+}
+
+priv fn close_to(a: f64, b: f64) -> bool { a - b < 0.000001 && b - a < 0.000001 }
+
+/// The chapters a request names, in order, if they can be made again.
+pub fn chosen_chapters(b: Shelved, run: Runtime, root: str, data: str, some: Vec<u64>) -> Vec<readalong.NamedChapter> needs { library.Whereabouts, std.os.Libc, std.sys.Fs } fails { Refused } {
+    let chosen = in_order_once(some)
+    let tracks = tracks_of(b)
+    let spans = try { let text = open_text(b, root)?; readalong.spans_of(text, tracks, readalong.plan_of(text, tracks, run.ffmpeg is .Some(_))?.scopes) } catch { _ => fail stop_with(409, BOOK_CHANGED) }
+    let r = base_report(b, root, data, spans, chosen)?.1
+    [readalong.NamedChapter { index: i, label: r.chapters[i].label.clone(), cause: .None } for i in chosen]
+}
+
+priv fn in_order_once(some: Vec<u64>) -> Vec<u64> {
+    let all = some.clone()
+    all.sort()
+    let out: Vec<u64> = []
+    for i in all { if out.len() == 0 || out[out.len() - 1] != i { out.push(i) } }
+    out
+}
+
+// What is kept between chapters.
+
+/// What a checkpoint depends on. Files count by their size, times and place on the disk: reading them all would
+/// take longer than some chapters.
+priv fn Task.fingerprint(t: Task, e: Ear) -> str needs { std.sys.Fs } fails { Trouble } {
+    let h = std.crypto.Sha256.new()
+    h.update("$RUN_REVISION ${readalong.MAP_REVISION} ${e.h.words()} ${e.h.retry}")
+    for s in t.scopes { h.update("${s.track} ${s.from} ${s.to} ${s.offset} ${s.label} ${if s.range is .Some(r) { "${r.0} ${r.1}" } else { "" }}|") }
+    let files: Vec<str> = [epub_of(t.book) ?? "", e.b.run.cli.clone()]
+    for p in t.book.paths { files.push(p.clone()) }
+    for p in e.b.run.args { files.push(p.clone()) }
+    if e.b.run.ffmpeg is .Some(p) { files.push(p.clone()) }
+    if e.b.run.recognizer is .Some(p) { files.push(p.clone()) }
+    for p in files {
+        let s = try { std.sys.Fs.stat(whole_path(p)?)? } catch { std.sys.IoError { kind, .. } => fail Trouble { why: "${library.file_name(p)}: ${kind.message()}" } }
+        h.update("$p ${version_of(s)}|")
+    }
+    readalong.hex_text(h.finish())
+}
+
+priv fn read_checkpoint(path: str) -> Option<Checkpoint> needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(path) ?? false) { return .None }
+    try { .Some(std.json.decode<Checkpoint>(std.sys.Fs.read_text(path)?)?) } catch { _ => .None }
+}
+
+priv fn Task.keep(t: Task, c: Checkpoint) needs { std.sys.Fs } fails { Trouble } {
+    let done = (try std.sys.Fs.make_dir_all("${t.data}/sync-checkpoints")).is_ok() && (try std.sys.Fs.write_atomic(t.path, std.json.encode(c))).is_ok()
+    if !done { fail Trouble { why: "The finished chapters could not be saved." } }
+}
+
+priv fn rest_here(id: str) needs { Syncs } fails { Trouble, Paused } {
+    if try { Syncs.pause_here(id)? } catch { StoreError { message } => fail Trouble { why: message } } { fail Paused {} }
+}
+
+// One book.
+
+/// Which of the add-on's models suit this machine and book, if any.
+priv fn planned_hearing(e: Ear, script: str, gpu: bool) -> Hearing needs { VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Trouble, Paused } {
+    let out = "${e.b.folder}/recognizer-plan.json"
+    let args: Vec<str> = ["plan", out.clone()]
+    if e.h.language is .Some(l) { args.push("--language=$l") }
+    if gpu { args.push("--gpu") }
+    e.b.tool([script.clone()], args, "Choosing a speech model")?
+    let p = try { std.json.decode<VoicePlan>(take_output(out, "Choosing a speech model")?)? } catch { std.json.Bad { .. } => fail Trouble { why: "the chosen speech model could not be read" }, _ => ? }
+    if p.note is .Some(n) { e.say("$n\n") }
+    let m = p.model ?? ""
+    if voice_of(m) is .None { return e.h.clone() }
+    let r = p.retry_model ?? ""
+    Hearing { model: m, retry: if voice_of(r) is .Some(_) { r } else { e.h.retry.clone() }, language: e.h.language.clone(), cloud: false }
+}
+
+@derive(std.Json)
+priv struct VoicePlan { @std.Json(rename_all: "camelCase", default: true) model: Option<str>, @std.Json(default: true) retry_model: Option<str>, @std.Json(default: true) note: Option<str> }
+
+/// Audio before, between and after the chapters of a single file.
+priv fn gaps_between(seconds: Option<f64>, scopes: Vec<readalong.Scope>) -> Vec<readalong.Gap> {
+    let ranges: Vec<(f64, f64)> = []
+    for s in scopes { let .Some(r) = s.range else { return [] }; ranges.push(r) }
+    ranges.sort_by { a, b => if a.0 < b.0 { Ordering.Less } else if a.0 > b.0 { Ordering.Greater } else { Ordering.Equal } }
+    let at: f64 = 0.0
+    let out: Vec<readalong.Gap> = []
+    for r in ranges {
+        if r.0 > at { out.push(readalong.Gap { start_seconds: at, end_seconds: r.0 }) }
+        at = std.num.max(at, r.1)
+    }
+    if seconds is .Some(end) { if end > at && !end.is_infinite() { out.push(readalong.Gap { start_seconds: at, end_seconds: end }) } }
+    out
+}
+
+priv fn Task.time(t: Task, mut e: Ear, i: u64, s: readalong.Script, stage: Stage) -> Aligned needs { Cloud, Voices, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Trouble, Paused } {
+    let c = t.scopes[i]
+    e.chapter(c, t.book.paths[c.track], t.tracks[c.track].seconds, i, s, stage)?
+}
+
+/// Times one chapter's audio against `s`. `source` is its file, which is `seconds` long.
+priv fn Ear.chapter(mut e: Ear, c: readalong.Scope, source: str, seconds: Option<f64>, i: u64, s: readalong.Script, stage: Stage) -> Aligned needs { Cloud, Voices, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Trouble, Paused } {
+    let (from, end) = if c.range is .Some(r) { (r.0, Option<f64>.Some(r.1)) } else { (0.0f64, seconds) }
+    let known = end is .Some(_)
+    let to = end ?? 0.0
+    let tool = e.b.run.ffmpeg.clone()
+    let got = if tool is .Some(ffmpeg) && known && to - from > 0.5 { e.walk(ffmpeg, source, s, c.label, i, from, to, c.offset, stage)? } else {
+        if stage.total <= 1 { Syncs.step(e.b.job, JobProgress { step: stage.step.clone(), fraction: .None, completed: .Some(stage.done), total: .Some(stage.total) }) }
+        if c.range is .Some(r) && tool is .Some(ffmpeg) {
+            let part = e.b.cut(ffmpeg, source, r.0, r.1, "$i-0-scope")?
+            let done = e.at_once(part, s, c.label, i, .Some(r.1 - r.0), c.offset)?
+            drop_file(part)
+            done
+        } else { e.at_once(source, s, c.label, i, end, c.offset)? }
+    }
+    if got.sentences.len() == 0 && library.trimmed(s.text).len() > 0 { fail Trouble { why: "Alignment of `${c.label}` produced no usable sentence fragments." } }
+    got
+}
+
+/// The map of one stretch of a book, as a sync makes and stores it, but apart from any library. For the checks in `follow/`.
+pub fn map_of_stretch(b: Bench, book: library.Epub, c: readalong.Scope, audio: str, seconds: Option<f64>, n: u64, total: u64) -> str needs { Cloud, Voices, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Trouble, Paused } {
+    let s = readalong.script_of([book.sections[i].clone() for i in c.from..c.to])
+    let m = MadeMap { version: 2, mapping_revision: readalong.MAP_REVISION, generator: .Some("echogarden"), generated_at: .None, precision: .Some("sentence"), fragments: [], recovery_gaps: [] }
+    if library.trimmed(s.text).len() > 0 {
+        let e = ear_of(b, hearing_for(book.language))
+        let got = e.chapter(c, audio, seconds, n, s, Stage { base: 0.0, span: 1.0, step: c.label.clone(), done: n, total })?
+        m.fragments = got.sentences.clone()
+        m.recovery_gaps = got.gaps.clone()
+    }
+    std.json.encode(m)
+}
+
+priv fn run_book(b: Shelved, job: JobStatus, run: Runtime, root: str, data: str, folder: str, env: Vec<str>, ahead: bool) -> Made needs { library.Whereabouts, std.os.Libc, Cloud, Voices, VolumeSys, Syncs, Catalogue, Addon, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Trouble, Paused, Hopeless, Refused } {
+    let id = job.id.clone()
+    let text = open_text(b, root)?
+    if text.sections.len() == 0 { fail Trouble { why: "No readable text sections were found in the EPUB." } }
+    Syncs.step(id, part_of("Matching the chapters to the text", 0.01))
+    Syncs.say(id, "Extracted ${text.sections.len()} text sections and ${text.toc.len()} table-of-contents entries from the EPUB.\n")
+    let tracks = tracks_of(b)
+    let plan = try { readalong.plan_of(text, tracks, run.ffmpeg is .Some(_))? } catch { readalong.NoMatch { why } => fail Trouble { why } }
+    if plan.note is .Some(n) { Syncs.say(id, "$n\n") }
+    let spans = readalong.spans_of(text, tracks, plan.scopes)
+    let t = Task { id: id.clone(), book: b.clone(), root: root.clone(), data: data.clone(), text, tracks, scopes: plan.scopes, labels: [s.label.clone() for s in spans], spans, path: checkpoint_path(data, id) }
+    let again = job.chapters.len() > 0
+    let selected = if again { in_order_once([c.index for c in job.chapters]) } else { [i for i in 0..t.scopes.len()] }
+    let base: Option<(readalong.MapFacts, readalong.Report)> = .None
+    if again {
+        base = .Some(base_report(b, root, data, t.spans, selected)?)
+        Syncs.say(id, "Re-running ${labels_of(job.chapters)}; the rest of the map stays as it is.\n")
+    }
+    let chosen = b.edits.sync_language.clone()
+    let e = ear_of(Bench { job: id.clone(), run: run.clone(), folder: folder.clone(), env: env.clone(), ahead, kept: .None }, hearing_for(if chosen is .Some(_) { chosen } else { t.text.language.clone() }))
+    if Cloud.key() is .Some(_) { e.h = Hearing { model: CLOUD_MODEL, retry: CLOUD_MODEL, language: e.h.language.clone(), cloud: true } }
+    if run.recognizer is .Some(script) && !e.h.cloud {
+        Syncs.step(id, part_of("Preparing speech recognition", 0.02))
+        e.h = try { planned_hearing(e, script, wants_gpu())? } catch { Trouble { why } => { e.say("The add-on's Parakeet recognizer could not start, so this book uses whisper: ${why.split("\n")[0]}\n"); e.h.clone() }, _ => ? }
+    }
+    if run.ffmpeg is .Some(_) { e.say("Audio longer than 6 minutes is aligned in 240-second windows anchored by speech recognition (${e.h.words()}).\n") }
+    let c = Checkpoint { fingerprint: t.fingerprint(e)?, completed_scopes: 0, fragments: [], recovery_gaps: if t.tracks.len() == 1 && !again { gaps_between(t.tracks[0].seconds, t.scopes) } else { [] }, outcomes: [] }
+    if read_checkpoint(t.path) is .Some(old) { if old.fingerprint == c.fingerprint && old.completed_scopes <= selected.len() { c = old.clone() } }
+    let gave_up = each_chapter(t, mut e, mut c, selected, again)?
+    if !gave_up { fix_chapters(t, mut e, mut c, selected)? }
+    save_book(t, e, mut c, selected, base)?
+}
+
+priv fn part_of(step: str, f: f64) -> JobProgress { JobProgress { step: step.clone(), fraction: .Some(f), completed: .None, total: .None } }
+
+/// Goes through the chapters. True when the first ones all failed for a reason that would fail the rest too.
+priv fn each_chapter(t: Task, mut e: Ear, mut c: Checkpoint, selected: Vec<u64>, again: bool) -> bool needs { library.Whereabouts, std.os.Libc, Cloud, Voices, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Trouble, Paused } {
+    let unit = if t.tracks.len() > 1 { "track" } else if t.scopes.len() > 1 { "chapter" } else { "section" }
+    let lengths: Vec<Option<f64>> = [s.length(t.tracks) for s in t.scopes]
+    let known = for l in lengths { if l is .None { break false } } else { true }
+    let weight: Vec<f64> = [if known { l ?? 1.0 } else { 1.0 } for l in lengths]
+    let (whole, done, tried) = (0.0f64, 0.0f64, 0u64)
+    for i in selected { whole += weight[i] }
+    if !(whole > 0.0) { whole = 1.0 }
+    for k in 0..c.completed_scopes { done += weight[selected[k]]; if t.spans[selected[k]].ink > 0 { tried += 1 } }
+    if e.h.cloud && e.b.run.ffmpeg is .Some(_) { for k in c.completed_scopes..selected.len() {
+        // Known now, so that the last pieces of one chapter can be asked for together with the first of the next.
+        let s = t.scopes[selected[k]]
+        let (from, to) = if s.range is .Some(r) { r } else { (0.0f64, t.tracks[s.track].seconds ?? 0.0) }
+        if to - from > 0.5 && t.spans[selected[k]].ink > 0 { for p in pieces_of(selected[k], t.book.paths[s.track], from, to) { e.pieces.push(p.clone()) } }
+    } }
+    let before: Option<MadeMap> = .None
+    let looked = false
+    rest_here(t.id)?
+    for k in c.completed_scopes..selected.len() {
+        let i = selected[k]
+        let label = t.scopes[i].label.clone()
+        let words = if again { "Re-running $unit ${i + 1} of ${t.scopes.len()}: $label" } else if t.scopes.len() > 1 { "Aligning $unit ${i + 1} of ${t.scopes.len()}: $label" } else { "Aligning the narration to the text" }
+        let stage = Stage { base: FIRST + (LAST - FIRST) * (done / whole), span: (LAST - FIRST) * (weight[i] / whole), step: words, done: k, total: selected.len() }
+        done += weight[i]
+        let s = t.script(t.scopes[i].from, t.scopes[i].to)
+        if library.trimmed(s.text).len() == 0 { continue }
+        tried += 1
+        Syncs.step(t.id, stage.at(0.0))
+        e.say("Aligning ${i + 1} of ${t.scopes.len()}: $label (this can take a while)...\n")
+        let o = readalong.no_outcome()
+        try {
+            let got = t.time(mut e, i, s, stage)?
+            e.say("  Matched ${got.sentences.len()} sentences.\n")
+            for f in got.sentences { c.fragments.push(f.clone()) }
+            for g in got.gaps { c.recovery_gaps.push(g.clone()) }
+            o.skipped_text = got.skipped
+        } catch {
+            Paused {} => { Syncs.step(t.id, stage.at(0.0)); rest_here(t.id)?; fail Paused {} },
+            Trouble { why } => {
+                e.say("  Could not align: $why\n")
+                o.error = .Some(why.clone())
+                if !again {
+                    // Better an older map's sentences than none.
+                    if !looked { looked = true; before = served_map(t) }
+                    let kept: (Vec<readalong.Fragment>, Vec<readalong.Gap>) = ([], [])
+                    if before is .Some(m) { kept = readalong.timing_in(m.fragments, m.recovery_gaps, t.spans[i]) }
+                    if kept.0.len() > 0 {
+                        for f in kept.0 { c.fragments.push(f.clone()) }
+                        for g in kept.1 { c.recovery_gaps.push(g.clone()) }
+                    } else if !t.spans[i].to.is_infinite() { c.recovery_gaps.push(readalong.Gap { start_seconds: t.spans[i].from, end_seconds: t.spans[i].to }) }
+                }
+            },
+        }
+        o.evidence = e.take_evidence(s.text)
+        while c.outcomes.len() < i { c.outcomes.push(readalong.no_outcome()) }
+        c.outcomes.push(o)
+        let broken: u64 = 0
+        for x in c.outcomes { if x.error is .Some(why) { if readalong.cause_of(why) != "noisy-audio" { broken += 1 } } }
+        if tried >= ENOUGH_FAILURES && broken == tried { e.say("The first $tried chapters all failed; stopping.\n"); return true }
+        c.completed_scopes = k + 1
+        t.keep(c)?
+        Syncs.step(t.id, stage.at(1.0))
+        rest_here(t.id)?
+    }
+    false
+}
+
+/// The map the book has now.
+priv fn served_map(t: Task) -> Option<MadeMap> needs { library.Whereabouts, std.os.Libc, std.sys.Fs } {
+    let .Some(m) = t.book.extras.map else { return .None }
+    let fd = match move open_map(m, t.root, t.data) { .Some(f) => move f, .None => return .None }
+    defer std.sys.close_quiet(move fd)
+    let .Some(text) = text_within(fd, MOST_GRADED) else { return .None }
+    try { .Some(std.json.decode<MadeMap>(text)?) } catch { std.json.Bad { .. } => .None }
+}
+
+// Trying again what went badly.
+
+/// What was found out about the book while looking for causes.
+priv struct Clues { heard: Option<str>, asked: bool, texts: Vec<str> }
+
+priv fn is_bad(g: Option<str>) -> bool { (g ?? "good") == "poor" || (g ?? "good") == "failed" }
+priv fn grade_place(g: str) -> u64 { if g == "good" { 0 } else if g == "review" { 1 } else if g == "poor" { 2 } else { 3 } }
+priv fn capital(g: str) -> str { "${std.text.ascii_upper_str(g[..1].clone())}${g[1..]}" }
+
+priv fn fix_chapters(t: Task, mut e: Ear, mut c: Checkpoint, selected: Vec<u64>) needs { Cloud, Voices, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Trouble, Paused } {
+    let k = Clues { heard: .None, asked: false, texts: [] }
+    for o in c.outcomes { if k.heard is .None { k.heard = o.evidence.heard_language.clone() } }
+    k.asked = k.heard is .Some(_)
+    let told = false
+    for i in selected {
+        loop {
+            if i >= c.outcomes.len() { break }
+            let o = c.outcomes[i].clone()
+            let grade = readalong.grade_one(t.spans[i].after(t.spans, o), c.fragments, c.recovery_gaps)
+            if !is_bad(grade) { break }
+            let about_words = if o.error is .Some(why) { readalong.cause_of(why) == "noisy-audio" } else { true }
+            if about_words && (o.evidence.in_text() ?? 0.0) < 0.35 { look_closer(t, e, i, mut c, mut k)? }
+            let .Some(d) = readalong.diagnose(grade, c.outcomes[i], e.h.language, t.labels) else { break }
+            if d.fix.kind == "suggested" && !told {
+                told = true
+                e.say("${t.labels[i]} and any chapters like it need the book re-synced as ${k.heard ?? ""}; choose that from its chapter grades.\n")
+            }
+            if d.fix.kind != "auto" || d.fix.attempted || (d.cause == "noisy-audio" && e.h.larger() is .None) { break }
+            try_fix(t, e, i, d.cause, grade ?? "failed", mut c)?
+        }
+    }
+    rest_here(t.id)?
+}
+
+/// Looks for the text a chapter's audio really has, and for the language it is in.
+priv fn look_closer(t: Task, e: Ear, i: u64, mut c: Checkpoint, mut k: Clues) needs { VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Trouble, Paused } {
+    if k.texts.len() == 0 { k.texts = [t.script(s.from, s.to).text.clone() for s in t.scopes] }
+    let foreign = if k.heard is .Some(h) && e.h.language is .Some(l) { !readalong.same_language(h, l) } else { false }
+    let match_: Option<u64> = if foreign { .None } else { fitting_text(c.outcomes[i].evidence.opening, k.texts, i) }
+    if match_ is .None && !k.asked { if e.h.language is .Some(expected) {
+        k.asked = true
+        let s = t.scopes[i]
+        let (from, to) = if s.range is .Some(r) { (r.0, Option<f64>.Some(r.1)) } else { (0.0f64, t.tracks[s.track].seconds) }
+        if to is .Some(end) {
+            let found = try { e.language_of(t.book.paths[s.track], from, end, i)? } catch {
+                Trouble { why } => { e.say("Could not check the narration's language: $why\n"); .None },
+                Paused {} => { rest_here(t.id)?; fail Paused {} },
+            }
+            if found is .Some(l) { e.say("The narration sounds like ${l.1} (${l.0}); recognition was set to $expected.\n"); k.heard = .Some(l.0.clone()) } else { k.heard = .None }
+        }
+    } }
+    c.outcomes[i].evidence.matching_scope = match_
+    c.outcomes[i].evidence.heard_language = k.heard.clone()
+}
+
+/// The other chapter whose text has clearly more of these words, if there is one.
+priv fn fitting_text(opening: str, texts: Vec<str>, own: u64) -> Option<u64> {
+    let words = [readalong.HeardWord { text: w.clone(), from: 0.0, to: 0.0 } for w in readalong.spaced_words(opening)]
+    if words.len() <= 4 { return .None }
+    let runs = (words.len() - 4).to_f64()
+    let mine = readalong.anchor_count(words, texts[own]).to_f64() / runs
+    let (best, share): (Option<u64>, f64) = (.None, 0.0)
+    for i in 0..texts.len() {
+        if i == own { continue }
+        let s = readalong.anchor_count(words, texts[i]).to_f64() / runs
+        if best is .None || s >= share { best = .Some(i); share = s }
+    }
+    if share >= 0.4 && share >= mine + 0.25 { best } else { .None }
+}
+
+/// Tries one fix for one chapter and keeps its result only when that is better.
+priv fn try_fix(t: Task, e: Ear, i: u64, cause: str, grade: str, mut c: Checkpoint) needs { Cloud, Voices, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Trouble, Paused } {
+    let label = t.scopes[i].label.clone()
+    let o = c.outcomes[i].clone()
+    let other = o.paired_with
+    let ear = ear_of(e.b, e.h)
+    if cause == "runtime-crash" {
+        ear.h = e.h.swapped()
+        e.say(if e.h.cloud { "$label crashed the aligner; trying it once more.\n" } else { "$label crashed the speech recognizer; trying it once more, led by the ${model_words(ear.h.model)} model.\n" })
+    } else if cause == "noisy-audio" {
+        ear.h = e.h.larger() ?? e.h.clone()
+        e.say("$label was hard to recognize; trying the larger ${model_words(ear.h.model)} model once.\n")
+    } else if cause == "chapter-mismatch" {
+        other = o.evidence.matching_scope
+        e.say("The audio of $label sounds like the text of ${t.scopes[other ?? i].label}; aligning it with that text.\n")
+    } else { return }
+    let stage = Stage { base: LAST, span: 0.0, step: "Trying a fix for $label", done: 0, total: 1 }
+    Syncs.step(t.id, stage.at(0.0))
+    let from = t.scopes[other ?? i]
+    let s = t.script(from.from, from.to)
+    let got: Option<Aligned> = try { .Some(t.time(mut ear, i, s, stage)?) } catch {
+        Paused {} => { rest_here(t.id)?; fail Paused {} },
+        Trouble { why } => { e.say("  That failed too: $why\n"); .None },
+    }
+    c.outcomes[i].fixes.push(cause.clone())
+    if got is .Some(a) {
+        let new = readalong.no_outcome()
+        new.skipped_text = a.skipped
+        new.evidence = ear.take_evidence(s.text)
+        new.fixes = c.outcomes[i].fixes.clone()
+        new.fixed = .Some(cause.clone())
+        new.paired_with = other
+        let now = readalong.grade_one(t.spans[i].after(t.spans, new), a.sentences, a.gaps)
+        let better = if now is .Some(g) { grade_place(g) < grade_place(grade) } else { false }
+        if better {
+            readalong.drop_timing(mut c.fragments, mut c.recovery_gaps, t.spans[i])
+            for f in a.sentences { c.fragments.push(f.clone()) }
+            for g in a.gaps { c.recovery_gaps.push(g.clone()) }
+            c.outcomes[i] = new
+            e.say("  That helped: $label went from ${capital(grade)} to ${capital(now ?? "good")}; keeping it.\n")
+        } else { e.say("  That did not improve $label; keeping the first result.\n") }
+    }
+    t.keep(c)?
+    rest_here(t.id)?
+}
+
+// Storing the result.
+
+priv fn by_time(mut all: Vec<readalong.Fragment>) { all.sort_by { a, b => if a.start_seconds < b.start_seconds { Ordering.Less } else if a.start_seconds > b.start_seconds { Ordering.Greater } else { Ordering.Equal } } }
+
+/// Grades and diagnoses every chapter as this run left it.
+priv fn Task.graded(t: Task, c: Checkpoint, sentences: Vec<readalong.Fragment>, gaps: Vec<readalong.Gap>, language: Option<str>) -> Vec<readalong.ChapterReport> {
+    let spans = [if i < c.outcomes.len() { t.spans[i].after(t.spans, c.outcomes[i]) } else { t.spans[i].clone() } for i in 0..t.spans.len()]
+    let out = readalong.grade_chapters(spans, readalong.shown_of(sentences), gaps)
+    for i in 0..out.len() { if i < c.outcomes.len() { out[i].diagnosis = readalong.diagnose(out[i].graded(), c.outcomes[i], language, t.labels) } }
+    out
+}
+
+/// Names the cause most chapters share.
+priv fn hopeless(chapters: Vec<readalong.ChapterReport>, why: str) -> Hopeless {
+    let out = Hopeless { why: why.clone(), cause: .None, heard: .None }
+    let most: u64 = 0
+    for c in chapters {
+        let .Some(d) = c.diagnosis else { continue }
+        let n: u64 = 0
+        for o in chapters { if o.diagnosis is .Some(x) { if x.cause == d.cause { n += 1 } } }
+        if n >= most { most = n; out.cause = .Some(d.cause.clone()); out.heard = d.evidence.heard_language.clone() }
+    }
+    out
+}
+
+/// Stores a map and answers what identifies it.
+priv fn Task.store(t: Task, m: MadeMap) -> readalong.MapFacts needs { std.sys.Fs } fails { Trouble } {
+    let text = std.json.encode(m)
+    let done = (try std.sys.Fs.make_dir_all("${t.data}/sync")).is_ok() && (try std.sys.Fs.write_atomic("${t.data}/sync/${t.book.id}$MAP_SUFFIX", text)).is_ok()
+    if !done { fail Trouble { why: "The sync map could not be saved." } }
+    readalong.MapFacts { precision: m.precision.clone(), generator: m.generator.clone(), revision: m.mapping_revision, made: m.generated_at.clone(), size: text.len(), digest: readalong.hex_text(std.crypto.sha256(text)) }
+}
+
+priv fn save_book(t: Task, e: Ear, mut c: Checkpoint, selected: Vec<u64>, base: Option<(readalong.MapFacts, readalong.Report)>) -> Made needs { library.Whereabouts, std.os.Libc, Syncs, Catalogue, std.sys.Fs, std.sys.Clock } fails { Trouble, Hopeless } {
+    let language = e.h.language.clone()
+    let failed: Vec<readalong.NamedChapter> = []
+    let (tried, last) = (0u64, "")
+    for i in selected {
+        if t.spans[i].ink > 0 && i < c.outcomes.len() { tried += 1 }
+        if i >= c.outcomes.len() { continue }
+        let .Some(why) = c.outcomes[i].error else { continue }
+        let cause = if readalong.diagnose(.Some("failed"), c.outcomes[i], language, t.labels) is .Some(d) { d.cause.clone() } else { readalong.cause_of(why) }
+        failed.push(readalong.NamedChapter { index: i, label: t.labels[i].clone(), cause: .Some(cause) })
+        last = why.clone()
+    }
+    let all_failed = failed.len() > 0 && failed.len() == tried
+    if base is .None && (all_failed || c.fragments.len() == 0) {
+        if !all_failed { Syncs.step(t.id, part_of("Saving the sync map", LAST)); last = "Alignment produced no usable sentence fragments." }
+        fail hopeless(t.graded(c, c.fragments, c.recovery_gaps, language), last)
+    }
+    Syncs.step(t.id, part_of("Saving the sync map", LAST))
+    let now = "${unix_now()}"
+    let m = MadeMap { version: 2, mapping_revision: readalong.MAP_REVISION, generator: .Some("echogarden"), generated_at: .Some(now.clone()), precision: .Some("sentence"), fragments: [], recovery_gaps: [] }
+    let facts: Option<readalong.MapFacts> = .None
+    if base is .Some(b) {
+        let .Some(old) = served_map(t) else { fail Trouble { why: BOOK_CHANGED } }
+        let still: Option<readalong.MapFacts> = if t.book.extras.map is .Some(found) { match move open_map(found, t.root, t.data) { .Some(fd) => { let f = readalong.map_facts(fd); std.sys.close_quiet(move fd); f }, .None => Option<readalong.MapFacts>.None } } else { Option<readalong.MapFacts>.None }
+        if still != Option<readalong.MapFacts>.Some(b.0.clone()) { fail Trouble { why: BOOK_CHANGED } }
+        m = old
+        facts = still
+        if !all_failed {
+            for i in selected { if i < c.outcomes.len() { if c.outcomes[i].error is .None { readalong.drop_timing(mut m.fragments, mut m.recovery_gaps, t.spans[i]) } } }
+            m.generated_at = .Some(now)
+        }
+    }
+    if base is .None || !all_failed {
+        for f in c.fragments { m.fragments.push(f.clone()) }
+        for g in c.recovery_gaps { m.recovery_gaps.push(g.clone()) }
+        by_time(mut m.fragments)
+        facts = .Some(t.store(m)?)
+    }
+    let .Some(about) = facts else { fail Trouble { why: BOOK_CHANGED } }
+    let r = readalong.Report { map_generated_at: about.made.clone(), map_size: about.size, map_digest: about.digest.clone(), graded: "run", grade: .None, chapters: t.graded(c, m.fragments, m.recovery_gaps, language) }
+    if base is .Some(b) {
+        r.graded = b.1.graded.clone()
+        for i in 0..r.chapters.len() { if !selected.contains(i) || i >= c.outcomes.len() { r.chapters[i] = b.1.chapters[i].clone() } }
+    }
+    r.regrade()
+    if (try std.sys.Fs.write_atomic("${t.data}/sync/${t.book.id}.report.json", std.json.encode(r))) is .Err(_) { Syncs.say(t.id, "Could not save the chapter grades: the file could not be written\n") } else if t.book.extras.map is .Some(shown) { Catalogue.graded(t.book.id, shown.path, about, r) }
+    if all_failed { fail Trouble { why: last } }
+    drop_file(t.path)
+    Made { sentences: m.fragments.len(), failed }
+}
+
+// The worker.
+
+/// Ends a sync, telling the schedule that asked for it before its result can be forgotten.
+priv fn end_sync(data: str, id: str, ok: bool, error: Option<str>, about: SyncEnd) needs { Syncs, Libation, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let held = hold(SCHEDULES, 60)
+    Syncs.finish(id, ok, error, about)
+    if (try note_results(data)) is .Err(e) { std.sys.Stdio.eprintln("operalibre: could not store how a scheduled sync ended: ${e.message}") } else { Syncs.tidy() }
+    if held { Libation.give(SCHEDULES) }
+}
+
+priv fn no_end() -> SyncEnd { SyncEnd { failed: [], cause: .None, heard: .None } }
+
+priv fn sync_one(j: JobStatus, run: Runtime, root: str, data: str, env: Vec<str>, ahead: bool) needs { library.Whereabouts, std.os.Libc, Cloud, Voices, VolumeSys, Syncs, Addon, Libation, Catalogue, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let id = j.id.clone()
+    let folder = "$data/sync-work/run-$id"
+    let bench = Bench { job: id.clone(), run: run.clone(), folder: folder.clone(), env: env.clone(), ahead, kept: .None }
+    try {
+        let b = syncable(j.target_id ?? "")?
+        Syncs.step(id, part_of("Reading the ebook", 0.0))
+        Syncs.say(id, "Starting readalong sync generation for ${apply_edits(b.book, b.edits).title}.\n")
+        if (try std.sys.Fs.make_dir_all(folder)) is .Err(_) { fail Trouble { why: "The sync's working folder cannot be made." } }
+        let made = {
+            defer { Voices.rest(bench); clear_away(folder) }
+            run_book(b, j, run, root, data, folder, env, ahead)?
+        }
+        Syncs.say(id, "Wrote sync map with ${made.sentences} sentences and word timings.\n")
+        if made.failed.len() > 0 { Syncs.say(id, "Could not align ${labels_of(made.failed)}; see the chapter grades.\n") }
+        Syncs.step(id, part_of("Refreshing the library", 0.98))
+        let about = no_end()
+        about.failed = made.failed
+        let seen = try Catalogue.rescan()
+        if seen is .Err(e) { end_sync(data, id, false, .Some("Sync map generated, but local rescan failed: ${e.message}"), about) } else { end_sync(data, id, true, .None, about) }
+    } catch {
+        Paused {} => (),
+        Trouble { why } => { drop_file(checkpoint_path(data, id)); end_sync(data, id, false, .Some(why.clone()), no_end()) },
+        Refused { message, .. } => { drop_file(checkpoint_path(data, id)); end_sync(data, id, false, .Some(message.clone()), no_end()) },
+        Hopeless { why, cause, heard } => { drop_file(checkpoint_path(data, id)); end_sync(data, id, false, .Some(why.clone()), SyncEnd { failed: [], cause: cause.clone(), heard: heard.clone() }) },
+    }
+}
+
+/// Reclaim interrupted writes here so the restored queue can identify its own checkpoints.
+priv fn clear_interrupted_checkpoints(data: str) needs { VolumeSys, Syncs, std.sys.Fs } {
+    let dir = "$data/sync-checkpoints"
+    let .Ok(stat) = try std.sys.Fs.lstat(dir) else { return }
+    if stat.kind != std.sys.FileKind.Dir { return }
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if e.kind != std.sys.FileKind.File { continue }
+        let .Some(target) = interrupted_write(e.name) else { continue }
+        if !target.ends_with(".json") { continue }
+        let id = target[..target.len() - 5].clone()
+        // Job ids are 16 characters. Other JSON files follow the ordinary startup cleanup.
+        if id.len() == 16 && (!is_plain_name(id) || Syncs.look(id) is .None) { continue }
+        drop_file("$dir/${e.name}")
+    }
+}
+
+/// Works through the queue, one book at a time.
+pub fn keep_syncing(root: str, data: str, env: Vec<str>, ahead: bool) needs { Bell, library.Whereabouts, std.os.Libc, Rest, Cloud, Voices, VolumeSys, Syncs, Addon, Libation, Catalogue, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    clear_benches("$data/sync-work")
+    clear_interrupted_checkpoints(data)
+    while !std.tasks.scope_cancelled() {
+        let heard = Bell.rings()
+        let waits: Vec<JobStatus> = if Catalogue.ready() { Syncs.unseen() } else { [] }
+        if waits.len() > 0 || (Catalogue.ready() && Syncs.busy()) {
+            // Without the program everything waits for it to come back.
+            let .Some(run) = sync_runtime() else { std.sys.Clock.sleep(std.time.seconds(1)); continue }
+            for j in waits {
+                let fit = try syncable(j.target_id ?? "")
+                if fit is .Err(e) { end_sync(data, j.id, false, .Some(e.message.clone()), no_end()) } else { Syncs.seen(j.id) }
+            }
+            let .Some(j) = Syncs.take() else { Bell.wait(heard); continue }
+            // One that takes the whole server down every time is given up, so that the rest of the queue goes on.
+            if Rest.begin("sync-${j.id}") { sync_one(j, run, root, data, env, ahead) } else { end_sync(data, j.id, false, .Some("This sync stopped the server three times, so it was given up."), no_end()) }
+            Rest.end("sync-${j.id}")
+        } else { Bell.wait(heard) }
+    }
+}

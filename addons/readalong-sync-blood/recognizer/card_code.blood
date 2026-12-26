@@ -1,0 +1,241 @@
+/// The programs an NVIDIA card runs for the encoder, in PTX, the assembly language its driver compiles for whatever card
+/// there is. They are for `sm_50` (GTX 750 and 900 on); NVIDIA promises that such code runs on every later card.
+///
+/// Every program takes numbers of 64 bits, addresses first. Number `n` is `%q<n>`, its lower half `%u<n>`, and the same
+/// bits as a float `%g<n>`. Matrices lie row by row; a stride is how many numbers further the next row begins.
+namespace recognizer
+
+/// One thread of `product` keeps 8 by 8 sums, and a group of 128 threads makes 64 rows by 128 columns of the answer from
+/// 32 inputs at a time. Measured on a GTX 1060 (Pascal) against a dozen other shapes.
+pub const TILE_ROWS: u64 = 64
+pub const TILE_COLS: u64 = 128
+/// Rows and columns are rounded up to this in the card's memory, so that a group may read all of its tile.
+pub const PADDING: u64 = 128
+
+/// Which way the second matrix of `product` lies, and what its numbers are.
+pub const BYTES_ACROSS: u64 = 0
+pub const BYTES_ALONG: u64 = 1
+pub const FLOATS_ACROSS: u64 = 2
+pub const FLOATS_ALONG: u64 = 3
+/// What becomes of a sum before it is written.
+pub const AS_IS: u64 = 0
+pub const BENT: u64 = 1
+pub const ADDED: u64 = 2
+pub const CUT: u64 = 3
+
+priv struct Text { out: std.bytes.Bytes }
+priv fn Text.add(mut t: Text, line: str) { t.out.push_str(line); t.out.push_str("\n") }
+
+/// Opens a program whose first `pointers` of `count` numbers are addresses.
+priv fn Text.begin(mut t: Text, name: str, pointers: u64, count: u64) {
+    t.out.push_str(".visible .entry $name(")
+    for i in 0..count { if i > 0 { t.out.push_str(", ") }; t.out.push_str(".param .u64 ${name}_$i") }
+    t.add(")\n{")
+    if name == "product" { t.add(".shared .align 16 .b8 sa[8192];\n.shared .align 16 .b8 sb[16384];") }
+    t.add(".reg .u64 %q<20>; .reg .u32 %u<20>; .reg .f32 %g<20>; .reg .u64 %a<40>; .reg .u32 %r<80>; .reg .f32 %f<120>; .reg .f32 %c<64>; .reg .pred %p<20>;")
+    for i in 0..count {
+        t.add("ld.param.u64 %q$i,[${name}_$i]; cvt.u32.u64 %u$i,%q$i; mov.b32 %g$i,%u$i;")
+        if i < pointers { t.add("cvta.to.global.u64 %q$i,%q$i;") }
+    }
+    t.add("mov.u32 %r1,%tid.x; mov.u32 %r2,%ctaid.x; mov.u32 %r3,%ctaid.y; mov.u32 %r4,%ctaid.z;")
+}
+priv fn Text.end(mut t: Text) { t.add("ret;\n}") }
+
+/// `%f<x>` becomes 1 / (1 + e^-x).
+priv fn Text.logistic(mut t: Text, x: str) { t.add("mul.f32 $x,$x,0fBFB8AA3B; ex2.approx.f32 $x,$x; add.f32 $x,$x,0f3F800000; rcp.approx.f32 $x,$x;") }
+
+/// Adds up `x` of all 32 threads of a group (or finds the highest), in every one of them.
+priv fn Text.together(mut t: Text, x: str, how: str) {
+    for step in [16u64, 8, 4, 2, 1] { t.add("mov.b32 %r70,$x; shfl.sync.bfly.b32 %r71,%r70,$step,31,-1; mov.b32 %f119,%r71; $how.f32 $x,$x,%f119;") }
+}
+
+/// `out = finish((a * (b - zero)) * scale + bias)`, for every `ctaid.z` with its own part of each matrix.
+/// 0 a, 1 b, 2 out, 3 bias or 0 | 4 5 6 strides of a, b, out | 7 inputs | 8 kind of b | 9 finish | 10 zero, 11 scale, 12 by | 13 14 15 numbers from one z to the next in a, b, out | 16 columns, 17 rows of out.
+/// Nothing is written past them: the next head's columns may begin there, and rows that only fill up a tile would be multiplied by the
+/// weights of one layer after the other until they are no numbers any more, and then times 0 is not 0.
+///
+/// Both tiles are first copied to the memory a group shares. It lies there input by input, then by quarter of a thread's eight
+/// numbers, then by thread, so that threads which read at the same moment read different banks: this alone doubled the speed.
+priv fn Text.product(mut t: Text) {
+    t.begin("product", 4, 18)
+    t.add("and.b32 %r5,%r1,15; shr.u32 %r6,%r1,4; shl.b32 %r7,%r2,7; shl.b32 %r8,%r3,6;")
+    t.add("mul.lo.u32 %r9,%r4,%u13; mul.wide.u32 %a1,%r9,4; add.u64 %q0,%q0,%a1; mul.lo.u32 %r9,%r4,%u14; mul.lo.u32 %r10,%r4,%u15; mul.wide.u32 %a1,%r10,4; add.u64 %q2,%q2,%a1;")
+    t.add("mov.u32 %r11,sa; mov.u32 %r12,sb; shl.b32 %r13,%r6,4; add.u32 %r13,%r13,%r11; shl.b32 %r14,%r5,4; add.u32 %r14,%r14,%r12;")
+    t.add("setp.eq.u32 %p1,%u8,$BYTES_ALONG; setp.eq.u32 %p2,%u8,$FLOATS_ACROSS; setp.eq.u32 %p3,%u8,$FLOATS_ALONG; mov.u32 %r20,0;")
+    for i in 0u64..64 { t.add("mov.f32 %c$i,0f00000000;") }
+    t.add("CHUNK:")
+    // The first matrix: four inputs of one row at a time, eight times four for each of 64 rows.
+    for q in 0u64..4 {
+        t.add("add.u32 %r30,%r1,${q * 128}; shr.u32 %r31,%r30,3; and.b32 %r32,%r30,7; add.u32 %r33,%r8,%r31; mad.lo.u32 %r33,%r33,%u4,%r20; shl.b32 %r34,%r32,2; add.u32 %r33,%r33,%r34; mul.wide.u32 %a2,%r33,4; add.u64 %a2,%a2,%q0;")
+        t.add("ld.global.v4.f32 {%f90,%f91,%f92,%f93},[%a2];")
+        t.add("shl.b32 %r35,%r32,8; and.b32 %r36,%r31,4; shl.b32 %r36,%r36,3; add.u32 %r35,%r35,%r36; shr.u32 %r36,%r31,3; shl.b32 %r36,%r36,2; add.u32 %r35,%r35,%r36; and.b32 %r36,%r31,3; add.u32 %r35,%r35,%r36; shl.b32 %r35,%r35,2; add.u32 %r35,%r35,%r11;")
+        for i in 0u64..4 { t.add("st.shared.f32 [%r35+${i * 256}],%f${90 + i};") }
+    }
+    t.add("@%p1 bra ALONG_BYTES; @%p2 bra ACROSS_FLOATS; @%p3 bra ALONG_FLOATS;")
+    for floats in [false, true] {
+        if floats { t.add("ACROSS_FLOATS:") }
+        for q in 0u64..8 {
+            t.add("add.u32 %r30,%r1,${q * 128}; and.b32 %r31,%r30,31; shr.u32 %r32,%r30,5; add.u32 %r33,%r20,%r32; mad.lo.u32 %r33,%r33,%u5,%r7; shl.b32 %r34,%r31,2; add.u32 %r33,%r33,%r34; add.u32 %r33,%r33,%r9;")
+            t.fetch(floats)
+            t.add("shl.b32 %r35,%r32,5; and.b32 %r36,%r31,1; shl.b32 %r36,%r36,4; add.u32 %r35,%r35,%r36; shr.u32 %r36,%r31,1; add.u32 %r35,%r35,%r36; shl.b32 %r35,%r35,4; add.u32 %r35,%r35,%r12; st.shared.v4.f32 [%r35],{%f90,%f91,%f92,%f93};")
+        }
+        t.add("bra READY;")
+    }
+    for floats in [false, true] {
+        t.add(if floats { "ALONG_FLOATS:" } else { "ALONG_BYTES:" })
+        for q in 0u64..8 {
+            t.add("add.u32 %r30,%r1,${q * 128}; shr.u32 %r31,%r30,3; and.b32 %r32,%r30,7; add.u32 %r33,%r7,%r31; mad.lo.u32 %r33,%r33,%u5,%r20; shl.b32 %r34,%r32,2; add.u32 %r33,%r33,%r34; add.u32 %r33,%r33,%r9;")
+            t.fetch(floats)
+            t.add("shl.b32 %r35,%r32,9; and.b32 %r36,%r31,4; shl.b32 %r36,%r36,4; add.u32 %r35,%r35,%r36; shr.u32 %r36,%r31,3; shl.b32 %r36,%r36,2; add.u32 %r35,%r35,%r36; and.b32 %r36,%r31,3; add.u32 %r35,%r35,%r36; shl.b32 %r35,%r35,2; add.u32 %r35,%r35,%r12;")
+            for i in 0u64..4 { t.add("st.shared.f32 [%r35+${i * 512}],%f${90 + i};") }
+        }
+        if !floats { t.add("bra READY;") }
+    }
+    t.add("READY: bar.sync 0; mov.u32 %r40,0; mov.u32 %r43,%r13; mov.u32 %r44,%r14;\nINNER:")
+    for k in 0u64..8 {
+        for h in 0u64..2 {
+            t.add("ld.shared.v4.f32 {%f${h * 4},%f${h * 4 + 1},%f${h * 4 + 2},%f${h * 4 + 3}},[%r43+${k * 256 + h * 128}];")
+            t.add("ld.shared.v4.f32 {%f${h * 4 + 8},%f${h * 4 + 9},%f${h * 4 + 10},%f${h * 4 + 11}},[%r44+${k * 512 + h * 256}];")
+        }
+        for j in 0u64..8 { for i in 0u64..8 { t.add("fma.rn.f32 %c${i * 8 + j},%f$i,%f${j + 8},%c${i * 8 + j};") } }
+    }
+    t.add("add.u32 %r43,%r43,2048; add.u32 %r44,%r44,4096; add.u32 %r40,%r40,8; setp.lt.u32 %p4,%r40,32; @%p4 bra INNER;")
+    t.add("bar.sync 0; add.u32 %r20,%r20,32; setp.lt.u32 %p5,%r20,%u7; @%p5 bra CHUNK;")
+    // What is still to be done with each sum.
+    t.add("shl.b32 %r50,%r5,3; add.u32 %r50,%r50,%r7; setp.ge.u32 %p8,%r50,%u16; @%p8 bra NOTHING; shl.b32 %r51,%r6,3; add.u32 %r51,%r51,%r8;")
+    for i in 0u64..8 { t.add("mov.f32 %f${80 + i},0f00000000;") }
+    t.add("setp.ne.u64 %p6,%q3,0; mul.wide.u32 %a3,%r50,4; add.u64 %a3,%a3,%q3; @%p6 ld.global.v4.f32 {%f80,%f81,%f82,%f83},[%a3]; @%p6 ld.global.v4.f32 {%f84,%f85,%f86,%f87},[%a3+16];")
+    for i in 0u64..64 { t.add("fma.rn.f32 %c$i,%c$i,%g11,%f${80 + i % 8};") }
+    for i in 0u64..8 { t.add("add.u32 %r52,%r51,$i; mad.lo.u32 %r52,%r52,%u6,%r50; mul.wide.u32 %a${10 + i},%r52,4; add.u64 %a${10 + i},%a${10 + i},%q2; add.u32 %r53,%r51,$i; setp.lt.u32 %p${10 + i},%r53,%u17;") }
+    t.add("setp.eq.u32 %p7,%u9,$BENT; @%p7 bra BENDING; setp.eq.u32 %p7,%u9,$ADDED; @%p7 bra ADDING; setp.eq.u32 %p7,%u9,$CUT; @%p7 bra CUTTING; bra WRITING;\nBENDING:")
+    for i in 0u64..64 { t.add("mov.f32 %f100,%c$i;"); t.logistic("%f100"); t.add("mul.f32 %c$i,%c$i,%f100;") }
+    t.add("bra WRITING;\nADDING:")
+    for i in 0u64..8 { for h in 0u64..2 {
+        t.add("ld.global.v4.f32 {%f90,%f91,%f92,%f93},[%a${10 + i}+${h * 16}];")
+        for n in 0u64..4 { t.add("fma.rn.f32 %c${i * 8 + h * 4 + n},%c${i * 8 + h * 4 + n},%g12,%f${90 + n};") }
+    } }
+    t.add("bra WRITING;\nCUTTING:")
+    for i in 0u64..64 { t.add("max.f32 %c$i,%c$i,0f00000000;") }
+    t.add("WRITING:")
+    for i in 0u64..8 { for h in 0u64..2 { let n = i * 8 + h * 4; t.add("@%p${10 + i} st.global.v4.f32 [%a${10 + i}+${h * 16}],{%c$n,%c${n + 1},%c${n + 2},%c${n + 3}};") } }
+    t.add("NOTHING:")
+    t.end()
+}
+
+/// Four numbers of the second matrix from number `%r33` on.
+priv fn Text.fetch(mut t: Text, floats: bool) {
+    if floats { t.add("mul.wide.u32 %a2,%r33,4; add.u64 %a2,%a2,%q1; ld.global.v4.f32 {%f90,%f91,%f92,%f93},[%a2];"); return }
+    t.add("cvt.u64.u32 %a2,%r33; add.u64 %a2,%a2,%q1; ld.global.v4.u8 {%r60,%r61,%r62,%r63},[%a2];")
+    for i in 0u64..4 { t.add("cvt.rn.f32.u32 %f${90 + i},%r${60 + i}; sub.f32 %f${90 + i},%f${90 + i},%g10;") }
+}
+
+/// Layer normalisation, a group for each row: 0 in, 1 gain, 2 offset, 3 out | 4 numbers in a row (a multiple of 128), which is also the stride.
+priv fn Text.norm(mut t: Text) {
+    t.begin("norm", 4, 5)
+    t.add("mul.lo.u32 %r5,%r2,%u4; shl.b32 %r6,%r1,2; cvt.rn.f32.u32 %f50,%u4; rcp.approx.f32 %f50,%f50; mov.f32 %f40,0f00000000; mov.f32 %f41,0f00000000;")
+    for pass in 0u64..3 {
+        t.add("mov.u32 %r10,0;\nPASS$pass: add.u32 %r11,%r10,%r6; add.u32 %r12,%r11,%r5; mul.wide.u32 %a1,%r12,4; add.u64 %a2,%a1,%q0; ld.global.v4.f32 {%f1,%f2,%f3,%f4},[%a2];")
+        if pass == 0 { for i in 1u64..5 { t.add("add.f32 %f40,%f40,%f$i;") } }
+        if pass == 1 { for i in 1u64..5 { t.add("sub.f32 %f$i,%f$i,%f40; fma.rn.f32 %f41,%f$i,%f$i,%f41;") } }
+        if pass == 2 {
+            t.add("mul.wide.u32 %a3,%r11,4; add.u64 %a4,%a3,%q1; add.u64 %a5,%a3,%q2; ld.global.v4.f32 {%f11,%f12,%f13,%f14},[%a4]; ld.global.v4.f32 {%f21,%f22,%f23,%f24},[%a5];")
+            for i in 1u64..5 { t.add("sub.f32 %f$i,%f$i,%f40; mul.f32 %f$i,%f$i,%f41; fma.rn.f32 %f$i,%f$i,%f${10 + i},%f${20 + i};") }
+            t.add("add.u64 %a6,%a1,%q3; st.global.v4.f32 [%a6],{%f1,%f2,%f3,%f4};")
+        }
+        t.add("add.u32 %r10,%r10,128; setp.lt.u32 %p1,%r10,%u4; @%p1 bra PASS$pass;")
+        if pass == 0 { t.together("%f40", "add"); t.add("mul.f32 %f40,%f40,%f50;") }
+        if pass == 1 { t.together("%f41", "add"); t.add("fma.rn.f32 %f41,%f41,%f50,0f3727C5AC; sqrt.rn.f32 %f41,%f41; rcp.approx.f32 %f41,%f41;") }
+    }
+    t.end()
+}
+
+/// Turns how well rows fit each other and how far apart they are into shares, a group for each row `ctaid.x` of each head `ctaid.z`.
+/// 0 fit, where the shares go as well, 1 distance | 2 rows | 3 4 strides | 5 by | 6 7 numbers from one head to the next. Past the last row the shares are 0.
+priv fn Text.shares(mut t: Text) {
+    t.begin("shares", 2, 8)
+    t.add("mul.lo.u32 %r5,%r4,%u6; mad.lo.u32 %r5,%r2,%u3,%r5; mul.lo.u32 %r6,%r4,%u7; mad.lo.u32 %r6,%r2,%u4,%r6; add.u32 %r6,%r6,%u2; sub.u32 %r6,%r6,%r2; sub.u32 %r6,%r6,1; mov.f32 %f40,0fFF800000; mov.f32 %f41,0f00000000;")
+    for pass in 0u64..3 {
+        t.add("mov.u32 %r10,%r1;\nPASS$pass: add.u32 %r11,%r10,%r5; mul.wide.u32 %a1,%r11,4; add.u64 %a1,%a1,%q0; setp.lt.u32 %p1,%r10,%u2;")
+        if pass == 0 { t.add("@!%p1 bra SKIP$pass; ld.global.f32 %f1,[%a1]; add.u32 %r12,%r10,%r6; mul.wide.u32 %a2,%r12,4; add.u64 %a2,%a2,%q1; ld.global.f32 %f2,[%a2]; add.f32 %f1,%f1,%f2; mul.f32 %f1,%f1,%g5; max.f32 %f40,%f40,%f1; st.global.f32 [%a1],%f1;\nSKIP$pass:") }
+        if pass > 0 {
+            t.add("mov.f32 %f3,0f00000000; @!%p1 bra SKIP$pass; ld.global.f32 %f1,[%a1];")
+            if pass == 1 { t.add("sub.f32 %f1,%f1,%f40; mul.f32 %f1,%f1,0f3FB8AA3B; ex2.approx.f32 %f3,%f1; add.f32 %f41,%f41,%f3;") } else { t.add("mul.f32 %f3,%f1,%f41;") }
+            t.add("SKIP$pass: st.global.f32 [%a1],%f3;")
+        }
+        t.add("add.u32 %r10,%r10,32; setp.lt.u32 %p2,%r10,%u3; @%p2 bra PASS$pass;")
+        if pass == 0 { t.together("%f40", "max") }
+        if pass == 1 { t.together("%f41", "add"); t.add("rcp.approx.f32 %f41,%f41;") }
+    }
+    t.end()
+}
+
+/// Four columns `%r5` of row `%r3` for each thread, 128 for the group.
+priv fn Text.columns(mut t: Text) { t.add("shl.b32 %r5,%r2,7; shl.b32 %r6,%r1,2; add.u32 %r5,%r5,%r6;") }
+
+/// `out = in * logistic(in, one width further on)`: 0 in, 1 out | 2 width, the stride of out | 3 the stride of in.
+priv fn Text.gate(mut t: Text) {
+    t.begin("gate", 2, 4)
+    t.columns()
+    t.add("mad.lo.u32 %r7,%r3,%u3,%r5; mul.wide.u32 %a1,%r7,4; add.u64 %a1,%a1,%q0; mul.wide.u32 %a2,%u2,4; add.u64 %a2,%a2,%a1; ld.global.v4.f32 {%f1,%f2,%f3,%f4},[%a1]; ld.global.v4.f32 {%f5,%f6,%f7,%f8},[%a2];")
+    for i in 1u64..5 { t.logistic("%f${i + 4}"); t.add("mul.f32 %f$i,%f$i,%f${i + 4};") }
+    t.add("mad.lo.u32 %r8,%r3,%u2,%r5; mul.wide.u32 %a3,%r8,4; add.u64 %a3,%a3,%q1; st.global.v4.f32 [%a3],{%f1,%f2,%f3,%f4};")
+    t.end()
+}
+
+/// `out = in + more` for every row: 0 in, 1 more, 2 out | 3 width and stride.
+priv fn Text.raise(mut t: Text) {
+    t.begin("raise", 3, 4)
+    t.columns()
+    t.add("mad.lo.u32 %r7,%r3,%u3,%r5; mul.wide.u32 %a1,%r7,4; add.u64 %a2,%a1,%q0; add.u64 %a3,%a1,%q2; mul.wide.u32 %a4,%r5,4; add.u64 %a4,%a4,%q1; ld.global.v4.f32 {%f1,%f2,%f3,%f4},[%a2]; ld.global.v4.f32 {%f5,%f6,%f7,%f8},[%a4];")
+    for i in 1u64..5 { t.add("add.f32 %f$i,%f$i,%f${i + 4};") }
+    t.add("st.global.v4.f32 [%a3],{%f1,%f2,%f3,%f4};")
+    t.end()
+}
+
+/// Every channel looks at itself in the `span` rows around, then the bend: 0 in, 1 weights, 2 offset, 3 out | 4 rows | 5 width and stride | 6 span.
+priv fn Text.near(mut t: Text) {
+    t.begin("near", 4, 7)
+    t.columns()
+    t.add("mul.wide.u32 %a1,%r5,4; add.u64 %a2,%a1,%q2; ld.global.v4.f32 {%f1,%f2,%f3,%f4},[%a2]; mov.u32 %r10,0; shr.u32 %r11,%u6,1;\nSPAN: add.u32 %r12,%r3,%r10; sub.u32 %r12,%r12,%r11; setp.ge.u32 %p1,%r12,%u4; @%p1 bra PAST;")
+    t.add("mad.lo.u32 %r13,%r12,%u5,%r5; mul.wide.u32 %a3,%r13,4; add.u64 %a3,%a3,%q0; mad.lo.u32 %r14,%r10,%u5,%r5; mul.wide.u32 %a4,%r14,4; add.u64 %a4,%a4,%q1; ld.global.v4.f32 {%f5,%f6,%f7,%f8},[%a3]; ld.global.v4.f32 {%f9,%f10,%f11,%f12},[%a4];")
+    for i in 1u64..5 { t.add("fma.rn.f32 %f$i,%f${i + 4},%f${i + 8},%f$i;") }
+    t.add("PAST: add.u32 %r10,%r10,1; setp.lt.u32 %p2,%r10,%u6; @%p2 bra SPAN;")
+    for i in 1u64..5 { t.add("mov.f32 %f20,%f$i;"); t.logistic("%f20"); t.add("mul.f32 %f$i,%f$i,%f20;") }
+    t.add("mad.lo.u32 %r15,%r3,%u5,%r5; mul.wide.u32 %a5,%r15,4; add.u64 %a5,%a5,%q3; st.global.v4.f32 [%a5],{%f1,%f2,%f3,%f4};")
+    t.end()
+}
+
+/// A convolution of three by three places at every second place, for each channel by itself. `ctaid.z` is the time, `ctaid.y` the band.
+/// 0 in, 1 weights, 2 offset, 3 out | 4 times, 5 bands, 6 channels of in: 1, or as many as out | 7 bands, 8 channels of out | 9 whether nothing below 0 is let through.
+priv fn Text.window(mut t: Text) {
+    t.begin("window", 4, 10)
+    t.columns()
+    t.add("mul.wide.u32 %a1,%r5,4; add.u64 %a2,%a1,%q2; ld.global.v4.f32 {%f1,%f2,%f3,%f4},[%a2]; add.u64 %a3,%a1,%q1; mul.wide.u32 %a4,%u8,4; shl.b32 %r10,%r4,1; shl.b32 %r11,%r3,1; setp.eq.u32 %p1,%u6,1;")
+    for dt in 0u64..3 { for df in 0u64..3 {
+        // One less than the place; before the first it wraps around and is past the end as well.
+        t.add("add.u32 %r12,%r10,${dt + 4294967295 & 4294967295}; add.u32 %r13,%r11,${df + 4294967295 & 4294967295}; setp.lt.u32 %p2,%r12,%u4; setp.lt.u32 %p3,%r13,%u5; and.pred %p4,%p2,%p3; mov.f32 %f5,0f00000000; mov.f32 %f6,%f5; mov.f32 %f7,%f5; mov.f32 %f8,%f5; @!%p4 bra NO$dt$df;")
+        t.add("mad.lo.u32 %r14,%r12,%u5,%r13; @%p1 bra ONE$dt$df; mad.lo.u32 %r14,%r14,%u6,%r5; mul.wide.u32 %a5,%r14,4; add.u64 %a5,%a5,%q0; ld.global.v4.f32 {%f5,%f6,%f7,%f8},[%a5]; bra NO$dt$df;")
+        t.add("ONE$dt$df: mul.wide.u32 %a5,%r14,4; add.u64 %a5,%a5,%q0; ld.global.f32 %f5,[%a5]; mov.f32 %f6,%f5; mov.f32 %f7,%f5; mov.f32 %f8,%f5;")
+        t.add("NO$dt$df: ld.global.v4.f32 {%f9,%f10,%f11,%f12},[%a3]; add.u64 %a3,%a3,%a4;")
+        for i in 1u64..5 { t.add("fma.rn.f32 %f$i,%f${i + 4},%f${i + 8},%f$i;") }
+    } }
+    t.add("setp.eq.u32 %p5,%u9,0; @%p5 bra OPEN;")
+    for i in 1u64..5 { t.add("max.f32 %f$i,%f$i,0f00000000;") }
+    t.add("OPEN: mad.lo.u32 %r15,%r4,%u7,%r3; mad.lo.u32 %r15,%r15,%u8,%r5; mul.wide.u32 %a6,%r15,4; add.u64 %a6,%a6,%q3; st.global.v4.f32 [%a6],{%f1,%f2,%f3,%f4};")
+    t.end()
+}
+
+/// Each time's bands by channels become channels by bands: 0 in, 1 out | 2 bands | 3 channels.
+priv fn Text.turn(mut t: Text) {
+    t.begin("turn", 2, 4)
+    t.add("shl.b32 %r5,%r2,5; add.u32 %r5,%r5,%r1; mad.lo.u32 %r6,%r4,%u2,%r3; mad.lo.u32 %r6,%r6,%u3,%r5; mul.wide.u32 %a1,%r6,4; add.u64 %a1,%a1,%q0; ld.global.f32 %f1,[%a1]; mad.lo.u32 %r7,%r4,%u3,%r5; mad.lo.u32 %r7,%r7,%u2,%r3; mul.wide.u32 %a2,%r7,4; add.u64 %a2,%a2,%q1; st.global.f32 [%a2],%f1;")
+    t.end()
+}
+
+/// All of them, as the driver takes them.
+pub fn card_code() -> std.bytes.Bytes {
+    let t = Text { out: std.bytes.Bytes.new() }
+    t.add(".version 6.0\n.target sm_50\n.address_size 64")
+    t.product(); t.norm(); t.shares(); t.gate(); t.raise(); t.near(); t.window(); t.turn()
+    move t.out
+}

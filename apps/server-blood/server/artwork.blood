@@ -1,0 +1,341 @@
+/// Covers and edited details: what an administrator changes about a book, kept apart from its files.
+namespace operalibre
+
+@derive(std.Json)
+pub struct BookTag {
+    name: str
+    @std.Json(default: true) position: Option<str>
+}
+
+/// One book's edits, as stored. An absent field was never edited; an empty one was cleared.
+@derive(std.Json)
+pub struct Edits {
+    @std.Json(rename_all: "camelCase", default: true) pub ebook_file_name: Option<str>
+    @std.Json(default: true) pub cover_file_name: Option<str>
+    @std.Json(default: true) pub title: Option<str>
+    @std.Json(default: true) pub author: Option<str>
+    @std.Json(default: true) pub narrator: Option<str>
+    @std.Json(default: true) pub description: Option<str>
+    @std.Json(default: true) pub genres: Option<Vec<str>>
+    @std.Json(default: true) pub published_date: Option<str>
+    @std.Json(default: true) pub publisher: Option<str>
+    @std.Json(default: true) pub series: Option<str>
+    @std.Json(default: true) pub series_position: Option<str>
+    @std.Json(default: true) pub tags: Option<Vec<BookTag>>
+    @std.Json(default: true) pub asin: Option<str>
+    @std.Json(default: true) pub sync_language: Option<str>
+}
+
+pub fn Edits.none() -> Edits {
+    Edits {
+        ebook_file_name: .None, cover_file_name: .None, title: .None, author: .None, narrator: .None, description: .None, genres: .None,
+        published_date: .None, publisher: .None, series: .None, series_position: .None, tags: .None, asin: .None, sync_language: .None,
+    }
+}
+
+/// One change to a book's edits.
+pub enum EditChange {
+    /// Everything on the details form. What is set elsewhere stays.
+    Details(Edits)
+    /// The e-book file paired with it.
+    Ebook(str)
+    /// The chosen cover's file name, or `.None` to go back to the book's own.
+    Artwork(Option<str>)
+    /// The language its narration is in, unless someone changed it from `expected` meanwhile.
+    Language { to: Option<str>, expected: Option<str> }
+}
+
+pub fn Edits.changed(old: Edits, change: EditChange) -> Edits {
+    match change {
+        .Details(form) => {
+            let e = form.clone()
+            e.ebook_file_name = old.ebook_file_name.clone()
+            e.cover_file_name = old.cover_file_name.clone()
+            e.sync_language = old.sync_language.clone()
+            if e.tags is .None { e.tags = old.tags.clone() }
+            e
+        },
+        .Ebook(name) => {
+            let e = old.clone()
+            e.ebook_file_name = .Some(name.clone())
+            e
+        },
+        .Artwork(name) => {
+            let e = old.clone()
+            e.cover_file_name = name.clone()
+            e
+        },
+        .Language { to, expected } => {
+            let e = old.clone()
+            if expected is .None || expected == old.sync_language { e.sync_language = to.clone() }
+            e
+        },
+    }
+}
+
+@derive(std.Json)
+priv struct EditRequest {
+    @std.Json(rename_all: "camelCase") title: str
+    @std.Json(default: true) author: Option<str>
+    @std.Json(default: true) narrator: Option<str>
+    @std.Json(default: true) description: Option<str>
+    genres: Vec<str>
+    @std.Json(default: true) published_date: Option<str>
+    @std.Json(default: true) publisher: Option<str>
+    @std.Json(default: true) series: Option<str>
+    @std.Json(default: true) series_position: Option<str>
+    @std.Json(default: true) tags: Option<Vec<BookTag>>
+    @std.Json(default: true) asin: Option<str>
+}
+
+/// A cover on disk.
+@derive(Eq)
+pub struct Cover {
+    pub tag: str
+    pub path: str
+    pub len: u64
+}
+
+priv const EDITS: str = "metadata-overrides"
+
+pub fn all_edits() -> Map<str, Edits> needs { Store } fails { StoreError } {
+    let rows = Store.rows("SELECT payload FROM documents WHERE name = ?1", [text(EDITS)])?
+    if rows.is_empty() { return Map.new() }
+    try { std.json.decode<Map<str, Edits>>(cell_text(rows, 0, 0))? } catch { std.json.Bad { .. } => fail StoreError { message: "edited book details are unreadable" } }
+}
+
+priv fn save_edits(all: Map<str, Edits>) needs { Store } fails { StoreError } {
+    let _ = Store.write([Statement {
+        text: "INSERT INTO documents (name, payload) VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET payload = excluded.payload",
+        values: [text(EDITS), text(std.json.encode(all))],
+    }])?
+}
+
+priv fn cleaned(v: Option<str>) -> Option<str> { if v is .Some(s) { .Some(library.clean_all(s)) } else { .None } }
+
+priv fn genre_list(raw: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for g in raw {
+        for part in g.replace(",", ";").split(";") {
+            let name = library.clean_all(part)
+            let known = for have in out { if std.text.eq_ignore_ascii_case(have, name) { break true } } else { name.len() == 0 }
+            if !known { out.push(name) }
+        }
+    }
+    out
+}
+
+priv fn tag_list(raw: Vec<BookTag>) -> Vec<BookTag> {
+    let seen: Vec<str> = []
+    let out: Vec<BookTag> = []
+    for t in raw {
+        let name = library.clean_all(t.name)
+        let key = std.text.lower(name)
+        if name.len() == 0 || seen.contains(key) { continue }
+        seen.push(key)
+        out.push(BookTag { name, position: cleared(cleaned(t.position)) })
+    }
+    out
+}
+
+/// An empty edit clears the field.
+priv fn cleared(v: Option<str>) -> Option<str> { if v is .Some(s) { if s.len() > 0 { return .Some(s.clone()) } }; .None }
+
+/// The value to show: the edit when there is one, else what the files say.
+priv fn edited(edit: Option<str>, original: Option<str>) -> Option<str> { if edit is .Some(_) { cleared(cleaned(edit)) } else { original.clone() } }
+
+/// A book as its files describe it, with an administrator's edits on top.
+pub fn apply_edits(b: library.Book, e: Edits) -> library.Book {
+    let out = b.clone()
+    if cleared(cleaned(e.title)) is .Some(t) { out.title = t.clone() }
+    out.author = edited(e.author, b.author)
+    out.narrator = edited(e.narrator, b.narrator)
+    out.asin = edited(e.asin, b.asin)
+    out.metadata.description = edited(e.description, b.metadata.description)
+    out.metadata.published_date = edited(e.published_date, b.metadata.published_date)
+    out.metadata.publisher = edited(e.publisher, b.metadata.publisher)
+    out.metadata.series = edited(e.series, b.metadata.series)
+    out.metadata.series_position = edited(e.series_position, b.metadata.series_position)
+    if e.genres is .Some(g) { out.metadata.genres = genre_list(g) }
+    out
+}
+
+pub fn shown_tags(e: Edits) -> Vec<BookTag> { tag_list(e.tags ?? []) }
+
+pub fn put_details(req: Req, user: User, book: Shelved) -> Answer needs { Store, History, Catalogue } fails { Refused, StoreError } {
+    if !is_admin(user) { fail stop_with(403, "Administrator access is required.") }
+    let r = read_body<EditRequest>(req)?
+    let title = library.clean_all(r.title)
+    if title.len() == 0 { fail stop_with(400, "Title is required.") }
+    let asin = cleaned(r.asin)
+    if asin is .Some(raw) {
+        if raw.len() > 0 {
+            asin = library.asin(raw)
+            if asin is .None { fail stop_with(400, "ASIN must be a 10-character Audible id.") }
+        }
+    }
+    let form = Edits {
+        ebook_file_name: .None, cover_file_name: .None, sync_language: .None,
+        title: .Some(title), author: cleaned(r.author), narrator: cleaned(r.narrator), description: cleaned(r.description),
+        genres: .Some(genre_list(r.genres)), published_date: cleaned(r.published_date), publisher: cleaned(r.publisher),
+        series: cleaned(r.series), series_position: cleaned(r.series_position),
+        tags: if r.tags is .Some(t) { .Some(tag_list(t)) } else { .None }, asin,
+    }
+    let found = Catalogue.edit(book.id, .Details(form))?
+    let .Some(updated) = found else { fail stop_with(404, "Book not found") }
+    one_book(req, user, updated)?
+}
+
+/// The folder a book's chosen cover sits in.
+pub fn cover_folder(root: str, book: library.Book) -> Option<str> needs { std.sys.Fs } {
+    if book.paths.len() == 0 { return .None }
+    try {
+        let real = whole_path(book.paths[0])?
+        let base = whole_path(root)?
+        let dir = folder_of(real) ?? base
+        if lies_in(dir, base) { .Some(dir) } else { .None }
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+priv fn read_file_up_to(path: str, root: str, most: u64) -> Option<std.bytes.Bytes> needs { library.Whereabouts, std.os.Libc, std.sys.Fs } {
+    match move open_contained(path, root) {
+        .Some(fd) => {
+            defer std.sys.close_quiet(move fd)
+            try {
+                let size = std.sys.Fs.size(fd)?
+                if size > most { return .None }
+                let out = std.bytes.Bytes.with_capacity(size)
+                if std.sys.Fs.read_at(fd, 0, size, mut out)? != size { return .None }
+                .Some(out)
+            } catch { std.sys.IoError { .. } => .None }
+        },
+        .None => .None,
+    }
+}
+
+/// A chosen cover, if the file is still the one that was chosen.
+pub fn chosen_cover(root: str, book: library.Book, name: Option<str>) -> Option<Cover> needs { library.Whereabouts, std.os.Libc, std.sys.Fs } {
+    let .Some(n) = name else { return .None }
+    if !covers.is_chosen_name(book.id, n) { return .None }
+    let .Some(dir) = cover_folder(root, book) else { return .None }
+    let path = below(dir, n)
+    let .Some(bytes) = read_file_up_to(path, root, covers.MAX_STORED) else { return .None }
+    if covers.chosen_name(book.id, bytes) != n { return .None }
+    .Some(Cover { tag: covers.tag_of(bytes), path, len: bytes.len() })
+}
+
+/// The cover inside a book's files, extracted to the data folder.
+pub fn embedded_cover(folder: str, root: str, book: library.Book) -> Option<Cover> needs { library.Whereabouts, std.os.Libc, library.Caution, std.sys.Fs } {
+    for i in book.art {
+        let png: Option<Vec<u8>> = try {
+            let fd = library.open_inside(root, book.paths[i])?
+            defer std.sys.close_quiet(move fd)
+            let stat = std.sys.Fs.stat_fd(fd)?
+            if !library.Caution.allows(book.paths[i], stat.len, if stat.modified.ns > 0 { (stat.modified.ns / 1000000).to_u64() } else { 0 }) { return .None }
+            let .Some(found) = tags.read(fd, stat.len) else { return .None }
+            let front = for n in 0..found.pictures.len() { if found.pictures[n].front { break n } } else { 0u64 }
+            if front < found.pictures.len() { .Some(covers.normalize(found.pictures[front].data)?) } else { .None }
+        } catch { _ => .None }
+        if png is .Some(bytes) {
+            let path = "$folder/${book.id}.cover"
+            let wrote: Option<bool> = try {
+                std.sys.Fs.make_dir_all(folder)?
+                std.sys.Fs.write_atomic(path, bytes)?
+                .Some(true)
+            } catch { std.sys.IoError { .. } => if (try std.sys.Fs.read(path)) is .Ok(old) { if std.bytes.eq(old, bytes) { Option<bool>.Some(true) } else { .None } } else { .None } }
+            return if wrote is .Some(_) { .Some(Cover { tag: covers.tag_of(bytes), path, len: bytes.len() }) } else { .None }
+        }
+    }
+    .None
+}
+
+/// A smaller copy, made on first use and kept until the cover changes.
+priv fn resized(folder: str, book: str, c: Cover, size: covers.Size) -> Option<Cover> needs { std.sys.Fs } {
+    let dir = "$folder/${size.folder()}/${covers.hex(std.crypto.sha256(book))}"
+    let revision = covers.hex(std.crypto.sha256("${size.version()}:${c.tag}"))
+    let path = "$dir/$revision.jpg"
+    try {
+        if std.sys.Fs.exists(path)? { return .Some(Cover { tag: "\"$revision\"", path, len: std.sys.Fs.stat(path)?.len }) }
+        let bytes = std.sys.Fs.read(c.path)?
+        if bytes.len() > covers.MAX_STORED || covers.tag_of(bytes) != c.tag { return .None }
+        let small = covers.smaller(bytes, size)?
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, small)?
+        for e in std.sys.Fs.list(dir)? { if e.name.ends_with(".jpg") && e.name != "$revision.jpg" { std.sys.Fs.remove("$dir/${e.name}")? } }
+        .Some(Cover { tag: "\"$revision\"", path, len: small.len() })
+    } catch { _ => .None }
+}
+
+/// The copy a query asks for: `size=thumb`, `size=display` or `width=N`.
+priv fn wanted_size(req: Req) -> Option<covers.Size> {
+    for pair in req.query().split("&") {
+        if pair == "size=thumb" { return .Some(covers.Size.Thumb) }
+        if pair == "size=display" { return .Some(covers.Size.Display) }
+        if pair.starts_with("width=") {
+            let width: Option<u64> = try std.num.parse_u64(pair[6..].clone())
+            if width is .Some(w) { if w > 0 && w <= 4294967295 { return .Some(if w <= 400 { covers.Size.Thumb } else { covers.Size.Display }) } }
+        }
+    }
+    .None
+}
+
+pub fn get_cover(req: Req, folder: str, book: Option<Shelved>) -> Answer needs { std.sys.Fs } fails { Refused } {
+    let .Some(b) = book else { fail stop_with(404, "Cover art not found") }
+    let .Some(c) = b.cover else { fail stop_with(404, "Cover art not found") }
+    // A link that names these exact bytes can be kept for good.
+    let exact = for pair in req.query().split("&") { if pair == "v=${c.tag[1..c.tag.len() - 1]}" { break true } } else { false }
+    let cache = if exact { "cache-control: private, max-age=31536000, immutable\r\n" } else { "cache-control: private, no-cache\r\n" }
+    let shown = c.clone()
+    let kind = "image/png"
+    if wanted_size(req) is .Some(size) {
+        if resized(folder, b.id, c, size) is .Some(small) {
+            shown = small.clone()
+            kind = "image/jpeg"
+        }
+    }
+    let lines = "etag: ${shown.tag}\r\n$cache"
+    if req.has_tag(shown.tag) { return answer(304, lines, "", req) }
+    let opened: Option<std.os.Fd> = try { .Some(std.sys.Fs.open(shown.path, .ReadNonBlockNoFollow)?) } catch { std.sys.IoError { .. } => .None }
+    match move opened {
+        .Some(fd) => whole_file(move fd, shown.path, "content-type: $kind\r\n$lines", req),
+        .None => fail stop_with(404, "Cover art not found"),
+    }
+}
+
+pub fn put_cover(req: Req, root: str, user: User, book: Shelved) -> Answer needs { library.Whereabouts, std.os.Libc, Store, History, Catalogue, std.sys.Fs } fails { Refused, StoreError } {
+    if !is_admin(user) { fail stop_with(403, "Administrator access is required.") }
+    let .Some(boundary) = form_boundary(req.header("content-type") ?? "") else { return answer(400, "content-type: text/plain; charset=utf-8\r\n", "Invalid `boundary` for `multipart/form-data` request", req) }
+    let .Some(parts) = form_parts(req.body(), boundary) else { fail stop_with(400, "The upload could not be read.") }
+    if parts.len() == 0 { fail stop_with(400, "Choose a non-empty cover image.") }
+    if parts.len() > 1 || parts[0].name != "file" || parts[0].file_name is .None { fail stop_with(400, "Choose exactly one cover image.") }
+    if parts[0].len == 0 { fail stop_with(400, "Choose a non-empty cover image.") }
+    if parts[0].len > MAX_COVER { fail stop_with(413, "Cover images must be 8 MiB or smaller.") }
+    let png = try { covers.normalize(req.body()[parts[0].at..parts[0].at + parts[0].len])? } catch { covers.Refused { message } => fail stop_with(400, message) }
+    let .Some(dir) = cover_folder(root, book.book) else { fail stop_with(403, "The book path is outside the managed library.") }
+    let name = covers.chosen_name(book.id, png)
+    let path = "$dir/$name"
+    try {
+        if std.sys.Fs.exists(path)? {
+            if chosen_cover(root, book.book, .Some(name.clone())) is .None { fail stop_with(409, "The cover destination is occupied by an invalid file.") }
+        } else { std.sys.Fs.write_atomic(path, png)? }
+    } catch { std.sys.IoError { kind, .. } => fail StoreError { message: "$path: ${kind.message()}" }, _ => ? }
+    let updated = Catalogue.edit(book.id, .Artwork(.Some(name.clone())))?
+    drop_cover(dir, book, .Some(name.clone()))
+    let .Some(b) = updated else { fail stop_with(404, "Book not found") }
+    one_book(req, user, b)?
+}
+
+pub fn delete_cover(req: Req, root: str, user: User, book: Shelved) -> Answer needs { Store, History, Catalogue, std.sys.Fs } fails { Refused, StoreError } {
+    if !is_admin(user) { fail stop_with(403, "Administrator access is required.") }
+    let updated = Catalogue.edit(book.id, .Artwork(.None))?
+    if cover_folder(root, book.book) is .Some(dir) { drop_cover(dir, book, .None) }
+    let .Some(b) = updated else { fail stop_with(404, "Book not found") }
+    one_book(req, user, b)?
+}
+
+/// Removes the cover file a book had before, unless it is still the one in use.
+priv fn drop_cover(dir: str, before: Shelved, now: Option<str>) needs { std.sys.Fs } {
+    let .Some(name) = before.edits.cover_file_name else { return }
+    if now == Option<str>.Some(name.clone()) || !covers.is_chosen_name(before.id, name) { return }
+    let _ = try std.sys.Fs.remove("$dir/$name")
+}

@@ -1,0 +1,298 @@
+/// The shelf: which books it shows, in what groups and how much of it at once.
+namespace rules
+
+@derive(Copy, Eq)
+pub enum ReadingFilter { All, Ebook, FollowAlong }
+
+/// What narrows the shelf. The parts must all hold; within genres and within tags one is enough.
+pub struct ShelfFilters {
+    pub status: Option<ReadingStatus>
+    pub downloaded_only: bool = false
+    pub reading: ReadingFilter = .All
+    pub genres: Vec<str> = []
+    pub tags: Vec<str> = []
+}
+
+@derive(Copy, Eq)
+pub enum FacetGroup { Genres, Tags }
+
+/// A chip: `key` is what matches, `label` the first spelling seen.
+@derive(Eq, std.Json)
+pub struct Facet { pub key: str, pub label: str, pub count: u64 }
+
+/// People type "Sci-Fi", "sci-fi" and "Sci-Fi " and mean one shelf.
+pub fn facet_key(s: str) -> str { lower(trim(s).to_owned()) }
+
+priv fn Book.facet_count(b: Book, group: FacetGroup) -> u64 { if group == .Genres { b.genres.len() } else { b.tags.len() } }
+priv fn Book.facet_name(b: Book, group: FacetGroup, i: u64) -> str { trim(if group == .Genres { b.genres[i] } else { b.tags[i].name }).to_owned() }
+
+pub fn Book.facets(b: Book, group: FacetGroup) -> Vec<Facet> {
+    let out: Vec<Facet> = []
+    for i in 0..b.facet_count(group) {
+        let label = b.facet_name(group, i)
+        if label.len() == 0 { continue }
+        let key = lower(label)
+        let known = false
+        for f in out { if f.key == key { known = true } }
+        if !known { out.push(Facet { key, label, count: 1 }) }
+    }
+    out
+}
+
+pub fn Book.has_facet(b: Book, group: FacetGroup, chosen: [str]) -> bool {
+    if chosen.len() == 0 { return true }
+    for i in 0..b.facet_count(group) {
+        let key = lower(b.facet_name(group, i))
+        if key.len() > 0 { for c in chosen { if c == key { return true } } }
+    }
+    false
+}
+
+/// Follow along needs a real alignment, which an outdated map still is, and a player that can say where it is.
+pub fn Book.reading_kind(b: Book, can_follow: bool) -> Option<ReadingFilter> {
+    let .Some(f) = b.reading_file else { return .None }
+    let precise = if b.sync_file is .Some(s) { s.source == "sidecar" || s.source == "generated" } else { false }
+    .Some(if can_follow && precise && plain_lower(f.extension) == "epub" { .FollowAlong } else { .Ebook })
+}
+
+pub fn Book.has_reading(b: Book, wanted: ReadingFilter, can_follow: bool) -> bool { wanted == .All || b.reading_kind(can_follow) == Option<ReadingFilter>.Some(wanted) }
+
+/// The words of a search, once for each change of it.
+pub fn search_words(query: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let s = lower(query)
+    let (at, from) = (0u64, 0u64)
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        if is_blank(d.c) { if at > from { out.push(s[from..at].clone()) }; from = at + d.len }
+        at += d.len
+    }
+    if at > from { out.push(s[from..at].clone()) }
+    out
+}
+
+/// All a search looks through, in small letters. Worth keeping with the book: it is the same for every key pressed.
+/// A line break, which no word holds, keeps the fields apart.
+pub fn Book.search_text(b: Book) -> str {
+    let all = b.title.clone()
+    for f in [b.author.clone(), b.narrator.clone(), b.metadata.series.clone()] { if f is .Some(s) { all.push("\n"); all.push(s) } }
+    for t in b.tags { all.push("\n"); all.push(t.name) }
+    for g in b.genres { all.push("\n"); all.push(g) }
+    lower(all)
+}
+
+/// Every word must be somewhere in the book's `search_text`.
+pub fn matches_search(text: str, words: [str]) -> bool { for w in words { if !has_text(text, w) { return false } }; true }
+
+/// Counts one group's chips over the books the other filters leave, so that a number says what choosing it would show.
+/// The fullest come first.
+pub fn count_facets(books: [Book], group: FacetGroup) -> Vec<Facet> {
+    let (names, all) = (Names.new(), Vec.new<Facet>())
+    for b in books {
+        for f in b.facets(group) {
+            let (i, new) = names.add(f.key)
+            if new { all.push(f.clone()) } else { all[i].count += 1 }
+        }
+    }
+    [all[i].clone() for i in order_of(all.len(), { a, b => if all[a].count != all[b].count { all[b].count.cmp(all[a].count) } else { compare_text(all[a].label, all[b].label) } })]
+}
+
+/// New numbers on chips that keep their places.
+pub fn update_facets(mut chips: Vec<Facet>, books: [Book], group: FacetGroup) {
+    let names = Names.new()
+    for c in mut chips { let _ = names.add(c.key); c.count = 0 }
+    for b in books { for f in b.facets(group) { if names.find(f.key) is .Some(i) { chips[i].count += 1 } } }
+}
+
+/// The tag a shelf in tag order files a book under: a chosen one, else its first.
+pub fn Book.shelf_tag(b: Book, chosen: [str]) -> Option<BookTag> {
+    for c in chosen { for t in b.tags { if facet_key(t.name) == c { return .Some(t.clone()) } } }
+    if b.tags.len() > 0 { .Some(b.tags[0].clone()) } else { .None }
+}
+
+/// Newest first; what has no date comes last.
+pub fn compare_added(a: str, b: str) -> f64 {
+    let (x, y) = (parse_date(a, 0.0), parse_date(b, 0.0))
+    (if y.is_finite() { y } else { 0.0 }) - (if x.is_finite() { x } else { 0.0 })
+}
+
+pub fn ShelfFilters.count(f: ShelfFilters) -> u64 {
+    (if f.status is .Some(_) { 1u64 } else { 0 }) + (if f.downloaded_only { 1 } else { 0 }) + (if f.reading == .All { 0 } else { 1 }) + f.genres.len() + f.tags.len()
+}
+
+/// Chooses a chip, or lets it go.
+pub fn toggle_facet(mut chosen: Vec<str>, key: str) {
+    for i in 0..chosen.len() { if chosen[i] == key { let _ = chosen.try_remove(i); return } }
+    chosen.push(key.clone())
+}
+
+pub const FOLDED_KEY: str = "operalibre.collapsedShelfGroups"
+
+/// The headings folded away in one way of sorting: a series folded under Series says nothing about a tag of that name.
+@derive(Eq)
+pub struct Folded { pub sort: str, pub labels: Vec<str> }
+
+pub fn read_folded(stored: Option<str>) -> Vec<Folded> {
+    let out: Vec<Folded> = []
+    let .Some(text) = stored else { return out }
+    let r = Reader.new(text)
+    if r.object() { while r.key() is .Some(sort) {
+        let labels = [s.clone() for s in r.texts() if s.len() > 0]
+        for i in 0..out.len() { if out[i].sort == sort { let _ = out.try_remove(i); break } }
+        if labels.len() > 0 { out.push(Folded { sort, labels }) }
+    } }
+    if !r.ends() { out.clear() }
+    out
+}
+
+pub fn write_folded(all: [Folded]) -> str {
+    let o = Out.new()
+    o.open('{')
+    for f in all { o.key(f.sort); o.open('['); for l in f.labels { o.text(l) }; o.close(']') }
+    o.close('}')
+    o.done()
+}
+
+/// Names with nothing in them come last.
+pub fn compare_labels(a: str, b: str) -> std.Ordering {
+    let x = trim(a)
+    let y = trim(b)
+    if x.len() == 0 { return if y.len() > 0 { .Greater } else { .Equal } }
+    if y.len() == 0 { return .Less }
+    compare_names(x, y)
+}
+
+pub fn is_folded(all: [Folded], sort: str, label: str) -> bool {
+    for f in all { if f.sort == sort { for l in f.labels { if compare_labels(l, label) == .Equal { return true } } } }
+    false
+}
+
+pub fn unfold_all(mut all: Vec<Folded>, sort: str) { for i in 0..all.len() { if all[i].sort == sort { let _ = all.try_remove(i); return } } }
+
+pub fn toggle_folded(mut all: Vec<Folded>, sort: str, label: str) {
+    let key = trim(label).to_owned()
+    for i in 0..all.len() {
+        if all[i].sort != sort { continue }
+        let left = [l.clone() for l in all[i].labels if compare_labels(l, key) != .Equal]
+        if left.len() == all[i].labels.len() { all[i].labels.push(key) } else if left.len() == 0 { let _ = all.try_remove(i) } else { all[i].labels = left }
+        return
+    }
+    all.push(Folded { sort: sort.clone(), labels: [key] })
+}
+
+priv fn is_letter(c: std.text.Char) -> bool {
+    // std counts Roman numerals, circled letters and vowel signs as letters; a heading does not.
+    std.text.is_alphabetic(c) && !((c >= 0x2160 && c <= 0x2188) || (c >= 0x24B6 && c <= 0x24E9) || (c >= 0x300 && c < 0x370) || (c >= 0x5B0 && c < 0x5C8) || (c >= 0x610 && c < 0x620) || (c >= 0x64B && c < 0x66A) || c == 0x3007 || (c >= 0x3021 && c <= 0x3029))
+}
+
+/// The letter a title stands under: A to Z, accents aside, a letter of another script itself, and "#" for the rest.
+pub fn title_initial(title: str) -> str {
+    let s = trim(title).to_owned()
+    if s.len() == 0 { return "#" }
+    let big = upper(s[0u64..std.text.decode_char(s, 0).len].clone())
+    let d = std.text.decode_char(big, 0)
+    if !is_letter(d.c) { return "#" }
+    let first = big[0u64..d.len].clone()
+    if d.c < 128 { return first }
+    if plain_letter(first) is .Some(b) { let out = ""; std.text.push_byte(mut out, b); return out }
+    first
+}
+
+/// The index beside a shelf: "#", the alphabet, then other scripts as they come. `headings` are those on the shelf.
+pub fn letter_index(headings: [str], reversed: bool) -> Vec<str> {
+    let (marks, others) = (Vec.new<str>(), Vec.new<str>())
+    for h in headings {
+        if h.len() == 1 && h.byte(0) >= 'A' && h.byte(0) <= 'Z' { continue }
+        if h == "#" { if marks.len() == 0 { marks.push("#") } } else if !others.contains(h) { others.push(h.clone()) }
+    }
+    let out = marks.clone()
+    for i in 0..26u8 { let l = ""; std.text.push_byte(mut l, 'A' + i); out.push(l) }
+    if reversed { others.reverse() }
+    for o in others { out.push(o.clone()) }
+    if reversed { out.reverse() }
+    out
+}
+
+/// "list", "compact" or "grid"; the roomy list when nothing sound is stored.
+pub fn view_mode(stored: Option<str>) -> str { if stored is .Some(s) { if s == "compact" || s == "grid" { return s.clone() } }; "list" }
+
+/// Rows of each half of the page that are drawn first; a shelf of fewer than the second number is drawn whole.
+pub const FIRST_ROWS: u64 = 40
+pub const STAGING_MIN_ROWS: u64 = 200
+
+/// A run of books under one heading.
+@derive(Copy)
+pub struct Run { pub rows: u64, pub folded: bool }
+
+/// How many rows of each run to draw in the first go; runs beyond the answer wait. A folded one shows none and costs none.
+pub fn first_rows(runs: [Run], most_rows: u64) -> Vec<u64> {
+    let (out, drawn) = (Vec.new<u64>(), 0u64)
+    for r in runs {
+        if drawn >= most_rows { break }
+        let n = if r.folded { r.rows } else { std.num.min(r.rows, most_rows - drawn) }
+        out.push(n)
+        if !r.folded { drawn += n }
+    }
+    out
+}
+
+pub const COVER_BYTES: f64 = 134217728.0
+pub const COVER_FILES: u64 = 512
+
+@derive(std.Json)
+pub struct CachedCover { pub path: str, pub size: f64, pub mtime: f64 }
+
+pub fn is_whole(x: f64) -> bool { x.abs() <= MAX_SAFE && floor(x) == x }
+
+/// The oldest covers to drop before one of `incoming` bytes comes in; none at all when a size makes no sense.
+pub fn covers_to_drop(files: [CachedCover], incoming: f64) -> Option<Vec<str>> {
+    if !is_whole(incoming) || incoming < 1.0 || incoming > COVER_BYTES { return .None }
+    let (bytes, count, out) = (incoming, files.len() + 1, Vec.new<str>())
+    for f in files { if !is_whole(f.size) || f.size < 0.0 { return .None }; bytes += f.size }
+    for i in order_of(files.len(), { a, b => compare_numbers(files[a].mtime, files[b].mtime) }) {
+        if bytes <= COVER_BYTES && count <= COVER_FILES { break }
+        out.push(files[i].path.clone())
+        bytes -= files[i].size
+        count -= 1
+    }
+    .Some(out)
+}
+
+pub fn compare_numbers(a: f64, b: f64) -> std.Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+/// Covers are fetched one after another, and each only once however many places ask for it.
+pub struct CoverQueue { keys: Vec<str> }
+pub fn CoverQueue.new() -> CoverQueue { CoverQueue { keys: [] } }
+/// The key to fetch now, if any.
+pub fn CoverQueue.add(mut q: CoverQueue, key: str) -> Option<str> {
+    if q.keys.contains(key) { return .None }
+    q.keys.push(key.clone())
+    if q.keys.len() == 1 { .Some(key.clone()) } else { .None }
+}
+pub fn CoverQueue.done(mut q: CoverQueue) -> Option<str> {
+    let _ = q.keys.try_remove(0)
+    if q.keys.len() > 0 { .Some(q.keys[0].clone()) } else { .None }
+}
+
+/// Whether a shelf can be sorted so. An Audible row is a purchase, so it has no series, progress or date here.
+pub fn can_sort_by(source: str, mode: str) -> bool {
+    match mode {
+        "title" | "author" | "duration" => true,
+        "account" => source == "audible",
+        "series" | "tag" | "genre" | "progress" | "added" => source == "local",
+        _ => false,
+    }
+}
+
+/// The heading a book stands under, for the ways of sorting that have them.
+pub fn Book.group_label(b: Book, sort: str, tags: [str]) -> Option<str> {
+    let (name, none) = match sort {
+        "series" => (if b.metadata.series is .Some(s) { s.clone() } else { "" }, "Standalone"),
+        "tag" => (if b.shelf_tag(tags) is .Some(t) { t.name.clone() } else { "" }, "Untagged"),
+        "genre" => (if b.genres.len() > 0 { b.genres[0].clone() } else { "" }, "Uncategorized"),
+        "progress" => (b.reading_status().label(), ""),
+        _ => return .None,
+    }
+    let own = trim(name).to_owned()
+    .Some(if own.len() > 0 { own } else { none })
+}

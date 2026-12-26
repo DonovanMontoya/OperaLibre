@@ -58,6 +58,7 @@ A signature covers the bytes `operalibre-signed-v1\n<type>\n<payload>`, where th
 | Component | Platforms | What it is |
 | --- | --- | --- |
 | `server` | `linux-x64`, `linux-arm64`, `macos-x64`, `macos-arm64`, `windows-x64` | The combined package. It carries `operalibre-updater` and `UPDATE.json`, so it is also the update. A server-only installation applies everything except `web/`. |
+| `server-blood` | the five above | The same package with the server written in Blood; its `UPDATE.json` says `"engine": "blood"`. Never list one as `server`: Rust servers up to 0.5.9 install whatever is listed there. `script/release_manifest.mjs` refuses to. When a release has both, an owner can change from one server to the other in Administration. |
 | `frontend` | `any` | The standalone web app. |
 | `readalong-sync` | the five above | The optional sync add-on, from its own `readalong-sync-v<version>` release. `protocol` is its ADDON.json `protocolVersion`. |
 
@@ -69,7 +70,7 @@ These are what let the update system change later without a new client:
 
 1. **Additions never break a client.** Unknown fields, components, platforms and formats are ignored. A package entry a client cannot use is skipped, and the next matching entry is tried. So a new format can be listed before an old one, and a new sync add-on `protocol` beside the old one.
 2. **Breaking changes get a new file.** A manifest a schema 1 client could misread is published as `operalibre-manifest-v2.json` beside the v1 file, never instead of it. Keep publishing v1 for as long as v1 clients matter.
-3. **Bridges route old installs through a stepping stone.** When an install is older than a bridge's `below` version, the client reads the bridge's manifest instead: the last release that can still update it. It updates there, and its next check reads the latest manifest. Old manifests stay valid for as long as a key that signed them is still trusted, because they are signed files at fixed release URLs. Add bridges in `release/update-policy.json`.
+3. **Bridges route old installs through a stepping stone.** When an install is older than a bridge's `below` version, the client reads the manifest for the last release that can still update it. The running engine selects the bridge for the server, its bundled frontend and the sync add-on. Use `server` for Rust and `server-blood` for Blood. A separately installed frontend uses `frontend`. Omit `component` to cover every component. After the intermediate update the next check reads the latest manifest. Old manifests stay valid for as long as a key that signed them is still trusted, because they are signed files at fixed release URLs. Add bridges in `release/update-policy.json`.
 4. **`redirect` moves the manifest.** A client reads the redirected manifest instead. Following redirects and bridges stops after eight hops.
 5. **`notice` is the last resort.** When a manifest has no package an install can use, its notice is shown in Administration, for example to ask for one manual update.
 6. **Normal updates move forward.** Server updates within a channel install only newer versions. An owner can explicitly select the other channel and install its older version only when signed data compatibility matches. Standalone frontend and native updaters continue to use the stable feed and only install newer versions.

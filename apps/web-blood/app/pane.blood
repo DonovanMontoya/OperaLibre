@@ -1,0 +1,307 @@
+/// The library pane: its title, tools and notices, around the shelf itself.
+namespace app
+
+fn App.draw_pane(a: App, mut v: dom.View<Msg>) {
+    let local = a.purchases.source == Source.Local
+    let empty = local && !a.library.loading && a.library.books.len() == 0
+    let class = "library-pane ${if a.shell.library_open { "open" } else { "" }} ${if local { "" } else { "purchase-browsing" }}${if empty { " shelf-is-empty" } else { "" }}"
+    v.el("aside", class) { mut v =>
+        a.draw_title(mut v)
+        a.draw_tools(mut v)
+        a.draw_results(mut v, local)
+    }
+}
+fn App.draw_results(a: App, mut v: dom.View<Msg>, local: bool) {
+    if a.env.is_native() && a.phone.car.owner.len() > 0 { a.draw_phone(mut v, .Car) } else { v.skip() }
+    v.el("div", "purchase-results") { mut v =>
+        v.attr("id", "purchase-results")
+        if !local { let tab = "purchase-tab-${a.purchases.source.word()}"; v.attr("role", "tabpanel"); v.attr("aria-labelledby", tab) }
+        v.el("div", "purchase-settings-pane") { mut v => if !local { a.room(mut v, .StoreSettings) } }
+        v.el("div", "purchase-books-pane") { mut v =>
+            if a.library.error.len() > 0 { v.el("div", "empty-state error") { mut v => v.attr("role", "alert"); v.text(a.library.error) } } else { v.skip() }
+            if a.env.is_native() { a.draw_phone(mut v, .Notice) }
+            if local { if a.env.is_native() { a.draw_phone(mut v, .Welcome) }; a.draw_books(mut v) } else { a.room(mut v, .Store) }
+        }
+    }
+}
+
+priv fn App.draw_title(a: App, mut v: dom.View<Msg>) {
+    let admin = a.is_admin()
+    let local = a.purchases.source == Source.Local
+    v.el("div", "pane-title") { mut v =>
+        v.el("div", "") { mut v => v.words("h1", "", "OperaLibre") }
+        v.el("div", "pane-actions") { mut v =>
+            if admin { v.el("button", "icon-button upload-icon-button") { mut v => v.attr("aria-label", "Upload audiobook"); v.on("click", .Later(.Upload)); a.ahead(mut v, .Office); icon(mut v, icon_upload(), 16, true) } } else { v.skip() }
+            if a.feed.on { a.draw_feed(mut v) } else { v.skip() }
+            v.el("button", "icon-button refresh-icon-button") { mut v =>
+                v.attr("aria-label", if !local { "Refresh purchases" } else if admin { "Rescan library" } else { "Refresh library" })
+                let busy = !local && a.has(.Rooms) && a.stores_busy()
+                v.attr("aria-busy", yes_no(busy))
+                v.on("click", if local { .Library(.Refresh) } else { .Purchases(.Refresh) })
+                glyph(mut v, icon_refresh_ccw(), 16, "2", if busy { "spin-icon" } else { "" })
+            }
+            v.el("div", "user-menu-wrap") { mut v =>
+                v.el("button", "icon-button account-button") { mut v =>
+                    v.attrs("aria-label=Account menu|aria-haspopup=menu"); v.attr("aria-expanded", yes_no(a.menu.open))
+                    v.on("click", .Menu(.Toggle))
+                    v.el("span", "user-avatar") { mut v => if a.user.clone() is .Some(u) { let id = u.picture(); face(mut v, u, id) } }
+                }
+                if a.menu.open { a.panel(mut v, .Menu) }
+            }
+            v.el("button", "icon-button library-close") { mut v => v.attr("aria-label", "Close library"); v.on("click", .Shell(.CloseLibrary)); icon(mut v, icon_x(), 16, true) }
+        }
+    }
+}
+
+priv fn App.expand_button(a: App, mut v: dom.View<Msg>) {
+    if !a.can_expand() { return }
+    let wide = a.expanded()
+    let label = if wide { "Collapse shelf" } else { "Expand shelf" }
+    v.el("button", "shelf-expand-button") { mut v => v.attr("aria-label", label); v.attr("title", label); plain(mut v, .Shell(.Expand)); icon(mut v, if wide { icon_panel_right_open() } else { icon_panel_right_close() }, 16, true) }
+}
+
+fn App.draw_tools(a: App, mut v: dom.View<Msg>) {
+    let s = a.shelf
+    let local = a.purchases.source == Source.Local
+    let wide = a.expanded()
+    let broken = a.purchases.broken
+    let filters = local && a.library.books.len() > 0
+    let order = a.order_words()
+    v.el("div", "library-toolbar") { mut v =>
+        let demo = a.is_demo()
+        if demo && !a.can_expand() { v.skip() } else { v.el("div", if a.can_expand() && !wide { "source-toggle shelf-navigation with-expand-button" } else { "source-toggle shelf-navigation" }) { mut v =>
+            v.attrs("role=group|aria-label=Library navigation")
+            classed(mut v, "button", if local { "selected" } else { "" }) { mut v => v.attr("aria-pressed", yes_no(local)); plain(mut v, .Purchases(.Show(.Local))); icon(mut v, icon_library(), 16, true); v.text(" Library") }
+            if demo { v.skip() } else { classed(mut v, "button", if local { "" } else { "selected" }) { mut v =>
+                v.attr("aria-pressed", yes_no(!local)); plain(mut v, .Purchases(.GetBooks)); a.ahead(mut v, .Rooms); icon(mut v, icon_cloud(), 16, true); v.text(" Get books")
+                if broken > 0 { v.el("span", "source-health-badge") { mut v => v.attr("aria-label", "$broken Audible accounts need attention"); v.text("$broken") } }
+            } }
+            if wide { v.el("button", "") { mut v => plain(mut v, .Shell(.ToPlayer)); icon(mut v, icon_headphones(), 16, true); v.text(" Player") } } else { v.skip() }
+            if !wide { a.expand_button(mut v) }
+        } }
+        if !local { a.draw_stores(mut v) } else { v.skip() }
+        a.draw_search(mut v, filters)
+        // An iPhone has the picker of accounts and the count of what is listed among the tools.
+        let own = !local && a.is_ios()
+        if own { a.room(mut v, .Accounts) } else { v.skip() }
+        v.el("div", "library-controls") { mut v =>
+            v.el("label", "library-sort") { mut v =>
+                v.words("span", "", "Sort by")
+                v.el("select", "") { mut v =>
+                    v.attr("aria-label", "Sort library by")
+                    v.value(s.sort.word())
+                    v.on("change", .Shelf(.Sort))
+                    for x in SORTS { if x.fits(a.purchases.source) { v.el("option", "") { mut v => v.attr("value", x.word()); v.text(x.label()) } } }
+                }
+            }
+            v.el("button", "library-sort-direction") { mut v =>
+                v.attr("aria-label", "Reverse sort order (currently $order)"); v.attr("title", "Reverse sort order · $order"); v.attr("aria-pressed", yes_no(s.reversed))
+                plain(mut v, .Shelf(.Reverse))
+                icon(mut v, if s.reversed { icon_arrow_up() } else { icon_arrow_down() }, 16, true)
+            }
+            v.el("div", "view-toggle") { mut v =>
+                v.attr("role", "group"); v.attr("aria-label", if local { "View mode" } else { "Purchase view mode" })
+                let now = a.toggled_view()
+                for x in VIEWS {
+                    classed(mut v, "button", if x == now { "selected" } else { "" }) { mut v =>
+                        v.attr("aria-label", x.label()); v.attr("title", if x == ShelfView.Compact { "Compact view · more books per screen" } else { x.label() }); v.attr("aria-pressed", yes_no(x == now))
+                        plain(mut v, .Shelf(.View(x)))
+                        icon(mut v, match x { .List => icon_list(), .Compact => icon_rows3(), .Grid => icon_layout_grid() }, 14, true)
+                    }
+                }
+            }
+            if wide { a.expand_button(mut v) }
+        }
+        if filters {
+            if s.filters_open { a.panel(mut v, .Filters) } else { v.skip() }
+            v.el("div", "library-status-inline") { mut v => v.attrs("role=group|aria-label=Filter by reading progress"); a.status_buttons(mut v) }
+            if s.active() > 0 { a.panel(mut v, .Chips) } else { v.skip() }
+        } else { v.skip(); v.skip(); v.skip() }
+        if own { a.room(mut v, .Counted) } else if local || a.purchases.source == Source.Audible { a.draw_summary(mut v, order) }
+    }
+}
+
+priv fn App.draw_search(a: App, mut v: dom.View<Msg>, filters: bool) {
+    let s = a.shelf
+    v.el("div", "library-search-row") { mut v =>
+        v.el("div", "library-search") { mut v =>
+            icon(mut v, icon_search(), 14, true)
+            v.el("input", "") { mut v =>
+                v.attrs("type=search|aria-label=Search library")
+                v.attr("placeholder", match a.purchases.source { .Local => if a.is_ios() { "Search library" } else { "Search books, authors, tags…" }, _ => if a.is_ios() { "Search purchases" } else if a.purchases.source == Source.Libro { "Search Libro.fm purchases…" } else if a.purchases.source == Source.All { "Search all purchases…" } else { "Search Audible titles…" } })
+                v.value(s.query)
+                v.on("input", .Shelf(.Search))
+            }
+            if s.query.len() > 0 { v.el("button", "library-search-clear") { mut v => v.attr("aria-label", "Clear search"); plain(mut v, .Shelf(.ClearSearch(true))); icon(mut v, icon_x(), 14, true) } }
+        }
+        if filters {
+            let (all, status) = (s.active(), s.status != StatusFilter.All)
+            let others = all - if status { 1 } else { 0 }
+            v.el("button", "library-filter-toggle ${if s.filters_open { "open" } else { "" }} ${if others > 0 { "engaged" } else { "" }} ${if status { "status-engaged" } else { "" }}") { mut v =>
+                v.attr("aria-label", "Filters"); v.attr("aria-expanded", yes_no(s.filters_open)); v.attr("aria-controls", "library-filter-panel")
+                plain(mut v, .Shelf(.Filters))
+                icon(mut v, icon_sliders_horizontal(), 14, true)
+                v.words("span", "", "Filters")
+                if all > 0 { v.words("em", if status { "counts-status" } else { "" }, "$all") }
+                if status && others > 0 { v.words("em", "beside-status", "$others") }
+            }
+        }
+    }
+}
+
+priv fn App.status_buttons(a: App, mut v: dom.View<Msg>) {
+    for i in 0..STATUSES.len() {
+        let x = STATUSES[i]
+        let (on, n) = (x == a.shelf.status, a.shelf.status_counts[i])
+        classed(mut v, "button", if on { "selected" } else { "" }) { mut v =>
+            v.attr("aria-pressed", yes_no(on)); v.flag("disabled", n == 0 && !on)
+            plain(mut v, .Shelf(.Status(x)))
+            v.words("span", "", x.label())
+            v.words("em", "", "$n")
+        }
+    }
+}
+
+priv fn heading(mut v: dom.View<Msg>, title: str, chosen: u64) {
+    v.el("div", "shelf-facet-heading") { mut v => v.words("span", "shelf-facet-title", title); if chosen > 0 { v.words("span", "shelf-facet-count", "$chosen selected") } }
+}
+
+fn App.draw_filters(a: App, mut v: dom.View<Msg>) {
+    let s = a.shelf
+    v.el("section", "library-filters") { mut v =>
+        v.attrs("id=library-filter-panel|aria-label=Library filters")
+        v.on("keydown.stop=Escape", .Shelf(.CloseFilters))
+        v.el("div", "library-filters-heading") { mut v =>
+            v.words("strong", "", "Find your next listen")
+            v.el("button", "library-clear-filters") { mut v => plain(mut v, .Shelf(.CloseFilters)); v.text("Done") }
+        }
+        v.el("div", "library-filters-body") { mut v =>
+            v.el("div", "shelf-facet shelf-facet-status") { mut v =>
+                heading(mut v, "Progress", 0)
+                v.el("div", "shelf-status-row") { mut v => v.attrs("role=group|aria-label=Filter by reading progress"); a.status_buttons(mut v) }
+            }
+            v.el("div", "shelf-facet shelf-facet-availability") { mut v =>
+                heading(mut v, "Availability", 0)
+                v.el("div", "shelf-facet-chips") { mut v =>
+                    v.attrs("role=group|aria-label=Filter by availability")
+                    v.el("button", "facet-chip ${if s.device_only { "selected" } else { "" }}") { mut v =>
+                        v.attr("aria-pressed", yes_no(s.device_only)); v.flag("disabled", s.device_count == 0 && !s.device_only)
+                        plain(mut v, .Shelf(.DeviceOnly)); v.words("span", "facet-chip-label", "On device"); v.words("em", "", "${s.device_count}")
+                    }
+                    for i in 0..READINGS.len() {
+                        let x = READINGS[i]
+                        let (on, n) = (x == s.reading, s.reading_counts[i])
+                        v.el("button", "facet-chip ${if on { "selected" } else { "" }}") { mut v =>
+                            v.attr("aria-pressed", yes_no(on)); v.flag("disabled", n == 0 && !on)
+                            plain(mut v, .Shelf(.Reading(x)))
+                            icon(mut v, if x == rules.ReadingFilter.FollowAlong { icon_book_headphones() } else { icon_book_open() }, 13, true)
+                            v.words("span", "facet-chip-label", reading_label(x))
+                            v.words("em", "", "$n")
+                        }
+                    }
+                }
+            }
+            v.el("div", "shelf-facet-groups") { mut v =>
+                a.draw_facet(mut v, .Genres, s.genres, "Genres", "genres", "No genres on this shelf yet. Add them when you edit a book’s details.")
+                a.draw_facet(mut v, .Tags, s.tags, "Tags", "tags", "No tags on this shelf yet. Tag books to gather a wider world or reading order.")
+            }
+            v.words("p", "shelf-facet-hint", "Choose any in each group. Combine groups to narrow your shelf.")
+        }
+    }
+}
+
+/// How many choices show before the rest folds behind "more".
+const PREVIEW: u64 = 10
+
+priv fn App.draw_facet(_a: App, mut v: dom.View<Msg>, which: rules.FacetGroup, f: Facet, title: str, small: str, hint: str) {
+    v.el("div", "shelf-facet") { mut v =>
+        heading(mut v, title, f.chosen.len())
+        if f.options.len() > PREVIEW {
+            v.el("label", "shelf-facet-search") { mut v =>
+                icon(mut v, icon_search(), 13, true)
+                v.el("input", "") { mut v => v.attr("type", "search"); v.attr("aria-label", "Find $small"); v.attr("placeholder", "Find $small…"); v.value(f.query); v.on("input", .Shelf(.FacetSearch(which))) }
+            }
+        }
+        if f.options.len() == 0 { v.words("p", "shelf-facet-hint", hint); return }
+        let asked = rules.trim(f.query).to_owned()
+        let wanted = rules.lower(asked)
+        let (all, shown): (u64, u64) = (0, 0)
+        v.el("div", "shelf-facet-chips") { mut v =>
+            v.attr("role", "group"); v.attr("aria-label", "Filter by $small")
+            for i in 0..f.options.len() {
+                let o = f.options[i]
+                if wanted.len() > 0 && !rules.lower(o.label).contains(wanted) { continue }
+                all += 1
+                let on = f.chosen.contains(o.key)
+                // A chosen one stays in sight, so that it can be undone where it was set.
+                if !f.expanded && wanted.len() == 0 && all > PREVIEW && !on { continue }
+                shown += 1
+                v.one_of("button", "facet-chip ${if on { "selected" } else { "" }}", o.key) { mut v =>
+                    v.attr("aria-pressed", yes_no(on)); v.flag("disabled", o.count == 0 && !on)
+                    plain(mut v, .Shelf(.Facet(which, i.to_u32())))
+                    if on { glyph(mut v, icon_check(), 11, "2.5", "") }
+                    v.words("span", "facet-chip-label", o.label)
+                    v.words("em", "", "${o.count}")
+                }
+            }
+        }
+        if all == 0 { v.words("p", "shelf-facet-hint", "No $small match “$asked”.") }
+        if wanted.len() == 0 && (all > shown || f.expanded) {
+            v.el("button", "shelf-facet-more") { mut v => v.attr("aria-expanded", yes_no(f.expanded)); plain(mut v, .Shelf(.FacetMore(which))); v.text(if f.expanded { "Show fewer" } else { "${all - shown} more" }) }
+        }
+    }
+}
+
+priv fn chip(mut v: dom.View<Msg>, caption: str, low: str, label: str, status: bool, m: ShelfMsg) {
+    v.one_of("button", if status { "active-filter-chip status" } else { "active-filter-chip" }, "$low:$label") { mut v =>
+        v.attr("aria-label", "Remove $low filter $label")
+        plain(mut v, .Shelf(m))
+        v.words("span", "active-filter-caption", caption)
+        v.words("span", "active-filter-label", label)
+        glyph(mut v, icon_x(), 11, "2.5", "")
+    }
+}
+
+fn App.draw_chips(a: App, mut v: dom.View<Msg>) {
+    let s = a.shelf
+    let status = s.status != StatusFilter.All
+    v.el("div", if status && s.active() == 1 { "library-active-filters status-only" } else { "library-active-filters" }) { mut v =>
+        v.words("span", "library-active-filters-caption", "Filtering")
+        if status { chip(mut v, "Status", "status", s.status.label(), true, .Status(.All)) }
+        if s.device_only { chip(mut v, "Availability", "availability", "On device", false, .DeviceOnly) }
+        if s.reading != rules.ReadingFilter.All { chip(mut v, "Availability", "availability", reading_label(s.reading), false, .Reading(s.reading)) }
+        for i in 0..s.genres.chosen.len() { let l = s.genres.label_of(i); chip(mut v, "Genre", "genre", l, false, .Drop(.Genres, i.to_u32())) }
+        for i in 0..s.tags.chosen.len() { let l = s.tags.label_of(i); chip(mut v, "Tag", "tag", l, false, .Drop(.Tags, i.to_u32())) }
+        v.el("button", "library-clear-filters") { mut v => plain(mut v, .Shelf(.ClearFilters)); v.text("Clear all") }
+    }
+}
+
+priv fn App.draw_summary(a: App, mut v: dom.View<Msg>, order: str) {
+    let local = a.purchases.source == Source.Local
+    let folds = a.shelf.any_folded()
+    let (shown, all) = if local { (a.shelf.visible.len(), a.library.books.len()) } else { (a.purchases.listed, a.purchases.titles) }
+    let loading = if local { a.library.loading } else { a.purchases.listing }
+    let quiet = !a.shelf.searching() && !folds && !loading && shown == all
+    v.el("div", if quiet { "library-results-summary is-unfiltered" } else { "library-results-summary" }) { mut v =>
+        v.el("span", "") { mut v => v.attrs("role=status|aria-live=polite|aria-atomic=true"); v.text(if loading { "Loading books…" } else { "$shown of $all books" }) }
+        v.words("span", "", order)
+        if local && folds { v.el("button", "library-expand-all") { mut v => plain(mut v, .Shelf(.UnfoldAll)); icon(mut v, icon_chevrons_up_down(), 14, true); v.text("Expand all") } }
+    }
+}
+
+priv fn App.draw_books(a: App, mut v: dom.View<Msg>) {
+    let s = a.shelf
+    let l = a.library
+    if l.loading { v.words("div", "empty-state", "Loading library…") }
+    if !l.loading && l.error.len() == 0 && l.books.len() == 0 { if a.env.is_native() { a.draw_phone(mut v, .Bare) } else { v.el("div", "empty-state device-empty-state") { mut v => v.words("span", "", "No audiobooks found in the configured library folder.") } } }
+    if !l.loading && l.error.len() == 0 && l.books.len() > 0 && s.visible.len() == 0 {
+        v.el("div", "empty-state shelf-empty-state") { mut v =>
+            v.words("span", "", if s.searching() { "Nothing matches “${rules.trim(s.query)}”${if s.active() > 0 { " under these filters" } else { "" }}." } else { "No books match these filters." })
+            if s.active() > 0 { v.el("button", "library-clear-filters") { mut v => plain(mut v, .Shelf(.ClearFilters)); v.text("Clear filters") } } else { v.skip() }
+            if s.query.len() > 0 { v.el("button", "library-clear-filters") { mut v => plain(mut v, .Shelf(.ClearSearch(false))); v.text("Clear search") } }
+        }
+    }
+    // While searching, what is found leads; the books being listened to would push it out of sight.
+    if !l.loading && !s.searching() { a.draw_queue(mut v) }
+    a.draw_rows(mut v)
+}

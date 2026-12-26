@@ -1,0 +1,4 @@
+Package {
+    name: "m4b"
+    version: "0.1.0"
+}
