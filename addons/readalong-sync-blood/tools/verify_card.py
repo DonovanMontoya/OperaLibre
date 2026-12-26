@@ -33,9 +33,10 @@ def setup(d, setting="", fault=""):
     return env
 
 
-def run(d, *args, setting="", fault="", limit=100, cores=""):
-    """`cores`: only these processors. With two the recogniser has one thread, and takes one piece of the sound after the other."""
-    env = setup(d, setting, fault); t = time.time(); p = subprocess.run([*(["taskset", "-c", cores] if cores else []), rec, *map(str, args)], env=env, capture_output=True, text=True, timeout=limit); p.took = time.time() - t; return p
+def run(d, *args, setting="", fault="", limit=100, one=False):
+    """`one`: on two processors at most, where the recogniser has one thread and takes one piece of the sound after the other."""
+    few = ["taskset", "-c", ",".join(map(str, sorted(os.sched_getaffinity(0))[:2]))] if one else []
+    env = setup(d, setting, fault); t = time.time(); p = subprocess.run([*few, rec, *map(str, args)], env=env, capture_output=True, text=True, timeout=limit); p.took = time.time() - t; return p
 
 
 def hear(d, model=FAST, **more):
@@ -106,7 +107,7 @@ if "faults" in only:
     def failing(name, fault, why, rest=False):
         d = home(name); name_ = json.loads(run(d, "probe", FAST, "--provider=card", fault="card").stdout)["card"]
         (d / f"card-{FAST}.json").write_text(json.dumps({"program": PROGRAM, "card": name_, "ready": 0.1, "there": 0.1, "here": 99.0, "why": "", "at": time.time(), "begun": 0}))
-        p = hear(d, fault=fault, cores="0,1" if rest else ""); t = noted(d); same, a, b, late = apart(right, p.out) if p.out else (0, 1, 1, 9.0)
+        p = hear(d, fault=fault, one=rest); t = noted(d); same, a, b, late = apart(right, p.out) if p.out else (0, 1, 1, 9.0)
         return name, p.returncode == 0 and (p.out != right and same >= 0.97 * max(a, b) and late < 0.25 if rest else p.out == right) and t["card"] == "failed" and re.search(why, t["why"]), f"{p.took:.1f} s, noted: {t.get('why')}"
     PROGRAM = re.search(r'TRIAL: str = "([^"]+)"', (HERE / "recognizer/card_use.blood").read_text(encoding="utf-8"))[1]
     jobs = [(refused, "no card but the processor's", "none", "no card"), (refused, "a driver that crashes", "crash", "did not survive"), (refused, "a driver that never answers", "hang", "did not survive", 30),
