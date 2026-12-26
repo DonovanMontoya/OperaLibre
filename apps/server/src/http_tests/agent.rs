@@ -602,7 +602,7 @@ async fn achievements_and_series_follow_what_the_listener_finished() {
         .await;
     assert_eq!(marked.status, StatusCode::OK, "{}", marked.text());
 
-    let secret = create_agent(&server, &owner, &["library", "progress", "history"]).await;
+    let secret = create_agent(&server, &owner, &["library", "progress"]).await;
     let (failed, found) = call_agent_tool(
         &server,
         &secret,
@@ -624,8 +624,14 @@ async fn achievements_and_series_follow_what_the_listener_finished() {
     assert_eq!(series["finished"], 1);
     assert_eq!(series["next"]["title"], "Caliban's War");
 
-    let (failed, found) =
-        call_agent_tool(&server, &secret, "get_achievements", serde_json::json!({})).await;
+    let history_only = create_agent(&server, &owner, &["history"]).await;
+    let (failed, found) = call_agent_tool(
+        &server,
+        &history_only,
+        "get_achievements",
+        serde_json::json!({}),
+    )
+    .await;
     assert!(!failed, "{found}");
     let achievement = |id: &str| {
         found["achievements"]
@@ -660,6 +666,52 @@ async fn achievements_and_series_follow_what_the_listener_finished() {
     assert!(found["series"][0].get("finished").is_none());
     assert!(found["series"][0].get("next").is_none());
     assert!(found["series"][0]["books"][0].get("status").is_none());
+}
+
+#[tokio::test]
+async fn agent_achievements_count_every_second_but_only_consecutive_active_days() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let me = server.get("/api/auth/me", &owner).await.json();
+    let user_id = me["id"].as_str().unwrap();
+    let secret = create_agent(&server, &owner, &["history"]).await;
+    // Exactly 24 hours. The 30-second day breaks the streak but still
+    // contributes to the listening milestone, as does the isolated last day.
+    for (day, seconds) in [
+        ("2025-01-01", 3600.0),
+        ("2025-01-02", 30.0),
+        ("2025-01-03", 31.0),
+        ("2025-01-04", 31.0),
+        ("2025-01-11", 82708.0),
+    ] {
+        server
+            .state
+            .activity
+            .add_seconds(user_id, day, seconds)
+            .await
+            .unwrap();
+    }
+    for offset in [-720, 0, 840] {
+        let (failed, found) = call_agent_tool(
+            &server,
+            &secret,
+            "get_achievements",
+            serde_json::json!({"tzOffsetMinutes": offset}),
+        )
+        .await;
+        assert!(!failed, "{found}");
+        let achievement = |id: &str| {
+            found["achievements"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["id"] == id)
+                .unwrap()
+        };
+        assert_eq!(achievement("streak-7")["current"], 2.0);
+        assert_eq!(achievement("listening-24")["current"], 24.0);
+        assert_eq!(achievement("listening-24")["earned"], true);
+    }
 }
 
 #[tokio::test]
