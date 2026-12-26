@@ -832,13 +832,109 @@ pub(crate) async fn enrich_books_with_progress(
         .collect())
 }
 
-pub(crate) struct ProgressEnrichment {
+/// Audiobookshelf items need only the current reader's progress. Include
+/// linked editions so a finish outside the page can still carry over.
+/// The native catalogue also includes progress from other sharing readers.
+#[derive(Default)]
+pub(crate) struct ReaderProgress {
     user_id: String,
+    saved_progress: HashMap<String, Progress>,
+    finished_works: FinishedWorks,
+}
+
+impl ReaderProgress {
+    pub(crate) async fn load(
+        state: &AppState,
+        auth: &AuthUser,
+        books: &[&Book],
+    ) -> Result<Self, ApiError> {
+        Self::load_for(state, auth, &[], books.iter().map(|book| book.id.as_str())).await
+    }
+
+    async fn load_for<'a>(
+        state: &AppState,
+        auth: &AuthUser,
+        sharers: &[(String, String)],
+        book_ids: impl ExactSizeIterator<Item = &'a str> + Clone,
+    ) -> Result<Self, ApiError> {
+        if book_ids.len() == 0 {
+            return Ok(Self::default());
+        }
+        let user_ids: HashSet<String> = sharers
+            .iter()
+            .map(|(id, _)| id.clone())
+            .chain(std::iter::once(auth.id.clone()))
+            .collect();
+
+        // A lone edition can use the (user_id, book_id) key. Check every
+        // matching work, as FinishedWorks does, even if a restore linked a
+        // book to more than one work.
+        let mut single = None;
+        if book_ids.len() == 1
+            && let Some(id) = book_ids.clone().next()
+        {
+            let works = state.works.read().await;
+            let linked = works
+                .works
+                .iter()
+                .any(|work| work.book_ids.len() > 1 && work.book_ids.iter().any(|book| book == id));
+            if !linked {
+                single = Some((id, state.works.stamp()));
+            }
+        }
+        // Never hold the works lock across SQL. A link or restore during the
+        // narrow read can introduce a sibling, so retry once without a filter.
+        let (saved_progress, works) = loop {
+            let saved = state
+                .progress
+                .summaries_for_users(&user_ids, single.map(|(id, _)| id))
+                .await?;
+            let works = state.works.read().await;
+            if single.is_none_or(|(_, stamp)| state.works.stamp() == stamp) {
+                break (saved, works);
+            }
+            single = None;
+        };
+        let history = state.reading_history.read().await;
+        let finished_works = if saved_progress.is_empty() && history.completions.is_empty() {
+            FinishedWorks::default()
+        } else {
+            FinishedWorks::for_book_ids(
+                &works,
+                book_ids.collect(),
+                &saved_progress,
+                &history.completions,
+                &user_ids,
+            )
+        };
+        Ok(Self {
+            user_id: auth.id.clone(),
+            saved_progress,
+            finished_works,
+        })
+    }
+
+    pub(crate) fn for_book(&self, book: &Book) -> Option<BookProgress> {
+        progress_for_reader(
+            book,
+            &self.user_id,
+            &self.saved_progress,
+            &self.finished_works,
+        )
+    }
+
+    pub(crate) fn for_catalogue_book(&self, book: &Book) -> Result<Option<BookProgress>, ApiError> {
+        check_catalogue_book(book)?;
+        Ok(self.for_book(book))
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ProgressEnrichment {
+    reader: ReaderProgress,
     own_gains: HashMap<String, BookVolumeSetting>,
     analyses: HashMap<String, AudioAnalysis>,
     sharers: Vec<(String, String)>,
-    saved_progress: HashMap<String, Progress>,
-    finished_works: FinishedWorks,
     shared_ratings: SharedRatings,
 }
 impl ProgressEnrichment {
@@ -863,15 +959,7 @@ impl ProgressEnrichment {
         books: &[(&str, &str)],
     ) -> Result<Self, ApiError> {
         if books.is_empty() {
-            return Ok(Self {
-                user_id: auth.id.clone(),
-                own_gains: HashMap::new(),
-                analyses: HashMap::new(),
-                sharers: Vec::new(),
-                saved_progress: HashMap::new(),
-                finished_works: FinishedWorks::default(),
-                shared_ratings: SharedRatings::default(),
-            });
+            return Ok(Self::default());
         }
         let own_gains = if let [(book_id, _)] = books {
             HashMap::from([(
@@ -886,12 +974,13 @@ impl ProgressEnrichment {
             .current_for(books.iter().copied())
             .await;
         let sharers = progress_sharers(state, auth).await;
-        let user_ids: HashSet<String> = sharers
-            .iter()
-            .map(|(id, _)| id.clone())
-            .chain(std::iter::once(auth.id.clone()))
-            .collect();
-        let saved_progress = state.progress.summaries_for_users(&user_ids).await?;
+        let reader = ReaderProgress::load_for(
+            state,
+            auth,
+            &sharers,
+            books.iter().map(|(book_id, _)| *book_id),
+        )
+        .await?;
         let shared_ratings = if sharers.is_empty() {
             SharedRatings::default()
         } else {
@@ -899,41 +988,21 @@ impl ProgressEnrichment {
             let sharer_ids = sharers.iter().map(|(id, _)| id.clone()).collect();
             load_shared_ratings(state, sharer_ids, work_by_book).await?
         };
-        let works = state.works.read().await;
-        let history = state.reading_history.read().await;
-        let finished_works = if saved_progress.is_empty() && history.completions.is_empty() {
-            FinishedWorks::default()
-        } else {
-            FinishedWorks::for_book_ids(
-                &works,
-                books.iter().map(|(book_id, _)| *book_id).collect(),
-                &saved_progress,
-                &history.completions,
-                &user_ids,
-            )
-        };
         Ok(Self {
-            user_id: auth.id.clone(),
+            reader,
             own_gains,
             analyses,
             sharers,
-            saved_progress,
-            finished_works,
             shared_ratings,
         })
     }
     pub(crate) fn apply(&self, mut book: Book) -> Book {
-        book.progress = progress_for_reader(
-            &book,
-            &self.user_id,
-            &self.saved_progress,
-            &self.finished_works,
-        );
+        book.progress = self.reader.for_book(&book);
         book.shared_progress = collect_shared_progress(
             &book,
-            &self.saved_progress,
+            &self.reader.saved_progress,
             &self.sharers,
-            &self.finished_works,
+            &self.reader.finished_works,
             &self.shared_ratings,
         );
         let setting = self.own_gains.get(&book.id).copied().unwrap_or_default();
@@ -949,27 +1018,17 @@ impl ProgressEnrichment {
         book
     }
 
-    pub(crate) fn apply_catalogue(&self, book: &Book) -> Result<Book, ApiError> {
-        check_catalogue_book(book)?;
-        Ok(self.apply(book.clone()))
-    }
-
     /// Borrowing catalogue projection for `GET /api/books`: avoids cloning the
     /// book or double-serializing via `check_catalogue_book` (the spool bounds
     /// each serialized item directly), and drops per-track/raw metadata that
     /// is duplicated or unused in library listings.
     pub(crate) fn catalogue_view<'a>(&'a self, book: &'a Book) -> CatalogueBook<'a> {
-        let progress = progress_for_reader(
-            book,
-            &self.user_id,
-            &self.saved_progress,
-            &self.finished_works,
-        );
+        let progress = self.reader.for_book(book);
         let shared_progress = collect_shared_progress(
             book,
-            &self.saved_progress,
+            &self.reader.saved_progress,
             &self.sharers,
-            &self.finished_works,
+            &self.reader.finished_works,
             &self.shared_ratings,
         );
         let setting = self.own_gains.get(&book.id).copied().unwrap_or_default();
@@ -1582,15 +1641,7 @@ mod catalogue_preparation_tests {
 
     #[test]
     fn oversized_catalogue_preparation_rejects_before_cloning_nested_metadata() {
-        let enrichment = ProgressEnrichment {
-            user_id: "reader".into(),
-            own_gains: HashMap::new(),
-            analyses: HashMap::new(),
-            sharers: Vec::new(),
-            saved_progress: HashMap::new(),
-            finished_works: FinishedWorks::default(),
-            shared_ratings: SharedRatings::default(),
-        };
+        let reader = ReaderProgress::default();
         let track = Track {
             id: "track".into(),
             title: "Track".into(),
@@ -1635,7 +1686,7 @@ mod catalogue_preparation_tests {
             audio_fingerprint: String::new(),
         };
         let (result, allocated) =
-            crate::test_alloc::allocated_bytes(|| enrichment.apply_catalogue(&book));
+            crate::test_alloc::allocated_bytes(|| reader.for_catalogue_book(&book));
         assert!(
             allocated < 64 * 1024,
             "preparation allocated {allocated} bytes before rejecting an oversized book"
