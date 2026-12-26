@@ -33,7 +33,25 @@ The server asks with `--from`, `--to` and `--or-say-why`:
 It uses as many threads as `align`: half of the cores, 8 at most. With 16 the two books below were no faster and took twice the
 processor time. The answer is the same with any number.
 
-## Final test, 2026-12-25
+## Wholly new readers, 2026-12-25
+A last check after everything was done: 27 LibriVox readers who are in no other test here and not among those the sound table was learned
+from, one chapter each, 12.8 hours. Books and chapters were fixed before any result. The yardstick is this add-on's `align`.
+
+| | `sparse` |
+|---|---|
+| Refused | 0 of 27 |
+| Heard | 7.5% |
+| 95 of 100 words are within | 30 ms |
+| Off by more than 0.1 s | 1.1% |
+| Off by more than 0.5 s | 100 of 115,884 (0.09%) |
+| Off by more than 2 s | 30 |
+| With a passage missing from each text | 0.12% off by more than 0.5 s, 1 refused |
+| All 27, one after the other | 33 s, `align` 220 s (6.8x) |
+
+Three more were picked. Two were dropped before the test, as the recording was of another book or a children's version. The third, Gulliver
+told to children, had the text of the real book and was refused.
+
+## Final test of the limits, 2026-12-25
 The limits were chosen on other recordings. The code was then frozen and run once on these. The yardstick is this add-on's `align`, so its
 mistakes count as mistakes of `sparse`. These recordings had also been the final test of an earlier version, before the
 pronunciations came in, so they were not wholly new; nothing was chosen by them.
@@ -89,7 +107,7 @@ No chapter fell back and all were graded good. One of the 28 is too short for it
 hears overlapping windows with the larger speech model and checks doubtful ones again. Of 77,724 words of Looking Backward in both maps
 45 (0.06%) are more than 0.5 s apart, 2 more than 2 s; the middle difference is 70 ms.
 
-With known times (`make_known.py`): 6 ms in the middle, 0.8 to 0.9% of the words off by more than 0.1 s, 4 words by more than 0.5 s. These
+With known times (`make_known.py`): 6 ms in the middle, 0.8 to 0.9% of the words off by more than 0.1 s, 4 words by more than 0.5 s (`align`: 6 ms, 0.2%, none). These
 recordings were used to choose the limits.
 
 ## Weak spots
