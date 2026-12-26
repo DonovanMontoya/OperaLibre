@@ -312,13 +312,10 @@ jobs:
   playback:
     needs: changes
     if: needs.changes.outputs.playback == 'true'
-    name: Playback lifecycle (${{ matrix.shard }}/2)
+    # Keep four Playwright workers on one runner so they share both builds.
+    name: Playback lifecycle (browser)
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -352,18 +349,15 @@ jobs:
         run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
 
       - name: Test playback progress, queue, and reconnect
-        env:
-          # Tests per shard; the layout specs in the first take the longest.
-          PWTEST_SHARD_WEIGHTS: '20:31'
         run: |
           npx playwright install --with-deps --only-shell chromium
-          npm run test:lifecycle -w @operalibre/web -- --project=server --shard=${{ matrix.shard }}/2
+          npm run test:lifecycle -w @operalibre/web -- --project=server
 
       - name: Upload lifecycle output
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: operalibre-playback-lifecycle-output-${{ matrix.shard }}
+          name: operalibre-playback-lifecycle-output
           path: output/lifecycle
           retention-days: 7
           if-no-files-found: ignore
