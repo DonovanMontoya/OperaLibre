@@ -6,6 +6,12 @@
  */
 export const SHELF_FIRST_ROWS_PER_LEAF = 40;
 /**
+ * How many covers one page of the grid holds. A page has to end on a full row
+ * or the next one would start below a gap, and 36 does at one to four across.
+ * Neither the shelf beside the player nor a phone's is wide enough for more.
+ */
+export const SHELF_GRID_PAGE = 36;
+/**
  * Shelves shorter than this are drawn in one go. Staging costs a second pass
  * over the page, which only a long shelf earns back.
  */

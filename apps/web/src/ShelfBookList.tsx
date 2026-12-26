@@ -11,7 +11,7 @@ import { bookSortGroupCaption, shelfLetterIndex, type SortMode } from "./shelfSo
 import { bookProgressLabel, bookSubtitle, countLabel, durationFromTracks, formatDurationLabel } from "./formatting";
 import { CoverArt } from "./CoverArt";
 import type { OfflineReadiness } from "./offlineReadiness";
-import { SHELF_FIRST_ROWS_PER_LEAF, firstShelfRows, SHELF_STAGING_MIN_ROWS, shelfRowCount } from "./shelfStaging";
+import { SHELF_FIRST_ROWS_PER_LEAF, firstShelfRows, SHELF_GRID_PAGE, SHELF_STAGING_MIN_ROWS, shelfRowCount } from "./shelfStaging";
 
 /**
  * One column of the filter panel: a heading and a cloud of toggleable chips.
@@ -259,7 +259,7 @@ export const ShelfBookList = memo(function ShelfBookList({
   // restarted by every media clock tick while a book plays.
   const [whole, setWhole] = useState(shelfDrawn);
   const rowCount = useMemo(() => shelfRowCount(columns), [columns]);
-  const longFlatList = !native && !isGridView && columns.length === 1 && rowCount >= SHELF_STAGING_MIN_ROWS
+  const longFlatList = !native && columns.length === 1 && rowCount >= SHELF_STAGING_MIN_ROWS
     && columns[0].every((run) => run.label === null && run.items.length === 1)
     && typeof ResizeObserver !== "undefined";
   // The expanded shelf lays out individual books in a CSS grid even when
@@ -286,7 +286,9 @@ export const ShelfBookList = memo(function ShelfBookList({
   const staged = !windowed && !whole && rowCount >= SHELF_STAGING_MIN_ROWS;
   const shownColumns = useMemo(() => staged ? firstShelfRows(columns) : columns, [columns, staged]);
   useEffect(() => {
-    if (windowed || whole || rowCount === 0) return;
+    // Paged covers count as drawn, so widening or grouping them partway down
+    // does not shorten the shelf under the reader.
+    if ((windowed && !isGridView) || whole || rowCount === 0) return;
     shelfDrawn = true;
     if (!staged) {
       setWhole(true);
@@ -301,7 +303,7 @@ export const ShelfBookList = memo(function ShelfBookList({
       window.cancelAnimationFrame(frame);
       window.clearTimeout(timer);
     };
-  }, [rowCount, staged, whole, windowed]);
+  }, [isGridView, rowCount, staged, whole, windowed]);
   // A series or a tag's reading order is a sequence; the books left over
   // under "Standalone" or "Untagged", and every genre or status, are not.
   const isSequence = (book: Book) => sortMode === "series" ? !!book.metadata.series?.trim()
@@ -466,7 +468,7 @@ export const ShelfBookList = memo(function ShelfBookList({
           })}</div>}
         </section>
   );
-  const pageSize = SHELF_FIRST_ROWS_PER_LEAF;
+  const pageSize = isGridView ? SHELF_GRID_PAGE : SHELF_FIRST_ROWS_PER_LEAF;
   return (
     <div ref={list} className={`book-list ${viewMode === "grid" ? "is-grid" : viewMode === "compact" ? "is-list is-compact" : "is-list"} ${lettered ? "is-lettered" : ""}`}
       onKeyDown={longFlatList ? (event) => {

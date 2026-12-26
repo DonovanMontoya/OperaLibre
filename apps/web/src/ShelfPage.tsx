@@ -1,9 +1,13 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
+/** How far beyond the pane, in pixels, books are drawn. */
+const NEARBY = 1200;
+
 /**
  * Only the first page and pages near the viewport need their book buttons.
- * Keep the actual height of each page we leave. Until a page is visited,
- * estimate its height from the first page at the current text size.
+ * Until a page is visited, estimate its height from the first page at the
+ * current width and text size. A page we leave keeps its actual height, as a
+ * multiple of that estimate, so it follows when covers grow or shrink.
  */
 export function ShelfPage({ start, count, render }: {
   start: number;
@@ -13,14 +17,21 @@ export function ShelfPage({ start, count, render }: {
   const page = useRef<HTMLDivElement>(null);
   const [nearby, setNearby] = useState(false);
   const [focused, setFocused] = useState(false);
-  const [height, setHeight] = useState<number>();
+  const [heightInBooks, setHeightInBooks] = useState(count);
   const enterFrom = useRef<"start" | "end" | null>(null);
   const visible = start === 0 || nearby || focused;
 
   useLayoutEffect(() => {
     const element = page.current!;
+    const list = element.parentElement!;
+    const setBookHeight = (height: number) => list.style.setProperty("--shelf-page-row", `${height}px`);
     if (start === 0) {
       let frame = 0;
+      // Measuring lays out the whole shelf. With the last view's estimate it
+      // could be too short to hold the reader's scroll position, so the other
+      // pages stand tall until the real height is known.
+      setBookHeight(1000);
+      setBookHeight(element.getBoundingClientRect().height / count || 100);
       const size = new ResizeObserver(([entry]) => {
         const height = entry.contentRect.height;
         if (!height) return;
@@ -28,7 +39,7 @@ export function ShelfPage({ start, count, render }: {
         // the current resize delivery so WebKit can report the new height.
         cancelAnimationFrame(frame);
         frame = requestAnimationFrame(() => {
-          element.parentElement?.style.setProperty("--shelf-page-row", `${height / count}px`);
+          setBookHeight(height / count);
         });
       });
       size.observe(element);
@@ -37,13 +48,21 @@ export function ShelfPage({ start, count, render }: {
         cancelAnimationFrame(frame);
       };
     }
+    const pane = element.closest(".library-pane");
+    // The observer answers a frame late. A page that opens in view, because
+    // the view changed partway down the shelf, draws its books at once.
+    const view = pane?.getBoundingClientRect();
+    const place = element.getBoundingClientRect();
+    if (view && place.height > 0 && place.bottom > view.top - NEARBY && place.top < view.bottom + NEARBY) setNearby(true);
     const observer = new IntersectionObserver((entries) => {
       const entry = entries[entries.length - 1];
       if (!entry.isIntersecting && entry.boundingClientRect.height > 0 && element.querySelector(".book-row")) {
-        setHeight(entry.boundingClientRect.height);
+        const first = list.firstElementChild!;
+        const bookHeight = first.getBoundingClientRect().height / first.querySelectorAll(".book-row").length;
+        setHeightInBooks(entry.boundingClientRect.height / bookHeight);
       }
       setNearby(entry.isIntersecting);
-    }, { root: element.closest(".library-pane"), rootMargin: "1200px 0px" });
+    }, { root: pane, rootMargin: `${NEARBY}px 0px` });
     observer.observe(element);
     return () => observer.disconnect();
   }, [start, count]);
@@ -59,7 +78,7 @@ export function ShelfPage({ start, count, render }: {
 
   return (
     <div className="shelf-page" ref={page}
-      style={visible ? undefined : { height: height ?? `calc(${count} * var(--shelf-page-row, 100px))` }}
+      style={visible ? undefined : { height: `calc(${heightInBooks} * var(--shelf-page-row, 100px))` }}
       onFocus={(event) => {
         if (!visible) {
           const from = event.relatedTarget;
