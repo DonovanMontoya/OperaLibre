@@ -504,20 +504,15 @@ pub(crate) async fn get_progress(
     Path(book_id): Path<String>,
 ) -> Result<Response, ApiError> {
     require_book_access(&auth, &book_id)?;
-    let saved = state.progress.get(&auth.id, &book_id).await?;
-    let value = if let Some(saved) = saved.as_ref() {
-        let library = state.library.read().await;
-        let enriched = library
-            .books
-            .iter()
-            .find(|candidate| candidate.id == book_id)
-            .map(|book| enrich_progress(book, saved))
-            .unwrap_or_else(|| saved.clone());
-        serde_json::to_value(enriched)?
-    } else {
-        serde_json::Value::Null
-    };
-    Ok(Json(value).into_response())
+    let mut saved = state.progress.get(&auth.id, &book_id).await?;
+    // Only a checkpoint without a whole-book position needs the track offsets.
+    if let Some(progress) = &mut saved
+        && progress.book_position_seconds <= 0.0
+        && let Ok(book) = state.library.read().await.book(&book_id)
+    {
+        *progress = enrich_progress(book, progress);
+    }
+    Ok(Json(serde_json::to_value(saved)?).into_response())
 }
 
 pub(crate) async fn update_progress(
@@ -914,6 +909,29 @@ impl ReaderProgress {
         })
     }
 
+    // Ratings only appear alongside shared progress. A finish can come from
+    // another edition, and so can the rating, even if that edition is gone.
+    fn rating_sharer_ids(
+        &self,
+        sharers: &[(String, String)],
+        books: &[(&str, &str)],
+    ) -> HashSet<String> {
+        if self.saved_progress.is_empty() && self.finished_works.finished_at.is_empty() {
+            return HashSet::new();
+        }
+        let ids = sharers.iter().map(|(id, _)| id);
+        let [(book_id, _)] = books else {
+            // Avoid a second pass over every book for every listener.
+            return ids.cloned().collect();
+        };
+        ids.filter(|id| {
+            self.saved_progress.contains_key(&progress_key(id, book_id))
+                || self.finished_works.finished_at(id, book_id).is_some()
+        })
+        .cloned()
+        .collect()
+    }
+
     pub(crate) fn for_book(&self, book: &Book) -> Option<BookProgress> {
         progress_for_reader(
             book,
@@ -981,11 +999,11 @@ impl ProgressEnrichment {
             books.iter().map(|(book_id, _)| *book_id),
         )
         .await?;
-        let shared_ratings = if sharers.is_empty() {
+        let sharer_ids = reader.rating_sharer_ids(&sharers, books);
+        let shared_ratings = if sharer_ids.is_empty() {
             SharedRatings::default()
         } else {
             let work_by_book = state.works.read().await.book_to_work();
-            let sharer_ids = sharers.iter().map(|(id, _)| id.clone()).collect();
             load_shared_ratings(state, sharer_ids, work_by_book).await?
         };
         Ok(Self {
@@ -1638,6 +1656,26 @@ pub(crate) fn progress_write_is_unintentional_regression(
 #[cfg(test)]
 mod catalogue_preparation_tests {
     use super::*;
+
+    #[test]
+    fn shared_ratings_need_progress_but_a_finish_alone_counts() {
+        let mut reader = ReaderProgress::default();
+        let sharers = [("a".into(), "Ana".into()), ("b".into(), "Ben".into())];
+        let books = [("book", ""), ("other", "")];
+        assert!(reader.rating_sharer_ids(&sharers, &books).is_empty());
+
+        reader
+            .finished_works
+            .work_by_book
+            .insert("book".into(), "work".into());
+        reader.finished_works.record("a", "work", "1");
+        assert_eq!(
+            reader.rating_sharer_ids(&sharers, &books[..1]),
+            HashSet::from(["a".to_owned()])
+        );
+        assert!(reader.rating_sharer_ids(&sharers, &books[1..]).is_empty());
+        assert_eq!(reader.rating_sharer_ids(&sharers, &books).len(), 2);
+    }
 
     #[test]
     fn oversized_catalogue_preparation_rejects_before_cloning_nested_metadata() {
