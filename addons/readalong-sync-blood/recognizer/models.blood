@@ -99,17 +99,15 @@ pub fn ensure_model(id: str) -> (str, bool) needs { Host, std.sys.Env, std.sys.F
 }
 
 /// The file of a Whisper model, given as "tiny" or "base.en": beside the program, in the cache, or where echogarden put it. None
-/// when it is in none of these places.
+/// when it is in none of these places. One of another length is no model: a copy was broken off, or it is a folder.
 pub fn find_whisper(id: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Wrong } {
-    let known = false
-    for k in ["tiny", "tiny.en", "base", "base.en", "small", "small.en"] { if id == k { known = true } }
-    if !known { fail wrong("Unknown Whisper model: $id") }
+    let files = files_of("$WHISPER_ID$id")
+    if files.len() == 0 { fail wrong("Unknown Whisper model: $id") }
     let own = own_folder()
     let home = setting("HOME") ?? "/"
     let theirs = if std.os.macos() { "$home/Library/Application Support/echogarden" } else { "$home/.local/share/echogarden" }
     for p in ["$own/models/ggml-$id.bin", "$own/../models/ggml-$id.bin", "${cache_folder()}/ggml-$id.bin", "${cache_folder()}/$WHISPER_ID$id/ggml-$id.bin", "$theirs/packages/whisper.cpp-$id-20240405/ggml-$id.bin"] {
-        let s: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(p))
-        if s is .Some(_) { return .Some(p.clone()) }
+        if size_at(p) == .Some(files[0].1) { return .Some(p.clone()) }
     }
     .None
 }
