@@ -17,8 +17,15 @@ for (const inline of [false, true]) {
       const fixture: InspectionFixture = await import(fixturePath);
       const { findIllustrationGaps }: typeof import('../../src/readerIllustrationGaps') = await import(inspectionPath);
       const book = await fixture.createInspectionBook();
+      const reads = new Map<string, number>();
+      const read = book.readSectionHtml.bind(book);
+      book.readSectionHtml = async (section) => {
+        reads.set(section.href, (reads.get(section.href) ?? 0) + 1);
+        return read(section);
+      };
       try {
         const gaps = await findIllustrationGaps(book, fixture.map.fragments, fixture.chapters);
+        const mostReads = Math.max(...reads.values());
         let retained = 0;
         book.spine.each((section: Section) => { if (section.document) retained++; });
         const targets: string[] = [];
@@ -33,9 +40,10 @@ for (const inline of [false, true]) {
         await section.load(book.load.bind(book));
         const held = section.document;
         const again = await findIllustrationGaps(book, fixture.map.fragments, fixture.chapters);
-        return { retained, targets, gaps, again, preserved: held === section.document };
+        return { mostReads, retained, targets, gaps, again, preserved: held === section.document };
       } finally { book.destroy(); }
     });
+    expect(result.mostReads).toBe(1);
     expect(result.retained).toBe(0);
     if (inline) expect(result.targets).toEqual(['svg', 'svg', 'svg']);
     expect(result.again).toEqual(result.gaps);
@@ -54,12 +62,12 @@ test('an aborted illustration scan stops after its in-flight read without popula
     const { findIllustrationGaps }: typeof import('../../src/readerIllustrationGaps') = await import(inspectionPath);
     const book = await fixture.createInspectionBook();
     const controller = new AbortController();
-    const load = book.load.bind(book);
+    const read = book.readSectionHtml.bind(book);
     let reads = 0;
-    book.load = async (path) => {
+    book.readSectionHtml = async (section) => {
       reads++;
       controller.abort();
-      return load(path);
+      return read(section);
     };
     try {
       await findIllustrationGaps(book, fixture.map.fragments, fixture.chapters, controller.signal);

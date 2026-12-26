@@ -270,6 +270,11 @@ export class EpubBook {
     return parseMarkupDocument(text, resolved);
   }
 
+  /** Parses markup from readSectionHtml the way load() does. */
+  parseSectionHtml(section: EpubSection, html: string): Document {
+    return parseMarkupDocument(html, section.url);
+  }
+
   /** Wrap bitmap pages so they follow the usual asset substitution and content policy. */
   async readSectionHtml(section: EpubSection): Promise<string> {
     if (section.mediaType.startsWith("image/") && section.mediaType !== "image/svg+xml") {
