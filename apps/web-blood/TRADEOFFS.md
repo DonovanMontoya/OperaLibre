@@ -182,10 +182,12 @@ Measured 2026-12-24 with `speed_*.mjs`, one after another on a machine that othe
   starts at the beginning, and a place that came from the server keeps its revision, where React's next report is refused and
   the player jumps back. "Not finished" survives a restore.
 - **A finished book begun again is still open after a restart.** The list a device keeps can call it finished, and React then
-  forgets that it was open. Blood waits for the server's word. Until 2026-12-26 it depended on which list came first.
+  forgets that it was open. Blood waits for the server's word, also when the first request fails, and keeps the book open when
+  no word comes at all. Until 2026-12-26 it depended on which list came first.
 - On a phone, the shelf shows before old imports are searched for tags, and download folders are listed once, not several times
   for each book.
 - Folio and Orrery ask for no frames while nothing moves. React runs both with every frame of the screen, Folio until it is paused.
+  In React a body that leans on another keeps turning in its place, about two degrees a second; in Blood it stops with the rest.
 - The demo answers in the server's place from one file, so the rest of the app does not know of it.
 - The account menu keeps the line "AI assistants" once it has been shown. In React it comes a moment after the menu, each time, and
   a quick click meant for Administration can land on it. In Blood that can only happen the first time the menu opens.
@@ -207,8 +209,7 @@ Measured 2026-12-24 with `speed_*.mjs`, one after another on a machine that othe
 - Gifts were received from a made-up sender on this computer: no real phone, no relay, no two networks. Libro.fm on the phone
   was tried without a server only.
 - Dragging in Up Next was only tried with made-up touches.
-- No real Jellyfin server. A finished book that is played again stays "Finished" on the shelf until the next report; if the
-  app is closed within seconds and then opened without the server, it does not open with that book.
+- No real Jellyfin server. A finished book that is played again stays "Finished" on the shelf until the next report.
 - Fingers, screen readers, other keyboards and languages.
 - Real sound: the tests play generated files, and nobody has listened to the volume boost.
 - **No real phone.** Downloads, the phone's own player, its lock screen and CarPlay ran against made-up plugins. Listening at
