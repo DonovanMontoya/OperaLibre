@@ -21,7 +21,7 @@ struct BackgroundDownloadFile {
     let required: Bool
 }
 
-struct StoredBackgroundTask: Codable {
+struct StoredBackgroundTask: Codable, Equatable {
     let jobId: String
     var attemptId: String? = nil
     /// Dropped once the file is in place: the URL carries a media token, and a
@@ -39,7 +39,7 @@ struct StoredBackgroundTask: Codable {
     }
 }
 
-struct StoredBackgroundJob: Codable {
+struct StoredBackgroundJob: Codable, Equatable {
     var title: String
     var attemptId: String? = nil
     var byteBudget: BackgroundBookByteBudget? = nil
@@ -294,7 +294,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
         session.getAllTasks { tasks in
             var shouldRecover = false
             let jobTasks = tasks.filter { self.taskInfo($0)?.jobId == jobId }
-            guard let job = self.mutateJobs({ jobs -> StoredBackgroundJob? in
+            guard let job = self.withJobs({ jobs, writeBack -> StoredBackgroundJob? in
                 guard var job = jobs[jobId] else { return nil }
                 if job.files?.isEmpty != false {
                     let recoveredFiles = jobTasks.compactMap(self.taskInfo)
@@ -311,7 +311,10 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
                     }
                     shouldRecover = true
                 }
-                jobs[jobId] = job
+                // In-flight byte progress affects the response, but usually
+                // leaves the stored job unchanged. Avoid encoding every job.
+                writeBack = jobs[jobId] != job
+                if writeBack { jobs[jobId] = job }
                 return job
             }) else {
                 completion(.failure(DownloadError.jobNotFound))
@@ -741,11 +744,16 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     }
 
     func mutateJobs<T>(_ mutation: (inout [String: StoredBackgroundJob]) -> T) -> T {
+        withJobs { jobs, _ in mutation(&jobs) }
+    }
+
+    private func withJobs<T>(_ access: (inout [String: StoredBackgroundJob], inout Bool) -> T) -> T {
         lock.lock()
         defer { lock.unlock() }
         var jobs = StoredRecordMap<StoredBackgroundJob>(decoding: defaults.data(forKey: jobsKey))
-        let result = mutation(&jobs.records)
-        if let data = jobs.encoded() {
+        var writeBack = true
+        let result = access(&jobs.records, &writeBack)
+        if writeBack, let data = jobs.encoded() {
             defaults.set(data, forKey: jobsKey)
         }
         return result
