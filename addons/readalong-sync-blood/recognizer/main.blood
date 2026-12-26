@@ -184,16 +184,25 @@ priv fn stretch_asked(args: Vec<str>) -> Option<(f64, f64)> fails { Wrong } {
     .Some((from, to))
 }
 
+/// A number from an option. "nan" is none of the numbers between.
+pub fn amount(said: str, least: f64, most: f64, why: str) -> f64 fails { Wrong } {
+    let n = try { std.num.parse_f64(said)? } catch { _ => fail wrong(why) }
+    if !(n >= least && n <= most) { fail wrong(why) }
+    n
+}
+
 /// The way of `sparse.blood`: `sparse AUDIO TEXT OUT [--from=S --to=S] --share=PERCENT --window=SECONDS [--or-say-why|--no-fallback]
 /// [--fixed] [--trace]`, English only.
 priv fn sparse(named: Vec<str>, share: str, window: str, ask: bool, doubted: Doubted, tell: bool, part_of_file: Option<(f64, f64)>, m: Machine) needs { Host, Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random } fails { Wrong } {
     if named.len() != 3 { fail wrong(USAGE) }
-    let part = try { std.num.parse_f64(share)? } catch { _ => fail wrong("--share is a percentage.") }
-    let seconds = try { std.num.parse_f64(window)? } catch { _ => fail wrong("--window is in seconds.") }
+    let part = amount(share, 0.1f64, 100.0f64, "--share is a percentage, from 0.1 to 100.")?
+    let seconds = amount(window, 1.0f64, 30.0f64, "--window is in seconds, from 1 to 30.")?
     let text = try { std.sys.Fs.read_text(named[1])? } catch { _ => fail wrong("Could not read ${named[1]}.") }
     let script = read_script(text)
     if part_of_file is .Some((from, to)) { if doubted is .SayWhy && is_too_long(to - from, m) { turn_away(named[2], "memory")?; return } }
     let sound = if part_of_file is .Some((from, to)) { sound_between(named[0], from, to, named[2])? } else { sound_quickly(named[0])? }
+    // A stretch past the end of the file, or a file without sound.
+    if sound.len() < 1600 { turn_away(named[2], "nothing")?; return }
     let folder = need_model(FAST)?
     let encoder = map_file("$folder/encoder.int8.onnx")?
     defer { let _ = try encoder.close() }
