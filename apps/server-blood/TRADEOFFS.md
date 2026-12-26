@@ -36,7 +36,8 @@ One client on the same machine; differences under about 20% are noise.
 | The same, not in use (median of 12) | 1.7 s | 1.6 s | even; single runs vary from 0.7 to 3 s |
 | Program | 33 MB | 18 MB, 2 MB of it rustls | Blood |
 | What a container does before the server starts (`verify_container.py`) | 9.2 ms, a shell script | 1.8 ms | Blood |
-| The image, unpacked, nearly all of it Debian and ffmpeg | 826 MB (0.5.9) | 784 MB | Blood, slightly |
+| The image, unpacked, nearly all of it Debian and ffmpeg | 826 MB (0.5.9) | 790 MB | Blood, slightly |
+| From `docker run` to ready, empty folders (median of 10); started again | 0.39 s; 0.42 s | 0.49 s; 0.40 s | Rust, slightly, the first time only |
 | Threads woken a second, nobody there (`verify_idle.py`, one minute) | 0.7 | 6.9 | Rust |
 | The same, one listener | 9.6 | 17.8 | Rust |
 | Processor, nobody there; one listener | 0.02 %; 0.13 % | 0.03 %; 0.23 % | Rust, slightly |
@@ -166,6 +167,9 @@ gained an eighth. Leaving out rows that did not change would, but a restore shou
 - **A container's `PUID` and `PGID` have to be numbers,** as `docs/docker.md` says. The script takes the name of a user in the
   image as well. When the library is a link, Blood looks at the folder behind it before it gives that away; the script looks at
   the link and gives away the folder.
+- **The image is compiled on Ubuntu 24.04 and runs on Debian 13.** Blood 0.0.19 refuses Debian 13's C headers, because some of
+  them are links that lead out of their folder. rustls is compiled on Debian 12, whose C library is older than both.
+- **The web program is always built without `BLOOD_CPU`.** With `generic`, which the server needs, LLVM crashes on it.
 
 ## Where Rust is still better
 
@@ -241,6 +245,10 @@ gained an eighth. Leaving out rows that did not change would, but a restore shou
   a Blood build that changes the database. A power cut, a full disk and the real add-on package are untested. Network and archive failures are compared with Rust by status code only.
 - **The image** was tried on 64-bit Intel and AMD only, for minutes, on Linux. Its first program also runs on ARM, but an
   image for ARM has never been put together, and none was ever published.
+- **Checks that depend on luck.** Three were found on 2026-12-26 after they failed on GitHub with nothing wrong in the server: a
+  case for a finished book that was only finished when a random place was near the end, made-up faults that seldom closed an
+  import cycle, and a number that other programs on the computer change. Each now makes its case on purpose. There may be more:
+  a check is only as good as the cases it draws.
 - **Real clients.** The web app was used by hand once, early on. The Android app in Blood signs in, downloads a book and
   plays it with this server, in an emulator (`apps/android-blood`, `real.py`). No real phone, and no Audiobookshelf or
   OPDS app, has talked to it. Packet streams are only checked by script.
