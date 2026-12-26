@@ -4,6 +4,7 @@
 //   card    says that the processor's card is a real one  room=N  has no memory left from the Nth piece on
 //   lost=N  loses the card with the Nth order             late=N  is never done with the Nth order
 //   die=N   goes down with the Nth order                  skip=N  leaves out every Nth program without a word
+// Like NVIDIA's on a laptop whose desktop did not answer, it also never answers a program that shows it a desktop.
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <signal.h>
@@ -37,7 +38,7 @@ static void my_properties(void *card, uint32_t *p) { properties(card, p); if (fa
 
 void *vkGetInstanceProcAddr(void *instance, const char *name) {
     if (fault("crash")) crash();
-    if (fault("hang")) for (;;) pause();
+    if (fault("hang") || getenv("DISPLAY") || getenv("WAYLAND_DISPLAY")) for (;;) pause();
     if (!real) { void *l = dlopen(getenv("REAL_VULKAN"), RTLD_NOW); real = l ? (void *(*)(void *, const char *))dlsym(l, "vkGetInstanceProcAddr") : NULL; }
     void *f = real ? real(instance, name) : NULL;
 #define INSTEAD(call, theirs, mine) if (f && !strcmp(name, call)) { theirs = (Call)f; return (void *)mine; }

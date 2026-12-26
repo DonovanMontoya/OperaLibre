@@ -236,8 +236,9 @@ On Linux whoever runs the server needs access to `/dev/dri/renderD*` for cards f
 `render`: `sudo usermod -aG render USER`, and a new login. `plan --gpu` says so when a card is refused.
 
 What can go wrong with a driver, and what then happens (`tools/fake_vulkan.c` does each of these on purpose):
-- It crashes or hangs when it is opened: that was the other program. It gets 15 s to say it is there and 90 s in all. NVIDIA's does that when it
-  was updated and the machine not started anew since.
+- It crashes or hangs when it is opened: that was the other program. It gets 15 s to say it is there and 90 s in all.
+- It waits for the desktop: NVIDIA's asks it first when `DISPLAY` names one, and on a laptop whose desktop did not answer it never came back. Nothing is
+  shown here, so the program takes `DISPLAY` and `WAYLAND_DISPLAY` out of its environment before it opens Vulkan.
 - It runs out of memory, loses the device, or answers with what is no number, in the middle of a sound: the processor hears the piece that was lost and
   all after it, and the card is left alone for a day.
 - It takes the program down later: every use is noted before it begins and crossed off when it ends. After five without an end the card is left alone for a day.

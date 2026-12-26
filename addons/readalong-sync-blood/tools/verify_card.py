@@ -28,7 +28,7 @@ def home(name):
 
 
 def run(d, *args, setting="", fault="", limit=100):
-    env = {"HOME": str(d), "PATH": "/usr/bin", "OPERALIBRE_READALONG_MODELS": str(d), "OPERALIBRE_RECOGNIZER_CARD": setting}
+    env = {"HOME": str(d), "PATH": "/usr/bin", "OPERALIBRE_READALONG_MODELS": str(d), "OPERALIBRE_RECOGNIZER_CARD": setting, "DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0"}
     if fault: env |= {"LD_LIBRARY_PATH": str(tmp / "fake"), "FAULT": fault, "REAL_VULKAN": real}
     t = time.time(); p = subprocess.run([rec, *map(str, args)], env=env, capture_output=True, text=True, timeout=limit); p.took = time.time() - t; return p
 

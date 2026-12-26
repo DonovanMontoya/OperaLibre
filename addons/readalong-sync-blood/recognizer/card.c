@@ -166,6 +166,8 @@ static int load(void) {
     if (library) find = (void *(*)(VkInstance, const char *))(void *)GetProcAddress(library, "vkGetInstanceProcAddr");
 #else
     setenv("VK_LOADER_LAYERS_DISABLE", "~implicit~", 0);
+    // NVIDIA's library turns to the desktop where there is one, and waits for ever when that does not answer.
+    unsetenv("DISPLAY"); unsetenv("WAYLAND_DISPLAY");
     void *library = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
     if (library) find = (void *(*)(VkInstance, const char *))dlsym(library, "vkGetInstanceProcAddr");
 #endif
