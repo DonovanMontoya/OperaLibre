@@ -2,13 +2,14 @@
 namespace app
 
 
-struct Request { method: str, url: str, token: Option<str> = .None, body: Option<str> = .None, timeout: u64 = 30000, credentials: str = "include", etag: str = "", hold: str = "", range: str = "", keepalive: bool = false, strict: bool = false }
+struct Request { method: str, url: str, token: Option<str> = .None, body: Option<str> = .None, timeout: u64 = 30000, credentials: str = "include", etag: str = "", kept: str = "", hold: str = "", range: str = "", keepalive: bool = false, strict: bool = false }
 fn Request.write(r: Request) -> str {
     let o = rules.Out.new()
     o.open('{')
     o.field("method", r.method); o.field("url", r.url); o.field("credentials", r.credentials); o.field_number("timeout", r.timeout.to_f64())
     o.field_if("token", r.token); o.field_if("body", r.body)
     if r.etag.len() > 0 { o.field("etag", r.etag) }
+    if r.kept.len() > 0 { o.field("kept", r.kept) }
     if r.hold.len() > 0 { o.field("hold", r.hold) }
     if r.range.len() > 0 { o.field("range", r.range) }
     if r.keepalive { o.key("keepalive"); o.flag(true) }
@@ -26,15 +27,19 @@ fn App.ask_within(a: App, mut p: dom.Page<Msg>, method: str, path: str, body: Op
 }
 
 /// Asks for something that came before with this ETag, "" for none; 304 says it is still the same. `hold` names its bytes.
+/// The news and the purchases are large and seldom change, so an ETag from the last time the app was open will do as well.
 fn App.ask_again(a: App, mut p: dom.Page<Msg>, path: str, etag: str, hold: str, move then: Msg) -> u32 {
     if a.is_demo() {
         // The times of its sentences are a file that comes with the app, like the book itself.
         if path == "/api/books/$DEMO_ID/sync" { return p.ask("fetch", (Request { method: "GET", url: a.media_url("/demo/alice/alice.sync.json") }).write(), .Some(then)) }
     }
     if a.ask_inside(mut p, "GET", path, "", 30000, then) is .Some(id) { return id }
-    let r = Request { method: "GET", url: "${a.base()}$path", token: a.token(), etag: etag.clone(), hold: hold.clone(), credentials: a.cookies() }
+    let stays = (path == NEWS || path == CATALOG) && a.user_id().len() > 0
+    let r = Request { method: "GET", url: "${a.base()}$path", token: a.token(), etag: etag.clone(), kept: if stays { "${a.answers_kept()}${a.user_id()}:$path" } else { "" }, hold: hold.clone(), credentials: a.cookies() }
     p.ask("fetch", r.write(), .Some(then))
 }
+/// What this server answered is kept under names that begin so, for the next start.
+fn App.answers_kept(a: App) -> str { a.scoped("response:") }
 
 /// What no OperaLibre server is asked: the demo, the phone's own books or Jellyfin answers in its place.
 @inline(never)

@@ -45,7 +45,7 @@ async function run(name, { api = {}, store = {}, steps = [], width = 1200, heigh
   const leave = [...LATER, ...ignore]; for (const x of leave) left_out.add(String(x));
   const both = await Promise.all([react, blood].map(async dist => {
     const s = await serve(dist, { ...DEFAULTS, ...(typeof api === "function" ? api() : api) }), c = await browser.newContext({ viewport: { width, height }, acceptDownloads: true, reducedMotion: calm ? "reduce" : "no-preference", ...(zone && { timezoneId: zone }) }), p = await c.newPage(), wrong = [];
-    p.on("pageerror", e => wrong.push(String(e))); p.setDefaultTimeout(4000); const clean = x => x.replaceAll(s.url, "ORIGIN").replaceAll(new URL(s.url).port, "PORT").replace(/operalibre-[0-9a-f]{8}/g, "operalibre-KEY");
+    p.on("pageerror", e => wrong.push(String(e))); p.setDefaultTimeout(4000); const clean = x => x.replaceAll(s.url, "ORIGIN").replace(RegExp(`(?<!\\w)${new URL(s.url).port}(?!\\w)`, "g"), "PORT").replace(/operalibre-[0-9a-f]{8}/g, "operalibre-KEY");
     await p.addInitScript(({ now, platform, noGl, tones }) => {
       if (now) { const Real = Date, at = Real.parse(now); globalThis.Date = class extends Real { constructor(...x) { if (x.length) super(...x); else super(at); } static now() { return at; } }; }
       if (platform) {

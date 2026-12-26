@@ -195,6 +195,7 @@ Measured 2026-12-24 with `speed_*.mjs`, one after another on a machine that othe
 - Clips of the first book are not fetched before somebody looks at it.
 - Signing out stops an upload that is under way. Closing an Audible sign-in cancels it once, not twice.
 - Pictures that fail are tried again as in React, but only their own rows are drawn again.
+- When the browser's store never answers, the shelf comes from the server at once. React still shows "Loading library…" after ten seconds.
 
 ## Not tested well
 
@@ -215,6 +216,5 @@ Measured 2026-12-24 with `speed_*.mjs`, one after another on a machine that othe
 
 ## Not ported
 
-- React keeps the news and the list of Audible purchases for the next start of the app; here they are fetched anew.
-- React and this app were compared by what the tests do and by going through its source file by file. Something small may
-  have been missed.
+Nothing is known to be missing. React and this app were compared by what the tests do and by going through its source file by
+file, so something small may have been overlooked.

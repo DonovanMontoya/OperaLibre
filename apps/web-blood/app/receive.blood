@@ -214,7 +214,7 @@ priv fn Present.accepts(mut x: Present, mut a: App, mut p: dom.Page<Msg>) {
     x.unfinished = g.gift.clone()
     let begun = rules.gifts_begun(a.stored(STAGED) ?? "{}")
     begun = [y.clone() for y in begun if y.0 != g.gift]
-    begun.push((g.gift.clone(), .Some(a.now)))
+    begun.push((g.gift.clone(), rules.Json.Number(a.now)))
     x.keep_begun(mut a, mut p, begun)
     let fits = { rules.gift_fits(g.gift, g.assets, g.words)?; true } catch { _ => false }
     if !fits { x.fails(mut a, mut p, .Unsupported); return }
@@ -595,18 +595,18 @@ priv fn Present.shelved(mut x: Present, mut a: App, mut p: dom.Page<Msg>) {
 
 // Files of gifts that never came to an end do not stay on the phone for good.
 
-priv fn Present.keep_begun(x: Present, mut a: App, mut p: dom.Page<Msg>, l: Vec<(str, Option<f64>)>) {
+priv fn Present.keep_begun(x: Present, mut a: App, mut p: dom.Page<Msg>, l: Vec<(str, rules.Json)>) {
     let _ = x
     if l.len() == 0 { a.forget(mut p, STAGED); return }
     let o = rules.Out.new()
-    o.open('{'); for y in l { o.key(y.0); if y.1 is .Some(n) { o.number(n) } else { o.null() } }; o.close('}')
+    o.open('{'); for y in l { o.key(y.0); y.1.write(mut o) }; o.close('}')
     a.keep(mut p, STAGED, o.done())
 }
 priv fn Present.forget_begun(x: Present, mut a: App, mut p: dom.Page<Msg>, gift: str) { let l = rules.gifts_begun(a.stored(STAGED) ?? "{}"); x.keep_begun(mut a, mut p, [y.clone() for y in l if y.0 != gift]) }
 priv fn Present.is_unpacking(x: Present, a: App, gift: str) -> bool { let _ = x; if a.stored(UNPACKING) is .Some(s) { rules.raw_field(s, "giftId") == quoted(gift) } else { false } }
 priv fn Present.clean(mut x: Present, mut a: App, mut p: dom.Page<Msg>, gift: str) { if x.is_unpacking(a, gift) || !rules.is_gift_id(gift) { return }; x.sweeping.push(gift.clone()); native_gift(mut p, "cleanupArchive", "{\"giftId\":${quoted(gift)}}", .Swept) }
 priv fn Present.swept(mut x: Present, mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) { if x.sweeping.len() == 0 { return }; let g = x.sweeping[0].clone(); let _ = x.sweeping.try_remove(0); if h.status == 1 { x.forget_begun(mut a, mut p, g) }; x.leaves(mut p) }
-priv fn Present.sweep(mut x: Present, mut a: App, mut p: dom.Page<Msg>) { for y in rules.gifts_begun(a.stored(STAGED) ?? "{}") { let old = if y.1 is .Some(at) { a.now - at >= KEPT_FOR } else { true }; if old { x.clean(mut a, mut p, y.0.clone()) } } }
+priv fn Present.sweep(mut x: Present, mut a: App, mut p: dom.Page<Msg>) { for y in rules.gifts_begun(a.stored(STAGED) ?? "{}") { let old = if y.1.amount() is .Some(at) { a.now - at >= KEPT_FOR } else { true }; if old { x.clean(mut a, mut p, y.0.clone()) } } }
 
 /// The map of a book that was a gift, for the reader. It is looked at anew each time, since files can change.
 priv fn Present.read_map(mut x: Present, mut a: App, mut p: dom.Page<Msg>) {

@@ -103,26 +103,38 @@ export async function open(bytes, root) {
     const t = (await base).transaction("data", how), r = act(t.objectStore("data")); return new Promise((good, bad) => { t.oncomplete = () => good(r.result); t.onerror = t.onabort = () => bad(t.error); });
   };
   const until = (id, end) => { running.set(id, end); return () => running.delete(id); };
+  // Answers that outlive the page, as `{ etag, value }` like the React app has them. `marks` is the ETag of each record as far
+  // as this page knows, null for none. A slow store holds a request up for a second at most.
+  let cleared = 0; const marks = {}, KEPT = 4 << 20, recall = async key => {
+    const r = await Promise.race([db("readonly", s => s.get(key)).then(x => x ?? null, () => undefined), new Promise(go => setTimeout(go, 1000))]), etag = typeof r?.etag === "string" && r.value !== undefined ? r.etag.trim() : "";
+    if (r !== undefined) marks[key] = etag || null; return etag ? { etag, value: r.value } : undefined;
+  }, retain = async (key, etag, bytes) => {
+    if (etag && etag === marks[key]) return; const text = etag ? new TextDecoder().decode(bytes) : "";
+    try { if (etag && text.length <= KEPT) { const value = JSON.parse(text); await db("readwrite", s => s.put({ etag, value }, key)); marks[key] = etag; } else if (marks[key] !== null) { await db("readwrite", s => s.delete(key)); marks[key] = null; } } catch { delete marks[key]; }
+  };
   const asks = {
     // `hold` keeps the answer's bytes at hand under that name, for `put`. `parts` makes a form of texts and chosen files and
     // `file` sends one as it is; the browser reads them while sending. A good answer to `keep` stays here as a file, one to
     // `stream` is not read yet: `tag` then says what it is. With `idle` the time counts from the last piece that came.
     // `keepalive` lets it outlive the page, and with `range` only the status is of interest. A `strict` one
-    // goes nowhere else: its answer comes from where it was sent.
-    async fetch({ method, url, token, body, parts, file, timeout, credentials, etag, hold, keep, stream, idle, keepalive, range, strict, cached, auth }, answer, id) {
+    // goes nowhere else: its answer comes from where it was sent. `kept` names the record that has the last good answer for
+    // the next start: without an `etag` that one's is sent, and when nothing changed since, it is the answer.
+    async fetch({ method, url, token, body, parts, file, timeout, credentials, etag, kept, hold, keep, stream, idle, keepalive, range, strict, cached, auth }, answer, id) {
       let ended = false, late; const stop = new AbortController(), over = until(id, () => { ended = true; stop.abort(); }), wait_on = () => { clearTimeout(late); late = setTimeout(() => stop.abort(new DOMException("signal timed out", "TimeoutError")), timeout); };
       const say = (...x) => { if (!ended) { over(); answer(...x); } }; wait_on();
       try {
         let send = body ?? undefined; if (file) send = files[file][0];
         if (parts) { send = new FormData(); for (const x of parts) { const f = x.file && files[x.file][x.at]; f ? send.append(x.name, f, f.name) : send.append(x.name, x.text); } }
+        const before = cleared, had = kept && !etag ? await recall(kept) : undefined; etag ||= had?.etag;
         const r = await fetch(url, { method, body: send, cache: cached ? "default" : "no-store", credentials, signal: stop.signal, keepalive, redirect: strict ? "error" : "follow", headers: { ...(range && { Range: range }), ...((auth || token) && { Authorization: auth ?? `Bearer ${token}` }), ...((body != null || file) && { "Content-Type": "application/json" }), ...(etag && { "If-None-Match": etag }) } });
         if (range) { r.body?.cancel().catch(() => 0); return say(r.status, ""); }
         const h = x => r.headers.get(x), wait = h("Retry-After");
         if (stream && r.ok && r.body) { files[stream] = r; return say(r.status, "", JSON.stringify({ type: h("Content-Type") ?? "", size: h("Content-Encoding") ? 0 : Number(h("Content-Length")) })); }
         const read = idle && r.body ? new Response(r.body.pipeThrough(new TransformStream({ transform(x, to) { wait_on(); to.enqueue(x); } })), { headers: r.headers }) : r;
         if (keep && r.ok) { files[keep] = [await read.blob()]; return say(r.status, "", h("Content-Disposition") ?? ""); }
-        const b = new Uint8Array(await read.arrayBuffer()); if (hold && r.ok) held_bytes[hold] = b;
-        say(r.status, b, h("ETag") ?? "", wait === null ? -1 : Number(wait.trim()));
+        if (had && r.status === 304) return say(200, JSON.stringify(had.value), had.etag);
+        const b = new Uint8Array(await read.arrayBuffer()); if (hold && r.ok) held_bytes[hold] = b; const stays = kept && r.status === 200 && !ended && before === cleared;
+        say(r.status, b, h("ETag") ?? "", wait === null ? -1 : Number(wait.trim())); if (stays) retain(kept, (h("ETag") ?? "").trim(), b);
       } catch (x) { say(0, x.message); } finally { clearTimeout(late); }
     },
     // Files by the name they are held under: a picture's address, saving one where downloads go, and letting go.
@@ -177,6 +189,7 @@ export async function open(bytes, root) {
     async records({ from }, answer) { try { const all = []; for (const k of from) all.push(...await db("readonly", s => s.getAll(IDBKeyRange.bound(k, k.slice(0, -1) + ";", false, true)))); answer(1, JSON.stringify(all)); } catch { answer(0, "[]"); } },
     async note({ key, value }) { try { await db("readwrite", s => s.put(value, key)); } catch (x) { console.warn("Could not cache listening progress", x); } },
     async drop({ key }) { try { await db("readwrite", s => s.delete(key)); } catch { /* it stays */ } },
+    async clear({ from }) { cleared++; for (const k in marks) if (k.startsWith(from)) delete marks[k]; try { await db("readwrite", s => s.delete(IDBKeyRange.bound(from, from.slice(0, -1) + ";", false, true))); } catch { /* they stay */ } },
     async put({ key, hold, etag, at }, answer) { const bytes = held_bytes[hold]; delete held_bytes[hold]; try { if (!bytes) throw 0; await db("readwrite", s => s.put({ cachedAt: at, etag, bytes: bytes.buffer }, key)); answer(1, ""); } catch { answer(0, ""); } },
     // The place of each text in the order people of this language expect; equal ones share theirs.
     rank({ texts, ...how }, answer) {

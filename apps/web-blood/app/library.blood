@@ -212,7 +212,7 @@ priv fn App.ask_catalog(mut a: App, mut p: dom.Page<Msg>) {
     for b in a.library.books { if rules.trim(b.description ?? "").len() == 0 { bare = true; break } }
     if !bare { return }
     p.stop(a.library.asking_catalog)
-    a.library.asking_catalog = a.ask_again(mut p, "/api/libation/books", "", "", .Library(.Catalog))
+    a.library.asking_catalog = a.ask_again(mut p, CATALOG, "", "", .Library(.Catalog))
 }
 
 /// Up Next only has what can be played, so it follows.

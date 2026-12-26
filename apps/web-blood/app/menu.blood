@@ -102,7 +102,7 @@ fn App.at_menu(mut a: App, mut p: dom.Page<Msg>, m: MenuMsg, h: dom.Heard) {
         .Open(l) => { a.close_menu(mut p); handle(mut a, mut p, .Later(l), h) }
         .Leave => { a.close_menu(mut p); if a.is_local() { a.leave_own(mut p); return }; if a.env.is_native() { a.persist(mut p, .Closing) }; a.ask(mut p, "POST", "/api/auth/logout", .None, .Menu(.Left)) }
         // Whatever the server said, the account is gone from here.
-        .Left => { let demo = a.is_demo(); if a.env.is_native() { let k = a.scoped(CACHED_USER); a.forget(mut p, k); a.keep(mut p, CREDENTIALS, "{}") }; a.shell.selected = .None; a.signed_out(mut p); if demo { a.forget(mut p, DEMO_MODE); a.go(.Server) } }
+        .Left => { let demo = a.is_demo(); let _ = p.ask("clear", "{\"from\":${quoted(a.answers_kept())}}", .None); if a.env.is_native() { let k = a.scoped(CACHED_USER); a.forget(mut p, k); a.keep(mut p, CREDENTIALS, "{}") }; a.shell.selected = .None; a.signed_out(mut p); if demo { a.forget(mut p, DEMO_MODE); a.go(.Server) } }
     }
 }
 
