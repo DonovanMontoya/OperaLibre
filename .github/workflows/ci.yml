@@ -109,7 +109,7 @@ jobs:
         env:
           OPERALIBRE_GIFT_ALIGNMENT_ARCHIVE_FIXTURE: ${{ runner.temp }}/gift-alignment.zip.json
         run: |
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps --only-shell chromium
           node script/test_book_gifts.mjs --local-reader-only
 
       - name: Upload actual gift reader fixture screenshots
@@ -248,7 +248,7 @@ jobs:
 
       - name: Test experimental gift browser integration
         run: |
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps --only-shell chromium
           npm run test:broker:browser
           npm run test:book-gifts
 
@@ -266,7 +266,7 @@ jobs:
 
   web-lifecycle:
     needs: changes
-    if: needs.changes.outputs.web == 'true'
+    if: needs.changes.outputs.web_lifecycle == 'true'
     name: Web browser lifecycle (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     strategy:
@@ -294,7 +294,7 @@ jobs:
           # weights only unbalance the shards; every test still runs once.
           PWTEST_SHARD_WEIGHTS: '74:47:107:103'
         run: |
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps --only-shell chromium
           npm run test:lifecycle -w @operalibre/web -- --project=browser --shard=${{ matrix.shard }}/4
 
       - name: Upload cover editor screenshot
@@ -362,7 +362,7 @@ jobs:
           # Tests per shard; the layout specs in the first take the longest.
           PWTEST_SHARD_WEIGHTS: '20:31'
         run: |
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps --only-shell chromium
           npm run test:lifecycle -w @operalibre/web -- --project=server --shard=${{ matrix.shard }}/2
 
       - name: Upload lifecycle output
@@ -455,10 +455,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build
+      - name: Build macOS host
+        if: needs.changes.outputs.mac_host == 'true'
         run: swift build
 
       - name: Test macOS release signatures and frontend rollback
+        if: needs.changes.outputs.mac_host == 'true'
         run: swift test
 
       - name: Test iOS export compliance declaration
@@ -582,6 +584,8 @@ jobs:
           repository: TortugaPower/BookPlayer
           ref: 154895b90b5b3612b77972923bd1d22fde49fffa
           path: .bookplayer-contract
+          sparse-checkout: /BookPlayer/AudiobookShelf/
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - name: Test BookPlayer Foundation URLs and response decoding over HTTP
@@ -627,7 +631,7 @@ jobs:
           results = json.loads(os.environ['RESULTS'])
           assert results['changes']['result'] == 'success', 'Change selection failed'
           for name, job in results.items():
-              output_key = 'web' if name == 'web-lifecycle' else name.replace('-', '_')
+              output_key = name.replace('-', '_')
               selected = results['changes']['outputs'].get(output_key) == 'true'
               allowed = ('success',) if selected or name == 'changes' else ('success', 'skipped')
               assert job['result'] in allowed, f'{name}: {job["result"]}'

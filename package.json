@@ -26,6 +26,7 @@
     "test:perf:ios": "node script/performance/run.mjs ios",
     "test:perf:all": "node script/performance/run.mjs all",
     "perf:compare": "node script/performance/compare.mjs",
+    "test:lifecycle:browser": "npm run chapters:build -w @operalibre/web && npm run test:lifecycle -w @operalibre/web -- --project=browser",
     "test:lifecycle": "cargo build --locked --manifest-path apps/server/Cargo.toml && npm run build -w @operalibre/web && npm run test:lifecycle -w @operalibre/web",
     "test:follow": "python3 -m unittest discover -s script/follow-along -p \"test_*.py\" && cargo test --locked --manifest-path apps/server/Cargo.toml sync::tests::windowed && npm run test:follow -w @operalibre/web",
     "test:follow:corpus": "python3 script/follow-along/corpus.py",
