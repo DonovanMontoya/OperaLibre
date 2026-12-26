@@ -30,6 +30,16 @@ TypeScript, Playwright).
 | `site build`, `site serve` | `com-operalibre-site/scripts/build.mjs`, `serve.mjs` |
 | `site map`, `site library` | `com-operalibre-site/demo-source/create-map.py`, `screenshot-library.sh` |
 
+## What stays as it is
+
+- `Dockerfile`, `compose.yaml` and the workflows: Docker and GitHub read those. `apps/server-blood` has a `Dockerfile` of its own.
+- `release/start.sh` and `start.cmd`, 11 and 14 lines that a person double-clicks and may want to read.
+- `apps/web/lint/`: rules for TypeScript and React code. `blood check` and `blood lint` look after the Blood code.
+- The stylesheets, fonts and pictures of `apps/web`, which the web app in Blood uses unchanged, and the pages in `docs/`.
+- The originals' own tests. The Blood code has unit tests in Blood, and comparisons in Python and JavaScript that ask both
+  versions from outside, so that no fault of Blood's own hides itself.
+- What `TRADEOFFS.md` names: `app.js` and `capture-desktop.mjs` of the website, and `script/ci/link_blood.py`.
+
 ## Checking it
 
 `probe` asks single rules, for the tests. Every comparison runs the original and the Blood version on the same input:
