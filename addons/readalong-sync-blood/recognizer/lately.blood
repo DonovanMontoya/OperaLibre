@@ -7,9 +7,10 @@ namespace recognizer
 priv const TENTH: u64 = 1600
 /// Sounds remembered at a time. A window may be followed by two of its halves and the window after it.
 priv const HELD: u64 = 6
-/// Files that are looked into at most, when several programs left some, and how long one may be.
+/// Files that are looked into at most, when several programs left some, and how long they may be together. A window leaves
+/// 60 KB, an hour of speech in one piece about a megabyte.
 priv const MOST_LOOKED: u64 = 24
-priv const LARGEST: u64 = 33554432
+priv const MOST_READ: u64 = 8388608
 priv const MARK: str = ".heard-"
 /// Changes with whatever makes the same sound give other words.
 priv const EDITION: str = "$FAST 1"
@@ -66,15 +67,20 @@ pub fn Shelf.remember(mut s: Shelf, audio: str, output: str, sound: [f32], piece
     while s.files.len() > HELD { if s.files.try_remove(0) is .Some(old) { let _ = try std.sys.Fs.remove(old) } }
 }
 
-/// The words of `sound`, when all of it was heard a moment ago, and `.None` otherwise.
-pub fn heard_lately(audio: str, sound: [f32], piece_seconds: u64) -> Option<Vec<Word>> needs { std.sys.Fs } {
+/// The words of `sound`, when all of it was heard a moment ago, and `.None` otherwise. Only where the answer goes to the
+/// same folder, as in `remember`: a server gives a whole track from the library itself, and what lies there is not ours.
+pub fn heard_lately(audio: str, output: str, sound: [f32], piece_seconds: u64) -> Option<Vec<Word>> needs { std.sys.Fs } {
     let folder = std.path.parent(audio) ?? "."
+    if (std.path.parent(output) ?? ".") != folder { return .None }
     let old: Vec<Lately> = []
     let looked: u64 = 0
+    let left = MOST_READ
     for e in std.sys.Fs.list(folder) ?? [] {
         if !e.name.starts_with(MARK) || e.name.ends_with(".part") || looked == MOST_LOOKED { continue }
-        // Ours are ordinary files, also where a link has the name, and have a few megabytes for hours of speech.
-        if (size_at("$folder/${e.name}") ?? LARGEST + 1) > LARGEST { continue }
+        // Ours are ordinary files, also where a link has the name.
+        let size = size_at("$folder/${e.name}") ?? MOST_READ + 1
+        if size > left { continue }
+        left = left - size
         looked = looked + 1
         let h: Option<Lately> = try { .Some(std.json.decode<Lately>(std.sys.Fs.read_text("$folder/${e.name}")?)?) } catch { _ => .None }
         if h is .Some(x) { if x.edition == EDITION && x.piece_seconds == piece_seconds && x.samples >= sound.len() && x.tenths.len() == x.samples / TENTH * 16 { old.push(x.clone()) } }
