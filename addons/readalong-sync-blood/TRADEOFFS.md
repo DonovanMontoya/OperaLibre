@@ -134,7 +134,7 @@ are unsure, at worst 43 of 66 words the same in French; over 18 runs both find 3
 
 ## Where the reference is still better
 
-- It can use a graphics card.
+- With an NVIDIA card on Linux it runs the larger model at full precision. Here the card works with the same 8-bit weights as the processor.
 - Hindi and Persian, which Whisper `base` hardly understands: there the sentences lie several seconds off, with echogarden mostly within two.
 
 ## Older PCs
@@ -198,8 +198,30 @@ work the old way, and nobody has measured one.
   published hashes were compared.
 - It needs glibc 2.34 or newer (Debian 12, Ubuntu 22.04), and `tar` and `bzip2` to fetch the small model. The package has it already.
 
-## Not ported
+## The graphics card
 
-The graphics card. Our own code ran the encoder's products on a GTX 1060 with right sums (`tools/gpu_trial`), but 73 s of speech with
-the 0.6B model would take about 3.5 s instead of 4.8 by estimate, and the small model takes 1.2 s on the processor. Today's add-on
-gains more with its own libraries: 168 s instead of 280 to 290 for 86 minutes, measured once before.
+Used through Vulkan since 2026-12-25, on Windows and Linux, when a trial on the machine has shown that it pays (README, "The graphics card"). Today's
+add-on uses one on Linux only, from NVIDIA only, with CUDA 12 and cuDNN 9 installed by hand and about 2.5 GB more to fetch. This needs the driver alone.
+
+Measured on 2026-12-26 on a laptop with a GTX 1060 Max-Q beside a Core i7-8750H, Linux. The whole program, start to end, the middle one of three rounds in turns:
+
+| | Processor | Card | Words the same | Furthest apart |
+|---|---|---|---|---|
+| German, 86 s, Whisper `base` | 4.42 s | 1.73 s | 181 of 181 | 0.00 s |
+| French, 83 s, Whisper `base` | 5.14 s | 1.87 s | 230 of 230 | 0.02 s |
+| English, 86 s, the small model | 1.43 s | 0.68 s | 236 of 239 | 0.08 s |
+| English, 86 s, the larger model | 7.46 s | 2.40 s | 241 of 241 | 0.08 s |
+| English, an hour, the small model, two rounds | 58.1 s | 20.3 s | | |
+| German, `align`, one run each, an earlier build | 4.21 s | 1.71 s, and 2.86 s with the trial the first time | | |
+
+The three words that differ are `light` and `twice` without their commas, and `traveller` for `traveler`.
+
+- The hour takes 621 MB at most with the card and 627 without. It was 771 before the card was given as many pieces at a time as there are threads, and grew with the
+  length. The time is the same within 2 %.
+- An RTX 2080 beside a Ryzen 3 3100, Windows, took 2.07 s in the place of 3.73 s for the German with the first version of the programs for the card. The products and the
+  rounding were written anew after that. The new ones have not run on Windows.
+- **No card from AMD or Intel has worked with it yet**, for want of a machine that lets us at one.
+- The laptop's NVIDIA driver had been updated without a restart. The library that came with the update does not find the card then, and the processor does the work after
+  0.5 s. The figures above are with the library that belongs to the driver that was running.
+- A Mac's graphics are not used. That would need Metal, or a library that translates Vulkan for it.
+- With a card the larger English model may lead where the processor alone would be too slow for it.

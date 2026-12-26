@@ -13,6 +13,8 @@ priv const ACCURATE_MIN_MEMORY: u64 = 6442450944
 /// The larger model runs about a third as fast as the small one. A machine this many times faster than real time with
 /// the small one can lead with the larger and still finish a window in seconds.
 priv const ACCURATE_FIRST_SPEED: f64 = 90.0f64
+/// How many times longer the larger one takes.
+priv const LARGER: f64 = 3.0f64
 
 pub fn Machine.of(cores: u64, memory: u64) -> Machine {
     let threads = std.num.clamp(cores / 2, std.num.clamp(if cores > 1 { cores - 1 } else { 1 }, 1u64, 4u64), MOST_THREADS)
@@ -103,7 +105,7 @@ priv struct Measured { key: str, speed: f64 }
 
 /// The speed is measured once per machine and then kept: a book taken up again after a restart must get the plan it
 /// started with. Without somewhere to keep it, the machine counts as an ordinary one.
-priv fn known_speed(folder: str, m: Machine) -> f64 needs { std.sys.Clock, Host, Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random } fails { Wrong } {
+priv fn known_speed(folder: str, m: Machine) -> f64 needs { Driver, std.sys.Clock, Host, Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random } fails { Wrong } {
     let key = "blood-1|${processor_name()}|${m.cores}|${m.threads}"
     let home = cache_folder()
     let saved: Option<Measured> = try { .Some(std.json.decode<Measured>(std.sys.Fs.read_text("$home/calibration-blood.json")?)?) } catch { _ => .None }
@@ -123,14 +125,13 @@ pub fn choose(english: bool, memory: u64, speed: f64, accurate: bool) -> (Option
 priv fn quoted(x: Option<str>) -> str { if x is .Some(t) { std.json.encode(t) } else { "null" } }
 
 /// The plan as JSON.
-priv fn plan(language: str, gpu: bool, m: Machine) -> str needs { Host, Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } {
+priv fn plan(language: str, gpu: bool, m: Machine) -> str needs { Driver, Host, Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } {
     if language != "en" { return "{\"model\":null,\"retryModel\":null}" }
     let speed = try { known_speed(ensure_model(FAST)?.0, m)? } catch { Wrong { why } => {
         let note = "The add-on's Parakeet recognizer cannot run on this server, so this book uses whisper: $why"
         return "{\"model\":null,\"retryModel\":null,\"note\":${std.json.encode(note)}}"
     } }
     let notes: Vec<str> = []
-    if gpu { notes.push("GPU recognition is turned on but cannot be used, so this book uses the processor: this recognizer runs on the processor only.") }
     let accurate = false
     if m.memory >= ACCURATE_MIN_MEMORY {
         accurate = try {
@@ -139,7 +140,10 @@ priv fn plan(language: str, gpu: bool, m: Machine) -> str needs { Host, Crew, st
             true
         } catch { Wrong { why } => { notes.push("The larger speech model could not be downloaded: ${why.split("\n")[0]}"); false } }
     }
-    let (first, second) = choose(true, m.memory, speed, accurate)
+    // With a card the larger model may be quick enough to lead where the processor alone is not.
+    let card = card_speed(if accurate { ACCURATE } else { FAST })
+    if gpu && card.0 == 0.0f64 { notes.push("GPU recognition is turned on but cannot be used, so this book uses the processor: ${card.1}.") }
+    let (first, second) = choose(true, m.memory, if accurate { std.num.max(speed, card.0 * LARGER) } else { speed }, accurate)
     let note = if notes.len() > 0 { "\"note\":${std.json.encode(std.text.join(notes, "\n"))}," } else { "" }
     "{\"model\":${quoted(first)},\"retryModel\":${quoted(second)},$note\"speed\":${speed.round().to_u64()},\"threads\":${m.threads},\"chunkSeconds\":${m.piece_seconds}}"
 }
