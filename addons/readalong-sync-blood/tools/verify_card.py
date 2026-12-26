@@ -77,13 +77,16 @@ if "layout" in only:
     # Places that were never given out are refused, and not looked up beside the table.
     for n in ("-1", "0", "4096", "2000000000"):
         for call in (f"opl_card_put(4, {n}, 0, (const uint8_t *)few, 1)", f"opl_card_get(4, {n}, 0, (uint8_t *)few, 1)", f"opl_card_copy({n}, 0, 0, 0, 0)", f"opl_card_copy(0, 0, {n}, 0, 0)"): lines.append(f'  {{ float few[1] = {{ 0 }}; card.broken = 0; printf("refused %d\\n", {call}); }}')
-    lines.append("}")
+    # Only floats are read back: a place that is there, and things of another size.
+    lines += ['  { static uint8_t much[64]; uint8_t few[8]; card.broken = 0; card.part_count = card.room_count = 1; card.parts[0] = (Part){ 0, 0, 64 }; card.rooms[0].mapped = much;',
+              '    printf("floats %d\\n", opl_card_get(4, 0, 0, few, 2)); printf("bytes %d\\n", opl_card_get(1, 0, 0, few, 8)); }', "}"]
     (tmp / "say.c").write_text("\n".join(lines)); (tmp / "none.c").write_text("#include <stdint.h>\nconst uint32_t *const opl_card_programs[1]; const uint32_t opl_card_program_sizes[1], opl_card_program_count;\n"); said = []
     for more in ([], ["-DOPL_CARD_CHECK", *([f"-I{os.environ['VULKAN']}"] if "VULKAN" in os.environ else [])]):
         subprocess.run([os.environ.get("CC", "cc"), "-w", *more, str(tmp / "say.c"), str(tmp / "none.c"), "-o", str(tmp / "say"), "-ldl"], check=True); said.append(subprocess.run([str(tmp / "say")], capture_output=True, text=True, check=True).stdout.splitlines())
     off = [f"{a} / {b}" for a, b in zip(*said) if a != b]
     check("structures and numbers as Khronos has them", len(said[0]) == len(said[1]) > 200 and not off, f"{len(said[0])} compared {'; '.join(off[:5])}")
     check("places that were never given out are refused", said[0].count("refused -1") == 16, f"{said[0].count('refused -1')} of 16")
+    check("only floats are read back", {"floats 0", "bytes -1"} <= {*said[0]}, said[0][-2:])
 
 if "answers" in only:
     def heard(model):

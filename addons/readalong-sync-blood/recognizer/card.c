@@ -401,14 +401,14 @@ int32_t opl_card_put(uint32_t each, int32_t to, uint64_t at, const uint8_t *from
     return 0;
 }
 
-// Reads from a room that lies here.
+// Reads 32-bit floats from a room that lies here.
 int32_t opl_card_get(uint32_t each, int32_t from, uint64_t at, uint8_t *to, size_t count) {
     if (card.broken) return -1;
-    if (!is_part(from)) return failed("get", 0);
+    if (!is_part(from) || each != 4) return failed("get", 0);
     const Part p = card.parts[from];
     if (!card.rooms[p.room].mapped || at + (uint64_t)count * each > p.size) return failed("get", 0);
     memcpy(to, card.rooms[p.room].mapped + p.at + at, (size_t)count * each);
-    // Only answers are read back, and they are 32-bit floats. The largest exponent stands for what is no number.
+    // The largest exponent stands for what is no number.
     uint32_t odd = 0;
     for (size_t i = 0; i < count; i++) { uint32_t bits; memcpy(&bits, to + i * 4, 4); odd |= (bits & 0x7f800000u) == 0x7f800000u; }
     return odd ? failed("no number", 0) : 0;
