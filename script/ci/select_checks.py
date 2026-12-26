@@ -1,4 +1,4 @@
-"""Select PR checks conservatively; main and unfamiliar paths run everything."""
+"""Select affected checks conservatively. Unfamiliar paths run everything."""
 import json
 import os
 from pathlib import Path
@@ -95,9 +95,22 @@ def select_revision(base, head):
     return select(relevant)
 
 
+def select_push(base, head):
+    # New branches, missing history and rewritten refs need a full run.
+    # For a fast-forward the merge base is exactly the pre-push tip,
+    # including every commit when several land together.
+    if not base or set(base) == {'0'}:
+        return CHECKS
+    if subprocess.run(['git', 'merge-base', '--is-ancestor', base, head]).returncode:
+        return CHECKS
+    return select_revision(base, head)
+
+
 if __name__ == '__main__':
     if os.environ.get('GITHUB_EVENT_NAME') == 'pull_request':
         selected = select_revision(os.environ['BASE_SHA'], os.environ['HEAD_SHA'])
+    elif os.environ.get('GITHUB_EVENT_NAME') == 'push':
+        selected = select_push(os.environ.get('PUSH_BASE'), os.environ['GITHUB_SHA'])
     else:
         selected = CHECKS
     with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
