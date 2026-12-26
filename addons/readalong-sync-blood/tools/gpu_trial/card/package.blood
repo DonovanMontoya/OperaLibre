@@ -1,0 +1,7 @@
+/// A trial: an exact product of 8-bit numbers on an NVIDIA card, through its driver alone.
+Package {
+    name: "card"
+    version: "0.1.0"
+    entry: "card.main"
+    ffi: Ffi { symbols: ["cuInit", "cuDeviceGet", "cuCtxCreate_v2", "cuModuleLoadData", "cuModuleGetFunction", "cuMemAlloc_v2", "cuMemcpyHtoD_v2", "cuMemcpyDtoH_v2", "cuParamSeti", "cuParamSetSize", "cuFuncSetBlockShape", "cuLaunchGrid", "cuCtxSynchronize"], linux: Link { libs: ["cuda"] } }
+}

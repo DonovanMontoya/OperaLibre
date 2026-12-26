@@ -1,11 +1,12 @@
 # The read-along add-on in Blood
 
-One program in the place of Node, `recognize.mjs`, sherpa-onnx, ONNX Runtime, echogarden and whisper.cpp, on the processor or, for the larger English model, an NVIDIA graphics card:
+One program in the place of Node, `recognize.mjs`, sherpa-onnx, ONNX Runtime, echogarden and whisper.cpp, on the processor:
 - the recogniser's commands (`plan`, `serve`, `transcribe --model=`, `fetch`, `probe`, `check`) with the same replies and files;
 - echogarden's `align`, `detect-speech-language` and `transcribe --engine=whisper`, as far as the servers use them.
 
 `ADDON.json` shows how the add-on is described when this is all of it: `cli` and `recognizer` are both this program, and the
 servers need no change. `addon-shim.mjs` is for an add-on that keeps Node: shipped as `recognize.mjs`, it becomes this program.
+Not on Windows, where no program can take the place of another.
 
 | File | What it does |
 |---|---|
@@ -17,18 +18,18 @@ servers need no change. `addon-shim.mjs` is for an add-on that keeps Node: shipp
 | `listener.blood` | what echogarden does around Whisper: silence, choosing pieces, times, words |
 | `kernel.blood` | the matrix products, 8-bit and 32-bit |
 | `fours.blood` | the 8-bit product for ARM, which has an instruction for bytes |
-| `card.blood`, `card_code.blood` | the encoder on a graphics card: the driver's functions, and the programs for the card |
 | `vector.blood` | rounding, normalising, softmax and the curved functions |
 | `words.blood`, `wave.blood` | cutting, words, timeline JSON; WAV and resampling |
 | `script.blood`, `language.blood` | the text: words, sentences, numbers as they are read, its language |
 | `match.blood`, `fine.blood`, `align.blood` | alignment |
+| `english.blood` | how 121,735 English words are spoken, and what the sounds of English are usually like (generated) |
 | `models.blood`, `plan.blood`, `main.blood` | finding models, choosing them, the commands |
 | `fetch.blood` | fetching models |
 | `lately.blood` | the words `serve` leaves for `align` |
 
 ## What the servers ask of the add-on
-Both servers run the same command lines (`apps/server/src/sync/{aligner,runtime,planning}.rs`, `chapter_notes.rs:644`;
-`apps/server-blood/server/{aligner,notes}.blood`). `CLI` is `cli` of `ADDON.json` followed by its `cliArgs`. Every call
+The server runs these command lines (`apps/server/src/sync/{aligner,runtime,planning}.rs`, `chapter_notes.rs`), and so does the
+Blood server of pull request 715, "both servers" below. `CLI` is `cli` of `ADDON.json` followed by its `cliArgs`. Every call
 ends with `--overwrite`. The folder of the add-on's ffmpeg comes first on PATH.
 
 | Call | Then read |
@@ -59,20 +60,66 @@ ends with `--overwrite`. The folder of the add-on's ffmpeg comes first on PATH.
 ## Alignment
 echogarden reads the text aloud with eSpeak and compares the two sounds. `align` listens instead:
 1. The recogniser hears the words, each to the nearest 80 ms and about 70 ms late.
-2. `match.blood` lays them beside the text, both taken apart into spoken words ("1887" is three).
-3. `fine.blood` spells the words in rough sounds, learns from this one recording what each sound is like, and lays them along it
-   to the hundredth of a second. Text that was not heard goes in as a guess where there is room, and the sound decides.
+2. `match.blood` lays them beside the text, both taken apart into spoken words ("1887" is three). How a number is said in other
+   languages than English is not known here: there "2" stays "2", and what was heard in its place ("deux") is taken for it. A word or two that match only by
+   chance are let go: those that leave the text beside them no time to be read, when without them it fits. Whisper now and then
+   hears nothing for ten seconds or more, or writes the same words over and over at one moment, and goes on with an "and" that is
+   not the next one in the text.
+3. `fine.blood` spells the words in sounds, learns from this one recording what each sound is like, and lays them along it
+   to the hundredth of a second. Text that was not heard goes in as a guess where there is room, and the sound decides. Text that
+   takes as long to read as there is time was read, also when something else was heard for it.
+   English words are spelled as the CMU Pronouncing Dictionary says; what is not in it, and other languages, roughly from the letters.
+   For English it is also known beforehand what each sound is usually like, so a short or rare one need not be learned from nothing.
 4. What is still missing gets the silence between its neighbours, at a normal reading speed. Where there is none it gets no
    time, and the server leaves it out.
 
 English is heard by Parakeet, other languages by Whisper `base` or else `tiny`. If less than half of the text is
-recognised there, all of it is laid along the stretches in which someone speaks, with step 3 alone. Below a quarter
-the text is taken for the wrong one and the timeline is empty. Without a Whisper model another language is refused. Without `--language` the text is looked at first and then the sound.
+recognised there, and less than half of what is recognised is in the text, the phrases that were understood stay where they were heard and all
+other text is laid along the stretches between them in which someone speaks, with step 3 alone. So a language Whisper knows badly, such as Hindi,
+still gets its times, only less exact ones. A text that no one could read in that time gives an empty timeline. Without a Whisper model another language is refused. Without `--language` the text is looked at first and then the sound.
 
-How far words begin from the known times, on fourteen recordings (4526 words; four flite voices, with noise, echo, haste, unread
-and foreign passages): median 8 ms, worst 475 ms, none off by more than 0.5 s. echogarden: 20 ms, 9.6 s, 71 words.
+How far words begin from their known times (2026-12-25). "Before" is this program with rough spelling only:
 
-When nothing of the text is heard the timeline is empty. echogarden spreads the text over the silence instead.
+| | words | middle | 95% | more than 0.1 s off |
+|---|---|---|---|---|
+| a person, timed by hand, never used for choosing anything | 1,586 | **9 ms**, before 16 | **45 ms**, before 101 | **10**, before 81 |
+| the same person, used for choosing the settings | 1,664 | 9 ms, before 16 | 42 ms, before 107 | 10, before 95 |
+| fourteen made recordings: noise, echo, haste, unread and foreign passages | 4,526 | 6 ms, before 8 | 26 ms, before 51 | 8, before 47 |
+
+In all the English ones together two words are more than 0.5 s off. echogarden on the fourteen: 20 ms in the middle, 71 words more than 0.5 s off.
+`tools/make_english.py` makes `english.blood` out of the dictionary and of recordings, and `tools/english_readers.txt` names the 36
+LibriVox chapters it learned from. `align --sums=FILE` is what it asks of the program.
+
+Other languages, heard by Whisper `base`: readings of three minutes by 59 volunteers of LibriVox (Multilingual LibriSpeech), 24,795 words in German,
+Spanish, French, Polish and Portuguese. The Montreal Forced Aligner gave the times. It was not believed where Whisper and Parakeet, each by
+itself, both heard the words elsewhere (less than 1% of them), mostly where a reader says something that is not in the text:
+
+| | middle | 95% | more than 0.1 s off | more than 1 s off |
+|---|---|---|---|---|
+| this program | **20 ms** | **130 ms** | **6.8%** | **0.4%** |
+| this program before it let chance matches go | 20 ms | 230 ms | 9.6% | 2.2% |
+| echogarden | 30 ms | 290 ms | 14.7% | 0.6% |
+| 15 of the readers, never used for choosing anything: this program, before, echogarden | 20, 20, 30 ms | 143, 220, 300 ms | 8.1, 10.1, 14.3% | 0.3, 1.7, 0.5% |
+
+For 16 readers of Dutch and Italian that aligner is itself wrong too often to count by it (6 to 10%). Where two of echogarden, this program with Whisper
+and this program with Parakeet agree on a word, this program with Whisper is the odd one out for 0.3% of them or less, echogarden for 1.6 to 4%.
+
+`parakeet-tdt-0.6b-v3`, which hears 25 languages, was tried in Whisper's place on the same readings. It is a little better in German and Spanish, and
+no better on the whole: it takes some French for English or hears nothing for half a minute. It is 670 MB instead of 148 and needs 1.5 GB of memory instead of 0.3.
+
+32 languages, one clip of about 80 s each, seven sentences or so by as many people (FLEURS, 2026-12-25). Only the beginning and end of each sentence
+are known. A word is right when it lies within its own sentence:
+
+| | this program | echogarden |
+|---|---|---|
+| all words | **94%** | 88% |
+| sentences whose beginning and end are within 2 s, of 252 | **178** | 159 |
+| clearly ahead | English, Korean, Hebrew, Croatian, Japanese, Thai, Ukrainian | Hindi (74 and 92%), Persian (75 and 88%), Vietnamese (93 and 99%) |
+
+In the other 22 the two are within five of a hundred words of each other. Scripts without spaces are matched sign by sign. Whisper is kept to the script of the text, because of
+itself it writes Hindi in Latin or Arabic letters.
+
+When nothing is said the timeline is empty. echogarden spreads the text over the silence instead.
 Sentences are cut as echogarden cuts them but for two things: a quote that opens a sentence belongs to it, and "St.", "No. 7" and
 the like do not end one.
 
@@ -84,7 +131,9 @@ only when every whole tenth is the same; anything else is heard as before. For t
 
 - Files are only left where the answer goes to the folder the sound is in, as servers do it. They go when `serve` ends, or with
   the server's scratch folder when it was killed.
-- The larger model's words are kept too. They come 45 ms later than the small one's, which is taken off, and place a text as well (worst 348 ms, none off by more than 0.5 s).
+- They are only looked for under the same condition. A server gives a whole track from the library itself and has the answer elsewhere, and
+  files with these names there are not ours. No more than 8 MB of them are read.
+- Only the small model's words are kept, because those are the ones `align` would hear.
 - A sound that was cut at another place by a resampler has other samples and is heard again.
 
 ## Fetching models
@@ -95,15 +144,15 @@ add-on does. Addresses, sizes and SHA-256 are the ones in `recognize.mjs`, in `m
 - A file grows as `NAME.part` and gets its name when its SHA-256 is right. A broken line is taken up again up to four times in a row, and
   by the next call. A part stays when the network failed, and goes when its bytes are wrong or the disk is full.
 - The folder is locked while one process fetches. Others wait and then find the files there.
-- The small model comes as an archive. Only the files in it are pinned, `tar` and `bzip2` take them out, and it starts anew each time. An installed add-on has them.
+- The small model comes as an archive, pinned like the files in it, so only the right one is ever unpacked. `tar` and `bzip2` do that. An installed add-on has the files.
 - Whisper comes from whisper.cpp's own authors (`huggingface.co/ggerganov/whisper.cpp`, one fixed revision, MIT), when a server first asks for a size.
   Sizes and SHA-256 are those that page publishes. echogarden fetches archives of the same files without checking them.
-- `parakeet-tdt-0.6b-v2-gpu`, the name servers know the model for graphics cards by, is the larger model's own files here (661 MB). Today's add-on fetches 2.5 GB
-  for it and 394 MB of programs, and needs CUDA 12 and cuDNN 9 installed.
+- The model for graphics cards is refused, because this program cannot use it.
 
 ## The package
 `tools/package_addon.py` makes it, without Node: the program, ffmpeg with its licence, the small model, notices, `ADDON.json`. It fails when the packaged
-program cannot start or cannot hear. The same files give the same archive, byte for byte. The program needs glibc 2.34 (Debian 12, Ubuntu 22.04).
+program cannot start or cannot hear. The same files give the same archive, byte for byte. The program needs glibc 2.34 (Debian 12, Ubuntu 22.04), Windows 10 or macOS 15, and nothing
+that has to be installed first.
 
 For Linux and Windows the package holds two builds: `recognizer`, made with `BLOOD_CPU=generic`, runs everywhere and starts `recognizer-quick`
 beside it where the processor has AVX2 or, on ARM, the dot product of bytes. Every Mac has them and needs that one only. Everything but
@@ -137,6 +186,10 @@ three times as long, on a truly old processor surely more. `script/ci/link_blood
 4,765 words 18 are others and 374 have another time, and it hears as many of the 4,632 known ones rightly (4,419).
 
 ## Speed
+- Pieces of 30 s are heard side by side, a thread for each. Sharing out every step of one piece cost a seventh of the time in waiting.
+  So more threads need more memory, about 50 MB each.
+- `plan.blood` takes half the processor's threads, but at least 4 where there are 5 and at most 8, and no more than there are GiB of memory.
+  The number has to be in the environment before a Blood program starts, so it starts itself once more with it.
 - Weights stay in the mapped file and are unpacked one matrix at a time into a buffer all threads share.
 - LLVM 19 takes `sum + madd(a, b)` apart and loses the one instruction for it. The small arrays in `six` and `line`
   prevent that. After any change there: `objdump -d` must show 12 `vpmaddwd` in `six` and no `vpmovsxwd`.
@@ -145,7 +198,10 @@ three times as long, on a truly old processor surely more. `script/ci/link_blood
 - In a hot loop, cut out what one round reads and index into that. A check on every load made the program half as fast.
 - `blood check` accepts code that the build refuses (a struct holding a slice, kept in a `Vec`): build before trusting it.
 
-Measured in turns with echogarden on the same recordings (`bench.py`, medians, a busy laptop):
+238 s of speech, `align` with nothing heard before, in turns on a busy Ryzen 9 5900X (2026-12-25): 3.8 s in the middle of five runs, best 2.0, with
+540 MB. Before the pieces went side by side, with all of the processor's threads: 6.8 s, best 3.0, 228 MB. With 4 threads each: 2.2 s against 2.7 at best. The words are the same to the byte.
+
+Older numbers, in turns with echogarden on the same recordings (`bench.py`, medians, a busy laptop, 2026-12-23):
 
 | | this | echogarden |
 |---|---|---|
@@ -166,34 +222,19 @@ needs 0.08 s of processor time for 40 s of speech instead of 4 s. A chapter of 3
 | Rust server, today's add-on | 61.1 s | 213 s |
 
 ## The graphics card
-`plan --gpu`, which a server asks for when the owner has turned the switch on, tries the card in a process of its own. If that works the larger model leads the book, on
-the card. It needs Linux on x64 and NVIDIA's driver, nothing else: `libcuda.so.1` is looked for while the program runs, and its functions are called by their
-addresses (`@indirect`). The same program starts where there is none. The programs for the card are text (PTX) that `card_code.blood` writes and the driver compiles, about a
-second the first time and nothing after that. They ask for a Maxwell card or newer (`sm_50`).
+Not used. `tools/gpu_trial` is what was tried on a GTX 1060 (2026-12-23): the 8-bit product, nine tenths of the encoder's arithmetic, in PTX of our own.
+It works without CUDA's libraries, through the driver alone, and every sum is exact.
 
-- **The same model file.** Weights stay 8 bits on the card and become floats as they are read. What goes through them is not rounded to 8 bits as on the
-  processor, because floats are as fast there. So the words are not always the processor's: 9 of about 4,700 differ, and as many of the known ones are right.
-  Against ONNX Runtime with that rounding taken out (`tools/unrounded.py`) the encoder's answer is 0.0002 % off.
-- **The trial proves the answer, not only the speed.** One second of sound is heard by the card and by the processor. They differ by 6 to 25 % because of that
-  rounding. More than half, and the card is refused.
-- **A card that fails under way costs nothing but time.** The processor takes over with that piece and stays, the reason goes to the server's log, and the card's
-  memory is given back. An answer with something in it that is no number counts as a failure.
-- The card begins with the next piece while the processor writes down the last one. That made it a third faster.
-- A thread's sums lie in the card's shared memory by input, then quarter, then thread. Any order in which threads want different rows of one bank at a time is
-  half as fast (460 instead of 1,040 billion products a second).
-- A product fills whole tiles of 64 rows and 128 columns. The rows and columns past the end are read, so they must be numbers, and must not be written: one
-  layer after the other made them larger until they were none.
+| 73 s of speech, 0.6B model, 4 threads | |
+|---|---|
+| all of it on the processor | 4.8 s, of which the products 3.4 s |
+| the products on the card: 579 billion at 240 to 300 billion a second, with transfers | about 2.2 s |
+| so all of it with the card, reckoned | about 3.5 s |
+| the small model on the processor | 1.2 s |
 
-On a GTX 1060 (2026-12-25), both with the 0.6B model on the card, in turns:
-
-| | this | today's add-on |
-|---|---|---|
-| 29 minutes of speech, 14 recordings, model already there | 17.1 s, 8.8 s of processor | 26.4 s, 32 s |
-| Its first answer | 2.4 s | 5.6 s |
-| Memory on the card | 1.0 GB | 4.4 GB |
-| Memory of its own beside it | 60 MB | 700 MB |
-| Known words heard, of 4,632 | 4,529 | 4,524 |
-| A book of three hours, synced by a server | 5.0 min | 7.4 min |
+The rest would have to move to the card too, rounding by rounding, for at best 2 s. The card did 366 billion products a second alone, a sixth of
+what its arithmetic allows, so a better kernel may exist. Blood cannot call a function it found with `dlopen`, so the card would need a program of its own
+that is linked with `libcuda`.
 
 ## Tests
 `blood test --release`, then with the scripts in `tools/`:
@@ -201,17 +242,22 @@ On a GTX 1060 (2026-12-25), both with the 0.6B model on the card, in turns:
 - `compare.py RECOGNIZER DIR MODELS` puts them through both programs and tries what can go wrong.
 - `known_times.c`, `make_known.py` and `score.py`: recordings in which the time of every word is known, because the synthesiser
   says so, and how far an aligner is from it.
+- `make_hand.py`: the same out of Carnegie Mellon's recordings of a person, timed by hand (`dbs_kdt`). They are for research and private use only, so
+  they are not here, and nothing the program holds may be learned from them.
+- `make_foreign.py`: the same in six other languages, spoken by eSpeak NG.
 - `bench.py`: time and memory beside echogarden, in turns.
 - `verify_align.py`: the form of the answers, and everything that can be wrong with sound, text and arguments.
 - `compare_whisper.py`: Whisper and the language beside echogarden's own answers (`ref_echogarden.sh`), word by word.
 - `verify_server.py SERVER ADDON_FOLDER [PACKAGES]`: a book synced by a real server, Blood or Rust, with an installed add-on. `BOOK=` takes a real one,
-  and `compare_maps.py` compares two of its maps, with Whisper as the judge where they are apart.
+  and `compare_maps.py` compares two of its maps, with Whisper as the judge where they are apart. `MADE=` keeps the book for a system whose ffmpeg cannot speak.
+- `verify_elsewhere.py`: the program on another system beside its answers on Linux x64, and how it behaves for a server. CI runs it on all five.
 - `verify_whisper.py`: damaged models, sound without speech, being stopped.
 - `whisper_tap.mjs` and `judge whisper`: scores and attention, number by number, beside whisper.cpp's.
 - `verify_fetch.py`: fetching from a made-up github.com and huggingface.co, and everything a server, a disk or a signal can do to it.
 - `verify_package.py`: a Blood or Rust server installs the package from a made-up release.
 - `verify_lately.py`: `align` after `serve`: when it may take the words, and whether they are as good.
 - `damage_encoder.py` changes the encoder file's description.
-- `verify_card.py`: the graphics card with a driver that fails at any of its functions, at any moment, or answers nonsense (`fake_card.c`); needs no card for that.
-- `ort_tap.c` and `judge` compare every graph number by number; `tap_model.py` adds inner numbers to what a model answers, `unrounded.py` takes the 8-bit
-  rounding out of it. `judge card MODEL_FOLDER SOUND.wav` puts the card beside the processor, `judge code FILE.ptx` writes the card's programs.
+- `ort_tap.c` and `judge` compare every graph number by number; `tap_model.py` adds inner numbers to what a model answers.
+
+## Not here
+The graphics card.

@@ -5,10 +5,6 @@ pub const FAST: str = "parakeet-tdt-110m"
 pub const ACCURATE: str = "parakeet-tdt-0.6b-v2"
 pub const ACCURATE_GPU: str = "parakeet-tdt-0.6b-v2-gpu"
 
-/// The model whose files `id` uses, and whether a graphics card does its work. The larger model on a card has a name of its own, by which
-/// servers know it, but no files of its own.
-pub fn files_and_place(id: str) -> (str, bool) { if id == ACCURATE_GPU { (ACCURATE.clone(), true) } else { (id.clone(), false) } }
-
 /// The files of a model with their sizes and SHA-256. NVIDIA's releases under CC-BY-4.0, converted by the sherpa-onnx
 /// project. A file of another size is not used; the hash is checked when it is fetched.
 pub fn files_of(id: str) -> Vec<(str, u64, str)> {
@@ -36,16 +32,16 @@ pub fn files_of(id: str) -> Vec<(str, u64, str)> {
 /// What a Whisper model is called here and as a folder: "whisper.cpp-base.en".
 pub const WHISPER_ID: str = "whisper.cpp-"
 
-/// Where the small model comes from: an archive with a folder of this name in it.
+/// Where the small model comes from: an archive with a folder of this name in it, and its size and SHA-256.
 pub const ARCHIVE: str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8"
+pub const ARCHIVE_SIZE: u64 = 108035095
+pub const ARCHIVE_SHA256: str = "f628312e9fdf8686374cb01a69425c41732529d540860311f16f37cbc32cfe9b"
 
 /// Where the files of a model that is not in an archive lie.
 pub fn base_of(id: str) -> str { if id == ACCURATE { "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/84b478d541cdbf0c296a7ab5f1e20a6f8f998114/" } else if id.starts_with(WHISPER_ID) { "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/" } else { "" } }
 
 /// How much later than it says a model's words are, in seconds. The larger one stamps each word one row early.
 pub fn late_of(id: str) -> f64 { if id == ACCURATE { 0.08f64 } else { 0.0f64 } }
-/// How much later than the small model's its words still come after that. `align` knows how late the small one is.
-pub fn slower_than_fast(id: str) -> f64 { if id == ACCURATE { 0.045f64 } else { 0.0f64 } }
 
 /// What follows `first` in `text`, when it begins with it.
 pub fn after(text: str, first: str) -> Option<str> { if text.starts_with(first) { .Some(text[first.len()..].clone()) } else { .None } }
@@ -99,6 +95,7 @@ pub fn need_model(id: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Proce
 }
 
 pub fn known_model(id: str) fails { Wrong } {
+    if id == ACCURATE_GPU { fail wrong("$id needs a graphics card, and this recognizer runs on the processor only.") }
     if files_of(id).len() == 0 { fail wrong("Unknown speech model: $id") }
 }
 
@@ -111,17 +108,15 @@ pub fn ensure_model(id: str) -> (str, bool) needs { Host, std.sys.Env, std.sys.F
 }
 
 /// The file of a Whisper model, given as "tiny" or "base.en": beside the program, in the cache, or where echogarden put it. None
-/// when it is in none of these places.
+/// when it is in none of these places. One of another length is no model: a copy was broken off, or it is a folder.
 pub fn find_whisper(id: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Wrong } {
-    let known = false
-    for k in ["tiny", "tiny.en", "base", "base.en", "small", "small.en"] { if id == k { known = true } }
-    if !known { fail wrong("Unknown Whisper model: $id") }
+    let files = files_of("$WHISPER_ID$id")
+    if files.len() == 0 { fail wrong("Unknown Whisper model: $id") }
     let own = own_folder()
     let home = home_folder()
     let theirs = if std.os.windows() { "${setting("LOCALAPPDATA") ?? "$home/AppData/Local"}/echogarden" } else if std.os.macos() { "$home/Library/Application Support/echogarden" } else { "$home/.local/share/echogarden" }
     for p in ["$own/models/ggml-$id.bin", "$own/../models/ggml-$id.bin", "${cache_folder()}/ggml-$id.bin", "${cache_folder()}/$WHISPER_ID$id/ggml-$id.bin", "$theirs/packages/whisper.cpp-$id-20240405/ggml-$id.bin"] {
-        let s: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(p))
-        if s is .Some(_) { return .Some(p.clone()) }
+        if size_at(p) == .Some(files[0].1) { return .Some(p.clone()) }
     }
     .None
 }
@@ -148,42 +143,24 @@ priv fn read_pieces(text: str, count: u64) -> Vec<str> fails { Wrong } {
 /// A model ready to listen. The encoder's weights stay in its mapped file, which every call is given.
 pub struct Model { pub encoder: Encoder, pub decoder: Decoder, pub ears: Ears, pieces: Vec<str>, hundredths: u64 }
 
-/// The encoder's answer for `samples`, from the graphics card if there is one. The card then begins with `next`, which has to be what is
-/// asked for after this, so that it works while the words of this one are found. When the card fails, the processor takes over for
-/// good: a card that a game has filled, or a driver that was updated under way, does not end a book.
-pub fn Model.listen(m: Model, file: [u8], samples: [f32], next: [f32], rate: u64, mut kept: Kept) -> Vec<f32> needs { Driver, Crew, std.tasks.Tasks } {
-    if std.mem.take(mut kept.card) is .Some(found) {
-        let card = move found
-        let answer: Option<Vec<f32>> = .None
-        let fine = try {
-            if card.busy == 0 { card.begin(m.encoder, file, m.picture(samples, rate).view_of())? }
-            answer = .Some(card.finish(m.encoder)?)
-            if next.len() > 0 { card.begin(m.encoder, file, m.picture(next, rate).view_of())? }
-            true
-        } catch { Wrong { why } => { kept.trouble = .Some(why); false } }
-        if fine { kept.card = .Some(move card) } else { card.close() }
-        if answer is .Some(rows) { return rows }
-    }
-    let picture = m.picture(samples, rate)
-    m.encoder.run(file, picture.view_of(), picture.len() / m.ears.bands, mut kept)
+/// Hears several stretches of a sound, each by itself, and gives the words of each. A thread takes a whole stretch: sharing out every step of
+/// one stretch keeps threads waiting for each other. Where there are fewer stretches than threads, those left over help inside them.
+pub fn Model.hear(m: Model, file: [u8], samples: [f32], rate: u64, spans: Vec<Span>, mut kept: Kept) -> Vec<Vec<Word>> needs { Crew, std.tasks.Tasks } {
+    let out = Vec.filled<Vec<Word>>(spans.len(), [])
+    if spans.len() == 0 { return out }
+    let longest: u64 = 0
+    for s in spans { longest = std.num.max(longest, s.to - s.from) }
+    m.encoder.ready_places(file, std.num.max(1u64, encoded_rows(frames_of(longest * 16000 / rate + 1))), mut kept)
+    let ready: Kept = kept
+    let each = std.num.max(1u64, Crew.size() / spans.len())
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), 1) { i, mut words => provide { Hands(each) } { words[0] = m.words(file, samples[spans[i].from..spans[i].to], rate, ready) } }
+    out
 }
 
-/// Whether the card's answer is about the processor's. The processor rounds more, which makes them differ by 5 to 25 parts in a hundred.
-pub fn Model.card_is_right(m: Model, file: [u8], samples: [f32], mut kept: Kept) -> bool needs { Driver, Crew, std.tasks.Tasks } {
-    let there = m.listen(file, samples, samples[0..0], 16000, mut kept)
-    let nothing = Kept.none()
-    let here = m.listen(file, samples, samples[0..0], 16000, mut nothing)
-    let gap = 0.0f64
-    let size = 0.0f64
-    for i in 0..here.len() { gap = gap + (there[i] - here[i]).abs().to_f64(); size = size + here[i].abs().to_f64() }
-    gap < size / 2.0f64
-}
-
-priv fn Model.picture(m: Model, samples: [f32], rate: u64) -> Vec<f32> needs { Crew, std.tasks.Tasks } { m.ears.hear(to_16000(samples, rate).view_of()) }
-
-/// The words of `samples`. `next` is what will be asked for after this, or nothing.
-pub fn Model.words(m: Model, file: [u8], samples: [f32], next: [f32], rate: u64, mut kept: Kept) -> Vec<Word> needs { Driver, Crew, std.tasks.Tasks } {
-    let rows = m.listen(file, samples, next, rate, mut kept)
+pub fn Model.words(m: Model, file: [u8], samples: [f32], rate: u64, kept: Kept) -> Vec<Word> needs { Crew, std.tasks.Tasks } {
+    let sound = to_16000(samples, rate)
+    let picture = m.ears.hear(sound.view_of())
+    let rows = m.encoder.run(file, picture.view_of(), picture.len() / m.ears.bands, kept)
     words_of(m.decoder.write(rows.view_of()), m.pieces, m.hundredths)
 }
 

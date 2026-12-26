@@ -21,13 +21,13 @@ for sound, begin, _ in sounds:
         else: quiet += 1
 
 
-def share(v, p): return sorted(v)[min(len(v) - 1, int(len(v) * p))] * 1000
+def share(v, p): return sorted(v)[min(len(v) - 1, int(len(v) * p))] * 1000 if v else math.nan
 def plain(s): return re.sub(r"[^a-z0-9 ]", "", re.sub("[—-]", " ", s.lower())).split()
 
 
 places = []
 for name, m in zip(names, made):
-    f = m["map"]["fragments"]; seen = {}; far = [min(abs(x["startSeconds"] - e) for e in ends) for x in f]
+    f = m["map"]["fragments"]; seen = {}; far = [min(abs(x["startSeconds"] - e) for e in ends) for x in f if ends]
     for x in f: seen.setdefault((x["href"], x["text"]), []).append(x["startSeconds"])
     places.append(seen)
     print(f"{name}: {len(f)} places, {sum(len(x['text'].split()) for x in f)} words, {sum(x['endSeconds'] - x['startSeconds'] for x in f):.0f} s, made in {m['took']:.0f} s; "
@@ -56,7 +56,9 @@ for low, high, them in groups:
         if e["type"] == "word": heard += [(w, e["startTime"] + low) for w in plain(e["text"])]
         else: open_ = e.get("timeline", []) + open_
     for a, b, text in them:
-        want = plain(text)[:6]; like, at = max(((difflib.SequenceMatcher(None, " ".join(want), " ".join(w for w, _ in heard[i:i + len(want)])).ratio() + 0.05 * (heard[i][0] == want[0]), t) for i, (_, t) in enumerate(heard)), key=lambda x: x[0])
+        want = plain(text)[:6]
+        if not want or not heard: verdicts.append("not heard"); continue  # Nothing to compare, as in a sentence without a Latin letter.
+        like, at = max(((difflib.SequenceMatcher(None, " ".join(want), " ".join(w for w, _ in heard[i:i + len(want)])).ratio() + 0.05 * (heard[i][0] == want[0]), t) for i, (_, t) in enumerate(heard)), key=lambda x: x[0], default=(0, low))
         near = [abs(t - at) <= 0.8 for t in (a, b)]
         verdicts.append("not heard" if like < 0.75 else "both" if all(near) else names[near.index(True)] if any(near) else "neither")
         print(f"{verdicts[-1]:12} {a:9.2f} {b:9.2f}, heard at {at:9.2f}  {text[:70]!r}")

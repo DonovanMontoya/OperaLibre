@@ -4,7 +4,7 @@ The program on any system beside what it answered on Linux x64. `make_audio.sh` 
 program's answers in ANSWERS.json, and without it they are compared with those there. --alike is for the build without AVX2, which
 rounds in its own way: a word here and there may differ. What MODELS_FOLDER lacks is fetched
 first, from the real addresses: the small English model and Whisper `tiny`. BLOOD_WITH=wine runs a Windows program in Wine."""
-import difflib, json, os, pathlib, shutil, subprocess, sys, tempfile, time
+import difflib, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
 rec, sounds, models, answers = (pathlib.Path(p).resolve() for p in sys.argv[1:5]); WRITE, ALIKE = "--write" in sys.argv, "--alike" in sys.argv; WITH = os.environ.get("BLOOD_WITH", "").split()
 T = pathlib.Path(tempfile.mkdtemp(prefix="opl-else-")); good = bad = 0; MARK = "@operalibre-recognizer "
 env = {**{k: v for k, v in os.environ.items() if k.upper() in ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "PATH", "PROCESSOR_IDENTIFIER", "WINEPREFIX", "WINEDEBUG", "TMPDIR")}, "HOME": str(T), "USERPROFILE": str(T), "LOCALAPPDATA": str(T), "OPERALIBRE_READALONG_MODELS": str(models)}
@@ -17,7 +17,7 @@ def leaves(t):
         elif "timeline" in e: yield from leaves(e["timeline"])
 def answer(*a):
     out = T / "o.json"; out.unlink(missing_ok=True); t = time.time(); p = run(*[out if x is None else x for x in a]); took = time.time() - t
-    return (json.loads(out.read_text(encoding="utf8")) if out.exists() else {"failed": p.returncode, "said": p.stderr.strip().split("\n")[0][:200]}), took
+    return (json.loads(out.read_text(encoding="utf8")) if p.returncode == 0 and out.exists() else {"failed": p.returncode, "said": p.stderr.strip().split("\n")[0][:200]}), took
 
 # Models. Each program fetches its own with its own encryption, and the small one is unpacked by the system's `tar`.
 for m, f in (("parakeet-tdt-110m", "encoder.int8.onnx"), ("whisper.cpp-tiny", "ggml-tiny.bin")):
@@ -33,11 +33,19 @@ for p in wavs:
 print(f"     {long / spent:.0f} times as fast as speech, starting anew for each recording", flush=True)
 for w in ("one_slt", "two_rms", "three_kal", "long"):
     text = sounds / f"{w.split('_')[0]}.txt" if w != "long" else sounds / "two.txt"; heard[f"align {w}"], _ = answer("align", sounds / f"{w}.wav", text, None, "--language=en", "--overwrite")
+# Every other language is heard by Whisper and spelled from its letters, with numbers as they stand. No voice here speaks one, but the way is the same.
+heard["align as German"], _ = answer("align", sounds / "three_rms.wav", sounds / "three.txt", None, "--language=de", "--overwrite")
 heard["language"], _ = answer("detect-speech-language", sounds / "one_slt.wav", None, "--overwrite")
 for w in ("one_slt", "three_rms"): heard[f"whisper {w}"], took = answer("transcribe", sounds / f"{w}.wav", None, "--engine=whisper", "--whisper.model=tiny", "--language=en", "--overwrite")
 heard["nobody's file"], _ = answer("transcribe", sounds / "none.wav", None, "--model=parakeet-tdt-110m"); heard["no model"], _ = answer("transcribe", wavs[0], None, "--model=parakeet-9")
 heard = json.loads(json.dumps(heard).replace(json.dumps(str(sounds))[1:-1], "SOUNDS").replace("SOUNDS\\\\", "SOUNDS/"))
-if WRITE: answers.write_text(json.dumps(heard, ensure_ascii=False, indent=1), encoding="utf8"); print(f"{len(heard)} answers kept")
+# Failing alike everywhere is no success. Only these two are meant to be refused.
+REFUSED = "nobody's file", "no model"
+for k, v in heard.items():
+    failed = isinstance(v, dict) and "failed" in v
+    if failed != (k in REFUSED): check(f"{k}: {'refused' if k in REFUSED else 'an answer'}", False, v)
+if WRITE and bad: print("no answers kept")
+elif WRITE: answers.write_text(json.dumps(heard, ensure_ascii=False, indent=1), encoding="utf8"); print(f"{len(heard)} answers kept")
 else:
     want = json.loads(answers.read_text(encoding="utf8")); worst = total = moved = right = every = 0
     for k in want:
@@ -52,6 +60,16 @@ else:
     if ALIKE: check(f"{right / every:.1%} of {every} words are the same", right / every > .97)
     else: print(f"     {moved} of {total} words differ at all, by {worst:.3f} s at most")
 
+# Whoever sets a limit still gets the build that suits the processor: on x64 the other one rounds in its own way.
+out = T / "few.json"; p = subprocess.run([*WITH, str(rec), "transcribe", str(sounds / "two_rms.wav"), str(out), "--model=parakeet-tdt-110m"], env={**env, "BLOOD_THREADS": "1"}, timeout=600); few = json.loads(out.read_text(encoding="utf8")) if p.returncode == 0 and out.exists() else []
+check("a limit on threads changes nothing that is heard", list(leaves(few)) == list(leaves(heard["hear two_rms.wav"])), len(few))
+if sys.platform == "linux" and not WITH:
+    # A stand-in for the quick build says whether it was chosen, and with which limit. A processor that cannot run it keeps to the other one.
+    has = set(pathlib.Path("/proc/cpuinfo").read_text().split()); able = {"avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "abm"} <= has or {"asimddp", "asimdrdm", "atomics", "crc32"} <= has
+    two = T / "two"; two.mkdir(); shutil.copy(rec, two / "recognizer"); (two / "recognizer-quick").write_text('#!/bin/sh\necho "$BLOOD_THREADS $*"\n'); (two / "recognizer-quick").chmod(0o755)
+    said = [subprocess.run([str(two / "recognizer"), "nonsense"], env={**env, **more}, capture_output=True, text=True, timeout=60).stdout.strip() for more in ({"BLOOD_THREADS": "3"}, {})]
+    check(f"the quick build is {'chosen' if able else 'left alone'}, with a limit on threads and without", said[0] == "3 nonsense" and re.fullmatch(r"\d+ nonsense", said[1]) if able else said == ["", ""], said)
+
 # As the servers use it: one program for many recordings, that leaves when it has nothing to do.
 def serve(idle): return subprocess.Popen([*WITH, str(rec), "serve", "--model=parakeet-tdt-110m", f"--idle={idle}"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf8")
 def ask(p, line):
@@ -65,6 +83,13 @@ t = time.time(); code = p.wait(30); check(f"and leaves when nobody asks ({time.t
 own = T / "own"; own.mkdir(); shutil.copy(sounds / "one_slt.wav", own); here = set(os.listdir())
 p = serve(60); ask(p, json.dumps({"audio": str(own / "one_slt.wav"), "output": str(own / "o.json")})); check("it leaves the words it heard beside the sound, and nowhere else", len(list(own.iterdir())) == 3 and set(os.listdir()) == here, (os.listdir(own), set(os.listdir()) - here))
 ask(p, json.dumps({"audio": str(sounds / "one_slt.wav"), "output": str(T / "last.json")})); p.stdin.close(); t = time.time(); code = p.wait(30); check("and at once when the server closes the line", code == 0 and time.time() - t < 3, (code, time.time() - t))
-r, _ = answer("plan", None, "--language=nl"); check("a plan for another language needs no model", r == {"model": None, "retryModel": None}, r)
+# Folders on people's computers have spaces and other letters in their names, and books are seldom WAV.
+odd = T / "Zoë's books 本"; odd.mkdir(); shutil.copy(sounds / "book.m4a", odd / "Größe.m4a"); shutil.copy(sounds / "one.txt", odd / "tekst ł.txt"); p = run("align", odd / "Größe.m4a", odd / "tekst ł.txt", odd / "ut ø.json", "--language=en")
+check("names with spaces and other letters", p.returncode == 0 and (odd / "ut ø.json").exists() and len(list(leaves(json.loads((odd / "ut ø.json").read_text(encoding="utf8"))))) == 60, p.stderr[-600:])
+# A server that gives up ends the one process it started. On Windows that one has a second at work, which holds the same line open.
+late = T / "late.json"; p = subprocess.Popen([*WITH, str(rec), str(rec), "align", str(sounds / "long.wav"), str(sounds / "two.txt"), str(late), "--language=en"], env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+time.sleep(.7); busy = p.poll() is None; p.kill(); t = time.time(); p.stdout.read(); p.wait(); took = time.time() - t; check("nothing goes on when the server ends it", busy and took < .5 and not late.exists(), (busy, took, late.exists()))
+# The servers put the program's own path first, where today's add-on has its script.
+r, _ = answer(rec, "plan", None, "--language=nl"); check("a plan for another language needs no model", r == {"model": None, "retryModel": None}, r)
 p = run(); check("without a command it says how it is used", p.returncode == 1 and p.stderr.startswith("Usage: recognizer"), p.stderr[:200])
 print(f"{good} ok, {bad} failed"); sys.exit(bad > 0)

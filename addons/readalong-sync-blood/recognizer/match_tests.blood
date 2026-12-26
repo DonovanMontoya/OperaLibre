@@ -34,3 +34,5 @@ test "a text far longer than the table is anchored" {
     let found = pairs(tokens(long), more)
     assert found.len() >= 17 && found[0].written >= 20000 && found[0].written < 20021
 }
+
+test "one sign for another is no word badly heard" { assert joined("远 离 大 陆", "远 丽 大 陆") == "0 . 2 3" && joined("на не", "по не") == ". 1" }

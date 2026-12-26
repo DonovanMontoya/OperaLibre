@@ -2,5 +2,5 @@
 namespace recognizer
 
 /// How many threads may work.
-pub service Crew { fn size() -> u64 from {} }
+pub shareable service Crew { fn size() -> u64 from {} }
 pub layer Hands(count: u64): Crew { fn size() -> u64 { count } }
