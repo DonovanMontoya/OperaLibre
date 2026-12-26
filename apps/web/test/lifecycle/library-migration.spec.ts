@@ -108,7 +108,10 @@ test('the owner moves the library from Administration and resumes from the new f
   expect((await range.body()).equals(large.subarray(0, 44))).toBe(true);
   await expect(page.getByText('Library moved.', { exact: false })).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText('Current server folder', { exact: false })).toContainText(destination);
-  await rename(join(server.directory, 'library'), join(server.directory, 'original'));
+  // Windows locks the parent directory while the response holds the file open.
+  // Detach the track itself there so neither request can reopen the original path.
+  if (process.platform === 'win32') await rename(audioPath, join(server.directory, 'original.wav'));
+  else await rename(join(server.directory, 'library'), join(server.directory, 'original'));
   await expectAudio(pending, large);
   await card.screenshot({ path: testInfo.outputPath('complete.png') });
   expect((await server.progress(book.id))?.positionSeconds).toBe(42);
