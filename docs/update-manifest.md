@@ -124,7 +124,7 @@ Before uploading each platform's packages, the release workflow runs `script/tes
 
 Rebuilds of historical tags through 0.4.6 skip this gate because they predate the launcher fixes it exercises. Releases from 0.4.7 onward run it.
 
-Each platform tests combined and server-only installations, with both a successful upgrade and rollback after a deliberately invalid new server cannot start. Checks cover server and web versions, the installed binary, health after restart, the authenticated account session, exact configuration preservation, and sample data/library files. Duplicate port settings and the blank-port `PORT` fallback are exercised as well. A failure blocks publication.
+Each platform tests combined and server-only installations, with both a successful upgrade and rollback after a deliberately invalid new server cannot start. The four scenarios run concurrently, each with its own temporary installation and loopback port. Checks cover server and web versions, the installed binary, health after restart, the authenticated account session, exact configuration preservation, and sample data/library files. Duplicate port settings and the blank-port `PORT` fallback are exercised as well. A failure blocks publication.
 
 Changes to the harness and release workflow also run the `Release upgrade tests` PR checks on all five platforms, using the published 0.4.6 and 0.4.7 packages. These checks validate the test harness without publishing a release; the release gate is what validates newly built application code.
 
