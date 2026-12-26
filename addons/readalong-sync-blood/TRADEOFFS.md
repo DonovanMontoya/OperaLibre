@@ -134,7 +134,7 @@ are unsure, at worst 43 of 66 words the same in French; over 18 runs both find 3
 
 ## Where the reference is still better
 
-- It can use a graphics card.
+- With an NVIDIA card on Linux it runs the larger model at full precision. Here the card works with the same 8-bit weights as the processor.
 - Hindi and Persian, which Whisper `base` hardly understands: there the sentences lie several seconds off, with echogarden mostly within two.
 
 ## Older PCs
@@ -198,8 +198,21 @@ work the old way, and nobody has measured one.
   published hashes were compared.
 - It needs glibc 2.34 or newer (Debian 12, Ubuntu 22.04), and `tar` and `bzip2` to fetch the small model. The package has it already.
 
-## Not ported
+## The graphics card
 
-The graphics card. Our own code ran the encoder's products on a GTX 1060 with right sums (`tools/gpu_trial`), but 73 s of speech with
-the 0.6B model would take about 3.5 s instead of 4.8 by estimate, and the small model takes 1.2 s on the processor. Today's add-on
-gains more with its own libraries: 168 s instead of 280 to 290 for 86 minutes, measured once before.
+Used through Vulkan since 2026-12-25, on Windows and Linux, when a trial on the machine has shown that it pays (README, "The graphics card"). Today's
+add-on uses one on Linux only, from NVIDIA only, with CUDA 12 and cuDNN 9 installed by hand and about 2.5 GB more to fetch. This needs the driver alone.
+
+Measured on an RTX 2080 beside a Ryzen 3 3100, Windows, Whisper `base`, with the first version of the programs for the card:
+
+| | Processor | Card |
+|---|---|---|
+| 30 s of speech, without getting ready | 1.15 s | 0.55 s |
+| German, `transcribe`, all of it | 3.73 s | 2.07 s |
+| French, `transcribe`, all of it | 4.29 s | 2.43 s |
+
+- The products and the rounding were written anew after that, and have run only on the card that Mesa plays with the processor. There Whisper `tiny` wrote 271 of 271 words
+  the same and the small English model 238 of 239, none more than 0.08 s from its place.
+- **No card from AMD or Intel was tried**, and the English encoder on no real card yet.
+- A Mac's graphics are not used. That would need Metal, or a library that translates Vulkan for it.
+- With a card the larger English model may lead where the processor alone would be too slow for it.
