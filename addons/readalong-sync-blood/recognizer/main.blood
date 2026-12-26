@@ -255,7 +255,7 @@ priv fn write_down(audio: str, output: str, id: str, language: str) needs { Driv
     let sound = to_16000(wave.samples.view_of(), wave.rate)
     let spoken_in = given ?? likeliest(sound.view_of())?
     if id.ends_with(".en") && spoken_in != 0 { fail wrong("The model '$id' hears English only, and this is ${LANGUAGES[spoken_in].1}.") }
-    let (text, words) = whisper_writes(path, sound.view_of(), spoken_in, .None)?
+    let (text, words) = whisper_writes(path, loud_enough(sound.view_of()).view_of(), spoken_in, .None)?
     save(output, heard_timeline(text, words).view_of())?
 }
 
