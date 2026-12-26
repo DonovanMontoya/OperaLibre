@@ -1,7 +1,7 @@
 """The container's start program, compared with release/docker-entrypoint.sh in the image both are made for.
 Usage: python3 verify_container.py ENTRYPOINT [CASES] [SEED]
 Needs Docker and the image debian:trixie-slim. Everything happens in one container without a network, which is gone afterwards."""
-import collections, os, pathlib, random, re, shlex, subprocess, sys, time
+import collections, difflib, os, pathlib, random, re, shlex, subprocess, sys, time
 new = pathlib.Path(sys.argv[1]).resolve(); CASES = int(sys.argv[2]) if len(sys.argv) > 2 else 150; SEED = int(sys.argv[3]) if len(sys.argv) > 3 else 1
 old = pathlib.Path(__file__).resolve().parents[2] / "release/docker-entrypoint.sh"; r = random.Random(SEED); good = bad = 0; T0 = time.time()
 IMAGE = os.environ.get("IMAGE", "debian:trixie-slim")
@@ -25,7 +25,8 @@ DATA = {
     "many": "mkdir data; cd data; seq -f 'a-rather-long-name-of-a-cover-%05.0f.jpg' 1 3000 | xargs touch; cd ..",
 }
 LIBRARY = {"missing": "", "empty, of root": "mkdir books", "full, of root": "mkdir books; touch books/a.mp3", "empty, of another": "mkdir books; chown 501:20 books", "a hidden file in it": "mkdir books; touch books/.x", "a file": "touch books", "a link": "mkdir shelf; ln -s shelf books"}
-SEEN = 'id; pwd; env | grep -v "^_=" | sort; for a in "$@"; do echo "<$a>"; done; grep -E "^(Sig|Shd|Cap|Groups|Threads|NoNewPrivs)" /proc/self/status; ls -l /proc/self/fd | wc -l; exit 7'
+# SigQ counts the signals of a user on the whole computer, so it changes with what else runs.
+SEEN = 'id; pwd; env | grep -v "^_=" | sort; for a in "$@"; do echo "<$a>"; done; grep -E "^(Sig[^Q]|Shd|Cap|Groups|Threads|NoNewPrivs)" /proc/self/status; ls -l /proc/self/fd | wc -l; exit 7'
 COMMAND = {"a shell": ["sh", "-c", SEEN, "x", "a b", "", "*", "--"], "by its path": ["/bin/sh", "-c", SEEN], "beside it": ["./tool", "1"], "options first": ["env", "-u", "PUID", "id"], "missing": ["no-such-program"], "missing, by its path": ["/no/such"], "not a program": ["./plain"], "a folder": ["/usr"]}
 def case():
     c = {"data": r.choice(list(DATA)), "library": r.choice(list(LIBRARY)), "command": r.choice([*["a shell"] * 4, *COMMAND]), "as": r.choice(["root"] * 5 + ["1234:55", "1000:1000"]), "env": {}}
@@ -46,7 +47,7 @@ seen = collections.Counter()
 for n, c in enumerate(cases):
     a, b = (x.split("-- err\n") for x in said[2 * n:2 * n + 2]); code = re.match(r"code (\d+)", a[0])[1]; seen[f"{c['as'].split(':')[0] if c['as'] == 'root' else 'user'} {code}"] += 1
     # Both say why nothing was started, each in its own words.
-    if a[0] != b[0] or (code not in ("0", "7")) != bool([x for x in b[1].splitlines() if not x.startswith("operalibre: giving ")]): check(f"case {n}: {c}", False, f"\n--- the script\n{'-- err'.join(a)}\n--- Blood\n{'-- err'.join(b)}")
+    if a[0] != b[0] or (code not in ("0", "7")) != bool([x for x in b[1].splitlines() if not x.startswith("operalibre: giving ")]): check(f"case {n}: {c}", False, "\n" + "\n".join(difflib.unified_diff("-- err\n".join(a).splitlines(), "-- err\n".join(b).splitlines(), "the script", "Blood", n=1, lineterm="")))
     if ("operalibre: giving " in a[1]) != ("operalibre: giving " in b[1]): check(f"case {n}: says what it does to the data", False, (a[1], b[1]))
 check(f"{CASES} starts are alike: {dict(sorted(seen.items()))}", bad == 0)
 

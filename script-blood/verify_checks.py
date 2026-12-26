@@ -175,11 +175,18 @@ def planted():
         if re.search(r"\.(rs|tsx?|toml|ya?ml|swift|md|sh|tla|cfg|blood|json|example)$", f): (tree / f).parent.mkdir(parents=True, exist_ok=True); shutil.copyfile(ROOT / f, tree / f)
     spots = [(rule, sorted(tree.glob(where))) for rule, where in PLACES]; assert all(files for _, files in spots), [r for r, f in spots if not f]
     counts, seen, wrong = {}, {}, {}
-    for n in range(COUNT):
+    for n in range(COUNT * 4):
+        if n >= COUNT:   # A rule that has given one answer only gets more tries.
+            spots = [(r, f) for r, f in spots if len(seen[r]) < 2]
+            if not spots: break
         rule, files = spots[n % len(spots)]; file = rng.choice(files); before = file.read_bytes()
         weight = re.compile(rb"ffmpeg|ffprobe|include|path")
         if rule in ("files_only_media", "sources_within_crates") and rng.random() < .8: file = rng.choice([f for f in files if weight.search(f.read_bytes())] or files); before = file.read_bytes()
-        file.write_bytes(spoil(rng, before.decode(), ".config" if file.suffix == ".example" else file.suffix).encode())
+        text = before.decode()
+        if rule == "no_import_cycles" and rng.random() < .5:   # Chance alone seldom closes a circle: import a file that imports this one.
+            users = [f for f in files if f != file and re.search(rf"""from ['"]\./{re.escape(file.stem)}['"]""", f.read_text())]
+            if users: text = f'import {{ z }} from "./{rng.choice(users).stem}";\n{text}'
+        file.write_bytes(spoil(rng, text, ".config" if file.suffix == ".example" else file.suffix).encode())
         args = (tree, tracked) if rule in WITH_FILES else (tree,)
         try: theirs = getattr(rules, THEIRS[rule])(*args)
         except Exception as e: theirs = [f"Python gave up: {type(e).__name__}"]
