@@ -3,6 +3,9 @@ namespace operalibre
 
 priv const COLUMNS: str = "SELECT book_id, track_id, position_seconds, book_position_seconds, duration_seconds, updated_at, finished_override, recording FROM progress "
 
+/// The same without what was recorded, which can be long and which no list shows.
+priv const SUMMARIES: str = "SELECT book_id, track_id, position_seconds, book_position_seconds, duration_seconds, updated_at, finished_override, NULL FROM progress "
+
 priv const READ_PLACE: str = "SELECT book_id, track_id, position_seconds, book_position_seconds, duration_seconds, updated_at, finished_override, recording FROM progress WHERE user_id = ?1 AND book_id = ?2"
 
 priv fn real_in(v: bsqlite.OwnedVal) -> Option<f64> {
@@ -155,8 +158,9 @@ pub struct Listener {
 
 priv struct Sharer { id: str, name: str }
 
+/// Where a listener is in each book, or in one, without what was recorded.
 priv fn places_of(user: str, only: Option<str>) -> Map<str, progress.Saved> needs { Store } fails { StoreError } {
-    let rows = if only is .Some(b) { Store.rows("${COLUMNS}WHERE user_id = ?1 AND book_id = ?2", [text(user), text(b)])? } else { Store.rows("${COLUMNS}WHERE user_id = ?1", [text(user)])? }
+    let rows = if only is .Some(b) { Store.rows("${SUMMARIES}WHERE user_id = ?1 AND book_id = ?2", [text(user), text(b)])? } else { Store.rows("${SUMMARIES}WHERE user_id = ?1", [text(user)])? }
     let out: Map<str, progress.Saved> = Map.new()
     for i in 0..rows.len() { let s = saved_row(rows, i); out.insert(s.book_id.clone(), s) }
     out
