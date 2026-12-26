@@ -32,6 +32,7 @@ priv const SHIPPING: [str; 2] = [".github/workflows/build-release.yml", ".github
 priv fn is_shipped(path: str) -> bool {
     for p in ELSEWHERE { if path.starts_with(p) { return false } }
     for p in NOT_SHIPPED { if path == p { return false } }
+    if folder_of(path) == "script/ci" && path.ends_with(".py") && name_of(path) != ".py" { return false }
     !path.starts_with(".github/") || (for p in SHIPPING { if path == p { break true } } else { false })
 }
 /// Whether a nightly would differ. When GitHub does not tell all, it might.

@@ -193,8 +193,8 @@ def plan(rng):
         for t in {t["name"] for t in tags} | {source or "x"}:
             if rng.random() < .95: files[key_of(f"repos/o/r/commits/{t}")] = json.dumps({"sha": some(sha, sha, sha, pinned or "c", "b" * 40)})
             files[key_of(f"repos/o/r/releases/tags/{t}")] = json.dumps(release(t))
-        changed = [some("docs/api.md", "apps/web/ios/App.swift", "CHANGELOG.md", ".github/workflows/ci.yml", "apps/macos/x", "Package.swift", "share-broker/a.ts", "com-operalibre-site/b", "verification/c", "README.md",
-                        *(["apps/server/src/main.rs", ".github/workflows/release.yml", "docsy/x", "apps/web/iosx/a", "Package.swift.bak", "x/README.md", ".github/workflows/build-release.yml.old", ""] if rng.random() < .3 else [])) for _ in range(some(0, 1, 2, 5, 299, 300))]
+        changed = [some("docs/api.md", "apps/web/ios/App.swift", "CHANGELOG.md", ".github/workflows/ci.yml", "apps/macos/x", "Package.swift", "share-broker/a.ts", "com-operalibre-site/b", "verification/c", "README.md", "script/ci/a.py",
+                        *(["apps/server/src/main.rs", ".github/workflows/release.yml", "docsy/x", "apps/web/iosx/a", "Package.swift.bak", "x/README.md", "script/ci/a.mjs", "script/ci/b/a.py", "script/ci/.py", "script/a.py", ".github/workflows/build-release.yml.old", ""] if rng.random() < .3 else [])) for _ in range(some(0, 1, 2, 5, 299, 300))]
         comparison = {"status": some("ahead", "ahead", "ahead", "identical", "diverged"), "files": [{"filename": c, **({"previous_filename": some("docs/x", "apps/server/x")} if rng.random() < .02 else {})} for c in changed]}
         if rng.random() < .05: comparison.pop("files")
         for r in releases:
