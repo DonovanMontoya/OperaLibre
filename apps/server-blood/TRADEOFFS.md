@@ -5,31 +5,31 @@ the evidence. "Rust" is the server in `apps/server`.
 
 ## Speed and size
 
-`compare_speed.py`, 1,500 books (about 3,500 files), optimised Rust build, a laptop with 16 GB, 2026-12-25;
-rows with a note of their own are older.
+`compare_speed.py`, 1,500 books (about 3,500 files), optimised Rust build with everything on `main` up to #762, a laptop with
+16 GB, 2026-12-26, median of three runs; rows with a note of their own are older.
 One client on the same machine; differences under about 20% are noise.
 
 | | Rust | Blood | Better |
 |---|---|---|---|
 | First start and scan, files of a few seconds (median of 5) | 0.48 s | 0.54 s | Rust, slightly |
 | The same, 60 M4B of ten hours and 600 MP3 of 15 minutes | 17.7 s | 2.8 s | Blood |
-| Later start | 0.43 s | 0.24 s | Blood |
-| Memory after the scan | 54 MB | 53 MB | even |
-| Memory after heavy use | 123 MB | 123 MB | even; 132 and 99 MB the day before |
-| Health check | 0.21 ms | 0.18 ms | about even |
-| One book | 0.50 ms | 0.37 ms | Blood |
-| Whole listing | 27.5 ms | 26.8 ms | even |
-| Whole listing, packed, asked again | 77 ms, 385 KB | 0.9 ms, 386 KB | Blood |
-| Unchanged listing (304) | 0.36 to 0.78 ms | 0.33 to 0.64 ms | Blood, slightly, in 4 of 4 runs on a busy machine |
+| Later start | 0.48 s | 0.27 s | Blood |
+| Memory after the scan | 57 MB | 57 MB | even |
+| Memory after heavy use | 132 MB | 108 MB | Blood, slightly; 126 to 144 and 107 to 122 MB, and even the day before |
+| Health check | 0.28 ms | 0.19 ms | about even |
+| One book | 0.48 ms | 0.45 ms | even; Rust reads less for it since #758 and #759 |
+| Whole listing | 28.6 ms | 27.4 ms | even |
+| Whole listing, packed, asked again | 79 ms, 385 KB | 0.6 ms, 386 KB | Blood |
+| Unchanged listing (304) | 0.23 ms | 0.20 ms | even |
 | Save a place (100 books, 24 rounds of 250 in turns) | 0.67 ms | 0.53 ms | Blood, in 24 of 24 rounds |
-| Rescan, nothing changed | 423 ms | 262 ms | Blood |
+| Rescan, nothing changed | 472 ms | 229 ms | Blood |
 | The same, the 60 M4B and 600 MP3 | 13.3 s | 0.7 s | Blood |
 | Rescan on a Windows PC, 3,000 small files | 0.41 s | 0.23 s | Blood |
 | Small track request on a Windows PC | 0.71 ms | 0.58 ms | Blood |
 | Loudness of 3,000 new short tracks on a Windows PC, both servers at work | 66 s | 90 s | Rust; each `ffmpeg` gets a console of its own there, which is likely why |
-| Stats page | 0.62 ms | 0.41 ms | Blood |
-| Small requests, 32 at once | 3,200/s | 6,000/s | Blood; about even in earlier runs |
-| Listing, 8 at once | 5.4 ms | 18 ms | Rust, see below |
+| Stats page | 0.66 ms | 0.48 ms | Blood |
+| Small requests, 32 at once | 4,800/s | 5,700/s | Blood, slightly; 3,200 and 6,000 the day before |
+| Listing, 8 at once | 1.6 ms | 3.4 ms | Rust, see below |
 | Restore a backup with 22,680 days of listening over as many, on Linux and on Windows | 0.2 s | 0.4 to 0.5 s | Rust, see below |
 | Stream 400 MB | 0.14 s | 0.12 s | about even |
 | Move a library of 500 MB, in use (one run) | 5.4 s | 2.6 s | Blood |
@@ -332,6 +332,9 @@ What is better, worse and not tested about them is in their own files: `installe
 
 | Found | What it was | Fixed |
 |---|---|---|
+| 2026-12-26 | **A book in two works, as a restored backup can have it, was finished in the list and not on its own page.** One book asked for alone looked only at the first of them | Every work with the book counts, `verify_backup.py` |
+| 2026-12-26 | `HEAD /api/users` got 404. It was the only one of 148 addresses, with six methods each, that Rust has and Blood lacked | Answered. `verify_routes.py` asks both servers for every address the Rust source names |
+| 2026-12-26 | Lists for Audiobookshelf apps and assistants also read the places, volumes and ratings of everybody who shares, and showed none of it. Rust did the same until #757 and #760 | Only the listener's own places are read |
 | 2026-12-25 | **The limit on archives counted only their making.** Once an archive was being sent the next one could begin, also through the players' `/abs` addresses | The process that sends counts them, until the last byte or until the client is gone, `verify_files.py` |
 | 2026-12-25 | **A purchase could be lost when the library was moved right after it,** because the wait for it and the stop of all jobs came in the wrong order. So could a listener's last place, and a file of somebody's own that was called like our unfinished copy | Purchases and places that were accepted are finished first, and only a copy that is ours by its number on the disk is removed, `verify_libro.py`, `verify_storage.py` |
 | 2026-12-25 | A database of a newer version was changed before it was refused: its journal, and tables it did not have. A table `opened` that belonged to somebody else was removed | The version is read first, and the table for the trial write has a name nobody has, `verify_legacy.py` |
