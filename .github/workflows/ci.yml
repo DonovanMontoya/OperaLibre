@@ -442,7 +442,12 @@ jobs:
     needs: changes
     if: needs.changes.outputs.apple == 'true'
     name: Apple build and policies
-    runs-on: macos-15
+    # Trial only preconfigured providers. Fork PRs stay on GitHub.
+    runs-on: &mac-runner >-
+      ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+          && (vars.OPERALIBRE_CI_MAC_PROVIDER == 'depot' && 'depot-macos-15'
+              || vars.OPERALIBRE_CI_MAC_PROVIDER == 'blacksmith' && 'blacksmith-12vcpu-macos-26')
+          || 'macos-15' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -522,7 +527,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.carplay == 'true'
     name: iOS simulator tests
-    runs-on: macos-15
+    runs-on: *mac-runner
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -555,7 +560,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.bookplayer == 'true'
     name: BookPlayer compatibility
-    runs-on: macos-15
+    runs-on: *mac-runner
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
