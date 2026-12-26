@@ -14,10 +14,23 @@ FORMAL_INPUTS = {
     'apps/web/src/usePlaybackRestore.ts', 'apps/web/src/useProgressSync.ts',
     'apps/web/src/usePlaybackControls.ts',
 }
+# Gift contract tests in the server job read these through the gift modules.
+GIFT_CONTRACT_INPUTS = {
+    'apps/web/src/mediaFiles.ts', 'apps/web/src/readalong.ts',
+    'apps/web/src/syncGeneration.ts',
+}
 VERSION_FILES = {
     f'apps/{component}/Cargo.{extension}': f'operalibre-{component}'
     for component in ('server', 'launcher') for extension in ('toml', 'lock')
 }
+
+
+def gift_contract_input(path):
+    """Web and Android gift code is checked against real server output."""
+    if path in GIFT_CONTRACT_INPUTS:
+        return True
+    return (path.startswith(('apps/web/src/', 'apps/web/test/', 'apps/web/android/'))
+            and path.rsplit('/', 1)[-1].lower().startswith('gift'))
 
 
 def select(paths):
@@ -27,6 +40,9 @@ def select(paths):
             continue
         if path in FORMAL_INPUTS:
             selected.add('formal')
+        if gift_contract_input(path):
+            # Only the server job generates the fixtures these contracts need.
+            selected.add('server')
         if path.startswith('verification/'):
             selected.add('formal')
         elif path.startswith('apps/server/'):
