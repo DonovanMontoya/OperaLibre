@@ -20,7 +20,8 @@ pub shareable extern service Host {
     @target(os: "macos") fn mac_statvfs(path: std.ffi.CStr, mut out: MacVolumeStat) -> i32 fails { std.os.Errno } = "statvfs"
     @target(os: "macos") fn sysctlbyname(name: std.ffi.CStr, @ptr mut out: [u8], mut size: u64, new: u64, len: u64) -> i32 = "sysctlbyname"
     @target(os: "windows") fn GetDiskFreeSpaceExW(@ptr path: [u16], mut free: u64, mut all: u64, mut left: u64) -> i32 = "GetDiskFreeSpaceExW"
-    @target(os: "windows") fn IsProcessorFeaturePresent(what: u32) -> i32 = "IsProcessorFeaturePresent"
+    /// `processor.c`.
+    fn is_v3() -> i32 = "opl_processor_is_v3"
     @target(os: "windows") fn GlobalMemoryStatusEx(mut out: WinMemory) -> i32 = "GlobalMemoryStatusEx"
     @target(os: "windows") fn GetStdHandle(which: u32) -> u64 = "GetStdHandle"
     @target(os: "windows") fn PeekNamedPipe(pipe: u64, into: u64, size: u32, got: u64, mut there: u32, left: u64) -> i32 = "PeekNamedPipe"
@@ -40,15 +41,11 @@ priv const QUICK: str = "recognizer-quick"
 
 /// Whether this processor can run that: all of what compilers call `x86-64-v3`, or `armv8.2-a+dotprod+lse`.
 priv fn is_quick() -> bool needs { Host, std.sys.Fs } {
-    if std.os.target() is .Windows { return Host.IsProcessorFeaturePresent(40) != 0 }
-    if std.os.target() is .Linux {
-        let arm = std.os.host_cpu() is .Aarch64
-        let needed: Vec<str> = if arm { ["asimddp", "asimdrdm", "atomics", "crc32"] } else { ["avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "abm"] }
-        for line in text_at("/proc/cpuinfo").split("\n") { if after(line, if arm { "Features" } else { "flags" }) is .Some(rest) {
-            let has = rest.split(" ")
-            return for f in needed { if !has.contains(f) { break false } } else { true }
-        } }
-    }
+    if !(std.os.host_cpu() is .Aarch64) { return Host.is_v3() != 0 }
+    for line in text_at("/proc/cpuinfo").split("\n") { if after(line, "Features") is .Some(rest) {
+        let has = rest.split(" ")
+        return for f in ["asimddp", "asimdrdm", "atomics", "crc32"] { if !has.contains(f) { break false } } else { true }
+    } }
     false
 }
 
@@ -75,7 +72,8 @@ pub fn again_with(n: u64, args: Vec<str>) -> Option<u8> needs { Host, std.sys.Fs
     let limited = (std.sys.Env.var(LIMIT) ?? "") != ""
     let .Ok(me) = (try std.sys.Process.self_path()) else { return .None }
     let quick = "${own_folder()}/${program(QUICK)}"
-    if size_at(quick) is .Some(_) && is_quick() { me = quick } else if limited { return .None }
+    let quicker = size_at(quick) is .Some(_) && is_quick()
+    if !quicker && limited { return .None }
     let more: Vec<(str, str)> = [(AGAIN, "1")]
     if !limited { more.push((LIMIT, "$n")) }
     if !std.os.windows() {
@@ -87,19 +85,34 @@ pub fn again_with(n: u64, args: Vec<str>) -> Option<u8> needs { Host, std.sys.Fs
             all.push(std.sys.EnvEntryBytes { key: move key, value: move value })
         }
         let .Ok(env) = (try std.sys.EnvMap.from_entries_in(std.sys.EnvCase.host(), move all)) else { return .None }
-        let line: Vec<str> = [me.clone()]
+        let line: Vec<str> = [quick.clone()]
         for a in args { line.push(a.clone()) }
+        if quicker {
+            let _ = try std.sys.exec_replace(quick, line, env)
+            // A server unpacks the add-on without its permissions, and gives them back to the two programs it knows of.
+            let _ = try let_run(quick)
+            let _ = try std.sys.exec_replace(quick, line, env)
+            if limited { return .None }
+        }
+        line[0] = me.clone()
         let _ = try std.sys.exec_replace(me, line, env)
         return .None
     }
     end_together()
-    let c = std.sys.command(me)
+    let c = std.sys.command(if quicker { quick } else { me })
     for a in args { std.sys.arg(mut c, a) }
     let env: Vec<str> = [std.text.from_utf8_lossy(b) for b in std.os.environ_bytes()]
     for m in more { env.push("${m.0}=${m.1}") }
     c.env = .Some(env)
     let .Ok(child) = move (try std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: false })) else { return .None }
     match (try std.sys.IoChild.wait(move child)) { .Ok(e) => if e is .Code { code } { .Some(code) } else { .Some(1) }, .Err(_) => .Some(1) }
+}
+
+/// Makes the file at `path` one that can be started.
+priv fn let_run(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.close_quiet(move fd)
+    std.sys.set_file_mode(fd, 0o755)?
 }
 
 /// The machine's memory in bytes, where it says.

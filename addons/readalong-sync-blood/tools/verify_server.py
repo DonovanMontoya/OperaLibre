@@ -84,6 +84,11 @@ exe = root / f"operalibre-server{END}"; shutil.copy2(server, exe); (root / "web"
 # server then falls back to whisper, which is slower and less exact.
 installed = root / "addons/readalong-sync"; installed.mkdir(parents=True)
 for x in addon.iterdir(): shutil.copy2(x, installed / x.name) if x.is_file() else shutil.copytree(x, installed / x.name) if WINDOWS else (installed / x.name).symlink_to(x.resolve())
+# It unpacks them without their permissions, and gives them back to the two programs that ADDON.json names.
+if not WINDOWS:
+    names = json.loads((addon / "ADDON.json").read_text())
+    for x in installed.iterdir():
+        if x.is_file(): x.chmod(0o755 if x.name in (names["cli"], names["ffmpeg"]) else 0o644)
 with socket.socket() as k: k.bind(("127.0.0.1", 0)); port = k.getsockname()[1]
 (root / "server.config").write_text(f"port = {port}\nlibrary_root = {root / 'audiobooks'}\ndata_dir = {root / 'data'}\nweb_dist_dir = {root / 'web'}\nlibation_auto_refresh_hours = 0\n")
 NOWHERE = {k: "http://127.0.0.1:9" for k in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")} | {"NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}
@@ -115,6 +120,7 @@ try:
         if job["status"] not in ("queued", "running"): break
         time.sleep(0.2)
     took = time.time() - began; check("it ends well", job["status"] == "completed", job)
+    if (installed / "recognizer-quick").exists(): check("the quick build is used, though it was unpacked as no program", os.access(installed / "recognizer-quick", os.X_OK))
     status, m = ask("GET", f"/api/books/{b['id']}/sync"); check("there is a map", status == 200 and m.get("fragments"), (status, m))
     plain = lambda s: "".join(c for c in s.lower() if c.isalnum() or c == " ").split()
     found, errors = {" ".join(plain(f.get("text", ""))): f for f in m.get("fragments", [])}, []
