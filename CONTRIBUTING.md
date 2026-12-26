@@ -126,6 +126,31 @@ Native, packaging, lifecycle, and performance changes have their own scripts; se
 [performance suite](script/performance/README.md). Docs-only changes don't need
 client builds.
 
+### Measuring Mac runner queues
+
+CI uses GitHub's standard `macos-15` runners by default. To compare providers,
+a maintainer can set the Actions repository variable `OPERALIBRE_CI_MAC_PROVIDER`
+after approving the provider, enabling its GitHub integration for this repo
+and setting a spending limit. These runners can incur charges on public repos.
+Check the provider's fork and spending controls before enabling it.
+
+| Value | Runner for Apple, simulator and BookPlayer jobs |
+| --- | --- |
+| `depot` | `depot-macos-15` |
+| `blacksmith` | `blacksmith-12vcpu-macos-26` |
+| Unset or unrecognized | GitHub `macos-15` |
+
+Fork PRs use GitHub in this workflow. Release jobs are unchanged. Check the
+available Xcode and iOS runtime together, especially on macOS 26. A recognized
+label without an available runner can leave a job queued. Delete the variable
+to restore GitHub for new runs.
+
+Compare the same revision with each provider. Record the delay from check
+selection finishing to each Mac job starting, execution time, total CI elapsed
+time, failures and cost. Compare medians and slow runs under similar load
+and separate warm and cold caches. A speedup in the Mac jobs only matters
+for feedback if it moves the last required check.
+
 ## Pull requests
 
 Fill in the pull request template. In particular:
