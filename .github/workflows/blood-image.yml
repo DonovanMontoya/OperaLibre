@@ -1,0 +1,44 @@
+name: Blood server as an image
+
+# A test only: the image is built from source, tried beside the published one, and thrown away.
+on:
+  pull_request:
+    paths:
+      - "apps/server-blood/Dockerfile*"
+      - "apps/server-blood/container/**"
+      - "apps/server-blood/verify_container.py"
+      - "apps/server-blood/verify_image.py"
+      - "release/docker-entrypoint.sh"
+      - "compose.yaml"
+      - ".github/workflows/blood-image.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    name: Build the image and try it beside the usual one
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Build it from source
+        run: docker build -t operalibre-blood -f apps/server-blood/Dockerfile .
+      - name: Compare its start program with the script
+        run: |
+          docker create --name parts operalibre-blood
+          docker cp parts:/usr/local/bin/operalibre-entrypoint "$RUNNER_TEMP/entrypoint"
+          docker rm parts
+          docker pull -q debian:trixie-slim
+          python3 apps/server-blood/verify_container.py "$RUNNER_TEMP/entrypoint" 300 1
+      - name: Start both images with compose.yaml
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          docker pull -q ghcr.io/donovanmontoya/operalibre:latest
+          python3 apps/server-blood/verify_image.py operalibre-blood ghcr.io/donovanmontoya/operalibre:latest "$RUNNER_TEMP/image"

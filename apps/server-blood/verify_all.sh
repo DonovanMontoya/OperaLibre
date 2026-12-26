@@ -3,7 +3,7 @@
 # Usage: [JOBS=3] ./verify_all.sh RUST_SERVER RUST_TAG_ORACLE PATCHED_RUST_SERVER RUST_ALIGN_ORACLE UPDATES_RUST_SERVER LAUNCHER GIFTS_RUST_SERVER RUST_TESTS (see verify_gifts.py, verify_updates.py, verify_make.py, verify_libro.py, verify_follow.py and verify_corpus.py)
 set -u; export BLOOD_CPU=generic; cd "$(dirname "$0")"; O=$(mktemp -d /tmp/opl-verify.XXXX); echo "logs in $O"
 [ -f shield/lib/libopera_shield.a ] || ./shield/build.sh || exit 1
-blood check && blood build operalibre.main -o "$O/server" && blood build tagprobe.main -o "$O/tagprobe" && blood build docprobe.main -o "$O/docprobe" && blood build webprobe.main -o "$O/webprobe" && blood build probe.main -o "$O/probe" && blood build giftprobe.main -o "$O/giftprobe" && blood build followprobe.main -o "$O/followprobe" && for p in installer follow streaming; do blood build $p.main -o "$O/$p" || exit 1; done && mkdir "$O/rtc" && blood build rtcprobe.main -o "$O/rtc/rtcprobe" || exit 1
+blood check && blood build operalibre.main -o "$O/server" && blood build tagprobe.main -o "$O/tagprobe" && blood build docprobe.main -o "$O/docprobe" && blood build webprobe.main -o "$O/webprobe" && blood build probe.main -o "$O/probe" && blood build giftprobe.main -o "$O/giftprobe" && blood build followprobe.main -o "$O/followprobe" && for p in installer follow streaming container; do blood build $p.main -o "$O/$p" || exit 1; done && mkdir "$O/rtc" && blood build rtcprobe.main -o "$O/rtc/rtcprobe" || exit 1
 python3 verify_tags.py "$O/tagprobe" "$2" "$O/tags" > "$O/tags.log" 2>&1 || bad=1
 declare -A job
 run() { name=$1; shift; while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-3}" ]; do sleep .2; done; timeout 1500 "$@" > "$O/$name.log" 2>&1 & job[$name]=$!; }
@@ -24,6 +24,7 @@ run ebooks python3 -W ignore verify_ebooks.py "$1" "$O/server" "$O/ebooks"
 run zips python3 -W ignore verify_zips.py "$1" "$O/server" "$O/zips"
 run documents python3 -W ignore verify_documents.py "$O/docprobe" "$O/documents"
 run shelf python3 verify_shelf.py "$1" "$O/server" "$O/shelf"
+run routes python3 verify_routes.py "$1" "$O/server" "$O/routes"
 run agents python3 verify_agents.py "$1" "$O/server" "$O/agents"
 run audio python3 verify_audio.py "$1" "$O/server" "$O/audio"
 run packets python3 verify_packets.py "$1" "$O/server" "$O/packets"
@@ -40,6 +41,7 @@ run names unshare -rm python3 verify_names.py "$O/server" "$O/names"
 run kept python3 verify_kept.py "$O/server" "$O/kept"
 run installer python3 verify_install.py "$O/installer" "$O/install" 120
 run streaming python3 verify_streaming.py "$O/streaming" "$O/stream"
+run container python3 verify_container.py "$O/container"
 run corpus python3 verify_corpus.py "$O/follow" "$8" "$O/corpus" 6
 run media python3 -I verify_media.py "$O/server" "$O/media"
 for n in "${!job[@]}"; do wait "${job[$n]}" || bad=1; done

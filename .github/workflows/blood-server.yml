@@ -55,12 +55,12 @@ jobs:
           name: server-ir-${{ matrix.target }}
           path: ${{ runner.temp }}/ir
           retention-days: 3
-      - name: Translate the test programs for gifts
+      - name: Translate the test programs for gifts and what starts a container
         if: matrix.target == 'aarch64-unknown-linux-gnu'
         working-directory: apps/server-blood
         env:
           BLOOD_CPU: generic
-        run: for p in giftprobe rtcprobe; do blood build "$p" --release --emit ir --target ${{ matrix.target }} -o "$RUNNER_TEMP/probes/$p"; done
+        run: for p in giftprobe rtcprobe container; do blood build "$p" --release --emit ir --target ${{ matrix.target }} -o "$RUNNER_TEMP/probes/$p"; done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: matrix.target == 'aarch64-unknown-linux-gnu'
         with:
@@ -212,6 +212,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/rtc/rustpeer/release"
           python script/ci/link_blood.py "$RUNNER_TEMP/probes/giftprobe" "$RUNNER_TEMP/giftprobe"
           python script/ci/link_blood.py "$RUNNER_TEMP/probes/rtcprobe" "$RUNNER_TEMP/rtc/rtcprobe"
+          python script/ci/link_blood.py "$RUNNER_TEMP/probes/container" "$RUNNER_TEMP/entrypoint"
           for part in libro gifts updates; do git apply "apps/server-blood/reference/rust-$part.patch"; done
           cargo build --release --locked --manifest-path apps/server/Cargo.toml --features operalibre-sharing/test-fixtures
           cargo build --release --locked --manifest-path apps/launcher/Cargo.toml
@@ -223,6 +224,10 @@ jobs:
           python -m pip install mutagen cryptography
           # Each test makes a network that holds only itself, as an ordinary user.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Start as in a container
+        run: |
+          docker pull -q debian:trixie-slim
+          python apps/server-blood/verify_container.py "$RUNNER_TEMP/entrypoint" 100 2
       - name: Start on a Raspberry Pi 4's processor
         run: |
           mkdir -p "$RUNNER_TEMP/old/library"

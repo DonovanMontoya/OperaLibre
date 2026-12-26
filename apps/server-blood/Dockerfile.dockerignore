@@ -1,0 +1,24 @@
+# What the image is made of and nothing else, so that it is only built again when one of these changed.
+*
+!package.json
+!package-lock.json
+!script/build_chapter_reader.mjs
+!script/dev_proxy.mjs
+!script/file-picker
+!crates/m4b-chapters
+!apps/web
+!apps/web-blood
+!apps/server-blood
+!docker-dist
+**/node_modules
+**/target
+**/.blood
+**/__pycache__
+**/*.tsbuildinfo
+apps/web/dist
+apps/web/ios
+apps/web/android
+apps/server-blood/shield/lib
+apps/server-blood/verify_*
+apps/server-blood/Dockerfile*
+apps/web-blood/verify_*

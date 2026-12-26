@@ -35,6 +35,8 @@ One client on the same machine; differences under about 20% are noise.
 | Move a library of 500 MB, in use (one run) | 5.4 s | 2.6 s | Blood |
 | The same, not in use (median of 12) | 1.7 s | 1.6 s | even; single runs vary from 0.7 to 3 s |
 | Program | 33 MB | 18 MB, 2 MB of it rustls | Blood |
+| What a container does before the server starts (`verify_container.py`) | 9.2 ms, a shell script | 1.8 ms | Blood |
+| The image, unpacked, nearly all of it Debian and ffmpeg | 826 MB (0.5.9) | 784 MB | Blood, slightly |
 | Threads woken a second, nobody there (`verify_idle.py`, one minute) | 0.7 | 6.9 | Rust |
 | The same, one listener | 9.6 | 17.8 | Rust |
 | Processor, nobody there; one listener | 0.02 %; 0.13 % | 0.03 %; 0.23 % | Rust, slightly |
@@ -161,6 +163,9 @@ gained an eighth. Leaving out rows that did not change would, but a restore shou
 - **What must outlive a power cut is synced to the disk,** as in Rust, but a power cut can still take the last changes to the
   database in both (`synchronous=NORMAL`).
 - **ffmpeg does the audio work,** as it does for Rust. There is no MP3 or AAC decoder in Blood.
+- **A container's `PUID` and `PGID` have to be numbers,** as `docs/docker.md` says. The script takes the name of a user in the
+  image as well. When the library is a link, Blood looks at the folder behind it before it gives that away; the script looks at
+  the link and gives away the folder.
 
 ## Where Rust is still better
 
@@ -234,6 +239,8 @@ gained an eighth. Leaving out rows that did not change would, but a restore shou
   made in Python, not against Rust's own.
 - **Updates:** nothing has been fetched from the real github.com. Rollback was tested with stand-in programs, not with
   a Blood build that changes the database. A power cut, a full disk and the real add-on package are untested. Network and archive failures are compared with Rust by status code only.
+- **The image** was tried on 64-bit Intel and AMD only, for minutes, on Linux. Its first program also runs on ARM, but an
+  image for ARM has never been put together, and none was ever published.
 - **Real clients.** The web app was used by hand once, early on. The Android app in Blood signs in, downloads a book and
   plays it with this server, in an emulator (`apps/android-blood`, `real.py`). No real phone, and no Audiobookshelf or
   OPDS app, has talked to it. Packet streams are only checked by script.
