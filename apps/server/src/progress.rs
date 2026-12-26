@@ -504,20 +504,15 @@ pub(crate) async fn get_progress(
     Path(book_id): Path<String>,
 ) -> Result<Response, ApiError> {
     require_book_access(&auth, &book_id)?;
-    let saved = state.progress.get(&auth.id, &book_id).await?;
-    let value = if let Some(saved) = saved.as_ref() {
-        let library = state.library.read().await;
-        let enriched = library
-            .books
-            .iter()
-            .find(|candidate| candidate.id == book_id)
-            .map(|book| enrich_progress(book, saved))
-            .unwrap_or_else(|| saved.clone());
-        serde_json::to_value(enriched)?
-    } else {
-        serde_json::Value::Null
-    };
-    Ok(Json(value).into_response())
+    let mut saved = state.progress.get(&auth.id, &book_id).await?;
+    // Only a checkpoint without a whole-book position needs the track offsets.
+    if let Some(progress) = &mut saved
+        && progress.book_position_seconds <= 0.0
+        && let Ok(book) = state.library.read().await.book(&book_id)
+    {
+        *progress = enrich_progress(book, progress);
+    }
+    Ok(Json(serde_json::to_value(saved)?).into_response())
 }
 
 pub(crate) async fn update_progress(
