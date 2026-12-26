@@ -4,7 +4,10 @@ import {
   browserPlaysFragmentedStreams,
   FRAGMENTED_STREAM_MIN_SECONDS,
   fragmentedStreamPath,
-  trackSuitsFragmentedStream
+  lostListeningPlace,
+  placeAskedFor,
+  trackSuitsFragmentedStream,
+  trustedMediaClock
 } from "../src/fragmentedStream.ts";
 
 const WEBKIT = "AppleWebKit/537.36 (KHTML, like Gecko)";
@@ -36,4 +39,57 @@ test("long MPEG-4 tracks are worth a fragmented stream", () => {
 test("the request keeps any query the path already has", () => {
   assert.equal(fragmentedStreamPath("/a/stream"), "/a/stream?fragmented=1");
   assert.equal(fragmentedStreamPath("/a/stream?x=1"), "/a/stream?x=1&fragmented=1");
+});
+
+function element(currentTime: number, overrides = {}) {
+  return { currentTime, duration: 2400, ended: false, paused: true, seeking: false, src: "http://host/stream?token=t&fragmented=1", ...overrides };
+}
+
+test("a clock that returns to 0 by itself keeps the listener's place", () => {
+  const audio = element(2000);
+  placeAskedFor(audio, 2000);
+  Object.assign(audio, { currentTime: 0, paused: false, seeking: true });
+  assert.deepEqual(lostListeningPlace(audio), { position: 2000, playing: false });
+  assert.equal(trustedMediaClock(audio), 2000);
+  // Read late, after the restarted track has already run a little.
+  Object.assign(audio, { currentTime: 3, seeking: false });
+  assert.equal(trustedMediaClock(audio), 2000);
+  // Before the element knows its length, too.
+  Object.assign(audio, { currentTime: 0, duration: NaN });
+  assert.equal(trustedMediaClock(audio), 2000);
+});
+
+test("a start the listener asked for is believed", () => {
+  const asked = element(0);
+  placeAskedFor(asked, 0);
+  assert.equal(lostListeningPlace(asked), null, "a seek to 0");
+  assert.equal(lostListeningPlace(element(0)), null, "a track never opened");
+  const finished = element(2400);
+  placeAskedFor(finished, 2400);
+  finished.currentTime = 0;
+  assert.equal(lostListeningPlace(finished), null, "a finished track played again");
+  const rewound = element(1500);
+  placeAskedFor(rewound, 2000);
+  assert.equal(lostListeningPlace(rewound), null, "a rewind made outside the app");
+});
+
+test("the end is believed only when the clock was already near it", () => {
+  for (const [place, lost] of [[600, true], [2370, true], [2399.6, false], [2400, false]] as const) {
+    const audio = element(2400);
+    placeAskedFor(audio, place);
+    assert.equal(lostListeningPlace(audio) !== null, lost, String(place));
+    assert.equal(lostListeningPlace({ ...audio }), null, "another element has no place yet");
+  }
+  const paused = element(2000, { ended: true });
+  placeAskedFor(paused, 2000);
+  assert.deepEqual(lostListeningPlace(paused), { position: 2000, playing: false }, "an end reported at the sought place");
+  const seeking = element(2400, { seeking: true });
+  placeAskedFor(seeking, 600);
+  assert.equal(lostListeningPlace(seeking), null, "a seek to the end still in flight");
+});
+
+test("the stored file's clock is never questioned", () => {
+  const audio = element(0, { src: "http://host/stream?token=t" });
+  placeAskedFor(audio, 2000);
+  assert.equal(trustedMediaClock(audio), 0);
 });

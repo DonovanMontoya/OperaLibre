@@ -19,6 +19,7 @@ import {
   writeProgressCheckpoint
 } from "./reliability";
 import { getFreshProgress, getServerStorageKey, saveProgress } from "./api";
+import { trustedMediaClock } from "./fragmentedStream";
 import { cacheProgress, getCachedProgress, warnCacheFailure } from "./offline";
 import { getDeviceBooks, saveDeviceProgress } from "./localLibrary";
 import type { PendingSeek, QueuedProgressSave } from "./playbackTypes";
@@ -234,7 +235,7 @@ export function useProgressSync({
     const trackPosition = pending
       ? Math.max(0, pending.positionSeconds)
       : Number.isFinite(audioRef.current.currentTime)
-        ? Math.max(0, audioRef.current.currentTime)
+        ? Math.max(0, trustedMediaClock(audioRef.current))
         : Math.max(0, position);
     const newIntentionalSeek = (intentionalSeekGenerationRef.current.get(playbackBook.id) ?? 0)
       > Math.max(acknowledgedSeekGenerationRef.current.get(playbackBook.id) ?? 0,

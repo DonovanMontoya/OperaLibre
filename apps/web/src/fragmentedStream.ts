@@ -29,3 +29,42 @@ export function trackSuitsFragmentedStream(track: Pick<Track, "fileName" | "dura
 export function fragmentedStreamPath(streamPath: string): string {
   return `${streamPath}${streamPath.includes("?") ? "&" : "?"}fragmented=1`;
 }
+
+type MediaClock = Pick<HTMLAudioElement, "currentTime" | "duration" | "ended" | "paused" | "seeking" | "src">;
+type ListeningPlace = { position: number; playing: boolean };
+
+/** Play on an element that had ended goes back to 0; it may run on a little before anyone looks. */
+const RESTART_WINDOW_SECONDS = 5;
+/** Media clocks report several times a second, so an honest end is never this far from the last report. */
+const END_REPORT_GAP_SECONDS = 5;
+
+/** Each element's place: where the app last sent it, or the last clock worth believing. */
+const listeningPlaces = new WeakMap<MediaClock, ListeningPlace>();
+
+/** Record a move the listener or the app asked for. Every such seek must pass through here. */
+export function placeAskedFor(audio: MediaClock, position: number) {
+  listeningPlaces.set(audio, { position, playing: !audio.paused });
+}
+
+/**
+ * Chromium takes a fragment it cannot read for the end of the track, often
+ * without any error or `ended` event. The clock then stands at the full length,
+ * or the next play() starts the track over from 0. Neither is a place the
+ * listener chose or reached. Returns the place they were at, or null when the
+ * clock can be believed. Only fragmented streams are judged.
+ */
+export function lostListeningPlace(audio: MediaClock): ListeningPlace | null {
+  const place = listeningPlaces.get(audio);
+  if (!place || !/[?&]fragmented=1\b/.test(audio.src)) return null;
+  const clock = audio.currentTime;
+  // Playing again after the real end does start over.
+  const restarted = clock < RESTART_WINDOW_SECONDS && place.position - clock > 1 && !(place.position >= audio.duration);
+  const cutShort = !audio.seeking && (audio.ended || clock >= audio.duration)
+    && audio.duration - place.position > END_REPORT_GAP_SECONDS;
+  return restarted || cutShort ? place : null;
+}
+
+/** The position to show and save: the clock, unless it has lost the listener's place. */
+export function trustedMediaClock(audio: MediaClock): number {
+  return lostListeningPlace(audio)?.position ?? audio.currentTime;
+}

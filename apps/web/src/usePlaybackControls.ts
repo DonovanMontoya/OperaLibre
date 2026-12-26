@@ -5,6 +5,7 @@ import { BOOK_GAIN_DEFAULT, bookGainFromDb, type createBookGainSync } from "./bo
 import { carPlaybackOwnsEngine } from "./carPlay";
 import { ownsPendingPlay, playbackEventOwnsPendingPlay } from "./playbackPending";
 import { pauseNativeAudio, playNativeAudio, seekNativeAudio } from "./nativeAudio";
+import { placeAskedFor, trustedMediaClock } from "./fragmentedStream";
 import { haptic } from "./native";
 import type { ClipPreviewFlag } from "./clips";
 import type { AuthUser, Book, Chapter, Progress, Track } from "./types";
@@ -220,7 +221,7 @@ export function usePlaybackControls({
       setDuration(Number.isFinite(audio.duration) ? audio.duration : duration);
       return false;
     }
-    setPosition(audio.currentTime);
+    setPosition(trustedMediaClock(audio));
     setDuration(Number.isFinite(audio.duration) ? audio.duration : 0);
     return true;
   }
@@ -430,6 +431,7 @@ export function usePlaybackControls({
   function setPlaybackPosition(audio: HTMLAudioElement, value: number, clipPreview = playbackBook !== null && clipPreviewBookIdRef.previewingBookId === playbackBook.id) {
     const nextPosition = Math.max(0, Math.min(value, audio.duration || value));
     audio.currentTime = nextPosition;
+    placeAskedFor(audio, nextPosition);
     if (nativeAudio) {
       const shouldResume = nativePlaybackPlayingRef.current;
       void seekNativeAudio(nextPosition, clipPreview).catch((error) => {
@@ -500,7 +502,7 @@ export function usePlaybackControls({
     const pending = pendingSeekRef.current;
     const base = pending && pending.trackId === currentTrack?.id
       ? pending.positionSeconds
-      : audio.currentTime;
+      : trustedMediaClock(audio);
     seekTo(base + delta, "button");
   }
 

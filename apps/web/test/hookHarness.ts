@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as fragmentedStream from "../src/fragmentedStream.ts";
 
 type HookDependencies = Map<string, (id: string) => unknown>;
 
@@ -30,6 +31,8 @@ export function loadHook(name: string, dependencies: Record<string, unknown>, ex
     if (name === "useLibrary" && id === "./giftDeviceImport" && !(id in dependencies)) {
       return { recoverNativeGiftImport: async () => {} };
     }
+    // Pure rules over the element a fixture passes in, so the real ones run.
+    if (id === "./fragmentedStream" && !(id in dependencies)) return fragmentedStream;
     if (!(id in dependencies)) throw new Error(`Unmocked dependency: ${id}`);
     return dependencies[id];
   });
