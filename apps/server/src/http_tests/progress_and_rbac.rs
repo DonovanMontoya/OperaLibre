@@ -102,6 +102,19 @@ async fn linked_redownload_shows_finished_without_reusing_the_old_playback_posit
     assert_eq!(other_item["id"], replacement);
     assert!(other_item["userMediaProgress"].is_null());
 
+    for (listener, status) in [(&owner, "finished"), (&reader, "notStarted")] {
+        let agent = create_agent(&server, listener, &["library", "progress"]).await;
+        let (failed, detail) = call_agent_tool(
+            &server,
+            &agent,
+            "get_book",
+            serde_json::json!({"bookId": replacement}),
+        )
+        .await;
+        assert!(!failed, "{detail}");
+        assert_eq!(detail["status"], status);
+    }
+
     let unmarked = server
         .send_json(
             "PUT",
