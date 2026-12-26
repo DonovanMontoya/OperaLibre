@@ -1,0 +1,116 @@
+/// What counts as a measurement. A run that failed, stopped halfway or measured nothing has no result.
+namespace streaming
+
+pub struct Part { pub name: str, pub from: f64, pub to: f64 }
+
+/// The pieces a playlist of the fixture names, one after the other.
+pub fn playlist(text: str) -> Vec<Part> fails { follow.Wrong } {
+    let out: Vec<Part> = []
+    let (at, long): (f64, Option<f64>) = (0.0, .None)
+    for line in std.text.lines(text) {
+        if line.starts_with("#EXTINF:") { let said = line[8..].clone(); if said.ends_with(",") { said = said[..said.len() - 1].clone() }; long = try std.num.parse_f64(said); continue }
+        if line == "" || line.starts_with("#") { continue }
+        let number = if line.starts_with("book") && line.ends_with(".m4s") { line[4..line.len() - 4].clone() } else { "" }
+        let d = long ?? 0.0
+        if number == "" || !(for b in std.text.chars(number) { if b < 48 || b > 57 { break false } } else { true }) || !d.is_finite() || d <= 0.0 { fail follow.wrong("Invalid fixture playlist") }
+        out.push(Part { name: line.clone(), from: at, to: at + d })
+        at += d
+        long = .None
+    }
+    if out.len() == 0 { fail follow.wrong("Empty playlist") }
+    out
+}
+
+/// The pieces needed to start at `target`: also the one before, for the decoder, and the next, since a place can be close to an end.
+pub fn opening(parts: Vec<Part>, target: f64) -> Vec<str> fails { follow.Wrong } {
+    if !target.is_finite() || target < 0.0 || target >= parts[parts.len() - 1].to { fail follow.wrong("Invalid position") }
+    let i = for k in 0..parts.len() { if parts[k].to > target { break k } } else { 0u64 }
+    [parts[k].name.clone() for k in (if i > 0 { i - 1 } else { 0u64 })..std.num.min(i + 2, parts.len())]
+}
+
+priv fn yes(v: std.json.Value, key: str) -> bool { if follow.member(v, key) is .Some(m) { match m { .Bool { value } => value, .Null => false, .Str { value } => value.len() > 0, _ => m.as_f64() != Option<f64>.Some(0.0) } } else { false } }
+priv fn real_at(v: std.json.Value, key: str) -> Option<f64> { if follow.member(v, key) is .Some(m) { if m.is_number() { return m.as_f64() } }; .None }
+priv fn holds(list: Vec<std.json.Value>, n: Option<f64>) -> bool { n is .Some(_) && (for x in list { if x.as_f64() == n { break true } } else { false }) }
+pub fn candidate(config: std.json.Value) -> str { follow.word(config, "candidate") ?? "bootstrap" }
+
+pub fn is_name(s: str) -> bool { s.len() > 0 && s.len() <= 80 && (for c in std.text.chars(s) { if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 45) { break false } } else { true }) }
+
+priv fn path_of(r: std.json.Value) -> str { follow.word(r, "relative") ?? "" }
+priv const DIRECT: str = "api/books/fixture/tracks/fixture/stream"
+priv const PACKETS: str = "api/books/fixture/tracks/fixture/packet-stream?"
+
+priv fn near(row: std.json.Value, key: str, place: f64) -> bool { if real_at(row, key) is .Some(x) { std.f64.abs(x - place) <= 0.05 } else { false } }
+priv fn judge(row: std.json.Value, config: std.json.Value) fails { follow.Wrong } {
+    if follow.member(row, "ratePassed") == Option<std.json.Value>.Some(.Bool { value: false }) || ((real_at(config, "gain") ?? 0.0) > 1.0 && !yes(row, "boostPassed")) { fail follow.wrong("Playback rate or boost assertion failed") }
+    if yes(row, "error") { fail follow.wrong("Sample failed: ${follow.word(row, "error") ?? "?"}") }
+    if (real_at(config, "embeddedCoverBytes") ?? 0.0) > 0.0 && !yes(row, "artworkPassed") { fail follow.wrong("External artwork assertion failed") }
+    let took: Vec<f64> = []
+    for m in ["startMs", "firstAdvanceMs", "advanceMs"] { let n = real_at(row, m) ?? 0.0; if !n.is_finite() || n <= 0.0 { fail follow.wrong("Missing $m") }; took.push(n) }
+    if took[1] < took[0] || took[2] < took[1] { fail follow.wrong("Invalid timing order") }
+    let target = real_at(row, "target") ?? 0.0
+    let half = follow.list_at(config, "positions")[1].as_f64() ?? 0.0
+    let seek = if target == 0.0 { half } else { half / 2.0 }
+    if (real_at(row, "position") ?? 0.0) <= target + 0.15 || !yes(row, "pausePassed") || !yes(row, "seekPlaybackPassed") || !near(row, "seekPosition", seek) || !near(row, "checkpointPosition", seek) { fail follow.wrong("Playback/checkpoint assertion failed") }
+    let work = follow.member(row, "network") ?? .Null
+    let asked = follow.list_at(work, "requests")
+    if !yes(work, "bytes") || asked.len() == 0 { fail follow.wrong("No remote work recorded") }
+    if follow.word(row, "kind") != Option<str>.Some("packet") { return }
+    let (direct, fell_back, ranged) = (false, false, false)
+    let wanted = if follow.word(config, "packetFailure") == Option<str>.Some("unsupported") { 404.0f64 } else { 409.0 }
+    for r in asked {
+        if path_of(r).starts_with(DIRECT) { direct = true }
+        if !path_of(r).starts_with(PACKETS) { continue }
+        if real_at(r, "status") == Option<f64>.Some(wanted) { fell_back = true }
+        if real_at(r, "status") == Option<f64>.Some(200.0) && path_of(r).contains("op=range") { ranged = true }
+    }
+    if yes(config, "packetFailure") { if !direct || !fell_back { fail follow.wrong("Packet fallback was not exercised") } } else if direct || !ranged { fail follow.wrong("Packet playback did not stay on the packet transport") }
+}
+
+pub fn samples(config: std.json.Value) -> u64 { (real_at(config, "pairs") ?? 0.0).to_u64() * follow.list_at(config, "speeds").len() * follow.list_at(config, "positions").len() * 2 }
+
+/// Fails unless every row is a sound measurement that was asked for, once, and, for a `complete` run, none is missing.
+pub fn validate(rows: Vec<std.json.Value>, config: std.json.Value, complete: bool) fails { follow.Wrong } {
+    let (keys, ids): (Vec<str>, Vec<str>) = ([], [])
+    for row in rows {
+        let id = follow.word(row, "id") ?? ""
+        if !is_name(id) || ids.contains(id) { fail follow.wrong("Invalid or repeated sample id") }
+        ids.push(id)
+        let (kind, index) = (follow.word(row, "kind") ?? "", real_at(row, "index") ?? -1.0)
+        if !holds(follow.list_at(config, "speeds"), real_at(row, "mbps")) || !holds(follow.list_at(config, "positions"), real_at(row, "target")) || (kind != "flat" && kind != candidate(config)) || index < 0.0 || index != std.f64.floor(index) || index >= (real_at(config, "pairs") ?? 0.0) { fail follow.wrong("Unexpected sample") }
+        let key = "${real_at(row, "mbps") ?? 0.0}/${real_at(row, "target") ?? 0.0}/$index/$kind"
+        if keys.contains(key) { fail follow.wrong("Repeated scenario") }
+        keys.push(key)
+        judge(row, config)?
+    }
+    if complete && rows.len() != samples(config) { fail follow.wrong("Incomplete run") }
+}
+
+// The report.
+
+priv fn middle(v: Vec<f64>) -> f64 { let s = v.clone(); s.sort_by { a, b => if a < b { std.Ordering.Less } else if a > b { std.Ordering.Greater } else { std.Ordering.Equal } }; (s[(s.len() - 1) / 2] + s[s.len() / 2]) / 2.0 }
+priv fn two(x: f64) -> str { std.text.fmt_f64_fixed(x, 2) }
+priv fn range(v: Vec<f64>) -> str { let (low, high) = (v[0], v[0]); for x in v { low = std.num.min(low, x); high = std.num.max(high, x) }; "${two(low)}..${two(high)}" }
+priv fn written(v: Option<std.json.Value>) -> str { if v is .Some(x) { std.json.encode(x) } else { "undefined" } }
+
+priv fn of_kind(rows: Vec<std.json.Value>, mbps: std.json.Value, target: std.json.Value, kind: str) -> Vec<std.json.Value> { [r.clone() for r in rows if real_at(r, "mbps") == mbps.as_f64() && real_at(r, "target") == target.as_f64() && follow.word(r, "kind") == Option<str>.Some(kind.clone())] }
+priv fn lengths(rows: Vec<std.json.Value>) -> str { let seen: Vec<str> = []; for r in rows { let d = written(follow.member(r, "duration")); if !seen.contains(d) { seen.push(d) } }; std.text.join(seen, ",") }
+
+pub fn report(file: str) -> str needs { std.sys.Fs } fails { follow.Wrong } {
+    let r = follow.json_in(file)?
+    let (config, rows) = (follow.member(r, "config") ?? .Null, follow.list_at(r, "rows"))
+    validate(rows, config, true)?
+    if !yes(r, "complete") { fail follow.wrong("Run not marked complete") }
+    let other = candidate(config)
+    let out = "Prepared fixtures; simulated pacing; playback clock, not acoustic onset.\n${written(follow.member(config, "pairs"))} pairs per scenario. Encoded payload: ${follow.word(config, "encodedAudioHash") ?? "undefined"}\nCandidate: $other\nBaseline: ${follow.word(config, "baseline") ?? "original faststart"}\n"
+    for mbps in follow.list_at(config, "speeds") {
+        for target in follow.list_at(config, "positions") {
+            let (flat, tried) = (of_kind(rows, mbps, target, "flat"), of_kind(rows, mbps, target, other))
+            for metric in ["startMs", "firstAdvanceMs"] {
+                let (a, b) = ([real_at(r, metric) ?? 0.0 for r in flat], [real_at(r, metric) ?? 0.0 for r in tried])
+                out.push("${std.json.encode(mbps)} Mbps @${std.json.encode(target)}s $metric: ${two(middle(a))} -> ${two(middle(b))} ms; ${two(middle(a) / middle(b))}x; ranges ${range(a)} / ${range(b)}\n")
+            }
+            out.push("Observed durations (seconds): ${lengths(flat)} / ${lengths(tried)}\n")
+        }
+    }
+    "${out}Encoded packet equality does not establish decoded timeline equivalence. This is not production readiness evidence."
+}

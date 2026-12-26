@@ -1,0 +1,217 @@
+/// Serves a fixture to the app that measures: after a set delay, and no faster than a line of 4 or 40 Mbit/s. All requests of
+/// one sample share that line. A sample's requests are noted, and stored with what the app says it measured.
+namespace streaming
+
+priv const PIECE: u64 = 16384
+priv const MOST_ROW: u64 = 16384
+priv const MOST_HEAD: u64 = 65536
+/// Connections at once. Each has one request, so none is kept waiting by one that sleeps.
+priv const VISITORS: u64 = 64
+priv const REVISION: str = "fixture-v1"
+
+/// What one sample has asked for, and until when its line is busy.
+priv struct Sample { id: str, bytes: u64, asked: Vec<std.json.Value>, busy: u64 }
+priv struct Book { samples: Vec<Sample>, rows: Vec<std.json.Value> }
+priv struct Fixture { root: str, word: str, config: std.json.Value, text: str, parts: Vec<Part> }
+
+priv fn head_end(b: [u8]) -> Option<u64> { for i in 3..b.len() { if b[i] == 10 && b[i - 1] == 13 && b[i - 2] == 10 && b[i - 3] == 13 { return .Some(i - 3) } }; .None }
+priv struct Asked { method: str, path: str, query: str, range: str, length: u64 }
+priv fn asked_in(head: str) -> Option<Asked> {
+    let lines = head.split("\r\n")
+    let first = lines[0].split(" ")
+    if first.len() != 3 { return .None }
+    let cut = std.text.find_byte_in(first[1], 0, first[1].len(), '?')
+    let a = Asked { method: first[0].clone(), path: first[1][..cut].clone(), query: if cut < first[1].len() { first[1][cut + 1..].clone() } else { "" }, range: "", length: 0 }
+    for l in lines {
+        let at = std.text.find_byte_in(l, 0, l.len(), ':')
+        if at == l.len() { continue }
+        let value = library.trimmed(l[at + 1..].clone())
+        match std.text.lower(l[..at].clone()) { "range" => { a.range = value }, "content-length" => { a.length = number_in(value) ?? 0 }, _ => () }
+    }
+    .Some(a)
+}
+priv fn Asked.said(a: Asked, name: str) -> str { for p in a.query.split("&") { if p.starts_with("$name=") { return p[name.len() + 1..].clone() } }; "" }
+priv fn number_in(s: str) -> Option<u64> { if s == "" || !(for c in std.text.chars(s) { if c < 48 || c > 57 { break false } } else { true }) { return .None }; let n: Option<u64> = try std.num.parse_u64(s); n }
+
+/// What is sent: bytes made for it, or a part of a file.
+priv enum Load { Made(Vec<u8>), Part { path: str, from: u64, len: u64 } }
+priv struct Reply { status: u64, about: str, load: Load }
+
+priv fn status_words(n: u64) -> str { match n { 200 => "OK", 206 => "Partial Content", 400 => "Bad Request", 404 => "Not Found", 409 => "Conflict", 413 => "Payload Too Large", 416 => "Range Not Satisfiable", 422 => "Unprocessable Entity", 429 => "Too Many Requests", _ => "Internal Server Error" } }
+priv fn plain(fd: std.os.Fd, status: u64, words: str) needs { std.sys.Net } { let _ = try std.sys.Net.send(fd, "HTTP/1.1 $status ${status_words(status)}\r\nContent-Length: ${words.len()}\r\nConnection: close\r\n\r\n$words") }
+
+pub fn serve(folder: str) needs { std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { follow.Wrong } {
+    let root = follow.whole(folder)
+    let text = follow.text_in("$root/hls/book.m3u8")?
+    let word = ""
+    for b in std.sys.Random.bytes(24) ?? [] { std.text.push_hex_u64(mut word, b.to_u64(), 2) }
+    if word.len() != 48 { fail follow.wrong("The system gave no random numbers.") }
+    let f = Fixture { root: root.clone(), word: word.clone(), config: follow.json_in("$root/fixture.json")?, text: text.clone(), parts: playlist(text)? }
+    if follow.is_there("$root/results.json") { fail follow.wrong("Use a fresh output directory; results already exist") }
+    let listener = match move (try std.sys.Net.listen(std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: 0 }, std.sys.ListenOptions {})) { .Ok(fd) => move fd, .Err(e) => fail follow.wrong("No port can be opened: ${e.kind.message()}") }
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener) ?? 0
+    follow.save("$root/server.json", follow.object_of([("base", follow.text("http://127.0.0.1:$port/$word")), ("pid", follow.count(std.sys.Process.pid().to_u64()))]))?
+    follow.say("Fixture server ready; server.json contains the local address. Stop with Ctrl-C.")
+    let book: std.sync.Mutex<Book> = std.sync.Mutex.new(Book { samples: [], rows: [] })
+    scope {
+        let all = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..VISITORS { all.push_linear(fork { keep_answering(f, listener, book) }) }
+        Vec.drain_with(move all) { move t => std.tasks.Task.join_ok(move t) }
+    }
+    let _ = std.sync.Mutex.into_inner(move book)
+}
+
+priv fn keep_answering(f: Fixture, listener: std.os.Fd, book: std.sync.Mutex<Book>) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio } {
+    while !std.tasks.scope_cancelled() { match move (try std.sys.Net.accept(listener)) { .Ok(fd) => visitor(f, move fd, book), .Err(_) => std.sys.Clock.sleep(std.time.millis(50)) } }
+}
+
+priv fn visitor(f: Fixture, move fd: std.os.Fd, book: std.sync.Mutex<Book>) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Stdio } {
+    defer std.sys.Net.close_quiet(move fd)
+    let got = std.bytes.Bytes.with_capacity(4096)
+    let end: Option<u64> = .None
+    while end is .None && got.len() < MOST_HEAD { if (std.sys.Net.recv_upto(fd, mut got, MOST_HEAD) ?? 0) == 0 { return }; end = head_end(got.view_of()) }
+    let .Some(cut) = end else { return }
+    let .Some(a) = asked_in(std.text.from_utf8_lossy(got.view_of()[0..cut])) else { return plain(fd, 400, "") }
+    if !a.path.starts_with("/${f.word}/") { return plain(fd, 404, "") }
+    let route = a.path[f.word.len() + 2..].clone()
+    if route == "result" && a.method == "POST" {
+        if a.length > MOST_ROW { return plain(fd, 413, "") }
+        while got.len() < cut + 4 + a.length { if (std.sys.Net.recv_upto(fd, mut got, MOST_ROW) ?? 0) == 0 { return } }
+        let row: Option<std.json.Value> = try std.json.Value.parse_bytes(got.view_of()[cut + 4..cut + 4 + a.length])
+        let .Some(r) = row else { return plain(fd, 500, "") }
+        let (n, bad) = book.with { mut b => b.note(f, r) }
+        if bad is .Some(why) { return plain(fd, 422, why) }
+        follow.say("Recorded $n/${samples(f.config)}")
+        return plain(fd, 200, "ok")
+    }
+    let parts = route.split("/")
+    if a.method != "GET" || parts.len() < 4 || parts[0] != "run" || (parts[1] != "40" && parts[1] != "4") || !is_name(parts[2]) { return plain(fd, 404, "") }
+    let (id, wanted) = (parts[2].clone(), std.text.join(parts.slice(3, parts.len()), "/"))
+    let known = book.with { mut b => b.knows(id, samples(f.config)) }
+    if !known { return plain(fd, 429, "") }
+    let line = if parts[1] == "40" { 40u64 } else { 4 }
+    let failing = follow.word(f.config, "packetFailure") ?? ""
+    let query = if a.query == "" { "" } else { "?${a.query}" }
+    if wanted.ends_with("/packet-stream") && (failing == "unsupported" || (failing == "revision" && a.said("op") == "range")) {
+        let status: u64 = if failing == "unsupported" { 404 } else { 409 }
+        book.with { mut b => b.asked(id, follow.object_of([("relative", follow.text("$wanted$query")), ("status", follow.count(status)), ("length", follow.count(0))])) }
+        return plain(fd, status, "")
+    }
+    let r = match move (try f.reply(a, wanted)) { .Ok(r) => move r, .Err(status) => return plain(fd, status.code, "") }
+    let Reply { status, about, load } = move r
+    let long = match load { .Made(b) => b.len(), .Part { len, .. } => len }
+    book.with { mut b => b.asked(id, follow.object_of([("relative", follow.text("$wanted$query")), ("status", follow.count(status)), ("range", if a.range == "" { .Null } else { follow.text(a.range) }), ("length", follow.count(long))])) }
+    std.sys.Clock.sleep(std.time.millis((follow.number(f.config, "latencyMs") ?? 0.0).to_i64()))
+    let _ = try trickle(fd, "HTTP/1.1 $status ${status_words(status)}\r\nCache-Control: no-store\r\n${about}Content-Length: $long\r\nConnection: close\r\n\r\n", load, long, id, line, book)
+}
+
+/// Sends as fast as the sample's line goes. The head arrives with the first piece.
+priv fn trickle(fd: std.os.Fd, head: str, load: Load, long: u64, id: str, line: u64, book: std.sync.Mutex<Book>) needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { std.sys.IoError } {
+    let file: Option<std.os.Fd> = match load { .Part { path, .. } => .Some(std.sys.Fs.open(path, .Read)?), .Made(_) => .None }
+    defer { match move file { .Some(f) => std.sys.close_quiet(move f), .None => () } }
+    let some = std.bytes.Bytes.with_capacity(PIECE + head.len())
+    let at: u64 = 0
+    while at < long {
+        some.clear()
+        let before = if at == 0 { some.push_str(head); head.len() } else { 0u64 }
+        let n = std.num.min(PIECE, long - at)
+        match load {
+            .Made(b) => some.push_bytes(b[at..at + n]),
+            .Part { from, .. } => { if file is .Some(f) { while some.len() < before + n { let there = some.len() - before; if std.sys.Fs.read_at(f, from + at + there, n - there, mut some)? == 0 { return } } } },
+        }
+        let now = std.sys.Clock.now()
+        let due = book.with { mut b => b.take_line(id, now, n * 8000 / line) }
+        if due > now { std.sys.Clock.sleep(std.time.nanos(due - now)) }
+        book.with { mut b => b.sent(id, n) }
+        std.sys.Net.send(fd, some.view_of())?
+        at += n
+    }
+}
+
+priv fn Book.at(b: Book, id: str) -> Option<u64> { for i in 0..b.samples.len() { if b.samples[i].id == id { return .Some(i) } }; .None }
+priv fn Book.knows(mut b: Book, id: str, most: u64) -> bool {
+    if b.at(id) is .Some(_) { return true }
+    if b.samples.len() >= most { return false }
+    b.samples.push(Sample { id: id.clone(), bytes: 0, asked: [], busy: 0 })
+    true
+}
+priv fn Book.asked(mut b: Book, id: str, what: std.json.Value) { if b.at(id) is .Some(i) { b.samples[i].asked.push(what.clone()) } }
+priv fn Book.sent(mut b: Book, id: str, n: u64) { if b.at(id) is .Some(i) { b.samples[i].bytes += n } }
+/// Until when the line is busy with this piece as well.
+priv fn Book.take_line(mut b: Book, id: str, now: u64, takes: u64) -> u64 { let .Some(i) = b.at(id) else { return now }; b.samples[i].busy = std.num.max(b.samples[i].busy, now) + takes; b.samples[i].busy }
+
+/// Stores what the app measured, also when it is not good: then the run stays incomplete. How many there are, and what is wrong.
+priv fn Book.note(mut b: Book, f: Fixture, row: std.json.Value) -> (u64, Option<str>) needs { std.sys.Fs } {
+    let its: std.json.Value = if b.at(follow.word(row, "id") ?? "") is .Some(i) { follow.object_of([("bytes", follow.count(b.samples[i].bytes)), ("requests", follow.list_of(b.samples[i].asked))]) } else { .Null }
+    b.rows.push(follow.with(row, [("network", its)]))
+    let bad: Option<follow.Wrong> = (try validate(b.rows, f.config, false)).err()
+    let whole_run = (try validate(b.rows, f.config, true)).is_ok()
+    let _ = try follow.save("${f.root}/results.json", follow.object_of([("config", f.config.clone()), ("rows", follow.list_of(b.rows)), ("complete", .Bool { value: whole_run })]))
+    (b.rows.len(), if bad is .Some(w) { .Some(w.why.clone()) } else { .None })
+}
+
+priv struct Refusal { code: u64 }
+
+priv fn read_whole(p: str) -> Vec<u8> needs { std.sys.Fs } fails { Refusal } { match (try std.sys.Fs.read(p)) { .Ok(b) => b.clone(), .Err(_) => fail Refusal { code: 500 } } }
+priv fn in_text(b: [u8]) -> std.json.Value { follow.text(std.enc.base64_str(b, .Standard)) }
+
+priv fn Fixture.reply(f: Fixture, a: Asked, wanted: str) -> Reply needs { std.sys.Fs } fails { Refusal } {
+    let kind = candidate(f.config)
+    let is_packets = wanted == "api/books/fixture/tracks/fixture/packet-stream"
+    let name = if is_packets { "compact.m4a" } else if wanted == "api/books/fixture/tracks/fixture/stream" { "flat.m4a" } else { wanted.clone() }
+    if kind == "packet" && wanted.ends_with("/packet-stream") { return f.packets(a, "${f.root}/$name")? }
+    if name.starts_with("bootstrap-") && name.ends_with(".json") { if number_in(name[10..name.len() - 5].clone()) is .Some(target) { return f.bundle(target)? } }
+    let there = name == "flat.m4a" || name == "hls/init.mp4" || (name == "compact.m4a" && (kind == "compact" || kind == "packet")) || (for p in f.parts { if name == "hls/${p.name}" { break true } } else { false })
+    if !there { fail Refusal { code: 404 } }
+    let path = "${f.root}/$name"
+    let size = match (try std.sys.Fs.stat(path)) { .Ok(s) => s.len, .Err(_) => fail Refusal { code: 500 } }
+    if size == 0 { fail Refusal { code: 416 } }
+    let (from, last) = (0u64, size - 1)
+    if a.range != "" {
+        let ends = if a.range.starts_with("bytes=") { a.range[6..].clone().split("-") } else { [] }
+        if ends.len() != 2 { fail Refusal { code: 416 } }
+        let .Some(first) = number_in(ends[0]) else { fail Refusal { code: 416 } }
+        from = first
+        if ends[1] != "" { let .Some(l) = number_in(ends[1]) else { fail Refusal { code: 416 } }; last = std.num.min(last, l) }
+    }
+    if from > last { fail Refusal { code: 416 } }
+    Reply { status: if a.range == "" { 200 } else { 206 }, about: "Content-Type: audio/mp4\r\nAccept-Ranges: bytes\r\n${if a.range == "" { "" } else { "Content-Range: bytes $from-$last/$size\r\n" }}", load: .Part { path, from, len: last - from + 1 } }
+}
+
+priv fn piece_of(fd: std.os.Fd, from: u64, n: u64) -> std.bytes.Bytes needs { std.sys.Fs } {
+    let b = std.bytes.Bytes.with_capacity(n)
+    while b.len() < n { if (std.sys.Fs.read_at(fd, from + b.len(), n - b.len(), mut b) ?? 0) == 0 { break } }
+    b
+}
+
+/// The packet stream's two questions, as the server answers them.
+priv fn Fixture.packets(f: Fixture, a: Asked, path: str) -> Reply needs { std.sys.Fs } fails { Refusal } {
+    let fd = match move (try std.sys.Fs.open(path, .Read)) { .Ok(x) => move x, .Err(_) => fail Refusal { code: 500 } }
+    defer std.sys.close_quiet(move fd)
+    let size = (try std.sys.Fs.size(fd)).ok() ?? 0u64
+    let gzip = "Content-Encoding: gzip\r\n"
+    match a.said("op") {
+        "bootstrap" => {
+            let v = follow.object_of([("length", follow.count(size)), ("revision", follow.text(REVISION)), ("data", in_text(piece_of(fd, 0, std.num.min(size, 16384)).view_of()))])
+            Reply { status: 200, about: "Content-Type: application/json\r\n$gzip", load: .Made(std.compress.gzip.compress_level(std.bytes.of_str(std.json.encode(v)), 1)) }
+        },
+        "range" => {
+            let (from, n) = (number_in(a.said("offset")) ?? 18446744073709551615, number_in(a.said("count")) ?? 0)
+            if a.said("revision") != REVISION || n < 1 || n > 65536 || from > size || n > size - from { fail Refusal { code: 400 } }
+            Reply { status: 200, about: "Content-Type: application/octet-stream\r\n$gzip", load: .Made(std.compress.gzip.compress_level(piece_of(fd, from, n).view_of(), 1)) }
+        },
+        _ => fail Refusal { code: 400 },
+    }
+}
+
+/// All that is needed to start at `target` in one answer: the playlist, the head and the first pieces.
+priv fn Fixture.bundle(f: Fixture, target: u64) -> Reply needs { std.sys.Fs } fails { Refusal } {
+    if !(for p in follow.list_at(f.config, "positions") { if p.as_u64() == Option<u64>.Some(target) { break true } } else { false }) { fail Refusal { code: 400 } }
+    let start = "#EXTM3U\n#EXT-X-START:TIME-OFFSET=$target,PRECISE=YES\n"
+    let list = if f.text.starts_with("#EXTM3U\n") { "$start${f.text[8..]}" } else { f.text.clone() }
+    let all: Vec<(str, std.json.Value)> = [("book.m3u8", in_text(std.bytes.of_str(list))), ("init.mp4", in_text(read_whole("${f.root}/hls/init.mp4")?))]
+    let names = match (try opening(f.parts, target.to_f64())) { .Ok(n) => n.clone(), .Err(_) => fail Refusal { code: 500 } }
+    for n in names { all.push((n.clone(), in_text(read_whole("${f.root}/hls/$n")?))) }
+    Reply { status: 200, about: "Content-Type: application/json\r\nContent-Encoding: gzip\r\n", load: .Made(std.compress.gzip.compress_level(std.bytes.of_str(std.json.encode(follow.object_of(all))), 6)) }
+}

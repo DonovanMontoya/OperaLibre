@@ -342,7 +342,7 @@ priv fn no_views() -> Vec<PacketView> { [] }
 /// `Length` is the whole view's.
 pub enum PacketRead { Unavailable, Outside, Broken, Length(u64) }
 
-priv fn make_view(fd: std.os.Fd, size: u64) -> Option<sound.Packets> needs { std.sys.Fs } {
+pub fn make_view(fd: std.os.Fd, size: u64) -> Option<sound.Packets> needs { std.sys.Fs } {
     try {
         let .Some(p) = plan_front(fd, size)? else { return .None }
         let (first, moov) = (std.bytes.Bytes.with_capacity(1024), std.bytes.Bytes.with_capacity(p.end - p.from))
@@ -371,7 +371,7 @@ pub fn read_packets(mut all: Vec<PacketView>, key: str, fd: std.os.Fd, size: u64
     if all[at].made is .Some(p) { read_view(p, fd, from, count, mut out) } else { .Unavailable }
 }
 
-priv fn read_view(p: sound.Packets, fd: std.os.Fd, from: u64, count: u64, mut out: std.bytes.Bytes) -> PacketRead needs { std.sys.Fs } {
+pub fn read_view(p: sound.Packets, fd: std.os.Fd, from: u64, count: u64, mut out: std.bytes.Bytes) -> PacketRead needs { std.sys.Fs } {
     if from > p.length { return .Outside }
     let n = if count == 0 { std.num.min(p.length, 16384) } else { count }
     if n > p.length - from { return .Outside }
