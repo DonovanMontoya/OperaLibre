@@ -53,10 +53,15 @@ const loud = { ...plain, sound: true, settle: 8, leave: LOOKS, forget: /libraryE
 scenario("jellyfin: heard", { ...loud, forget: /libraryEtag|progressCheckpoint/, steps: [["plays", open("two")], ["rests", pause], ["moved", all(range(300), wait(600))], ["goes on", all(click(".native-now-play"), plays, wait(500))], ["rests again", pause], ["opened anew", all(again, wait(500))]] });
 scenario("jellyfin: from file to file", { ...loud, steps: [["plays", open("one")], ["the next file", all(on(e => { e.hold(); e.base = 599.5; }), poll(e => e.track === "one-2" && e.now() > 1), wait(700))], ["rests", pause], ["another book", all(tab("shelf"), open("two"))], ["rests too", pause]] });
 // A finished book begun again. The list that React keeps calls it finished until the server is asked anew, so React mostly forgets
-// that it was open. Blood waits for the server's word, which may also be that the book was finished after all.
-const playing = p => p.evaluate(() => Object.entries(localStorage).find(([k]) => k.endsWith(".playbackBookId"))?.[1] ?? null);
+// that it was open. Blood waits for the server's word, which may come late, or be that the book was finished after all.
 scenario("jellyfin: a finished book from its start", { ...loud, steps: [["rests", all(open("alone"), pause)]] });
-for (const [name, there, wanted] of [["and opened anew", wait(0), "alone"], ["finished elsewhere meanwhile", elsewhere("alone&done=1", 0), null]]) scenario(`jellyfin: a finished book from its start, ${name}`, { ...loud, alone: async (p, it) => { await all(wait(900), open("alone"), pause, there, again, wait(2500))(p); const now = await playing(p), at = await p.locator("main.tab-reading").count(); if (now !== wanted || !at !== !wanted) it.lost.push(`the player has ${now}, and the app opened on ${at ? "it" : "the shelf"}`); } });
+const stumbles = () => { const a = jellyfin()(), list = a["GET /Items"]; let fail = 0; return { ...a, "GET /elsewhere": q => { const n = /trip&at=(\d+)/.exec(q.url); if (n) { fail = +n[1]; return [200, ""]; } return a["GET /elsewhere"](q); }, "GET /Items": q => fail-- > 0 ? "drop" : list(q) }; };
+for (const [name, there, wanted] of [["and opened anew", wait(0), "alone"], ["and the first request fails", elsewhere("trip", 1), "alone"], ["and no list comes", elsewhere("trip", 99), "alone"], ["finished elsewhere meanwhile", elsewhere("alone&done=1", 0), null]]) scenario(`jellyfin: a finished book from its start, ${name}`, { ...loud, api: stumbles, alone: async (p, it) => {
+  // The app is closed, so AVPlayer is gone too; what it noted is on the disk.
+  await all(wait(900), open("alone"), pause, there, on(e => Object.assign(e, { loaded: null, playing: false, wants: false })), again, wait(3500))(p);
+  const book = await p.evaluate(() => Object.entries(localStorage).find(([k]) => k.endsWith(".playbackBookId"))?.[1] ?? null), at = await p.locator("main.tab-reading").count(), player = it.engine.lines();
+  if (book !== wanted || !at !== !wanted || (player[0] === "AVPlayer has nothing") !== !wanted) it.lost.push(`open is ${book}, the app shows ${at ? "it" : "the shelf"}, ${player.slice(0, 2).join(", ")}`);
+} });
 scenario("jellyfin: heard elsewhere meanwhile", { ...loud, steps: [["plays", all(open("two"), pause)], ["back", all(hidden(true), wait(100), elsewhere("two-1", 50), hidden(false), wait(900))], ["goes on", all(click(".native-now-play"), plays, wait(500), pause)]] });
 scenario("jellyfin: signed out while it plays", { ...loud, steps: [["plays", open("two")], ["out", all(tab("shelf"), press("Account menu"), wait(200), click(".user-menu-leave"), wait(900))]] });
 // How often a refused start is tried again is a matter of the clock.

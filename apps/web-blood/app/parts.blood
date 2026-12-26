@@ -20,7 +20,7 @@ struct Parts {
     /// What the server said about Audible before the page about it was here.
     audible: Option<dom.Heard> = .None
     /// What the player has to hear of when it comes: that there are books, and whether the server named them.
-    books: Option<bool> = .None
+    books: Option<Word> = .None
     listed: bool = false
     /// The first screen has been drawn.
     shown: bool = false

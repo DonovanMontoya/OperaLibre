@@ -134,7 +134,7 @@ fn App.take_books(mut a: App, mut p: dom.Page<Msg>, move books: Vec<rules.Book>,
     let before = if a.shell.selected is .Some(id) { Option<str>.Some(id.clone()) } else { a.stored_book("selectedBookId") }
     a.shell.selected = rules.book_to_open(a.library.books, before, .None)
     a.shelf_books_changed(mut p)
-    a.soon(mut p, .Books(fresh))
+    a.soon(mut p, .Books(if fresh { .Server } else { .Kept }))
     a.shows_first(mut p)
 }
 
@@ -157,7 +157,7 @@ priv fn App.got_listing(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
     }
     a.shows_first(mut p)
     // What was kept is all there will be for now.
-    a.soon(mut p, .Books(true))
+    a.soon(mut p, .Books(.Stands))
     let empty = a.library.books.len() == 0
     let ready = h.wait >= 0.0 && h.wait.is_finite()
     if h.status == 503 && ready {

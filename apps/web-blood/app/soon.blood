@@ -18,15 +18,19 @@ fn App.at_soon(mut a: App, mut p: dom.Page<Msg>, m: Msg, h: dom.Heard) {
     }
 }
 
-/// What the first program tells it in between. `Books` says whether the server just named them.
+/// Whose word the books on the shelf are: what the store kept, the same because the server could not be asked, or the server's own.
 @derive(Copy, Eq)
-enum Soon { Open, Close, Books(bool), Listed, Settle, Look }
+enum Word { Kept, Stands, Server }
+
+/// What the first program tells it in between.
+@derive(Copy, Eq)
+enum Soon { Open, Close, Books(Word), Listed, Settle, Look }
 @inline(never)
 fn App.do_soon(mut a: App, mut p: dom.Page<Msg>, x: Soon) {
     match x {
         .Open => { a.open_menu(); if !a.env.is_native() { a.open_invitation(mut p) }; a.open_player(mut p); a.ask_gifts(mut p) }
         .Close => a.leave_pages(mut p)
-        .Books(fresh) => { if fresh { a.player_heard_list() }; a.player_books(mut p, fresh) }
+        .Books(word) => { if word != Word.Kept { a.player_heard_list() }; a.player_books(mut p, word) }
         .Listed => a.player_listed(mut p)
         .Settle => a.settle_player(mut p)
         .Look => { a.settle_details(mut p); a.settle_verdict(mut p) }
@@ -52,13 +56,13 @@ fn App.spot(a: App, mut v: dom.View<Msg>, x: Piece) { if a.has(.Soon) { a.draw_s
 fn App.soon(mut a: App, mut p: dom.Page<Msg>, x: Soon) {
     if a.has(.Soon) { a.do_soon(mut p, x); return }
     // What it missed is made up for when it comes. A list from the store says less than one from the server.
-    match x { .Books(fresh) => a.parts.books = .Some(fresh || a.parts.books == Option<bool>.Some(true)), .Listed => a.parts.listed = true, _ => () }
+    match x { .Books(word) => if word == Word.Server || a.parts.books != Option<Word>.Some(.Server) { a.parts.books = .Some(word) }, .Listed => a.parts.listed = true, _ => () }
 }
 fn App.soon_came(mut a: App, mut p: dom.Page<Msg>) {
     if a.phase == Phase.Loading && a.is_demo() && (!a.env.is_native() || a.phone.dressed) { a.open_demo(mut p); return }
     if a.phase != Phase.Ready || a.user is .None { return }
     a.do_soon(mut p, .Open)
-    if a.parts.books is .Some(fresh) { a.do_soon(mut p, .Books(fresh)) }
+    if a.parts.books is .Some(word) { a.do_soon(mut p, .Books(word)) }
     if a.parts.listed { a.do_soon(mut p, .Listed) }
     a.parts.books = .None; a.parts.listed = false
 }

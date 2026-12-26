@@ -237,7 +237,7 @@ test "once the server answers again, it has the place where the listener stopped
 }
 
 test "only the server ends the session of a book that the kept shelf calls finished" {
-    for changed in [true, false] {
+    for fails in 0..2u64 { for changed in [true, false] {
         let r = open_room(Dice {}, Map.new<str, str>(), 1700000000000.0, [], "null", 0)
         r.tell(.Player(.Play(0)), 0, "")
         r.pass(9000.0)
@@ -247,13 +247,27 @@ test "only the server ends the session of a book that the kept shelf calls finis
         r.a.library.books[0].progress = rules.read_summary(mut rules.Reader.new("{\"status\":\"finished\",\"bookPositionSeconds\":270}"))
         assert r.a.library.books[0].progress is .Some
         r.a.settings.tab = .Reading
-        r.a.do_soon(mut r.p, .Books(false))
+        r.a.do_soon(mut r.p, .Books(.Kept))
+        for _ in 0..fails { r.a.do_soon(mut r.p, .Books(.Stands)) }
         assert r.a.player.book == Option<str>.Some("b")
         // Either it names the books anew, or it says that nothing changed since.
-        if changed { r.a.library.books = a_library(); r.a.do_soon(mut r.p, .Books(true)) }
+        if changed { r.a.library.books = a_library(); r.a.do_soon(mut r.p, .Books(.Server)) }
         r.a.do_soon(mut r.p, .Listed)
         assert r.a.player.book is .Some == changed
         assert (r.a.settings.tab == Tab.Reading) == changed
+    } }
+}
+
+test "a book that is gone ends the session once there is no other word to wait for" {
+    for word in [Word.Kept, Word.Stands, Word.Server] {
+        let r = open_room(Dice {}, Map.new<str, str>(), 1700000000000.0, [], "null", 0)
+        r.tell(.Player(.Play(0)), 0, "")
+        r.pass(9000.0)
+        r.tell(.Player(.Toggle), 0, "")
+        r.pass(500.0)
+        r.a.library.books = []
+        r.a.do_soon(mut r.p, .Books(word))
+        assert r.a.player.book is .Some == (word == Word.Kept)
     }
 }
 
@@ -274,7 +288,7 @@ test "a book whose files were numbered anew stays where it was" {
     let books = a_library()
     for k in 0..3u64 { books[0].tracks[k].id = "n-t$k" }
     r.a.library.books = books
-    r.a.player_books(mut r.p, true)
+    r.a.player_books(mut r.p, .Server)
     r.tell(.Shell(.CloseLibrary), 0, "")
     assert r.element == "n-t1"
     assert (r.a.player.position - at).abs() < 0.001
