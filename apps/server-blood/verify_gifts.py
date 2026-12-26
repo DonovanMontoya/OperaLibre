@@ -7,6 +7,7 @@ import os, sys
 if os.environ.get("OPL_ALONE") != "1": os.environ["OPL_ALONE"] = "1"; os.execvp("unshare", ["unshare", "-rn", "sh", "-c", 'ip link set lo up && ip link add own0 type dummy && ip addr add 10.77.0.1/32 dev own0 && ip link set own0 up multicast on && ip route add 224.0.0.0/4 dev own0 && exec "$@"', "sh", sys.executable, *sys.argv])
 import atexit, collections, contextlib, copy, hashlib, hmac, http.client, http.server, json, pathlib, random, re, shutil, socket, sqlite3, subprocess, threading, time, zipfile
 import mutagen.id3 as id3
+from processes import kids
 rust, blood, probe = map(os.path.abspath, sys.argv[1:4]); work = pathlib.Path(sys.argv[4]).resolve(); work.mkdir(parents=True); r = random.Random(7); good = bad = 0; PW = "correct horse battery"
 assert b"OPERALIBRE_TEST_CLOUDFLARE" in pathlib.Path(rust).read_bytes(), "the Rust server is not the patched one"
 def check(n, ok, note=""):
@@ -138,7 +139,7 @@ class Server:
     def processes(s):
         """The server's own processes. One that crashed and was started again has another number."""
         out = [s.p.pid]
-        for p in out: out += [int(c) for t in pathlib.Path(f"/proc/{p}/task").iterdir() for c in (t / "children").read_text().split()]
+        for p in out: out += kids(p)
         return sorted(out)
     def stop(s):
         if s.p.poll() is None: s.p.terminate(); s.p.wait(20)

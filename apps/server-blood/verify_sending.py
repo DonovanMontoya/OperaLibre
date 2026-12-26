@@ -16,7 +16,7 @@ first_part = (HERE / "verify_gifts.py").read_text().split("\n# The switch.\n")[0
 exec(compile(first_part.replace(mark, 'track(lib / "Big" / "big.mp3", "Big", "Big"); f = open(lib / "Big" / "big.mp3", "ab"); [f.write(r.randbytes(1 << 20)) for _ in range(40)]; f.close()\n' + mark, 1), "verify_gifts.py", "exec"))
 sys.path.insert(0, str(HERE / "rtctest"))
 import base64, ctypes, io, signal, urllib.parse, urllib.request
-from pairs import Side, receiver; from turn import Turn
+from pairs import Side, receiver; from processes import command; from turn import Turn
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 b64 = lambda b: base64.urlsafe_b64encode(b).decode().rstrip("="); unb64 = lambda s: base64.urlsafe_b64decode(s + "=" * (-len(s) % 4)); hx = lambda b: hashlib.sha256(b).hexdigest()
@@ -78,7 +78,7 @@ def until(f, limit=15):
         if x: return x
         time.sleep(.05)
     return f()
-def senders(s): return [p for p in s.processes() if b"send-gift" in pathlib.Path(f"/proc/{p}/cmdline").read_bytes()]
+def senders(s): return [p for p in s.processes() if b"send-gift" in command(p)]
 sent = lambda s, x: next(g for g in s.doc(GIFTS) if g["tokenDigest"] == b64(hashlib.sha256(x[1]["managementToken"].encode()).digest()))
 native = None
 if os.environ.get("GIFT_ARCHIVE"): native = ctypes.CDLL(os.environ["GIFT_ARCHIVE"]).ol_gift_directory; native.restype = ctypes.c_bool

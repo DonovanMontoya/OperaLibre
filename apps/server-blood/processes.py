@@ -11,9 +11,22 @@ def ask(pid, f, gone=None):
 
 
 def kids(pid):
-    """The programs it started. Windows adds one of its own for a window."""
-    if PROC.exists(): return [int(x) for t in (PROC / str(pid) / "task").iterdir() for x in (t / "children").read_text().split()]
+    """The programs it started, none once it has ended. Windows adds one of its own for a window."""
+    if PROC.exists():
+        out = []
+        try:
+            for t in (PROC / str(pid) / "task").iterdir():
+                try: out += map(int, (t / "children").read_text().split())
+                except (FileNotFoundError, ProcessLookupError): pass  # A thread that has just ended.
+        except (FileNotFoundError, ProcessLookupError): pass
+        return out
     return ask(pid, lambda p: [c.pid for c in p.children() if c.name() != "conhost.exe"], [])
+
+
+def command(pid):
+    """Its command line, empty once it has ended. Only on Linux."""
+    try: return (PROC / str(pid) / "cmdline").read_bytes()
+    except (FileNotFoundError, ProcessLookupError): return b""
 
 
 def alive(pid):

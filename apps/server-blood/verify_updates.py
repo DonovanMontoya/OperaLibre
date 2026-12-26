@@ -7,6 +7,7 @@ The part `speed` runs only when named: SPEED_MB=200 sets the size of its package
 import atexit, base64, gzip, hashlib, http.client, http.server, io, json, os, pathlib, random, re, shutil, signal, socket, sqlite3, stat, struct, subprocess, sys, tarfile, threading, time, zipfile
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from processes import alive, kids as children
 rust, blood, launcher = (os.path.abspath(sys.argv[i]) for i in (1, 2, 4)); work = pathlib.Path(sys.argv[3]).resolve(); work.mkdir(parents=True); PARTS = sys.argv[5:] or ["manifests", "archives", "web", "addon", "trial", "handoff"]; good = bad = 0; PW = "correct horse battery"; T0 = time.time()
 HERE = "linux-arm64" if os.uname().machine in ("aarch64", "arm64") else "linux-x64"  # What the releases call this machine.
 assert b"OPERALIBRE_TEST_UPDATE_KEYS" in pathlib.Path(rust).read_bytes(), "the patched Rust server is not patched"
@@ -55,10 +56,6 @@ def package(component, name, data, version="2.0.0", **k):
 def manifest(version="2.0.0", packages=(), **k): return lambda at: {"type": "manifest", "schema": 1, "version": version, "published": "2026-12-01T00:00:00.000Z", "releaseUrl": "https://example.com/r", "notes": " Some notes\n", "packages": [p(at) for p in packages], **k}
 def offer(m, feed=FEED, keys=(A,), roots=(), **how): web.put(feed, lambda at: json.dumps(signed(json.dumps(m(at)), *keys, roots=roots)).encode(), **how)
 
-def children(pid): return [int(x) for t in pathlib.Path(f"/proc/{pid}/task").iterdir() for x in (t / "children").read_text().split()]
-def alive(pid):
-    try: return pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] not in "ZX"
-    except (FileNotFoundError, ProcessLookupError): return False
 def until(f, limit=30):
     end = time.time() + limit
     while time.time() < end:
