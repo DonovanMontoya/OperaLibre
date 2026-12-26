@@ -120,7 +120,10 @@ try:
         if job["status"] not in ("queued", "running"): break
         time.sleep(0.2)
     took = time.time() - began; check("it ends well", job["status"] == "completed", job)
-    if (installed / "recognizer-quick").exists(): check("the quick build is used, though it was unpacked as no program", os.access(installed / "recognizer-quick", os.X_OK))
+    if (installed / "recognizer-quick").exists():
+        # Only Linux gets here, and a processor that cannot run it keeps to the other one (`is_quick` in recognizer/system.blood).
+        has = set(pathlib.Path("/proc/cpuinfo").read_text().split()); able = {"avx2", "bmi1", "bmi2", "f16c", "fma", "movbe", "abm"} <= has or {"asimddp", "asimdrdm", "atomics", "crc32"} <= has
+        check(f"the quick build is {'used, though it was unpacked as no program' if able else 'left alone'}", os.access(installed / "recognizer-quick", os.X_OK) == able)
     status, m = ask("GET", f"/api/books/{b['id']}/sync"); check("there is a map", status == 200 and m.get("fragments"), (status, m))
     plain = lambda s: "".join(c for c in s.lower() if c.isalnum() or c == " ").split()
     found, errors = {" ".join(plain(f.get("text", ""))): f for f in m.get("fragments", [])}, []
