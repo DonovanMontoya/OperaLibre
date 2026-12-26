@@ -163,6 +163,33 @@ pub(crate) async fn reading_log_sessions(
     Query(query): Query<ReadingLogQuery>,
 ) -> Json<Vec<ReadingSession>> {
     let work_ids = state.works.read().await.book_to_work();
+    let mut sessions = reading_session_page(&state, &auth, &query).await;
+    for session in &mut sessions {
+        overlay_work_id(&work_ids, &session.book_id, &mut session.work_id);
+    }
+    Json(sessions)
+}
+
+pub(crate) async fn reading_log_completions(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
+    Query(query): Query<ReadingLogQuery>,
+) -> Json<Vec<CompletionEvent>> {
+    let work_ids = state.works.read().await.book_to_work();
+    let mut completions = reading_completion_page(&state, &auth, &query).await;
+    for completion in &mut completions {
+        overlay_work_id(&work_ids, &completion.book_id, &mut completion.work_id);
+    }
+    Json(completions)
+}
+
+// Agent tools report books by edition. Only the profile routes above need
+// to resolve the current work ids for the rows on each page.
+pub(crate) async fn reading_session_page(
+    state: &AppState,
+    auth: &AuthUser,
+    query: &ReadingLogQuery,
+) -> Vec<ReadingSession> {
     // Session ids are minted per sitting, so every revision of one belongs to
     // the same reader and filtering before compaction keeps the same rows.
     let own = compact_sessions(
@@ -176,43 +203,33 @@ pub(crate) async fn reading_log_sessions(
             .cloned()
             .collect(),
     );
-    let mut sessions = history_rows(
+    history_rows(
         &own,
         &auth.id,
-        &query,
+        query,
         |row| row.user_id.as_str(),
         |row| row.started_on.as_str(),
         |row| row.ended_at_ms,
-    );
-    for session in &mut sessions {
-        overlay_work_id(&work_ids, &session.book_id, &mut session.work_id);
-    }
-    Json(sessions)
+    )
 }
 
-pub(crate) async fn reading_log_completions(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthUser>,
-    Query(query): Query<ReadingLogQuery>,
-) -> Json<Vec<CompletionEvent>> {
-    let work_ids = state.works.read().await.book_to_work();
-    let mut completions = history_rows(
+pub(crate) async fn reading_completion_page(
+    state: &AppState,
+    auth: &AuthUser,
+    query: &ReadingLogQuery,
+) -> Vec<CompletionEvent> {
+    history_rows(
         &state.reading_history.read().await.completions,
         &auth.id,
-        &query,
+        query,
         |row| row.user_id.as_str(),
         |row| row.finished_on.as_str(),
         |row| row.finished_at_ms,
-    );
-    for completion in &mut completions {
-        overlay_work_id(&work_ids, &completion.book_id, &mut completion.work_id);
-    }
-    Json(completions)
+    )
 }
 
-/// Read paths resolve a row's work through the live works store rather than
-/// trusting the id frozen onto it, so an administrator linking two editions
-/// merges the history those editions already accumulated.
+/// Profile routes use current work ids so linking two editions merges their
+/// earlier history. Keep the recorded id when a book has no current link.
 fn overlay_work_id(
     work_ids: &HashMap<String, String>,
     book_id: &str,

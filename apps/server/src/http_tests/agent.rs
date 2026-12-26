@@ -559,6 +559,65 @@ async fn removing_resetting_or_restoring_disconnects_agents() {
 }
 
 #[tokio::test]
+async fn agent_history_does_not_wait_for_edition_links() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let secret = create_agent(&server, &owner, &["history"]).await;
+    let state = &server.state;
+    let user_id = state.users.read().await.users[0].id.clone();
+    let book = state.library.read().await.books[0].clone();
+    record_completion(state, &user_id, &book, CompletionSource::Reached, 0).await;
+    let session = ReadingSession {
+        id: "sitting".into(),
+        user_id,
+        book_id: book.id.clone(),
+        work_id: None,
+        started_at_ms: 1_772_438_400_000,
+        ended_at_ms: 1_772_438_460_000,
+        listened_seconds: 60.0,
+        start_position_seconds: 0.0,
+        end_position_seconds: 60.0,
+        speed: None,
+        client: None,
+        tz_offset_minutes: 0,
+        started_on: "2026-03-02".into(),
+    };
+    persist_sessions(state, vec![session]).await;
+
+    // Queue a writer behind our read guard so any new works read must wait.
+    let works = state.works.read().await;
+    let mut updated = works.clone();
+    updated.works[0].id = "relinked".into();
+    let publish = state.works.adopt_restored(updated);
+    tokio::pin!(publish);
+    tokio::select! {
+        biased;
+        _ = &mut publish => panic!("writer passed the read guard"),
+        _ = std::future::ready(()) => {}
+    }
+    for (tool, field) in [
+        ("get_listening_sessions", "sessions"),
+        ("get_finished_books", "finished"),
+    ] {
+        let (failed, body) = tokio::time::timeout(
+            Duration::from_secs(5),
+            call_agent_tool(&server, &secret, tool, serde_json::json!({})),
+        )
+        .await
+        .expect("agent history must not wait for edition links");
+        assert!(!failed, "{body}");
+        assert_eq!(body[field][0]["bookId"], book.id);
+        assert!(body[field][0].get("workId").is_none());
+    }
+    drop(works);
+    publish.await;
+    for path in ["/api/profile/sessions", "/api/profile/completions"] {
+        let page = server.get(path, &owner).await.json();
+        assert_eq!(page[0]["workId"], "relinked");
+    }
+}
+
+#[tokio::test]
 async fn achievements_and_series_follow_what_the_listener_finished() {
     let server = TestServer::start(3).await;
     let owner = server.setup_owner().await;
