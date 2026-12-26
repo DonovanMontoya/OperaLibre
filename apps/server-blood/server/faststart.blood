@@ -103,7 +103,7 @@ pub fn faststart_route(req: Req, root: str, me: User) -> Answer needs { library.
         return json_answer(200, "{\"jobId\":${std.json.encode(Jobs.add(FASTSTART, r.book_id, std.json.encode(r), id))}}", req)
     }
     let s = survey(root, .None)
-    let busy = listened_lately()?
+    let busy: Vec<str> = if s.slow.len() == 0 { [] } else { listened_lately()? }
     let books: Vec<SlowBook> = []
     let bytes: u64 = 0
     for f in s.slow {
