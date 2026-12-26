@@ -693,7 +693,8 @@ priv fn achievements_tool(a: Agent, given: std.json.Value) -> str needs { Store,
     let done = visible_to(a)?
     place(a, mut done)?
     done.retain { h => h.status() == "finished" }
-    let stats = stats_of(a.user, minutes_asked(given), false)?
+    let days = days_of(a.user)?
+    let (hours, streak) = (hours_in(days), history.streaks(days, today_days(sane_offset(minutes_asked(given)))).1)
     let longest: Option<Held> = .None
     let most: f64 = 0.0
     for h in done { let s = std.num.max(h.k.seconds ?? 0.0, 0.0); if longest is .None || s > most { most = s; longest = .Some(h.clone()) } }
@@ -718,9 +719,9 @@ priv fn achievements_tool(a: Agent, given: std.json.Value) -> str needs { Store,
         w.add(id, title, about, "Exploration", n, 3, "books", book)
     }
     let runs: Vec<(u64, str)> = [(7, "A week of worlds"), (30, "Part of the day"), (100, "Unbroken thread")]
-    for (n, title) in runs { w.add("streak-$n", title, "Listen on $n consecutive days. Uses your longest recorded streak.", "Rituals", stats.longest_streak_days.to_f64(), n, "days", .None) }
+    for (n, title) in runs { w.add("streak-$n", title, "Listen on $n consecutive days. Uses your longest recorded streak.", "Rituals", streak.to_f64(), n, "days", .None) }
     let spent: Vec<(u64, str)> = [(24, "Time well spent"), (100, "Centurion"), (500, "A life in stories")]
-    for (n, title) in spent { w.add("listening-$n", title, "Log $n hours of measured listening.", "Rituals", stats.total_hours_read, n, "hours", .None) }
+    for (n, title) in spent { w.add("listening-$n", title, "Log $n hours of measured listening.", "Rituals", hours, n, "hours", .None) }
     "{\"earned\":${w.earned},\"total\":${w.rows.len()},\"achievements\":${list(w.rows)}}"
 }
 

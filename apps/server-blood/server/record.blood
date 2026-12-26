@@ -288,6 +288,9 @@ pub fn finished_works(works: history.Works, log: history.Log, places: Map<str, M
     out
 }
 
+/// Whether somebody finished any edition of a book.
+pub fn FinishedWorks.has(f: FinishedWorks, user: str, book: str) -> bool { f.work_of.get_view(book) is .Some(work) && f.at.contains("$user $work") }
+
 /// A listener's standing in a book, or a finish carried over from another edition.
 pub fn FinishedWorks.standing(f: FinishedWorks, b: Shelved, user: str, saved: Option<progress.Saved>) -> Option<progress.Standing> {
     let now: Option<progress.Standing> = if saved is .Some(s) { .Some(b.shape.standing(s)) } else { .None }
@@ -574,6 +577,13 @@ pub fn profile_stats(req: Req, me: User) -> Answer needs { Store, Catalogue, std
     tagged_json(std.json.encode(stats_of(me, offset_asked(req)?, true)?), req)
 }
 
+/// What was measured of somebody's listening, by day.
+priv fn days_of(me: User) -> Vec<history.Day> needs { Store } fails { StoreError } {
+    let rows = Store.rows("SELECT day, seconds FROM activity WHERE user_id = ?1 ORDER BY day", [text(me.id)])?
+    [history.Day { date: cell_text(rows, i, 0), seconds: cell_real(rows, i, 1) ?? 0.0 } for i in 0..rows.len()]
+}
+priv fn hours_in(days: Vec<history.Day>) -> f64 { let all = 0.0; for d in days { all += std.num.max(d.seconds, 0.0) }; all / 3600.0 }
+
 priv fn stats_of(me: User, offset: Option<i32>, covers: bool) -> Stats needs { Store, Catalogue, std.sys.Clock } fails { StoreError } {
     let today = today_days(sane_offset(offset))
     let places = places_of(me.id, .None)?
@@ -601,18 +611,16 @@ priv fn stats_of(me: User, offset: Option<i32>, covers: bool) -> Stats needs { S
     }
     let last: Option<str> = if recent.len() > 0 { .Some(recent[0].updated_at.clone()) } else { .None }
     recent.truncate(6)
-    let rows = Store.rows("SELECT day, seconds FROM activity WHERE user_id = ?1 ORDER BY day", [text(me.id)])?
-    let days: Vec<history.Day> = [history.Day { date: cell_text(rows, i, 0), seconds: cell_real(rows, i, 1) ?? 0.0 } for i in 0..rows.len()]
-    let (total, active, count) = (0.0f64, 0.0f64, 0u64)
+    let days = days_of(me)?
+    let (active, count) = (0.0f64, 0u64)
     let since: Option<str> = .None
     for d in days {
-        total += std.num.max(d.seconds, 0.0)
         if since is .None && d.seconds > 0.0 { since = .Some(d.date.clone()) }
         if d.seconds > history.ACTIVE_SECONDS { active += d.seconds; count += 1 }
     }
     let (now, longest) = history.streaks(days, today)
     Stats {
-        total_hours_read: total / 3600.0, books_finished: finished, total_tracks_completed: tracks, current_streak_days: now, longest_streak_days: longest,
+        total_hours_read: hours_in(days), books_finished: finished, total_tracks_completed: tracks, current_streak_days: now, longest_streak_days: longest,
         avg_daily_minutes: if count > 0 { active / 60.0 / count.to_f64() } else { 0.0 }, last_listened_at: last, favorite_narrator: favorite(narrators), favorite_genre: favorite(genres),
         days_active: count, member_since: me.created_at.clone(), measuring_since: since,
         streak_calendar: [CalendarDay { date: d.date.clone(), minutes: d.seconds / 60.0 } for d in history.calendar(days, 8, today)], recent_books: recent,

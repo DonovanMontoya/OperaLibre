@@ -194,7 +194,9 @@ priv fn listening(user: User, only: Option<str>, alone: bool) -> Listener needs 
     places.insert(user.id.clone(), places_of(user.id, some)?)
     for s in sharers { places.insert(s.id.clone(), places_of(s.id, some)?) }
     let done = finished_works(works, log, places)
-    let ratings = ratings_of([s.id.clone() for s in sharers], done.works())?
+    // A rating shows beside a place or a finish, and not without one.
+    let raters = [s.id.clone() for s in sharers if only is .None || (only is .Some(b) && (done.has(s.id, b) || (places.get_view(s.id) is .Some(theirs) && theirs.contains(b))))]
+    let ratings = ratings_of(raters, done.works())?
     Listener { id: user.id.clone(), places, done, ratings, volumes, sharers }
 }
 
