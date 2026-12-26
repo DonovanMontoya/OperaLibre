@@ -40,24 +40,39 @@ priv fn with_cgroup_limits(host_cores: u64, host_memory: u64) -> Machine needs {
     let cores = host_cores
     let memory = host_memory
     for line in text_at("/proc/self/cgroup").lines() {
-        let .Some(path) = after(line, "0::/") else { continue }
-        let at = std.path.normalize("/$path")
-        // The root visible inside a container can itself have limits, even for 0::/.
-        loop {
-            let dir = if at == "/" { "/sys/fs/cgroup" } else { "/sys/fs/cgroup$at" }
-            let limit: Option<u64> = try std.num.parse_u64(text_at("$dir/memory.max"))
-            if limit is .Some(n) { if n < memory { memory = n } }
-            let quota = text_at("$dir/cpu.max")
-            let gap: Option<u64> = try quota.find(" ")
-            if gap is .Some(cut) {
-                let most: Option<u64> = try std.num.parse_u64(quota[..cut])
-                let period: Option<u64> = try std.num.parse_u64(quota[cut + 1..])
-                if most is .Some(q) { if period is .Some(p) { if p > 0 { cores = std.num.min(cores, std.num.max(1u64, q / p)) } } }
-            }
-            if at == "/" { break }
-            at = std.path.parent(at) ?? "/"
+        // "0::/path" has every limit in one tree. Older systems have a line and a tree for each kind: "4:memory:/path".
+        let first: Option<u64> = try line.find(":")
+        let .Some(one) = first else { continue }
+        let rest = line[one + 1..].clone()
+        let second: Option<u64> = try rest.find(":")
+        let .Some(two) = second else { continue }
+        let kinds = rest[..two].clone()
+        let trees: Vec<str> = []
+        if kinds == "" { trees.push("/sys/fs/cgroup") }
+        for kind in kinds.split(",") {
+            if kind == "memory" || kind == "cpu" { trees.push("/sys/fs/cgroup/$kind"); if kind != kinds { trees.push("/sys/fs/cgroup/$kinds") } }
         }
-        break
+        for tree in trees {
+            let at = std.path.normalize("/${rest[two + 1..]}")
+            // The root visible inside a container can itself have limits, even for 0::/. A path that is only the
+            // host's is not there inside the container, and has no limits to read.
+            loop {
+                let dir = if at == "/" { tree.clone() } else { "$tree$at" }
+                for name in ["memory.max", "memory.limit_in_bytes"] {
+                    let limit: Option<u64> = try std.num.parse_u64(text_at("$dir/$name"))
+                    if limit is .Some(n) { memory = std.num.min(memory, n) }
+                }
+                for quota in [text_at("$dir/cpu.max"), "${text_at("$dir/cpu.cfs_quota_us")} ${text_at("$dir/cpu.cfs_period_us")}"] {
+                    let gap: Option<u64> = try quota.find(" ")
+                    let .Some(cut) = gap else { continue }
+                    let most: Option<u64> = try std.num.parse_u64(quota[..cut])
+                    let period: Option<u64> = try std.num.parse_u64(quota[cut + 1..])
+                    if most is .Some(q) { if period is .Some(p) { if p > 0 { cores = std.num.min(cores, std.num.max(1u64, q / p)) } } }
+                }
+                if at == "/" { break }
+                at = std.path.parent(at) ?? "/"
+            }
+        }
     }
     Machine.of(std.num.max(1u64, cores), memory)
 }
