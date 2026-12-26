@@ -103,7 +103,7 @@ jobs:
         env:
           OPERALIBRE_GIFT_ALIGNMENT_ARCHIVE_FIXTURE: ${{ runner.temp }}/gift-alignment.zip.json
         run: |
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps --only-shell chromium
           node script/test_book_gifts.mjs --local-reader-only
 
       - name: Upload actual gift reader fixture screenshots
@@ -242,7 +242,7 @@ jobs:
 
       - name: Test experimental gift browser integration
         run: |
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps --only-shell chromium
           npm run test:broker:browser
           npm run test:book-gifts
 
@@ -288,7 +288,7 @@ jobs:
           # weights only unbalance the shards; every test still runs once.
           PWTEST_SHARD_WEIGHTS: '74:47:107:103'
         run: |
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps --only-shell chromium
           npm run test:lifecycle -w @operalibre/web -- --project=browser --shard=${{ matrix.shard }}/4
 
       - name: Upload cover editor screenshot
@@ -356,7 +356,7 @@ jobs:
           # Tests per shard; the layout specs in the first take the longest.
           PWTEST_SHARD_WEIGHTS: '20:31'
         run: |
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps --only-shell chromium
           npm run test:lifecycle -w @operalibre/web -- --project=server --shard=${{ matrix.shard }}/2
 
       - name: Upload lifecycle output
