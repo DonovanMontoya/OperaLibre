@@ -78,6 +78,23 @@ async fn linked_redownload_shows_finished_without_reusing_the_old_playback_posit
     assert!(other_view["progress"].is_null());
     assert_eq!(other_view["sharedProgress"][0]["status"], "finished");
 
+    // The original edition is outside this Audiobookshelf page. Its finish
+    // still belongs to the owner and must not become the other reader's.
+    let page = server
+        .get("/abs/api/libraries/operalibre/items?limit=1&page=1", &owner)
+        .await
+        .json();
+    let detail = format!("/abs/api/items/{replacement}");
+    let item = server.get(&detail, &owner).await.json();
+    for edition in [&page["results"][0], &item] {
+        assert_eq!(edition["id"], replacement);
+        assert_eq!(edition["isFinished"], true);
+        assert_eq!(edition["userMediaProgress"]["currentTime"], 0.0);
+    }
+    let other_item = server.get(&detail, &reader).await.json();
+    assert_eq!(other_item["id"], replacement);
+    assert!(other_item["userMediaProgress"].is_null());
+
     let unmarked = server
         .send_json(
             "PUT",
@@ -93,6 +110,10 @@ async fn linked_redownload_shows_finished_without_reusing_the_old_playback_posit
             .await
             .json()["progress"]["status"],
         "notStarted"
+    );
+    assert_eq!(
+        server.get(&detail, &owner).await.json()["isFinished"],
+        false
     );
 }
 
