@@ -31,16 +31,8 @@ fn fingerprint_samples_are_filled_across_short_reads() {
     assert_eq!(filled, 10);
 }
 
-#[test]
-fn libation_titles_match_subtitles_but_not_sequels() {
-    let local = |id: &str, title: &str| {
-        let mut book = book_with_tracks(None, Vec::new());
-        book.id = id.to_string();
-        book.title = title.to_string();
-        book.asin = None;
-        book
-    };
-    let libation = |title: &str, subtitle: Option<&str>| super::LibationBook {
+fn libation(title: &str, subtitle: Option<&str>) -> super::LibationBook {
+    super::LibationBook {
         catalog_id: String::new(),
         profile_id: String::new(),
         profile_name: String::new(),
@@ -61,6 +53,65 @@ fn libation_titles_match_subtitles_but_not_sequels() {
         is_audible_plus: false,
         cover_art_url: None,
         local_book_id: None,
+    }
+}
+
+#[test]
+fn legacy_templates_use_the_last_locale_match_or_last_legacy_export() {
+    let export = |profile: &str, locale: &str, title: &str| {
+        let mut book = libation(title, None);
+        book.asin = "B123".into();
+        book.catalog_id = format!("{profile}:B123");
+        book.profile_id = profile.into();
+        book.locale = Some(locale.into());
+        book
+    };
+    let mut books = vec![
+        export("managed", "us", "Managed"),
+        export("legacy-one", "us", "First US"),
+        export("legacy-two", "US", "Last US"),
+        export("legacy-three", "uk", "UK"),
+        export("other-managed", "us", "Other managed"),
+    ];
+    // Indexing must not copy this superseded description.
+    books[1].description = Some("x".repeat(128 * 1024));
+    let accounts = HashMap::from([("legacy-reader".into(), "Reader".into())]);
+    let empty = HashMap::new();
+    let (_, bytes) = crate::test_alloc::allocated_bytes(|| {
+        restore_legacy_ownership_books(&mut books, &empty, &accounts)
+    });
+    assert_eq!(bytes, 0);
+    for (locale, title) in [("us", "Last US"), ("ca", "UK")] {
+        let ownership = HashMap::from([(
+            "legacy-reader".into(),
+            LegacyLibationOwnership {
+                account_id: "reader@example.com".into(),
+                locale: locale.into(),
+                asins: vec!["b123".into()],
+                purchased_asins: None,
+            },
+        )]);
+        let mut rows = books.clone();
+        let (_, bytes) = crate::test_alloc::allocated_bytes(|| {
+            restore_legacy_ownership_books(&mut rows, &ownership, &accounts)
+        });
+        assert!(bytes < 128 * 1024, "restoration allocated {bytes} bytes");
+        assert_eq!(rows.len(), books.len() + 1);
+        let restored = rows.last().unwrap();
+        assert_eq!(restored.title, title);
+        assert_eq!(restored.catalog_id, "legacy-reader:b123");
+        assert_eq!(restored.locale.as_deref(), Some(locale));
+    }
+}
+
+#[test]
+fn libation_titles_match_subtitles_but_not_sequels() {
+    let local = |id: &str, title: &str| {
+        let mut book = book_with_tracks(None, Vec::new());
+        book.id = id.to_string();
+        book.title = title.to_string();
+        book.asin = None;
+        book
     };
     let books = vec![
         local("messiah", "Dune Messiah"),

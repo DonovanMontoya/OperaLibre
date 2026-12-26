@@ -118,28 +118,26 @@ pub(crate) fn restore_legacy_ownership_books(
     ownership: &HashMap<String, LegacyLibationOwnership>,
     current_accounts: &HashMap<String, String>,
 ) {
-    let templates = books
-        .iter()
-        .filter(|book| book.profile_id.starts_with("legacy-"))
-        .map(|book| {
-            (
-                format!(
-                    "{}:{}",
-                    book.asin.to_ascii_uppercase(),
-                    book.locale
-                        .as_deref()
-                        .unwrap_or_default()
-                        .to_ascii_lowercase()
-                ),
-                book.clone(),
-            )
-        })
-        .collect::<HashMap<_, _>>();
-    let templates_by_asin = books
-        .iter()
-        .filter(|book| book.profile_id.starts_with("legacy-"))
-        .map(|book| (book.asin.to_ascii_uppercase(), book.clone()))
-        .collect::<HashMap<_, _>>();
+    if ownership.is_empty() {
+        return;
+    }
+    // Restoring owners only appends rows, so indices into the original
+    // export stay valid. The last export row for each key still wins.
+    let mut templates = HashMap::new();
+    let mut templates_by_asin = HashMap::new();
+    for (index, book) in books.iter().enumerate() {
+        if !book.profile_id.starts_with("legacy-") {
+            continue;
+        }
+        let asin = book.asin.to_ascii_uppercase();
+        let locale = book
+            .locale
+            .as_deref()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        templates.insert(format!("{asin}:{locale}"), index);
+        templates_by_asin.insert(asin, index);
+    }
     let mut present = books
         .iter()
         .map(|book| book.catalog_id.clone())
@@ -153,16 +151,10 @@ pub(crate) fn restore_legacy_ownership_books(
             if !present.insert(catalog_id.clone()) {
                 continue;
             }
-            let key = format!(
-                "{}:{}",
-                asin.to_ascii_uppercase(),
-                account.locale.to_ascii_lowercase()
-            );
-            if let Some(template) = templates
-                .get(&key)
-                .or_else(|| templates_by_asin.get(&asin.to_ascii_uppercase()))
-            {
-                let mut book = template.clone();
+            let asin = asin.to_ascii_uppercase();
+            let key = format!("{asin}:{}", account.locale.to_ascii_lowercase());
+            if let Some(&index) = templates.get(&key).or_else(|| templates_by_asin.get(&asin)) {
+                let mut book = books[index].clone();
                 book.catalog_id = catalog_id;
                 book.profile_id = profile_id.clone();
                 book.profile_name = account.account_id.clone();
