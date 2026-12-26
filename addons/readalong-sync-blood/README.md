@@ -6,6 +6,7 @@ One program in the place of Node, `recognize.mjs`, sherpa-onnx, ONNX Runtime, ec
 
 `ADDON.json` shows how the add-on is described when this is all of it: `cli` and `recognizer` are both this program, and the
 servers need no change. `addon-shim.mjs` is for an add-on that keeps Node: shipped as `recognize.mjs`, it becomes this program.
+Not on Windows, where no program can take the place of another.
 
 | File | What it does |
 |---|---|
@@ -148,7 +149,8 @@ add-on does. Addresses, sizes and SHA-256 are the ones in `recognize.mjs`, in `m
 
 ## The package
 `tools/package_addon.py` makes it, without Node: the program, ffmpeg with its licence, the small model, notices, `ADDON.json`. It fails when the packaged
-program cannot start or cannot hear. The same files give the same archive, byte for byte. The program needs glibc 2.34 (Debian 12, Ubuntu 22.04).
+program cannot start or cannot hear. The same files give the same archive, byte for byte. The program needs glibc 2.34 (Debian 12, Ubuntu 22.04), Windows 10 or macOS 15, and nothing
+that has to be installed first.
 
 For Linux and Windows the package holds two builds: `recognizer`, made with `BLOOD_CPU=generic`, runs everywhere and starts `recognizer-quick`
 beside it where the processor has AVX2 or, on ARM, the dot product of bytes. Every Mac has them and needs that one only. Everything but
