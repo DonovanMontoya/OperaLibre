@@ -108,6 +108,8 @@ struct Keeping {
     adopt_server: Option<rules.Progress> = .None
 
     listings: u32 = 0
+    /// The shelf from the store would end the session. The server is about to say whether that is so.
+    unsure: bool = false
     /// Where the server's own list has each book.
     listed: Map<str, f64> = Map.new<str, f64>()
     replays: Vec<Replay> = []
@@ -740,16 +742,22 @@ priv fn App.restore_end(mut a: App, mut p: dom.Page<Msg>, r: Restore, target: Op
 
 /// The books on the shelf are others. `fresh` when the server listed them just now or there will be no more for now.
 fn App.player_books(mut a: App, mut p: dom.Page<Msg>, fresh: bool) {
-    let there = if a.player.book is .Some(id) { a.book_at(id) is .Some } else { true }
-    // A shelf from the store may lack the book; only the server can say that it is gone.
+    // A shelf from the store may lack the book, or still call it finished though it was begun again; only the server can say.
     let next = rules.book_to_play(a.library.books, a.player.book, !a.player.sound.paused)
-    if next is .Some || there || fresh { a.player.book = next }
+    let waited = std.mem.replace(mut a.player.keeping.unsure, next is .None && a.player.book is .Some && !fresh)
+    if !a.player.keeping.unsure {
+        // A phone has opened on the player's page by now, and nothing is in it after all.
+        if waited && next is .None && a.settings.tab == Tab.Reading { a.settings.tab = .Shelf }
+        a.player.book = next
+    }
     if a.playing_book() is .Some { a.settle_segments(mut p) }
     a.rating_again(mut p)
 }
 
 /// The server listed the library: sends every place noted out of its reach.
 fn App.player_listed(mut a: App, mut p: dom.Page<Msg>) {
+    // Its word may have been that nothing changed, and then the shelf from the store was right.
+    if a.player.keeping.unsure { a.player_books(mut p, true) }
     a.player.keeping.listings += 1
     a.levels_listed(mut p)
     let from: Vec<str> = [glue4(a.server_key(), ":progress:", a.user_id(), ":"), glue3("progress:", a.user_id(), ":")]

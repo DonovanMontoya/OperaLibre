@@ -181,6 +181,8 @@ Measured 2026-12-24 with `speed_*.mjs`, one after another on a machine that othe
 - On a phone, places are kept that React loses: a book begun without a server goes on from the phone's own record, where React
   starts at the beginning, and a place that came from the server keeps its revision, where React's next report is refused and
   the player jumps back. "Not finished" survives a restore.
+- **A finished book begun again is still open after a restart.** The list a device keeps can call it finished, and React then
+  forgets that it was open. Blood waits for the server's word. Until 2026-12-26 it depended on which list came first.
 - On a phone, the shelf shows before old imports are searched for tags, and download folders are listed once, not several times
   for each book.
 - Folio and Orrery ask for no frames while nothing moves. React runs both with every frame of the screen, Folio until it is paused.
@@ -199,12 +201,14 @@ Measured 2026-12-24 with `speed_*.mjs`, one after another on a machine that othe
 
 ## Not tested well
 
-- **Chromium only, and a made-up server.** Safari matters most, since the iPhone and Mac apps use it.
+- **Chromium only, and a made-up server.** Safari matters most, since the iPhone and Mac apps use it. Until 2026-12-25 the page
+  stayed empty on both real servers, which forbid a script inside a page, and no test noticed. `verify_served.mjs` now opens it on
+  both, makes an account and comes to the shelf. Everything else is still compared with the made-up one.
 - Gifts were received from a made-up sender on this computer: no real phone, no relay, no two networks. Libro.fm on the phone
   was tried without a server only.
 - Dragging in Up Next was only tried with made-up touches.
 - No real Jellyfin server. A finished book that is played again stays "Finished" on the shelf until the next report; if the
-  app is closed within seconds, it may not open with that book.
+  app is closed within seconds and then opened without the server, it does not open with that book.
 - Fingers, screen readers, other keyboards and languages.
 - Real sound: the tests play generated files, and nobody has listened to the volume boost.
 - **No real phone.** Downloads, the phone's own player, its lock screen and CarPlay ran against made-up plugins. Listening at

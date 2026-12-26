@@ -236,6 +236,27 @@ test "once the server answers again, it has the place where the listener stopped
     }
 }
 
+test "only the server ends the session of a book that the kept shelf calls finished" {
+    for changed in [true, false] {
+        let r = open_room(Dice {}, Map.new<str, str>(), 1700000000000.0, [], "null", 0)
+        r.tell(.Player(.Play(0)), 0, "")
+        r.pass(9000.0)
+        r.tell(.Player(.Toggle), 0, "")
+        r.pass(500.0)
+        r.a.library.books = a_library()
+        r.a.library.books[0].progress = rules.read_summary(mut rules.Reader.new("{\"status\":\"finished\",\"bookPositionSeconds\":270}"))
+        assert r.a.library.books[0].progress is .Some
+        r.a.settings.tab = .Reading
+        r.a.do_soon(mut r.p, .Books(false))
+        assert r.a.player.book == Option<str>.Some("b")
+        // Either it names the books anew, or it says that nothing changed since.
+        if changed { r.a.library.books = a_library(); r.a.do_soon(mut r.p, .Books(true)) }
+        r.a.do_soon(mut r.p, .Listed)
+        assert r.a.player.book is .Some == changed
+        assert (r.a.settings.tab == Tab.Reading) == changed
+    }
+}
+
 test "a book whose files were numbered anew stays where it was" {
     let r = open_room(Dice {}, Map.new<str, str>(), 1700000000000.0, [], "null", 0)
     r.real.push(("b-t1", 0.0))
