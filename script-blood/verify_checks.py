@@ -88,11 +88,22 @@ def blood_select(paths):
     return chosen
 
 
+def chosen_by(program, **env):
+    """What the workflow gets to read."""
+    file = work / "select.txt"; file.write_text("before=1\n"); subprocess.run(program, env={**os.environ, "GITHUB_OUTPUT": str(file), **env}, check=True, cwd=ROOT)
+    return file.read_text()
+
+
+def blood_select_push(base, head):
+    said = chosen_by([TOOLS, "select"], GITHUB_EVENT_NAME="push", GITHUB_SHA=head, **({} if base is None else {"PUSH_BASE": base}))
+    return {l.split("=")[0] for l in said.splitlines() if l.endswith("=true")} - {"metadata_only"}
+
+
 STAND_INS = {
     "check_repo_invariants": {"REPO_ROOT": rules.REPO_ROOT, **{theirs: blood_rule(ours) for theirs, ours in RULES.items()}},
     "check_actions_settings": {"check_settings": blood_settings},
     "retry_lost_runners": {"runs_to_retry": blood_retry},
-    "select_checks": {**{k: getattr(select_checks, k) for k in ("CHECKS", "FORMAL_INPUTS", "VERSION_FILES")}, "select": blood_select,
+    "select_checks": {**{k: getattr(select_checks, k) for k in ("CHECKS", "FORMAL_INPUTS", "VERSION_FILES")}, "select": blood_select, "select_push": blood_select_push,
                       "only_package_version": lambda *a: probe("version", a[0], a[1:]) == ["true"]},
 }
 
@@ -100,10 +111,11 @@ STAND_INS = {
 def original_tests():
     for name, own in STAND_INS.items():
         real = sys.modules[name]; stand_in = types.ModuleType(name); vars(stand_in).update(own); sys.modules[name] = stand_in
-        test = types.ModuleType(f"asks_{name}"); source = CI / {"check_repo_invariants": "test_repo_invariants.py", "check_actions_settings": "test_actions_settings.py"}.get(name, f"test_{name}.py")
-        test.__file__ = str(source); exec(compile(source.read_text(), str(source), "exec"), vars(test)); sys.modules[name] = real
-        said = io.StringIO(); done = unittest.TextTestRunner(said).run(unittest.defaultTestLoader.loadTestsFromModule(test))
-        note(f"{source.name} against Blood", done.wasSuccessful() and done.testsRun > 3, f"{done.testsRun} tests"); done.wasSuccessful() or print(said.getvalue())
+        for source in (CI / f"{n}.py" for n in {"check_repo_invariants": ["test_repo_invariants"], "check_actions_settings": ["test_actions_settings"], "select_checks": ["test_select_checks", "test_push_selection"]}.get(name, [f"test_{name}"])):
+            test = types.ModuleType(f"asks_{name}"); test.__file__ = str(source); exec(compile(source.read_text(), str(source), "exec"), vars(test))
+            said = io.StringIO(); done = unittest.TextTestRunner(said).run(unittest.defaultTestLoader.loadTestsFromModule(test))
+            note(f"{source.name} against Blood", done.wasSuccessful() and done.testsRun > 3, f"{done.testsRun} tests"); done.wasSuccessful() or print(said.getvalue())
+        sys.modules[name] = real
 
 
 def git(*args, where=ROOT): return subprocess.check_output(["git", "-C", str(where), *args]).decode()
@@ -115,15 +127,17 @@ MAIN = "origin/main" if subprocess.run(["git", "-C", str(ROOT), "rev-parse", "-q
 
 def history():
     commits = git("log", "--first-parent", "--format=%H", "-40", MAIN).split(); same = 0; picked = set()
+    both = [sys.executable, str(CI / "select_checks.py")], [TOOLS, "select"]
     for head in commits:
-        out = [work / "a.txt", work / "b.txt"]
-        env = {**os.environ, "GITHUB_EVENT_NAME": "pull_request", "BASE_SHA": f"{head}^1", "HEAD_SHA": head}
-        for file, cmd in zip(out, ([sys.executable, str(CI / "select_checks.py")], [TOOLS, "select"])):
-            file.write_text("before=1\n"); subprocess.run(cmd, env={**env, "GITHUB_OUTPUT": str(file)}, check=True, cwd=ROOT)
-        same += out[0].read_text() == out[1].read_text(); picked.add(out[0].read_text())
+        theirs, ours = (chosen_by(p, GITHUB_EVENT_NAME="pull_request", BASE_SHA=f"{head}^1", HEAD_SHA=head) for p in both)
+        same += theirs == ours; picked.add(theirs)
     note("select, for what was merged", same == len(commits) and len(picked) > 2, f"{same} of {len(commits)} the same, {len(picked)} different answers")
-    out = work / "c.txt"; subprocess.run([TOOLS, "select"], env={**os.environ, "GITHUB_EVENT_NAME": "push", "GITHUB_OUTPUT": str(out)}, check=True)
-    note("select, on main", out.read_text().count("=true") == len(select_checks.CHECKS) and "metadata_only=false" in out.read_text())
+    # Several at once, one after a rewrite, a new branch, one whose past is not here, and what starts by the clock.
+    rng = random.Random(SEED + 2); same = 0; picked = set(); pushes = [(commits[n + rng.randrange(1, 9)], commits[n]) for n in range(0, len(commits) - 9, 2)] + [(commits[0], commits[5]), ("", commits[0]), ("0" * 40, commits[0]), ("12" * 20, commits[0]), (commits[0], commits[0])]
+    for event, (before, head) in [("push", p) for p in pushes] + [("schedule", pushes[0]), ("workflow_dispatch", pushes[0])]:
+        theirs, ours = (chosen_by(p, GITHUB_EVENT_NAME=event, PUSH_BASE=before, GITHUB_SHA=head) for p in both)
+        same += theirs == ours; picked.add(theirs)
+    note("select, for what was pushed", same == len(pushes) + 2 and len(picked) > 2, f"{same} of {len(pushes) + 2} the same, {len(picked)} different answers")
     # The rules on old trees: each has other files and, before a rule was there, breaks it.
     same, found = 0, 0; trees = commits[::8] + git("log", "--first-parent", "--format=%H", "--skip=60", "-240", MAIN).split()[::60]
     for commit in trees:
@@ -202,6 +216,17 @@ def planted():
     for rule in counts: note(f"{rule}, with planted faults", not wrong.get(rule) and len(seen[rule]) > 1, f"{counts[rule] - wrong.get(rule, 0)} of {counts[rule]} the same, {len(seen[rule])} different answers")
 
 
+def paths():
+    """Single files, as they are and under names that only look like others."""
+    rng = random.Random(SEED + 3); every = sorted({*git("ls-files", "-z").split("\0")[:-1], *select_checks.GIFT_CONTRACT_INPUTS}); same = 0; picked = set()
+    for _ in range(COUNT):
+        some = [rng.choice(every) for _ in range(rng.choice([1, 1, 1, 2, 4]))]
+        if rng.random() < .5: folder, _, name = some[0].rpartition("/"); some[0] = f"{folder or rng.choice(['apps/web/src', 'apps/web/test/deep'])}/{rng.choice(['gift', 'Gift', 'GIFT', 'agift', 'gif', ''])}{name}"
+        theirs, ours = select_checks.select(some), blood_select(some); same += theirs == ours; picked.add(frozenset(theirs))
+        if theirs != ours: print(f"     {some}: Python {sorted(theirs)}, Blood {sorted(ours)}")
+    note("select, for made-up changes", same == COUNT and len(picked) > 9, f"{same} of {COUNT} the same, {len(picked)} different answers")
+
+
 def manifests():
     rng = random.Random(SEED + 1); same = answers = 0
     for n in range(COUNT):
@@ -214,7 +239,7 @@ def manifests():
     note("our own version in a manifest", same == COUNT and 0 < answers < COUNT, f"{same} of {COUNT} the same, {answers} of them ours only")
 
 
-original_tests(); history(); planted(); manifests()
+original_tests(); history(); paths(); planted(); manifests()
 note("this repository", subprocess.run([TOOLS, "invariants"], cwd=CI, capture_output=True, text=True).stdout == "All repository invariant checks passed.\n")
 if failed: print(f"{failed} failed, files in {work}")
 else: shutil.rmtree(work); print("all the same")

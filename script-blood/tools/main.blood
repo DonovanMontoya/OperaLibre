@@ -64,7 +64,11 @@ priv fn run(command: str, args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.D
             say("All repository invariant checks passed.")
         },
         "select" => {
-            let picked = if set("GITHUB_EVENT_NAME") == Option<str>.Some("pull_request") { select_revision(needed("BASE_SHA")?, needed("HEAD_SHA")?)? } else { select(["everything"]) }
+            let picked = match set_text("GITHUB_EVENT_NAME") {
+                "pull_request" => select_revision(needed("BASE_SHA")?, needed("HEAD_SHA")?)?,
+                "push" => select_push(set_text("PUSH_BASE"), needed("GITHUB_SHA")?)?,
+                _ => everything(),
+            }
             add_text(needed("GITHUB_OUTPUT")?, chosen(picked))?
         },
         "retry" => retry(args.contains("--dry-run"))?,
