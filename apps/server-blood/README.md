@@ -4,6 +4,8 @@ A port of `apps/server` to [Blood](https://github.com/anomalyco/blood) 0.0.19. T
 
 - `TRADEOFFS.md`: measured speed and size against Rust, what was traded for what, weak spots and gaps.
 - `UPDATES.md`: how a Blood server takes part in signed updates, and why its packages are listed as `server-blood`.
+- `installer/`, `follow/` and `streaming/` are programs beside the server: the installer, the follow-along tools and the streaming
+  benchmark. Each has a README of its own.
 - `../launcher-blood` starts, stops and updates either server. `../web-blood` is an unfinished port of the web app.
 
 ```sh

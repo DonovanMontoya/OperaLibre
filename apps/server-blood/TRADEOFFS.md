@@ -308,6 +308,15 @@ One client on the same machine; differences under about 20% are noise.
 
 The web, phone and Mac apps, the launcher and the read-along add-on each have a list of their own.
 
+### The programs beside the server
+
+What is better, worse and not tested about them is in their own files: `installer/README.md`, `follow/README.md` and
+`streaming/README.md`. The gaps that matter most:
+
+- The installer never ran on a Mac, and never with a real release.
+- The follow-along tools were compared on one real book, not on the private library, and never as a weekly service.
+- The streaming benchmark never built its app with the real Xcode.
+
 ## Settled
 
 | Found | What it was | Fixed |

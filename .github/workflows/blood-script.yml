@@ -8,6 +8,13 @@ on:
       - "script-blood/**"
       - "com-operalibre-site/**"
       - "release/**"
+      - "apps/server-blood/installer/**"
+      - "apps/server-blood/follow/**"
+      - "apps/server-blood/streaming/**"
+      - "apps/server-blood/releases/**"
+      - "apps/server-blood/verify_install.py"
+      - "apps/server-blood/verify_corpus.py"
+      - "apps/server-blood/verify_streaming.py"
       - ".github/workflows/blood-script.yml"
 
 permissions:
@@ -62,3 +69,52 @@ jobs:
         run: python3 verify_release_tools.py "$RUNNER_TEMP/tools" "$RUNNER_TEMP/probe" 60 1
       - working-directory: script-blood
         run: python3 verify_site.py "$RUNNER_TEMP/tools" 200 1
+
+  beside-the-server:
+    name: Installer, follow-along tools and streaming benchmark
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: apps/server-blood
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          # One comparison needs a file as it was in an earlier version.
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+      - name: Fetch Blood 0.0.19
+        working-directory: .
+        run: |
+          mkdir "$RUNNER_TEMP/blood"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/blood.tar.gz" https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-linux-x86_64.tar.gz
+          echo "1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+          echo "BLOOD_STD_STORE=$RUNNER_TEMP/blood/std-store" >> "$GITHUB_ENV"
+      - name: Fetch clang 19 and ffmpeg
+        run: |
+          sudo apt-get update && sudo apt-get install -y clang-19 lld-19 ffmpeg python3-mutagen python3-cryptography zstd
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+      # Each installation runs in a room of its own, which this image refuses to ordinary users.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Build the Rust server's tests, which the originals ask
+        run: |
+          cargo test --locked --no-run --manifest-path ../server/Cargo.toml --message-format=json > "$RUNNER_TEMP/built.json"
+          tests=$(jq -r 'select(.executable != null and .target.name == "operalibre-server" and .profile.test) | .executable' "$RUNNER_TEMP/built.json" | tail -1)
+          test -x "$tests"; echo "TESTS=$tests" >> "$GITHUB_ENV"
+      - name: Build
+        env:
+          BLOOD_CPU: generic
+        run: |
+          ./shield/build.sh
+          blood pkg fetch
+          for p in installer follow streaming; do blood build "$p.main" --release -o "$RUNNER_TEMP/$p"; done
+          ls -l "$RUNNER_TEMP/installer" "$RUNNER_TEMP/follow" "$RUNNER_TEMP/streaming"
+      # /usr/bin/python3 has the packages that apt brought.
+      - run: /usr/bin/python3 verify_install.py "$RUNNER_TEMP/installer" "$RUNNER_TEMP/install" 200 1
+      - run: /usr/bin/python3 verify_corpus.py "$RUNNER_TEMP/follow" "$TESTS" "$RUNNER_TEMP/corpus" 6 1
+      - run: /usr/bin/python3 verify_streaming.py "$RUNNER_TEMP/streaming" "$RUNNER_TEMP/stream" 1
