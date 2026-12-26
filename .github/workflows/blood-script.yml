@@ -43,6 +43,8 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y clang-19 lld-19 ffmpeg
           echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+      # The test of HTTPS runs in a network of its own, which this image refuses to ordinary users.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Build
         working-directory: script-blood
         env:

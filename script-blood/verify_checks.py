@@ -109,8 +109,12 @@ def original_tests():
 def git(*args, where=ROOT): return subprocess.check_output(["git", "-C", str(where), *args]).decode()
 
 
+# GitHub checks a pull request out as one merge, whose first parent is the main branch, and fetches nothing else.
+MAIN = "origin/main" if subprocess.run(["git", "-C", str(ROOT), "rev-parse", "-q", "--verify", "origin/main"], capture_output=True).returncode == 0 else "HEAD^1"
+
+
 def history():
-    commits = git("log", "--first-parent", "--format=%H", "-40", "origin/main").split(); same = 0; picked = set()
+    commits = git("log", "--first-parent", "--format=%H", "-40", MAIN).split(); same = 0; picked = set()
     for head in commits:
         out = [work / "a.txt", work / "b.txt"]
         env = {**os.environ, "GITHUB_EVENT_NAME": "pull_request", "BASE_SHA": f"{head}^1", "HEAD_SHA": head}
@@ -121,7 +125,7 @@ def history():
     out = work / "c.txt"; subprocess.run([TOOLS, "select"], env={**os.environ, "GITHUB_EVENT_NAME": "push", "GITHUB_OUTPUT": str(out)}, check=True)
     note("select, on main", out.read_text().count("=true") == 10 and "metadata_only=false" in out.read_text())
     # The rules on old trees: each has other files and, before a rule was there, breaks it.
-    same, found = 0, 0; trees = commits[::8] + git("log", "--first-parent", "--format=%H", "--skip=60", "-240", "origin/main").split()[::60]
+    same, found = 0, 0; trees = commits[::8] + git("log", "--first-parent", "--format=%H", "--skip=60", "-240", MAIN).split()[::60]
     for commit in trees:
         tree = work / "tree"; tree.mkdir(); archive = subprocess.Popen(["git", "-C", str(ROOT), "archive", commit], stdout=subprocess.PIPE)
         subprocess.run(["tar", "-x", "-C", str(tree)], stdin=archive.stdout, check=True); assert archive.wait() == 0
@@ -182,7 +186,7 @@ def planted():
         ours = blood_rule(rule)(*args)
         # Where TOML cannot be read, each says why in its own words.
         cut = lambda errors: [re.sub(r"(cannot parse Cargo manifest).*", r"\1", e, flags=re.S) for e in errors if e]
-        theirs, ours = ("\n".join(cut(e)).splitlines() for e in (theirs, ours))   # A complaint may hold a line end.
+        theirs, ours = ([l for l in "\n".join(cut(e)).splitlines() if l] for e in (theirs, ours))   # A complaint may hold line ends.
         counts[rule] = counts.get(rule, 0) + 1; seen.setdefault(rule, set()).add(tuple(theirs))
         if theirs != ours and not (theirs and theirs[0].startswith("Python gave up")):
             wrong[rule] = wrong.get(rule, 0) + 1

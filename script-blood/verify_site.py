@@ -87,7 +87,6 @@ def maps(rng):
         a, b = got; same += a == b; kinds[a[0]] = kinds.get(a[0], 0) + 1
         if a != b: k = next((n for n in range(min(len(a[2]), len(b[2]))) if a[2][n] != b[2][n]), 0); wrong.append((a[:2], b[:2], r.stderr[-200:], a[2][max(0, k - 60):k + 60], b[2][max(0, k - 60):k + 60]))
     note("sentence maps", same == CASES, f"{same} of {CASES} the same, {kinds.get(True, 0)} of them refused" if not wrong else (len(wrong), wrong[:3]))
-    alice = json.loads((SITE / "public/product-demo/demo/alice/alice.sync.json").read_text()); (here / "t.txt").write_text(" ".join(f["text"] for f in alice["fragments"]))
 
 
 def library():
