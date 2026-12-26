@@ -17,6 +17,8 @@ pub(super) struct Aligner<'a> {
     /// Whether this server has the cores to hear one window ahead.
     pub(super) can_hear_ahead: bool,
     pub(super) workers: Arc<RecognizerWorkers>,
+    /// Whether to try each scope by hearing only a little of it first.
+    pub(super) quick: bool,
 }
 
 #[derive(Default)]
@@ -26,6 +28,12 @@ pub(super) struct Heard {
 }
 
 pub(super) const OPENING_WORDS: usize = 150;
+/// Shorter recordings are heard to a third or more even when only parts are
+/// heard, so little is saved.
+pub(super) const QUICK_MIN_SECONDS: f64 = 120.0;
+/// The share of a scope's text that quick alignment has to place.
+pub(super) const QUICK_MIN_COVERAGE: f64 = 0.9;
+
 #[derive(Default)]
 pub(super) struct ScopeAlignment {
     pub(super) fragments: Vec<alignment::SyncFragment>,
@@ -55,6 +63,7 @@ impl<'a> Aligner<'a> {
             can_hear_ahead: std::thread::available_parallelism()
                 .is_ok_and(|cores| cores.get() >= HEAR_AHEAD_MIN_CORES),
             workers: Arc::default(),
+            quick: runtime.quick_alignment,
         }
     }
 
@@ -75,6 +84,8 @@ impl<'a> Aligner<'a> {
             prefetch: None,
             can_hear_ahead: self.can_hear_ahead,
             workers: self.workers.clone(),
+            // A fix is for a chapter that did not go well: it is heard whole.
+            quick: false,
         }
     }
 
@@ -118,6 +129,21 @@ impl<'a> Aligner<'a> {
             }
             _ => None,
         };
+        if self.quick
+            && let Some((_, scope_end)) = windowed
+            && let Some(aligned) = self
+                .align_quickly(
+                    scope,
+                    track,
+                    transcript,
+                    scope_number,
+                    (scope_start, scope_end),
+                    progress,
+                )
+                .await
+        {
+            return Ok(aligned);
+        }
         let aligned = match windowed {
             Some((ffmpeg, scope_end)) => {
                 self.align_windowed(
@@ -146,6 +172,123 @@ impl<'a> Aligner<'a> {
             scope.label
         );
         Ok(aligned)
+    }
+
+    /// Has the add-on line the scope's text up by hearing only a little of
+    /// it. `None`, with a note in the job's output, when that is not possible
+    /// or not good enough; the scope is then heard whole, as without the
+    /// setting.
+    pub(super) async fn align_quickly(
+        &self,
+        scope: &SyncAlignmentScope,
+        track: &SyncTrackInput,
+        transcript: &alignment::Transcript,
+        scope_number: usize,
+        (start, end): (f64, f64),
+        progress: &ScopeProgress,
+    ) -> Option<ScopeAlignment> {
+        if self.recognition.cloud.is_some()
+            || self.recognition.language.as_deref() != Some("en")
+            || end - start < QUICK_MIN_SECONDS
+        {
+            return None;
+        }
+        if progress.total <= 1 {
+            update_job_progress(self.state, self.job_id, progress.indeterminate()).await;
+        }
+        let text = self
+            .temp_dir
+            .join(format!("transcript-{scope_number}-quick.txt"));
+        let output = self
+            .temp_dir
+            .join(format!("alignment-{scope_number}-quick.json"));
+        let result = self
+            .quick_fragments(scope, track, transcript, (start, end), &text, &output)
+            .await;
+        for path in [&text, &output] {
+            let _ = fs::remove_file(path).await;
+        }
+        let note = match result {
+            Ok(Ok(aligned)) => {
+                update_job_output(
+                    self.state,
+                    self.job_id,
+                    "  Aligned quickly, from parts of the narration.\n",
+                )
+                .await;
+                return Some(aligned);
+            }
+            Ok(Err(reason)) => {
+                format!("  Quick alignment {reason}; listening to all of the narration.\n")
+            }
+            Err(error) => {
+                let detail = format!("{error:#}");
+                format!(
+                    "  Quick alignment failed ({}); listening to all of the narration.\n",
+                    detail.lines().next().unwrap_or_default()
+                )
+            }
+        };
+        update_job_output(self.state, self.job_id, &note).await;
+        None
+    }
+
+    /// The outer error is a failure to run, the inner one why the answer was
+    /// not trusted.
+    async fn quick_fragments(
+        &self,
+        scope: &SyncAlignmentScope,
+        track: &SyncTrackInput,
+        transcript: &alignment::Transcript,
+        (start, end): (f64, f64),
+        text: &FsPath,
+        output: &FsPath,
+    ) -> anyhow::Result<Result<ScopeAlignment, &'static str>> {
+        #[derive(Deserialize)]
+        struct Refusal {
+            refused: String,
+        }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a scratch file in the job's temp dir"
+        )]
+        fs::write(text, &transcript.text).await?;
+        let what = format!("Quick alignment of `{}`", scope.label);
+        let mut command = alignment_command(self.cli_path, self.ffmpeg_path)?;
+        command
+            .args(self.cli_args)
+            .arg("sparse")
+            .args([track.path.as_path(), text, output])
+            .args([format!("--from={start:.3}"), format!("--to={end:.3}")])
+            .arg("--or-say-why");
+        finish_alignment_command(command, &what).await?;
+        let json = read_cli_output(output, &what).await?;
+        if let Ok(Refusal { refused }) = serde_json::from_str(&json) {
+            return Ok(Err(match refused.as_str() {
+                "memory" => "needs more memory for this recording than the server can spare",
+                "much" => "would have had to listen to most of it",
+                "ends" => "did not find where the text begins or ends",
+                _ => "was not sure of its answer",
+            }));
+        }
+        let entries = alignment::parse_timeline(&json)?;
+        let fragments =
+            alignment::fragments_from_timeline(&entries, transcript, scope.time_offset_seconds);
+        let placed: u64 = fragments
+            .iter()
+            .map(|fragment| sync_report::text_units(&fragment.text))
+            .sum();
+        let wanted = sync_report::text_units(&transcript.text);
+        // The add-on leaves out what nobody read, like a contents page or
+        // printed notes. More than that is a sign of a wrong answer.
+        if (placed as f64) < wanted as f64 * QUICK_MIN_COVERAGE {
+            return Ok(Err("left out too much of the text"));
+        }
+        Ok(Ok(ScopeAlignment {
+            fragments,
+            recovery_gaps: Vec::new(),
+            skipped_text: wanted.saturating_sub(placed),
+        }))
     }
 
     pub(super) async fn align_single_pass(

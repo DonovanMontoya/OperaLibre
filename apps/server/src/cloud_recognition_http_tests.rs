@@ -2,6 +2,7 @@ use super::*;
 
 const ROUTE: &str = "/api/experimental-features/readalong-sync/cloud-recognition";
 const GPU: &str = "/api/experimental-features/readalong-sync/gpu";
+const QUICK: &str = "/api/experimental-features/readalong-sync/quick";
 
 #[tokio::test]
 async fn the_graphics_card_is_an_owner_switch_that_waits_for_the_sync_queue() {
@@ -48,6 +49,43 @@ async fn the_graphics_card_is_an_owner_switch_that_waits_for_the_sync_queue() {
         false
     );
     assert!(!server.state.update_manager.recognition_gpu().await);
+}
+
+#[tokio::test]
+async fn quick_alignment_is_an_owner_switch_that_is_off_until_turned_on() {
+    let server = TestServer::start(0).await;
+    let owner = server.setup_owner().await;
+    let reader = server.add_reader(&owner, "quick-reader").await;
+    let on = serde_json::json!({"enabled": true});
+    // No add-on is installed beside the test binary, so it is not offered.
+    assert_eq!(
+        server.get(QUICK, &owner).await.json(),
+        serde_json::json!({"supported": false, "enabled": false})
+    );
+    assert_eq!(
+        server.get(QUICK, &reader).await.status,
+        StatusCode::FORBIDDEN
+    );
+    let refused = server.send_json("PUT", QUICK, &reader, on.clone()).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+
+    let syncing = server
+        .state
+        .update_manager
+        .sync_lifecycle
+        .clone()
+        .read_owned()
+        .await;
+    let refused = server.send_json("PUT", QUICK, &owner, on.clone()).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert!(refused.text().contains("sync jobs"), "{}", refused.text());
+    assert_eq!(server.get(QUICK, &owner).await.json()["enabled"], false);
+    drop(syncing);
+
+    let saved = server.send_json("PUT", QUICK, &owner, on).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text());
+    assert_eq!(server.get(QUICK, &owner).await.json()["enabled"], true);
+    assert_eq!(server.get(GPU, &owner).await.json()["enabled"], false);
 }
 
 #[tokio::test]

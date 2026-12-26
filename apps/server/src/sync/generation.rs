@@ -363,6 +363,8 @@ pub(crate) async fn run_sync_generation(
         });
     let mut aligner = Aligner::new(state, job_id, runtime, temp_dir.path(), &recognition);
     aligner.prefetch = prefetch.as_ref();
+    // Chapters are picked for another run because their timing was not good.
+    aligner.quick &= rerun.is_none();
     let mut attempted = selected[..run.completed_scopes]
         .iter()
         .filter(|&&index| spans[index].text_units > 0)

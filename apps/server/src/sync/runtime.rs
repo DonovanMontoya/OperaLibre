@@ -66,6 +66,13 @@ pub(crate) async fn run_alignment_cli(
 ) -> anyhow::Result<()> {
     let mut command = alignment_command(cli_path, ffmpeg_path)?;
     command.args(cli_args).args(args).arg("--overwrite");
+    finish_alignment_command(command, what).await
+}
+
+pub(super) async fn finish_alignment_command(
+    mut command: Command,
+    what: &str,
+) -> anyhow::Result<()> {
     let output = tokio::time::timeout(ALIGNMENT_COMMAND_TIMEOUT, command.output())
         .await
         .map_err(|_| cli_timed_out(what))?

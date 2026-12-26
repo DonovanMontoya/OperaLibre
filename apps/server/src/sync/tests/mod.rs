@@ -107,6 +107,7 @@ async fn checkpoint_detects_replaced_audio_with_unchanged_metadata() {
         cli_args: vec![],
         ffmpeg_path: None,
         recognizer: None,
+        quick_alignment: false,
     };
     let recognition = RecognitionSettings::for_language(Some("en"));
     let tracks = vec![SyncTrackInput {
@@ -154,6 +155,7 @@ async fn checkpoint_rejects_changed_runtime_components_at_the_same_paths() {
         cli_args: vec![script.to_string_lossy().into_owned(), "--fixture".into()],
         ffmpeg_path: Some(ffmpeg.clone()),
         recognizer: None,
+        quick_alignment: false,
     };
     let recognition = RecognitionSettings::for_language(Some("en"));
     let original = checkpoint_fingerprint(&epub, &[], &[], &runtime, &recognition)
@@ -316,6 +318,7 @@ async fn manual_pause_interrupts_checkpoint_fingerprinting() {
         cli_args: vec![],
         ffmpeg_path: None,
         recognizer: None,
+        quick_alignment: false,
     };
     let (id, _) = create_queued_job(&state, SYNC_GENERATE_JOB_KIND, Some("fixture".into())).await;
     update_job_running(&state, &id).await;
@@ -390,6 +393,7 @@ printf '[{"type":"sentence","text":"%s","startTime":1,"endTime":3}]' "$text" > "
         cli_args: Vec::new(),
         ffmpeg_path: None,
         recognizer: None,
+        quick_alignment: false,
     };
     let tracks = vec![
         SyncTrackInput {
@@ -582,6 +586,7 @@ async fn failed_or_interrupted_generation_preserves_the_map_and_can_retry() {
         cli_args: Vec::new(),
         ffmpeg_path: None,
         recognizer: None,
+        quick_alignment: false,
     };
     let tracks = vec![SyncTrackInput {
         path: root.path().join("audio.wav"),
@@ -703,6 +708,7 @@ printf '[{"type":"sentence","text":"Kaladin ran.","startTime":0,"endTime":2}]' >
         prefetch: None,
         can_hear_ahead: false,
         workers: Default::default(),
+        quick: false,
     };
     let fragments = aligner
         .align_pass(&audio, &transcript, 0.0, 0, 0, "Chapter 55", &[])
@@ -775,6 +781,7 @@ esac
         cli_args: Vec::new(),
         ffmpeg_path: None,
         recognizer: Some(recognizer.clone()),
+        quick_alignment: false,
     };
     let whisper = RecognitionSettings::for_language(Some("en"));
 
@@ -896,6 +903,7 @@ async fn with_served_recognizer<T>(
         prefetch: None,
         can_hear_ahead: false,
         workers: Default::default(),
+        quick: false,
     };
     run(&aligner, root.path()).await
 }
@@ -1430,6 +1438,7 @@ async fn manual_real_book_alignment_probe() {
         prefetch: None,
         can_hear_ahead: false,
         workers: Default::default(),
+        quick: false,
     };
     for (index, scope) in scopes.iter().enumerate() {
         if selected

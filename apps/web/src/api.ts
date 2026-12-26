@@ -1287,6 +1287,22 @@ export async function setRecognitionGpu(enabled: boolean) {
   return request<RecognitionGpuStatus>(RECOGNITION_GPU, { method: "PUT", body: JSON.stringify({ enabled }) });
 }
 
+export type QuickAlignmentStatus = {
+  /** Whether the installed add-on can do it. */
+  supported: boolean;
+  enabled: boolean;
+};
+
+const QUICK_ALIGNMENT = "/api/experimental-features/readalong-sync/quick";
+
+export async function getQuickAlignmentStatus() {
+  return request<QuickAlignmentStatus>(QUICK_ALIGNMENT);
+}
+
+export async function setQuickAlignment(enabled: boolean) {
+  return request<QuickAlignmentStatus>(QUICK_ALIGNMENT, { method: "PUT", body: JSON.stringify({ enabled }) });
+}
+
 export async function removeSyncAddon() {
   return request<SyncAddonStatus>(
     "/api/experimental-features/readalong-sync",

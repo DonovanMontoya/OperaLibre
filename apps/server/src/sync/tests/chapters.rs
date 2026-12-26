@@ -88,6 +88,7 @@ impl ChapterBook {
                 cli_args: Vec::new(),
                 ffmpeg_path: None,
                 recognizer: None,
+                quick_alignment: false,
             },
         }
     }
