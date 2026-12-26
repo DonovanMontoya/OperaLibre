@@ -123,15 +123,21 @@ if "faults" in only:
 if "lasting" in only:
     tried = json.loads(run(home("tried"), "probe", FAST, "--provider=card", fault="card").stdout) | {"there": 0.1, "here": 99.0}
     def begin(name, begun): d = home(name); (d / f"card-{FAST}.json").write_text(json.dumps(tried | {"begun": begun})); return d
-    # A driver that takes the program down each time: after the first and the fifth it is noted, and the sixth sound is heard without it.
-    def dying(begun): d = begin(f"dies-{begun}", begun); return hear(d, fault="card,die=10").returncode, noted(d)["begun"], d
+    # A driver that passed the trial and takes the program down in use, or when it is opened since it was updated: that is noted the first and
+    # the second time. The third time the trial is done again, and finds out without harm. After five the driver is not asked at all.
+    def dying(fault, begun): d = begin(f"dies-{fault}-{begun}", begun); p = hear(d, fault="card," + fault); return p.returncode, noted(d).get("begun"), p.out == right, noted(d).get("why")
+    # The same when somebody only stopped listening: the trial goes well, and says what is so here, that the processor is faster.
+    def stopped(): d = begin("stopped", 2); p = hear(d, fault="card"); return p, noted(d)
+    # Another card than the one that was tried is tried first.
+    def another():
+        d = begin("another", 2); f = d / f"card-{FAST}.json"; f.write_text(json.dumps(tried | {"card": "another|1|2|3", "begun": 2})); p = hear(d, fault="card"); return p, noted(d)
     # A card that serves is used again and again.
     def serving(begun): d = begin("serves", begun); return hear(d, fault="card"), noted(d), d
     # One program for many sounds: how often the card is noted as begun after each, and what is noted when a later one takes the program down.
     # They are short, however long SPEECH.wav is, so that the driver is not yet at its 100th order when the first ends.
     def staying():
         with wave.open(str(speech)) as w, wave.open(str(tmp / "short.wav"), "wb") as o: o.setparams(w.getparams()); o.writeframes(w.readframes(45 * w.getframerate()))
-        d = begin("stays", 3); env = setup(d, fault="card,die=100"); seen = []
+        d = begin("stays", 1); env = setup(d, fault="card,die=100"); seen = []
         with subprocess.Popen([rec, "serve", f"--model={FAST}"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as p:
             for n in range(9):
                 try: p.stdin.write(json.dumps({"audio": str(tmp / "short.wav"), "output": str(d / f"{n}.json")}) + "\n"); p.stdin.flush()
@@ -140,9 +146,13 @@ if "lasting" in only:
                 seen.append(noted(d)["begun"])
                 if not line: break
         return p.returncode, seen
-    with concurrent.futures.ThreadPoolExecutor(4) as pool: first, fifth, served, stays = pool.submit(dying, 0), pool.submit(dying, 4), pool.submit(serving, 4), pool.submit(staying)
-    (a, one, _), (b, five, d), (q, n, _) = first.result(), fifth.result(), served.result(); p = hear(d, fault="card,die=10")
-    check("a driver that takes the program down is given up", a < 0 > b and (one, five) == (1, 5) and p.returncode == 0 and p.out == right and noted(d)["card"] == "failed", f"{a}, {b}, begun {one} and {five}, then {p.returncode}, noted: {noted(d).get('why')}")
+    with concurrent.futures.ThreadPoolExecutor(4) as pool: served, stays, other, stop, *falls = pool.submit(serving, 1), pool.submit(staying), pool.submit(another), pool.submit(stopped), *(pool.submit(dying, *a) for a in (("die=10", 0), ("crash", 1), ("crash", 2), ("hang", 2), ("die=10", 5)))
+    a, b, c, h, five = (f.result() for f in falls); q, n, _ = served.result()
+    check("a driver that takes the program down is noted before, in use and when it is opened", a[0] < 0 and a[1] == 1 and b[0] < 0 and b[1] == 2, f"{a}, {b}")
+    check("after two uses without an end the trial finds out that it crashes or never answers", all(x[0] == 0 and x[2] and "did not survive the trial" in x[3] for x in (c, h)), f"{c}, {h}")
+    check("after five the card is left alone", five[0] == 0 and five[2] and "the last 5 sounds" in five[3], five)
     check("a card that serves is used, and stays noted as one", q.returncode == 0 and q.out not in ("", right) and n["why"] == "" and n["begun"] == 0, f"{q.took:.1f} s")
+    p, n = stop.result(); check("a card that somebody stopped twice is tried again, and not given up", p.returncode == 0 and p.out == right and n["why"] == "" and n["begun"] == 0 and n["here"] != 99, f"{p.took:.1f} s, {n}")
+    p, n = other.result(); check("another card than the one that was tried is tried first", p.returncode == 0 and p.out == right and n["card"] == tried["card"] and n["begun"] == 0, f"{p.took:.1f} s, {n}")
     r, seen = stays.result(); check("a program that hears one sound after the other notes each", r < 0 and len(seen) > 1 and seen == [0] * (len(seen) - 1) + [1], f"{r}, begun after each: {seen}")
 shutil.rmtree(tmp); sys.exit(bool(bad))

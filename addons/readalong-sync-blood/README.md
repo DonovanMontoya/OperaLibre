@@ -241,7 +241,8 @@ What can go wrong with a driver, and what then happens (`tools/fake_vulkan.c` do
   shown here, so the program takes `DISPLAY` and `WAYLAND_DISPLAY` out of its environment before it opens Vulkan.
 - It runs out of memory, loses the device, or answers with what is no number, in the middle of a sound: the processor hears the pieces that were lost and
   all after them, and the card is left alone for a day.
-- It takes the program down later: every sound is noted before the card hears it and crossed off when it ends, also in `serve`. After five without an end the card is left alone for a day.
+- It takes the program down later: every sound is noted before the card hears it and crossed off when it ends, also in `serve`. After two without an end the trial is done
+  again, as the driver may have been updated since, or somebody only stopped listening. After five the card is left alone for a day.
 
 | File | What it does |
 |---|---|

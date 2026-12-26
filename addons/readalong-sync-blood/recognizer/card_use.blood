@@ -23,6 +23,8 @@ priv const OPEN_SECONDS: f64 = 15.0f64
 /// A driver may pass the trial and still take this program down with it later, and then nobody is left to note it. So it is noted
 /// before, and after so many times without an end the card has failed. A few are no harm: whoever listens may just have stopped.
 priv const MOST_BEGUN: u64 = 5
+/// After so many the trial is done once more: the driver may have been updated since the last.
+priv const DOUBTFUL: u64 = 2
 /// Word pieces in thirty seconds of speech.
 priv const USUAL_PIECES: f64 = 110.0f64
 /// Sounds shorter than this are not worth asking for the card.
@@ -101,14 +103,21 @@ priv fn card_opens(id: str, seconds: f64) -> bool needs { Driver, std.sys.Fs, st
     if std.os.macos() || setting(CARD_SETTING) == .Some("off") || seconds < TOO_SHORT { return false }
     let t = trial_of(id)
     if !t.serves(seconds) { return false }
+    let begun = t.begun
+    if begun >= DOUBTFUL { t = try_apart(id); if !t.serves(seconds) { return false } }
+    // Before it is opened: the driver may be newer than the trial, and take this program down or never answer.
+    t.begun = begun + 1
+    keep_trial(id, t)
     let name = try { open_card(false)? } catch { Gone { why } => { let _ = card_failed(id, why); return false } }
-    if name == t.card { t.begun = t.begun + 1; keep_trial(id, t); return true }
+    if name == t.card { return true }
     // Another card or driver than the one that was tried.
     let _ = Driver.close()
     t = try_apart(id)
     if !t.serves(seconds) { return false }
+    t.begun = 1
+    keep_trial(id, t)
     let same = try { open_card(false)? == t.card } catch { Gone { .. } => false }
-    if same { t.begun = 1; keep_trial(id, t) } else { let _ = Driver.close() }
+    if !same { let _ = Driver.close(); t.begun = 0; keep_trial(id, t) }
     same
 }
 
