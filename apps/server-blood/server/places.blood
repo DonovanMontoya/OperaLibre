@@ -167,28 +167,32 @@ priv fn places_of(user: str, only: Option<str>) -> Map<str, progress.Saved> need
 }
 
 /// Loads one book's worth when `only` names it, so a book page does not read a whole history.
-pub fn listener(user: User, only: Option<str>) -> Listener needs { Store, History } fails { StoreError } {
+pub fn listener(user: User, only: Option<str>) -> Listener needs { Store, History } fails { StoreError } { listening(user, only, false)? }
+
+/// The same without volumes and without those who share, for what shows the listener's own place and no more.
+pub fn listener_alone(user: User, only: Option<str>) -> Listener needs { Store, History } fails { StoreError } { listening(user, only, true)? }
+
+priv fn listening(user: User, only: Option<str>, alone: bool) -> Listener needs { Store, History } fails { StoreError } {
     let volumes: Map<str, (Option<f64>, bool)> = Map.new()
-    let rows = Store.rows("SELECT book_id, volume_gain, manual, auto_volume FROM book_settings WHERE user_id = ?1", [text(user.id)])?
-    for i in 0..rows.len() {
-        let gain: Option<f64> = if cell_flag(rows, i, 2) { .Some(gain_in_range(cell_real(rows, i, 1) ?? 1.0)) } else { .None }
-        volumes.insert(cell_text(rows, i, 0), (gain, cell_flag(rows, i, 3)))
-    }
     let sharers: Vec<Sharer> = []
-    let places: Map<str, Map<str, progress.Saved>> = Map.new()
-    // Finishes carry over from other editions, so those places matter too.
-    let (works, log) = if only is .Some(b) { History.about(b) } else { (History.works(), History.log()) }
-    let near = if only is .Some(b) { if works.of(b) is .Some(i) { works.works[i].book_ids.len() > 1 } else { false } } else { true }
-    let some: Option<str> = if near { .None } else { only.clone() }
-    places.insert(user.id.clone(), places_of(user.id, some)?)
-    if user.share_progress {
-        let others = Store.rows("SELECT id, username FROM users WHERE share_progress != 0 AND id != ?1 ORDER BY created_at, rowid", [text(user.id)])?
-        for i in 0..others.len() {
-            let id = cell_text(others, i, 0)
-            places.insert(id.clone(), places_of(id, some)?)
-            sharers.push(Sharer { name: cell_text(others, i, 1), id })
+    if !alone {
+        let rows = Store.rows("SELECT book_id, volume_gain, manual, auto_volume FROM book_settings WHERE user_id = ?1", [text(user.id)])?
+        for i in 0..rows.len() {
+            let gain: Option<f64> = if cell_flag(rows, i, 2) { .Some(gain_in_range(cell_real(rows, i, 1) ?? 1.0)) } else { .None }
+            volumes.insert(cell_text(rows, i, 0), (gain, cell_flag(rows, i, 3)))
+        }
+        if user.share_progress {
+            let others = Store.rows("SELECT id, username FROM users WHERE share_progress != 0 AND id != ?1 ORDER BY created_at, rowid", [text(user.id)])?
+            for i in 0..others.len() { sharers.push(Sharer { name: cell_text(others, i, 1), id: cell_text(others, i, 0) }) }
         }
     }
+    let (works, log) = if only is .Some(b) { History.about(b) } else { (History.works(), History.log()) }
+    // Finishes carry over from other editions, so those places matter too.
+    let near = only is .None || (for w in works.works { if w.book_ids.len() > 1 { break true } } else { false })
+    let some: Option<str> = if near { .None } else { only.clone() }
+    let places: Map<str, Map<str, progress.Saved>> = Map.new()
+    places.insert(user.id.clone(), places_of(user.id, some)?)
+    for s in sharers { places.insert(s.id.clone(), places_of(s.id, some)?) }
     let done = finished_works(works, log, places)
     let ratings = ratings_of([s.id.clone() for s in sharers], done.works())?
     Listener { id: user.id.clone(), places, done, ratings, volumes, sharers }

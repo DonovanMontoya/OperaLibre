@@ -461,7 +461,7 @@ priv fn visible_to(a: Agent) -> Vec<Held> needs { Catalogue } fails { ToolError 
 
 priv fn place(a: Agent, mut books: Vec<Held>) needs { Store, History } fails { StoreError } {
     if books.len() == 0 { return }
-    let l = listener(a.user, .None)?
+    let l = listener_alone(a.user, .None)?
     for i in 0..books.len() { books[i].at = l.own(books[i].b) }
 }
 
@@ -470,7 +470,7 @@ priv fn one_held(a: Agent, id: str, placed: bool) -> Held needs { Store, History
     if !a.user.may_open(id) { fail ToolError { message: NO_BOOK } }
     let .Some(b) = Catalogue.find(id) else { fail ToolError { message: NO_BOOK } }
     let h = held(b)
-    if placed { h.at = listener(a.user, .Some(id.clone()))?.own(h.b) }
+    if placed { h.at = listener_alone(a.user, .Some(id.clone()))?.own(h.b) }
     h
 }
 

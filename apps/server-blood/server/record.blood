@@ -60,7 +60,8 @@ pub fn stored_history() -> Kept needs { Store } fails { StoreError } {
 priv fn only_about(k: Kept, book: str) -> (history.Works, history.Log) {
     let works = history.Works { works: [], suggestions: [] }
     let books: Vec<str> = [book.clone()]
-    if k.works.of(book) is .Some(i) { books = k.works.works[i].book_ids.clone(); works.works.push(k.works.works[i].clone()) }
+    // A restored backup may have it in more than one.
+    for w in k.works.works { if w.book_ids.contains(book) { works.works.push(w.clone()); for b in w.book_ids { if !books.contains(b) { books.push(b.clone()) } } } }
     (works, history.Log { sessions: [], completions: [c.clone() for c in k.log.completions if books.contains(c.book_id)], finish_seen: Map.new() })
 }
 

@@ -79,6 +79,13 @@ def pop(o, q): o.pop(q)
 for name, f in {"another kind": lambda b: b.update(kind="x"), "a newer format": lambda b: b.update(formatVersion=2), "an old format": lambda b: b.update(formatVersion=0), "a newer database": lambda b: b.update(databaseSchemaVersion=99), "newer identities": lambda b: b["libraryIdentities"].update(version=2), "no owner": lambda b: [u.update(isOwner=False) for u in b["data"]["users"]["users"]] and None, "an unknown field": lambda b: b["data"].update(extra=1), "a missing part": lambda b: pop(b["data"], "progress"), "a bad rating": lambda b: b["data"]["ratings"][0].update(rating="x"), "a bad event": lambda b: b["data"]["listeningEvents"][0].update(detail={"kind": "x"}), "ids that disagree": lambda b: b["data"]["progress"][0].update(bookId="other"), "a crafted account": lambda b: b["data"]["documents"].update({"libation-accounts": {"accounts": [{"id": "../../x", "label": "a", "accountId": "a", "locale": "us", "addedBy": "a", "addedAt": "1"}]}}), "no clips part": lambda b: pop(b["data"], "clips"), "an account twice": lambda b: b["data"]["users"]["users"].append(b["data"]["users"]["users"][1]), "not JSON": lambda b: b"{nope", "a list": lambda b: []}.items():
     restore(name, bent(f), bent(f), exact=name not in ("an account twice", "a crafted account", "not JSON"))
 no = bent(lambda b: b["data"]["users"].update(users=[u for u in b["data"]["users"]["users"] if u["username"] != "cat"]))
+# One book in two works. Only the second has another edition, and that one is finished.
+def twice(b):
+    d = b["data"]; works = d["documents"]["works"]["works"]; one, other = k[0], k[1]; u = next(u["id"] for u in d["users"]["users"] if u["username"] == "ann"); d["documents"]["reading-history"]["completions"] = []
+    works[:] = [{**works[0], "id": n, "bookIds": ids} for n, ids in (("alone", [one]), ("both", [one, other]), ("rest", k[2:]))]
+    d["progress"] = [{"userId": u, "bookId": other, "progress": {**d["progress"][0]["progress"], "bookId": other, "trackId": books[other]["tracks"][0]["id"], "finished": True}}]
+restore("a book in two works", bent(twice), bent(twice)); o = [[next(b for b in s.ask("GET", "/api/books")[1] if b["id"] == k[0])["progress"], s.ask("GET", f"/api/books/{k[0]}")[1]["progress"]] for s in servers]
+check("a finish in either of them counts, in the list and alone", o[0] == o[1] and o[1][0] == o[1][1] and o[1][0]["status"] == "finished", o); restore("and back", bent(lambda b: b), bent(lambda b: b))
 check("nothing half received is left", not [*(B.home / "data").glob(".operalibre-upload-*")])
 
 # Deleting. "Nest" holds another book's folder.

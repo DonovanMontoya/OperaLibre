@@ -256,7 +256,8 @@ priv fn visible(me: User) -> Vec<Shelved> needs { Catalogue } { books_where { b 
 
 /// Each book as a listing shows it, inside `before` and `after`.
 priv fn listed_items(books: Vec<Shelved>, c: Caller, before: str, after: str) -> str needs { Store, History } fails { StoreError } {
-    let who = listener(c.user, .None)?
+    if books.len() == 0 { return "" }
+    let who = listener_alone(c.user, .None)?
     let out = ""
     for b in books {
         if out.len() > 0 { out.push(",") }
@@ -394,7 +395,7 @@ pub fn shelf_route(req: Req, c: Caller, root: str, data: str) -> Option<Answer> 
     if kind == "authors" && n == 5 && get { return .Some(shelf_author(req, c, id)?) }
     if kind == "items" && n == 5 && get {
         let b = shelf_book(c.user, id)?
-        return .Some(json_answer(200, shelf_item(b, listener(c.user, .Some(b.id.clone()))?, c.media, true), req))
+        return .Some(json_answer(200, shelf_item(b, listener_alone(c.user, .Some(b.id.clone()))?, c.media, true), req))
     }
     if kind == "items" && leaf == "cover" && get {
         if !c.user.may_open(id) { fail stop_with(404, "Book not found") }
