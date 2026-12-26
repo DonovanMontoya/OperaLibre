@@ -83,7 +83,7 @@ no = bent(lambda b: b["data"]["users"].update(users=[u for u in b["data"]["users
 def twice(b):
     d = b["data"]; works = d["documents"]["works"]["works"]; one, other = k[0], k[1]; u = next(u["id"] for u in d["users"]["users"] if u["username"] == "ann"); d["documents"]["reading-history"]["completions"] = []
     works[:] = [{**works[0], "id": n, "bookIds": ids} for n, ids in (("alone", [one]), ("both", [one, other]), ("rest", k[2:]))]
-    d["progress"] = [{"userId": u, "bookId": other, "progress": {**d["progress"][0]["progress"], "bookId": other, "trackId": books[other]["tracks"][0]["id"], "finished": True}}]
+    d["progress"] = [{"userId": u, "bookId": other, "progress": {**d["progress"][0]["progress"], "bookId": other, "trackId": books[other]["tracks"][0]["id"], "finishedOverride": True}}]
 restore("a book in two works", bent(twice), bent(twice)); o = [[next(b for b in s.ask("GET", "/api/books")[1] if b["id"] == k[0])["progress"], s.ask("GET", f"/api/books/{k[0]}")[1]["progress"]] for s in servers]
 check("a finish in either of them counts, in the list and alone", o[0] == o[1] and o[1][0] == o[1][1] and o[1][0]["status"] == "finished", o); restore("and back", bent(lambda b: b), bent(lambda b: b))
 check("nothing half received is left", not [*(B.home / "data").glob(".operalibre-upload-*")])
