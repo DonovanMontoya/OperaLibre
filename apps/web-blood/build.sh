@@ -14,7 +14,8 @@ sheet=$(grep -o 'assets/index-[^"]*\.css' "$2/index.html" | head -1); cat "$2/$s
     [ -x "$slim/clang" ] || { blood build slim.main --release -o "$work/slim"; mkdir -p "$slim"; mv "$work/slim" "$slim/slim"; { cat tools/cc.sh; echo "# $slim"; } > "$slim/clang"; chmod +x "$slim/clang"; }
     export SLIM_CC="${BLOOD_CC:-clang}" BLOOD_CC="$slim/clang"
   else echo "without slim/: the program is larger than it need be"; fi
-  WASM_LD="${BLOOD_WASM_LD:-wasm-ld}" BLOOD_WASM_LD="$PWD/tools/wasm-ld.sh" blood build app.page_open --target wasm32-unknown-unknown --emit cdylib --opt ${OPT-z} -o "$work/app.wasm"
+  # BLOOD_CPU is for native programs. With `generic` LLVM crashes on this one.
+  WASM_LD="${BLOOD_WASM_LD:-wasm-ld}" BLOOD_WASM_LD="$PWD/tools/wasm-ld.sh" env -u BLOOD_CPU blood build app.page_open --target wasm32-unknown-unknown --emit cdylib --opt ${OPT-z} -o "$work/app.wasm"
 )
 # The splitter hardly ever changes, so one that was built from the same source is used again.
 split=$PWD/.blood/split-$(cat split/*.blood | sha256sum | cut -c1-16)

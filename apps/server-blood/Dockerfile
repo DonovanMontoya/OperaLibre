@@ -34,9 +34,17 @@ ARG OPERALIBRE_VERSION
 RUN if [ -z "$OPERALIBRE_VERSION" ]; then unset OPERALIBRE_VERSION; fi \
  && npm run build -w @operalibre/web
 
-FROM rust:1-trixie AS blood
+# rustls, for requests to other services, stays Rust. Debian 12, as Debian 13's C library is newer than that of the next stage.
+FROM rust:1-bookworm AS shield
+WORKDIR /src/apps/server-blood/shield
+COPY apps/server-blood/shield ./
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    CARGO_TARGET_DIR=/target ./build.sh
+
+# Ubuntu, because Blood refuses Debian 13's C headers: some of them are links that lead out of their folder.
+FROM ubuntu:24.04 AS blood
 RUN apt-get update \
- && apt-get install -y --no-install-recommends clang-19 lld-19 \
+ && apt-get install -y --no-install-recommends ca-certificates clang-19 git lld-19 \
  && rm -rf /var/lib/apt/lists/*
 ADD --checksum=sha256:1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8 \
     https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-linux-x86_64.tar.gz /blood.tar.gz
@@ -49,9 +57,7 @@ ENV PATH=/opt/blood:/usr/lib/llvm-19/bin:$PATH \
 ARG OPERALIBRE_VERSION
 WORKDIR /src/apps/server-blood
 COPY apps/server-blood ./
-# rustls, for requests to other services, stays Rust.
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    ./shield/build.sh
+COPY --from=shield /src/apps/server-blood/shield/lib shield/lib
 RUN if [ -n "$OPERALIBRE_VERSION" ]; then ./set_version.sh "$OPERALIBRE_VERSION"; fi \
  && blood pkg fetch \
  && blood build operalibre.main --release -o /out/operalibre-server \
@@ -60,8 +66,7 @@ WORKDIR /src/apps/web-blood
 COPY apps/web-blood ./
 COPY --from=react /src/apps/web/dist /react
 # Frontend-only updates would vanish when the container is made anew, so the version marker that enables them is removed.
-RUN blood pkg fetch \
- && OPERALIBRE_PRECOMPRESS=1 ./build.sh /out/web /react \
+RUN OPERALIBRE_PRECOMPRESS=1 ./build.sh /out/web /react \
  && rm -f /out/web/VERSION.txt*
 
 FROM debian:trixie-slim AS runtime
