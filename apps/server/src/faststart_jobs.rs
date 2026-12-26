@@ -73,7 +73,11 @@ pub(crate) async fn faststart_status(
     _: AdminUser,
 ) -> Result<Json<FaststartStatusResponse>, ApiError> {
     let survey = survey_faststart(&state, None).await?;
-    let active_books = recently_active_book_ids(&state).await?;
+    let active_books = if survey.pending.is_empty() {
+        HashSet::new()
+    } else {
+        recently_active_book_ids(&state).await?
+    };
 
     let mut books: HashMap<String, FaststartBookSummary> = HashMap::new();
     for candidate in &survey.pending {

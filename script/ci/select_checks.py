@@ -6,8 +6,8 @@ import re
 import subprocess
 import tomllib
 
-CHECKS = {'server', 'server_windows', 'launcher', 'web', 'playback', 'android',
-          'apple', 'carplay', 'bookplayer', 'formal'}
+CHECKS = {'server', 'server_windows', 'launcher', 'web', 'web_lifecycle', 'playback', 'android',
+          'apple', 'mac_host', 'carplay', 'bookplayer', 'formal'}
 FORMAL_INPUTS = {
     'apps/server/src/progress.rs', 'apps/server/src/storage.rs',
     'apps/web/src/reliability.ts', 'apps/web/src/useLibrary.ts',
@@ -38,9 +38,11 @@ def select(paths):
         elif path.startswith('apps/web/android/'):
             selected.update({'android', 'web'})
         elif path.startswith('apps/web/'):
-            selected.update({'web', 'playback', 'android'})
+            # The browser shards use Vite fixtures. Real server behavior is
+            # covered separately by playback, and native shells don't run here.
+            selected.update({'web', 'web_lifecycle', 'playback', 'android'})
         elif path.startswith('apps/macos/') or path in {'Package.swift', 'Package.resolved'}:
-            selected.add('apple')
+            selected.update({'apple', 'mac_host'})
         elif path.startswith(('com-operalibre-site/', 'addons/readalong-sync/')):
             continue
         elif path.startswith('share-broker/'):
