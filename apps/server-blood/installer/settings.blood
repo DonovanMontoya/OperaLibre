@@ -1,0 +1,36 @@
+/// `server.config`, read and changed in place: comments and everything else in it stay as they are.
+namespace installer
+
+/// The name a line sets, written as the server writes it, or "".
+priv fn name_in(line: str) -> str {
+    let eq = std.text.find_byte_in(line, 0, line.len(), '=')
+    if eq == line.len() { "" } else { std.text.ascii_lower_str(line[..eq].trim().clone()).replace("-", "_") }
+}
+
+/// The value of `key`, "" when there is none. The last line counts, as for the server.
+pub fn value_of(text: str, key: str) -> str {
+    let out = ""
+    for line in text.lines() {
+        if name_in(line) != key { continue }
+        out = line[std.text.find_byte_in(line, 0, line.len(), '=') + 1..].trim().clone()
+        if out.len() >= 2 && out.byte(0) == out.byte(out.len() - 1) && (out.byte(0) == '"' || out.byte(0) == 39) { out = out[1..out.len() - 1].clone() }
+    }
+    out
+}
+
+/// Whether there is a line for `key`, also an empty one.
+pub fn is_set(text: str, key: str) -> bool { for line in text.lines() { if name_in(line) == key { break true } } else { false } }
+
+/// The same text with `key` set to `value`: in place of the first line that sets it, or at the end.
+pub fn with_setting(text: str, key: str, value: str) -> str {
+    let (out, done) = ("", false)
+    let lines = text.split("\n")
+    if lines[lines.len() - 1].len() == 0 { lines.truncate(lines.len() - 1) }
+    // Lines keep the ends they have, and a new one gets the same.
+    let end = if lines.len() > 0 { if lines[0].ends_with("\r") { "\r\n" } else { "\n" } } else { "\n" }
+    for line in lines {
+        if name_in(line) != key { out.push("$line\n"); continue }
+        if !done { out.push("$key = $value$end"); done = true }
+    }
+    if done { out } else { "$out$key = $value$end" }
+}

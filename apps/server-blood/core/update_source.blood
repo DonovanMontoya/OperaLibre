@@ -1,6 +1,8 @@
 /// Where updates come from, and what stands in for that in tests.
 namespace operalibre
 
+pub const MANIFEST_FILE: str = "operalibre-manifest-v1.json"
+
 pub struct UpdateSource {
     /// The project's releases, ending in a slash.
     pub base: str
@@ -26,4 +28,10 @@ pub fn update_source(faults: bool, version: str, get: |str| -> Option<str>) -> U
     }
 }
 
-pub fn UpdateSource.feed(s: UpdateSource, nightly: bool) -> str { "${s.base}${if nightly { "download/nightly" } else { "latest/download" }}/operalibre-manifest-v1.json" }
+pub fn UpdateSource.feed(s: UpdateSource, nightly: bool) -> str { "${s.base}${if nightly { "download/nightly" } else { "latest/download" }}/$MANIFEST_FILE" }
+
+/// What the releases call this system.
+pub fn platform() -> str {
+    let kind = if std.os.host_arch_raw() is .Some(.Aarch64) { "arm64" } else { "x64" }
+    match std.os.target() { .Linux => "linux-$kind", .MacOs => "macos-$kind", .Windows => "windows-$kind", .Wasm => "wasm" }
+}

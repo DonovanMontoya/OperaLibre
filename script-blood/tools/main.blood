@@ -22,6 +22,7 @@ priv const USAGE: str = """
     tools manifest --assets FOLDER --version X.Y.Z --tag TAG --repository OWNER/NAME --notes FILE --output FILE ...
     tools signing generate | sign-envelope | verify-manifest | sign
     tools publish                puts release-assets/ on GitHub as RELEASE_TAG
+    tools installer --programs FOLDER --tag TAG --repository OWNER/NAME --output FILE       the start for `curl ... | sh`
     tools package-addon --program FILE --ffmpeg FOLDER --license FILE --version X.Y.Z --platform NAME --output FOLDER ...
 
     tools site build | serve [FOLDER] | map ... | library FOLDER        the website and what its demo is made of
@@ -68,7 +69,7 @@ priv fn run(command: str, args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.D
         "release-notes" => release_notes()?,
         "signing" => signing(args)?,
         "site" => site(args)?,
-        "version" | "package" | "manifest" | "publish" | "package-addon" | "stage-apk" | "packaged-web" | "chapter-reader" | "gift-broker" | "gift-android" | "file-picker" | "performance" => with_checkout(command, args, folder_with(SERVER_CRATE)?)?,
+        "version" | "package" | "manifest" | "publish" | "installer" | "package-addon" | "stage-apk" | "packaged-web" | "chapter-reader" | "gift-broker" | "gift-android" | "file-picker" | "performance" => with_checkout(command, args, folder_with(SERVER_CRATE)?)?,
         _ => { std.sys.Stdio.eprintln(USAGE); return 2 },
     }
     0
@@ -81,6 +82,7 @@ priv fn with_checkout(command: str, args: Vec<str>, root: str) needs { std.sys.C
         "package" => pack(args, root)?,
         "manifest" => write_manifest(args, root)?,
         "publish" => publish("release-assets", "release/RELEASE_BODY.md", root)?,
+        "installer" => installer_start(args, root)?,
         "package-addon" => package_addon(args, root)?,
         "stage-apk" => stage_apk(args, root)?,
         "packaged-web" => packaged_web(root)?,

@@ -1,0 +1,8 @@
+/// Installs OperaLibre from a release on macOS and Linux, and brings an installation up to date.
+Package {
+    name: "installer"
+    version: "0.1.0"
+    entry: "installer.main"
+    ffi: Ffi { symbols: ["chmod", "geteuid"] }
+    deps: [Dep { name: "core", caps: [.Random] }, Dep { name: "library", allow_ffi: true, caps: [.Fs, .Random, .Scheduler] }, Dep { name: "releases", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }, Dep { name: "shield", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }, Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+}

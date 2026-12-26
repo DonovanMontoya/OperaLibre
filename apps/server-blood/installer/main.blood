@@ -1,0 +1,195 @@
+/// Installs OperaLibre from a release on macOS and Linux, or brings an installation up to date. It fetches the release's
+/// signed manifest first: nothing of a release is used that no release key vouches for.
+namespace installer
+
+priv const GUIDE: str = "https://donovanmontoya.github.io/OperaLibre/installing-a-release.html"
+/// The folders and programs that only an installation with the web app has.
+priv const WITH_WEB: [str; 5] = ["web", "Open OperaLibre.app", "Stop OperaLibre.app", "open-operalibre", "stop-operalibre"]
+
+pub fn main() -> u8 needs { std.sys.Signals, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.TlsRoots } {
+    let a = look_around()
+    let w = match (try read_wish(std.os.args(), |n: str| std.sys.Env.var(n))) { .Ok(w) => w.clone(), .Err(e) => { if e.usage { std.sys.Stdio.eprintln(USAGE) }; std.sys.Stdio.eprintln("Error: ${e.why}"); return 1 } }
+    if w.help { say(USAGE); return 0 }
+    // Before there are threads. One that does not hold these signals back would end the program.
+    let asked = match move (try std.sys.Signals.open([std.sys.Signal.Int, .Term])) { .Ok(a) => move a, .Err(e) => { std.sys.Stdio.eprintln("Error: Ctrl-C cannot be heard: ${e.kind.message()}"); return 1 } }
+    defer { let _ = try std.sys.SignalWatcher.close(move asked) }
+    provide { std.tasks.PoolTasks, HostSys, shield.Lib, Tidy.Live, Asking.Live(!w.yes && has_terminal()) } {
+        let over: std.sync.Atomic<i32> = std.sync.Atomic.new(UNDER_WAY)
+        scope {
+            let work = fork {
+                over.store(installed(w, a), std.sync.Ordering.Release)
+                // The main thread waits for signals, and only that one may end the program.
+                let _ = try std.sys.Process.kill(std.sys.Process.pid().to_u64(), 15)
+            }
+            std.sys.Process.exit(end_code(asked, over))
+            std.tasks.Task.cancel(move work)
+        }
+    }
+    0
+}
+
+priv const UNDER_WAY: i32 = -1
+
+/// Installs, and tells with which code to end.
+priv fn installed(w: Wish, a: Around) -> i32 needs { HostSys, Asking, Tidy, shield.Lib, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.TlsRoots } {
+    let r = provide { http.DnsLookup, shield.Live } { provide { operalibre.OneName } { try install(w, a) } }
+    tidy()
+    let .Err(e) = r else { return 0 }
+    std.sys.Stdio.eprintln("Error: ${e.why}")
+    1
+}
+
+/// Waits for the end. Ctrl-C is one as well, but not between two files.
+priv fn end_code(asked: std.sys.SignalWatcher, over: std.sync.Atomic<i32>) -> u8 needs { Tidy, std.sys.Signals, std.sys.Clock, std.sys.Fs } {
+    loop {
+        let heard = (try std.sys.Signals.wait(asked, .Some(1000000000))) is .Ok(.Some(_))
+        let code = over.load(std.sync.Ordering.Acquire)
+        if code != UNDER_WAY { return code.to_u8() }
+        if !heard { continue }
+        while Tidy.is_held() { std.sys.Clock.sleep(std.time.millis(20)) }
+        tidy()
+        return 130
+    }
+}
+
+/// The manifest of the release that was asked for, or of the newest.
+priv fn release_manifest(s: operalibre.UpdateSource, wanted: str) -> operalibre.Manifest needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { Stop } {
+    let version = if wanted.starts_with("v") { wanted[1..].clone() } else { wanted.clone() }
+    if wanted.len() > 0 && operalibre.read_release(version) is .None { fail stop("$wanted is not a version. Versions look like 0.4.6.") }
+    if wanted.len() == 0 { say("Looking up the newest release...") }
+    let url = if wanted.len() == 0 { s.feed(false) } else { "${s.base}download/$wanted/${operalibre.MANIFEST_FILE}" }
+    for _ in 0..operalibre.MOST_HOPS {
+        let m = try {
+            let root = operalibre.root_of(1, 1, s.keys)?
+            operalibre.open_manifest(operalibre.fetch_small(s, url)?, mut root)?
+        } catch {
+            operalibre.Untrusted { why } => fail stop("$why Nothing was installed."),
+            operalibre.NoUpdate { why, status } => fail stop("${if status == 404 && wanted.len() > 0 { "There is no release $wanted with a signed manifest (releases before 0.4.6 have none)." } else { "The release could not be looked up: $why" }} Nothing was installed."),
+        }
+        if wanted.len() == 0 { if m.elsewhere("server", .None) is .Some(next) { url = next.clone(); continue } }
+        if wanted.len() > 0 && m.version != version { fail stop("The signed manifest is for release ${m.version}, not $version. Nothing was installed.") }
+        return m
+    }
+    fail stop("The release manifest leads from one place to the next without end. Nothing was installed.")
+}
+
+priv fn is_nightly(version: str) -> bool { version.contains("-nightly.") }
+
+/// What is installed in this folder. The web app may be switched off in the settings of any package.
+priv fn installed_kind(h: Home) -> bool needs { std.sys.Fs } {
+    let text = text_of(h.config())
+    if is_set(text, "web_dist_dir") && value_of(text, "web_dist_dir").len() == 0 { return true }
+    if is_there(Home { dir: h.dir.clone(), server_only: false }.launcher(true)) { return false }
+    is_file("${h.dir}/start-operalibre.sh") || is_file("${h.dir}/start.sh") || !is_folder("${h.dir}/web")
+}
+
+/// Refuses what is better done elsewhere, and asks. False when the owner would rather not.
+priv fn may_update(mut h: Home, w: Wish, version: str) -> bool needs { Asking, std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    if is_nightly(version) { fail stop("Choose Nightly in Administration > Software versions so data compatibility is checked before switching.") }
+    let now = operalibre.plain_version(text_of("${h.dir}/VERSION.txt").split("\n")[0])
+    say(if now.len() > 0 { "\nFound OperaLibre $now in ${h.dir}." } else { "\nFound an existing OperaLibre installation in ${h.dir}." })
+    if is_nightly(now) { fail stop("Use Administration > Software versions to update this nightly installation or return to stable safely.") }
+    h.server_only = installed_kind(h)
+    if w.server_only && !h.server_only { fail stop("${h.dir} holds a combined installation. Install the server package into another folder with --dir.") }
+    say("Your data, audiobooks, and server.config folder settings are kept.")
+    confirm("Update it to $version?", true)
+}
+
+/// What a new installation is asked: where the audiobooks are and who may reach the server.
+priv fn first_settings(h: Home, w: Wish, a: Around) -> (str, str) needs { Asking, std.sys.Stdio } fails { Stop } {
+    let books = w.library.clone()
+    if books.len() == 0 {
+        if Asking.here() { say("\nOperaLibre keeps audiobooks in a folder you choose. Press Return to use\nthe folder inside the installation, or enter an existing library folder.") }
+        books = ask("Audiobook folder", "${h.dir}/audiobooks")
+    }
+    let mode = w.mode.clone()
+    if mode.len() == 0 {
+        if Asking.here() { say("\nNetwork access:\n  local — only this computer can open OperaLibre (most private)\n  lan   — phones and other devices on your trusted home network can too") }
+        mode = ask("Choose local or lan", "local")
+    }
+    if !is_mode(mode) { fail stop("Network access must be local or lan, not '$mode'.") }
+    (a.place(books), mode)
+}
+
+/// Fetches the package and unpacks it next to where it goes. The folder it came to.
+priv fn unpacked(h: Home, s: operalibre.UpdateSource, p: operalibre.Package) -> str needs { HostSys, Tidy, http.Tls, http.HostLookup, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio } fails { Stop } {
+    let work = "${h.dir}/.staged-${std.sys.Process.pid()}"
+    Tidy.also(work)
+    let _ = clear(work)
+    make_folder(work)?
+    say("\nDownloading ${p.url[(std.text.rfind(p.url, "/") ?? 0) + 1..]}...")
+    let file = "$work/package"
+    try {
+        if p.size > operalibre.MOST_SERVER { fail stop("The package is larger than this installer accepts. Nothing was installed.") }
+        operalibre.fetch_file(s, p.url, p.size, p.sha256, file)?
+        say("Release signature and digest verified.")
+        for f in library.unpack_tar(file, "$work/new", operalibre.MOST_UNPACKED)? { make_program("$work/new/$f") }
+    } catch { operalibre.NoUpdate { why, .. } | library.BadArchive { why } => fail stop("$why Nothing was installed."), Stop { why, .. } => fail stop(why) }
+    let _ = clear(file)
+    let at = "$work/new/${p.root}"
+    if !is_program("$at/operalibre-server") { fail stop("The downloaded package has an unexpected layout. Nothing was installed.") }
+    at
+}
+
+priv fn install(wish: Wish, a: Around) needs { HostSys, Asking, Tidy, http.Tls, http.HostLookup, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio } fails { Stop } {
+    let w = wish.clone()
+    w.libation = from_home(w.libation, a.home)
+    if w.libation.len() > 0 && !is_program(w.libation) { fail stop("${w.libation} is not an executable Libation command-line program.") }
+    // A server that runs as root turns any fault in a media reader into a way to the whole computer.
+    if is_root() {
+        std.sys.Stdio.eprintln("Warning: you are running the installer as root. OperaLibre does not need\nadministrator rights. Install it as the user who will run it, or run it\nunder a dedicated account with the operalibre.service systemd unit:\n  https://donovanmontoya.github.io/OperaLibre/deployment.html")
+        if Asking.here() && !confirm("Continue as root anyway?", false) { fail stop("Run the installer as a regular user.") }
+    }
+    say("\nOperaLibre installer\n====================\nComputer: ${operalibre.platform()}")
+    let m = release_manifest(a.source, w.version)?
+    let .Some(p) = m.package("server", operalibre.platform(), .None, a.source.stand_in) else { fail stop("Release ${m.version} has no package for ${operalibre.platform()}. ${m.words() ?? "See $GUIDE"} Nothing was installed.") }
+    say("Release: ${m.version}\n")
+
+    if a.home.len() == 0 && w.dir.len() == 0 { fail stop("HOME is not set, so there is no usual folder. Name one with --dir.") }
+    let h = Home { dir: a.place(if w.dir.len() > 0 { w.dir.clone() } else { ask("Install folder", "${a.home}/OperaLibre") }), server_only: w.server_only }
+    let update = is_file("${h.dir}/operalibre-server")
+    if update {
+        if !may_update(mut h, w, m.version)? { say("Nothing was changed."); return }
+    } else if is_there(h.dir) && (!is_folder(h.dir) || names_in(h.dir).len() > 0) { fail stop("${h.dir} already exists and is not an OperaLibre installation. Choose another folder with --dir.") }
+    let (books, mode) = if update { (if w.library.len() > 0 { a.place(w.library) } else { "" }, w.mode.clone()) } else { first_settings(h, w, a)? }
+
+    if !update { make_new_folder(h.dir)? }
+    let new = unpacked(h, a.source, p)?
+    if update && !h.stop() { fail stop("The server is still running. Stop it, then run the installer again. Nothing was changed.") }
+    say("Installing OperaLibre ${m.version}${if update { "" } else { " into ${h.dir}" }}...")
+    if h.server_only {
+        for name in WITH_WEB { let _ = clear("$new/$name") }
+        let file = "$new/server.config"
+        let lines: Vec<str> = [if l == "web_dist_dir = web" { "web_dist_dir =" } else { l.clone() } for l in text_of(file).split("\n")]
+        if (try write_file(file, std.text.join(lines, "\n"), 438)) is .Err(e) { fail stop("Could not prepare the server-only configuration: ${e.kind.message()}.") }
+    }
+    put_in_place(new, h.dir, if update { ["data", "audiobooks", "server.config"] } else { [] }, if update { [WITH_WEB[0].clone(), WITH_WEB[1].clone(), WITH_WEB[2].clone()] } else { [] })?
+    if is_folder("${h.dir}/data") { shut("${h.dir}/data") }
+    if h.server_only { for (opens, text) in [(true, START_HELPER), (false, STOP_HELPER)] { if (try write_file(h.launcher(opens), text, 511)) is .Err(e) { fail stop("${h.launcher(opens)} could not be written: ${e.kind.message()}.") } } }
+
+    if books.len() > 0 {
+        if !update && !is_folder(books) && !confirm("$books does not exist. Create it?", true) { fail stop("Choose an existing audiobook folder and run the installer again.") }
+        make_folder(books)?
+        h.set("library_root", books)?
+    }
+    if mode.len() > 0 { h.set("deployment_mode", mode)? }
+    // What a browser fetched is held back by macOS until somebody allows it.
+    if is_mac() { let _ = run("xattr", ["-dr", "com.apple.quarantine", h.dir.clone()], false) }
+    let audible = set_up_audible(h, w, a)?
+    if w.start { say("Starting OperaLibre...") }
+    report(h, w, update, audible, w.start && h.start())
+}
+
+priv fn report(h: Home, w: Wish, update: bool, audible: bool, started: bool) needs { std.sys.Fs, std.sys.Stdio } {
+    say("\nDone.\n")
+    if started && h.server_only { say("The OperaLibre API is running at ${h.shown_address()}") } else if started {
+        say("OperaLibre is running at ${h.shown_address()}")
+        if !update { say("Open that address and create the administrator account.") }
+    } else if w.start {
+        say("OperaLibre was installed, but the server did not answer on port ${h.port()}.\nCheck ${h.folder("data_dir", "data")}/server.log, then start it again with:\n  \"${h.launcher(true)}\"")
+    } else { say("Start OperaLibre when you are ready with:\n  \"${h.launcher(true)}\"") }
+    say("")
+    if audible { say("The Audible import is set up. To connect an Audible account, sign in to\nOperaLibre as the administrator, open Audible, and choose Connect Audible.\n") }
+    if h.server_only && !update { say("The web app is switched off. Point an OperaLibre frontend at this server,\nor set web_dist_dir in server.config to a folder holding the frontend\nrelease package. A frontend on another address also needs its origin\nlisted in allowed_origins.\n") }
+    say("Installed in: ${h.dir}\nStart:        \"${h.launcher(true)}\"\nStop:         \"${h.launcher(false)}\"\nSettings:     ${h.config()}\nGuide:        $GUIDE\n")
+}

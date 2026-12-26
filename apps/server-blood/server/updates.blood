@@ -5,10 +5,8 @@
 /// UPDATES.md describes how the parts work together.
 namespace operalibre
 
-priv const MOST_SERVER: u64 = 262144000
 priv const MOST_WEB: u64 = 52428800
 priv const MOST_ADDON: u64 = 943718400
-priv const MOST_UNPACKED: u64 = 786432000
 priv const MOST_ADDON_UNPACKED: u64 = 2147483648
 /// How long an answer about releases is used again.
 priv const NEWS_NS: u64 = 900000000000
@@ -29,10 +27,6 @@ pub struct UpdateSettings {
     pub port: u16
     pub source: UpdateSource
 }
-
-/// Why an update cannot go on. `status` is what a release server answered, or 0.
-pub struct NoUpdate { pub why: str, pub status: u16 = 0 }
-priv fn no_update(why: str) -> NoUpdate { NoUpdate { why: why.clone() } }
 
 /// The Rust server, when this release has it for this platform.
 @derive(std.Json)
@@ -184,84 +178,11 @@ priv fn checked_manifest(s: UpdateSettings, raw: Vec<u8>) -> Manifest needs { st
     } catch { Untrusted { why } => fail no_update(why), NoUpdate { why, status } => fail NoUpdate { why, status } }
 }
 
-/// Opens an address, going where it leads. Every step has to be HTTPS.
-priv fn open_release(s: UpdateSource, address: str, longest_ms: u64) -> http.HttpStream needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { NoUpdate } {
-    if s.offline { fail no_update("The release server could not be reached.") }
-    let url = address.clone()
-    for _ in 0..10u64 {
-        if !may_fetch(url, s.stand_in) { fail no_update("The release server pointed to an address that is not HTTPS.") }
-        let near = s.stand_in.len() > 0 && url.starts_with(s.stand_in)
-        let stream = try {
-            let r = http.ClientRequest.with_header(http.ClientRequest.get(url), "user-agent", "OperaLibre/${s.version}")?
-            r = http.ClientRequest.with_timeout(move r, http.ClientTimeout { connect_ms: 10000, headers_ms: 30000, total_ms: longest_ms, idle_ms: 60000 })
-            http.HttpStream.open(r, http.StreamConfig { allow_http: near, allow_private_ips: near })?
-        } catch { _ => fail no_update("The release server could not be reached.") }
-        let status = stream.status()
-        if status >= 200 && status < 300 { return move stream }
-        let next = stream.header("location")
-        http.HttpStream.close(move stream)
-        if status != 301 && status != 302 && status != 303 && status != 307 && status != 308 { fail NoUpdate { why: "The release server answered with status $status.", status } }
-        let .Some(to) = next else { fail no_update("The release server redirected without saying where.") }
-        url = without_dots(led_to(url, to))
-    }
-    fail no_update("The release server redirected too many times.")
-}
-
-/// An address with `.` and `..` in its path resolved.
-priv fn without_dots(url: str) -> str {
-    let start = (url.find("://") ?? 0) + 3
-    let slash = std.text.find_byte_in(url, std.num.min(start, url.len()), url.len(), '/')
-    if slash == url.len() { return url.clone() }
-    let mark = std.text.find_byte_in(url, slash, url.len(), '?')
-    "${url[..slash]}${settled_path(url[slash + 1..mark].clone())}${url[mark..]}"
-}
-
-priv fn fetch_small(s: UpdateSource, url: str) -> Vec<u8> needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { NoUpdate } {
-    if !may_fetch(url, s.stand_in) { fail no_update("The update manifest address is not HTTPS.") }
-    let stream = open_release(s, url, 30000)?
-    let out: Vec<u8> = []
-    let r: Result<(), NoUpdate> = try {
-        loop {
-            let more = try { stream.next_chunk()? } catch { _ => fail no_update("The update manifest could not be read to its end.") }
-            let .Some(c) = more else { break }
-            if out.len() + c.len() > MOST_MANIFEST { fail no_update("The update manifest is too large.") }
-            out.push_bytes(c.view_of())
-        }
-    }
-    http.HttpStream.close(move stream)
-    r?
-    out
-}
-
 priv fn fetch_package(s: UpdateSource, p: Package, file: str, most: u64) needs { VolumeSys, http.Tls, http.HostLookup, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { NoUpdate } {
     if p.size > most { fail no_update("The ${p.component} package is larger than this server accepts.") }
     // Said now, not after most of it was fetched.
     if (free_space(folder_of(file) ?? "/") ?? std.u64.MAX) < p.size + 16777216 { fail no_update("There is not enough free space for the ${p.component} package.") }
-    let stream = open_release(s, p.url, 3600000)?
-    let r = try receive_package(mut stream, p, file)
-    http.HttpStream.close(move stream)
-    r?
-}
-
-priv fn receive_package(mut stream: http.HttpStream, p: Package, file: str) needs { http.Tls, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { NoUpdate } {
-    let wrong = "The downloaded update package size did not match the update manifest."
-    if stream.header("content-length") is .Some(h) { let n: Option<u64> = try std.num.parse_u64(h); if n is .Some(x) { if x != p.size { fail no_update(wrong) } } }
-    let fd = match move (try std.sys.Fs.open(file, .CreateNew)) { .Ok(f) => move f, .Err(e) => fail no_update("Could not store the update package: ${e.kind.message()}") }
-    defer std.sys.close_quiet(move fd)
-    let sum = std.crypto.Sha256.new()
-    let done: u64 = 0
-    loop {
-        let more = try { stream.next_chunk()? } catch { _ => fail no_update("The download of the update package was cut off.") }
-        let .Some(c) = more else { break }
-        if c.len() > p.size - done { fail no_update("The downloaded update package is larger than the update manifest says.") }
-        done += c.len()
-        sum.update(c.view_of())
-        if (try std.sys.Fs.write_all(fd, c.view_of())) is .Err(e) { fail no_update("Could not store the update package: ${e.kind.message()}") }
-    }
-    if done != p.size { fail no_update(wrong) }
-    let hex = ""
-    for b in sum.finish() { std.text.push_hex_u64(mut hex, b.to_u64(), 2) }
-    if !std.text.eq_ignore_ascii_case(hex, p.sha256) { fail no_update("The downloaded update package failed SHA-256 verification.") }
+    fetch_file(s, p.url, p.size, p.sha256, file)?
 }
 
 // This installation.

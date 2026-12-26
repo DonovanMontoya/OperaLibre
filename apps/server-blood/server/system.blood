@@ -76,11 +76,6 @@ pub shareable extern service VolumeSys {
 
 // Names.
 
-/// What the releases call this system.
-pub fn platform() -> str {
-    let kind = if std.os.host_arch_raw() is .Some(.Aarch64) { "arm64" } else { "x64" }
-    match std.os.target() { .Linux => "linux-$kind", .MacOs => "macos-$kind", .Windows => "windows-$kind", .Wasm => "wasm" }
-}
 /// A program's file name here.
 pub fn program(name: str) -> str { if std.os.windows() { "$name.exe" } else { name.clone() } }
 /// Where `path` really is, links followed.

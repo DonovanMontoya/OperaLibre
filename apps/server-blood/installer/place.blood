@@ -1,0 +1,75 @@
+/// Puts a release's files in place. They are unpacked inside the installation folder first, so that from then on they are only
+/// renamed: that takes no time and no space, and can be taken back.
+namespace installer
+
+/// What an interrupted installation leaves behind, and when it may not be interrupted.
+pub shareable service Tidy {
+    /// Removes this folder at the end, whatever that is.
+    fn also(folder: str);
+    fn all() -> Vec<str>;
+    fn hold(on: bool);
+    fn is_held() -> bool;
+}
+
+pub layer Tidy.Live: Tidy {
+    let folders: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
+    let held: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    fn also(folder: str) { folders.with { mut f => f.push(folder.clone()) } }
+    fn all() -> Vec<str> { folders.with { f => f.clone() } }
+    fn hold(on: bool) { held.store(on, std.sync.Ordering.Release) }
+    fn is_held() -> bool { held.load(std.sync.Ordering.Acquire) }
+}
+
+/// Removes what was made on the way: half an installation is worse than none. A folder made for it goes when nothing is in it.
+pub fn tidy() needs { Tidy, std.sys.Fs } {
+    let all = Tidy.all()
+    for i in 0..all.len() {
+        let f = all[all.len() - 1 - i].clone()
+        if f.ends_with("/") { let bare = f[..f.len() - 1].clone(); if names_in(bare).len() == 0 { let _ = clear(bare) } } else { let _ = clear(f) }
+    }
+}
+
+/// Makes a folder and those above it. `tidy` removes the ones that were not there, as long as they stay empty.
+pub fn make_new_folder(path: str) needs { Tidy, std.sys.Fs } fails { Stop } {
+    let new: Vec<str> = []
+    let at = path.clone()
+    while !is_there(at) { new.push("$at/"); at = operalibre.folder_of(at) ?? "/" }
+    for i in 0..new.len() { Tidy.also(new[new.len() - 1 - i]) }
+    make_folder(path)?
+}
+
+/// Moves everything in `from` into `dir`, but for the names in `kept` that stay as they are there. `gone` goes from `dir` as
+/// well. When something cannot be moved, all is put back.
+pub fn put_in_place(from: str, dir: str, kept: Vec<str>, gone: Vec<str>) needs { Tidy, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop } {
+    Tidy.hold(true)
+    defer Tidy.hold(false)
+    let old = "$dir/.previous-${std.sys.Process.pid()}"
+    make_folder(old)?
+    let (aside, new): (Vec<str>, Vec<str>) = ([], [])
+    let r: Result<(), Stop> = try {
+        for name in gone { move_aside(dir, old, name, mut aside)? }
+        for name in names_in(from) {
+            if kept.contains(name) { continue }
+            move_aside(dir, old, name, mut aside)?
+            moved("$from/$name", "$dir/$name", name)?
+            new.push(name.clone())
+        }
+    }
+    if r is .Err(e) {
+        let whole = true
+        for name in new { whole = clear("$dir/$name") && whole }
+        for name in aside { whole = (try std.sys.Fs.rename("$old/$name", "$dir/$name")) is .Ok(_) && whole }
+        if !whole { fail stop("${e.why} Some previous files could not be put back and remain in $old.") }
+        let _ = clear(old)
+        fail stop("${e.why} ${if aside.len() > 0 { "The previous version was restored." } else { "Nothing was installed." }}")
+    }
+    if !clear(old) { say("Some files of the previous version could not be removed and remain in $old.") }
+}
+
+priv fn moved(from: str, to: str, name: str) needs { std.sys.Fs } fails { Stop } { if (try std.sys.Fs.rename(from, to)) is .Err(e) { fail stop("Could not move $name into place: ${e.kind.message()}.") } }
+
+priv fn move_aside(dir: str, old: str, name: str, mut aside: Vec<str>) needs { std.sys.Fs } fails { Stop } {
+    if !is_there("$dir/$name") { return }
+    moved("$dir/$name", "$old/$name", name)?
+    aside.push(name.clone())
+}

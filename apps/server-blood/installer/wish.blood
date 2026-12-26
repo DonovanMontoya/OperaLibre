@@ -1,0 +1,91 @@
+/// What is asked for on the command line and in the environment.
+namespace installer
+
+pub const USAGE: str = """
+    OperaLibre installer
+
+    Usage: install.sh [options]
+
+    Options:
+      --dir PATH          Install into PATH (default: ~/OperaLibre)
+      --library PATH      Use PATH as the audiobook library folder
+      --version VERSION   Install a specific release, such as 0.3.4 (default: latest)
+      --mode local|lan    local listens only on this computer; lan allows other
+                          devices on a trusted home network
+      --server-only       Install the API and media server without the bundled web
+                          app, for headless servers and separately hosted frontends
+      --libation          Set up the optional Audible import: use an installed
+                          Libation, or download one into the OperaLibre folder
+      --libation-path P   Use the Libation CLI at P for the Audible import
+      --no-libation       Skip the Audible import question
+      --yes               Accept installation defaults without questions
+      --no-start          Install without starting OperaLibre
+      --help              Show this message
+
+    Environment variables OPERALIBRE_DIR, OPERALIBRE_LIBRARY, OPERALIBRE_VERSION,
+    OPERALIBRE_MODE, and OPERALIBRE_LIBATION_PATH set the same values as the
+    matching options. OPERALIBRE_SERVER_ONLY=1 matches --server-only.
+    """
+
+/// Empty texts are what nobody said anything about.
+pub struct Wish {
+    pub dir: str
+    pub library: str
+    pub version: str
+    pub mode: str
+    pub libation: str
+    /// Whether the Audible import is wanted, once that was said.
+    pub audible: Option<bool>
+    pub server_only: bool
+    pub yes: bool
+    pub start: bool
+    pub help: bool
+}
+
+/// Why the installer goes no further.
+pub struct Stop { pub why: str, pub usage: bool = false }
+pub fn stop(why: str) -> Stop { Stop { why: why.clone() } }
+
+pub fn read_wish(args: Vec<str>, env: |str| -> Option<str>) -> Wish fails { Stop } {
+    let w = Wish {
+        dir: env("OPERALIBRE_DIR") ?? "", library: env("OPERALIBRE_LIBRARY") ?? "", version: env("OPERALIBRE_VERSION") ?? "", mode: env("OPERALIBRE_MODE") ?? "",
+        libation: env("OPERALIBRE_LIBATION_PATH") ?? "", audible: .None, server_only: env("OPERALIBRE_SERVER_ONLY") == Option<str>.Some("1"), yes: false, start: true, help: false,
+    }
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        let eq = std.text.find_byte_in(a, 0, a.len(), '=')
+        let name = a[..eq].clone()
+        let what = match name { "--dir" | "--library" | "--libation-path" => "a path", "--version" => "a value", "--mode" => "local or lan", _ => "" }
+        if what.len() > 0 {
+            let value = if eq < a.len() { a[eq + 1..].clone() } else if i < args.len() { i += 1; args[i - 1].clone() } else { fail stop("$name needs $what.") }
+            match name { "--dir" => w.dir = value, "--library" => w.library = value, "--version" => w.version = value, "--mode" => w.mode = value, _ => w.libation = value }
+            continue
+        }
+        match a {
+            "--server-only" => w.server_only = true,
+            "--libation" => w.audible = .Some(true),
+            "--no-libation" => w.audible = .Some(false),
+            "--yes" | "-y" => w.yes = true,
+            "--no-start" => w.start = false,
+            "--help" | "-h" => { w.help = true; return w },
+            _ => fail Stop { why: "Unknown option: $a", usage: true },
+        }
+    }
+    if w.mode.len() > 0 && !is_mode(w.mode) { fail stop("--mode accepts local or lan, not '${w.mode}'.") }
+    if w.audible == Option<bool>.Some(false) { w.libation = "" } else if w.libation.len() > 0 { w.audible = .Some(true) }
+    w
+}
+
+pub fn is_mode(s: str) -> bool { s == "local" || s == "lan" }
+
+/// `~` and what is in it, as a shell reads them.
+pub fn from_home(path: str, home: str) -> str { if path == "~" || path.starts_with("~/") { "$home${path[1..]}" } else { path.clone() } }
+
+/// The whole path of `path` seen from `here`, written in the one usual way. `..` stays, since what is before it may be a link.
+pub fn whole(path: str, here: str) -> str {
+    let out = ""
+    for part in (if path.starts_with("/") { path.clone() } else { "$here/$path" }).split("/") { if part.len() > 0 && part != "." { out = "$out/$part" } }
+    if out.len() == 0 { "/" } else { out }
+}

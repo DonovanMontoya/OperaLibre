@@ -1,0 +1,66 @@
+/// The two scripts for a server without the web app, which has no launcher.
+namespace installer
+
+pub const START_HELPER: str = r#"#!/usr/bin/env sh
+# Written by the OperaLibre installer. Starts the server in the background.
+set -eu
+
+cd -- "$(dirname -- "$0")"
+mkdir -p audiobooks data
+chmod 700 data 2>/dev/null || true
+
+pid_file="data/operalibre-server.pid"
+if [ -f "$pid_file" ]; then
+  pid=$(cat "$pid_file")
+  # A PID left behind by a crash can be recycled by the OS, so only treat it
+  # as running when it is actually this installation's server.
+  case "$(ps -p "$pid" -o args= 2>/dev/null)" in
+    *operalibre-server*)
+      echo "OperaLibre is already running (process ${pid})."
+      exit 0
+      ;;
+  esac
+fi
+
+touch data/server.log
+chmod 600 data/server.log 2>/dev/null || true
+nohup ./operalibre-server >>data/server.log 2>&1 &
+echo "$!" >"$pid_file"
+chmod 600 "$pid_file" 2>/dev/null || true
+echo "OperaLibre started (process $!). Log: data/server.log"
+"#
+
+pub const STOP_HELPER: str = r#"#!/usr/bin/env sh
+# Written by the OperaLibre installer. Stops the background server.
+set -eu
+
+cd -- "$(dirname -- "$0")"
+pid_file="data/operalibre-server.pid"
+if [ ! -f "$pid_file" ]; then
+  echo "OperaLibre is not running."
+  exit 0
+fi
+
+pid=$(cat "$pid_file")
+# A PID left behind by a crash can be recycled by the OS. Never signal a
+# process that is not this installation's server.
+case "$(ps -p "$pid" -o args= 2>/dev/null)" in
+  *operalibre-server*) ;;
+  *)
+    echo "OperaLibre is not running."
+    rm -f "$pid_file"
+    exit 0
+    ;;
+esac
+kill "$pid" 2>/dev/null || true
+waited=0
+while kill -0 "$pid" 2>/dev/null && [ "$waited" -lt 20 ]; do
+  sleep 1
+  waited=$((waited + 1))
+done
+if kill -0 "$pid" 2>/dev/null; then
+  kill -9 "$pid" 2>/dev/null || true
+fi
+echo "OperaLibre stopped."
+rm -f "$pid_file"
+"#

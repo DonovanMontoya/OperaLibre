@@ -5,7 +5,7 @@ First the originals' own tests ask the Blood version, through the stand-ins in s
 releases, histories, keys, packages and versions, a good part of them wrong, and what they write, say and ask is held side by
 side. `gh`, `git`, `npm`, `cargo` and `rustup` are stand-ins that take down how they were called. Every key is made up here, and
 nothing reaches GitHub or an API."""
-import base64, datetime, hashlib, http.server, json, os, pathlib, random, re, shutil, stat, subprocess, sys, tarfile, tempfile, threading, zipfile
+import base64, collections, datetime, hashlib, http.server, json, os, pathlib, random, re, shutil, stat, subprocess, sys, tarfile, tempfile, threading, zipfile
 
 HERE = pathlib.Path(__file__).resolve().parent; ROOT = HERE.parent
 TOOLS, PROBE = (str(pathlib.Path(p).resolve()) for p in sys.argv[1:3])
@@ -760,6 +760,50 @@ def addon(rng):
             ends.append({"ended": done.returncode != 0, "code": 1 if done.returncode else 0, "said": re.sub(r"\d+ MB, ", "", done.stdout), "why": done.stderr, "files": tree(here / t, ("addons",)), "packed": packed})
         f.case(*ends, ("ended", "said", "files", "packed"), about=f"{args} {bad}")
     f.end()
+
+
+@family
+def installer(rng):
+    """The start of the installer: made-up computers, downloads and installers. It has no original; `script/install.sh` does all of it itself."""
+    here = work / "i"; root = here / "root"; put(root / "apps/server/Cargo.toml"); put(root / ".git/x"); start = root / "apps/server-blood/installer/install.sh"; put(start, (ROOT / "apps/server-blood/installer/install.sh").read_text())
+    machines = {("Linux", "x86_64"): "linux-x64", ("Linux", "aarch64"): "linux-arm64", ("Darwin", "arm64"): "macos-arm64", ("Darwin", "x86_64"): "macos-x64", ("Linux", "armv7l"): None, ("FreeBSD", "amd64"): None, ("MINGW64_NT-10.0", "x86_64"): None}
+    tools_there = {n: shutil.which(n) for n in ("sh", "sed", "mktemp", "rm", "chmod", "cat", "sha256sum", "shasum", "openssl", "perl")}; bad = collections.Counter(); seen = collections.Counter()
+    for k in range(CASES):
+        shutil.rmtree(here / "c", ignore_errors=True); c = here / "c"; (c / "bin").mkdir(parents=True); (c / "tmp").mkdir(); (c / "home").mkdir()
+        made = [p for p in ("linux-x64", "linux-arm64", "macos-arm64", "macos-x64") if rng.random() < .9] or ["linux-x64"]; code = rng.choice([0, 0, 1, 130]); old = rng.random() < .1
+        for p in made: put(c / "programs" / f"operalibre-install-{p}", f'#!/bin/sh\n[ "$1" != --help ] || exit {int(old)}\nprintf "%s|" {p} "$@"; echo; cat; umask; exit {code}\n# {rng.random()}\n')
+        put(c / "programs/SHA256SUMS.txt", "x")
+        done = subprocess.run([TOOLS, "installer", "--programs", c / "programs", "--tag", "v1.2.3", "--repository", "Some/Where", "--output", c / "install.sh"], cwd=root, env=clean, capture_output=True, text=True)
+        if done.returncode: bad[done.stderr] += 1; continue
+        machine = rng.choice(list(machines)[:4] * 3 + list(machines)); translated = machine == ("Darwin", "x86_64") and rng.random() < .5; platform = "macos-arm64" if translated else machines[machine]
+        fetcher = rng.choice(["curl", "curl", "wget", "both", "none"]); summer = rng.choice(["sha256sum", "shasum", "openssl"]); harm = rng.choice([None] * 6 + ["other", "short", "fails"]); blocked = rng.random() < .15
+        for n, at in tools_there.items():
+            if at and (n not in ("sha256sum", "shasum", "openssl") or n == summer): (c / "bin" / n).symlink_to(at)
+        put(c / "bin/uname", f'#!/bin/sh\ncase "$1" in -s) echo "{machine[0]}" ;; -m) echo "{machine[1]}" ;; esac\n', 0o755); put(c / "bin/sysctl", f'#!/bin/sh\n{"echo 1" if translated else "exit 1"}\n', 0o755)
+        get = f'''#!/bin/sh\nfor a; do case "$last" in -o|-O) out=$a ;; esac; last=$a; done\necho "$last" >> "{c}/asked"\n[ "{harm}" != fails ] || exit 22\ncat "{c}/programs/${{last##*/}}" > "$out" || exit 22\n[ "{harm}" != other ] || echo "# more" >> "$out"\n[ "{harm}" != short ] || printf '#!/bin/sh' > "$out"\n'''
+        # wget has its address last as well.
+        for n in ("curl", "wget"):
+            if fetcher in (n, "both"): put(c / "bin" / n, get, 0o755)
+        # A folder where nothing may be run is played by one that cannot be written to.
+        if blocked: (c / "tmp").chmod(0o500)
+        given = rng.choice([[], ["--yes"], ["--dir", "a b", "$HOME", "'q\"", ""], ["--library=/x y/*"]])
+        # Busybox is asked only whether it can read the file: it prefers its own programs to the stand-ins.
+        if k == 0 and shutil.which("busybox"): subprocess.run([shutil.which("busybox"), "sh", "-n", c / "install.sh"], check=True)
+        shell = rng.choice([s for s in (["dash"], ["bash", "--posix"], ["bash"]) if shutil.which(s[0])]); shell = [shutil.which(shell[0]), *shell[1:]]
+        ran = subprocess.run([*shell, "-s", "--", *given], input=(c / "install.sh").read_bytes() + b"\necho AFTER\n", cwd=c, env={"PATH": str(c / "bin"), "HOME": str(c / "home"), "TMPDIR": str(c / "tmp")}, capture_output=True); said, why = ran.stdout.decode(), ran.stderr.decode()
+        asked = (c / "asked").read_text().split() if (c / "asked").exists() else []; (c / "tmp").chmod(0o700); left = [str(p) for d in ("tmp", "home") for p in (c / d).iterdir()]
+        refusal = "no package" if platform is None and machine[0] != "MINGW64_NT-10.0" else "For Windows" if platform is None else "no installer for this computer" if platform not in made else "curl or wget" if fetcher == "none" else "could not be downloaded" if harm == "fails" else "is not the one" if harm else "does not run" if old else None
+        mask = f"{os.umask(0o22):04o}"; os.umask(int(mask, 8))
+        if refusal: good = ran.returncode == 1 and refusal in why and why.startswith("Error: ") and not said
+        else: good = ran.returncode == code and said == "|".join([platform, *given]) + "|\n" + mask + "\n" and not why and asked == [f"https://github.com/Some/Where/releases/download/v1.2.3/operalibre-install-{platform}"]
+        seen[refusal or "runs"] += 1
+        if not good or left: bad[f"{machine} {fetcher} {summer} {harm} blocked={blocked} {shell} {given}: wanted {refusal or code}, got {ran.returncode} {said!r} {why!r} {asked} left {left}"] += 1
+    for args in (["--tag", 'v1"$(x)'], ["--repository", "a b"], ["--programs", str(root)], ["--output", ""]):
+        base = {"--programs": str(here / "c/programs"), "--tag": "v1", "--repository": "a/b", "--output": str(here / "never")}; base.update(dict([args]))
+        done = subprocess.run([TOOLS, "installer", *[x for p in base.items() for x in p]], cwd=root, env=clean, capture_output=True, text=True)
+        if done.returncode != 1 or (here / "never").exists(): bad[f"tools installer takes {args}"] += 1
+    put(c / "programs/operalibre-install-windows-x64"); bad["takes a computer it does not know"] += subprocess.run([TOOLS, "installer", "--programs", c / "programs", "--tag", "v1", "--repository", "a/b", "--output", here / "never"], cwd=root, env=clean, capture_output=True).returncode != 1
+    note("the start of the installer", not +bad, f"{CASES} computers, {dict(seen)}" + "".join(f"\n      {k}" for k in list(+bad)[:4]))
 
 
 def main():

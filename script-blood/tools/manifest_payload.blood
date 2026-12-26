@@ -1,7 +1,7 @@
 /// Writes what a release says about itself, for `signing` to sign. See docs/update-manifest.md.
 namespace tools
 
-priv const PLATFORMS: [str; 5] = ["linux-x64", "linux-arm64", "macos-x64", "macos-arm64", "windows-x64"]
+pub const PLATFORMS: [str; 5] = ["linux-x64", "linux-arm64", "macos-x64", "macos-arm64", "windows-x64"]
 priv const MOST_NOTES: u64 = 20000
 /// `protocolVersion` in the ADDON.json of the read-along add-on.
 priv const ADDON_PROTOCOL: u64 = 1

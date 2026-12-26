@@ -20,6 +20,7 @@ TypeScript, `script/performance/ios.py`).
 | `version` | `script/version.mjs` |
 | `resolve-release`, `previous-release`, `release-notes` | `script/resolve_release.mjs`, `previous_release.mjs`, `generate_release_notes.mjs` |
 | `package`, `manifest`, `signing`, `publish` | `script/package_release.mjs`, `release_manifest.mjs`, `release_signing.mjs`, `publish_release.mjs` |
+| `installer` | nothing: writes `install.sh` for the installer in `apps/server-blood/installer` |
 | `package-addon` | `addons/readalong-sync-blood/tools/package_addon.py` |
 | `stage-apk`, `packaged-web`, `chapter-reader`, `gift-broker`, `gift-android`, `file-picker` | `script/stage_android_release.mjs`, `build_packaged_web.mjs`, `build_chapter_reader.mjs`, `gift_broker_modules.mjs`, `build_gift_android.mjs`, `file-picker/patch.mjs` |
 | `performance run`, `performance compare` | `script/performance/run.mjs`, `compare.mjs` |

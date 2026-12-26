@@ -74,30 +74,6 @@ pub fn download_address(raw: str, s: OutsideSettings) -> str fails { OutsideErro
     u.text
 }
 
-/// Whether an address says how it is reached, like `https:`.
-priv fn has_scheme(s: str) -> bool {
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        let letter = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
-        if b == ':' { return i > 0 }
-        if !letter && (i == 0 || !((b >= '0' && b <= '9') || b == '+' || b == '-' || b == '.')) { return false }
-    }
-    false
-}
-
-/// Where a redirect leads, seen from the address that gave it.
-priv fn led_to(from: str, to: str) -> str {
-    if has_scheme(to) { return to.clone() }
-    let start = (from.find("://") ?? 0) + 3
-    let slash = std.text.find_byte_in(from, start, from.len(), '/')
-    if to.starts_with("//") { return "${from[..start - 2]}$to" }
-    if to.starts_with("/") { return "${from[..slash]}$to" }
-    let end = std.text.find_byte_in(from, slash, from.len(), '?')
-    if to.starts_with("?") { return "${from[..end]}$to" }
-    while end > slash && from.byte(end - 1) != '/' { end -= 1 }
-    "${from[..end]}$to"
-}
-
 priv const REACH: str = "The Libro.fm download could not be reached."
 
 priv fn save_from(s: OutsideSettings, raw: str, file: str, most: u64, room: str, reserve: u64, job: str) -> u64 needs { VolumeSys, Jobs, http.Tls, http.HostLookup, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { OutsideError } {
