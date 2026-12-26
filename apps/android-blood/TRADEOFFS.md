@@ -6,7 +6,7 @@ phone was used.**
 | | Today (Java) | Blood |
 |---|---|---|
 | APK with the same React page | 8.03 MB | 6.08 MB |
-| APK with the Blood page | | 7.36 MB |
+| APK with the Blood page | | 6.98 MB |
 | Java code | 9.45 MB | 8 KB |
 | Cold start, middle of 4 | 2.4 s | 1.8 s |
 | Memory | **92 MB** | 96 MB |
@@ -38,16 +38,17 @@ The emulator was busy and translated the ARM library, so the times are rough.
 
 | | Checks |
 |---|---|
-| `verify_downloads.py`: lies about length, cuts, redirects, full disk, kills, random faults | 154 to 181, by seed |
+| `verify_downloads.py`: lies about length, cuts, redirects, full disk, kills, random faults | 154 to 184, by seed |
 | `verify_boxes.py`: gifts, leases, records and bought books, 700 damaged archives | 909 |
-| `same.py`: every plugin's answers beside today's app | 150 of 164 alike, 14 differ as above |
-| `carry.py`: an update over today's app in the middle of a download | 9 |
+| `same.py`: every plugin's answers beside today's app | 151 of 164 alike, 13 differ as above |
+| `carry.py`: downloads behind other apps, killed, cancelled, without a network, and over an update from today's app | 27 |
 | `hands.py`, `gift_phone.py`, `secure.py`, `lend.py` | 38, and 12 tricks refused |
 | `libro_phone.py`: Libro.fm against a stand-in | 20 |
 | `real.py`: the whole app with React's page and the Rust server | 7 |
 
-All of the emulator's tests were repeated after the guard was added, the last change to the app. One part of `carry.py` failed once,
-where it watches for a download that is half done, and passed twice after that.
+All of the emulator's tests were repeated on 2026-12-26, after the download jobs had changed, the last change to the app. `carry.py`
+ran in three parts, for want of memory. It failed twice before that, over a download job which an emulator that was cut off had
+kept from an earlier installation; `emulator.sh` now leaves none behind.
 
 `real.py` passes with the Blood page and the Blood server too, so that all three are Blood: it signs in, downloads a book, and
 plays it with the network and the server gone.
