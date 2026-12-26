@@ -25,6 +25,18 @@ python3 verify_corpus.py ./follow-program RUST_TESTS /tmp/new-folder ROUNDS [SEE
 
 RUST_TESTS is what `cargo test --locked --no-run --manifest-path ../server/Cargo.toml` built.
 
+## Speed
+
+The real book named below, twice in turns on Linux x64 with nothing else running:
+
+| | Originals | Blood |
+| --- | --- | --- |
+| `run` | 141 and 157 s | 124 and 141 s |
+| `compare` | 0.70 s | 0.18 s |
+| `inventory` | 0.06 s | 0.01 s |
+
+Most of `run` is speech recognition by Echogarden, which both start.
+
 ## Different on purpose
 
 - Everything it writes can only be read by the one who ran it. The originals leave that to the system's settings, and the maps

@@ -147,7 +147,7 @@ def talk(command, env, answers):
             m = re.search(rb"([^\n]*)\[([^\]\n]*)\]: $", out[seen:])
             if m:
                 seen = len(out); said = answers(m[1].decode())
-                os.write(fd, b"\x04" if said is None else said.encode() + b"\n")
+                os.write(fd, b"\x04" if said is None else said.encode() if said == "\x03" else said.encode() + b"\n")
         return out.decode().replace("\r\n", "\n"), os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
     finally: os.close(fd)
 
