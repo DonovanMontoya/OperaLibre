@@ -1,4 +1,4 @@
-"""Linux integration test; uses isolated fake servers, never installed services."""
+"""Linux integration test with isolated fake servers. Pass LAUNCHER [--ipv6]."""
 import fcntl
 import json
 import os
@@ -13,6 +13,9 @@ import time
 import urllib.request
 
 LAUNCHER = Path(sys.argv[1]).resolve()
+IPV6 = "--ipv6" in sys.argv[2:]
+LOOPBACK = "::1" if IPV6 else "127.0.0.1"
+HOST = "[::1]" if IPV6 else LOOPBACK
 SERVER = r'''
 use std::{env, fs, io::{Read, Write}, net::TcpListener, process::Command, time::{Instant, Duration}};
 fn main() {
@@ -38,7 +41,7 @@ fn main() {
     let lose = if trial.is_some() { env::var("TEST_LOSE_COMMIT_REPLY").ok() } else { None };
     let mut committed = false;
     let mut replies_lost = 0;
-    let listener = TcpListener::bind(format!("127.0.0.1:{}", env::var("TEST_PORT").unwrap())).unwrap();
+    let listener = TcpListener::bind(env::var("TEST_ADDRESS").unwrap()).unwrap();
     let start = Instant::now();
     for stream in listener.incoming() {
         let mut stream = stream.unwrap();
@@ -157,7 +160,7 @@ def until(check):
 
 def healthy(port):
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1) as response:
+        with urllib.request.urlopen(f"http://{HOST}:{port}/api/health", timeout=1) as response:
             return json.load(response).get("ready") is True
     except (OSError, ValueError):
         return False
@@ -179,10 +182,10 @@ with tempfile.TemporaryDirectory(prefix="operalibre-handoff-") as scratch:
         package = root / "package"
         for directory in (root / "data", root / "web", package / "web"):
             directory.mkdir(parents=True)
-        with socket.socket() as port_probe:
-            port_probe.bind(("127.0.0.1", 0))
+        with socket.socket(socket.AF_INET6 if IPV6 else socket.AF_INET) as port_probe:
+            port_probe.bind((LOOPBACK, 0))
             port = port_probe.getsockname()[1]
-        (root / "server.config").write_text(f"port = {port}\ndata_dir = data\n")
+        (root / "server.config").write_text(f"host = {LOOPBACK}\nport = {port}\ndata_dir = data\n")
         (root / "VERSION.txt").write_text("1.0.0\n")
         seed_data(root / "data")
         (package / "VERSION.txt").write_text("2.0.0\n")
@@ -214,7 +217,7 @@ with tempfile.TemporaryDirectory(prefix="operalibre-handoff-") as scratch:
         if scenario == "staging-failure":
             # Backup preparation fails before any new files are installed.
             (root / "data/update-backups").write_text("not a directory")
-        env = dict(os.environ, TEST_PORT=str(port), TEST_DATA_HOOK=str(hook))
+        env = dict(os.environ, TEST_ADDRESS=f"{HOST}:{port}", TEST_DATA_HOOK=str(hook))
         if scenario == "startup-failure":
             env["TEST_FAIL_NEW"] = "1"
         if scenario == "upgraded-data-rollback":
@@ -276,7 +279,7 @@ with tempfile.TemporaryDirectory(prefix="operalibre-handoff-") as scratch:
                 # A client saves progress once routes open; the trial then
                 # exits before the updater hears that its commit took effect.
                 until(lambda: (root / "data/update-trial-committed").exists())
-                checkpoint = urllib.request.Request(f"http://127.0.0.1:{port}/api/progress", data=b"{}", method="POST")
+                checkpoint = urllib.request.Request(f"http://{HOST}:{port}/api/progress", data=b"{}", method="POST")
                 with urllib.request.urlopen(checkpoint, timeout=5) as response:
                     assert response.status == 200
             assert updater.wait(timeout=20) == (1 if fails else 0)

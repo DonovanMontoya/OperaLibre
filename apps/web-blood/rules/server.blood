@@ -124,12 +124,15 @@ priv fn put_sign_in(mut all: Vec<SignIn>, move s: SignIn) {
     if !none { all.push(move s) }
 }
 
+/// Opens a store already in the current format.
+pub fn Vault.read(text: str) -> Vault { Vault { all: read_sign_ins(text), migrated: false } }
+
 /// Opens the store. `keeps_token` says whether the token for the server's answers may be written down; the page keeps it
 /// in any case. `first_address` is where somebody signed in before there was a store. Write `Vault.write` before
 /// removing the three older keys, so that a page closed in between loses nothing.
 pub fn Vault.open(s: StoredSignIns, keeps_token: bool, first_address: str) -> Vault {
+    if s.current is .Some(text) { return Vault.read(text) }
     let v = Vault { all: [], migrated: false }
-    if s.current is .Some(text) { v.all = read_sign_ins(text); return v }
     if s.folded is .Some(text) {
         // Those keys were in small letters, which hides whose path it was; only addresses without one are certain.
         for old in read_sign_ins(text) { if web_url(old.address, "") is .Some(u) { if u.path == "/" { let c = old.clone(); c.address = server_address(old.address); put_sign_in(mut v.all, move c) } } }

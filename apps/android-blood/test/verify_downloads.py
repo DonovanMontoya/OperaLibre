@@ -13,6 +13,9 @@ class H(BaseHTTPRequestHandler):
         log.append((name, u.query, self.headers.get('Range'), self.headers.get('If-Range'), self.headers.get('Accept-Encoding')))
         t = tricks.get(name.split('/')[-1], {}); body = t.get('body', BIG); tag = t.get('etag', etag(body)); start = 0; status = 200
         n = t['count'] = t.get('count', 0) + 1
+        if 'blocked' in t:
+            t['blocked'].set()
+            if not t['release'].wait(20): return
         if 'to' in t:
             self.send_response(t.get('code', 302)); self.send_header('Location', t['to']); self.send_header('Content-Length', '0'); self.end_headers(); return
         if 'status' in t and n <= t.get('times', 99): self.send_response(t['status']); self.send_header('Content-Length', '0'); self.end_headers(); return
@@ -71,6 +74,31 @@ def plain(p):
     ok(p.add(p.item('a b.m4b'), p.item('cover', False)) == 'ok', 'add'); ok(p.run('ids') == 'book', 'ids'); ok(p.run('drain') == 'finished', 'drain')
     j = p.job(); ok(j['state'] == 'completed' and j['fraction'] == 1 and 'files' not in j, 'completed'); ok(p.whole('a b.m4b') and p.whole('cover'), 'contents'); ok(p.litter() == [], 'no litter')
     ok(p.run('ids') == '', 'nothing waits'); ok(seen[0][4] == 'identity', 'identity')
+@case
+def cannot_replace(p):
+    dest = p.path('a'); folder = os.path.dirname(dest); os.makedirs(folder)
+    with open(dest, 'wb') as f: f.write(b'old')
+    p.add(p.item('a'))
+    os.chmod(folder, 0o555)
+    try:
+        # Root can still unlink the file. A directory forces a removal error there too.
+        if os.access(folder, os.W_OK):
+            os.mkdir(dest + '.dir'); os.rename(dest, dest + '.dir/old'); os.rename(dest + '.dir', dest)
+        ok(p.run('drain') == 'again', 'cannot remove the earlier download')
+        j = p.job()
+        ok(j['state'] == 'queued' and 'preparedFileIndex' not in j and not seen, 'retry does not own the earlier copy')
+    finally:
+        os.chmod(folder, 0o755)
+    if os.path.isdir(dest):
+        os.rename(dest, dest + '.dir'); os.rename(dest + '.dir/old', dest); os.rmdir(dest + '.dir')
+    ok(p.whole('a', b'old') and p.run('drain') == 'finished' and p.whole('a') and len(seen) == 1, 'retry replaces stale bytes')
+@case
+def prepared_before_restart(p):
+    tricks['a'] = {'status': 503}; p.add(p.item('a'))
+    ok(p.run('drain') == 'again' and p.job()['preparedFileIndex'] == 0, 'an absent destination is prepared')
+    # Simulate a kill just after the worker renamed the complete file, before it saved the new count.
+    with open(p.path('a'), 'wb') as f: f.write(BIG)
+    ok(p.run('drain') == 'finished' and p.job()['state'] == 'completed' and p.whole('a') and len(seen) == 1, 'recover after rename without fetching again')
 @case
 def cut_and_resume(p):
     tricks['a'] = {'cut': 1_000_000, 'times': 1}; p.add(p.item('a')); ok(p.run('drain') == 'again', 'again'); j = p.job()
@@ -158,9 +186,26 @@ def cancel_midway(p):
 @case
 def replaced_midway(p):
     tricks['a'] = {'slow': .05}; p.add(p.item('a')); w = p.start('drain'); time.sleep(1); p.run('cancel', 'book'); tricks['a'] = {}; p.add(p.item('a')); w.wait(20); ok(p.job()['state'] == 'completed' and p.whole('a') and p.litter() == [], 'the new attempt wins')
-@case
-def second_worker(p):
-    tricks['a'] = {'slow': .03}; p.add(p.item('a')); w = p.start('drain'); time.sleep(.5); ok(p.run('drain') == 'finished', 'a second worker leaves at once'); p.add(p.item('b'), id='late'); w.wait(20); ok(p.whole('b') and p.whole('a') and p.run('ids') == '', 'the first takes what came later')
+for stopped in (False, True):
+    @case
+    def second_worker(p, stopped=stopped):
+        blocked = threading.Event(); release = threading.Event()
+        tricks['a'] = {'blocked': blocked, 'release': release}
+        if stopped: tricks['a'].update(status=503, times=1)
+        p.add(p.item('a')); w = p.start('drain')
+        try:
+            ok(blocked.wait(10), 'first worker is waiting for headers')
+            # Only the first process inherited this stop signal. Its replacement has its own lifetime.
+            if stopped: open(p.env.pop('STOP_FILE'), 'w').close()
+            ok(p.run('drain') == 'again', 'replacement retries after lock contention')
+            p.add(p.item('b'), id='late')
+        finally:
+            release.set(); w.wait(20)
+        if stopped:
+            j = p.job()
+            ok(j['state'] == 'queued' and j['attempts'] == 0, 'late network error belongs to the stopped worker')
+            ok(p.run('drain') == 'finished', 'replacement retries after the lock is released')
+        ok(p.whole('a') and p.whole('b') and p.run('ids') == '', 'both books are downloaded')
 @case
 def stop(p):
     tricks['a'] = {'slow': .05}; p.add(p.item('a')); w = p.start('drain'); time.sleep(1); open(p.dir + '/stop', 'w').close(); w.wait(20); j = p.job(); ok(j['state'] == 'queued' and j['attempts'] == 0 and len(p.litter()) == 2, 'stopped, not counted as a try'); os.remove(p.dir + '/stop'); tricks['a'] = {}; ok(p.run('drain') == 'finished' and p.whole('a') and seen[-1][2], 'goes on')

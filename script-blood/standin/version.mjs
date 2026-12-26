@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { checkout, failed, probe, tools } from "./blood.mjs";
 
-const FILES = { server: "apps/server/Cargo.toml", serverLock: "apps/server/Cargo.lock", launcher: "apps/launcher/Cargo.toml", launcherLock: "apps/launcher/Cargo.lock",
+const FILES = { server: "apps/server/Cargo.toml", serverLock: "apps/server/Cargo.lock", blood: "apps/server-blood/server/version.blood", launcher: "apps/launcher/Cargo.toml", launcherLock: "apps/launcher/Cargo.lock",
   android: "apps/web/android/app/build.gradle", ios: "apps/web/ios/App/App.xcodeproj/project.pbxproj" };
 const texts = (of) => Object.keys(FILES).map((name) => of[name]);
 export const androidVersionCode = (version, build) => Number(probe("android_code", version, build));
@@ -12,6 +12,7 @@ export const writeFields = (of, changes) => JSON.parse(probe("with_changes", ...
 function run(fields, ...args) {
   const cwd = checkout(Object.fromEntries(Object.entries({
     server: `version = "${fields.server}"\n`, serverLock: `name = "operalibre-server"\nversion = "${fields.serverLock}"\n`,
+    blood: `pub const VERSION: str = "${fields.bloodVersion}"\npub const MARK: str = "operalibre-blood-server/${fields.bloodMark};"\n`,
     launcher: `version = "${fields.launcher}"\n`, launcherLock: `name = "operalibre-launcher"\nversion = "${fields.launcherLock}"\n`,
     android: `versionCode ${fields.androidCode}\nversionName "${fields.androidName}"\n`,
     ios: `CURRENT_PROJECT_VERSION = ${fields.iosBuild};\nMARKETING_VERSION = ${fields.iosVersion};\n`,

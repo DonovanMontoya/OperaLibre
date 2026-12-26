@@ -271,13 +271,20 @@ pub fn Zipped.start(f: Zipped, fd: std.os.Fd) -> u64 needs { std.sys.Fs } fails 
     at
 }
 
+@derive(Copy)
+priv enum ZipUse { Check, Extract, Update }
+
 /// Writes file `i` to `out` piece by piece, so a long track is never held whole. Checked like `read`.
-pub fn Zip.extract(z: Zip, fd: std.os.Fd, i: u64, out: std.os.Fd) needs { std.sys.Fs } fails { BadZip } { z.each_piece(fd, i, out, true)? }
+pub fn Zip.extract(z: Zip, fd: std.os.Fd, i: u64, out: std.os.Fd) needs { std.sys.Fs } fails { BadZip } { z.each_piece(fd, i, out, .Extract)? }
+
+/// Files staged for installation must have a complete compressed stream.
+pub fn Zip.extract_update(z: Zip, fd: std.os.Fd, i: u64, out: std.os.Fd) needs { std.sys.Fs } fails { BadZip } { z.each_piece(fd, i, out, .Update)? }
 
 /// Fails when `read` would, without keeping any of file `i`.
-pub fn Zip.sound(z: Zip, fd: std.os.Fd, i: u64) needs { std.sys.Fs } fails { BadZip } { z.each_piece(fd, i, fd, false)? }
+pub fn Zip.sound(z: Zip, fd: std.os.Fd, i: u64) needs { std.sys.Fs } fails { BadZip } { z.each_piece(fd, i, fd, .Check)? }
 
-priv fn Zip.each_piece(z: Zip, fd: std.os.Fd, i: u64, out: std.os.Fd, write: bool) needs { std.sys.Fs } fails { BadZip } {
+priv fn Zip.each_piece(z: Zip, fd: std.os.Fd, i: u64, out: std.os.Fd, purpose: ZipUse) needs { std.sys.Fs } fails { BadZip } {
+    let write = !(purpose is .Check)
     let f: view Zipped = z.files[i]
     f.check()?
     let from = f.start(fd)?
@@ -286,7 +293,7 @@ priv fn Zip.each_piece(z: Zip, fd: std.os.Fd, i: u64, out: std.os.Fd, write: boo
     let d = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: f.size })
     let plain: Vec<u8> = []
     if f.method == 8 { let _ = try std.compress.gzip.Decoder.push_bounded(mut d, b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03", 0, mut plain) }
-    // Bytes left over after the packed ones end in an error here. They do no harm when everything came out right.
+    // Books can have trailing bytes that upset the gzip decoder after all the content came out.
     let upset = false
     while done < f.packed && !upset {
         let piece = bytes_at(fd, from + done, std.num.min(65536, f.packed - done))?
@@ -321,6 +328,8 @@ priv fn Zip.each_piece(z: Zip, fd: std.os.Fd, i: u64, out: std.os.Fd, write: boo
         wrote += keep_plain(plain, mut sum, f.size - wrote, out, write)?
     }
     if wrote != f.size || sum != f.crc { fail torn_zip(if upset { "corrupt deflate stream" } else { "Invalid checksum" }) }
+    // An update must also finish decoding. A stream missing its end marker can still match both size and CRC.
+    if purpose is .Update && f.method == 8 && !std.compress.gzip.Decoder.is_finished(d) { fail torn_zip("incomplete deflate stream") }
 }
 
 priv const LARGER: str = "File is larger than its declared uncompressed size"

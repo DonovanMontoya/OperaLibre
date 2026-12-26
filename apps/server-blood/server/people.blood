@@ -112,14 +112,24 @@ priv fn add_person(req: Req, me: User) -> Answer needs { Accounts, Store, std.sy
     public_answer(req, id)?
 }
 
-priv fn remove_person(req: Req, me: User, id: str) -> Answer needs { Libation, Store, History, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
+priv fn remove_person(req: Req, me: User, id: str) -> Answer needs { Libation, Store, History, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
     if id == me.id { fail stop_with(400, "You cannot delete your own account while signed in.") }
-    let u = user_by_id(id)?
-    if is_admin(u) && !me.is_owner { fail stop_with(403, "Only an owner can delete an administrator or owner.") }
-    // Their Libro.fm sign-in goes first: if it cannot, the account stays and can still disconnect it.
     if !hold("libro:$id", 60) { fail stop_with(503, "This account's Libro.fm library is being loaded. Try again shortly.") }
     defer Libation.give("libro:$id")
-    drop_libro(id)?
+    delete_account(me.id, id)?
+    History.forget(id)?
+    drop_assistants_of(id)?
+    done(req)
+}
+
+/// Recheck both roles after waiting for Libro.fm. Release the write guard before taking History's lock.
+priv fn delete_account(actor: str, id: str) needs { Libation, Store, std.sys.Fs, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    Store.hold()
+    defer Store.free()
+    let me = user_by_id(actor)?
+    require_admin(me)?
+    let u = user_by_id(id)?
+    if is_admin(u) && !me.is_owner { fail stop_with(403, "Only an owner can delete an administrator or owner.") }
     let gone = "NOT EXISTS (SELECT 1 FROM users WHERE id = ?1)"
     // Asked again where it counts: the account may have been promoted since it was read.
     let mine = if me.is_owner { "" } else { " AND is_admin = 0 AND is_owner = 0" }
@@ -129,12 +139,15 @@ priv fn remove_person(req: Req, me: User, id: str) -> Answer needs { Libation, S
         steps.push(Statement { text: "DELETE FROM $t WHERE user_id = ?1 AND $gone", values: [text(id)] })
     }
     steps.push(Statement { text: "UPDATE documents SET payload = json_remove(payload, '$$.\"' || ?1 || '\"') WHERE name = 'users-avatars' AND $gone", values: [text(id)] })
-    let _ = Store.write(steps)?
-    let left = users_where("WHERE id = ?1", [text(id)])?
-    if left.len() > 0 { fail if !me.is_owner && is_admin(left[0]) { stop_with(403, "Only an owner can delete an administrator or owner.") } else { stop_with(409, "The final owner cannot be deleted.") } }
-    History.forget(id)?
-    drop_assistants_of(id)?
-    done(req)
+    // If the database refuses the deletion, the user's sign-in must still be usable.
+    let file = libro_file(libro_folder(), id)
+    let held = set_aside_libro(file)?
+    errdefer { if held is .Some(path) { let _ = try std.sys.Fs.rename(path, file) } }
+    if Store.write_held(steps)? == 0 {
+        if !me.is_owner && is_admin(user_by_id(id)?) { fail stop_with(403, "Only an owner can delete an administrator or owner.") }
+        fail stop_with(409, "The final owner cannot be deleted.")
+    }
+    if held is .Some(path) { drop_file(path) }
 }
 
 priv fn needs_owner(u: User) -> bool { is_admin(u) || u.libation_access == "direct" }

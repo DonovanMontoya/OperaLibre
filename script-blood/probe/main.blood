@@ -38,8 +38,8 @@ priv fn answers(name: str, root: str) -> Vec<str> needs { std.sys.Fs, std.sys.St
         "retry" => { let at: Option<std.time.Timestamp> = try std.time.parse_rfc3339(root); let .Some(now) = at else { fail tools.wrong("not a time: $root") }; ["${r.id ?? 0}" for r in tools.runs_to_retry(now)?] },
         "settings" => tools.check_settings()?,
         "android_code" => { let g = given(); let n: Option<u64> = try std.num.parse_u64(g[1]); ["${tools.android_code(g[0], n ?? 0)?}"] },
-        "fields" => ["${std.json.encode(tools.fields_of(six_files(given()))?)}"],
-        "with_changes" => { let g = given(); let changes: Vec<(str, str)> = [(g[i].clone(), g[i + 1].clone()) for i in 6..g.len() if i % 2 == 0]; ["${std.json.encode(tools.with_changes(six_files(g), changes))}"] },
+        "fields" => ["${std.json.encode(tools.fields_of(version_files(given()))?)}"],
+        "with_changes" => { let g = given(); let changes: Vec<(str, str)> = [(g[i].clone(), g[i + 1].clone()) for i in VERSIONED.len()..g.len() if (i - VERSIONED.len()) % 2 == 0]; ["${std.json.encode(tools.with_changes(version_files(g), changes))}"] },
         "public_key" => { let seed = tools.seed_of(given()[0])?; [tools.public_of(seed), tools.key_id(std.crypto.ed25519_public(seed))] },
         "sign" => { let g = given(); [tools.signature(tools.seed_of(g[0])?, if g.len() == 4 { tools.legacy_words(g[1], g[2], g[3]) } else { tools.covered(g[1], g[2]) })] },
         "is_legacy" => ["${tools.is_legacy(given()[0])}"],
@@ -50,10 +50,10 @@ priv fn answers(name: str, root: str) -> Vec<str> needs { std.sys.Fs, std.sys.St
 }
 
 /// The files with a version in them, in the order `version` names them.
-priv fn six_files(g: Vec<str>) -> Map<str, str> {
+priv const VERSIONED: [str; 7] = ["server", "serverLock", "blood", "launcher", "launcherLock", "android", "ios"]
+priv fn version_files(g: Vec<str>) -> Map<str, str> {
     let out: Map<str, str> = Map.new()
-    let names = ["server", "serverLock", "launcher", "launcherLock", "android", "ios"]
-    for i in 0..6u64 { out.insert(names[i].clone(), g[i].clone()) }
+    for i in 0..VERSIONED.len() { out.insert(VERSIONED[i].clone(), g[i].clone()) }
     out
 }
 

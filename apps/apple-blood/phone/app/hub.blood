@@ -160,7 +160,7 @@ fn do_job(j: Job) needs { Working } {
     match j {
         .Files(q) => hear(.In(.Answered { asked: q.clone(), reply: page.file_call(homes, q) })),
         .Slow { asked, page: at } => {
-            let r = if asked.plugin == "LibroDevice" { page.libro_call(asked, homes.documents) } else { gift_call(asked, homes.documents, at) }
+            let r = if asked.plugin == "LibroDevice" { page.libro_call(asked, homes.media()) } else { gift_call(asked, homes.documents, at) }
             hear(.In(.Answered { asked: asked.clone(), reply: r }))
         }
         .TakeSound(ticket) => { let trouble = take_the_sound(); hear(.In(.Player(.Activated { ticket, trouble }))) }
@@ -270,10 +270,10 @@ fn prepare() needs { Door } {
     watch_the_phone()
     kit.Apple.drain(pool)
 }
-fn begin() needs { Living } {
+fn begin() needs { Living, sound.Protect } {
     let old = car.Settings.data(LEGACY_NOTE)
     let (s, h, r) = mem({ mut m => { m.legacy = old.clone(); (m.support.clone(), m.homes.clone(), "${m.resources}/public") } })
-    let a = page.App.open(s, h.documents, h.caches, r)
+    let a = page.App.open(s, h, r)
     let id = std.hot.box_new_shared<page.App>(a)
     mem({ mut m => m.app = id })
     pump()

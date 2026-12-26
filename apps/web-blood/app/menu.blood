@@ -18,6 +18,8 @@ const EAGER_WORDS: [str; 3] = ["Relaxed", "Balanced", "Aggressive"]
 
 struct Menu {
     open: bool = false
+    leaving: bool = false
+    logout_timer: u32 = 0
     watches: Vec<u32> = []
     /// Choosing a picture; the one being kept shows at once, "" for the initial.
     choosing: bool = false
@@ -38,7 +40,7 @@ struct Menu {
 }
 
 @derive(Copy)
-enum MenuMsg { Gifts, Toggle, Close, Escape, Choosing, Choose(u32), NoPicture, Chosen, Assistants, Autoplay, Previews, Clipping, Colors, Cues, Eagerness, Open(Later), Leave, Left }
+enum MenuMsg { Gifts, Toggle, Close, Escape, Choosing, Choose(u32), NoPicture, Chosen, Assistants, Autoplay, Previews, Clipping, Colors, Cues, Eagerness, Open(Later), Leave, LogoutDue, Left }
 
 fn App.open_menu(mut a: App) {
     a.menu.autoplay = a.stored(AUTOPLAY) == Option<str>.Some("true")
@@ -100,10 +102,32 @@ fn App.at_menu(mut a: App, mut p: dom.Page<Msg>, m: MenuMsg, h: dom.Heard) {
             a.buzz(mut p, true)
         }
         .Open(l) => { a.close_menu(mut p); handle(mut a, mut p, .Later(l), h) }
-        .Leave => { a.close_menu(mut p); if a.is_local() { a.leave_own(mut p); return }; if a.env.is_native() { a.persist(mut p, .Closing) }; a.ask(mut p, "POST", "/api/auth/logout", .None, .Menu(.Left)) }
+        .Leave => {
+            if a.menu.leaving { return }
+            a.close_menu(mut p)
+            if a.is_local() { a.leave_own(mut p); return }
+            a.menu.leaving = true
+            if a.env.is_native() {
+                a.persist(mut p, .Closing)
+                // Signing out revokes the token and cancels outstanding requests.
+                // Give the final report a chance to finish, even if it was queued.
+                if a.player.keeping.flying is .Some {
+                    a.menu.logout_timer = after(mut p, 1500.0, .Menu(.LogoutDue))
+                    return
+                }
+            }
+            a.send_logout(mut p)
+        }
+        .LogoutDue => { if a.menu.logout_timer != 0 { a.send_logout(mut p) } }
         // Whatever the server said, the account is gone from here.
         .Left => { let demo = a.is_demo(); let _ = p.ask("clear", "{\"from\":${quoted(a.answers_kept())}}", .None); if a.env.is_native() { let k = a.scoped(CACHED_USER); a.forget(mut p, k); a.keep(mut p, CREDENTIALS, "{}") }; a.shell.selected = .None; a.signed_out(mut p); if demo { a.forget(mut p, DEMO_MODE); a.go(.Server) } }
     }
+}
+
+fn App.send_logout(mut a: App, mut p: dom.Page<Msg>) {
+    p.stop(a.menu.logout_timer)
+    a.menu.logout_timer = 0
+    a.ask(mut p, "POST", "/api/auth/logout", .None, .Menu(.Left))
 }
 
 priv fn App.choose_picture(mut a: App, mut p: dom.Page<Msg>, id: str) {

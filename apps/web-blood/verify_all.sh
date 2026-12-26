@@ -1,10 +1,26 @@
 #!/bin/bash
 # Checks, tests and builds the web app, then compares it with React's build in a browser.
 # Usage: ./verify_all.sh REACT_DIST NODE_MODULES CHROMIUM OUT
-set -e; cd "$(dirname "$0")"; blood check; blood test | tail -n 1; ./build.sh "$4" "$1"; bad=0
+set -eo pipefail
+cd "$(dirname "$0")"
+blood check
+blood test | tail -n 1
+./build.sh "$4" "$1"
+if [ -f "$1/VERSION.txt" ]; then cmp "$1/VERSION.txt" "$4/VERSION.txt"; else test ! -e "$4/VERSION.txt"; fi
+work=$(mktemp -d); trap 'rm -r "$work"' EXIT
+bad=0
 for f in verify_*.mjs; do
-  case $f in verify_lib*) continue ;; esac
-  node $f "$1" "$4" "$2" "$3" > "$4.$f.log" 2>&1 || bad=1
+  case $f in
+    verify_lib*) continue ;;
+    verify_rules.mjs)
+      blood build ruleprobe.main -o "$work/ruleprobe"
+      export SRC="$PWD/../web/src" STUB_API=1
+      args=(--no-warnings --experimental-strip-types --import ./ts_hooks.mjs "$f" "$work/ruleprobe" - 100 1 2 3 4 5 6 7) ;;
+    verify_progress_store.mjs) args=("$f" "$2" "$3") ;;
+    verify_*_hosts.mjs) args=(--test "$f") ;;
+    *) args=("$f" "$1" "$4" "$2" "$3") ;;
+  esac
+  node "${args[@]}" > "$4.$f.log" 2>&1 || bad=1
   echo "$f: $(tail -n 1 "$4.$f.log")"
 done
 exit $bad

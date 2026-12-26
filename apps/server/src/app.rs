@@ -679,14 +679,19 @@ pub(crate) fn build_router(
             // alone. The updater swaps in a whole new folder, so its siblings
             // always match their files; copying a build over an older one by
             // hand can leave a stale sibling behind.
+            let shell = axum::routing::any_service(
+                ServeFile::new(dist_dir.join("index.html"))
+                    .precompressed_br()
+                    .precompressed_gzip(),
+            )
+            .layer(middleware::from_fn_with_state(
+                dist_dir.join("blood-entry.js"),
+                web_app_shell,
+            ));
             let static_service = ServeDir::new(dist_dir)
                 .precompressed_br()
                 .precompressed_gzip()
-                .fallback(
-                    ServeFile::new(dist_dir.join("index.html"))
-                        .precompressed_br()
-                        .precompressed_gzip(),
-                );
+                .fallback(shell.clone());
             // Hashed chunks get no SPA fallback: a tab left open across a
             // frontend update must see a missing lazy chunk fail, not receive
             // the app shell as JavaScript.
@@ -694,6 +699,8 @@ pub(crate) fn build_router(
                 .precompressed_br()
                 .precompressed_gzip();
             let static_router = Router::new()
+                .route("/", shell.clone())
+                .route("/index.html", shell)
                 .nest_service("/assets", assets)
                 .fallback_service(static_service)
                 .layer(middleware::from_fn(static_cache_headers));
@@ -787,8 +794,34 @@ pub(crate) fn is_compressible_content_type(content_type: &str) -> bool {
         || mime.ends_with("+xml")
 }
 
-async fn static_cache_headers(request: Request, next: Next) -> Response {
+const WEB_POLICY: &str = "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https:; media-src 'self' data: blob: http: https:; connect-src 'self' http: https:; frame-src 'self' data: blob:; worker-src 'self' blob:; form-action 'self'";
+
+async fn web_app_shell(State(entry): State<PathBuf>, mut request: Request, next: Next) -> Response {
+    // A rollback may install an older shell, and a live update can change its engine.
+    request.headers_mut().remove("if-modified-since");
+    let mut response = next.run(request).await;
+    if response.status().is_success()
+        && tokio::fs::symlink_metadata(entry)
+            .await
+            .is_ok_and(|m| m.is_file())
+    {
+        let policy = WEB_POLICY.replace(
+            "script-src 'self';",
+            "script-src 'self' 'wasm-unsafe-eval';",
+        );
+        response.headers_mut().insert(
+            "content-security-policy",
+            HeaderValue::try_from(policy).expect("static web policy"),
+        );
+    }
+    response
+}
+
+async fn static_cache_headers(mut request: Request, next: Next) -> Response {
     let path = request.uri().path().to_owned();
+    if path == "/blood-entry.js" {
+        request.headers_mut().remove("if-modified-since");
+    }
     // The compressed siblings are only ever a representation of the file
     // they sit next to. Fetched by name they would arrive as opaque bytes
     // with no Content-Encoding, so they are not addressable.
@@ -894,9 +927,7 @@ pub(crate) async fn security_headers(
     if !headers.contains_key("content-security-policy") {
         headers.insert(
             "content-security-policy",
-            HeaderValue::from_static(
-                "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https:; media-src 'self' data: blob: http: https:; connect-src 'self' http: https:; frame-src 'self' data: blob:; worker-src 'self' blob:; form-action 'self'",
-            ),
+            HeaderValue::from_static(WEB_POLICY),
         );
     }
     response

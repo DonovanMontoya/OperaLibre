@@ -19,7 +19,7 @@ The emulator was busy and translated the ARM library, so the times are rough.
 - **Downloads need TLS 1.3.** Blood speaks nothing older; a server with only TLS 1.2 gets a clear message. The page itself
   goes through the web view and is not affected.
 - Files are asked for uncompressed, so that every download can be counted and resumed. Ebooks travel a little larger.
-- Eight Java classes stay, 132 lines: Android creates them by name or wants them as subclasses. They pass on what they hear.
+- Eight Java classes stay, 148 lines: Android creates them by name or wants them as subclasses. They pass on what they hear.
 - Blood asks the running system for its processor, which is wrong under translation. A small C function corrects it.
 - `jni/` is a copy of Blood's own package and has to be kept in step with it.
 

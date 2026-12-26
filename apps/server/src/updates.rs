@@ -1091,9 +1091,7 @@ impl UpdateManager {
         } else {
             capability.err().map(|error| error.to_string())
         };
-        let other_server = platform
-            .as_deref()
-            .and_then(|platform| self.other_server(manifest, platform, &current, channel));
+        let other_server = package.and_then(|p| self.other_server(manifest, p, &current, channel));
         Ok(UpdateStatus {
             engine: Engine::CURRENT,
             other_server,
@@ -1115,12 +1113,22 @@ impl UpdateManager {
     fn other_server(
         &self,
         manifest: &Manifest,
-        platform: &str,
+        standard: &Package,
         current: &Version,
         channel: UpdateChannel,
     ) -> Option<OtherServer> {
         let engine = Engine::Blood;
-        let package = manifest.package(engine.component(), Some(platform), None)?;
+        let package = manifest.package(engine.component(), Some(&standard.platform), None)?;
+        // Only offer Blood when this release also has the standard server to
+        // return to. Both installers enforce the same archive size limit.
+        if standard.platform == "any"
+            || standard.platform != package.platform
+            || standard.version != package.version
+            || standard.size > MAX_UPDATE_PACKAGE_BYTES
+            || package.size > MAX_UPDATE_PACKAGE_BYTES
+        {
+            return None;
+        }
         let refusal = Version::parse(&package.version)
             .and_then(|target| validate_switch(current, &target, channel, manifest))
             .and_then(|()| managed_install(self.web_dist_dir.as_deref()))
@@ -2270,7 +2278,7 @@ mod tests {
             .unwrap();
     }
 
-    fn release_with(components: &[&str], compatible: bool) -> super::Manifest {
+    fn release_with(components: &[&str], compatible: bool) -> serde_json::Value {
         let platform = super::platform_key().unwrap();
         let version = super::current_version();
         let packages: Vec<_> = components
@@ -2287,7 +2295,7 @@ mod tests {
             manifest["dataCompatibility"] =
                 serde_json::to_value(crate::update_channel::DataCompatibility::current()).unwrap();
         }
-        serde_json::from_value(manifest).unwrap()
+        manifest
     }
 
     #[test]
@@ -2297,22 +2305,37 @@ mod tests {
         let channel = super::UpdateChannel::for_version(
             &super::Version::parse(&super::current_version()).unwrap(),
         );
-        let other = |components: &[&str], compatible| {
-            let status = manager
-                .status_for_manifest(&release_with(components, compatible), channel)
-                .unwrap();
+        let other = |release| {
+            let manifest = serde_json::from_value(release).unwrap();
+            let status = manager.status_for_manifest(&manifest, channel).unwrap();
             assert_eq!(status.engine, super::Engine::Rust);
-            assert!(!status.update_available, "the same version is no update");
+            assert!(!status.update_available, "no newer server version");
             status.other_server
         };
-        assert!(other(&["server"], true).is_none());
-        let offered = other(&["server", "server-blood"], true).unwrap();
+        assert!(other(release_with(&["server"], true)).is_none());
+        assert!(other(release_with(&["server-blood"], true)).is_none());
+        let pair = release_with(&["server", "server-blood"], true);
+        for (field, value) in [
+            ("platform", serde_json::json!("another-platform")),
+            ("platform", serde_json::json!("any")),
+            ("version", serde_json::json!("0.0.1")),
+            ("sha256", serde_json::json!("invalid")),
+            (
+                "size",
+                serde_json::json!(super::MAX_UPDATE_PACKAGE_BYTES + 1),
+            ),
+        ] {
+            let mut unpaired = pair.clone();
+            unpaired["packages"][0][field] = value;
+            assert!(other(unpaired).is_none(), "unusable Rust {field}");
+        }
+        let offered = other(pair).unwrap();
         assert_eq!(offered.engine, super::Engine::Blood);
         assert_eq!(offered.version, super::current_version());
         // A build from source is no managed installation, and says so.
         assert!(!offered.can_switch);
         assert!(offered.message.unwrap().contains("release packages only"));
-        let refused = other(&["server", "server-blood"], false).unwrap();
+        let refused = other(release_with(&["server", "server-blood"], false)).unwrap();
         assert!(!refused.can_switch);
         assert!(refused.message.unwrap().contains("cannot safely use"));
     }

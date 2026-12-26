@@ -29,12 +29,7 @@ pub struct Memory {
     pub left: bool
     pub chosen: str
     pub share_key: str
-    /// The job Android gave the running worker, and whether it wants it back.
-    pub job: Obj
-    pub service: Obj
-    pub stop: bool
-    /// 1: Android was asked to run the worker in front, 2: it does.
-    pub front: i64
+    pub download: DownloadRun
     /// Counts pages, so that what one page took is never another's.
     pub page: u64
     pub leases: Vec<boxes.Lease>
@@ -42,7 +37,7 @@ pub struct Memory {
 
 pub fn Memory.new() -> Memory {
     let z = Obj.none()
-    Memory { context: z, activity: z, web: z, quick: z, disk: z, slow: z, key: "", listeners: [], retained: [], waits: [], codes: 100, launch: .None, active: false, paused: false, selecting: false, turned: 0, cover: false, chooser: z, sharing: false, left: false, chosen: "", share_key: "", job: z, service: z, stop: false, front: 0, page: 0, leases: [] }
+    Memory { context: z, activity: z, web: z, quick: z, disk: z, slow: z, key: "", listeners: [], retained: [], waits: [], codes: 100, launch: .None, active: false, paused: false, selecting: false, turned: 0, cover: false, chooser: z, sharing: false, left: false, chosen: "", share_key: "", download: DownloadRun.new(0), page: 0, leases: [] }
 }
 
 pub shareable service Mem { fn id() -> u64; }

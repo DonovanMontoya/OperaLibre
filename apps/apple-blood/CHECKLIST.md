@@ -18,7 +18,7 @@ Start with these pages, which are known to work. The pages in Blood (`apps/web-b
 
 ## 1. The tests, on the Mac
 
-1. `for d in shared/kit shared/boxes shared/downloads shared/links shared/trust mac/rules phone/sound phone/car phone/loads phone/tabs phone/page phone/unkind; do blood test $d; done`
+1. `python3 tools/test_outputs.py`, then `for d in shared/kit shared/boxes shared/downloads shared/links shared/trust mac/rules phone/sound phone/car phone/loads phone/tabs phone/page phone/unkind phone/app; do blood test $d; done`
    **See:** every last line ends in `failed=0 skipped=0 refused=0`, perhaps with `cached=`.
 2. `cc -pthread phone/swift/support.c phone/swift/support_test.c -o /tmp/support && /tmp/support`. **See:** `ok` within seconds. Anything
    else, or no end: stop, the iPhone app would lose wakes. This is the first time that code runs on Apple's system.

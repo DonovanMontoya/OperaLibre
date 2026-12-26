@@ -10,13 +10,14 @@ priv fn read_other(mut r: rules.Reader) -> Option<OtherServer> {
     .Some(x)
 }
 
-/// A version that could be installed, of the server or of the web app.
-struct Release { other: Option<OtherServer> = .None, current: str = "", latest: str = "", available: bool = false, can_install: bool = false, url: str = "", message: Option<str> = .None, channel: Option<str> = .None, now_channel: Option<str> = .None, last_result: str = "" }
+/// A version that could be installed, of the server or of the web app. Older standard servers omit the engine.
+struct Release { engine: str = "rust", other: Option<OtherServer> = .None, current: str = "", latest: str = "", available: bool = false, can_install: bool = false, url: str = "", message: Option<str> = .None, channel: Option<str> = .None, now_channel: Option<str> = .None, last_result: str = "" }
 fn read_release(text: str) -> Option<Release> {
     let r = rules.Reader.new(text)
     let x = Release {}
     if !r.object() { return .None }
     while r.key() is .Some(k) { match k {
+        "engine" => x.engine = r.text(),
         "currentVersion" => x.current = r.text(), "latestVersion" => x.latest = r.text(), "updateAvailable" => x.available = r.maybe_flag() ?? false, "canAutoUpdate" => x.can_install = r.maybe_flag() ?? false, "releaseUrl" => x.url = r.text(),
         "message" => x.message = r.maybe_text(), "channel" => x.channel = r.maybe_text(), "currentChannel" => x.now_channel = r.maybe_text(), "lastUpdateResult" => x.last_result = r.text(), "otherServer" => x.other = read_other(mut r), _ => r.skip(),
     } }
@@ -27,7 +28,7 @@ fn read_release(text: str) -> Option<Release> {
 @derive(Copy, Eq)
 enum UpdatePart { Server, Web, Channel }
 
-/// Waiting for the server to come back with the version it was told to install, or for the other server. Goes on when the page is closed.
+/// Wait for the requested version and, on a switch, the requested engine. Goes on when the page is closed.
 struct Restart { target: str = "", engine: str = "", until: f64 = 0.0, latest: f64 = 0.0, by_channel: bool = false }
 
 struct ServerCare {
@@ -44,6 +45,7 @@ struct ServerCare {
     failed: Option<str> = .None
     came: Option<Release> = .None
     came_web: Option<Release> = .None
+    channel_engine: Option<str> = .None
     saving_channel: bool = false
     installing: bool = false
     installing_web: bool = false
@@ -96,12 +98,20 @@ priv fn App.got_check(mut a: App, which: UpdatePart, h: dom.Heard) {
     match which {
         .Server => { a.admin.server.came = if good { read_release(h.text) } else { .None }; if a.admin.server.came is .None { a.admin.server.failed = .Some(said(h, "Could not check for server updates.")) } }
         .Web => if good { a.admin.server.came_web = read_release(h.text) }
-        .Channel => if good { a.admin.server.channel = or_none(text_in(h.text, "channel")); a.admin.server.running = text_in(h.text, "currentVersion"); a.admin.server.engine = text_in(h.text, "engine") }
+        .Channel => {
+            a.admin.server.channel_engine = if good { or_none(text_in(h.text, "engine")) } else { .None }
+            if good {
+                a.admin.server.channel = or_none(text_in(h.text, "channel"))
+                a.admin.server.running = text_in(h.text, "currentVersion")
+                a.admin.server.engine = a.admin.server.channel_engine.clone() ?? "rust"
+            }
+        }
     }
     a.admin.server.left -= 1
     if a.admin.server.left > 0 { return }
     let web_new = if a.admin.server.came_web is .Some(w) { w.available } else { false }
     if a.admin.server.came is .Some(x) {
+        if a.admin.server.channel_engine is .None { a.admin.server.engine = x.engine.clone() }
         if a.admin.server.forced && !x.available && !web_new { a.admin.notice = "The server is up to date at OperaLibre ${x.current}." }
         a.admin.server.release = .Some(x.clone())
     } else if a.admin.server.forced { let e = a.admin.server.failed.clone() ?? ""; a.admin.error = e }
@@ -115,10 +125,10 @@ fn App.at_server(mut a: App, mut p: dom.Page<Msg>, m: ServerMsg, h: dom.Heard) {
         // These go on when the page is closed.
         .RestartTick => a.ask_within(mut p, "GET", if a.admin.server.restart.by_channel { "/api/update/channel" } else { "/api/update" }, .None, 3000, .Server(.RestartSeen))
         .RestartSeen => {
-            if went_well(h) {
-                a.admin.server.running = text_in(h.text, "currentVersion"); a.admin.server.channel = or_none(text_in(h.text, "channel"))
+            if went_well(h) && read_release(h.text) is .Some(status) {
+                a.admin.server.running = status.current.clone(); a.admin.server.channel = status.channel.clone()
                 let w = a.admin.server.restart
-                if if w.engine.len() > 0 { text_in(h.text, "engine") == w.engine } else { a.admin.server.running == w.target } { a.admin.server.restart = Restart {}; let _ = p.ask("reload", "{}", .None); return }
+                if status.current == w.target && (w.engine.is_empty() || status.engine == w.engine) { a.admin.server.restart = Restart {}; let _ = p.ask("reload", "{}", .None); return }
             }
             // A new server answers 503 until its first scan is done, for which the updater gives it ten minutes.
             if h.status == 503 { a.admin.server.restart.until = std.num.min(a.admin.server.restart.latest, a.now + 120000.0) }

@@ -45,7 +45,7 @@ priv fn update(args: Vec<str>, root: str) needs { Host, std.sys.Fs, std.sys.Net,
     check_places(package, root)?
     let token: str = ""
     try { for b in std.sys.Random.bytes(32)? { std.text.push_hex_u64(mut token, b.to_u64(), 2) } } catch { _ => fail wrong("Could not create the update token.") }
-    wait_for_exit(pid, port)?
+    wait_for_exit(pid, server_address(root, port))?
 
     let backups = "${data_dir(root)}/update-backups"
     let backup: str = match (try prepare(root, backups, web)) {
@@ -128,7 +128,7 @@ priv fn install(package: str, root: str, web: bool, token: str, mut refused: boo
     move_path("$package/VERSION.txt", "$root/VERSION.txt")?
     make_runnable("$root/${program(SERVER)}")?
     ready_start(root, .Some(token.clone()))?
-    match commit_trial(server_port(root), token) {
+    match commit_trial(server_address(root, server_port(root)), token) {
         .Kept => (),
         .Unsupported => append_log(root, "this build predates update trials; changes made while it was starting are not protected by a rollback"),
         .Refused(why) => { refused = true; fail wrong(why) },

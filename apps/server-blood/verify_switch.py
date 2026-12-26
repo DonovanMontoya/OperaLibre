@@ -81,6 +81,11 @@ def config(): return (s.root / "server.config").read_text()
 
 # What is offered.
 release(); r = s.ask("GET", f"{S}?refresh=true")[1]; check("the Rust server offers this one, at the same version", r["engine"] == "rust" and r["otherServer"] == {"engine": "blood", "version": "2.0.0", "canSwitch": True, "message": None} and not r["updateAvailable"], r)
+release(rust="none")
+r = s.ask("GET", f"{S}?refresh=true")[1]
+check("Blood is not offered without a matching return package", r["otherServer"] is None, r)
+r = change("blood")
+check("a direct switch cannot bypass the missing return package", r[0] == 400 and engine() == "rust", r)
 release(blood="none"); r = s.ask("GET", f"{S}?refresh=true")[1]; check("and nothing when a release has none", r["otherServer"] is None, r); r = change("blood"); check("nor can it be asked for", r[0] == 400, r)
 release(data={}); r = s.ask("GET", f"{S}?refresh=true")[1]["otherServer"]; check("without a promise about the data it is refused", not r["canSwitch"] and "cannot safely use" in r["message"], r); r = change("blood"); check("and not installed", r[0] == 400 and "cannot safely use" in r[1]["message"], r)
 release(data={"dataCompatibility": {"databaseSchema": 6, "storageVersion": 1}}); r = change("blood"); check("nor with another kind of data", r[0] == 400, r)

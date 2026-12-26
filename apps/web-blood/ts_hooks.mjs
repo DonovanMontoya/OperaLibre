@@ -9,8 +9,12 @@ globalThis.__serverUrl = "http://server.test";
 const stubs = { "./api": "export const getServerUrl = () => globalThis.__serverUrl; export const getServerStorageKey = () => \"s\"; export const getServerType = () => \"operalibre\";",
   // fflate is not installed here, and nothing compared opens an archive.
   "./epub/zip.ts": "export class EpubAssetLimitError extends Error {}", "./epub/archive.ts": "export class ZipEpubArchive {}",
-  // The chapter reader the app is built with: the Rust one.
-  "./generated/chapterWasm.ts": `import { readFileSync } from "node:fs"; export default readFileSync(${JSON.stringify(process.env.CHAPTER_WASM)}).toString("base64");` };
+};
+// A normal web build already supplies the generated module. A separate
+// checkout can provide the compiled reader instead.
+if (process.env.CHAPTER_WASM) {
+  stubs["./generated/chapterWasm.ts"] = `import { readFileSync } from "node:fs"; export default readFileSync(${JSON.stringify(process.env.CHAPTER_WASM)}).toString("base64");`;
+}
 const seen = new Set();
 /** JSON, but NaN, the infinities, -0 and undefined keep their identity. Functions and such are refused. */
 export function tag(v) {

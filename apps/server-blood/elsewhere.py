@@ -36,6 +36,10 @@ class Popen(real_popen):
             except psutil.NoSuchProcess: pass
         psutil.wait_procs(family, 10)
 
+    # On Windows Popen.kill is an alias of the base class's terminate. Without
+    # rebinding it a simulated crash leaves the supervisor holding the port.
+    if WINDOWS: kill = terminate
+
 
 class Connection(http.client.HTTPConnection):
     """Rust refuses some requests before it has read all of them, and closes. Windows then drops the answer when the rest arrives,
@@ -118,27 +122,61 @@ def patient(connect):
     return do
 
 
-def running(programs):
-    """The servers under test that run now."""
-    if sys.platform == "linux": return []
-    import psutil
-    return [p for p in psutil.process_iter(["exe"]) if p.info["exe"] in programs]
-
-
-def stuck(*programs):
+def stuck(pid, programs):
     """What the servers under test are doing when one gives no answer. macOS can tell without any preparation."""
     if sys.platform != "darwin": return
-    for p in running(programs):
-        t = subprocess.run(["sample", str(p.pid), "1", "-mayDie", "-file", "/dev/stdout"], capture_output=True, text=True).stdout.partition("Call graph:")[2].partition("Total number in stack")[0]
-        # Our own functions have no names there, so only where a thread begins and what of the system it is in says something.
-        with contextlib.suppress(Exception):  # It may just have ended.
+    import psutil
+    try: family = psutil.Process(pid).children(recursive=True)
+    except psutil.Error: return
+    for p in family:
+        with contextlib.suppress(psutil.Error, OSError, subprocess.TimeoutExpired):  # It may just have ended.
+            if p.exe() not in programs: continue
+            t = subprocess.run(["sample", str(p.pid), "1", "-mayDie", "-file", "/dev/stdout"], capture_output=True, text=True, errors="replace", timeout=5).stdout.partition("Call graph:")[2].partition("Total number in stack")[0]
             print(f"FAIL {' '.join(p.cmdline())[:200]} ({p.pid}, {p.num_fds()} files, {p.cpu_times().user:.0f} s) is at", *[f"  {l.strip()[:120]}" for l in t.splitlines() if "???" not in l][:90], sep="\n", flush=True)
 
 
-def leave_nothing(programs):
-    """Ends what a suite that stopped early left running, so that the next one has the machine to itself."""
-    for p in running(programs):
-        with contextlib.suppress(Exception): p.kill()
+def windows_job():
+    """Join a private job before starting any tools. Only the suite holds the handle, so even a forced exit ends its children."""
+    import ctypes as c
+    from ctypes.wintypes import DWORD, HANDLE
+
+    class BasicLimits(c.Structure):
+        _fields_ = [("process_time", c.c_int64), ("job_time", c.c_int64), ("flags", DWORD),
+                    ("min_working_set", c.c_size_t), ("max_working_set", c.c_size_t),
+                    ("active_processes", DWORD), ("affinity", c.c_size_t), ("priority", DWORD), ("scheduling", DWORD)]
+
+    class ExtendedLimits(c.Structure):
+        _fields_ = [("basic", BasicLimits), ("io_counters", c.c_uint64 * 6), ("memory_limits_and_peaks", c.c_size_t * 4)]
+
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.restype = kernel.GetCurrentProcess.restype = HANDLE
+    job = HANDLE(kernel.CreateJobObjectW(None, None))
+    if not job: raise c.WinError(c.get_last_error())
+    limits = ExtendedLimits()
+    limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not kernel.SetInformationJobObject(job, 9, c.byref(limits), c.sizeof(limits)):  # JobObjectExtendedLimitInformation
+        raise c.WinError(c.get_last_error())
+    if not kernel.AssignProcessToJobObject(job, HANDLE(kernel.GetCurrentProcess())):
+        raise c.WinError(c.get_last_error())
+    return job  # Windows closes this non-inheritable handle when the suite process exits.
+
+
+def run_suite(args, log, programs, timeout=900):
+    suite = subprocess.Popen([sys.executable, "-u", "-W", "ignore", __file__, *args],
+                             stdout=log, stderr=subprocess.STDOUT, start_new_session=not WINDOWS)
+    try:
+        return suite.wait(timeout)
+    except subprocess.TimeoutExpired:
+        stuck(suite.pid, programs)
+        return "too slow"
+    finally:
+        if suite.returncode != 0:
+            if WINDOWS:
+                if suite.returncode is None: suite.kill()
+            else:
+                # The suite owns this process group even if its leader already exited.
+                with contextlib.suppress(ProcessLookupError): os.killpg(suite.pid, signal.SIGKILL)
+            suite.wait()
 
 
 def every(rust, blood, tagged, scratch, *names):
@@ -147,10 +185,8 @@ def every(rust, blood, tagged, scratch, *names):
     for n in names or SUITES:
         began = time.time(); log = scratch / f"{n}.log"
         with open(log, "w") as f:
-            suite = subprocess.Popen([sys.executable, "-u", "-W", "ignore", __file__, f"verify_{n}.py", *({**given, "O": str(scratch / n)}.get(c, c) for c in SUITES[n] + "O" * ("O" not in SUITES[n]))], stdout=f, stderr=subprocess.STDOUT)
-            try: code = suite.wait(900)
-            except subprocess.TimeoutExpired: stuck(*given.values()); suite.kill(); suite.wait(); code = "too slow"
-        if code != 0: leave_nothing(given.values())
+            args = [f"verify_{n}.py", *({**given, "O": str(scratch / n)}.get(c, c) for c in SUITES[n] + "O" * ("O" not in SUITES[n]))]
+            code = run_suite(args, f, given.values())
         lines = log.read_text(errors="replace").splitlines(); print(f"== {n}: {'ok' if code == 0 else f'exit {code}'} in {time.time() - began:.0f} s: {lines[-1][:200] if lines else ''}", flush=True)
         if code != 0:
             # What failed with what is said about it, then the end, where a suite that stopped early says why.
@@ -168,6 +204,7 @@ def every(rust, blood, tagged, scratch, *names):
 if __name__ == "__main__":
     here = pathlib.Path(__file__).resolve().parent
     if sys.argv[1] == "all": every(*sys.argv[2:])
+    if WINDOWS: suite_job = windows_job()
     if WINDOWS or WITH:
         os.environ["BLOOD_ON"] = "windows"  # For what a suite cannot ask of Windows.
         os.environ["BLOOD_LIBATION"] = wrapped(here / "fake_libation.py", pathlib.Path(tempfile.mkdtemp(prefix="opl-tool-")) / "fake_libation.exe")
@@ -178,4 +215,4 @@ if __name__ == "__main__":
     if sys.platform == "darwin": socket.create_connection = patient(socket.create_connection)
     sys.argv = sys.argv[1:]; sys.path.insert(0, str(here))
     try: runpy.run_path(str(here / sys.argv[0]), run_name="__main__")
-    except TimeoutError: stuck(*map(os.path.abspath, sys.argv[1:])); raise
+    except TimeoutError: stuck(os.getpid(), set(map(os.path.abspath, sys.argv[1:]))); raise

@@ -4,6 +4,9 @@ namespace app
 /// Where the end was heard.
 struct Final { track: str, seconds: f64, clock: f64, length: Option<f64> }
 
+/// The last track can end while a change to another book is still on its way.
+struct PendingCompletion { book: str, finished: bool, unplays: bool, end: Option<Final>, intent: str }
+
 struct Completion {
     /// The book being changed at the server, and what to.
     busy: str = ""
@@ -11,6 +14,7 @@ struct Completion {
     unplays: bool = false
     end: Option<Final> = .None
     intent: str = ""
+    waiting: Vec<PendingCompletion> = []
     error: str = ""
     error_of: str = ""
     /// The question on the screen.
@@ -24,12 +28,18 @@ enum Asking { Nothing, Finish, Unfinish, Unplay }
 @derive(Copy)
 enum DoneMsg { Ask(Asking), Cancel, Confirm }
 
+priv fn Completion.changing(d: Completion, book: str) -> bool {
+    if d.busy == book { return true }
+    for x in d.waiting { if x.book == book { return true } }
+    false
+}
+
 /// Asks about the book looked at, or about the one that plays.
 fn App.ask_done(mut a: App, what: Asking, playing: bool) {
     let at = if playing { a.playing_book() } else { a.selected_at() }
     let .Some(i) = at else { return }
     let b = a.library.books[i]
-    if a.player.done.busy == b.id || (what == Asking.Unplay && b.tracks.len() == 0) { return }
+    if a.player.done.changing(b.id) || (what == Asking.Unplay && b.tracks.len() == 0) { return }
     a.player.done.error = ""
     a.player.done.asks = what
     a.player.done.about = b.id.clone()
@@ -44,7 +54,7 @@ fn App.at_done(mut a: App, mut p: dom.Page<Msg>, m: DoneMsg) {
     let id = a.player.done.about.clone()
     match m {
         .Ask(x) => if x == Asking.Unplay { a.ask_done(x, true) } else { a.asks_finish(true) }
-        .Cancel => { if a.player.done.busy == id { return }; a.player.done.asks = .Nothing; a.player.done.error = "" }
+        .Cancel => { if a.player.done.changing(id) { return }; a.player.done.asks = .Nothing; a.player.done.error = "" }
         .Confirm => match a.player.done.asks {
             .Nothing => ()
             .Finish => a.complete(mut p, id, true, .None, false)
@@ -57,43 +67,67 @@ fn App.at_done(mut a: App, mut p: dom.Page<Msg>, m: DoneMsg) {
 /// Changes whether a book is finished. The player stops first, and what it had still to report is dropped: a late report
 /// would put the old place back over the change.
 fn App.complete(mut a: App, mut p: dom.Page<Msg>, book: str, finished: bool, end: Option<Final>, unplays: bool) {
-    if a.player.done.busy == book { return }
-    a.player.done.busy = book.clone()
-    a.player.done.finished = finished
-    a.player.done.unplays = unplays
-    a.player.done.end = end.clone()
-    a.player.done.error = ""
-    a.player.done.intent = if a.seek_intent(book) is .Some(s) { s.id.clone() } else { "" }
+    if a.player.done.changing(book) { return }
+    let intent = if a.seek_intent(book) is .Some(s) { s.id.clone() } else { "" }
+    a.player.done.waiting.push(PendingCompletion { book: book.clone(), finished, unplays, end: end.clone(), intent })
+    if a.player.done.error_of == book { a.player.done.error = "" }
     let here = a.player.book == Option<str>.Some(book.clone()) && (finished || unplays)
-    if !here && !unplays { a.complete_send(mut p); return }
     if here { a.player.touched = false; a.pause_sound(mut p); a.player.playing = false }
-    a.drop_reports(mut p, book)
-    a.player.keeping.then.complete = true
-    a.send_reports(mut p)
+    if here || unplays { a.drop_reports(mut p, book); a.send_reports(mut p) }
+    a.complete_next(mut p)
 }
 
-fn App.complete_send(mut a: App, mut p: dom.Page<Msg>) {
-    let d = a.player.done.clone()
-    if a.env.is_native() { if a.book_at(d.busy) is .Some(i) { if a.library.books[i].source == "device" { a.complete_own(mut p, i); return } } }
+/// Only one answer can be due. Local books finish synchronously and need no answer.
+priv fn App.complete_next(mut a: App, mut p: dom.Page<Msg>) {
+    while a.player.done.busy.len() == 0 && a.player.done.waiting.len() > 0 {
+        let d = a.player.done.waiting[0].clone()
+        let _ = a.player.done.waiting.try_remove(0)
+        a.player.done.busy = d.book.clone()
+        a.player.done.finished = d.finished
+        a.player.done.unplays = d.unplays
+        a.player.done.end = d.end.clone()
+        a.player.done.intent = d.intent.clone()
+        if a.env.is_native() && a.book_at(d.book) is .Some(i) {
+            if a.library.books[i].source == "device" {
+                a.complete_own(mut p, i)
+                a.player.done.busy = ""
+                continue
+            }
+        }
+        a.complete_send(mut p, d)
+    }
+}
+
+priv fn App.complete_send(mut a: App, mut p: dom.Page<Msg>, d: PendingCompletion) {
     let o = rules.Out.new()
     o.open('{'); o.key("finished"); o.flag(d.finished)
     // Only a book heard to its end, or begun anew, says where; the others keep their place and are no dated event.
     if d.end is .Some(e) { o.field("trackId", e.track); o.field_number("positionSeconds", e.seconds); o.field_number("bookPositionSeconds", e.clock); o.field_number("durationSeconds", e.length ?? rules.NAN); o.field_number("tzOffsetMinutes", a.env.tz_offset_minutes.to_f64()) }
     o.close('}')
-    let path = glue3("/api/books/", rules.percent(d.busy), "/completion")
+    let path = glue3("/api/books/", rules.percent(d.book), "/completion")
     if a.is_demo() { let x = a.demo_takes(mut p, path, o.done()); let _ = reply(mut p, x.0, x.1, .Player(.Finished)); return }
     a.ask(mut p, "PUT", path, .Some(o.done()), .Player(.Finished))
 }
 
+priv fn completion_reply(h: dom.Heard) -> Option<rules.BookProgress> {
+    if !went_well(h) { return .None }
+    let r = rules.Reader.new(h.text)
+    let .Some(summary) = rules.read_summary(mut r) else { return .None }
+    if r.ends() && summary.status.len() > 0 { .Some(summary) } else { .None }
+}
+
 fn App.completed(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    if a.player.done.busy.len() == 0 { return }
     let d = a.player.done.clone()
     a.player.done.busy = ""
+    defer { a.complete_next(mut p) }
     let at = a.book_at(d.busy)
-    let r = rules.Reader.new(h.text)
-    let got: Option<rules.BookProgress> = if went_well(h) { rules.read_summary(mut r) } else { .None }
-    let .Some(summary) = got else {
+    let .Some(summary) = completion_reply(h) else {
+        // Keep an error the listener is still being asked to retry.
+        if d.asks != Asking.Nothing && d.about != d.busy && d.error_of == d.about && d.error.len() > 0 { return }
         let title = if at is .Some(i) { a.library.books[i].title.clone() } else { "the book" }
-        a.player.done.error = said(h, "Could not mark $title ${if d.unplays { "unplayed" } else if d.finished { "finished" } else { "unfinished" }}.")
+        let message = "Could not mark $title ${if d.unplays { "unplayed" } else if d.finished { "finished" } else { "unfinished" }}."
+        a.player.done.error = if went_well(h) { message } else { said(h, message) }
         a.player.done.error_of = d.busy
         return
     }
@@ -150,7 +184,7 @@ fn App.draw_done(a: App, mut v: dom.View<Msg>) {
     if d.asks == Asking.Nothing { v.skip(); return }
     let .Some(i) = a.book_at(d.about) else { v.skip(); return }
     let title = a.library.books[i].title
-    let busy = d.busy == d.about
+    let busy = d.changing(d.about)
     let error = if d.error_of == d.about { d.error.clone() } else { "" }
     if d.asks == Asking.Unplay {
         question(mut v, "unplayed", icon_rotate_ccw(), "Listening progress", "Mark as unplayed?", "Cancel marking book unplayed", busy) { mut v =>

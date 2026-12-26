@@ -133,7 +133,7 @@ pub fn send_request(fd: std.os.Fd, req: Req) needs { std.sys.Net } fails { Lost 
     let spool = req.spool ?? ""
     put_u64(mut out, req.peer.len())
     put_u64(mut out, req.rx.len())
-    put_u64(mut out, (if req.asking { 1u64 } else { 0u64 }) | (if req.again { 2u64 } else { 0u64 }))
+    put_u64(mut out, (if req.asking { 1u64 } else { 0u64 }) | (if req.again { 2u64 } else { 0u64 }) | (if req.archive { 4u64 } else { 0u64 }))
     put_u64(mut out, req.body_len)
     put_u64(mut out, spool.len())
     out.push_bytes(req.rx)
@@ -301,6 +301,13 @@ pub shareable service Relay {
     /// Counts a request in, until its answer is there.
     fn begin();
     fn end();
+    /// Counted by the process sending the bytes, even across a handler restart.
+    fn begin_archive() -> bool;
+    fn end_archive();
+    /// Serialize admission with the last nonblocking send. Another loop can
+    /// receive the client's next range as soon as it has these bytes.
+    fn send_archive_tail(socket: std.os.Fd, bytes: std.bytes.Bytes, at: u64) -> u64 fails { std.sys.IoError };
+    fn send_archive_file_tail(socket: std.os.Fd, file: std.os.Fd, at: u64, left: u64) -> u64 fails { std.sys.IoError };
     /// Waits for the answer to `req`. `lost` says that a first try ended with the handler.
     fn handle(req: Req, lost: bool) -> Answer;
 }
@@ -310,12 +317,29 @@ pub shareable service Relay {
 /// that fails twice more with nothing else running is the culprit; once could be a crash of another
 /// cause. Only
 /// methods that are safe to repeat go again; anything else may already have happened.
-pub layer Relay.Live: Relay needs { VolumeSys, Links, Gone, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
+pub layer Relay.Live(most: u64): Relay needs { VolumeSys, Links, Gone, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
     let lane: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
     let running: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    let archives: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
 
     fn begin() { let _ = running.fetch_add(1, std.sync.Ordering.AcqRel) }
     fn end() { let _ = running.fetch_sub(1, std.sync.Ordering.AcqRel) }
+    fn begin_archive() -> bool { archives.with { mut n => if n >= most { false } else { n += 1; true } } }
+    fn end_archive() { archives.with { mut n => n -= 1 } }
+    fn send_archive_tail(socket: std.os.Fd, bytes: std.bytes.Bytes, at: u64) -> u64 fails { std.sys.IoError } {
+        archives.with { mut n =>
+            let sent = std.sys.Net.send_from(socket, bytes, at)?
+            if sent == bytes.len() - at { n -= 1 }
+            sent
+        }
+    }
+    fn send_archive_file_tail(socket: std.os.Fd, file: std.os.Fd, at: u64, left: u64) -> u64 fails { std.sys.IoError } {
+        archives.with { mut n =>
+            let sent = std.sys.Net.sendfile(socket, file, at, left)?
+            if sent == left { n -= 1 }
+            sent
+        }
+    }
     fn handle(req: Req, lost: bool) -> Answer {
         let out: Option<Answer> = .None
         let end = if lost { Tried.Lost } else { attempt(req, mut out) }
@@ -337,8 +361,6 @@ pub layer Relay.Live: Relay needs { VolumeSys, Links, Gone, std.sys.Net, std.sys
             }
         }
         match move out { .Some(found) => return move found, .None => () }
-        // Nobody else knows of its body any more.
-        if req.spool is .Some(path) { clear_away(folder_of(path) ?? "") }
         if end is .Absent { return error_answer(503, "The server is starting again. Try again in a moment.", req) }
         std.sys.Stdio.eprintln("operalibre: the request handler stopped during ${http.method_name(req.head.method)} ${req.shown_path()}")
         error_answer(500, "Internal server error.", req)
@@ -376,7 +398,7 @@ pub fn serve_link(fd: std.os.Fd, faults: Faults) needs { Handler, std.sys.Net, s
         // Refusing a body that was not read ends the connection.
         if asking { parsed.keep_alive = false }
         let size = if asking { take_u64(head, 24) } else { rx.len() - end }
-        let req = Req { rx: move rx, head: parsed, body_at: end, body_len: size, peer, asking, again, spool: if spool.len() > 0 { .Some(spool) } else { .None } }
+        let req = Req { rx: move rx, head: parsed, body_at: end, body_len: size, peer, asking, again, archive: take_u64(head, 16) & 4 == 4, spool: if spool.len() > 0 { .Some(spool) } else { .None } }
         faults.raise(req)
         let Answer { bytes, file, keep, go, body: rest, pieces } = move Handler.handle(req)
         let more = if rest is .Some(r) { r.len() } else { 0u64 }

@@ -13,6 +13,19 @@ test "settings are read like the server reads them" {
     assert port_from(.Some("65536"), .None) is .None
 }
 
+test "probes follow the configured family and stay on loopback" {
+    let local = std.sys.SocketAddr.localhost(4920)
+    assert probe_address(.None, .None, 4920) == local
+    assert probe_address(.Some("127.0.0.1"), .Some("::1"), 4920) == local
+    assert probe_address(.Some("192.0.2.5"), .None, 4920) == local
+    let v6 = probe_address(.None, .Some("::1"), 8123)
+    assert v6.port() == 8123
+    assert v6.ip() == std.sys.IpAddr.V6(std.sys.Ipv6Addr.LOCALHOST)
+    for host in ["::1", "0:0:0:0:0:0:0:1", "::", "2001:db8::2", " "] {
+        assert probe_address(.Some(host.clone()), .Some("::1"), 8123) == v6
+    }
+}
+
 test "only a clear answer counts as a commit" {
     assert commit_in("HTTP/1.1 204 No Content\r\n\r\n") == .Kept
     assert commit_in("HTTP/1.1 404 Not Found\r\n") == .Unsupported

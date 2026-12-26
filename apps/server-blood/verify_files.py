@@ -74,10 +74,21 @@ check("no such book, and HEAD", R.o == B.o, (R.o, B.o)); check("archives are gon
 def get(u, h={}, m="GET"): c = http.client.HTTPConnection("127.0.0.1", B.port, timeout=120); c.request(m, u, None, {"Authorization": f"Bearer {B.token}", **h}); x = c.getresponse(); d = x.read(); c.close(); return x.status, {k.lower(): v for k, v in x.getheaders()}, d
 for t in B.ids:
     u = f"/api/books/{B.ids[t]}/download"; st, h, whole = get(u); n = len(whole); cuts = sorted(c for c in ({0, 1, 29, 30, 60, n // 3, n // 2, n - 200, n - 23, n - 1} if n < 9_000_000 else {n // 2, n - 200}) if 0 <= c < n)
-    torn = [c for c in cuts for a, z in ((c, n - 1), (c, min(c + 700, n - 1)), (c, c)) if (lambda x: x[0] != 206 or x[2] != whole[a:z + 1] or x[1].get("content-range") != f"bytes {a}-{z}/{n}")(get(u, {"Range": f"bytes={a}-{z}"}))]
-    check(f"any part of {t}", st == 200 and bool(h.get("etag")) and not torn, torn)
+    # Each completed response must give the next connection its slot immediately.
+    # Some ranges end in a file and others in an in-memory ZIP header or directory.
+    torn = []
+    for c in cuts:
+        for a, z in ((c, n - 1), (c, min(c + 700, n - 1)), (c, c)):
+            status, headers, data = get(u, {"Range": f"bytes={a}-{z}"})
+            span = headers.get("content-range")
+            if status != 206 or data != whole[a:z + 1] or span != f"bytes {a}-{z}/{n}":
+                torn.append((a, z, status, len(data), span))
+    check(f"any part of {t}", st == 200 and bool(h.get("etag")) and not torn, (st, torn))
     same_tag, other = (get(u, {"Range": "bytes=5-9", "If-Range": x}) for x in (h["etag"], '"x"')); check(f"only the same archive of {t} goes on", same_tag[0] == 206 and other[0] == 200 and other[2] == whole, (same_tag[0], other[0]))
-    check(f"past the end of {t}", get(u, {"Range": f"bytes={n}-"})[0] == 416); x = get(u, m="HEAD"); check(f"length of {t} without the archive", x[0] == 200 and int(x[1]["content-length"]) == n, x[1])
+    past = get(u, {"Range": f"bytes={n}-"})[0]
+    check(f"past the end of {t}", past == 416, past)
+    x = get(u, m="HEAD")
+    check(f"length of {t} without the archive", x[0] == 200 and int(x[1]["content-length"]) == n, x[:2])
 t = "Old"; u = f"/api/books/{B.ids[t]}/download"; f = sorted(p for p in (B.lib / "Old").rglob("*") if p.is_file() and p.suffix in (".mp3", ".m4b", ".m4a"))[0]; keep = f.read_bytes(); old = get(u)[1]["etag"]
 f.write_bytes(keep[:-1] + bytes([keep[-1] ^ 1])); st, h, d = get(u); check("a changed file is read again", st == 200 and h["etag"] != old and zipfile.ZipFile(io.BytesIO(d)).testzip() is None, h); f.write_bytes(keep)
 
@@ -91,6 +102,32 @@ def until(f, n=10):
         time.sleep(.02)
     return False
 staged = lambda: list(B.lib.glob(".operalibre-upload-*"))
+# The configured slot belongs to the connection even when the handler has finished building the ZIP.
+slow = http.client.HTTPConnection("127.0.0.1", B.port, timeout=30)
+slow.request("GET", f"/api/books/{B.ids['big']}/download", headers={"Authorization": f"Bearer {B.owner}"})
+reply = slow.getresponse()
+try:
+    routes = [u, f"/api/books/{B.ids['Old']}/readalong.epub", f"/abs{u}", f"/abs/api/items/{B.ids['Old']}/download"]
+    busy = [get(path, m="HEAD")[0] for path in routes]
+    check("the archive limit covers the whole transfer including aliases", reply.status == 200 and busy == [429] * len(routes), (reply.status, busy))
+    check("a busy archive slot does not bypass access checks", get(u, {"Authorization": "Bearer wrong"})[0] == 401)
+finally:
+    reply.close(); slow.close()
+check("a disconnect releases the archive slot", until(lambda: get(u, m="HEAD")[0] == 200))
+for path in routes[2:]:
+    check(f"the player can download through {path}", get(path, m="HEAD")[0] == 200 and get(path)[0] == 200)
+
+# Admission and publication are two separate requests to the handler.
+temporary = B.ask("POST", "/api/auth/login", json.dumps({"username": "ann", "password": "correct horse battery"}), {"Content-Type": "application/json"})[2]["token"]
+payload = form(("bookName", None, b"Refused"), ("files", "a.mp3", A))
+k = raw(B, len(payload), "Expect: 100-continue\r\n", temporary)
+try:
+    admitted = k.recv(4096)
+    B.ask("POST", "/api/auth/logout", token=temporary)
+    k.sendall(payload); refused = k.recv(4096)
+    check("a completed upload refused after sign-out leaves no body", admitted.startswith(b"HTTP/1.1 100") and refused.startswith(b"HTTP/1.1 401") and until(lambda: not staged()) and not (B.lib / "Refused").exists(), (refused[:100], staged()))
+finally:
+    k.close()
 k = raw(B, 10**12, token="wrong"); a = k.recv(4096); check("a stranger is turned away before sending a byte", a.startswith(b"HTTP/1.1 401") and not staged(), a[:80]); k.close()
 k = raw(B, 10**12); a = k.recv(4096); check("so is a terabyte", a.startswith(b"HTTP/1.1 413") and not staged(), a[:80]); k.close()
 f = form(("bookName", None, b"Asked"), ("files", "a.mp3", A)); k = raw(B, len(f), "Expect: 100-continue\r\n"); a = k.recv(4096); check("the client is told to go on", a == b"HTTP/1.1 100 Continue\r\n\r\n", a); k.sendall(f + b"GET /api/health HTTP/1.1\r\nHost: a\r\n\r\n"); time.sleep(1); a = b""

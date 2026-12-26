@@ -18,8 +18,8 @@ pub shareable service Syncs {
     fn of(book: str) -> Option<JobStatus>;
     /// Whether anything is queued or running, so that the add-on may not change.
     fn busy() -> bool;
-    /// Adds syncs of these books and stores the queue. Books that have one are passed over. Answers how many were added.
-    fn add(books: Vec<str>, chapters: Vec<readalong.NamedChapter>, ids: Vec<str>) -> u64 fails { StoreError };
+    /// Answers how many were added and, for a single book already in the queue, the job we found.
+    fn add(books: Vec<str>, chapters: Vec<readalong.NamedChapter>, ids: Vec<str>) -> (u64, Option<JobStatus>) fails { StoreError };
     fn control(id: str, action: str) -> JobStatus fails { Refused, StoreError };
     fn remove(id: str) fails { Refused, StoreError };
     /// Jobs from before a restart or a pause that wait to be looked at.
@@ -38,7 +38,7 @@ pub shareable service Syncs {
     /// Forgets all but the newest result of each book. Only once schedules know them.
     fn tidy();
     /// Reads the stored queue at the start.
-    fn restore();
+    fn restore() fails { StoreError };
     fn began(pid: u32);
     fn ended(pid: u32);
     /// Ends every program a sync has running.
@@ -112,15 +112,29 @@ priv fn SyncState.control(mut s: SyncState, id: str, action: str) fails { Refuse
     } else if action == "up" || action == "down" || action == "pause" || action == "resume" { fail stop_with(409, "The sync has changed state. Refresh and try again.") } else { fail stop_with(400, "Unknown sync queue action.") }
 }
 
-priv fn read_queue(file: str) -> Vec<SyncRow> needs { std.sys.Fs, std.sys.Stdio } {
-    if !(std.sys.Fs.exists(file) ?? false) { return [] }
-    let jobs = try { std.json.decode<Vec<JobStatus>>(std.sys.Fs.read_text(file)?)? } catch { _ => {
-        let (kept, n) = ("$file.unreadable", 0u64)
-        while std.sys.Fs.exists(kept) ?? false { n += 1; kept = "$file.unreadable.$n" }
-        let _ = try std.sys.Fs.rename(file, kept)
-        std.sys.Stdio.eprintln("operalibre: the read-along queue could not be read; it was kept as $kept and starts empty")
-        return []
-    } }
+priv fn read_queue(file: str) -> Vec<SyncRow> needs { std.sys.Fs, std.sys.Stdio } fails { StoreError } {
+    // Only malformed data may be put aside. A storage error must not turn a real queue into an empty one.
+    let jobs = try { std.json.decode<Vec<JobStatus>>(std.sys.Fs.read_text(file)?)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound { return [] }
+            fail StoreError { message: "Could not read the sync queue at $file: ${kind.message()}" }
+        },
+        _ => {
+            let (kept, n) = ("$file.unreadable", 0u64)
+            loop {
+                match (try std.sys.Fs.lstat(kept)) {
+                    .Ok(_) => { n += 1; kept = "$file.unreadable.$n" },
+                    .Err(e) => {
+                        if e.kind is .NotFound { break }
+                        fail StoreError { message: "Could not check $kept: ${e.kind.message()}" }
+                    },
+                }
+            }
+            if (try std.sys.Fs.rename(file, kept)) is .Err(e) { fail StoreError { message: "Could not save the unreadable sync queue at $kept: ${e.kind.message()}" } }
+            std.sys.Stdio.eprintln("operalibre: the read-along queue could not be read; it was kept as $kept and starts empty")
+            return []
+        },
+    }
     let out: Vec<SyncRow> = []
     for old in jobs {
         if old.kind != SYNC_KIND { continue }
@@ -146,14 +160,17 @@ pub layer Syncs.Live(data: str): Syncs needs { Bell, VolumeSys, std.sys.Fs, std.
     fn look(id: str) -> Option<JobStatus> { state.with { s => if s.at(id) is .Some(i) { Option<JobStatus>.Some(s.rows[i].job.clone()) } else { Option<JobStatus>.None } } }
     fn of(book: str) -> Option<JobStatus> { state.with { s => for r in s.rows { if is_unfinished(r.job) && r.job.target_id == Option<str>.Some(book.clone()) { break Option<JobStatus>.Some(r.job.clone()) } } else { Option<JobStatus>.None } } }
     fn busy() -> bool { state.with { s => for r in s.rows { if r.job.status == "running" || (r.job.status == "queued" && r.fresh) { break true } } else { false } } }
-    fn add(books: Vec<str>, chapters: Vec<readalong.NamedChapter>, ids: Vec<str>) -> u64 fails { StoreError } {
+    fn add(books: Vec<str>, chapters: Vec<readalong.NamedChapter>, ids: Vec<str>) -> (u64, Option<JobStatus>) fails { StoreError } {
         defer Bell.ring()
         state.with { mut s =>
             let old = s.rows.clone()
             let n: u64 = 0
             for i in 0..books.len() {
-                let there = for r in s.rows { if is_unfinished(r.job) && r.job.target_id == Option<str>.Some(books[i].clone()) { break true } } else { false }
-                if there { continue }
+                let there = for r in s.rows { if is_unfinished(r.job) && r.job.target_id == Option<str>.Some(books[i].clone()) { break Option<JobStatus>.Some(r.job.clone()) } } else { Option<JobStatus>.None }
+                if there is .Some(_) {
+                    if books.len() == 1 { return (0u64, there) }
+                    continue
+                }
                 // Never the same moment twice, so the order is certain.
                 let now = std.num.max(unix_millis(), s.last + 1)
                 let place = std.num.max(s.after_all(), now + 1)
@@ -161,8 +178,8 @@ pub layer Syncs.Live(data: str): Syncs needs { Bell, VolumeSys, std.sys.Fs, std.
                 s.rows.push(SyncRow { fresh: true, job: JobStatus { queue_position: if books.len() == 1 { .Some(place) } else { .None }, pause_requested: false, id: ids[i].clone(), kind: SYNC_KIND, target_id: .Some(books[i].clone()), status: "queued", started_at: "$now", running_at: .None, finished_at: .None, exit_code: .None, output: "", error: .None, progress: .Some(doing(WAITING)), chapters: chapters.clone(), failed_chapters: [], cause: .None, heard_language: .None } })
                 n += 1
             }
-            s.store_or(queue_file(data), old)?
-            n
+            if n > 0 { s.store_or(queue_file(data), old)? }
+            (n, Option<JobStatus>.None)
         }
     }
     fn control(id: str, action: str) -> JobStatus fails { Refused, StoreError } {
@@ -233,7 +250,7 @@ pub layer Syncs.Live(data: str): Syncs needs { Bell, VolumeSys, std.sys.Fs, std.
         }
     }
     fn tidy() { state.with { mut s => { s.forget_old(); if (try s.store(queue_file(data))) is .Err(e) { std.sys.Stdio.eprintln("operalibre: ${e.message}") } } } }
-    fn restore() { let rows = read_queue(queue_file(data)); state.with { mut s => { s.rows = rows.clone(); for r in s.rows { s.last = std.num.max(s.last, r.job.asked_at()) } } }; Bell.ring() }
+    fn restore() fails { StoreError } { let rows = read_queue(queue_file(data))?; state.with { mut s => { s.rows = rows.clone(); for r in s.rows { s.last = std.num.max(s.last, r.job.asked_at()) } } }; Bell.ring() }
     fn began(pid: u32) { state.with { mut s => s.running.push(pid) } }
     fn ended(pid: u32) { state.with { mut s => s.running.retain { p => p != pid } } }
     fn stop() { let left = state.with { s => s.running.clone() }; for p in left { end_group(p) } }
@@ -259,8 +276,8 @@ pub fn ask_sync(id: str, chapters: Vec<readalong.NamedChapter>) -> str needs { S
     let _ = needs_runtime()?
     let _ = syncable(id)?
     let job = new_job_id()?
-    if Syncs.add([id.clone()], chapters, [job.clone()])? > 0 { return job }
-    let .Some(old) = Syncs.of(id) else { return job }
+    let (_, existing) = Syncs.add([id.clone()], chapters, [job.clone()])?
+    let .Some(old) = existing else { return job }
     let covered = old.chapters.len() == 0 || (chapters.len() > 0 && (for c in chapters { if !(for o in old.chapters { if o.index == c.index { break true } } else { false }) { break false } } else { true }))
     if !covered { fail stop_with(409, "This book already has chapters waiting to re-run. Let them finish, or remove them from the queue, first.") }
     old.id
@@ -270,7 +287,7 @@ pub fn ask_sync(id: str, chapters: Vec<readalong.NamedChapter>) -> str needs { S
 pub fn ask_syncs(ids: Vec<str>) -> u64 needs { Syncs, Addon, std.sys.Fs, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
     if ids.len() == 0 { return 0 }
     if sync_runtime() is .None { fail stop_with(400, "Follow-along sync generation is not enabled.") }
-    Syncs.add(ids, [], [new_job_id()? for _ in ids])?
+    Syncs.add(ids, [], [new_job_id()? for _ in ids])?.0
 }
 
 @derive(std.Json)

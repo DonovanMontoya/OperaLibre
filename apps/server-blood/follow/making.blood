@@ -117,7 +117,7 @@ pub layer Alone(stopping: std.sync.Atomic<bool>): operalibre.Syncs needs { opera
     fn look(_id: str) -> Option<operalibre.JobStatus> { .None }
     fn of(_book: str) -> Option<operalibre.JobStatus> { .None }
     fn busy() -> bool { false }
-    fn add(_books: Vec<str>, _chapters: Vec<readalong.NamedChapter>, _ids: Vec<str>) -> u64 { 0 }
+    fn add(_books: Vec<str>, _chapters: Vec<readalong.NamedChapter>, _ids: Vec<str>) -> (u64, Option<operalibre.JobStatus>) { (0u64, .None) }
     fn control(id: str, _action: str) -> operalibre.JobStatus fails { operalibre.Refused, operalibre.StoreError } { fail operalibre.StoreError { message: id.clone() } }
     fn remove(_id: str) {}
     fn unseen() -> Vec<operalibre.JobStatus> { [] }

@@ -88,6 +88,52 @@ pub fn Identities.new() -> Identities {
     Identities { version: FORMAT, books: [], fingerprint_cache: Map.new(), scan_counter: 0, manifests: Map.new(), pending_shrink: Map.new() }
 }
 
+@derive(Copy, std.Json)
+priv struct IdentityVersion { @std.Json(default: true) version: u64 }
+
+@derive(std.Json)
+priv struct OldTrack {
+    @std.Json(rename_all: "camelCase") fingerprint: str
+    track_id: str
+    @std.Json(default: true) paths: Vec<str>
+}
+
+@derive(std.Json)
+priv struct OldBook {
+    @std.Json(rename_all: "camelCase") fingerprint: str
+    book_id: str
+    @std.Json(default: true) paths: Vec<str>
+    @std.Json(default: true) tracks: Vec<OldTrack>
+}
+
+@derive(std.Json)
+priv struct OldIndex {
+    @std.Json(rename_all: "camelCase", default: true) books: Vec<OldBook>
+    @std.Json(default: true) fingerprint_cache: Map<str, CachedPrint>
+}
+
+/// The first index used plain paths and one flat cache. Only books still in that cache belong
+/// to the last scan's count: the index also remembers books that went away long ago.
+pub fn read_identities(raw: str) -> (Identities, bool) fails { std.json.Bad } {
+    if std.json.decode<IdentityVersion>(raw)?.version != 0 { return (std.json.decode<Identities>(raw)?, false) }
+    let old = std.json.decode<OldIndex>(raw)?
+    let ids = Identities.new()
+    let present: Vec<str> = []
+    for b in old.books {
+        let tracks: Vec<TrackIdentity> = []
+        let seen = false
+        for t in b.tracks {
+            for p in t.paths { if old.fingerprint_cache.contains(p) { seen = true } }
+            tracks.push(TrackIdentity { fingerprint: t.fingerprint.clone(), track_id: t.track_id.clone(), paths: [place(p) for p in t.paths] })
+        }
+        if seen { present.push(b.fingerprint.clone()) }
+        ids.books.push(BookIdentity { fingerprint: b.fingerprint.clone(), fingerprint_history: [], book_id: b.book_id.clone(), paths: [place(p) for p in b.paths], tracks, last_seen_scan: 0, track_count: 0, duration_seconds: .None, added_at: 0 })
+    }
+    if present.len() > 0 { ids.manifests.insert(ROOT.clone(), Manifest { book_fingerprints: present, scan: 0 }) }
+    ids.fingerprint_cache.insert(ROOT.clone(), old.fingerprint_cache)
+    (ids, true)
+}
+
 /// What has to be remembered about the books, as text. The rest only counts scans or can be found out again.
 pub fn what_is_known(books: Vec<BookIdentity>) -> str {
     let all = books.clone()

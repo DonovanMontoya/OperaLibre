@@ -35,14 +35,17 @@ priv fn Described.json(d: Described) -> std.json.Value {
     o.finish()
 }
 
-/// Which server a package holds, by the UPDATE.json in it: "blood", or "" for the Rust server. One that cannot be read
-/// could not be installed either.
-priv fn engine_in(file: str, root: str, format: str) -> str needs { std.sys.Process } {
-    let read = if format == "zip" { try run_text("unzip", ["-p", file.clone(), "$root/UPDATE.json"]) } else { try run_text("tar", ["-xzOf", file.clone(), "$root/UPDATE.json"]) }
-    let .Ok(text) = read else { return "" }
-    let v: Option<std.json.Value> = try json_in(text, file)
-    let .Some(update) = v else { return "" }
-    if member(update, "engine") is .Some(e) { e.as_str() ?? "?" } else { "" }
+/// Whether the UPDATE.json in a package says what its name does. Older ones of the Rust server name no engine. One that
+/// cannot be read holds neither server.
+priv fn holds(engine: str, file: str, root: str, format: str, version: str, platform: str) -> bool needs { std.sys.Process } fails { Wrong } {
+    let entry = "$root/UPDATE.json"
+    let (program, how) = if format == "zip" { ("unzip", "-p") } else { ("tar", "-xzOf") }
+    let update = try {
+        let text = std.text.from_utf8(run_bytes(program, [how, file.clone(), entry.clone()])?)?
+        json_in(if text.starts_with("\u{FEFF}") { text[3..].clone() } else { text }, entry)?
+    } catch { _ => fail wrong("Could not read $entry from $root.$format.") }
+    let said = if member(update, "engine") is .Some(e) { e.as_str() ?? "" } else { "rust" }
+    whole(update, "schemaVersion") == Option<u64>.Some(1) && says(update, "version", version) && says(update, "platform", platform) && said == engine
 }
 
 /// Everything in the folder that an installation can fetch.
@@ -59,7 +62,7 @@ priv fn packages_in(folder: str, version: str, base: str) -> Vec<Described> need
         let .Some((component, platform, format)) = found else { continue }
         let file = "$folder/$name"
         let root = name[..name.len() - format.len() - 1].clone()
-        if component != "frontend" && engine_in(file, root, format) != (if component == "server-blood" { "blood" } else { "" }) { fail wrong("$name does not hold the server its name says, so it cannot be listed as $component.") }
+        if component != "frontend" && !holds(if component == "server-blood" { "blood" } else { "rust" }, file, root, format, version, platform)? { fail wrong("$name does not hold the server its name says, so it cannot be listed as $component.") }
         let .Some(size) = size_of(file) else { fail wrong("$file is not a file.") }
         out.push(Described { component, platform, version: version.clone(), url: "$base${as_part(name)}", sha256: sum_of(file)?, size, format, root, protocol: .None })
     }

@@ -52,6 +52,8 @@ pub struct Req {
     pub asking: bool = false
     /// Whether the handler ended during an earlier try, which may have done all of it or a part.
     pub again: bool = false
+    /// A download slot reserved by the connection until the last byte is sent.
+    pub archive: bool = false
     /// The file a large body was put in.
     pub spool: Option<str> = .None
 }
@@ -95,8 +97,12 @@ priv linear struct Spool { fd: std.os.Fd, path: str, left: u64 }
 priv fn Spool.discard(move s: Spool) needs { VolumeSys, std.sys.Fs } {
     let Spool { fd, path, .. } = move s
     std.sys.close_quiet(move fd)
+    discard_body(path)
+}
+
+priv fn discard_body(path: str) needs { VolumeSys, std.sys.Fs } {
     let dir = folder_of(path) ?? ""
-    if dir.contains("/$UPLOAD_PREFIX") { clear_away(dir) }
+    if library.file_name(path) == BODY_NAME && library.file_name(dir).starts_with(UPLOAD_PREFIX) { clear_away(dir) }
 }
 
 /// Work that may wait, for a worker: a request no stream was free for or whose first try was lost, or an
@@ -134,6 +140,9 @@ priv linear struct Conn {
     /// Set while a large body is being asked about, then while it arrives.
     asking: bool
     spool: Option<Spool>
+    /// After closing the file we still own the directory until the handler answers.
+    received: Option<str>
+    archive: bool
     /// Nothing more is answered; what the client still sends is dropped so that it reads the refusal.
     lingering: bool
     /// When an idle or incomplete request is given up; 0 for never.
@@ -155,8 +164,10 @@ pub fn Answer.close(move a: Answer) needs { std.sys.Fs } {
     match move file { .Some(f) => FileBody.close(move f), .None => () }
 }
 
-priv fn Conn.close(move c: Conn) needs { VolumeSys, std.sys.Fs, std.sys.Net } {
-    let Conn { fd, file, spool, link, held, .. } = move c
+priv fn Conn.close(move c: Conn) needs { VolumeSys, Relay, std.sys.Fs, std.sys.Net } {
+    let Conn { fd, file, spool, link, held, received, archive, .. } = move c
+    if archive { Relay.end_archive() }
+    if received is .Some(path) { discard_body(path) }
     match move held { .Some(f) => FileBody.close(move f), .None => () }
     match move link { .Some(l) => Link.close(move l), .None => () }
     match move spool { .Some(s) => Spool.discard(move s), .None => () }
@@ -208,7 +219,7 @@ priv fn fill(mut c: Conn) -> Step needs { std.sys.Net } {
 }
 
 /// Finds one whole request at the front of `rx`.
-priv fn next_request(mut c: Conn) -> Option<Req> {
+priv fn next_request(mut c: Conn) -> Option<Req> needs { Relay } {
     let end = head_end(c.rx)
     if end == 0 {
         if c.rx.len() >= MAX_HEAD { refuse(mut c, 431, "Request headers are too large") }
@@ -225,7 +236,8 @@ priv fn next_request(mut c: Conn) -> Option<Req> {
         return .None
     }
     let from = head.target.off.to_u64()
-    let bulk = is_bulk(head.method, std.text.from_utf8_lossy(c.rx.view_of()[from..from + head.path_len.to_u64()])) && head.content_length > 0
+    let path = std.text.from_utf8_lossy(c.rx.view_of()[from..from + head.path_len.to_u64()])
+    let bulk = is_bulk(head.method, path) && head.content_length > 0
     if bulk && !c.asking {
         let first = std.bytes.Bytes.with_capacity(end)
         first.push_bytes(c.rx.view_of()[..end])
@@ -251,7 +263,12 @@ priv fn next_request(mut c: Conn) -> Option<Req> {
     rx.push_bytes(c.rx.view_of()[..total])
     c.used = total
     c.invited = false
-    .Some(Req { rx: move rx, head, body_at: end, body_len: head.content_length, peer: c.peer.clone() })
+    // The handler still checks authorization and book access before it reports a busy download slot.
+    if (head.method == http.Method.Get || head.method == http.Method.Head) && (path.ends_with("/download") || path.ends_with("/readalong.epub")) {
+        let book = shelf_book_path(path) ?? path
+        if book.starts_with("/api/books/") && book.split("/").len() == 5 { c.archive = Relay.begin_archive() }
+    }
+    .Some(Req { rx: move rx, head, body_at: end, body_len: head.content_length, peer: c.peer.clone(), archive: c.archive })
 }
 
 /// Uploads too large for memory. They are asked about first, so nobody can fill the disk unasked.
@@ -287,14 +304,25 @@ priv fn spooled(mut c: Conn, path: str) -> Option<Req> {
 }
 
 /// Sends until the socket is full, the turn is spent or the answer is out.
-priv fn flush(mut c: Conn) -> Step needs { std.sys.Fs, std.sys.Net } {
+priv fn flush(mut c: Conn) -> Step needs { Relay, std.sys.Fs, std.sys.Net } {
     let turn: u64 = 0
+    // A whole ZIP ends in its directory, but a range may end in file data.
+    // Keep all earlier writes out of the admission lock.
+    let last = c.archive && c.begun == c.pieces.len()
     try {
-        while c.tx_at < c.tx.len() { c.tx_at += std.sys.Net.send_from(c.fd, c.tx, c.tx_at)? }
+        while c.tx_at < c.tx.len() {
+            if last && c.file is .None {
+                c.tx_at += Relay.send_archive_tail(c.fd, c.tx, c.tx_at)?
+                if c.tx_at == c.tx.len() { c.archive = false }
+            } else { c.tx_at += std.sys.Net.send_from(c.fd, c.tx, c.tx_at)? }
+        }
         if c.file is .Some(f) {
             while f.at + turn < f.end {
                 if turn >= TURN_BYTES { break }
-                let sent = std.sys.Net.sendfile(c.fd, f.fd, f.at + turn, std.num.min(f.end - f.at - turn, SEND_CHUNK))?
+                let left = f.end - f.at - turn
+                let tail = last && left <= SEND_CHUNK
+                let sent = if tail { Relay.send_archive_file_tail(c.fd, f.fd, f.at + turn, left)? } else { std.sys.Net.sendfile(c.fd, f.fd, f.at + turn, std.num.min(left, SEND_CHUNK))? }
+                if tail && sent == left { c.archive = false }
                 // The file shrank, so the promised length cannot be met.
                 if sent == 0 { return .Close }
                 turn += sent
@@ -342,7 +370,7 @@ priv fn advance(mut c: Conn, sent: u64) needs { std.sys.Fs } {
 }
 
 /// Moves a connection as far as it can go. `Work` leaves one request in `out`.
-priv fn drive(mut c: Conn, mut out: Option<Req>, now: u64) -> Step needs { VolumeSys, std.sys.Fs, std.sys.Net } {
+priv fn drive(mut c: Conn, mut out: Option<Req>, now: u64) -> Step needs { VolumeSys, Relay, std.sys.Fs, std.sys.Net } {
     loop {
         if c.sending {
             let before = c.tx_at
@@ -357,6 +385,7 @@ priv fn drive(mut c: Conn, mut out: Option<Req>, now: u64) -> Step needs { Volum
             if c.tx.len() > KEEP_BUFFER { c.tx = std.bytes.Bytes.new() } else { c.tx.clear() }
             c.tx_at = 0
             c.sending = false
+            if c.archive { Relay.end_archive(); c.archive = false }
             if c.lingering {
                 if (try std.sys.Net.shutdown_write(c.fd)).is_err() { return .Close }
                 c.rx.clear()
@@ -384,6 +413,7 @@ priv fn drive(mut c: Conn, mut out: Option<Req>, now: u64) -> Step needs { Volum
                     let step = pump(mut c, mut s, now)
                     if step is .Work {
                         out = spooled(mut c, s.path)
+                        c.received = .Some(s.path.clone())
                         let Spool { fd, .. } = move s
                         std.sys.close_quiet(move fd)
                         if out is .None { return .Close }
@@ -447,7 +477,7 @@ priv fn is_page(req: Req) -> bool {
 }
 
 /// Seats a connection in an empty slot.
-priv fn Loop.put(mut l: Loop, slot: u64, move c: Conn) needs { VolumeSys, std.sys.Fs, std.sys.Net } {
+priv fn Loop.put(mut l: Loop, slot: u64, move c: Conn) needs { VolumeSys, Relay, std.sys.Fs, std.sys.Net } {
     match move std.mem.replace(mut l.conns[slot], .Some(move c)) { .Some(old) => Conn.close(move old), .None => () }
 }
 
@@ -584,6 +614,8 @@ priv fn hear(mut l: Loop, jobs: std.sync.Channel<Job>, slot: u64) needs { Volume
 priv fn start_sending(mut l: Loop, jobs: std.sync.Channel<Job>, slot: u64, move c: Conn, keep: bool) needs { VolumeSys, Relay, Links, Gone, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let fd = std.os.Fd.borrow(c.fd).raw_fd()
     c.keep = keep
+    // The handler can refuse the completed request before it ever reaches the upload route.
+    if c.received is .Some(path) { discard_body(path); c.received = .None }
     if c.asking {
         c.keep = false
         c.lingering = true
@@ -654,7 +686,7 @@ priv fn accept_all(mut l: Loop, jobs: std.sync.Channel<Job>, listener: std.os.Fd
         Loop.put(mut l, slot, Conn {
             peer,
             fd: move fd, rx: std.bytes.Bytes.new(), used: 0, tx: std.bytes.Bytes.new(), tx_at: 0, file: .None, pieces: [], begun: 0, held: .None,
-            keep: true, busy: false, link: .None, asked: .None, reply: std.bytes.Bytes.new(), coming: 0, page: false, sending: false, invited: false, asking: false, spool: .None, lingering: false, deadline: now + HEAD_TIMEOUT_NS, since: now,
+            keep: true, busy: false, link: .None, asked: .None, reply: std.bytes.Bytes.new(), coming: 0, page: false, sending: false, invited: false, asking: false, spool: .None, received: .None, archive: false, lingering: false, deadline: now + HEAD_TIMEOUT_NS, since: now,
         })
         turn(mut l, jobs, slot)
     }
@@ -730,7 +762,7 @@ priv fn start_spool(mut c: Conn, path: str, now: u64) needs { VolumeSys, std.sys
             }
             Spool.discard(move s)
         },
-        .Err(_) => (),
+        .Err(_) => discard_body(path),
     }
     refuse(mut c, 500, "Internal server error.")
 }
@@ -771,14 +803,14 @@ priv fn deliver(mut l: Loop, jobs: std.sync.Channel<Job>, move d: Done) needs { 
 }
 
 /// Closes connections that never finished a request or sat idle too long.
-priv fn sweep(mut l: Loop, now: u64) needs { VolumeSys, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+priv fn sweep(mut l: Loop, now: u64) needs { VolumeSys, Relay, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     for slot in 0..l.conns.len() {
         let expired = if l.conns[slot] is .Some(c) { (!c.sending || c.tx.len() > HEAVY) && c.deadline != 0 && c.deadline < now } else { false }
         if expired { Loop.drop(mut l, slot) }
     }
 }
 
-priv fn Loop.drop(mut l: Loop, slot: u64) needs { VolumeSys, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+priv fn Loop.drop(mut l: Loop, slot: u64) needs { VolumeSys, Relay, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     match move std.mem.replace(mut l.conns[slot], .None) {
         .Some(c) => {
             let _ = try std.sys.Poll.deregister(mut l.poll, std.os.Fd.borrow(c.fd).raw_fd())
@@ -790,7 +822,7 @@ priv fn Loop.drop(mut l: Loop, slot: u64) needs { VolumeSys, std.sys.Fs, std.sys
 }
 
 /// Closes the connection that has waited longest for a request, for a new one to take its place. False if none waits.
-priv fn Loop.make_room(mut l: Loop) -> bool needs { VolumeSys, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn Loop.make_room(mut l: Loop) -> bool needs { VolumeSys, Relay, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     // One that only just came gets a moment to ask, or those coming would push each other out.
     let (oldest, since) = (l.conns.len(), std.num.max(now_ns(), GRACE_NS) - GRACE_NS)
     for slot in 0..l.conns.len() {
@@ -849,7 +881,7 @@ priv fn close_done(move done: std.sync.Channel<Done>) needs { std.sys.Fs } {
     std.sync.Channel.close_drain(move done) { move d => Done.close(move d) }
 }
 
-priv fn Loop.close(move l: Loop) needs { VolumeSys, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+priv fn Loop.close(move l: Loop) needs { VolumeSys, Relay, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     let Loop { poll, conns, .. } = move l
     let _ = try std.sys.Poll.close(mut poll)
     Vec.drain_with(move conns) { move slot => match move slot { .Some(c) => Conn.close(move c), .None => () } }

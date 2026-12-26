@@ -1,7 +1,7 @@
 """Attacks that once worked on this server, found by a second reader on 2026-12-24, and what lies near them. Where the Rust
 server refuses the same, both have to; where it does not, only this one is asked.
 Usage: python3 verify_safety.py RUST_SERVER BLOOD_SERVER SCRATCH_DIR"""
-import atexit, http.client, io, itertools, json, os, pathlib, re, shutil, socket, stat, subprocess, sys, threading, time, zipfile
+import atexit, contextlib, http.client, io, itertools, json, os, pathlib, re, select, shutil, socket, stat, subprocess, sys, threading, time, zipfile
 rust, blood, work = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3]).resolve(); work.mkdir(parents=True); good = bad = 0; PW = "correct horse battery"; WINDOWS = os.environ.get("BLOOD_ON") == "windows"
 def check(n, ok, note=""):
     global good, bad; good += bool(ok); bad += not ok; print("ok  " if ok else "FAIL", n, "" if ok else str(note)[:900], flush=True)
@@ -105,14 +105,48 @@ for s in S:
         tries += len(got); outlived += any(t and s.ask("GET", "/api/auth/me", None, t)[0] == 200 for _, t in got)
     check(f"{s.kind}: no session outlives a reset ({tries} sign-ins during 25 resets)", outlived == 0, outlived)
 # Many guesses at once cost memory and time for everyone.
-def guess():
-    c = http.client.HTTPConnection("127.0.0.1", B.port, timeout=60); c.connect(); h = {"Content-Type": "application/json", **address()}; ready.wait(); c.request("POST", "/api/auth/login", json.dumps({"username": "ann", "password": "wrong wrong wrong"}), h); r = c.getresponse(); out.append("busy" if b"workers are busy" in r.read() and r.status == 429 else r.status); c.close()
-took = 0
-for rounds in range(1, 6):
-    out = []; ready = threading.Barrier(61); T = [threading.Thread(target=guess) for _ in range(60)]; [t.start() for t in T]; ready.wait(); time.sleep(.02); t1 = time.time(); st = B.ask("GET", "/api/health")[0]; took = max(took, time.time() - t1); [t.join() for t in T]
-    # A slow computer sends them so far apart that none has to wait. Then there is nothing to refuse, and it tries again.
-    if set(out) != {401} or st != 200: break
-check(f"60 guesses at once: {out.count(401)} checked, {out.count('busy')} refused, another request took {took * 1000:.0f} ms (round {rounds})", set(out) == {401, "busy"} and out.count("busy") >= (5 if sys.platform == "linux" else 1) and st == 200 and took < 1, (out, took)); check("and the right password works after them", B.ask("POST", "/api/auth/login", C, "", address())[0] == 200)
+def guesses(port, count=60, timeout=30):
+    deadline = time.monotonic() + timeout
+    def remaining():
+        left = deadline - time.monotonic()
+        if left <= 0: raise TimeoutError("concurrent sign-ins did not finish")
+        return left
+
+    body = json.dumps({"username": "ann", "password": "wrong wrong wrong"}).encode()
+    with contextlib.ExitStack() as stack:
+        def connection():
+            return stack.enter_context(contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=remaining())))
+        # Leave each request one byte short so they can all start together without a thread barrier.
+        clients = []
+        for _ in range(count):
+            c = connection()
+            c.request("POST", "/api/auth/login", body[:-1], {"Content-Type": "application/json", "Content-Length": str(len(body)), **address()})
+            clients.append(c)
+        for c in clients:
+            c.sock.settimeout(remaining())
+            c.send(body[-1:])
+        if not select.select([c.sock for c in clients], [], [], remaining())[0]:
+            raise TimeoutError("no sign-in answered")
+        start = time.monotonic()
+        health = connection()
+        health.request("GET", "/api/health")
+        with health.getresponse() as response:
+            status = response.status
+            response.read()
+        took = time.monotonic() - start
+        out = []
+        for c in clients:
+            c.sock.settimeout(remaining())
+            with c.getresponse() as response:
+                out.append((response.status, json.loads(response.read()).get("message")))
+    # A refusal must come from the password queue, not from hitting one address's throttle.
+    codes = [code for code, _ in out]
+    busy = all(message == "Password workers are busy. Try again shortly." for code, message in out if code == 429)
+    check(f"{count} guesses at once: {codes.count(401)} checked, {codes.count(429)} refused, another request took {took * 1000:.0f} ms",
+          set(codes) == {401, 429} and busy and codes.count(429) >= (5 if sys.platform == "linux" else 1) and status == 200 and took < 1, (set(out), status, took))
+
+guesses(B.port)
+check("and the right password works after them", B.ask("POST", "/api/auth/login", C, "", address())[0] == 200)
 
 # What is not part of the web app, and what a log must not hold.
 W = Server("blood", "web", web=page)

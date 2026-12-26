@@ -523,7 +523,9 @@ priv fn open_book(g: GrantAsk) needs { Libation, Catalogue, Store, std.sys.Fs, s
 }
 
 /// Opens finished downloads to their readers.
-pub fn keep_granting() needs { Bell, Rest, Libation, Jobs, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+pub fn keep_granting() needs { Bell, Rest, Libation, Jobs, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    // The jobs list can evict an old result while the disk is unavailable. Keep the outcome with each retry.
+    let retries: Map<str, (u64, bool)> = Map.new()
     while !std.tasks.scope_cancelled() {
         let heard = Bell.rings()
         for g in Libation.grants() {
@@ -545,11 +547,21 @@ pub fn keep_granting() needs { Bell, Rest, Libation, Jobs, Catalogue, Store, std
         for w in Libation.watches() {
             if !(for j in w.jobs { if !is_over(j) { break false } } else { true }) { continue }
             let last = w.jobs[w.jobs.len() - 1].clone()
-            let good = (Jobs.look(last) ?? ("failed", Option<str>.None)).0 == "completed"
-            let _ = if w.what == "pending" { try end_pending(w.id) } else if w.what == "bulk" { try change_doc<LibRecord, ()>("libation-refreshes") { mut d => if d.bulk_download_job_id == Option<str>.Some(last.clone()) { d.bulk_download_pending = false; d.bulk_download_job_id = .None } } } else { try end_request(w.id, last, good) }
+            let key = "${w.what}:${w.id}:$last"
+            let retry = retries.get_cloned(key)
+            if retry is .Some(r) { if std.sys.Clock.now() < r.0 { continue } }
+            let good = if retry is .Some(r) { r.1 } else { (Jobs.look(last) ?? ("failed", Option<str>.None)).0 == "completed" }
+            let saved = if w.what == "pending" { try end_pending(w.id) } else if w.what == "bulk" { try change_doc<LibRecord, ()>("libation-refreshes") { mut d => if d.bulk_download_job_id == Option<str>.Some(last.clone()) { d.bulk_download_pending = false; d.bulk_download_job_id = .None } } } else { try end_request(w.id, last, good) }
+            if saved is .Err(e) {
+                if retry is .None { std.sys.Stdio.eprintln("operalibre: retrying an Audible download record: ${e.message}") }
+                retries.insert(key, (std.sys.Clock.now() + 1000000000, good))
+                continue
+            }
+            let _ = retries.remove(key)
             Libation.end_watch(w)
         }
-        Bell.wait(heard)
+        // Nothing rings when the disk has room again.
+        if retries.len() > 0 { Bell.wait_for(heard, 1) } else { Bell.wait(heard) }
     }
 }
 
@@ -601,15 +613,18 @@ pub fn keep_refreshing() needs { Bell, Rest, Libation, Jobs, Catalogue, Store, s
 
 priv fn job_answer(id: str, req: Req) -> Answer { json_answer(200, "{\"jobId\":${std.json.encode(id)}}", req) }
 
-pub fn start_all() -> str needs { Libation, Jobs, Store, std.sys.Random } fails { Refused, StoreError } {
+pub fn start_all() -> str needs { Libation, Jobs, Store, std.sys.Clock, std.sys.Random } fails { Refused, StoreError } {
     if Libation.settings().cli is .None { fail stop_with(400, NO_LIBATION) }
+    // Only this route and restart recovery can enqueue a bulk download. Serialize both while recording
+    // the intent, so a failed write never publishes a runnable job and two callers share the same id.
+    if !hold("start-bulk", 10) { fail stop_with(503, "An Audible download is being queued. Try again shortly.") }
+    defer Libation.give("start-bulk")
+    if Jobs.active(LIB_ALL) is .Some(job) { return job }
     let id = try { new_job_id()? } catch { _ => fail StoreError { message: "no randomness" } }
-    let job = Jobs.add(LIB_ALL, .None, "", id)
-    if job == id {
-        change_doc<LibRecord, ()>("libation-refreshes") { mut d => { d.bulk_download_pending = true; d.bulk_download_job_id = .Some(id.clone()) } }?
-        Libation.add_watch(Watch { what: "bulk", id: "", jobs: [id.clone()] })
-    }
-    job
+    change_doc<LibRecord, ()>("libation-refreshes") { mut d => { d.bulk_download_pending = true; d.bulk_download_job_id = .Some(id.clone()) } }?
+    let _ = Jobs.add(LIB_ALL, .None, "", id)
+    Libation.add_watch(Watch { what: "bulk", id: "", jobs: [id.clone()] })
+    id
 }
 
 /// A refresh someone asked for. Readers get a few an hour; joining one under way is free.

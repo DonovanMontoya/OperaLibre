@@ -143,8 +143,9 @@ def own_tests():
     for f in (HERE / "standin").glob("*.mjs"):
         if f.name != "fake.mjs": shutil.copyfile(f, home / {"patch.mjs": "script/file-picker/patch.mjs", "run.mjs": "script/performance/run.mjs"}.get(f.name, f"script/{f.name}"))
     env = {**clean, "BLOOD_TOOLS": TOOLS, "BLOOD_PROBE": PROBE, "BLOOD_ROOT": str(home), "BLOOD_WORK": str((home / "work").mkdir() or home / "work")}
-    # What the original does when the last file cannot be put in place is tested below, in a folder that takes nothing.
-    skip = {"version": ["--test-skip-pattern", "failed iOS replacement"]}
+    # These two start a copy of version.mjs without what stands in for it. Both are done below: `version` compares whole
+    # runs, also in a folder that takes nothing, where the last file cannot be put in place.
+    skip = {"version": ["--test-skip-pattern", "failed iOS replacement", "--test-skip-pattern", "a server bump writes both"]}
     for name in ("resolve_release", "publish_release", "version", "stage_android_release", "release_signing", "package_release", "generate_release_notes", "file-picker/patch", "performance/run"):
         if ONLY and name not in ONLY and "own" not in ONLY: continue
         done = subprocess.run([NODE, "--test", "--test-reporter=tap", *skip.get(name, []), f"script/{name}.test.mjs"], cwd=home, env=env, capture_output=True, text=True)
@@ -400,8 +401,11 @@ def manifest(rng):
         for _ in range(rng.randrange(1, 7)):
             platform, end, sort = rng.choice(PLATFORMS + ["linux-x86"]), rng.choice(["tar.gz", "zip"]), rng.choice(["combined", "combined", "blood"])
             name = f"operalibre-{version}-{sort}-{platform}"
-            right = json.dumps({"schemaVersion": 1, "engine": "blood"}) if sort == "blood" else json.dumps({"schemaVersion": 1})
-            an_archive(here / "assets" / f"{name}.{end}", name, right if rng.random() < .93 else rng.choice([None, "{", '{"engine":"blood"}', '{"engine":"rust"}', "null"]))
+            right = {"schemaVersion": 1, "version": version, "platform": platform, **({"engine": "blood"} if sort == "blood" else rng.choice([{}, {}, {"engine": "rust"}]))}; other = json.dumps(right)
+            if rng.random() < .1:
+                wrong = [{**right, k: v} for k, v in [("schemaVersion", 2), ("schemaVersion", "1"), ("version", "9.9.9"), ("version", None), ("platform", "linux-riscv"), ("engine", None), ("engine", "blood"), ("engine", "rust"), ("engine", 1)]]
+                other = rng.choice([None, "", "{", "null", "[]", "1", "{}", "\ufeff" + other, other.encode()[:-1] + b',"x":"\xff"}', other.replace(": 1,", ": 1.0,"), *map(json.dumps, wrong)])
+            an_archive(here / "assets" / f"{name}.{end}", name, other)
         for n in rng.sample([f"operalibre-{version}-frontend.zip", "SHA256SUMS.txt", "operalibre-9.9.9-frontend.zip", f"operalibre-{version}-update-linux-x64.zip", "ü.zip", f"operalibre-{version}-combined-linux-x64.zip.sig"], rng.randrange(4)): put(here / "assets" / n, os.urandom(9))
         put(here / "notes.md", rng.choice([some_text(rng), some_text(rng, 400), longest + "ab", longest + "a", longest + "🎧", longest + "a🎧", longest[:-1] + "🎧é", "\ufeffBOM"]))
         policy = {"legacyAssets": True, "bridges": rng.choice([[], [{"component": "server", "below": "1.0.0", "manifest": "https://example.com/b.json"}], None])}
@@ -507,7 +511,7 @@ def apk(rng):
 
 # The versions in the source: version.mjs.
 
-VERSIONED = {"server": "apps/server/Cargo.toml", "serverLock": "apps/server/Cargo.lock", "launcher": "apps/launcher/Cargo.toml", "launcherLock": "apps/launcher/Cargo.lock", "android": "apps/web/android/app/build.gradle", "ios": "apps/web/ios/App/App.xcodeproj/project.pbxproj"}
+VERSIONED = {"server": "apps/server/Cargo.toml", "serverLock": "apps/server/Cargo.lock", "blood": "apps/server-blood/server/version.blood", "launcher": "apps/launcher/Cargo.toml", "launcherLock": "apps/launcher/Cargo.lock", "android": "apps/web/android/app/build.gradle", "ios": "apps/web/ios/App/App.xcodeproj/project.pbxproj"}
 
 
 @family
@@ -526,6 +530,7 @@ def version(rng):
             p = app.split("."); code = int(p[0]) * 1000000 + int(p[1]) * 10000 + int(p[2]) * 100 + (n if isinstance(n, int) else 0) if re.fullmatch(r"\d+\.\d+\.\d+", app) else 7
             other = lambda x: x if rng.random() < .96 else rng.choice(["0.4.17", "9.9.9", "3", 5])
             texts = {"server": f'[package]\nname = "operalibre-server"\nversion = "{other(s)}"\n\n[dependencies.foo]\nversion = "9.9.9"\n', "serverLock": f'[[package]]\nname = "a"\nversion = "1.0.0"\n\n[[package]]\nname = "operalibre-server"\nversion = "{other(s)}"\n',
+                     "blood": f'namespace operalibre\n/// What it is.\npub const VERSION: str = "{other(s)}"\npub const MARK: str = "operalibre-blood-server/{other(s)}{rng.choice([";"] * 30 + ["", ";;", " ;"])}"\n',
                      "launcher": f'[package]\nname = "operalibre-launcher"\nversion = "{other(s)}"\n', "launcherLock": f'[[package]]\nname = "operalibre-launcher"\nversion = "{other(s)}"\n',
                      "android": f'        versionCode {other(code)}\n        versionName "{other(app)}"\n', "ios": "".join(f"CURRENT_PROJECT_VERSION = {other(n)};\nMARKETING_VERSION = {other(app)};\n" for _ in "ab")}
             if rng.random() < .15: k = rng.choice(list(texts)); texts[k] = rng.choice([texts[k].replace("\n", "\r\n"), texts[k].replace(" = ", "=").replace("versionC", "versionX"), texts[k] * 2, "", texts[k] + "é\n"])

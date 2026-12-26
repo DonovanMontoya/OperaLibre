@@ -4,7 +4,7 @@ Usage: python3 verify_make.py RUST_SERVER BLOOD_SERVER SCRATCH_DIR BOOKS [PATCHE
 The last one is the Rust server with OpenAI's address taken from OPERALIBRE_TEST_OPENAI; without it cloud recognition is not tested."""
 import atexit, collections, contextlib, http.client, json, os, pathlib, random, re, shutil, signal, socket, subprocess, sys, time, zipfile
 import mutagen.id3 as id3
-from processes import kids
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import processes
 rust, blood, work = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3]).resolve(); work.mkdir(parents=True); N = int(sys.argv[4]) if len(sys.argv) > 4 else 36; good = bad = 0; PW = "correct horse battery"; here = pathlib.Path(__file__).resolve().parent
 def check(n, ok, note=""):
     global good, bad; good += bool(ok); bad += not ok; print("ok  " if ok else "FAIL", n, "" if ok else str(note)[:2500], flush=True)
@@ -30,7 +30,13 @@ def book(i, shape, sizes, **o):
         w = [[a, b, c] for a, b, c in narrate(s, wild) if c > b] or [["hm", 1.0, 1.5]]; length = max(c for _, _, c in w) + r.uniform(.5, 4)
         if shape == "tracks": t = f"{title}/{k + 1:02}.mp3"; speech[t] = [[a, round(b, 2), round(c, 2)] for a, b, c in w]; tracks.append((t, length, parts[k][0]))
         else: speech.setdefault(f"{title}/a.mp3", []).extend([a, round(at + b, 2), round(at + c, 2)] for a, b, c in w); marks.append((parts[k][0], at, at + length)); at += length
-    if shape != "tracks": tracks = [(f"{title}/a.mp3", at + r.choice([0, 0, 9]), title)]
+    if shape != "tracks":
+        t = f"{title}/a.mp3"
+        if "duration" in o:
+            length = o.pop("duration")
+            speech[t] = [[w, round(b * length / at, 2), round(e * length / at, 2)] for w, b, e in speech[t]]
+        else: length = at + r.choice([0, 0, 9])
+        tracks = [(t, length, title)]
     for t, length, name in tracks:
         p = lib / t; p.write_bytes(mp3(length)); g = id3.ID3(); g.add(id3.TALB(encoding=3, text=title)); g.add(id3.TIT2(encoding=3, text=name))
         if shape == "chapters": [g.add(id3.CHAP(element_id=f"c{q}", start_time=int(a * 1000), end_time=int(b * 1000), start_offset=2**32 - 1, end_offset=2**32 - 1, sub_frames=[id3.TIT2(encoding=3, text=n)])) for q, (n, a, b) in enumerate(marks)]
@@ -89,7 +95,14 @@ class Server:
             if want(j): return j
             time.sleep(.05)
         return s.jobs()
-    def calls(s): f = [p for p in (s.home / "called").glob("*") if p.suffix != ".part"]; x = sorted(p.read_text() for p in f); [p.unlink() for p in f]; return x
+    def calls(s):
+        folder = s.home / "called"
+        if not folder.exists(): return []
+        # Only consume the finished records written by fake_aligner.note.
+        files = [p for p in folder.iterdir() if re.fullmatch(r"\d+-[0-9a-f]{16}", p.name) and not p.is_symlink() and p.is_file()]
+        calls = sorted(p.read_text() for p in files)
+        for p in files: p.unlink()
+        return calls
     def stop(s):
         if s.p.poll() is None: s.p.terminate(); s.p.wait(20)
 def tidy(v):
@@ -178,12 +191,41 @@ same("pause it", "PATCH", job(slow[0]), {"action": "pause"}); [s.wait(lambda j: 
 kept = [json.loads((s.home / "data" / "sync-checkpoints" / (s.jobs()[slow[0]]["id"] + ".json")).read_text()) for s in servers]; check("finished tracks are kept", all(k["completed_scopes"] >= 1 for k in kept) and [sorted(k) for k in kept][0] == sorted(kept[1]), [k["completed_scopes"] for k in kept])
 same("schedule a book that waits", "PUT", lambda s: f"/api/sync-schedules/{s.ids[slow[0]]}", {"runAt": int(time.time() * 1000) + 99999})
 q = [json.loads((s.home / "data" / "sync-jobs.json").read_text()) for s in servers]; check("the stored queue has the same form", *(lambda f: (f(q[0]) == f(q[1]), (f(q[0]), f(q[1]))))(lambda x: sorted({k for j in x for k in j})))
+def using(path):
+    return {pid for spelling in {str(path), path.as_posix()} for pid in processes.running(spelling)}
+left = using(B.home / "data" / "sync-work")
+paused_id = B.jobs()[slow[0]]["id"]
+checkpoints = B.home / "data" / "sync-checkpoints"
+paused = checkpoints / f"{paused_id}.json"
+snapshot = paused.read_bytes()
 for s in servers: s.p.kill(); s.p.wait(); time.sleep(.3)
-left = subprocess.run(["ps", "-eo", "pid,args"], capture_output=True, text=True).stdout; left = [x for x in left.splitlines() if str(B.home) in x and "fake" in x]
+# Simulate interruption after creating a temporary file but before publishing it.
+# A file from a live writer, an unknown job and a lookalike must all survive.
+pending = checkpoints / f".{paused.name}.blood-tmp-{B.p.pid}-12345"
+spares = [checkpoints / f".{paused.name}.blood-tmp-{os.getpid()}-12345",
+          checkpoints / f".0000000000000000.json.blood-tmp-{B.p.pid}-12345",
+          checkpoints / f".{paused.name}.blood-tmp-{B.p.pid}-notes"]
+for path in [pending, *spares]: path.write_bytes(b"unfinished")
 for s in servers: s.start()
-time.sleep(1); print("      after a kill:", line(R), line(B)); check("no program outlives a killed server for long", not [x for x in subprocess.run(["ps", "-eo", "pid,args"], capture_output=True, text=True).stdout.splitlines() if str(B.home / "data" / "sync-work") in x and int(x.split()[0]) in [int(y.split()[0]) for y in left]], left)
+time.sleep(1); print("      after a kill:", line(R), line(B))
+check("only an interrupted checkpoint write is discarded", not pending.exists() and paused.read_bytes() == snapshot
+      and all(path.exists() and path.read_bytes() == b"unfinished" for path in spares))
+for path in spares: path.unlink(missing_ok=True)
+survivors = left & using(B.home / "data" / "sync-work")
+check("no program outlives a killed server for long", not survivors, survivors)
 same("resume it", "PATCH", job(slow[0]), {"action": "resume"}); j = [s.wait() for s in servers]; [s.calls() for s in servers]
-for t in slow: d = differs(state(R, t), state(B, t)); check(f"{t} is whole after pauses and a kill ({j[1][t]['status']})", not d and j[0][t]["status"] == j[1][t]["status"] == "completed", d[:4])
+for t in slow:
+    d = differs(state(R, t), state(B, t))
+    complete = j[0][t]["status"] == j[1][t]["status"] == "completed"
+    # The map alone can fill a CI log line. Keep the reason for a missing
+    # chapter ahead of the fragment diff, even when both jobs completed.
+    note = []
+    if d or not complete:
+        for name, jobs in zip(("Rust", "Blood"), j):
+            item = jobs[t]
+            errors = [line.strip()[:240] for line in (item.get("output") or "").splitlines() if "Could not align" in line]
+            note.append(f"{name} {item['status']}: {item.get('error') or errors[:3]}")
+    check(f"{t} is whole after pauses and a kill ({j[1][t]['status']})", not d and complete, "\n  ".join(note + d[:4]))
 left = lambda: [str(p.relative_to(B.home / "data")) for d in ("sync-checkpoints", "sync-work") for p in (B.home / "data" / d).rglob("*")]; end = time.time() + 5
 while left() and time.time() < end: time.sleep(.1)
 check("nothing is left lying about", not left(), left()[:5])
@@ -213,7 +255,9 @@ while time.time() - t0 < 60 and not all(planned(s)[easy[1]][0] in ("completed", 
 x = [planned(s) for s in servers]; check("one runs, and one that was missed says so", x[0] == x[1] and sorted(v[0] for v in x[1].values()) == ["completed", "missed"], x)
 for b in ({"enabled": True, "booksPerNight": 0, "localTime": "02:00", "timeZone": "Europe/Amsterdam"}, {"enabled": True, "localTime": "25:00", "timeZone": "UTC"}, {"enabled": True, "localTime": "2:5", "timeZone": "Mars/Base"}, {"enabled": True, "localTime": "02:30", "timeZone": "../UTC"}, {"enabled": True, "localTime": "2:5", "timeZone": "America/New_York"}, {"enabled": True, "booksPerNight": 3, "localTime": "23:59", "timeZone": "Asia/Kolkata", "x": 1}, {"enabled": False, "localTime": "zzz", "timeZone": "q"}, {"enabled": True, "booksPerNight": 1, "localTime": "02:30", "timeZone": "Europe/Amsterdam"}): same(f"sweep {b}", "PUT", "/api/sync-sweep", b); same("then", "GET", "/api/sync-sweep")
 for s in servers:
-    for t in easy[3:7]: [p.unlink() for p in (s.home / "data" / "sync").glob(s.ids[t] + "*")]
+    remove = {s.ids[t] + suffix for t in easy[3:7] for suffix in (".sync.json", ".report.json")}
+    for p in (s.home / "data" / "sync").iterdir():
+        if p.name in remove: p.unlink()
     s.ask("POST", "/api/library/rescan")
 def night(s, late):
     s.stop(); p = s.home / "data" / "sync-sweep.json"; d = json.loads(p.read_text()); d["nextRunAt"] = now() - late; p.write_text(json.dumps(d)); s.start(); t = time.time()
@@ -251,26 +295,34 @@ for name, k in (("with the add-on's recognizer", {}), ("a recognizer that leaves
     if k and set(k) & {"leaves", "dies", "refuses"}:  # Which request meets it depends on timing here.
         [s.calls() for s in servers]; x = [{t: j[i][t]["status"] for t in ts} for i in (0, 1)]; check(f"{name}: {collections.Counter(x[1].values())}", x[0] == x[1] or "dies" in k or "refuses" in k, x)
     else: compare(name, ts, j)
-x = [p for p in subprocess.run(["ps", "-eo", "pid,args"], capture_output=True, text=True).stdout.splitlines() if "app-blood/addons" in p and "snapshot" not in p and "verify_make" not in p]; check("no recognizer stays behind", not x, x[:3])
-B = B
+x = using(work / "app-blood" / "addons")
+check("no recognizer stays behind", not x, x)
 if len(sys.argv) > 5:
     import http.server, threading, email.parser, email.policy
     for s in servers: s.stop()
-    posts = {"rust": [], "blood": []}; came = {"rust": [], "blood": []}; mood = {"mode": "ok"}
+    # A single chapter spanning ten 225-second pieces. It cannot finish from either server's initial requests.
+    cancel = book(len(named), "plain", [550], duration=2250, wild=0)
+    posts = {"rust": [], "blood": []}; mood = {"mode": "ok"}
+    arrived, gates = threading.Condition(), {}
     class Voice(http.server.BaseHTTPRequestHandler):
         """OpenAI's transcription service as far as these servers use it."""
         def log_message(self, *a): pass
         def do_POST(self):
             who = self.path.split("/")[1]; body = self.rfile.read(int(self.headers["content-length"])); m = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(b"content-type: " + self.headers["content-type"].encode() + b"\r\n\r\n" + body)
             f = [(p.get_param("name", header="content-disposition"), p.get_filename(), p.get_payload(decode=True)) for p in m.iter_parts()]; t, a, d = f[-1][2].decode().split("\t"); a, d = round(float(a), 2), round(float(d), 2); fields = [(n, x, v.decode()) for n, x, v in f[:-1]] + [f[-1][:2]]
-            came[who].append(time.time()); posts[who].append(json.dumps([self.headers["authorization"], t, a, d, fields])); k = sum(json.loads(x)[1:4] == [t, a, d] for x in posts[who]); q = mood["mode"]
+            with arrived:
+                posts[who].append(json.dumps([self.headers["authorization"], t, a, d, fields]))
+                k = sum(json.loads(x)[1:4] == [t, a, d] for x in posts[who])
+                gate = gates.get(who)
+                arrived.notify_all()
+            if gate and not gate.wait(180): return self.send_error(504, "test did not release transcription")
+            q = mood["mode"]
             r = random.Random(f"{t}{a}{d}"); words = [{"word": w if r.random() > .02 else "blah", "start": round(s - a, 2), "end": round(e - a, 2)} for w, s, e in json.loads((work / "books" / (t.split("/")[0] + ".json")).read_text())["speech"].get(t, []) if a <= s < a + d]
             st, o = (200, {"text": "", "words": words}); 
             if q == "busy" and k == 1: st, o = r.choice([429, 500, 503]), {"error": {"message": "slow down"}}
             if q in ("401", "400", "429"): st, o = int(q), {"error": {"message": "No such thing"}} if q != "429" else {}
             if q == "odd": o = {"words": [{"word": 5}]}
             if q == "none": o = {}
-            if q == "slow": time.sleep(1)  # It has to be under way still when that is turned off.
             o = json.dumps(o).encode(); self.send_response(st); self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(o))); self.end_headers(); self.wfile.write(o)
     web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Voice); threading.Thread(target=web.serve_forever, daemon=True).start(); servers = []
     for k, e in (("rust", sys.argv[5]), ("blood", blood)): Server.cloud = f"http://127.0.0.1:{web.server_port}/{k}/"; s = Server(k + "-cloud", e); s.cloud = Server.cloud; servers.append(s)
@@ -280,11 +332,38 @@ if len(sys.argv) > 5:
     for q in ("ok", "busy", "401", "400", "429", "odd", "none"):
         mood["mode"] = q; [posts[k].clear() for k in posts]; ts = some if q == "ok" else some[:3]; j = go(ts); compare(f"OpenAI, {q}", ts, j); x, y = (collections.Counter(posts[k]) for k in ("rust", "blood"))
         if q in ("ok", "busy", "none"): check(f"OpenAI was asked the same, {sum(y.values())} times", x == y, (list((x - y).elements())[:3], list((y - x).elements())[:3]))
-    mood["mode"] = "slow"; off, over = [], []
-    for s in servers: s.ask("POST", gen(easy[5])(s)); s.wait(lambda j: "windows" in j[easy[5]]["output"]); off.append(s.ask("DELETE", C if isinstance(C, str) else C(s))[0]); over.append(time.time())  # one after the other: a server that waits for the other may be done by then
-    check(f"turning it off meanwhile {off}", off[0] == off[1] == 200, off); j = [s.wait() for s in servers]; x = [j[i][easy[5]]["status"] for i in (0, 1)]; late = [sum(t > over[i] + .3 for t in came[k]) for i, k in enumerate(("rust", "blood"))]
-    # A quick server may have sent all of a small book by then. What counts is that nothing goes out afterwards.
-    check(f"a sync stops sending ({x[0]} and {x[1]})", late == [0, 0] and all(v["status"] == "completed" or "turned off while" in v["error"] for v in (j[0][easy[5]], j[1][easy[5]])), (late, [j[i][easy[5]]["error"] for i in (0, 1)]))
+    def turn_off(s, who, batch_size):
+        posts[who].clear()
+        gates[who] = gate = threading.Event()
+        try:
+            ident = s.ask("POST", gen(cancel)(s))[1]["jobId"]
+            with arrived:
+                if not arrived.wait_for(lambda: len(posts[who]) >= batch_size, timeout=45):
+                    raise TimeoutError(f"{who} sent only {len(posts[who])} of {batch_size} initial requests")
+                first = list(posts[who])
+            current = s.jobs()[cancel]
+            off = s.ask("DELETE", C)[0]
+            check(f"{who} turns off cloud recognition during an active sync",
+                  current["id"] == ident and current["status"] == "running" and off == 200, (current, off))
+        finally:
+            gate.set()
+        final = s.wait(sec=120)[cancel]
+        pieces = [json.loads(post)[1:3] for post in first]
+        track = f"{cancel}/a.mp3"
+        disabled = "OpenAI transcription was turned off while this book was syncing."
+        check(f"{who} stops sending after the first {batch_size} requests",
+              len(first) == len({start for name, start in pieces if name == track}) == batch_size
+              and posts[who] == first and final["id"] == ident and final["status"] == "failed"
+              and disabled in (final["error"] or ""), (pieces, len(posts[who]), final["status"], final["error"]))
+
+    mood["mode"] = "ok"
+    # Rust asks for the two pieces covering the opening 240 s plus six ahead. Blood asks for seven together.
+    try:
+        turn_off(R, "rust", 8)
+        turn_off(B, "blood", 7)
+    finally:
+        web.shutdown()
+        web.server_close()
 print("      blood log:", *[(work / k / "log").read_text()[-900:] for k in ("blood", "blood-app", "blood-cloud") if (work / k / "log").exists() and "trap" in (work / k / "log").read_text()] or ["no traps"])
 # A sync that takes the server down each time is given up, and the rest goes on.
 for s in servers: s.stop()
@@ -302,8 +381,8 @@ whole = state(c, slow[1]); c.ask("POST", gen(slow[1])(c)); hit = 0
 for n in range(3):
     over = c.wait(lambda j: j[slow[1]]["status"] == "completed" or j[slow[1]]["status"] == "running" and "Aligning" in j[slow[1]]["output"].rsplit("Starting", 1)[-1])[slow[1]]["status"] == "completed"
     if over: break
-    family = [c.p.pid, *(front := kids(c.p.pid)), *(hands := kids(front[0]))]; end = time.time() + 20
-    while time.time() < end and not (ours := kids(hands[0])): time.sleep(.005)
+    family = [c.p.pid, *(front := processes.kids(c.p.pid)), *(hands := processes.kids(front[0]))]; end = time.time() + 20
+    while time.time() < end and not (ours := processes.kids(hands[0])): time.sleep(.005)
     hit += len(ours)
     for x in ours: stop_at_once(x)
     time.sleep(.2)

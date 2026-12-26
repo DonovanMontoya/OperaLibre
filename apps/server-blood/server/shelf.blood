@@ -368,7 +368,7 @@ priv fn shelf_report(req: Req, me: User, id: str) -> Answer needs { Store, Catal
 }
 
 /// Everything under `/abs/`. `.None` when no route has this path and method.
-pub fn shelf_route(req: Req, c: Caller, root: str, data: str) -> Option<Answer> needs { Store, Accounts, Catalogue, History, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError } {
+pub fn shelf_route(req: Req, c: Caller, root: str, data: str) -> Option<Answer> needs { Store, Accounts, Catalogue, History, Mover, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError } {
     let method = req.head.method
     let get = method == http.Method.Get || method == http.Method.Head
     let parts = req.path().split("/")
@@ -403,7 +403,11 @@ pub fn shelf_route(req: Req, c: Caller, root: str, data: str) -> Option<Answer> 
     if kind == "items" && leaf == "play" && (get || method == http.Method.Post) { return .Some(shelf_play(req, c, id)?) }
     if kind == "me" && n == 6 && parts[4] == "progress" {
         let item = percent_decoded(parts[5]) ?? ""
-        if method == http.Method.Patch { return .Some(shelf_report(req, c.user, item)?) }
+        if method == http.Method.Patch {
+            if !Mover.start_report() { fail stop_with(503, "The library is switching folders. Retry in a moment.") }
+            defer Mover.end_report()
+            return .Some(shelf_report(req, c.user, item)?)
+        }
         if get {
             let b = shelf_book(c.user, item)?
             let .Some(s) = places_of(c.user.id, .Some(item.clone()))?.get_cloned(item) else { fail stop_with(404, "Media progress not found.") }

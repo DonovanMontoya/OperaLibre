@@ -48,10 +48,13 @@ priv fn put_text(p: str, text: str, how: std.sys.OpenHow, mode: u32) needs { std
 pub fn move_file(from: str, to: str) needs { std.sys.Fs } fails { Wrong } { if (try std.sys.Fs.rename(from, to)) is .Err(e) { fail wrong("$to could not be written: ${e.kind.message()}") } }
 
 /// Runs a program and shows nothing of it unless it fails. What it writes.
-pub fn run_text(name: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Wrong } {
+pub fn run_text(name: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Wrong } { std.text.from_utf8_lossy(run_bytes(name, args)?) }
+/// The same as bytes, for those who do not want what is no text mended.
+pub fn run_bytes(name: str, args: Vec<str>) -> Vec<u8> needs { std.sys.Process } fails { Wrong } {
     let c = std.sys.command(name)
     c.args = args.clone()
     let o = match move (try std.sys.run_bytes(c, 268435456)) { .Ok(o) => o, .Err(e) => fail wrong("$name could not be started: ${e.kind.message()}") }
     if !(o.status == std.sys.Exit.Code { code: 0 }) { fail wrong("$name ${std.text.join(args, " ")} failed: ${std.text.from_utf8_lossy(o.stderr).trim()}") }
-    std.text.from_utf8_lossy(o.stdout)
+    let std.sys.BytesOutput { stdout, .. } = move o
+    stdout
 }

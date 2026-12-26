@@ -211,6 +211,23 @@ for path in ("/", "/index.html", "/library/some/page", "/assets/a-1.js", "/asset
 stamp = servers[1].ask("GET", "/fonts.css")[1]["last-modified"]
 check("web: unchanged file is a 304", [s.ask("GET", "/fonts.css", None, {"If-Modified-Since": stamp})[0] for s in servers] == [304, 304])
 check("web: a link out of the folder stays shut on Blood", "secret" not in str(servers[1].ask("GET", "/link.txt")))
+# Switch engines without a restart. Only the app shell, including SPA fallbacks,
+# gets WebAssembly compilation. The script itself never needs inline evaluation.
+policy = "content-security-policy"
+usual = [s.ask("GET", "/")[1][policy] for s in servers]
+check("web: ordinary shells only allow same-origin scripts", all("script-src 'self';" in p for p in usual))
+(site / "blood-entry.js").write_text("export {}")
+(site / "other.html").write_text("<title>separate page</title>")
+(site / "assets/app.wasm").write_bytes(b"\0asm\1\0\0\0")
+for s, default in zip(servers, usual):
+    for path in ("/", "/index.html", "/library/some/page", "/other.html", "/api/health", "/assets/app.wasm", "/blood-entry.js"):
+        shell = path in ("/", "/index.html", "/library/some/page")
+        expected = default.replace("script-src 'self';", "script-src 'self' 'wasm-unsafe-eval';") if shell else default
+        status, headers, body = s.ask("GET", path, None, {"If-Modified-Since": "Sun, 06 Nov 2050 08:49:37 GMT"} if shell or path == "/blood-entry.js" else {})
+        mime_ok = not path.endswith(".wasm") or headers.get("content-type") == "application/wasm"
+        check(f"web: {s.kind} serves {path} under its own policy", status == 200 and headers.get(policy) == expected and mime_ok, (status, headers))
+(site / "blood-entry.js").unlink()
+check("web: rollback restores the regular policy", [s.ask("GET", "/")[1][policy] for s in servers] == usual)
 for s in servers: s.stop()
 print(f"\n{good} ok, {bad} failed")
 sys.exit(bad > 0)

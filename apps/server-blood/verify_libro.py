@@ -205,13 +205,14 @@ def look(s, n=2):
             if (d.get("job") or {}).get("id") != t[2] and (d.get("job") or {}).get("status") in ("completed", "failed"): break
     d["job"] = {k: v for k, v in (d["job"] or {}).items() if k in ("kind", "status", "error")}; return d
 def until(s, want, t=25):
-    end = time.time() + t
-    while time.time() < end:
+    end = time.monotonic() + t
+    while time.monotonic() < end:
         d = look(s, 1)
         if want(d): return d
-    return d
+    raise TimeoutError(f"{s.kind} watched folder did not reach the expected state: {d}")
 watched = lambda n, w=lambda d: True: pair(n, lambda s: until(s, w))
-settled = lambda d: d["lastChecked"] and all(i["status"] != "waiting" for i in d["items"])
+def settled(d):
+    return bool(d["lastChecked"] and not d["error"] and d["items"]) and all(i["status"] != "waiting" for i in d["items"])
 for who in ("ann", "dee", "bob"): same("nothing watched", "GET", F, who=who)
 same("a look without a folder", "POST", F + "/scan"); same("not the owner", "PUT", F, {"folder": "/tmp"}, "dee"); same("not an administrator", "POST", F + "/scan", who="bob")
 for s in both: (s.home / "a file").write_text("x"); (s.home / "to-library").symlink_to(s.lib); (s.home / "to-drop").symlink_to(s.drop)
@@ -225,8 +226,11 @@ pair("a folder is chosen, through a link", lambda s: (lambda x: [x[0], x[1]["fol
 def first(s): d = look(s, 1); return sorted((i["name"], i["status"] if i["status"] != "imported" else "waiting", i["detail"] if i["status"] == "review" and "library folder" not in i["detail"] else "") for i in d["items"])
 pair("the first look waits", first); watched("then finished ones come in", settled); pair("their files", lambda s: [x for x in files(s) if ".operalibre" not in x[0] and "Libro.fm" not in x[0]]); pair("what is kept of it", lambda s: {k.replace(str(s.home), "HOME"): {**v, "signature": len(v["signature"])} for k, v in json.loads((s.home / "data/libro-import.config.json").read_text())["imported"].items()}); same("the library with them", "GET", "/api/books")
 check("the originals are untouched", all((s.drop / "Tracks/02.mp3").read_bytes() == MP3 and (s.drop / "Single.mp3").exists() for s in both))
-check("the signatures agree with Rust's", True if both[0].drop == both[1].drop else all(re.fullmatch("[0-9a-f]{64}", v["signature"]) for s in both for v in json.loads((s.home / "data/libro-import.config.json").read_text())["imported"].values()))
 for s in both:
+    receipts = json.loads((s.home / "data/libro-import.config.json").read_text())["imported"]
+    expected = {kept(s.drop / name) for name in ("Single.mp3", "One File.m4b", "Tracks")}
+    check(f"{s.kind} stored the finished downloads with signatures", expected <= receipts.keys() and
+          all(re.fullmatch("[0-9a-f]{64}", v["signature"]) for v in receipts.values()), receipts)
     put(s, "Tracks/03.mp3"); shutil.rmtree(s.lib / "Single"); (s.drop / "One File.m4b").unlink(); (s.drop / "Linked/b.mp3").unlink(); (s.drop / "Partial/b.mp3.crdownload").unlink(); shutil.rmtree(s.drop / "Clash/2")
 watched("changed, missing, removed and repaired", lambda d: settled(d) and sum(i["status"] == "imported" for i in d["items"]) >= 5); same("a look on request", "POST", F + "/scan") if False else job("a look on request", "POST", F + "/scan")
 # A copy moved in just before a crash, whose receipt was never stored.
@@ -241,10 +245,70 @@ for s in both: put(s, "Late.mp3"); time.sleep(.5)
 time.sleep(5); check("nothing more comes in", not any((s.lib / "Late").exists() for s in both)); pair("history after stopping", lambda s: s.ask("GET", F)[1]["items"])
 for s in both: s.stop()
 # Signatures and markers written by one server are understood by the other.
-swap = work / "swap"; swap.mkdir()
+def imported_mine(s, d, config):
+    key = kept(s.drop / "Mine")
+    receipts = config["imported"]
+    if not settled(d) or list(receipts) != [key] or len(d["items"]) != 1: return False
+    item, receipt = d["items"][0], receipts[key]
+    copied, marker = s.lib / "Mine/a.mp3", s.lib / "Mine/.operalibre-libro.json"
+    return (item["name"] == receipt["destination"] == "Mine" and item["status"] == "imported"
+            and item["importedAt"] == receipt["importedAt"] and re.fullmatch("[1-9][0-9]*", receipt["importedAt"])
+            and re.fullmatch("[0-9a-f]{64}", receipt["signature"])
+            and copied.is_file() and copied.read_bytes() == MP3
+            and marker.is_file() and json.loads(marker.read_text()) == receipt)
+
 for i, (a, b) in enumerate((("rust", "blood"), ("blood", "rust"))):
-    s = Server(a, f"-swap{i}", people=False); put(s, "Mine/a.mp3"); s.ask("PUT", F, {"folder": str(s.drop)}); until(s, settled); s.stop(); before = json.loads((s.home / "data/libro-import.config.json").read_text()); s.kind = b; s.start(); d = until(s, settled)
-    check(f"{b} carries on with what {a} brought in", [i["status"] for i in d["items"]] == ["imported"] and (json.loads((s.home / "data/libro-import.config.json").read_text()) == before or (os.name == "nt" and not before["imported"])), d)  # Rust brings nothing in on Windows.; s.stop()
+    s = Server(a, f"-swap{i}", people=False)
+    config = s.home / "data/libro-import.config.json"
+    try:
+        put(s, "Mine/a.mp3")
+        s.ask("PUT", F, {"folder": str(s.drop)})
+        d = until(s, settled)
+        s.stop()
+        before = json.loads(config.read_text())
+        if (os.name == "nt" and a == "rust" and not before["imported"] and len(d["items"]) == 1
+                and d["items"][0]["name"] == "Mine" and d["items"][0]["status"] == "review"
+                and "(os error 5)" in d["items"][0]["detail"]):
+            print("SKIP rust to blood handoff: Windows denied the Rust watched-folder import", flush=True)
+            continue
+        valid = imported_mine(s, d, before)
+        check(f"{a} imported Mine and wrote a matching receipt", valid, (d, before))
+        if not valid: continue
+        s.kind = b
+        s.start()
+        d = until(s, settled)
+        s.stop()
+        after = json.loads(config.read_text())
+        check(f"{b} carries on with what {a} brought in", after == before and imported_mine(s, d, after), (d, before, after))
+    finally:
+        s.stop()
+# A move drains both queued and running imports before retiring the current root.
+s = Server("blood", "-move", "max_concurrent_book_downloads = 1\n", people=False)
+s.web.libraries = {"tok-ann": [[book(n) for n in (1, 2, 3)]]}
+s.web.files = {f"{I(n)}.m4b": M4B for n in (1, 2, 3)}
+s.wait(s.ask("POST", ME, login("ann@x.test"))[1]["jobId"])
+s.web.gate.clear()
+move = "/api/library/migration"; destination = s.home / "moved"
+try:
+    ids = [s.ask("POST", get(n))[1]["jobId"] for n in (1, 2)]
+    for _ in range(300):
+        states = [s.ask("GET", f"/api/jobs/{i}")[1]["status"] for i in ids]
+        if sorted(states) == ["queued", "running"]: break
+        time.sleep(.05)
+    status, reply = s.ask("POST", move, {"destination": str(destination), "confirmed": True})
+    check("a move waits for accepted Libro.fm imports and refuses new ones", sorted(states) == ["queued", "running"] and status == 202 and s.ask("POST", get(3))[0] == 409 and not destination.exists(), (states, status, reply))
+finally:
+    s.web.gate.set()
+for _ in range(600):
+    try:
+        status, reply = s.ask("GET", move)
+        if status == 200 and reply["state"] in ("complete", "failed"): break
+    except (OSError, http.client.HTTPException): pass
+    time.sleep(.05)
+copied = list(destination.rglob("*.m4b"))
+check("both imports are intact at the new root", status == 200 and reply["state"] == "complete" and len(copied) == 2 and all(p.read_bytes() == M4B for p in copied), (reply, copied))
+s.stop()
+
 # Crash in the middle of a download, and full: only the Blood server.
 s = Server("blood", "-crash", people=False); s.web.libraries = {"tok-ann": [[book(1)]]}; s.web.files = {f"{I(1)}.m4b": M4B}; s.wait(s.ask("POST", ME, login("ann@x.test"))[1]["jobId"]); s.web.gate.clear(); s.ask("POST", get(1)); time.sleep(1); n = [p.name for p in s.lib.iterdir()]; s.p.kill(); s.p.wait(); time.sleep(1); s.web.gate.set(); s.start(); check("a hidden folder left by a crash is cleared", len(n) == 1 and not list(s.lib.iterdir()), (n, list(s.lib.iterdir()))); check("and the book can be fetched again", s.wait(s.ask("POST", get(1))[1]["jobId"])["status"] == "completed"); s.stop()
 s = Server("blood", "-full", "min_download_free_gib = 900000\n".replace("min", "min"), people=False); s.web.libraries = {"tok-ann": [[book(1)]]}; s.web.files = {f"{I(1)}.m4b": M4B}; s.wait(s.ask("POST", ME, login("ann@x.test"))[1]["jobId"]); check("no room is said", "free space" in (s.wait(s.ask("POST", get(1))[1]["jobId"])["error"] or "")); s.stop()

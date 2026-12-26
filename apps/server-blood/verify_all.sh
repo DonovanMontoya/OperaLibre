@@ -46,7 +46,7 @@ for n in "${!job[@]}"; do wait "${job[$n]}" || bad=1; done
 # These watch the clock or the processes, so each has the machine to itself.
 alone() { name=$1; shift; timeout 1500 "$@" > "$O/$name.log" 2>&1 || bad=1; }
 alone crash python3 verify_crash.py "$O/server" "$O/tags" "$O/crash"
-alone follow python3 verify_follow.py "$O/followprobe" "$4" "$O/follow" 4000
+alone follow python3 verify_follow.py "$O/followprobe" "$4" "$O/following" 4000
 alone serving python3 verify_serving.py "$O/server" "$O/serving"
 alone make python3 verify_make.py "$1" "$O/server" "$O/make" 8 "$3"
 alone idle python3 verify_idle.py "$1" "$O/server" "$O/idle"

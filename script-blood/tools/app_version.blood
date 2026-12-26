@@ -1,22 +1,23 @@
 /// The one place where versions are changed. There are two lines that have nothing to do with each other; AGENTS.md
-/// describes them. `server` is the server and its launcher, and follows the release tags. `app` is the iPhone and
+/// describes them. `server` is both servers and their launcher, and follows the release tags. `app` is the iPhone and
 /// Android app, whose number and build only ever rise in the shops.
 namespace tools
 
 priv const MOST_BUILDS: u64 = 99
 priv const MOST_CODE: u64 = 2100000000
-priv const FILES: [(str, str); 6] = [
-    ("server", "apps/server/Cargo.toml"), ("serverLock", "apps/server/Cargo.lock"), ("launcher", "apps/launcher/Cargo.toml"), ("launcherLock", "apps/launcher/Cargo.lock"),
+priv const FILES: [(str, str); 7] = [
+    ("server", "apps/server/Cargo.toml"), ("serverLock", "apps/server/Cargo.lock"), ("blood", "apps/server-blood/server/version.blood"), ("launcher", "apps/launcher/Cargo.toml"), ("launcherLock", "apps/launcher/Cargo.lock"),
     ("android", "apps/web/android/app/build.gradle"), ("ios", "apps/web/ios/App/App.xcodeproj/project.pbxproj"),
 ]
-/// What stands in the files: its name, the file, what is right before it, what ends it.
-priv const FIELDS: [(str, str, str, str); 8] = [
+/// What stands in the files: its name, the file, what is right before it, what ends it. A quote always ends what may end with one.
+priv const FIELDS: [(str, str, str, str); 10] = [
     ("server", "server", "version = \"", "\""), ("serverLock", "serverLock", "name = \"operalibre-server\"\nversion = \"", "\""),
+    ("bloodVersion", "blood", "pub const VERSION: str = \"", "\""), ("bloodMark", "blood", "pub const MARK: str = \"operalibre-blood-server/", ";\""),
     ("launcher", "launcher", "version = \"", "\""), ("launcherLock", "launcherLock", "name = \"operalibre-launcher\"\nversion = \"", "\""),
     ("androidName", "android", "versionName \"", "\""), ("androidCode", "android", "versionCode ", ""),
     ("iosVersion", "ios", "MARKETING_VERSION = ", ";"), ("iosBuild", "ios", "CURRENT_PROJECT_VERSION = ", ";"),
 ]
-priv const SERVER_LINE: [str; 4] = ["server", "serverLock", "launcher", "launcherLock"]
+priv const SERVER_LINE: [str; 6] = ["server", "serverLock", "bloodVersion", "bloodMark", "launcher", "launcherLock"]
 priv const APP_LINE: [str; 2] = ["iosVersion", "androidName"]
 
 /// Past `begin` when it stands at `i`, also with the line ends of Windows.
@@ -33,14 +34,16 @@ priv fn past_begin(s: str, i: u64, begin: str) -> Option<u64> {
 /// Where a field's value stands. The Xcode project has it once for each way to build.
 priv fn places(text: str, f: (str, str, str, str)) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
+    let quoted = f.3.ends_with("\"")
+    let first_in_line = f.2 == "version = \"" || f.2.starts_with("pub ")
     let i: u64 = 0
     while i < text.len() {
-        let begins_here = text.byte(i) == f.2.byte(0) && (f.2 != "version = \"" || i == 0 || text.byte(i - 1) == '\n')
+        let begins_here = text.byte(i) == f.2.byte(0) && (!first_in_line || i == 0 || text.byte(i - 1) == '\n')
         let start = if begins_here { past_begin(text, i, f.2) } else { Option<u64>.None }
         let .Some(from) = start else { i += 1; continue }
         let to = from
-        if f.3 == "" { while to < text.len() && is_digit(text.byte(to)) { to += 1 } } else { while to < text.len() && text.byte(to) != f.3.byte(0) { to += 1 } }
-        if to == from || (f.3 != "" && to == text.len()) { i += 1; continue }
+        if f.3 == "" { while to < text.len() && is_digit(text.byte(to)) { to += 1 } } else { while to < text.len() && text.byte(to) != f.3.byte(0) && !(quoted && text.byte(to) == '"') { to += 1 } }
+        if to == from || !text[to..].starts_with(f.3) { i += 1; continue }
         out.push((from, to))
         if f.1 != "ios" { return out }
         i = to

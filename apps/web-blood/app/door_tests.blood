@@ -1,0 +1,192 @@
+/// Drive the server picker and startup through the same requests and replies as the host.
+namespace app
+
+priv struct DoorTest { a: App, p: dom.Page<Msg> }
+
+priv fn door_test(mac: bool) -> DoorTest {
+    let a = App { env: Env { origin: "https://books.example", mac_shell: mac }, phase: .Server, parts: Parts { here: [.Door] } }
+    DoorTest { a, p: dom.Page.new<Msg>() }
+}
+
+priv fn DoorTest.seed(mut t: DoorTest, key: str, value: str) { t.a.env.store.insert(key.clone(), value.clone()) }
+
+priv fn DoorTest.sent(mut t: DoorTest) -> str {
+    let bytes: [u8; 4096] = [0; 4096]
+    let n = t.p.take(mut bytes[0u64..4096]).to_u64()
+    assert n <= 4096
+    std.text.from_utf8_lossy(bytes[0u64..n])
+}
+
+priv fn DoorTest.connect(mut t: DoorTest, address: str) {
+    t.a.at_door(mut t.p, .Url, dom.Heard { text: address.clone() })
+    t.a.at_door(mut t.p, .Connect, dom.Heard {})
+}
+
+priv fn DoorTest.reply(mut t: DoorTest, status: u32, text: str) {
+    let .Some(m) = t.p.answered(1) else { assert false; return }
+    handle(mut t.a, mut t.p, m, dom.Heard { status, text: text.clone() })
+}
+
+test "the Mac shell checks public HTTP before requesting health and still accepts LAN HTTP and public HTTPS" {
+    let t = door_test(true)
+    t.connect("http://public.example:4920")
+    assert t.a.door.error == rules.NEEDS_HTTPS && !t.a.door.busy
+    assert t.sent() == "" && !t.p.awaits(1)
+    for address in ["http://den.local:4920", "http://192.168.1.10:4920", "https://public.example"] {
+        let x = door_test(true)
+        x.connect(address)
+        assert x.sent().contains("$address/api/health")
+    }
+    let browser = door_test(false)
+    browser.connect("http://public.example:4920")
+    assert browser.sent().contains("http://public.example:4920/api/health")
+}
+
+test "the Mac shell upgrades stored public addresses before looking up credentials or requesting status" {
+    for mac in [true, false] {
+        let t = door_test(mac)
+        t.seed(SERVER_URL, "http://public.example/Books")
+        t.seed(SERVER_IDENTITY, "http://original.example")
+        t.seed(CREDENTIALS, r#"{"http://public.example/Books":{"token":"old"},"https://public.example/Books":{"token":"secure"}}"#)
+        start(mut t.a, mut t.p)
+        let sent = t.sent()
+        if mac {
+            assert t.a.server_url() == "https://public.example/Books"
+            assert t.a.stored(SERVER_IDENTITY) == Option<str>.Some("https://original.example")
+            assert sent.contains("https://public.example/Books/api/auth/status") && sent.contains(r#""token":"secure""#)
+            assert !sent.contains("http://public.example/Books/api/auth/status")
+        } else {
+            assert t.a.server_url() == "http://public.example/Books"
+            assert sent.contains("http://public.example/Books/api/auth/status") && t.a.token() is .None
+        }
+    }
+}
+
+test "health answers belong to the submitted address even if the user edits the form and submits again" {
+    let t = door_test(true)
+    t.connect(" DEN.local:4920/Books/ ")
+    assert t.sent().contains("http://den.local:4920/Books/api/health")
+    t.connect("http://other.example")
+    assert !t.p.awaits(2)
+    t.reply(200, r#"{"serverId":"  first  "}"#)
+    assert t.a.server_url() == "http://den.local:4920/Books"
+    assert t.a.stored(SERVER_TYPE) == Option<str>.Some("operalibre")
+    assert t.a.stored(SERVER_ID) == Option<str>.Some("first")
+    let sent = t.sent()
+    assert sent.contains("http://den.local:4920/Books/api/auth/status") && !sent.contains("other.example")
+}
+
+test "the server kind belongs to the pending request and Jellyfin requires an identity" {
+    for reported in [false, true] {
+        let t = door_test(false)
+        t.a.env.platform = "ios"
+        t.a.door.jelly = true
+        t.connect("den.local:8096")
+        assert t.sent().contains("http://den.local:8096/System/Info/Public")
+        t.a.door.jelly = false
+        t.reply(200, if reported { r#"{"Id":"jelly"}"# } else { "{}" })
+        if reported {
+            assert t.a.is_jelly() && t.a.stored(SERVER_ID) == Option<str>.Some("jelly")
+        } else {
+            assert !t.a.door.busy && t.a.door.error == NO_JELLYFIN
+            assert t.a.stored(SERVER_URL) is .None
+        }
+    }
+}
+
+priv fn prior_connection() -> DoorTest {
+    let t = door_test(false)
+    t.seed(SERVER_URL, "https://books.example")
+    t.seed(SERVER_ID, "first")
+    t.seed(ALIASES, r#"[{"id":"a","name":"Den","url":"http://den.local"}]"#)
+    t.seed(CREDENTIALS, r#"{"http://den.local":{"mediaToken":"media"}}"#)
+    t.a.session = .Some("session")
+    t
+}
+
+test "a new address or a replaced server discards aliases and every sign-in and replaces or removes the pin" {
+    for changed_id in [true, false] {
+        let t = prior_connection()
+        t.connect(if changed_id { "books.example" } else { "other.example" })
+        t.reply(200, if changed_id { r#"{"serverId":"second"}"# } else { "{}" })
+        assert t.a.stored(ALIASES) == Option<str>.Some("[]")
+        assert t.a.stored(CREDENTIALS) == Option<str>.Some("{}") && t.a.session is .None
+        assert t.a.stored(SERVER_IDENTITY) == t.a.stored(SERVER_URL)
+        if changed_id { assert t.a.stored(SERVER_ID) == Option<str>.Some("second") } else { assert t.a.stored(SERVER_ID) is .None }
+        assert !t.sent().contains("session")
+    }
+}
+
+test "returning from another server to the browser origin does not keep that server's pin" {
+    let t = prior_connection()
+    t.seed(SERVER_URL, "https://other.example")
+    t.seed(SERVER_IDENTITY, "https://other.example")
+    t.a.phase = .Login
+    t.a.at_door(mut t.p, .ChangeServer, dom.Heard {})
+    assert t.a.stored(CREDENTIALS) == Option<str>.Some("{}") && t.a.session is .None
+    t.connect("books.example")
+    t.reply(200, "{}")
+    assert t.a.stored(SERVER_ID) is .None && t.a.stored(ALIASES) == Option<str>.Some("[]")
+}
+
+test "the same address keeps its aliases and sign-ins when the pin matches or either identity is absent" {
+    for i in 0..3u64 {
+        let t = prior_connection()
+        if i == 2 { let _ = t.a.env.store.remove(SERVER_ID) }
+        t.connect(" HTTPS://BOOKS.EXAMPLE/ ")
+        t.reply(200, if i == 1 { "{}" } else { r#"{"serverId":"first"}"# })
+        assert t.a.stored(SERVER_ID) == Option<str>.Some("first")
+        assert t.a.vault().has("http://den.local") && t.a.session is .Some
+        assert (t.a.stored(ALIASES) ?? "").contains("den.local")
+    }
+}
+
+test "a single legacy sign-in returns to the original address and old keys survive failed persistence" {
+    for ok in [false, true] {
+        let t = door_test(true)
+        t.seed(SERVER_URL, "https://alias.example")
+        t.seed(SERVER_IDENTITY, "http://Original.example/Books/")
+        t.seed(rules.OLD_TOKEN_KEY, "api")
+        t.seed(rules.OLD_MEDIA_TOKEN_KEY, "media")
+        start(mut t.a, mut t.p)
+        assert t.a.server_url() == "https://original.example/Books"
+        assert t.a.token() == Option<str>.Some("api") && t.a.media_token() == "media"
+        assert !t.a.vault().has("https://alias.example")
+        let sent = t.sent()
+        assert sent.contains("https://original.example/Books/api/auth/status") && !sent.contains("forget")
+        t.reply(if ok { 1 } else { 0 }, "")
+        assert t.a.stored(rules.OLD_TOKEN_KEY).is_none() == ok
+        assert t.a.stored(rules.OLD_MEDIA_TOKEN_KEY).is_none() == ok
+        assert t.sent().contains("forget") == ok
+    }
+}
+
+test "folded sign-ins migrate only unambiguous origins and browsers keep only media tokens" {
+    for mac in [false, true] {
+        let t = door_test(mac)
+        t.seed(SERVER_URL, "https://books.example")
+        t.seed(rules.FOLDED_SIGN_INS_KEY, r#"{"https://books.example/":{"token":"api","mediaToken":"media"},"https://books.example/tenant":{"token":"wrong","mediaToken":"wrong"}}"#)
+        t.seed(rules.OLD_TOKEN_KEY, "older")
+        start(mut t.a, mut t.p)
+        assert t.a.media_token() == "media" && t.a.token().is_some() == mac
+        assert !t.a.vault().has("https://books.example/tenant")
+        assert (t.a.stored(CREDENTIALS) ?? "").contains("api") == mac
+        assert t.a.stored(rules.FOLDED_SIGN_INS_KEY) is .Some
+        t.reply(1, "")
+        assert t.a.stored(rules.FOLDED_SIGN_INS_KEY) is .None && t.a.stored(rules.OLD_TOKEN_KEY) is .None
+    }
+}
+
+test "an existing v2 vault or a dropped connection never revives an older sign-in" {
+    for dropped in [true, false] {
+        let t = door_test(true)
+        t.seed(SERVER_URL, "https://books.example")
+        if dropped { t.seed(SERVER_TYPE, "removed") } else { t.seed(CREDENTIALS, "{}") }
+        t.seed(rules.OLD_TOKEN_KEY, "old")
+        start(mut t.a, mut t.p)
+        assert t.a.stored(CREDENTIALS) == Option<str>.Some("{}") && t.a.token() is .None
+        if dropped { assert t.a.phase == Phase.Server && t.a.stored(SERVER_URL) is .None }
+        t.reply(1, "")
+        assert t.a.stored(rules.OLD_TOKEN_KEY) is .None
+    }
+}

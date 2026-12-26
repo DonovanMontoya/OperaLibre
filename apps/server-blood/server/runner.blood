@@ -563,9 +563,26 @@ priv fn sync_one(j: JobStatus, run: Runtime, root: str, data: str, env: Vec<str>
     }
 }
 
+/// Reclaim interrupted writes here so the restored queue can identify its own checkpoints.
+priv fn clear_interrupted_checkpoints(data: str) needs { VolumeSys, Syncs, std.sys.Fs } {
+    let dir = "$data/sync-checkpoints"
+    let .Ok(stat) = try std.sys.Fs.lstat(dir) else { return }
+    if stat.kind != std.sys.FileKind.Dir { return }
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if e.kind != std.sys.FileKind.File { continue }
+        let .Some(target) = interrupted_write(e.name) else { continue }
+        if !target.ends_with(".json") { continue }
+        let id = target[..target.len() - 5].clone()
+        // Job ids are 16 characters. Other JSON files follow the ordinary startup cleanup.
+        if id.len() == 16 && (!is_plain_name(id) || Syncs.look(id) is .None) { continue }
+        drop_file("$dir/${e.name}")
+    }
+}
+
 /// Works through the queue, one book at a time.
 pub fn keep_syncing(root: str, data: str, env: Vec<str>, ahead: bool) needs { Bell, library.Whereabouts, std.os.Libc, Rest, Cloud, Voices, VolumeSys, Syncs, Addon, Libation, Catalogue, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     clear_benches("$data/sync-work")
+    clear_interrupted_checkpoints(data)
     while !std.tasks.scope_cancelled() {
         let heard = Bell.rings()
         let waits: Vec<JobStatus> = if Catalogue.ready() { Syncs.unseen() } else { [] }

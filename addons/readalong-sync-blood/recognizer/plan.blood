@@ -31,23 +31,31 @@ priv fn number_after(text: str, name: str) -> Option<u64> {
 
 /// The processors and memory this program may use: the machine's, or the limits of its container where there are any.
 pub fn machine() -> Machine needs { Host, std.os.Libc, std.sys.Fs } {
-    let cores = std.os.cpu_count()
-    let memory = all_memory() ?? 16 * GIB
-    let group = text_at("/proc/self/cgroup")
-    if after(group, "0::") is .Some(path) {
-        let at: str = path.trim().clone()
-        while at.len() > 1 {
-            let limit: Option<u64> = try std.num.parse_u64(text_at("/sys/fs/cgroup$at/memory.max"))
+    with_cgroup_limits(std.os.cpu_count(), all_memory() ?? 16 * GIB)
+}
+
+priv fn with_cgroup_limits(host_cores: u64, host_memory: u64) -> Machine needs { std.sys.Fs } {
+    let cores = host_cores
+    let memory = host_memory
+    for line in text_at("/proc/self/cgroup").lines() {
+        let .Some(path) = after(line, "0::/") else { continue }
+        let at = std.path.normalize("/$path")
+        // The root visible inside a container can itself have limits, even for 0::/.
+        loop {
+            let dir = if at == "/" { "/sys/fs/cgroup" } else { "/sys/fs/cgroup$at" }
+            let limit: Option<u64> = try std.num.parse_u64(text_at("$dir/memory.max"))
             if limit is .Some(n) { if n < memory { memory = n } }
-            let quota = text_at("/sys/fs/cgroup$at/cpu.max")
+            let quota = text_at("$dir/cpu.max")
             let gap: Option<u64> = try quota.find(" ")
             if gap is .Some(cut) {
                 let most: Option<u64> = try std.num.parse_u64(quota[..cut])
                 let period: Option<u64> = try std.num.parse_u64(quota[cut + 1..])
                 if most is .Some(q) { if period is .Some(p) { if p > 0 { cores = std.num.min(cores, std.num.max(1u64, q / p)) } } }
             }
-            at = at[..at.rfind("/") ?? 0].clone()
+            if at == "/" { break }
+            at = std.path.parent(at) ?? "/"
         }
+        break
     }
     Machine.of(std.num.max(1u64, cores), memory)
 }

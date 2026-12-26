@@ -126,13 +126,36 @@ SCHEME = """<?xml version="1.0" encoding="UTF-8"?>
 """
 
 
+def inside(path, root):
+    # On a case-insensitive volume resolve() can leave different spellings of the same directory.
+    return root.exists() and any(p.exists() and p.samefile(root) for p in (path, *path.parents))
+
+
+def prepare(out, sources):
+    if any(inside(out, src) or inside(src, out) for src in sources):
+        sys.exit("OUT must be separate from the source folders.")
+    targets = [out / name for name in ("App", "ResumeWidget", "Swift", "OperaLibre.xcodeproj")]
+    marker = out / ".operalibre-project"
+    # Check every target before replacing any. lib/ and Xcode's build products live beside them.
+    if marker.is_symlink() or (marker.exists() and not marker.is_file()):
+        sys.exit("OUT contains an invalid project marker.")
+    if any(p.is_symlink() or (p.exists() and (not p.is_dir() or not marker.is_file())) for p in targets):
+        sys.exit("OUT contains a linked or unrelated project folder. Choose a fresh OUT.")
+    out.mkdir(parents=True, exist_ok=True)
+    marker.unlink(missing_ok=True)
+    for p in targets:
+        if p.exists():
+            shutil.rmtree(p)
+    return marker
+
+
 def main():
     ios, web, out = (pathlib.Path(p).resolve() for p in sys.argv[1:4]); build = sys.argv[4] if len(sys.argv) > 4 else "1"
     here = pathlib.Path(__file__).resolve().parent.parent; old = ios / "App"
     if not re.fullmatch(r"\d+(\.\d+)*", build): sys.exit("BUILD has to be a number.")
     if not (web / "index.html").is_file(): sys.exit(f"{web} holds no built web page.")
-    if out == ios or ios in out.parents or web == out or web in out.parents or out in ios.parents: sys.exit("OUT has to be a folder of its own.")
-    for name in ("App", "ResumeWidget", "Swift", "OperaLibre.xcodeproj"): shutil.rmtree(out / name, ignore_errors=True)
+    if not sys.argv[3] or "\n" in str(out): sys.exit("OUT must name a directory.")
+    marker = prepare(out, (ios, web, here / "app", here / "swift", here / "tools"))
     (out / "App").mkdir(parents=True)
     for name in ("Assets.xcassets", "Base.lproj", "Info.plist", "App.entitlements", "PrivacyInfo.xcprivacy", "ResumeWidgetBook.swift"):
         (shutil.copytree if (old / "App" / name).is_dir() else shutil.copy)(old / "App" / name, out / "App" / name)
@@ -151,6 +174,7 @@ def main():
     (out / "OperaLibre.xcodeproj/project.pbxproj").write_text("// !$*UTF8*$!\n" + write(project) + "\n")
     app = next(k for k, v in project["objects"].items() if v.get("name") == "App")
     (folder / "App.xcscheme").write_text(SCHEME.replace("REF", f'<BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="{app}" BuildableName="OperaLibre.app" BlueprintName="App" ReferencedContainer="container:OperaLibre.xcodeproj"/>'))
+    marker.touch(exist_ok=False)
     print(f"{out}/OperaLibre.xcodeproj: {len(project['objects'])} objects, build {build}")
 
 

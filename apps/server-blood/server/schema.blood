@@ -179,16 +179,23 @@ priv fn upgrades(mut db: bsqlite.Database, version: i64) -> Vec<Statement> needs
     out
 }
 
-/// Brings a database an older version made up to date, all or nothing, and leaves one from a newer version alone.
+/// Checked before setting the journal mode, creating tables or considering a legacy import.
+priv fn known_version(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error, StoreError } {
+    let rows = db.query("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1")?
+    let version = if rows.is_empty() { SCHEMA_VERSION } else { cell_number(rows, 0, 0) }
+    if version > SCHEMA_VERSION { fail StoreError { message: "This data directory was written by a newer OperaLibre (schema $version, this build understands $SCHEMA_VERSION). Upgrade the server or restore a backup." } }
+    version
+}
+
+/// Brings a database an older version made up to date, all or nothing.
 pub fn bring_up(mut db: bsqlite.Database) needs { std.sys.Fs } fails { StoreError } {
     try {
-        let rows = db.query("SELECT version FROM schema_version")?
-        let version = if rows.is_empty() { SCHEMA_VERSION } else { cell_number(rows, 0, 0) }
-        if version > SCHEMA_VERSION { fail StoreError { message: "This data directory was written by a newer OperaLibre (schema $version, this build understands $SCHEMA_VERSION). Upgrade the server or restore a backup." } }
+        let version = known_version(mut db)?
         if version < SCHEMA_VERSION { let steps = upgrades(mut db, version)?; let _ = write_all(mut db, steps)? }
         let _ = db.exec("DROP INDEX IF EXISTS progress_book;")?
         // The database is the truth from now on. Without this note, old files that turn up later look like an import
         // that was cut short, and the Rust server would replace the database with them.
-        let _ = db.exec("INSERT INTO documents (name, payload) VALUES ('json-import-complete', 'true') ON CONFLICT (name) DO NOTHING")?
+        // Record this before export can publish even the first JSON file.
+        let _ = db.exec("INSERT INTO documents (name, payload) VALUES ('json-import-complete', 'true') ON CONFLICT (name) DO UPDATE SET payload = 'true' WHERE payload <> 'true'")?
     } catch { StoreError { message } => fail StoreError { message }, e => fail StoreError { message: bsqlite.error_text(e) } }
 }

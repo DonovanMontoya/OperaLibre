@@ -749,5 +749,9 @@ pub fn sent_offer(text: str) -> Option<(str, str)> fails { NoGift } {
 /// The sender's word that all has arrived.
 pub fn is_gift_receipt(text: str, size: f64, sha: str) -> bool { if text.len() > 512 { return false }; if read_json(text) is .Some(x) { x.exactly(["sha256", "size", "type"]) && x.at("type").words() == Option<str>.Some("receipt-confirmed") && x.at("size").amount() == Option<f64>.Some(size) && x.at("sha256").words() == Option<str>.Some(sha.clone()) } else { false } }
 
-/// The gifts whose files are on their way: when each was begun, by its name.
-pub fn gifts_begun(text: str) -> Vec<(str, Json)> { if read_json(text) is .Some(x) { if x is .Object(l) { return l.clone() } }; [] }
+/// Keep the original values until each archive has actually been cleaned up.
+/// Only the expiry check needs to interpret them as timestamps.
+pub fn gifts_begun(text: str) -> Vec<(str, Json)> {
+    if read_json(text) is .Some(x) { if x is .Object(l) { return l.clone() } }
+    []
+}

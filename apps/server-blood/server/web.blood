@@ -1,7 +1,8 @@
 /// The built web app, and the headers every answer carries.
 namespace operalibre
 
-priv const SECURITY: str = "x-content-type-options: nosniff\r\nx-frame-options: SAMEORIGIN\r\nreferrer-policy: no-referrer\r\npermissions-policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()\r\ncontent-security-policy: default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https:; media-src 'self' data: blob: http: https:; connect-src 'self' http: https:; frame-src 'self' data: blob:; worker-src 'self' blob:; form-action 'self'\r\n"
+priv const SECURITY: str = "x-content-type-options: nosniff\r\nx-frame-options: SAMEORIGIN\r\nreferrer-policy: no-referrer\r\npermissions-policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()\r\n"
+priv const WEB_POLICY: str = "content-security-policy: default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https:; media-src 'self' data: blob: http: https:; connect-src 'self' http: https:; frame-src 'self' data: blob:; worker-src 'self' blob:; form-action 'self'\r\n"
 
 pub struct WebSettings {
     /// Behind a TLS proxy, so browsers may be told to insist on HTTPS.
@@ -113,6 +114,7 @@ pub fn dress(move a: Answer, req: Req, settings: WebSettings) -> Answer needs { 
             out.push_str("\r\n")
         }
     }
+    if !own.contains("\r\ncontent-security-policy:") { out.push_str(WEB_POLICY) }
     if settings.https { out.push_str("strict-transport-security: max-age=63072000\r\n") }
     out.push_str(cors_lines(req))
     if req.head.method != http.Method.Options { out.push_str("access-control-expose-headers: etag,retry-after,x-next-cursor\r\n") }
@@ -196,10 +198,17 @@ priv fn web_answer(root: str, name: str, path: str, req: Req) -> Option<Answer> 
     if (try std.sys.Fs.stat_fd(original)).ok() is .Some(s) { modified = s.modified.ns }
     let kind = media_type(name)
     let page = kind.starts_with("text/html")
-    let lines = "content-type: $kind\r\n${cache_line(path, page)}last-modified: ${http_date(modified)}\r\n"
+    // Only the Blood shell needs to compile WebAssembly. Check each time because a
+    // frontend update can switch between Blood and React without a restart.
+    let policy = ""
+    if name == "index.html" && (try std.sys.Fs.lstat("$root/blood-entry.js")).ok() is .Some(entry) {
+        if entry.kind == std.sys.FileKind.File { policy = WEB_POLICY.replace("script-src 'self';", "script-src 'self' 'wasm-unsafe-eval';") }
+    }
+    let lines = "${policy}content-type: $kind\r\n${cache_line(path, page)}last-modified: ${http_date(modified)}\r\n"
     if req.header("if-modified-since") is .Some(since) {
         if http.parse_date(since) is .Some(t) {
-            if modified / 1000000000 <= t.ns / 1000000000 {
+            // A rollback can replace the shell with an older build.
+            if name != "index.html" && name != "blood-entry.js" && modified / 1000000000 <= t.ns / 1000000000 {
                 std.sys.close_quiet(move original)
                 return .Some(answer(304, "last-modified: ${http_date(modified)}\r\n", "", req))
             }

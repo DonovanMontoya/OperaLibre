@@ -98,11 +98,8 @@ priv fn gib_limit(values: Map<str, str>, key: str, otherwise: u64) -> Option<u64
 /// An IPv4 or IPv6 literal, and whether it only answers this machine.
 priv fn loopback(host: str) -> Option<bool> {
     if host.contains(":") {
-        for i in 0..host.len() {
-            let b = host.byte(i)
-            if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') || b == ':' || b == '.') { return .None }
-        }
-        return .Some(host == "::1")
+        let .Ok(std.sys.SocketAddr.V6 { ip, .. }) = try std.sys.SocketAddr.parse_ip(host, 0) else { return .None }
+        return .Some(ip == std.sys.Ipv6Addr.LOCALHOST)
     }
     let parts = host.split(".")
     if parts.len() != 4 { return .None }

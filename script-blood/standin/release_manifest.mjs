@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { checkout, failed, folder, tools } from "./blood.mjs";
@@ -13,8 +14,10 @@ function manifest({ assets, version, tag, repository, notes = "", policy = {}, r
 }
 // A manifest without a server is refused, so there is one that is taken out again.
 function some(version) {
-  const assets = path.join(folder(), "assets"); mkdirSync(assets);
-  writeFileSync(path.join(assets, `operalibre-${version}-combined-linux-x64.tar.gz`), "");
+  const at = folder(), assets = path.join(at, "assets"), platform = "linux-x64", root = `operalibre-${version}-combined-${platform}`;
+  mkdirSync(assets); mkdirSync(path.join(at, root));
+  writeFileSync(path.join(at, root, "UPDATE.json"), JSON.stringify({ schemaVersion: 1, version, platform }));
+  execFileSync("tar", ["-czf", path.join(assets, `${root}.tar.gz`), root], { cwd: at });
   return assets;
 }
 export const releasePackages = async (options) => manifest(options).packages;
