@@ -31,16 +31,8 @@ fn fingerprint_samples_are_filled_across_short_reads() {
     assert_eq!(filled, 10);
 }
 
-#[test]
-fn libation_titles_match_subtitles_but_not_sequels() {
-    let local = |id: &str, title: &str| {
-        let mut book = book_with_tracks(None, Vec::new());
-        book.id = id.to_string();
-        book.title = title.to_string();
-        book.asin = None;
-        book
-    };
-    let libation = |title: &str, subtitle: Option<&str>| super::LibationBook {
+fn libation(title: &str, subtitle: Option<&str>) -> super::LibationBook {
+    super::LibationBook {
         catalog_id: String::new(),
         profile_id: String::new(),
         profile_name: String::new(),
@@ -61,12 +53,24 @@ fn libation_titles_match_subtitles_but_not_sequels() {
         is_audible_plus: false,
         cover_art_url: None,
         local_book_id: None,
-    };
+    }
+}
+
+fn local(id: &str, title: &str) -> Book {
+    let mut book = book_with_tracks(None, Vec::new());
+    book.id = id.to_string();
+    book.title = title.to_string();
+    book.asin = None;
+    book
+}
+
+#[test]
+fn libation_titles_match_subtitles_but_not_sequels() {
     let books = vec![
         local("messiah", "Dune Messiah"),
         local("dune", "Dune: Book One"),
     ];
-    let keys = super::local_book_keys(&books);
+    let keys = super::local_book_keys(&books, 3);
 
     assert_eq!(
         super::match_local_book(&keys, &libation("Dune", None)).as_deref(),
@@ -80,7 +84,7 @@ fn libation_titles_match_subtitles_but_not_sequels() {
         super::match_local_book(&keys, &libation("Dune Messiah (Unabridged)", None)).as_deref(),
         Some("messiah")
     );
-    let only_sequel = super::local_book_keys(&books[..1]);
+    let only_sequel = super::local_book_keys(&books[..1], 1);
     assert_eq!(
         super::match_local_book(&only_sequel, &libation("Dune", None)),
         None
@@ -89,27 +93,29 @@ fn libation_titles_match_subtitles_but_not_sequels() {
         local("new-hope", "Star Wars: A New Hope"),
         local("empire", "Star Wars: The Empire Strikes Back"),
     ];
-    let keys = super::local_book_keys(&books);
+    let keys = super::local_book_keys(&books, 1);
     assert_eq!(
         super::match_local_book(&keys, &libation("Star Wars: The Empire Strikes Back", None))
             .as_deref(),
         Some("empire")
     );
+    let only_new_hope = super::local_book_keys(&books[..1], 2);
     assert_eq!(
         super::match_local_book(
-            &keys[..1],
+            &only_new_hope,
             &libation("Star Wars: The Empire Strikes Back", None)
         ),
         None
     );
     assert_eq!(
         super::match_local_book(
-            &keys[..1],
+            &only_new_hope,
             &libation("Star Wars", Some("The Empire Strikes Back"))
         ),
         None
     );
-    let unsuffixed = super::local_book_keys(&[local("star-wars", "Star Wars")]);
+    let books = [local("star-wars", "Star Wars")];
+    let unsuffixed = super::local_book_keys(&books, 1);
     assert_eq!(
         super::match_local_book(&unsuffixed, &libation("Star Wars: A New Hope", None)).as_deref(),
         Some("star-wars")
@@ -118,6 +124,85 @@ fn libation_titles_match_subtitles_but_not_sequels() {
         super::main_title("Guns, Germs, and Steel"),
         "Guns, Germs, and Steel"
     );
+}
+
+#[test]
+fn libation_matches_keep_the_first_book_in_each_tier() {
+    let mut books = [
+        local("edition", "Dune: Book One"),
+        local("plain", "DUNE"),
+        local("alternate", "Dune Book One"),
+        local("other", "Dune — Book Two"),
+    ];
+    books[0].asin = Some("b000000001".into());
+    for book in &mut books[2..] {
+        book.asin = Some("B000000001".into());
+    }
+    let keys = local_book_keys(&books, 3);
+    let mut purchase = libation("Dune", Some("Book One"));
+    // A combined title can precede the exact plain title.
+    assert_eq!(
+        match_local_book(&keys, &purchase).as_deref(),
+        Some("edition")
+    );
+    purchase.asin = " b000000001 ".into();
+    assert_eq!(
+        match_local_book(&keys, &purchase).as_deref(),
+        Some("alternate")
+    );
+    assert_eq!(
+        match_local_book(&local_book_keys(&books, 1), &purchase).as_deref(),
+        Some("alternate")
+    );
+    // "Dune: Book One" has the same normalized full title, but only
+    // "Dune Book One" can supply a plain match for this new suffix.
+    let target = libation("Dune Book One [Français]", None);
+    assert_eq!(
+        match_local_book(&keys, &target).as_deref(),
+        Some("alternate")
+    );
+    let reversed = [local("first", "Dune"), local("later", "Dune: Book One")];
+    let keys = local_book_keys(&reversed, 1);
+    assert_eq!(
+        match_local_book(&keys, &libation("Dune", Some("Book One"))).as_deref(),
+        Some("first")
+    );
+}
+
+#[test]
+fn libation_empty_main_titles_only_match_by_full_title() {
+    let books = [local("suffix", ": Name"), local("plain", "Name: !!!")];
+    let keys = local_book_keys(&books, 4);
+    let matched = |title| match_local_book(&keys, &libation(title, None));
+    assert_eq!(matched("Name").as_deref(), Some("suffix"));
+    assert_eq!(matched("Name: Other").as_deref(), Some("plain"));
+    assert_eq!(matched(": Other"), None);
+    assert_eq!(matched("!!!"), None);
+}
+
+#[test]
+fn libation_asin_matches_skip_title_normalization() {
+    let mut book = local("original", &"x".repeat(128 * 1024));
+    book.asin = Some("B000000001".into());
+    let mut purchase = libation("New title", None);
+    purchase.asin = "B000000001".into();
+    let books = [book];
+    for count in [0, 1] {
+        let (_, bytes) = crate::test_alloc::allocated_bytes(|| local_book_keys(&books, count));
+        assert_eq!(bytes, 0, "a one-off lookup should borrow the catalogue");
+    }
+    for count in [1, 2] {
+        let (_, bytes) = crate::test_alloc::allocated_bytes(|| {
+            let keys = local_book_keys(&books, count);
+            for _ in 0..count {
+                assert_eq!(
+                    match_local_book(&keys, &purchase).as_deref(),
+                    Some("original")
+                );
+            }
+        });
+        assert!(bytes < 128 * 1024, "ASIN match allocated {bytes} bytes");
+    }
 }
 
 #[cfg(unix)]

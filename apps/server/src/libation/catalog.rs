@@ -74,7 +74,7 @@ pub(crate) async fn list_libation_books(
         .clone();
     restore_legacy_ownership_books(&mut books, &legacy_ownership, &profile_labels);
     let library = state.library.read().await;
-    let local_keys = local_book_keys(&library.books);
+    let local_keys = local_book_keys(&library.books, books.len());
     for book in books.iter_mut() {
         if let Some(label) = profile_labels.get(&book.profile_id) {
             book.profile_name =
@@ -460,26 +460,53 @@ pub(crate) async fn get_libation_cover_art(
     Ok(response)
 }
 
-/// A catalogue book's matching keys, normalized once per listing rather than
-/// once per Libation book compared against it.
-pub(crate) struct LocalBookKeys {
-    id: String,
-    asin: Option<String>,
-    titles: [String; 2],
+/// Borrow the catalogue for this listing. If all ASINs match, local titles
+/// never need to be normalized.
+pub(crate) struct LocalBookKeys<'a> {
+    books: &'a [Book],
+    asins: Option<HashMap<&'a str, &'a Book>>,
+    titles: std::cell::OnceCell<Vec<TitleKeys>>,
 }
 
-pub(crate) fn local_book_keys(books: &[Book]) -> Vec<LocalBookKeys> {
-    books
-        .iter()
-        .map(|book| LocalBookKeys {
-            id: book.id.clone(),
-            asin: book.asin.clone(),
-            titles: [
-                normalize_match_key(&book.title),
-                normalize_match_key(main_title(&book.title)),
-            ],
-        })
-        .collect()
+pub(crate) fn local_book_keys(books: &[Book], purchase_count: usize) -> LocalBookKeys<'_> {
+    // A single purchase needs at most one ASIN scan, so the index would never be reused.
+    let asins = (purchase_count > 1).then(|| {
+        let asin_count = books.iter().filter(|book| book.asin.is_some()).count();
+        let mut asins = HashMap::with_capacity(asin_count);
+        for book in books {
+            if let Some(asin) = book.asin.as_deref() {
+                // Preserve the first catalogue match for duplicate ASINs.
+                asins.entry(asin).or_insert(book);
+            }
+        }
+        asins
+    });
+    LocalBookKeys {
+        books,
+        asins,
+        titles: Default::default(),
+    }
+}
+
+struct TitleKeys {
+    full: String,
+    shortened: Option<String>,
+}
+
+impl TitleKeys {
+    fn new(title: &str) -> Self {
+        let full = normalize_match_key(title);
+        let main = main_title(title);
+        // A separator only counts if removing the suffix changes the match key.
+        let shortened = (main != title)
+            .then(|| normalize_match_key(main))
+            .filter(|key| key != &full);
+        Self { full, shortened }
+    }
+
+    fn main(&self) -> &str {
+        self.shortened.as_deref().unwrap_or(&self.full)
+    }
 }
 
 /// The local book a Libation title already corresponds to: by ASIN, else by
@@ -487,21 +514,27 @@ pub(crate) fn local_book_keys(books: &[Book]) -> Vec<LocalBookKeys> {
 /// or edition note (`Dune: Book One`, `Dune (Unabridged)`). A longer name
 /// that merely starts with the other (`Dune Messiah`) is a different book.
 pub(crate) fn match_local_book(
-    local_books: &[LocalBookKeys],
+    local_books: &LocalBookKeys<'_>,
     libation_book: &LibationBook,
 ) -> Option<String> {
-    let target_asin = normalize_asin(&libation_book.asin);
-    if let Some(asin) = target_asin.as_ref()
-        && let Some(matched) = local_books
-            .iter()
-            .find(|book| book.asin.as_deref() == Some(asin.as_str()))
-    {
-        return Some(matched.id.clone());
+    if local_books.books.is_empty() {
+        return None;
+    }
+    if let Some(asin) = normalize_asin(&libation_book.asin) {
+        let matched = match &local_books.asins {
+            Some(asins) => asins.get(asin.as_str()).copied(),
+            None => local_books
+                .books
+                .iter()
+                .find(|book| book.asin.as_deref() == Some(asin.as_str())),
+        };
+        if let Some(book) = matched {
+            return Some(book.id.clone());
+        }
     }
 
-    let full_title = normalize_match_key(&libation_book.title);
-    let main_title = normalize_match_key(main_title(&libation_book.title));
-    if full_title.is_empty() {
+    let target = TitleKeys::new(&libation_book.title);
+    if target.full.is_empty() {
         return None;
     }
     let subtitle = libation_book
@@ -511,28 +544,33 @@ pub(crate) fn match_local_book(
         .filter(|subtitle| !subtitle.is_empty());
     let combined_title = subtitle
         .as_ref()
-        .map(|subtitle| format!("{full_title} {subtitle}"));
+        .map(|subtitle| format!("{} {subtitle}", target.full));
+    let titles = local_books.titles.get_or_init(|| {
+        local_books
+            .books
+            .iter()
+            .map(|book| TitleKeys::new(&book.title))
+            .collect()
+    });
 
     // Prefer the full title even when a different book with the same main
     // title appears earlier in the local catalogue.
-    if let Some(book) = local_books.iter().find(|book| {
-        !book.titles[0].is_empty()
-            && (book.titles[0] == full_title || combined_title.as_ref() == Some(&book.titles[0]))
-    }) {
-        return Some(book.id.clone());
+    if let Some(index) = titles
+        .iter()
+        .position(|local| local.full == target.full || combined_title.as_ref() == Some(&local.full))
+    {
+        return Some(local_books.books[index].id.clone());
     }
 
-    let target_has_suffix = full_title != main_title || subtitle.is_some();
-
-    local_books
+    let main = target.main();
+    if main.is_empty() {
+        return None;
+    }
+    let target_has_suffix = target.shortened.is_some() || subtitle.is_some();
+    titles
         .iter()
-        .find(|book| {
-            let local_has_suffix = book.titles[0] != book.titles[1];
-            !main_title.is_empty()
-                && book.titles[1] == main_title
-                && local_has_suffix != target_has_suffix
-        })
-        .map(|book| book.id.clone())
+        .position(|local| local.main() == main && local.shortened.is_some() != target_has_suffix)
+        .map(|index| local_books.books[index].id.clone())
 }
 
 /// A title without its subtitle or edition note: the part before the first
