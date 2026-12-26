@@ -243,6 +243,10 @@ pub(crate) fn build_router(
             get(readalong_recognition_gpu_status).put(set_readalong_recognition_gpu),
         )
         .route(
+            "/api/experimental-features/readalong-sync/quick",
+            get(readalong_quick_alignment_status).put(set_readalong_quick_alignment),
+        )
+        .route(
             "/api/experimental-features/readalong-sync/cloud-recognition",
             get(crate::cloud_recognition::cloud_recognition_status)
                 .put(crate::cloud_recognition::set_cloud_recognition)
@@ -1116,6 +1120,31 @@ pub(crate) async fn set_readalong_recognition_gpu(
     state
         .update_manager
         .set_recognition_gpu(input.enabled, &state.alignment_config)
+        .await
+        .map(Json)
+        .map_err(|error| ApiError::bad_request(error.to_string()))
+}
+
+pub(crate) async fn readalong_quick_alignment_status(
+    State(state): State<AppState>,
+    _: AdminUser,
+) -> Json<updates::QuickAlignmentStatus> {
+    Json(
+        state
+            .update_manager
+            .quick_alignment_status(&state.alignment_config)
+            .await,
+    )
+}
+
+pub(crate) async fn set_readalong_quick_alignment(
+    State(state): State<AppState>,
+    _: OwnerUser,
+    Json(input): Json<ExperimentalFeatureEnabled>,
+) -> Result<Json<updates::QuickAlignmentStatus>, ApiError> {
+    state
+        .update_manager
+        .set_quick_alignment(input.enabled, &state.alignment_config)
         .await
         .map(Json)
         .map_err(|error| ApiError::bad_request(error.to_string()))

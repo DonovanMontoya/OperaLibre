@@ -157,6 +157,17 @@ pub fn Model.words(m: Model, file: [u8], samples: [f32], rate: u64, kept: Kept) 
     words_of(m.decoder.write(rows.view_of()), m.pieces, m.hundredths)
 }
 
+/// What is said in many pieces `from..to` of a sound at 16 kHz, heard together.
+pub fn Model.words_all(m: Model, file: [u8], sound: [f32], pieces: Vec<(u64, u64)>, mut kept: Kept) -> Vec<Vec<Word>> needs { Crew, std.tasks.Tasks } {
+    let pictures: Vec<Vec<f32>> = []
+    let out: Vec<Vec<Word>> = []
+    for _ in pieces { pictures.push([]); out.push([]) }
+    std.tasks.par_for_chunks_mut(mut pictures.view_of_mut(), 1) { i, mut p => p[0] = m.ears.hear(sound[pieces[i].0..pieces[i].1]) }
+    let rows = m.encoder.run_all(file, pictures, mut kept)
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), 1) { i, mut w => w[0] = words_of(m.decoder.write(rows[i].view_of()), m.pieces, m.hundredths) }
+    out
+}
+
 /// Joins the three files of a model.
 pub fn Model.join(ef: [u8], df: [u8], jf: [u8], tokens: str) -> Model needs { std.tasks.Tasks } fails { Wrong } {
     let e = read_graph(ef)?

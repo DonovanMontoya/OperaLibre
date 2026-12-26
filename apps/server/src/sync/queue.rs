@@ -202,6 +202,9 @@ pub(super) async fn checkpoint_fingerprint(
     ));
     hash.update(format!("{:?}", runtime.ffmpeg_path));
     hash.update(recognition.describe());
+    if runtime.quick_alignment {
+        hash.update("quick alignment");
+    }
     let mut buffer = vec![0; 128 * 1024];
     for path in std::iter::once(epub)
         .chain(tracks.iter().map(|track| track.path.as_path()))

@@ -366,6 +366,33 @@ pub fn place(text: str, script: Script, words: Vec<Word>, trusted: bool, sound: 
 }
 priv const SHORTEST_WORD: f64 = 0.03f64
 
+/// The text without the sentences that nobody read: contents pages, notes and extra chapters that are only printed. They have to lie
+/// somewhere, so many of them lie squeezed together where no reader could say them.
+pub fn without_unread(text: str, script: Script, times: Vec<Time>) -> Script {
+    let kept: Vec<Sentence> = []
+    let run: Vec<Sentence> = []
+    let squeezed: u64 = 0
+    for i in 0..script.sentences.len() + 1 {
+        let ink: u64 = 0
+        let fast = false
+        if i < script.sentences.len() {
+            let s = script.sentences[i]
+            for k in s.first..s.last { ink = ink + (script.words[k].to - script.words[k].from) }
+            fast = s.last > s.first && ink.to_f64() > (times[s.last - 1].end - times[s.first].start) * FASTEST_READER
+        }
+        if fast { run.push(script.sentences[i].clone()); squeezed = squeezed + ink; continue }
+        if squeezed < SQUEEZED_LEAST { for s in run { kept.push(s.clone()) } }
+        run = []
+        squeezed = 0
+        if i < script.sentences.len() { kept.push(script.sentences[i].clone()) }
+    }
+    Script { words: script.words.clone(), sentences: kept }
+}
+/// Letters in a second. People read 10 to 20.
+priv const FASTEST_READER: f64 = 40.0f64
+/// A short sentence alone can come out too short by mistake.
+priv const SQUEEZED_LEAST: u64 = 60
+
 /// The timeline of a text: paragraphs, sentences and words, with where the words lie.
 pub fn text_timeline(text: str, script: Script, times: Vec<Time>) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()

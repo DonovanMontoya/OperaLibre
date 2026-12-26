@@ -24,7 +24,7 @@ pub fn Sounds.new(english: bool) -> Sounds {
 /// Adds up what the sounds are like in `sums`, for tools/make_english.py. For each part of a sound: its frames, how often it was
 /// said, and the sums of the numbers of its frames less what is peculiar to the recording.
 pub fn Sounds.sum_up(mut s: Sounds) { s.summing = true }
-priv fn Sounds.number(mut s: Sounds, name: str) -> u64 {
+pub fn Sounds.number(mut s: Sounds, name: str) -> u64 {
     if s.names.lookup_str(name) is .Some(n) { return n }
     let n = s.names.len()
     let _ = s.names.insert(name.clone(), n)

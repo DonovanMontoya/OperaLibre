@@ -195,6 +195,9 @@ pub struct SyncAddonRuntime {
     /// from before it existed and an aligner installed by hand have none, and
     /// recognition stays with the aligner's whisper.
     pub recognizer: Option<PathBuf>,
+    /// The add-on can line a text up by hearing only a little of it, and the
+    /// owner lets it.
+    pub quick_alignment: bool,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -208,6 +211,17 @@ struct ExperimentalFeatureSettings {
     /// The owner lets follow-along recognition use the server's graphics card.
     #[serde(default)]
     recognition_gpu: bool,
+    /// The owner lets the add-on hear only parts of a book.
+    #[serde(default)]
+    quick_alignment: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct QuickAlignmentStatus {
+    /// Whether the installed add-on can do it, which decides only whether the
+    /// setting is offered.
+    pub supported: bool,
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -234,6 +248,8 @@ struct SyncAddonPackageMetadata {
     ffmpeg: Option<String>,
     #[serde(default)]
     recognizer: Option<String>,
+    #[serde(default)]
+    quick_alignment: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -619,14 +635,10 @@ impl UpdateManager {
     }
 
     pub async fn recognition_gpu_status(&self, config: &AlignmentConfig) -> RecognitionGpuStatus {
-        // An aligner installed by hand or found on PATH is used first, and it
-        // has no recognizer of its own to put on a card.
-        let external = matches!(
-            config,
-            AlignmentConfig::Manual(cli) | AlignmentConfig::Path(cli) if cli.is_file()
-        );
         RecognitionGpuStatus {
-            supported: !external
+            // An aligner from outside has no recognizer of its own to put on
+            // a card.
+            supported: !uses_outside_aligner(config)
                 && nvidia_driver_loaded()
                 && installed_sync_addon().is_ok_and(|addon| addon.recognizer.is_some()),
             enabled: self.recognition_gpu().await,
@@ -650,6 +662,32 @@ impl UpdateManager {
         settings.recognition_gpu = enabled;
         self.write_experimental_settings(&settings).await?;
         Ok(self.recognition_gpu_status(config).await)
+    }
+
+    pub async fn quick_alignment_status(&self, config: &AlignmentConfig) -> QuickAlignmentStatus {
+        QuickAlignmentStatus {
+            supported: !uses_outside_aligner(config)
+                && installed_sync_addon().is_ok_and(|addon| addon.metadata.quick_alignment),
+            enabled: self.read_experimental_settings().await.quick_alignment,
+        }
+    }
+
+    /// Takes effect at the next book. Like the graphics card switch, it waits
+    /// for queued and running books.
+    pub async fn set_quick_alignment(
+        &self,
+        enabled: bool,
+        config: &AlignmentConfig,
+    ) -> anyhow::Result<QuickAlignmentStatus> {
+        let _lifecycle = self.sync_lifecycle.try_write().map_err(|_| {
+            anyhow!(
+                "Wait for queued and running sync jobs to finish before changing quick alignment."
+            )
+        })?;
+        let mut settings = self.read_experimental_settings().await;
+        settings.quick_alignment = enabled;
+        self.write_experimental_settings(&settings).await?;
+        Ok(self.quick_alignment_status(config).await)
     }
 
     pub async fn remove_sync_addon(&self) -> anyhow::Result<SyncAddonStatus> {
@@ -701,13 +739,11 @@ impl UpdateManager {
                 cli_args: Vec::new(),
                 ffmpeg_path: None,
                 recognizer: None,
+                quick_alignment: false,
             });
         }
-        if !self
-            .read_experimental_settings()
-            .await
-            .readalong_sync_enabled
-        {
+        let settings = self.read_experimental_settings().await;
+        if !settings.readalong_sync_enabled {
             return None;
         }
         installed_sync_addon().ok().map(|addon| SyncAddonRuntime {
@@ -715,6 +751,7 @@ impl UpdateManager {
             cli_args: addon.cli_args,
             ffmpeg_path: addon.ffmpeg_path,
             recognizer: addon.recognizer,
+            quick_alignment: addon.metadata.quick_alignment && settings.quick_alignment,
         })
     }
 
@@ -1186,6 +1223,14 @@ struct InstalledSyncAddon {
 /// `gpuSupported` in `addons/readalong-sync/recognize.mjs`.
 fn nvidia_driver_loaded() -> bool {
     platform_key() == Some("linux-x64") && Path::new("/proc/driver/nvidia/version").exists()
+}
+
+/// An aligner installed by hand or found on PATH is used before the add-on.
+fn uses_outside_aligner(config: &AlignmentConfig) -> bool {
+    matches!(
+        config,
+        AlignmentConfig::Manual(cli) | AlignmentConfig::Path(cli) if cli.is_file()
+    )
 }
 
 fn installed_sync_addon() -> anyhow::Result<InstalledSyncAddon> {
@@ -2110,6 +2155,7 @@ mod tests {
             cli_args,
             ffmpeg: None,
             recognizer: None,
+            quick_alignment: false,
         };
 
         assert!(
@@ -2324,6 +2370,21 @@ mod tests {
         assert_eq!(saved["pathRuntimeDisabled"], true);
         let restarted = UpdateManager::new(root.path().to_path_buf(), None, 4000).unwrap();
         assert!(restarted.recognition_gpu().await);
+
+        // The other switch in the same file, which an aligner from outside
+        // cannot use either.
+        assert!(!restarted.quick_alignment_status(&config).await.enabled);
+        let status = restarted.set_quick_alignment(true, &config).await.unwrap();
+        assert!(status.enabled);
+        assert!(!status.supported);
+        restarted.set_recognition_gpu(false, &config).await.unwrap();
+        restarted
+            .set_sync_addon_enabled(true, &config)
+            .await
+            .unwrap();
+        assert!(restarted.quick_alignment_status(&config).await.enabled);
+        let runtime = restarted.sync_addon_runtime(&config).await.unwrap();
+        assert!(!runtime.quick_alignment);
     }
 
     #[tokio::test]
