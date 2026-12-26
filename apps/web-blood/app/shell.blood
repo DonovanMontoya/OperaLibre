@@ -67,7 +67,8 @@ fn App.open_home(mut a: App, mut p: dom.Page<Msg>) {
 
 /// Forgets everything an account had on the screen, and all that is still on its way.
 fn App.leave_home(mut a: App, mut p: dom.Page<Msg>) {
-    p.stop_all()
+    // Saving migrated sign-ins belongs to startup and can still be pending when a cached library opens.
+    p.stop_where { m => !(m is .SignInsKept) }
     if a.env.is_native() && a.phone.dressed { a.close_phone(mut p) }
     let drawn = a.shelf.drawn
     a.shell = Shell {}

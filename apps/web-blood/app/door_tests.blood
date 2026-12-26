@@ -190,3 +190,39 @@ test "an existing v2 vault or a dropped connection never revives an older sign-i
         assert t.a.stored(rules.OLD_TOKEN_KEY) is .None
     }
 }
+
+test "changing servers cancels an outstanding sign-in before the new address is selected" {
+    let t = door_test(true)
+    t.seed(SERVER_URL, "https://before.example")
+    t.a.go(.Login)
+    t.a.at_door(mut t.p, .Name, dom.Heard { text: "reader" })
+    t.a.at_door(mut t.p, .Word, dom.Heard { text: "sample" })
+    t.a.at_door(mut t.p, .SignIn, dom.Heard {})
+    assert t.p.awaits(1) && t.a.door.busy
+    t.a.at_door(mut t.p, .SignIn, dom.Heard {})
+    assert !t.p.awaits(2)
+    t.a.at_door(mut t.p, .ChangeServer, dom.Heard {})
+    assert t.a.phase == Phase.Server && t.p.answered(1) is .None
+    t.connect("https://after.example")
+    let .Some(health) = t.p.answered(2) else { assert false; return }
+    handle(mut t.a, mut t.p, health, dom.Heard { status: 200, text: "{}" })
+    assert t.a.server_url() == "https://after.example"
+    assert t.a.user is .None && t.a.session is .None && !t.a.vault().has("https://after.example")
+}
+
+test "opening a cached library lets sign-in migration finish before retiring the old keys" {
+    for ok in [false, true] {
+        let t = door_test(true)
+        t.seed(SERVER_URL, "https://books.example")
+        t.seed(rules.OLD_TOKEN_KEY, "api")
+        t.seed(rules.OLD_MEDIA_TOKEN_KEY, "media")
+        let key = t.a.scoped(CACHED_USER)
+        t.seed(key, r#"{"id":"reader","username":"sample"}"#)
+        start(mut t.a, mut t.p)
+        assert t.a.phase == Phase.Ready && t.a.token() == Option<str>.Some("api")
+        assert t.a.stored(rules.OLD_TOKEN_KEY) is .Some
+        t.reply(if ok { 1 } else { 0 }, "")
+        assert t.a.stored(rules.OLD_TOKEN_KEY).is_none() == ok
+        assert t.a.stored(rules.OLD_MEDIA_TOKEN_KEY).is_none() == ok
+    }
+}
