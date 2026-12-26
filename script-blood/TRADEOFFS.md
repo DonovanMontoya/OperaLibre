@@ -11,8 +11,8 @@ On the same machine, two processors, middle of 9 to 31 runs.
 | Signing four packages, 240 MB | 659 ms, 89 MB | 617 ms, 5 MB |
 | The test environment from nothing | 89 s | 64 s |
 | The website: a small part of a 3 MB file | 1.4 ms, 106 MB | 0.3 ms, 13 MB |
-| What has to be installed | Node, Python | one file of 3.3 MB, half of it for HTTPS |
-| Source | 3,840 lines, 175 KB | 4,510 lines, 267 KB |
+| What has to be installed | Node, Python | one file of 3.6 MB, nearly half of it for HTTPS |
+| Source | 4,570 lines, 204 KB | 5,000 lines, 302 KB |
 
 ## Worse
 
@@ -40,6 +40,8 @@ On the same machine, two processors, middle of 9 to 31 runs.
 - `gift-broker` refuses a `wrangler.toml` where the quotes of the name are closed in a later line. That is no TOML; the original reads on.
 - `site map` leaves out a word that ends before it begins; the original gives it a length below nothing.
 - `site library` fetches a recording again when the last download was cut off. The original takes the half for the whole.
+- `ios-tests` and `performance ios` also take their simulator away when they are ended from outside, not only after Ctrl-C.
+- `performance ios` reads the results after its simulator is gone.
 - What is said when a file or program is missing is worded differently.
 
 ## Faults in the originals that were left as they are
@@ -54,6 +56,11 @@ On the same machine, two processors, middle of 9 to 31 runs.
   our own.
 - Never with the real signing key, and never in a workflow.
 - Windows and Macs: only Linux has run it. The paths for the other two are written and not tried.
+- **`app`, `ios-tests`, `performance ios`, `gift-ios` and `export-compliance` never ran on a Mac.** They were compared with
+  stand-ins for Apple's programs: these got the same orders, and the Xcode projects and the app's Info.plist are the same to
+  the byte.
+- The website's browser test passes against `site serve` in Chromium, at the size of a desktop and of a phone. WebKit does not
+  start on the machine it was tried on, with either server.
 - `gift-android`, `chapter-reader` and `packaged-web` were compared with stand-ins for `cargo`, `rustup` and `npm`.
 - **One refusal that was never explained.** In one run of `verify_dev.py`, on a busy machine, at least one of 240 requests sent 120 at a
   time through `tools testenv` was not answered with 200; the check did not say which status it was. It did not happen again

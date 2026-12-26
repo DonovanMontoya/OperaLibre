@@ -29,7 +29,10 @@ priv const USAGE: str = """
 
     tools stage-apk APK AAPT [OUTPUT] [GRADLE]
     tools packaged-web | chapter-reader | gift-broker [--check] | gift-android NDK OUTPUT | file-picker [FOLDER]
-    tools performance run | compare
+    tools app android|ios [debug|release] | mac [run|debug|logs|telemetry|verify]       builds an app from this checkout
+    tools ios-tests native|tabs|artwork [SIMULATOR] | downloads        the iPhone app's own tests, on a Mac
+    tools gift-ios | export-compliance PLIST         what Xcode asks for while it builds the iPhone app
+    tools performance run | ios [SIMULATOR] | compare
     """
 
 pub fn main() -> u8 needs { std.sys.Signals, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Stdio, std.sys.Dns, std.sys.TlsRoots } {
@@ -38,10 +41,16 @@ pub fn main() -> u8 needs { std.sys.Signals, std.sys.Net, std.sys.Poll, std.sys.
     let rest: Vec<str> = if args.len() > 0 { args.slice(1, args.len()) } else { [] }
     try {
         if command == "site" && args.len() > 1 && args[1] == "serve" { provide { std.tasks.PoolTasks } { serve_site(args.slice(2, args.len()))? }; return 0 }
-        if command != "serve" && command != "testenv" { return run(command, rest)? }
+        let tests = command == "ios-tests" || command == "performance"
+        if command != "serve" && command != "testenv" && !tests { return run(command, rest)? }
         // Before there are threads. One that does not hold these signals back would end the program.
         let asked = listen_for_signals()?
         defer { let _ = try std.sys.SignalWatcher.close(move asked) }
+        if tests {
+            let root = folder_with(SERVER_CRATE)?
+            if command == "performance" { performance(rest, root, asked)? } else { ios_tests(rest, root, asked)? }
+            return 0
+        }
         provide { std.tasks.PoolTasks } { run_checkout(rest, command == "testenv", asked)? }
     } catch { Wrong { why } => { std.sys.Stdio.eprintln(why); 1 } }
 }
@@ -69,7 +78,9 @@ priv fn run(command: str, args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.D
         "release-notes" => release_notes()?,
         "signing" => signing(args)?,
         "site" => site(args)?,
-        "version" | "package" | "manifest" | "publish" | "installer" | "package-addon" | "stage-apk" | "packaged-web" | "chapter-reader" | "gift-broker" | "gift-android" | "file-picker" | "performance" => with_checkout(command, args, folder_with(SERVER_CRATE)?)?,
+        "gift-ios" => gift_ios()?,
+        "export-compliance" => export_compliance(args)?,
+        "version" | "package" | "manifest" | "publish" | "installer" | "package-addon" | "stage-apk" | "packaged-web" | "chapter-reader" | "gift-broker" | "gift-android" | "file-picker" | "app" => with_checkout(command, args, folder_with(SERVER_CRATE)?)?,
         _ => { std.sys.Stdio.eprintln(USAGE); return 2 },
     }
     0
@@ -90,6 +101,6 @@ priv fn with_checkout(command: str, args: Vec<str>, root: str) needs { std.sys.C
         "gift-broker" => gift_broker(args, root)?,
         "gift-android" => gift_android(args, root)?,
         "file-picker" => patch_file_picker(args, root)?,
-        _ => performance(args, root)?,
+        _ => build_app(args, root)?,
     }
 }

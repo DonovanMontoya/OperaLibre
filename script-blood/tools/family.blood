@@ -28,6 +28,29 @@ pub fn run_in(command: Vec<str>, folder: str, env: Vec<str>) needs { std.sys.Pro
     if !(ended is .Ok(e) && e == std.sys.Exit.Code { code: 0 }) { fail wrong("${std.text.join(command, " ")} failed.") }
 }
 
+/// The same for a program somebody talks to.
+pub fn run_shown(command: Vec<str>, folder: str, env: Vec<str>) needs { std.sys.Process } fails { Wrong } {
+    let m = start("", command, folder, env, true, .None)?
+    let ended = try std.sys.IoChild.wait(move m.child)
+    if !(ended is .Ok(e) && e == std.sys.Exit.Code { code: 0 }) { fail wrong("${command[0]} failed.") }
+}
+
+/// The same for a long one. When this program is asked to stop, that one is.
+pub fn run_heard(command: Vec<str>, folder: str, env: Vec<str>, asked: std.sys.SignalWatcher) needs { std.sys.Process, std.sys.Signals } fails { Wrong } {
+    let m = start("", command, folder, env, false, .None)?
+    let family = Vec.new_linear<Member>()
+    family.push_linear(move m)
+    let end: Option<std.sys.Exit> = .None
+    let stop = false
+    while end is .None && !stop {
+        stop = (try std.sys.Signals.wait(asked, .Some(LOOK_NS / 5))) is .Ok(.Some(_))
+        for m in mut family { if (try m.child.try_wait()) is .Ok(.Some(e)) { end = .Some(e) } }
+    }
+    see_off(move family)
+    if stop { fail wrong("Stopped.") }
+    if end != Option<std.sys.Exit>.Some(.Code { code: 0 }) { fail wrong("${std.text.join(command, " ")} failed.") }
+}
+
 /// Waits until a member stops or somebody asks for it, then ends the others. What the program ends with.
 pub fn watch(move family: Vec<Member>, asked: std.sys.SignalWatcher) -> u8 needs { std.sys.Signals, std.sys.Process, std.sys.Stdio } {
     let code: u8 = 0

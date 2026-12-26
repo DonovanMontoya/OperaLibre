@@ -11,7 +11,7 @@ blood build tools.main --release -o tools-program     # about a minute
 ```
 
 Each command is run from anywhere in a checkout. It needs no Node or Python, except where it starts something that does (Vite,
-TypeScript, `script/performance/ios.py`).
+TypeScript, Playwright).
 
 | Command | Instead of |
 | --- | --- |
@@ -23,7 +23,10 @@ TypeScript, `script/performance/ios.py`).
 | `installer` | nothing: writes `install.sh` for the installer in `apps/server-blood/installer` |
 | `package-addon` | `addons/readalong-sync-blood/tools/package_addon.py` |
 | `stage-apk`, `packaged-web`, `chapter-reader`, `gift-broker`, `gift-android`, `file-picker` | `script/stage_android_release.mjs`, `build_packaged_web.mjs`, `build_chapter_reader.mjs`, `gift_broker_modules.mjs`, `build_gift_android.mjs`, `file-picker/patch.mjs` |
-| `performance run`, `performance compare` | `script/performance/run.mjs`, `compare.mjs` |
+| `performance run`, `performance compare`, `performance ios` | `script/performance/run.mjs`, `compare.mjs`, `ios.py` |
+| `app android`, `app ios`, `app mac` | `script/build_android.sh`, `build_ios.sh`, `build_and_run.sh` |
+| `ios-tests native`, `tabs`, `artwork`, `downloads` | `script/test_ios_native.py`, `test_native_tabs.py`, `test_car_artwork.py`, `test_background_download_manager.py`, and what they share |
+| `gift-ios`, `export-compliance` | `script/build_gift_ios.sh`, `check_ios_export_compliance.sh` |
 | `site build`, `site serve` | `com-operalibre-site/scripts/build.mjs`, `serve.mjs` |
 | `site map`, `site library` | `com-operalibre-site/demo-source/create-map.py`, `screenshot-library.sh` |
 

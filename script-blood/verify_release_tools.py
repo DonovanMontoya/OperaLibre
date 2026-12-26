@@ -5,7 +5,7 @@ First the originals' own tests ask the Blood version, through the stand-ins in s
 releases, histories, keys, packages and versions, a good part of them wrong, and what they write, say and ask is held side by
 side. `gh`, `git`, `npm`, `cargo` and `rustup` are stand-ins that take down how they were called. Every key is made up here, and
 nothing reaches GitHub or an API."""
-import base64, collections, datetime, hashlib, http.server, json, os, pathlib, random, re, shutil, stat, subprocess, sys, tarfile, tempfile, threading, zipfile
+import base64, collections, datetime, hashlib, http.server, json, os, pathlib, random, re, shutil, signal, stat, subprocess, sys, tarfile, tempfile, threading, time, zipfile
 
 HERE = pathlib.Path(__file__).resolve().parent; ROOT = HERE.parent
 TOOLS, PROBE = (str(pathlib.Path(p).resolve()) for p in sys.argv[1:3])
@@ -681,26 +681,128 @@ fs.appendFileSync(process.env.WORLD + "/asked", "tsc\\x1f\\x1e"); if (process.en
     note("they leave nothing behind", not left, left or "")
 
 
+# What a Mac has, for the scripts that build the apps and run their tests. The simulator is called UDID-1, and whoever holds the app's port is a `sleep`.
+MAC = r"""#!/bin/sh
+me=${0##*/}; [ "$me" = python3 ] && { shift; exec "$PYTHON" "$(pwd -P)/script/performance/ios.py" "$@"; }
+{ printf '%s\037' "$me" "$(pwd -P)" "$@"; env | grep -E '^(OPERALIBRE_|IOS_|PATH=.*/bin:.*cargo)' | sort | tr '\n' '\037'; printf '\036'; } >> "$WORLD/asked"
+n=$(cat "$WORLD/n" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$WORLD/n"; [ "$n" = "$FAIL_AT" ] && exit 3
+last() { for a; do x=$a; done; printf %s "$x"; }
+case "$me $1 $2" in
+  "xcrun --sdk "*) cat "$WORLD/kit";; "xcrun simctl list") cat "$WORLD/runtimes";; "xcrun simctl create") echo UDID-1;; "xcrun xcresulttool get") echo "{\"$4\": [1, \"é\"]}";;
+  "xcodebuild -version "*) echo "Xcode 99";;
+  "xcodebuild -project "*) [ -z "$SLOW" ] || { touch "$WORLD/building"; exec sleep 30; };;
+  "swift build --show-bin-path") echo "$WORLD/bin";;
+  "swiftc "*) printf '#!/bin/sh\nprintf "tests\\037\\036" >> "$WORLD/asked"; exit "$(cat "$WORLD/tests")"\n' > "$(last "$@")"; chmod +x "$(last "$@")";;
+  "lsof "*) [ -s "$WORLD/pid" ] || exit 1; cat "$WORLD/pid";;
+  "ps "*) cat "$WORLD/comm";;
+  "open "*) cp "$WORLD/opened" "$WORLD/pid"; mv "$WORLD/own" "$WORLD/comm";;
+  "curl "*) [ -s "$WORLD/pid" ] || exit 7;;
+  "plutil "*) exec "$PYTHON" -c 'import plistlib, sys; v = plistlib.load(open(sys.argv[2], "rb"))[sys.argv[1]]; assert v is True or v is False; print(str(v).lower())' "$2" "$(last "$@")" 2>/dev/null;;
+esac
+"""
+MACS = ("npm", "npx", "xcodebuild", "xcrun", "codesign", "swift", "swiftc", "lsof", "ps", "open", "log", "lldb", "curl", "plutil", "rustup", "cargo")
+HEX = re.compile(r"(?<=-)([0-9a-f]{32}|[0-9a-f]{8})\b")
+
+
+def a_mac_checkout(at):
+    """What the scripts read of a checkout, with the paths of a Mac's own programs taken out, so that the stand-ins are found."""
+    shutil.copytree(ROOT / "script", at / "script", ignore=shutil.ignore_patterns("follow-along", "testenv", "__pycache__")); put(at / "apps/server/Cargo.toml", '[package]\nname = "x"\nversion = "1.2.3-dev"\n')
+    for name in ("build_and_run.sh", "check_ios_export_compliance.sh"): put(at / "script" / name, re.sub(r"/usr/s?bin/(lsof|open|log|curl|plutil)", r"\1", (at / "script" / name).read_text()), 0o755)
+    put(at / "apps/web/ios/App/CapApp-SPM/Package.swift", (ROOT / "apps/web/ios/App/CapApp-SPM/Package.swift").read_text()); put(at / "apps/web/android/gradlew", MAC, 0o755)
+    put(at / "apps/web/dist/index.html", "<p>"); put(at / "apps/web/dist/assets/é.js", "1"); put(at / "apps/web/ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png", "icon"); return at
+
+
+def some_systems(rng):
+    versions = [rng.choice(["18.5", "18.5", "18.5.1", "18.10", "18.4", "26.2", "26.2.1", "27.0"]) for _ in range(rng.randrange(6))]
+    phones = [{"name": n, "identifier": "com.apple." + n.replace(" ", "-")} for n in rng.sample(["iPad Air", "iPhone 17", "iPhone 16e", "Apple TV"], 4)]
+    return json.dumps({"runtimes": [{"identifier": f"com.apple.CoreSimulator.SimRuntime.{rng.choice(['iOS'] * 5 + ['tvOS'])}-{v.replace('.', '-')}-{i}", "version": v, "supportedDeviceTypes": phones, **rng.choice([{"isAvailable": True}] * 6 + [{"isAvailable": False}, {}])} for i, v in enumerate(versions)]})
+
+
+def both_macs(rng, old, new, env, at, files, fail, home):
+    """`both` for two checkouts, with everything told apart by nothing but where it is."""
+    results = []
+    for who, command in (("a", old), ("b", new)):
+        here = at / who; w = world({**files, "own": f"{here / 'dist/OperaLibre.app/Contents/MacOS/OperaLibre'}\n", "bin/OperaLibre": "program"}); (w / "bin/OperaLibre").chmod(0o755); held = None
+        if home:
+            held = int(subprocess.run(["sh", "-c", "sleep 30 >/dev/null 2>&1 & echo $!"], capture_output=True, text=True).stdout); put(w / "pid", f"{held}\n"); own = home == "own"; put(w / "comm", (w / "own").read_text() if own else "/Applications/OperaLibre.app/Contents/MacOS/OperaLibre\n")
+            if own: (here / "dist/OperaLibre.app/Contents/MacOS").mkdir(parents=True, exist_ok=True)
+        full = {**clean, "PATH": f"{fakes}:{clean['PATH']}", "WORLD": str(w), "FAIL_AT": str(fail), "PYTHON": sys.executable, "PYTHONDONTWRITEBYTECODE": "1", **{k: v.replace("HERE", str(here)) for k, v in env.items() if v is not None}}
+        done = subprocess.run([c.replace("HERE", str(here)) for c in command], cwd=here, env=full, capture_output=True, timeout=60)
+        flat = lambda t: HEX.sub("DRAWN", re.sub(r"/tmp/(ol-manager-|operalibre-downloads-)\w+", "/tmp/OWN", t.replace(str(here), "ROOT").replace(str(w), "WORLD").replace(str(held), "HELD") if held else t.replace(str(here), "ROOT").replace(str(w), "WORLD")))
+        left = {str(p.relative_to(here)): (oct(p.stat().st_mode & 0o777), None if p.is_dir() else flat(p.read_text())) for p in here.rglob("*") if p.relative_to(here).parts[0] in ("output", "dist")}
+        alive = held and os.path.exists(f"/proc/{held}"); results.append({"ended": done.returncode != 0, "code": done.returncode, "said": flat(done.stdout.decode()), "why": done.stderr.decode(), "asked": [flat(c).split("\037")[:-1] for c in (w / "asked").read_text().split("\036")[:-1]] if (w / "asked").exists() else [], "files": left, "alive": bool(alive)})
+        if alive: os.kill(held, 9)
+        shutil.rmtree(w)
+    return results
+
+
+@family
+def apple(rng):
+    f = Family("the apps' builds and their tests on a Mac")
+    for tool in MACS: put(fakes / tool, MAC, 0o755)
+    base = a_mac_checkout(work / "mac")
+    KEY_ = "ITSAppUsesNonExemptEncryption"
+    for _ in range(CASES):
+        at = work / "m"; shutil.rmtree(at, ignore_errors=True); [shutil.copytree(base, at / t) for t in ("a", "b")]; env, files, held = {}, {"kit": rng.choice(["18.5", "18.5", "26.2", "27.0", "18.5.1"]) + "\n", "runtimes": some_systems(rng), "tests": rng.choice("0001"), "opened": "77\n"}, ""
+        fail = rng.randrange(1, 9) if rng.random() < .25 else ""; job = rng.choice(["android", "ios", "mac", "mac", "gift", "compliance", "native", "tabs", "artwork", "downloads", "performance"]); mode = rng.choice([[], ["debug"], ["--debug"], ["release"], ["--release"], ["other"]])
+        if rng.random() < .3: env["IOS_SIMULATOR_SPM_CACHE"] = "/somewhere/spm"
+        given = rng.choice([[], [], [], ["UDID-9"], ["a", "b"]])
+        if job in ("android", "ios"): old, new = ["bash", f"script/build_{job}.sh", *mode], ["app", job, *mode]
+        elif job == "mac":
+            mode = rng.choice([[], ["run"], ["--debug"], ["debug"], ["--logs"], ["logs"], ["--telemetry"], ["telemetry"], ["--verify"], ["verify"], ["verify"], ["other"]]); old, new = ["bash", "script/build_and_run.sh", *mode], ["app", "mac", *mode]; held = rng.choice(["", "", "own", "other"])
+            text = rng.choice(['version = "1.2.3"\n', 'version = "0.5.1-nightly.4"\nversion = "9.9.9"\n', 'a = 1\nversion = "1.2"\n', ""] + ['version = "10.0.1"\n'] * 6); [put(at / t / "apps/server/Cargo.toml", text) for t in ("a", "b")]
+            if rng.random() < .5: [put(at / t / "apps/macos/Resources/OperaLibre.icns", "icns") for t in ("a", "b")]
+            if rng.random() < .3: [put(at / t / "dist/OperaLibre.app/Contents/old", "x") for t in ("a", "b")]
+            if fail: fail = rng.choice([fail, ""])
+        elif job == "gift":
+            env |= {"SRCROOT": "HERE/apps/web/ios/App", "ARCHS": rng.choice(["arm64", "arm64 x86_64", "x86_64", "i386"]), "PLATFORM_NAME": rng.choice(["iphonesimulator", "iphonesimulator", "iphoneos"]), "TARGET_TEMP_DIR": "HERE/temp dir", "BUILT_PRODUCTS_DIR": "HERE/built", "HOME": "HERE", "CARGO_HOME": rng.choice([None, "HERE/rust", ""])}; old, new = ["bash", "script/build_gift_ios.sh"], ["gift-ios"]
+        elif job == "compliance":
+            import plistlib
+            about = rng.choice([{KEY_: False}, {KEY_: False}, {KEY_: True}, {KEY_: "false"}, {}]); kind = rng.choice([plistlib.FMT_XML, plistlib.FMT_BINARY]); [put(at / t / "a b.plist", plistlib.dumps(about, fmt=kind)) for t in ("a", "b")]
+            name = rng.choice([["a b.plist"]] * 9 + [["none"], []]); old, new = ["sh", "script/check_ios_export_compliance.sh", *name], ["export-compliance", *name]
+        elif job == "performance":
+            fail = rng.randrange(1, 2 if given else 5) if fail else ""   # The last steps are in another order: the results are read when the simulator is gone.
+            env |= {"PERF_OUTPUT_DIR": rng.choice([None, "HERE/output/elsewhere"]), "PERF_IOS_DEVICE_TYPE": rng.choice([None, None, "com.apple.this"])}; old, new = [sys.executable, "script/performance/ios.py", *given], ["performance", "ios", *given]
+        else:
+            if job == "downloads": given = []
+            script = {"native": "test_ios_native", "tabs": "test_native_tabs", "artwork": "test_car_artwork", "downloads": "test_background_download_manager"}[job]; old, new = [sys.executable, f"script/{script}.py", *given], ["ios-tests", job, *given]
+        a, b = both_macs(rng, old, [TOOLS, *new], env, at, files, fail, held)
+        if job == "performance" and not a["ended"]: a["asked"].sort(); b["asked"].sort()
+        a["asked"] = [c for c in a["asked"] if c[:1] != ["ps"] or c[5] != ""]   # It also asks for the name of nobody.
+        f.case(a, b, ("ended", "said", "asked", "files", "alive"), about=f"{new} fails at {fail}, port {held or 'free'}")
+    f.end()
+    # Ctrl-C and an end by the system take the simulator away as well.
+    good = []
+    for sign, group in ((signal.SIGINT, True), (signal.SIGTERM, False), (signal.SIGTERM, True)):
+        at = work / "m"; shutil.rmtree(at, ignore_errors=True); shutil.copytree(base, at / "b"); w = world({"kit": "18.5\n", "runtimes": json.dumps({"runtimes": [{"identifier": "com.apple.CoreSimulator.SimRuntime.iOS-18-5", "version": "18.5", "isAvailable": True, "supportedDeviceTypes": [{"name": "iPhone 17", "identifier": "x"}]}]})})
+        p = subprocess.Popen([TOOLS, "ios-tests", "native"], cwd=at / "b", env={**clean, "PATH": f"{fakes}:{clean['PATH']}", "WORLD": str(w), "FAIL_AT": "", "SLOW": "1"}, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True); began = time.time()
+        while not (w / "building").exists() and time.time() < began + 10: time.sleep(.02)
+        began = time.time(); (os.killpg if group else os.kill)(p.pid, sign); why = p.communicate(timeout=60)[1].decode(); asked = [c.split("\037") for c in (w / "asked").read_text().split("\036")[:-1]]; good.append((time.time() - began < 3, p.returncode, asked[-2][2:5], asked[-1][2:5], why))
+    note("a simulator that was made is taken away when the tests are stopped", all(g[0] and g[1] == 1 and g[2] == ["simctl", "shutdown", "UDID-1"] and g[3] == ["simctl", "delete", "UDID-1"] for g in good), good)
+
+
 @family
 def performance(rng):
     f, root = Family("performance/run.mjs and compare.mjs"), work / "original"
-    for tool in ("cargo", "rustup", "rustc", "npm", "python3"): put(fakes / tool, BUILD, 0o755)
-    here = work / "f"
+    for tool in ("cargo", "rustup", "rustc", "npm"): put(fakes / tool, BUILD, 0o755)
+    for tool in ("python3", "xcrun", "xcodebuild"): put(fakes / tool, MAC, 0o755)
+    here, mac = work / "f", a_mac_checkout(work / "mac-too")
     for _ in range(CASES // 2):
         shutil.rmtree(here, ignore_errors=True)
-        for t in ("a", "b"): put(here / t / "apps/server/Cargo.toml"); put(here / t / "node_modules/@playwright/test/package.json", '{"version":"1.64.1"}'); shutil.copytree(ROOT / "script/performance", here / t / "script/performance")
+        for t in ("a", "b"): put(here / t / "apps/server/Cargo.toml"); put(here / t / "node_modules/@playwright/test/package.json", '{"version":"1.64.1"}'); [shutil.copytree(mac / p, here / t / p) for p in ("script", "apps/web")]
         args = rng.choice([[], ["portable"], ["web"], ["server"], ["ios"], ["all"], ["other"]]) + ["--label", rng.choice(["x", "a.b-C_9", "a"] * 3 + [".x", "a b", "", "é", "../x"])]
         if rng.random() < .1: args = rng.choice([args[:-1], args + ["y"], ["--label", "x"], ["web", "-l", "x"]])
         if rng.random() < .1: [(here / t / "output/performance/runs/x").mkdir(parents=True) for t in ("a", "b")]
         fail = rng.randrange(1, 7) if rng.random() < .3 else ""; revision = rng.choice(["a" * 40] * 8 + ["b" * 64, "A" * 40, "a" * 39, "a" * 65])
-        env = {"PERF_BOOKS": rng.choice([None, "web=1,server=2"])}
-        a, b = both([NODE, "script/performance/run.mjs", *args], [TOOLS, "performance", "run", *args], env, (here / "a", here / "b"), {"rev/HEAD": revision, "rev/rev_parse": revision}, "")
+        env = {"PERF_BOOKS": rng.choice([None, "web=1,server=2"]), "PYTHON": sys.executable, "PYTHONDONTWRITEBYTECODE": "1"}; systems = some_systems(rng)
+        a, b = both([NODE, "script/performance/run.mjs", *args], [TOOLS, "performance", "run", *args], env, (here / "a", here / "b"), {"rev/HEAD": revision, "rev/rev_parse": revision, "kit": "26.2\n", "runtimes": systems}, "")
         for r, t in ((a, "a"), (b, "b")):
             r["asked"] = [[w.replace(str(here / t), "ROOT") for w in c if not c[:2] == ["git", "-C"] or w not in ("-C", str(here / t))] for c in r["asked"]]
             reports = list((here / t).glob("output/performance/runs/*/run.json")); r["report"] = json.loads(reports[0].read_text()) if reports else None; r["names"] = sorted(str(p.relative_to(here / t)) for p in (here / t / "output").rglob("*")) if (here / t / "output").exists() else []
             for k in ("startedAt", "completedAt"):
                 if r["report"] and k in r["report"]: r["report"][k] = bool(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", r["report"][k]))
-            r["said"] = r["said"].replace(str(here / t), "ROOT"); r["order"] = list(r["report"] or [])
+            flat = lambda x: HEX.sub("DRAWN", x.replace(str(here / t), "ROOT")); r["asked"] = sorted([flat(w) for w in c] for c in r["asked"]); r["names"] = [flat(x) for x in r["names"]]
+            r["said"] = flat(r["said"]).replace("python3 script/performance/ios.py", "tools performance ios"); r["order"] = list(r["report"] or [])
         if a["ended"] and b["ended"]: a["asked"] = b["asked"] = []
         f.case(a, b, ("ended", "said", "asked", "report", "order", "names"), about=f"{args} {revision[:3]}{len(revision)}",
                known={"without the empty folder a refused run left": lambda a, b: a["ended"] and b["ended"] and "Cannot record source revision" in a["why"] and len(b["names"]) < len(a["names"])})

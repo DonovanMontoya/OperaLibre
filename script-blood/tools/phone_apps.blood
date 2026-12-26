@@ -1,0 +1,167 @@
+/// Builds the apps from this checkout: for Android, the iPhone simulator and the Mac.
+namespace tools
+
+priv const APP_USAGE: str = "Usage: tools app android|ios [debug|release] | mac [run|debug|logs|telemetry|verify]"
+
+/// The web app as the phone and Mac apps carry it.
+priv fn web_inside(root: str) needs { std.sys.Process, std.sys.ProcSys } fails { Wrong } {
+    let env = [e.clone() for e in std.sys.inherited_env() if !e.starts_with("OPERALIBRE_PACKAGED_BUILD=")]
+    env.push("OPERALIBRE_PACKAGED_BUILD=1")
+    run_in(["npm", "run", "build", "-w", "@operalibre/web"], root, env)?
+}
+
+pub fn build_app(args: Vec<str>, root: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio } fails { Wrong } {
+    let kind = if args.len() > 0 { args[0].clone() } else { "" }
+    let how = if args.len() > 1 { args[1].clone() } else { "" }
+    if how.starts_with("--") { how = how[2..].clone() }
+    if kind == "mac" { return mac_app(if how == "" { "run" } else { how }, root)? }
+    if (kind != "android" && kind != "ios") || (how != "" && how != "debug" && how != "release") { fail wrong(APP_USAGE) }
+    let release = how == "release"
+    let (web, env) = ("$root/apps/web", std.sys.inherited_env())
+    web_inside(root)?
+    run_in(["npx", "cap", "sync", kind.clone()], web, env)?
+    if kind == "android" {
+        run_in(["./gradlew", if release { "assembleRelease" } else { "assembleDebug" }], "$web/android", env)?
+        return say("Built $web/android/app/build/outputs/apk/${if release { "release/app-release-unsigned.apk" } else { "debug/app-debug.apk" }}")
+    }
+    let (kept, configuration) = ("$root/dist/ios-derived", if release { "Release" } else { "Debug" })
+    run_in(["xcodebuild", "-project", "$web/ios/App/App.xcodeproj", "-scheme", "App", "-configuration", configuration.clone(), "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", kept.clone(), "CODE_SIGNING_ALLOWED=NO", "build"], root, env)?
+    let app = "$kept/Build/Products/$configuration-iphonesimulator/OperaLibre.app"
+    // An unsigned app has no sealed resources, so the simulator refuses to show its first screen and opens on black.
+    run_in(["codesign", "--force", "--deep", "--sign", "-", app.clone()], root, env)?
+    say("Built $app")
+}
+
+/// Builds the gift archive for the iPhone app. Xcode runs it and says in the environment what it needs.
+pub fn gift_ios() needs { std.sys.Env, std.sys.Process, std.sys.ProcSys } fails { Wrong } {
+    let (root, platform, work) = ("${needed("SRCROOT")?}/../../../..", needed("PLATFORM_NAME")?, "${needed("TARGET_TEMP_DIR")?}/gift-rust")
+    let cargo = if set_text("CARGO_HOME") != "" { set_text("CARGO_HOME") } else { "${needed("HOME")?}/.cargo" }
+    // Xcode does not know where Rust is. `env` looks for the programs where this list says.
+    let env = [e.clone() for e in std.sys.inherited_env() if !e.starts_with("PATH=")]
+    env.push("PATH=$cargo/bin:${set_text("PATH")}")
+    let made: Vec<str> = []
+    for arch in needed("ARCHS")?.split(" ") {
+        if arch == "" { continue }
+        let target = match "$platform/$arch" { "iphoneos/arm64" => "aarch64-apple-ios", "iphonesimulator/arm64" => "aarch64-apple-ios-sim", "iphonesimulator/x86_64" => "x86_64-apple-ios", _ => fail wrong("Unsupported gift archive target: $platform/$arch") }
+        run_in(["/usr/bin/env", "rustup", "target", "add", target.clone()], ".", env)?
+        run_in(["/usr/bin/env", "cargo", "build", "--locked", "--release", "--manifest-path", "$root/crates/gift-archive/Cargo.toml", "--target", target.clone(), "--target-dir", work.clone()], ".", env)?
+        made.push("$work/$target/release/liboperalibre_gift_archive.a")
+    }
+    let join: Vec<str> = ["/usr/bin/env", "xcrun", "lipo", "-create"]
+    for m in made { join.push(m.clone()) }
+    join.push("-output")
+    join.push("${needed("BUILT_PRODUCTS_DIR")?}/liboperalibre_gift_archive.a")
+    run_in(join, ".", env)?
+}
+
+/// Looks at what the app tells Apple about its cryptography. Another answer needs somebody to look at the rules again, so it
+/// is not put right here.
+pub fn export_compliance(args: Vec<str>) needs { std.sys.Process, std.sys.Stdio } fails { Wrong } {
+    if args.len() == 0 || args[0] == "" { fail wrong("Usage: tools export-compliance PATH/TO/Info.plist") }
+    let (file, key) = (args[0].clone(), "ITSAppUsesNonExemptEncryption")
+    let said: Option<str> = try run_text("plutil", ["-extract", key.clone(), "raw", "-expect", "bool", "-o", "-", file.clone()])
+    let .Some(value) = said else { fail wrong("error: $file must declare $key as Boolean false (exempt encryption).") }
+    if trimmed(value) != "false" { fail wrong("error: $file declares non-exempt encryption; review export compliance before changing this check.") }
+    say("Export compliance verified: $key is Boolean false in $file")
+}
+
+// The Mac app.
+
+priv const MAC_APP: str = "OperaLibre"
+priv const MAC_ID: str = "com.operalibre.desktop"
+/// The app always listens here, so only one of them can run.
+priv const MAC_PORT: str = "49201"
+
+/// Who listens at the app's port, and which program that is.
+priv fn port_owner() -> Option<(str, str)> needs { std.sys.Process } {
+    let told: Option<str> = try run_text("lsof", ["-nP", "-t", "-iTCP:$MAC_PORT", "-sTCP:LISTEN"])
+    let pid = trimmed((told ?? "").split("\n")[0])
+    if !all_digits(pid) { return .None }
+    let name: Option<str> = try run_text("ps", ["-o", "comm=", "-p", pid.clone()])
+    .Some((pid, trimmed(name ?? "")))
+}
+
+/// Stops the app that was built here before. An installed OperaLibre, or that of another checkout, is left alone.
+priv fn stop_last_build(folder: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let .Some((pid, name)) = port_owner() else { return }
+    if name != own_program(folder) { fail wrong("port $MAC_PORT is held by $name (pid $pid); quit it first") }
+    let n: Option<u64> = try std.num.parse_u64(pid)
+    let _ = try std.sys.Process.kill(n ?? 0, 15)
+    for _ in 0..50 { if (try std.sys.Process.kill(n ?? 0, 0)) is .Err(_) { return }; std.sys.Clock.sleep(std.time.millis(100)) }
+    fail wrong("the previous build (pid $pid) did not quit")
+}
+priv fn own_program(folder: str) -> str needs { std.sys.Fs } { let at: Option<str> = try std.sys.Fs.resolve(folder); "${at ?? folder.clone()}/$MAC_APP" }
+
+/// The server's version. The Mac app has the same, without what follows a "-".
+priv fn mac_version(root: str) -> str needs { std.sys.Fs } fails { Wrong } {
+    for l in needed_text("$root/apps/server/Cargo.toml")?.split("\n") {
+        if !l.starts_with("version = \"") || !l.ends_with("\"") || l.len() < 13 { continue }
+        let all = l[11..l.len() - 1].clone()
+        let v = all[..find_byte(all, '-', 0) ?? all.len()].clone()
+        if version_parts(v) is .None { break }
+        return v
+    }
+    fail wrong("could not read the server version from apps/server/Cargo.toml")
+}
+
+priv fn mac_app(how: str, root: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio } fails { Wrong } {
+    let ways: Vec<str> = ["run", "debug", "logs", "telemetry", "verify"]
+    if !ways.contains(how) { fail wrong(APP_USAGE) }
+    let app = "$root/dist/$MAC_APP.app"
+    let (inside, programs, resources, env) = ("$app/Contents", "$app/Contents/MacOS", "$app/Contents/Resources", std.sys.inherited_env())
+    let version = mac_version(root)?
+    stop_last_build(programs)?
+    web_inside(root)?
+    run_in(["swift", "build", "--product", MAC_APP.clone()], root, env)?
+    let built = trimmed(run_there("swift", ["build", "--show-bin-path"], root)?)
+
+    if std.sys.Fs.exists(app) ?? true { if (try std.sys.Fs.remove_tree(app)) is .Err(e) { fail wrong("$app could not be removed: ${e.kind.message()}") } }
+    make_folder(programs)?
+    make_folder(resources)?
+    copy_plain("$built/$MAC_APP", "$programs/$MAC_APP")?
+    copy_folder("$root/apps/web/dist", "$resources/Web")?
+    let icon = "$root/apps/macos/Resources/OperaLibre.icns"
+    copy_plain(if std.sys.Fs.exists(icon) ?? false { icon } else { "$root/apps/web/ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png" }, "$resources/OperaLibre.icns")?
+    write_text("$inside/Info.plist", mac_facts(version))?
+
+    if how == "debug" { return run_shown(["lldb", "--", "$programs/$MAC_APP"], root, env)? }
+    run_in(["open", "-n", app.clone()], root, env)?
+    match how {
+        "logs" => run_in(["log", "stream", "--info", "--style", "compact", "--predicate", "process == \"$MAC_APP\""], root, env)?,
+        "telemetry" => run_in(["log", "stream", "--info", "--style", "compact", "--predicate", "subsystem == \"$MAC_ID\""], root, env)?,
+        "verify" => {
+            let address = "http://127.0.0.1:$MAC_PORT/index.html"
+            for _ in 0..100 {
+                if (try run_text("curl", ["-fs", "-o", "/dev/null", address.clone()])) is .Ok(_) {
+                    if port_owner() is .Some(o) { if o.1 == own_program(programs) { return } }
+                    fail wrong("another program answers at $address")
+                }
+                std.sys.Clock.sleep(std.time.millis(100))
+            }
+            fail wrong("the app did not start serving $address")
+        },
+        _ => {},
+    }
+}
+
+/// What a program says when it runs in `folder`.
+priv fn run_there(name: str, args: Vec<str>, folder: str) -> str needs { std.sys.Process } fails { Wrong } {
+    let c = std.sys.command(name)
+    c.args = args.clone()
+    c.cwd = folder.clone()
+    c.stderr = .Inherit
+    let o = match move (try std.sys.run_bytes(c, 1048576)) { .Ok(o) => o, .Err(e) => fail wrong("$name could not be started: ${e.kind.message()}") }
+    if !(o.status == std.sys.Exit.Code { code: 0 }) { fail wrong("$name ${std.text.join(args, " ")} failed.") }
+    std.text.from_utf8_lossy(o.stdout)
+}
+
+/// The app's Info.plist.
+priv fn mac_facts(version: str) -> str {
+    let words: [(str, str); 10] = [("CFBundleDisplayName", MAC_APP), ("CFBundleExecutable", MAC_APP), ("CFBundleIdentifier", MAC_ID), ("CFBundleName", MAC_APP), ("CFBundleIconFile", "OperaLibre.icns"), ("CFBundlePackageType", "APPL"), ("CFBundleShortVersionString", version.clone()), ("CFBundleVersion", version.clone()), ("LSMinimumSystemVersion", "13.0"), ("NSPrincipalClass", "NSApplication")]
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n"
+    for w in words { out.push("  <key>${w.0}</key>\n  <string>${w.1}</string>\n") }
+    out.push("  <key>NSHighResolutionCapable</key>\n  <true/>\n  <key>NSLocalNetworkUsageDescription</key>\n  <string>OperaLibre connects to your audiobook server on the local network.</string>\n  <key>NSAppTransportSecurity</key>\n  <dict>\n")
+    for k in ["NSAllowsArbitraryLoads", "NSAllowsArbitraryLoadsInWebContent", "NSAllowsLocalNetworking"] { out.push("    <key>$k</key>\n    <true/>\n") }
+    out.push("  </dict>\n</dict>\n</plist>\n")
+    out
+}

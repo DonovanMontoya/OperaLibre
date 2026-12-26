@@ -25,11 +25,11 @@ priv fn steps_of(scope: str) -> Vec<(str, str)> {
         out.push(("server-contracts", "cargo test --locked --release --manifest-path apps/server/Cargo.toml http_tests:: -- --test-threads=1"))
         out.push(("server", "cargo test --locked --release --manifest-path apps/server/Cargo.toml library_performance_baseline -- --ignored --nocapture --test-threads=1"))
     }
-    if scope == "all" || scope == "ios" { out.push(("ios", "python3 script/performance/ios.py")) }
+    if scope == "all" || scope == "ios" { out.push(("ios", "tools performance ios")) }
     out
 }
 
-priv fn measure(args: Vec<str>, root: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio } fails { Wrong } {
+priv fn measure(args: Vec<str>, root: str, asked: std.sys.SignalWatcher) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Signals, std.sys.Stdio } fails { Wrong } {
     let scope = if args.len() > 0 { args[0].clone() } else { "portable" }
     let known = for s in SCOPES { if s == scope { break true } } else { false }
     if !known || (args.len() > 1 && (args.len() != 3 || args[1] != "--label")) { fail wrong("Usage: tools performance run [portable|web|server|ios|all] [--label NAME]") }
@@ -63,7 +63,7 @@ priv fn measure(args: Vec<str>, root: str) needs { std.sys.Clock, std.sys.Env, s
     env.push("PERF_SERVER_OUTPUT=$out/server.json")
     for step in steps_of(scope) {
         say("\n${step.0}: ${step.1}\nArtifacts: $out")
-        let ended = try run_in([w.clone() for w in step.1.split(" ")], root, env)
+        let ended = if step.0 == "ios" { try ios_performance([], root, out, asked) } else { try run_heard([w.clone() for w in step.1.split(" ")], root, env, asked) }
         r.note("checks", with(member(r.facts, "checks") ?? .Null, step.0, .Str { value: if ended is .Ok(_) { "passed" } else { "failed" } }))?
         if ended is .Err(e) { fail wrong(e.why) }
     }
@@ -171,10 +171,11 @@ priv fn compare_runs(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails {
     say("Negative changes mean lower values (time or memory). Repeat runs on an idle machine; these are observations, not pass/fail thresholds.")
 }
 
-pub fn performance(args: Vec<str>, root: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio } fails { Wrong } {
+pub fn performance(args: Vec<str>, root: str, asked: std.sys.SignalWatcher) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Signals, std.sys.Stdio } fails { Wrong } {
     match if args.len() > 0 { args[0].clone() } else { "" } {
-        "run" => measure(args.slice(1, args.len()), root)?,
+        "run" => measure(args.slice(1, args.len()), root, asked)?,
+        "ios" => ios_performance(args.slice(1, args.len()), root, set("PERF_OUTPUT_DIR") ?? "$root/output/performance", asked)?,
         "compare" => compare_runs(args.slice(1, args.len()))?,
-        _ => fail wrong("Usage: tools performance run [portable|web|server|ios|all] [--label NAME] | compare BEFORE-FOLDER AFTER-FOLDER"),
+        _ => fail wrong("Usage: tools performance run [portable|web|server|ios|all] [--label NAME] | ios [BOOTED-SIMULATOR] | compare BEFORE-FOLDER AFTER-FOLDER"),
     }
 }
