@@ -42,6 +42,11 @@ def right():
         (d / keep[0]).write_bytes(data); a, t = align(f, text, d / 'p.json'); check(f'{name}: not used, no harm', a == want and t > limit, t)
     whole_text = json.dumps(body).encode(); with_file('half a file', whole_text[:len(whole_text) // 2]); with_file('noise', os.urandom(50000)); with_file('an empty one', b''); with_file('another edition', json.dumps({**body, 'edition': 'x'}).encode()); with_file('cut into other pieces', json.dumps({**body, 'piece_seconds': 15}).encode()); with_file('too few hashes', json.dumps({**body, 'tenths': body['tenths'][:-16]}).encode()); with_file('one hash changed', json.dumps({**body, 'tenths': body['tenths'][:1600] + '0' * 16 + body['tenths'][1616:]}).encode())
     for n in left(d): (d / n).unlink()
+    # A pipe nobody writes to would be waited for, and a file without end read until the memory is full.
+    os.mkfifo(d / '.heard-1-0'); (d / '.heard-1-1').symlink_to('/dev/zero')
+    with open(d / '.heard-1-2', 'wb') as b: b.truncate(1 << 40)
+    a, t = align(f, text, d / 'p.json'); check('a pipe, a device and a file of a terabyte: not read, no harm', a == want and t > limit, t)
+    for n in left(d): (d / n).unlink()
     other = T / 'answers'; other.mkdir(); s.hear(whole, other / 'r.json'); check('an answer that goes elsewhere: nothing is left in either folder', not left(d) and not left(other), (left(d), left(other)))
     for i in range(9): s.hear(put(d / 'q.wav', all_[32000 * i:32000 * (i + 3)]), d / 'q.json')
     check('no more than six are kept', len(left(d)) == 6, left(d)); check('and none at the end', s.end() == 0 and not left(d), left(d))

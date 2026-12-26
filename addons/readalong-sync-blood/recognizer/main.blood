@@ -233,12 +233,14 @@ priv fn transcribe(model: Model, file: [u8], id: str, audio: str, output: str, m
     save(output, timeline(heard).view_of())?
 }
 
-/// Writes beside the file first, so that being stopped leaves the old file or the new one and never half of one.
+/// Writes beside the file first, so that being stopped leaves the old file or the new one and never half of one. What has the name of
+/// that part goes first: if somebody put a link there, the file it leads to is not ours to write.
 priv fn save(path: str, data: [u8]) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
     let part = "$path.${std.sys.Process.pid()}.part"
     try {
         {
-            let fd = std.sys.Fs.open(part, std.sys.OpenHow.Truncate)?
+            let _ = try std.sys.Fs.remove(part)
+            let fd = std.sys.Fs.open(part, std.sys.OpenHow.CreateNew)?
             defer std.sys.close_quiet(move fd)
             std.sys.Fs.write_all(fd, data)?
         }
@@ -282,6 +284,9 @@ priv fn read_sound(path: str) -> Wave needs { std.sys.Fs, std.sys.Env, std.sys.P
 @derive(std.Json)
 priv struct Request { audio: str, output: str }
 
+/// A request holds two paths. One this long has no end, and would fill the memory.
+priv const LONGEST_REQUEST: u64 = 1048576
+
 /// Answers one request per line of the input. One that fails is answered, and the next is still served. Ends with the
 /// input, or after `idle` seconds without a request.
 priv fn serve(model: Model, file: [u8], id: str, idle: f64, m: Machine) needs { Host, Crew, std.tasks.Tasks, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Random } {
@@ -292,10 +297,14 @@ priv fn serve(model: Model, file: [u8], id: str, idle: f64, m: Machine) needs { 
     let waiting = std.bytes.Bytes.new()
     let some = Vec.filled<u8>(65536, 0u8)
     let open = true
+    // How much of what is waiting was looked through and holds no end of a line.
+    let seen: u64 = 0
     while open || waiting.len() > 0 {
         let d = waiting.view_of()
-        let end = d.find_byte(0, d.len(), '\n')
+        let end = d.find_byte(seen, d.len(), '\n')
         if end == d.len() && open {
+            seen = d.len()
+            if seen > LONGEST_REQUEST { let _ = try std.sys.Stdio.write_out("\n$REPLY{\"ok\":false,\"error\":\"The request is too long.\"}\n"); return }
             // POLLIN on the standard input: descriptor 0 in the low half, the events above it.
             let waits: [u64; 1] = [1u64 << 32]
             let limit = std.num.min((idle * 1000.0f64).to_u64(), 2147483647u64).to_i32()
@@ -308,6 +317,7 @@ priv fn serve(model: Model, file: [u8], id: str, idle: f64, m: Machine) needs { 
         }
         let line = std.text.from_utf8_lossy(d[0..end])
         waiting.consume(std.num.min(end + 1, waiting.len()))
+        seen = 0
         if line.trim() == "" { continue }
         let why: Option<str> = try { answer(model, file, id, line, m, mut kept, mut shelf)?; .None } catch { Wrong { why } => .Some(why) }
         let reply = std.bytes.Bytes.new()

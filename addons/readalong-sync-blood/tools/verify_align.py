@@ -73,4 +73,14 @@ for i in range(8):
     try: json.loads(o.read_text())
     except ValueError: halves += 1
 check('stopped at eight moments: never half an answer', halves == 0)
+# The part it writes first has the program's number in its name, and somebody may have put a link of that name there.
+mine = T / 'mine.txt'; mine.write_text('not for you'); links = [T / f'l.json.{i}.part' for i in range(os.getpid(), os.getpid() + 3000)]
+for l in links: l.symlink_to(mine)
+p = subprocess.run([rec, 'align', wav, T / 't.txt', T / 'l.json', '--language=en', '--overwrite'], env=env, capture_output=True, text=True); used = sum(not l.is_symlink() for l in links)
+check('a link in the place of the part: the file it leads to stays as it was', p.returncode == 0 and used == 1 and mine.read_text() == 'not for you' and (T / 'l.json').read_text().startswith('['), f'{used} used')
+q = subprocess.Popen([rec, 'serve', '--model=parakeet-tdt-110m'], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL); t = time.time()
+try:
+    for _ in range(400): q.stdin.write(b'x' * 65536); q.stdin.flush()
+except OSError: pass
+said = q.stdout.read(); q.wait(30); check('a request without an end: refused, and the end', b'"ok":false' in said and time.time() - t < 30, f'{said[-60:]} after {time.time() - t:.1f} s')
 print('most memory', resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024, 'MB'); subprocess.run(['rm', '-r', str(T)]); print('failures', bad); sys.exit(bool(bad))
