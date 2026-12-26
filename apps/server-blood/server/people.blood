@@ -274,12 +274,13 @@ pub fn people_route(req: Req, caller: Caller) -> Option<Answer> needs { Libation
     let leaf = if n == 5 { parts[4].clone() } else { "" }
     if n == 5 && leaf == "password" && method == http.Method.Post { return .Some(change_password(req, caller, id)?) }
     let owners = n == 5 && method == http.Method.Put && (leaf == "role" || leaf == "libation-approval")
-    let admins = (n == 3 && (method == http.Method.Get || method == http.Method.Post)) || (n == 4 && method == http.Method.Delete)
+    let get = method == http.Method.Get || method == http.Method.Head
+    let admins = (n == 3 && (get || method == http.Method.Post)) || (n == 4 && method == http.Method.Delete)
         || (n == 5 && method == http.Method.Put && (leaf == "book-access" || leaf == "libation-access"))
     if !owners && !admins { return .None }
     if admins && !is_admin(me) { fail stop_with(403, "Administrator access is required.") }
     if owners && !me.is_owner { fail stop_with(403, "Owner access is required.") }
-    if n == 3 { return .Some(if method == http.Method.Get { list_people(req)? } else { add_person(req, me)? }) }
+    if n == 3 { return .Some(if get { list_people(req)? } else { add_person(req, me)? }) }
     if n == 4 { return .Some(remove_person(req, me, id)?) }
     if leaf == "role" { return .Some(change_role(req, id)?) }
     if leaf == "book-access" { return .Some(change_books(req, id)?) }
