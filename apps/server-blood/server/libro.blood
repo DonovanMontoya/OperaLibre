@@ -31,7 +31,10 @@ priv fn libro_folder() -> str needs { Libation } { folder_of(Libation.settings()
 
 /// A listener's connected accounts. Older servers kept a single one without a list around it.
 pub fn libro_accounts(user: str) -> Vec<LibroAccount> needs { Libation, std.sys.Fs } fails { StoreError } {
-    let file = libro_file(libro_folder(), user)
+    read_libro_accounts(libro_file(libro_folder(), user))?
+}
+
+priv fn read_libro_accounts(file: str) -> Vec<LibroAccount> needs { std.sys.Fs } fails { StoreError } {
     try {
         if !std.sys.Fs.exists(file)? { return [] }
         let t = std.sys.Fs.read_text(file)?
@@ -78,9 +81,17 @@ priv fn recover_libro_deletions(data: str) needs { Store, std.sys.Fs } fails { S
         let prefix = "$file.removing-"
         let candidates = [path.clone() for path in held if path.starts_with(prefix) && path.len() == prefix.len() + 16]
         if candidates.len() == 0 { continue }
-        // A newer sign-in takes precedence. Never overwrite an existing entry.
+        // Once a newer sign-in has taken precedence, disconnecting it must not
+        // bring an older one back at the next startup.
         match (try std.sys.Fs.lstat(file)) {
-            .Ok(_) => continue,
+            .Ok(s) => {
+                if s.kind != std.sys.FileKind.File { fail StoreError { message: "Libro.fm accounts are not a regular file." } }
+                let _ = read_libro_accounts(file)?
+                for path in candidates {
+                    if (try std.sys.Fs.remove(path)) is .Err(e) { fail StoreError { message: "Retiring superseded Libro.fm accounts: ${e.kind.message()}" } }
+                }
+                continue
+            },
             .Err(e) => { if !(e.kind is .NotFound) { fail StoreError { message: "Inspecting Libro.fm accounts: ${e.kind.message()}" } } },
         }
         if candidates.len() != 1 { fail StoreError { message: "Multiple interrupted Libro.fm account deletions need attention." } }

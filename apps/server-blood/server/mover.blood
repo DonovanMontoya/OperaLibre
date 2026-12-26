@@ -248,7 +248,11 @@ priv fn MoveCount.add(mut t: MoveCount, n: u64) needs { Mover, std.sys.Clock } {
 priv const MOVE_PIECE: u64 = 1048576
 /// There is at most one unfinished copy. Its name alone is not evidence that we made it.
 @derive(std.Json)
-priv struct PendingCopy { path: str, dev: u64, inode: u64 }
+priv struct PendingCopy {
+    path: str, dev: u64, inode: u64
+    @std.Json(default: true) inode_hi: u64
+    @std.Json(default: true) name: str
+}
 
 priv fn copy_record(data: str) -> str { "$data/library-migration-part.json" }
 
@@ -261,7 +265,30 @@ priv fn our_copy(path: str, pending: Option<PendingCopy>) -> bool needs { std.sy
     let .Some(p) = pending else { return false }
     if path != p.path || !library.file_name(path).starts_with(".operalibre-move-part-") { return false }
     let .Ok(s) = try std.sys.Fs.lstat(path) else { return false }
-    s.kind == std.sys.FileKind.File && s.file_id() is .Some(_) && s.dev == p.dev && s.inode == p.inode
+    s.kind == std.sys.FileKind.File && s.file_id() is .Some(_) && s.dev == p.dev && s.inode == p.inode && s.inode_hi == p.inode_hi
+}
+
+/// A file number can be reused after a restart. Only discard bytes we can still read
+/// from the original book, and only when the partial has stayed put during the check.
+priv fn copy_matches(path: str, source: str, record: PendingCopy, all: Vec<MoveEntry>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Select a regular file from the scanned library. Never open a path from the journal directly.
+    let name = for e in all { if !e.folder && e.path == record.name { break e.path.clone() } } else { return false }
+    let copy = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.close_quiet(move copy)
+    let before = std.sys.Fs.stat_fd(copy)?
+    if before.kind != std.sys.FileKind.File || before.dev != record.dev || before.inode != record.inode || before.inode_hi != record.inode_hi { return false }
+    let original = std.sys.Fs.open("$source/$name", .ReadNonBlockNoFollow)?
+    defer std.sys.close_quiet(move original)
+    let book = std.sys.Fs.stat_fd(original)?
+    if book.kind != std.sys.FileKind.File || before.len > book.len { return false }
+    let (a, b) = (std.bytes.Bytes.with_capacity(MOVE_PIECE), std.bytes.Bytes.with_capacity(MOVE_PIECE))
+    let at: u64 = 0
+    while at < before.len {
+        let n = read_piece(copy, at, before.len - at, mut a)?
+        if n == 0 || read_piece(original, at, n, mut b)? != n || !std.bytes.eq(a.view_of(), b.view_of()) { return false }
+        at += n
+    }
+    std.sys.Fs.lstat(path)? == before && std.sys.Fs.stat_fd(original)? == book
 }
 priv const KERNEL_PIECE: u64 = 8388608
 
@@ -301,7 +328,7 @@ priv fn move_file(from: str, to: str, name: str, there: bool, mut t: MoveCount) 
         errdefer drop_file(staged)
         defer std.sys.close_quiet(move out)
         let made = std.sys.Fs.stat_fd(out)?
-        let record = PendingCopy { path: staged.clone(), dev: made.dev, inode: made.inode }
+        let record = PendingCopy { path: staged.clone(), dev: made.dev, inode: made.inode, inode_hi: made.inode_hi, name: name.clone() }
         std.sys.Fs.write_durable(copy_record(Mover.settings().data), std.json.encode(record), .Stable)?
         let (a, b) = (std.os.Fd.borrow(source).raw_fd(), std.os.Fd.borrow(out).raw_fd())
         let piece = std.bytes.Bytes.new()
@@ -352,6 +379,8 @@ priv fn move_library(source: str, to: str) needs { Mover, VolumeSys, std.sys.Fs,
         if known.get_cloned(e.path) == Option<bool>.Some(e.folder) { there.insert(e.path.clone(), e.folder); continue }
         let path = "$to/${e.path}"
         if e.folder || !our_copy(path, pending) { fail Stuck { why: "Unexpected entry in destination: ${shown_path(e.path)}" } }
+        let .Some(record) = pending else { fail Stuck { why: "Missing record for unfinished copy." } }
+        if !(copy_matches(path, source, record, all) ?? false) { fail Stuck { why: "Cannot verify unfinished copy, file left in place: ${shown_path(e.path)}" } }
         // The final name might already be linked. Remove only our other name, then verify the final file as usual.
         if (try std.sys.Fs.remove(path)) is .Err(x) { fail Stuck { why: "Removing unfinished copy: ${system_words(x.kind)}" } }
     }

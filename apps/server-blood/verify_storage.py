@@ -180,27 +180,38 @@ if part("sittings"):
     s.stop()
     s = Server("blood", "sittings").setup(); b = s.books[0]; [s.place(b, x) for x in (0, 5, 10, 15)]; to = s.home / "moved"; s.ask("POST", "/api/library/migration", {"destination": str(to), "confirmed": True}); until(lambda: s.ask("GET", "/api/library/migration")[1]["state"] == "complete", 60); s.ready(); check("a sitting under way outlives a move of the library", sat(s) == [15], sat(s)); s.stop()
     s = Server("blood", "cut").setup(); to = s.home / "moved"; shutil.copytree(s.lib / "B0", to / "B0"); (to / "B0").chmod(0o700); (to / "B1").mkdir(mode=0o700); [(s.lib / x).chmod(0o755) for x in ("B0", "B1")]
-    def remember_copy(server, path):
+    def remember_copy(server, path, name):
         info = path.stat()
-        (server.data / "library-migration-part.json").write_text(json.dumps({"path": str(path.resolve()), "dev": info.st_dev, "inode": info.st_ino}))
+        (server.data / "library-migration-part.json").write_text(json.dumps({"path": str(path.resolve()), "dev": info.st_dev, "inode": info.st_ino, "name": name}))
     stranger = to / "B1/.operalibre-move-part"; stranger.write_bytes(b"a user's file")
     refused = s.ask("POST", "/api/library/migration", {"destination": str(to), "confirmed": True})
     check("a familiar filename does not authorize deletion", refused[0] == 400 and stranger.read_bytes() == b"a user's file", refused)
     stranger.unlink()
     if not WINDOWS:
-        partial = to / "B1/.operalibre-move-part-cut"; partial.write_bytes(b"unfinished")
-        remember_copy(s, partial); partial.rename(s.home / "original")
+        partial = to / "B1/.operalibre-move-part-cut"
+        prefix = (s.lib / "B1/1.mp3").read_bytes()[:1024]
+        partial.write_bytes(prefix)
+        remember_copy(s, partial, "B1/1.mp3"); partial.rename(s.home / "original")
         partial.write_bytes(b"replacement")
         refused = s.ask("POST", "/api/library/migration/validate", {"destination": str(to)})
         check("a replacement for the unfinished copy is left alone", refused[0] == 400 and partial.read_bytes() == b"replacement", refused)
         partial.unlink(); (s.home / "original").rename(partial)
+        # Changing bytes in place also models a replacement that reused the recorded file number.
+        changed = prefix[:-1] + bytes([prefix[-1] ^ 1])
+        partial.write_bytes(changed)
+        before = s.conf.read_bytes()
+        route = "/api/library/migration"
+        result = s.ask("POST", route, {"destination": str(to), "confirmed": True})
+        state = until(lambda: (v := s.ask("GET", route)[1]["state"]) in ("failed", "complete") and v, 60) if result[0] == 202 else None
+        check("a changed partial with the recorded identity survives retry", state == "failed" and partial.is_file() and partial.read_bytes() == changed and s.conf.read_bytes() == before, (result, state))
+        if state == "failed": partial.write_bytes(prefix)
     st = s.ask("POST", "/api/library/migration", {"destination": str(to), "confirmed": True}); until(lambda: s.ask("GET", "/api/library/migration")[1]["state"] in ("complete", "failed"), 60); s.ready(); modes = [oct((to / x).stat().st_mode & 0o777) for x in ("B0", "B1")]; check("a move that was cut short goes on", st[0] == 202 and sorted(p.name for p in to.rglob("*")) == sorted(p.name for p in s.lib.rglob("*")) and (WINDOWS or modes == ["0o755"] * 2), (st, modes, sorted(map(str, to.rglob("*"))))); s.stop()
 
     if not WINDOWS:
         s = Server("blood", "linked").setup(); to = s.home / "moved"
         shutil.copytree(s.lib, to)
         partial = to / "B0/.operalibre-move-part-linked"; os.link(to / "B0/1.mp3", partial)
-        remember_copy(s, partial)
+        remember_copy(s, partial, "B0/1.mp3")
         st = s.ask("POST", "/api/library/migration", {"destination": str(to), "confirmed": True})
         complete = until(lambda: s.ask("GET", "/api/library/migration")[1]["state"] == "complete", 30)
         check("retry after linking retains the verified file", st[0] == 202 and complete and not partial.exists() and (to / "B0/1.mp3").read_bytes() == (s.lib / "B0/1.mp3").read_bytes() and not (s.data / "library-migration-part.json").exists(), st)
@@ -254,6 +265,22 @@ if part("delete") and not WINDOWS:
         db.close(); request.join(20)
     recovered = until(lambda: credentials.is_file() and s.ask("GET", "/api/health")[1]["ready"], 8)
     check("interrupted account deletion restores the surviving listener's sign-in", staged and recovered and credentials.read_text() == '[{"token":"saved"}]' and list(credentials.parent.iterdir()) == [credentials] and s.sql("SELECT id FROM users WHERE id=?", target) == [(target,)], (staged, replies, list(credentials.parent.iterdir())))
+    s.stop()
+
+if part("libro-recovery"):
+    s = Server("blood", "libro-recovery").setup(); s.stop()
+    current = s.data / "libro-accounts" / (hashlib.sha256(s.uid.encode()).hexdigest() + ".json")
+    current.parent.mkdir(exist_ok=True)
+    staged = current.with_name(current.name + ".removing-0123456789abcdef")
+    def connected(which):
+        return json.dumps([{"email": f"{which}@example.test", "token": which, "books": []}])
+    staged.write_text(connected("old"))
+    current.write_text(connected("new"))
+    s.start(); s.login()
+    check("the newer Libro.fm connection wins recovery", current.read_text() == connected("new") and not staged.exists())
+    disconnected = s.ask("DELETE", "/api/me/libro")
+    s.stop(); s.start()
+    check("disconnecting stays effective after restart", disconnected[0] == 204 and not current.exists() and not staged.exists(), disconnected[0])
     s.stop()
 
 if part("accounts") and not WINDOWS:
