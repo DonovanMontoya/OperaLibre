@@ -84,7 +84,7 @@ pub fn loud_enough(xs: [f32]) -> Vec<f32> {
     if peak > 0.0001f32 && peak < QUIET_PEAK { let by = 0.5f32 / peak; for i in 0..out.len() { out[i] = out[i] * by } }
     out
 }
-priv const QUIET_PEAK: f32 = 0.1f32
+priv const QUIET_PEAK: f32 = 0.2f32
 
 /// Makes the highest peak 3 dB below the top, by no more than 30 dB, and leaves out what is silent at the end.
 pub fn level_out(mut xs: Vec<f32>) {
