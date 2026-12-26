@@ -807,12 +807,23 @@ async fn progress_summaries_omit_the_recording_but_keep_position_and_completion(
 
     let own = store.summaries_for_user("reader").await.unwrap();
     let readers = HashSet::from(["reader".to_owned(), "other".to_owned()]);
-    let shared = store.summaries_for_users(&readers).await.unwrap();
+    store
+        .set("other", "elsewhere", saved.clone())
+        .await
+        .unwrap();
+    let shared = store.summaries_for_users(&readers, None).await.unwrap();
+    let single = store
+        .summaries_for_users(&readers, Some("book"))
+        .await
+        .unwrap();
+    assert_eq!(shared.len(), 2);
+    assert_eq!(single.len(), 1);
     let full = store.get("reader", "book").await.unwrap().unwrap();
     assert_eq!(full.recording, saved.recording);
 
     saved.recording = None;
-    for row in [&own["book"], &shared[&progress_key("reader", "book")]] {
+    let key = progress_key("reader", "book");
+    for row in [&own["book"], &shared[&key], &single[&key]] {
         assert_eq!(
             serde_json::to_value(row).unwrap(),
             serde_json::to_value(&saved).unwrap()
