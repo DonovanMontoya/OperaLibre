@@ -948,6 +948,23 @@ fn book_summary(book: &Book, caller: &AgentCaller) -> serde_json::Value {
     summary
 }
 
+/// Tools use only the listener's progress. Skip the app's volume settings,
+/// audio analysis and other listeners' progress and ratings.
+async fn attach_listener_progress(
+    state: &AppState,
+    user: &AuthUser,
+    books: &mut [Book],
+) -> Result<(), String> {
+    let refs: Vec<_> = books.iter().collect();
+    let reader = ReaderProgress::load(state, user, &refs)
+        .await
+        .map_err(tool_failure)?;
+    for book in books {
+        book.progress = reader.for_book(book);
+    }
+    Ok(())
+}
+
 /// The listener's books, with their own progress when the token may see it.
 async fn caller_books(state: &AppState, caller: &AgentCaller) -> Result<Vec<Book>, String> {
     caller_books_where(state, caller, |_| true).await
@@ -963,14 +980,11 @@ async fn caller_books_where(
     ensure_startup_scan_finished(state)
         .await
         .map_err(tool_failure)?;
-    let books = visible_books_where(state, &caller.user, keep).await;
+    let mut books = visible_books_where(state, &caller.user, keep).await;
     if caller.allows(AgentScope::Progress) {
-        enrich_books_with_progress(state, &caller.user, books)
-            .await
-            .map_err(tool_failure)
-    } else {
-        Ok(books)
+        attach_listener_progress(state, &caller.user, &mut books).await?;
     }
+    Ok(books)
 }
 
 async fn caller_book(
@@ -984,7 +998,7 @@ async fn caller_book(
     if !can_access_book(&caller.user, book_id) {
         return Err(missing());
     }
-    let book = state
+    let mut book = state
         .library
         .read()
         .await
@@ -992,12 +1006,9 @@ async fn caller_book(
         .cloned()
         .map_err(|_| missing())?;
     if with_progress {
-        book_with_progress(state, &caller.user, book)
-            .await
-            .map_err(tool_failure)
-    } else {
-        Ok(book)
+        attach_listener_progress(state, &caller.user, std::slice::from_mut(&mut book)).await?;
     }
+    Ok(book)
 }
 
 fn contains_folded(haystack: Option<&str>, needle: &str) -> bool {
@@ -1338,9 +1349,9 @@ async fn get_achievements(
     ensure_startup_scan_finished(state)
         .await
         .map_err(tool_failure)?;
-    let books = books_with_progress(state, &caller.user)
-        .await
-        .map_err(tool_failure)?;
+    // History-only agents still need finishes to count achievements.
+    let mut books = visible_books(state, &caller.user).await;
+    attach_listener_progress(state, &caller.user, &mut books).await?;
     let stats = caller_stats(state, caller, arguments).await?;
     let achievements = reading_achievements(&books, &stats);
     Ok(serde_json::json!({
