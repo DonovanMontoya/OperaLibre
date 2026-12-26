@@ -22,7 +22,7 @@ export const ContinueReading = memo(function ContinueReading({
   books: Book[];
   storageKey: string;
   onOpenBook: (id: string) => void;
-  onContinue: (book: Book, play?: boolean) => void;
+  onContinue: (bookId: string, play?: boolean) => void;
   playbackBookId: string | null;
   isPlaying: boolean;
   playPending: boolean;
@@ -65,7 +65,7 @@ export const ContinueReading = memo(function ContinueReading({
             type="button"
             className="continue-reading-book"
             aria-label={`Continue reading ${book.title}`}
-            onClick={() => onContinue(book)}
+            onClick={() => onContinue(book.id)}
           >
             <CoverArt book={book} size="small" />
             <span className="continue-reading-copy">
@@ -86,7 +86,7 @@ export const ContinueReading = memo(function ContinueReading({
             type="button"
             className="continue-reading-play"
             aria-label={`${book.id === playbackBookId && (isPlaying || playPending) ? "Pause" : "Play"} ${book.title}`}
-            onClick={() => book.id === playbackBookId ? onTogglePlayback() : onContinue(book, true)}
+            onClick={() => book.id === playbackBookId ? onTogglePlayback() : onContinue(book.id, true)}
           >
             {book.id === playbackBookId && (isPlaying || playPending) ? <Pause size={14} fill="currentColor" aria-hidden="true" /> : <Play size={14} fill="currentColor" aria-hidden="true" />}
           </button>
@@ -116,7 +116,7 @@ export const ContinueReading = memo(function ContinueReading({
           type="button"
           className="continue-reading-play"
           aria-label={`Start ${book.title}`}
-          onClick={() => onContinue(book, true)}
+          onClick={() => onContinue(book.id, true)}
         >
           <Play size={14} fill="currentColor" aria-hidden="true" />
         </button>

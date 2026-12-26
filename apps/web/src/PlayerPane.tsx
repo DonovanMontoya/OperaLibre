@@ -113,6 +113,7 @@ export function PlayerPane({
   bookDuration,
   bookPosition,
   books,
+  shelfBooks,
   capabilities,
   chapterDuration,
   chapterElapsed,
@@ -216,6 +217,8 @@ export function PlayerPane({
   bookDuration: number;
   bookPosition: number;
   books: Book[];
+  /** `books` for drawing only: the playing book in it can trail the player. */
+  shelfBooks: Book[];
   capabilities: ServerCapabilities;
   chapterDuration: number;
   chapterElapsed: number;
@@ -226,7 +229,7 @@ export function PlayerPane({
   closeReadalong: () => void;
   completionError: DeviceNotice | null;
   completionPendingBookId: string | null;
-  continueReadingBook: (book: Book, play?: boolean) => void;
+  continueReadingBook: (bookId: string, play?: boolean) => void;
   currentTrack: Track | null;
   demoMode: boolean;
   descriptionCanExpand: boolean;
@@ -447,7 +450,7 @@ export function PlayerPane({
   const bookClips = useBookClips({ book: contentsTabbed ? selectedBook : null, player: clips });
   const phoneWidth = usePhoneWidthWindow();
   // The books most recently in progress, offered when nothing is open.
-  const resumeBooks = useMemo(() => booksInProgress(books).slice(0, 3), [books]);
+  const resumeBooks = useMemo(() => booksInProgress(shelfBooks).slice(0, 3), [shelfBooks]);
   const compactActions = native || phoneWidth;
   const [bookActionsOpen, setBookActionsOpen] = useState(false);
   const [koboBookId, setKoboBookId] = useState<string | null>(null);
@@ -1820,7 +1823,7 @@ export function PlayerPane({
                   {!ios && <p>Pick up where you left off.</p>}
                   <div className="empty-player-books">
                     {resumeBooks.map(book => (
-                      <button key={book.id} type="button" className="empty-player-book" onClick={() => continueReadingBook(book)}>
+                      <button key={book.id} type="button" className="empty-player-book" onClick={() => continueReadingBook(book.id)}>
                         <CoverArt book={book} size="small" />
                         <span className="empty-player-book-copy">
                           <strong>{book.title}</strong>

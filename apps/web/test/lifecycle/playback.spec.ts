@@ -1,6 +1,7 @@
 import type { BrowserContext, Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { Book } from '../../src/types';
 import { test, expect, type AppServer } from './server';
 
 async function setup(page: Page, server: AppServer) {
@@ -492,6 +493,77 @@ for (const scenario of [
     await expectResume(reopened, expected);
     await expect.poll(async () => Math.abs((await server.progress(book.id))!.bookPositionSeconds - expected)).toBeLessThan(1);
     await expect.poll(() => reopened.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('operalibre.progressSeekIntent.v1.')).length)).toBe(0);
+  });
+}
+
+// The listing calls every book ten hours long, so its row reads the same for a
+// minute at a time and the shelf's copy of a playing book really does trail.
+async function listLongBooks(page: Page) {
+  await page.route(url => url.pathname === '/api/books', async route => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const response = await route.fetch();
+    if (response.status() !== 200) return route.fulfill({ response });
+    const books = (await response.json() as Book[]).map(book => ({ ...book, durationSeconds: 36_000 }));
+    return route.fulfill({ response, json: books });
+  });
+}
+
+test('the shelf holds still between saves and catches up on pause', async ({ page, server }) => {
+  await listLongBooks(page);
+  await setup(page, server);
+  await play(page);
+  const shown = () => page.locator('.book-row').filter({ hasText: 'First Book' }).locator('.book-progress i')
+    .evaluate((bar: HTMLElement) => Number.parseFloat(bar.style.width) * 360);
+  await expect.poll(shown).toBeGreaterThan(0);
+  const held = await shown();
+  // Three saves' worth of listening.
+  const from = await position(page);
+  await expect.poll(() => position(page)).toBeGreaterThan(from + 6.5);
+  expect(await shown()).toBe(held);
+  await page.getByRole('button', { name: 'Pause', exact: true }).first().click();
+  await expect.poll(async () => Math.abs(await shown() - await position(page))).toBeLessThan(0.5);
+});
+
+for (const scenario of ['listening', 'listening offline', 'another device moved it'] as const) {
+  test(`returning to a book from the shelf lands on its newest position after ${scenario}`, async ({ page, context, server }) => {
+    await listLongBooks(page);
+    const book = await setup(page, server);
+    const second = (await server.books()).find(entry => entry.title === 'Second Book')!;
+    const queue = page.getByRole('region', { name: 'Listening and queue', exact: true });
+    await play(page);
+    await page.getByRole('button', { name: 'Forward 30 seconds', exact: true }).first().click();
+    await expect.poll(() => position(page)).toBeGreaterThan(32);
+    if (scenario === 'listening offline') {
+      await expectBufferedSeek(page, 45);
+      await context.setOffline(true);
+    }
+    const from = await position(page);
+    await expect.poll(() => position(page)).toBeGreaterThan(from + 7);
+    // Opening the book that is playing leaves it exactly where it is.
+    await page.locator('.book-row').filter({ hasText: 'First Book' }).click();
+    await queue.getByRole('button', { name: 'Continue reading First Book', exact: true }).click();
+    expect(await position(page)).toBeGreaterThan(from + 7);
+    let newest = await position(page);
+    if (scenario === 'listening offline') {
+      await page.getByRole('button', { name: 'Pause', exact: true }).first().click();
+      newest = await position(page);
+      await context.setOffline(false);
+    }
+
+    await page.locator('.book-row').filter({ hasText: 'Second Book' }).click();
+    await page.getByRole('button', { name: 'Play Second Book', exact: true }).first().click();
+    await expect.poll(async () => (await server.progress(second.id))?.positionSeconds ?? 0).toBeGreaterThan(0);
+    if (scenario === 'another device moved it') {
+      newest = 120;
+      await server.json(`/api/books/${book.id}/progress`, 'PUT', {
+        trackId: book.tracks[0].id, positionSeconds: newest, bookPositionSeconds: newest, intentionalSeek: true
+      });
+    }
+    await queue.getByRole('button', { name: 'Play First Book', exact: true }).click();
+    await expect(queue.getByRole('button', { name: 'Pause First Book', exact: true })).toBeVisible();
+    await expect.poll(() => position(page)).toBeGreaterThan(newest - 1);
+    expect(await position(page)).toBeLessThan(newest + 15);
+    await expect.poll(async () => (await server.progress(book.id))!.positionSeconds).toBeGreaterThan(newest - 1);
   });
 }
 

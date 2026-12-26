@@ -79,6 +79,7 @@ export function LibraryPane({
   audibleManagement,
   audioRef,
   books,
+  shelfBooks,
   capabilities,
   carPlay,
   connectPromptDismissed,
@@ -138,10 +139,12 @@ export function LibraryPane({
   audibleManagement: ReactNode;
   audioRef: RefObject<HTMLAudioElement | null>;
   books: Book[];
+  /** `books` for drawing only: the playing book in it can trail the player. */
+  shelfBooks: Book[];
   capabilities: ServerCapabilities;
   carPlay: ReturnType<typeof useCarPlay>;
   connectPromptDismissed: boolean;
-  continueReadingBook: (book: Book, play?: boolean) => void;
+  continueReadingBook: (bookId: string, play?: boolean) => void;
   currentUser: AuthUser;
   demoMode: boolean;
   deviceImport: { completed: number; total: number; } | null;
@@ -338,8 +341,8 @@ export function LibraryPane({
   // Up Next is the reader's plan, so searching or filtering the shelf below
   // leaves it alone.
   const queueBooks = useMemo(() => isOffline
-    ? books.filter(book => book.source === "device" || !!book.deviceBookId || downloadedBookIds.has(book.id))
-    : books, [isOffline, books, downloadedBookIds]);
+    ? shelfBooks.filter(book => book.source === "device" || !!book.deviceBookId || downloadedBookIds.has(book.id))
+    : shelfBooks, [isOffline, shelfBooks, downloadedBookIds]);
 
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const addButtonRef = useRef<HTMLButtonElement>(null);
