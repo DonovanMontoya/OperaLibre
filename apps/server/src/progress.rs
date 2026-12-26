@@ -891,7 +891,7 @@ impl ProgressEnrichment {
             .map(|(id, _)| id.clone())
             .chain(std::iter::once(auth.id.clone()))
             .collect();
-        let saved_progress = state.progress.list_for_users(&user_ids).await?;
+        let saved_progress = state.progress.summaries_for_users(&user_ids).await?;
         let shared_ratings = if sharers.is_empty() {
             SharedRatings::default()
         } else {

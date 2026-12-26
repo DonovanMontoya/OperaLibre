@@ -263,7 +263,7 @@ pub(crate) async fn profile_stats(
     let today = ymd_to_days(&today_ymd(tz_offset_minutes)).unwrap_or(0);
     // Read progress first: holding the library lock across this query would
     // queue a rescan's publish, and every listing behind it, on the database.
-    let progress_map = state.progress.list_for_user(&auth.id).await?;
+    let progress_map = state.progress.summaries_for_user(&auth.id).await?;
     let library = state.library.read().await;
     let user_progress: Vec<(&String, &Progress)> = progress_map.iter().collect();
 
