@@ -102,9 +102,9 @@ priv fn with_model(id: str, folder: str, job: Job, m: Machine) -> f64 needs { Dr
         .Serve { idle } => {
             // Whoever starts this is about to have a book heard.
             let card = model.card_for(file, id, BOOK_SECONDS)
-            let there = card is .Some(_)
             serve(model, file, id, idle, m, mut card)
-            if there { done_with_card(id, card is .Some(_)) }
+            // One that stopped serving was given back there.
+            if card is .Some(_) { done_with_card(id, true) }
         }
         .Once { audio, output } => {
             let wave = read_sound(audio)?
@@ -331,7 +331,7 @@ priv fn serve(model: Model, file: [u8], id: str, idle: f64, m: Machine, mut card
     let open = true
     // How much of what is waiting was looked through and holds no end of a line.
     let seen: u64 = 0
-    let first = card is .Some(_)
+    let first = true
     while open || waiting.len() > 0 {
         let d = waiting.view_of()
         let end = d.find_byte(seen, d.len(), '\n')
@@ -346,12 +346,17 @@ priv fn serve(model: Model, file: [u8], id: str, idle: f64, m: Machine, mut card
         waiting.consume(std.num.min(end + 1, waiting.len()))
         seen = 0
         if line.trim() == "" { continue }
+        // Opening the card was noted as the first use of it. Each sound after that is one of its own.
+        let there = card is .Some(_)
+        if there && !first { card_begins(id) }
+        first = false
         let why: Option<str> = try { answer(model, file, id, line, m, mut card, mut kept, mut shelf)?; .None } catch { Wrong { why } => .Some(why) }
+        // Before the reply: whoever waits for it may stop this program with the last one.
+        if there { if card is .Some(_) { card_served(id) } else { done_with_card(id, false) } }
         let reply = std.bytes.Bytes.new()
         reply.push_str("\n$REPLY")
         if why is .Some(w) { reply.push_str("{\"ok\":false,\"error\":${std.json.encode(w)}}\n") } else { reply.push_str("{\"ok\":true}\n") }
         try { std.sys.Stdio.write_out(reply)? } catch { _ => return }
-        if first && card is .Some(_) { first = false; card_served(id) }
     }
 }
 

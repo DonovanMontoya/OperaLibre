@@ -346,6 +346,9 @@ static int32_t make_part(int32_t room, uint64_t at, uint64_t size) {
     return card.part_count++;
 }
 
+// What is wrong here goes to the processor like a failure of the card, and never reads beside the table.
+static int is_part(int32_t n) { return n >= 0 && n < card.part_count; }
+
 // Room on the card for `bytes`, or with `here` where this program can write and read it. The answer is its number.
 int32_t opl_card_room(uint64_t bytes, int32_t here) {
     if (card.broken || !card.device) return -1;
@@ -363,6 +366,7 @@ int32_t opl_card_room(uint64_t bytes, int32_t here) {
 
 // Copies between rooms, after all that was asked for before.
 int32_t opl_card_copy(int32_t from, uint64_t from_at, int32_t to, uint64_t to_at, uint64_t bytes) {
+    if (!is_part(from) || !is_part(to)) return failed("copy", 0);
     if (begin() < 0) return -1;
     const Part a = card.parts[from], b = card.parts[to];
     if (from_at + bytes > a.size || to_at + bytes > b.size) return failed("copy", 0);
@@ -376,6 +380,7 @@ int32_t opl_card_copy(int32_t from, uint64_t from_at, int32_t to, uint64_t to_at
 // Writes `count` things of `each` bytes to a room. What lies here is written at once, the rest in its turn.
 int32_t opl_card_put(uint32_t each, int32_t to, uint64_t at, const uint8_t *from, size_t count) {
     if (card.broken) return -1;
+    if (!is_part(to)) return failed("put", 0);
     const Part p = card.parts[to];
     uint64_t left = (uint64_t)count * each;
     if (at + left > p.size) return failed("put", 0);
@@ -399,10 +404,14 @@ int32_t opl_card_put(uint32_t each, int32_t to, uint64_t at, const uint8_t *from
 // Reads from a room that lies here.
 int32_t opl_card_get(uint32_t each, int32_t from, uint64_t at, uint8_t *to, size_t count) {
     if (card.broken) return -1;
+    if (!is_part(from)) return failed("get", 0);
     const Part p = card.parts[from];
     if (!card.rooms[p.room].mapped || at + (uint64_t)count * each > p.size) return failed("get", 0);
     memcpy(to, card.rooms[p.room].mapped + p.at + at, (size_t)count * each);
-    return 0;
+    // Only answers are read back, and they are 32-bit floats. The largest exponent stands for what is no number.
+    uint32_t odd = 0;
+    for (size_t i = 0; i < count; i++) { uint32_t bits; memcpy(&bits, to + i * 4, 4); odd |= (bits & 0x7f800000u) == 0x7f800000u; }
+    return odd ? failed("no number", 0) : 0;
 }
 
 static int32_t ready_program(int32_t which) {
@@ -456,7 +465,7 @@ int32_t opl_card_do(int32_t which, int32_t apart, const int32_t *rooms, size_t r
     int32_t parts[SLOTS];
     for (size_t i = 0; i < SLOTS; i++) {
         parts[i] = i < room_count && rooms[i] >= 0 ? rooms[i] : rooms[0];
-        if (parts[i] < 0 || parts[i] >= card.part_count) return failed("do", which);
+        if (!is_part(parts[i])) return failed("do", which);
     }
     VkDescriptorSet set = set_for(parts);
     if (!set) return -1;

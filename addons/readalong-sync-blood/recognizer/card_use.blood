@@ -68,10 +68,11 @@ priv fn hear_trial(id: str) -> Trial needs { std.sys.Process, std.sys.Clock } {
     try { std.json.decode<Trial>(std.text.from_utf8_lossy(said.view_of()).trim())? } catch { _ => no_card("the driver did not survive the trial", at) }
 }
 
+priv fn kept_trial(id: str) -> Option<Trial> needs { std.sys.Fs, std.sys.Env } { try { .Some(std.json.decode<Trial>(std.sys.Fs.read_text(trial_file(id))?)?) } catch { _ => .None } }
+
 /// What is known of the card for a model, from an earlier trial or from one now.
 priv fn trial_of(id: str) -> Trial needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
-    let saved: Option<Trial> = try { .Some(std.json.decode<Trial>(std.sys.Fs.read_text(trial_file(id))?)?) } catch { _ => .None }
-    if saved is .Some(t) {
+    if kept_trial(id) is .Some(t) {
         if t.program == TRIAL && t.begun >= MOST_BEGUN { return card_failed(id, "the driver did not survive the last $MOST_BEGUN sounds") }
         let age = clock() - t.at
         let good_for = if t.there < t.here && t.why == "" { age + 1.0f64 } else if t.card == "" { LOOK_AFTER } else { AGAIN_AFTER }
@@ -94,7 +95,7 @@ pub fn card_speed(id: str) -> (f64, str) needs { std.sys.Fs, std.sys.Env, std.sy
     (30.0f64 / t.there, "")
 }
 
-/// Opens the card for `id` and a sound of so many seconds, when it is the sooner one. Whoever opens it closes it.
+/// Opens the card for `id` and a sound of so many seconds, when it is the sooner one, and notes that it is used. Whoever opens it closes it.
 priv fn card_opens(id: str, seconds: f64) -> bool needs { Driver, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
     if untried() { return try { let _ = open_card(plays_card())?; true } catch { Gone { .. } => false } }
     if std.os.macos() || setting(CARD_SETTING) == .Some("off") || seconds < TOO_SHORT { return false }
@@ -119,11 +120,16 @@ priv fn card_failed(id: str, why: str) -> Trial needs { std.sys.Fs, std.sys.Env,
     t
 }
 
-/// Notes that the card served.
-pub fn card_served(id: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+/// Notes that an open card is used for one more sound.
+pub fn card_begins(id: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } {
     if untried() { return }
-    let t = trial_of(id)
-    if t.begun > 0 { t.begun = 0; keep_trial(id, t) }
+    if kept_trial(id) is .Some(t) { t.begun = t.begun + 1; keep_trial(id, t) }
+}
+
+/// Notes that the card served.
+pub fn card_served(id: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } {
+    if untried() { return }
+    if kept_trial(id) is .Some(t) { if t.begun > 0 { t.begun = 0; keep_trial(id, t) } }
 }
 
 /// Whisper on the card, for a sound of so many seconds.

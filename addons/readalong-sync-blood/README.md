@@ -239,9 +239,9 @@ What can go wrong with a driver, and what then happens (`tools/fake_vulkan.c` do
 - It crashes or hangs when it is opened: that was the other program. It gets 15 s to say it is there and 90 s in all.
 - It waits for the desktop: NVIDIA's asks it first when `DISPLAY` names one, and on a laptop whose desktop did not answer it never came back. Nothing is
   shown here, so the program takes `DISPLAY` and `WAYLAND_DISPLAY` out of its environment before it opens Vulkan.
-- It runs out of memory, loses the device, or answers with what is no number, in the middle of a sound: the processor hears the piece that was lost and
-  all after it, and the card is left alone for a day.
-- It takes the program down later: every use is noted before it begins and crossed off when it ends. After five without an end the card is left alone for a day.
+- It runs out of memory, loses the device, or answers with what is no number, in the middle of a sound: the processor hears the pieces that were lost and
+  all after them, and the card is left alone for a day.
+- It takes the program down later: every sound is noted before the card hears it and crossed off when it ends, also in `serve`. After five without an end the card is left alone for a day.
 
 | File | What it does |
 |---|---|
