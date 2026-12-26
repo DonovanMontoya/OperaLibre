@@ -203,18 +203,22 @@ work the old way, and nobody has measured one.
 Used through Vulkan since 2026-12-25, on Windows and Linux, when a trial on the machine has shown that it pays (README, "The graphics card"). Today's
 add-on uses one on Linux only, from NVIDIA only, with CUDA 12 and cuDNN 9 installed by hand and about 2.5 GB more to fetch. This needs the driver alone.
 
-Measured on an RTX 2080 beside a Ryzen 3 3100, Windows, Whisper `base`, with the first version of the programs for the card:
+Measured on 2026-12-26 on a laptop with a GTX 1060 Max-Q beside a Core i7-8750H, Linux. The whole program, start to end, the middle one of three rounds in turns:
 
-| | Processor | Card |
-|---|---|---|
-| 30 s of speech, without getting ready | 1.15 s | 0.55 s |
-| German, `transcribe`, all of it | 3.73 s | 2.07 s |
-| French, `transcribe`, all of it | 4.29 s | 2.43 s |
+| | Processor | Card | Words the same | Furthest apart |
+|---|---|---|---|---|
+| German, 86 s, Whisper `base` | 4.35 s | 1.62 s | 181 of 181 | 0.00 s |
+| French, 83 s, Whisper `base` | 5.15 s | 1.72 s | 230 of 230 | 0.02 s |
+| English, 86 s, the small model | 1.36 s | 0.63 s | 236 of 239 | 0.08 s |
+| English, 86 s, the larger model | 6.64 s | 2.41 s | 241 of 241 | 0.08 s |
+| German, `align`, one run each | 4.21 s | 1.71 s, and 2.86 s with the trial the first time | | |
 
-- The products and the rounding were written anew after that, and have run only on the card that Mesa plays with the processor. There Whisper `tiny` wrote 271 of 271 words
-  the same and the small English model 238 of 239, none more than 0.08 s from its place.
-- **No card from AMD or Intel has worked with it yet**, for want of a machine that lets us at one, and the English encoder ran on no real card.
-- On a laptop whose NVIDIA driver was updated without a restart, that driver never answered. The first sound took 15 s longer, the next no longer than
-  without a card, and the words were the same.
+The three words that differ are `light` and `twice` without their commas, and `traveller` for `traveler`.
+
+- An RTX 2080 beside a Ryzen 3 3100, Windows, took 2.07 s in the place of 3.73 s for the German with the first version of the programs for the card. The products and the
+  rounding were written anew after that. The new ones have not run on Windows.
+- **No card from AMD or Intel has worked with it yet**, for want of a machine that lets us at one.
+- The laptop's NVIDIA driver had been updated without a restart. The library that came with the update does not find the card then, and the processor does the work after
+  0.5 s. The figures above are with the library that belongs to the driver that was running.
 - A Mac's graphics are not used. That would need Metal, or a library that translates Vulkan for it.
 - With a card the larger English model may lead where the processor alone would be too slow for it.
