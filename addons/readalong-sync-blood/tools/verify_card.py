@@ -8,7 +8,7 @@ faults   drivers that are missing, crash, never answer or fail in the middle: th
 lasting  a driver that takes the program down each time, and a card that serves each time
 
 Without a part all four are done in turn. They do not need each other, so they may also run side by side."""
-import concurrent.futures, difflib, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
+import concurrent.futures, difflib, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time, wave
 if len(sys.argv) < 4: sys.exit("Usage: verify_card.py RECOGNIZER MODELS SPEECH.wav [layout|answers|faults|lasting]...")
 HERE = pathlib.Path(__file__).resolve().parent.parent; bad = 0
 rec, models, speech = (pathlib.Path(a).resolve() for a in sys.argv[1:4]); only = sys.argv[4:] or ["layout", "answers", "faults", "lasting"]; tmp = pathlib.Path(tempfile.mkdtemp(prefix="opl-card-"))
@@ -125,11 +125,13 @@ if "lasting" in only:
     # A card that serves is used again and again.
     def serving(begun): d = begin("serves", begun); return hear(d, fault="card"), noted(d), d
     # One program for many sounds: how often the card is noted as begun after each, and what is noted when a later one takes the program down.
+    # They are short, however long SPEECH.wav is, so that the driver is not yet at its 100th order when the first ends.
     def staying():
+        with wave.open(str(speech)) as w, wave.open(str(tmp / "short.wav"), "wb") as o: o.setparams(w.getparams()); o.writeframes(w.readframes(45 * w.getframerate()))
         d = begin("stays", 3); env = setup(d, fault="card,die=100"); seen = []
         with subprocess.Popen([rec, "serve", f"--model={FAST}"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as p:
             for n in range(9):
-                try: p.stdin.write(json.dumps({"audio": str(speech), "output": str(d / f"{n}.json")}) + "\n"); p.stdin.flush()
+                try: p.stdin.write(json.dumps({"audio": str(tmp / "short.wav"), "output": str(d / f"{n}.json")}) + "\n"); p.stdin.flush()
                 except BrokenPipeError: break
                 line = next((l for l in p.stdout if "ok" in l), "")
                 seen.append(noted(d)["begun"])

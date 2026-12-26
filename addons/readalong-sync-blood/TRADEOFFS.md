@@ -207,14 +207,17 @@ Measured on 2026-12-26 on a laptop with a GTX 1060 Max-Q beside a Core i7-8750H,
 
 | | Processor | Card | Words the same | Furthest apart |
 |---|---|---|---|---|
-| German, 86 s, Whisper `base` | 4.35 s | 1.62 s | 181 of 181 | 0.00 s |
-| French, 83 s, Whisper `base` | 5.15 s | 1.72 s | 230 of 230 | 0.02 s |
-| English, 86 s, the small model | 1.36 s | 0.63 s | 236 of 239 | 0.08 s |
-| English, 86 s, the larger model | 6.64 s | 2.41 s | 241 of 241 | 0.08 s |
-| German, `align`, one run each | 4.21 s | 1.71 s, and 2.86 s with the trial the first time | | |
+| German, 86 s, Whisper `base` | 4.42 s | 1.73 s | 181 of 181 | 0.00 s |
+| French, 83 s, Whisper `base` | 5.14 s | 1.87 s | 230 of 230 | 0.02 s |
+| English, 86 s, the small model | 1.43 s | 0.68 s | 236 of 239 | 0.08 s |
+| English, 86 s, the larger model | 7.46 s | 2.40 s | 241 of 241 | 0.08 s |
+| English, an hour, the small model, two rounds | 58.1 s | 20.3 s | | |
+| German, `align`, one run each, an earlier build | 4.21 s | 1.71 s, and 2.86 s with the trial the first time | | |
 
 The three words that differ are `light` and `twice` without their commas, and `traveller` for `traveler`.
 
+- The hour takes 621 MB at most with the card and 627 without. It was 771 before the card was given as many pieces at a time as there are threads, and grew with the
+  length. The time is the same within 2 %.
 - An RTX 2080 beside a Ryzen 3 3100, Windows, took 2.07 s in the place of 3.73 s for the German with the first version of the programs for the card. The products and the
   rounding were written anew after that. The new ones have not run on Windows.
 - **No card from AMD or Intel has worked with it yet**, for want of a machine that lets us at one.
