@@ -2,6 +2,7 @@
 use std::path::PathBuf;
 
 pub mod faststart;
+pub mod fragmented_audio;
 pub mod packet_audio;
 pub mod storage;
 

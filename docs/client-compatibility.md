@@ -9,10 +9,10 @@ OperaLibre provides an Audiobookshelf API subset at `/abs` and an OPDS 1.2 catal
 
 Clients using the [native progress API](api.md#playback-progress) should retain the server revision with offline checkpoints. A matching revision permits older recorded listening to sync. Optional recording identifiers and sequence numbers let an updated app recover its own saves after a lost confirmation; another client's write still invalidates that recording. Clients that omit this metadata keep revision and timestamp ordering. This recovery requires both the updated app and server.
 
-Track streams return original file bytes unless the client requests `?compact=1`.
+Track streams return original file bytes unless the client requests `?compact=1` or `?fragmented=1`.
 Compact MP4 streams preserve audio and timing but may omit embedded artwork;
 clients should use the cover endpoint. Byte ranges apply to the returned stream,
-so clients must keep original and compact representations separate in their cache.
+so clients must keep the original, compact and fragmented representations separate in their cache.
 
 ## BookPlayer
 

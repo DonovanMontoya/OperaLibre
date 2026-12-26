@@ -18,6 +18,7 @@ import {
 } from "react";
 import {
   adoptedProgressBaseline,
+  endedShortOfTrack,
   freshestProgress,
   isSuspectProgressReset,
   progressFromBookSummary,
@@ -34,6 +35,7 @@ import {
 import { type BookVolumeState, createKeyedQueue, withAutoVolume } from "./autoVolume";
 import { PlaybackGainChain, streamCanBeBoosted, webAudioBoostSupported } from "./playbackGain";
 import { STREAM_LOAD_FAILED, streamFailureMessage } from "./streamFailure";
+import { browserPlaysFragmentedStreams, fragmentedStreamPath, trackSuitsFragmentedStream } from "./fragmentedStream";
 import { displayBookDescription, enrichBooksFromLibation } from "./bookMetadata";
 import { buildChapterSegments, chapterAtBookPosition } from "./chapters";
 import {
@@ -404,6 +406,11 @@ export function MainApp({
   // take seconds to buffer. The buttons show it so a tap never looks ignored,
   // and a second tap cancels instead of queueing another start.
   const [preparingTrack, setPreparingTrack] = useState<Track | null>(null);
+  // Tracks whose fragmented stream failed play the stored file from then on.
+  const [plainStreamTrackIds, setPlainStreamTrackIds] = useState<ReadonlySet<string>>(new Set());
+  const fragmentedStreamChoices = useRef(new Map<string, boolean>());
+  /** The media clock, and whether it ran, as last seen before the element reported its end. */
+  const reachedRef = useRef({ position: 0, playing: false });
   const preparingAudio = useRef<HTMLAudioElement | null>(null);
   const prepareAudio = useCallback((audio: HTMLAudioElement | null) => {
     if (!audio) return;
@@ -930,8 +937,20 @@ export function MainApp({
   // checkpoint resolves. Keep that placeholder from starting a second stream.
   const awaitingTrack = !native && playbackBook && playbackBook.tracks.length > 1
     && restoredPlaybackBookId !== playbackBook.id;
+  const streamsFragmented = (track: Track) => {
+    if (!isOperaLibre || native || demoMode || !track.streamUrl || plainStreamTrackIds.has(track.id)) return false;
+    // Decided once per track: a library refresh that corrects its length must
+    // not swap the source, and with it the clock, under a playing book.
+    const decided = fragmentedStreamChoices.current.get(track.id);
+    if (decided !== undefined) return decided;
+    const suits = trackSuitsFragmentedStream(track) && browserPlaysFragmentedStreams();
+    fragmentedStreamChoices.current.set(track.id, suits);
+    return suits;
+  };
+  const trackStreamUrl = (track: Track) =>
+    mediaUrl(streamsFragmented(track) ? fragmentedStreamPath(track.streamUrl) : track.streamUrl);
   const streamUrl =
-    !currentTrack || offlineSourcePending || awaitingTrack ? "" : offlineSourceUrl ?? mediaUrl(currentTrack.streamUrl);
+    !currentTrack || offlineSourcePending || awaitingTrack ? "" : offlineSourceUrl ?? trackStreamUrl(currentTrack);
   const nativeAttachmentSource = nativeAudio && nativeAudioQueueReady
     ? nativeQueueEntryUrl(nativeAudioQueueRef.current, streamUrl)
     : streamUrl;
@@ -1215,6 +1234,54 @@ export function MainApp({
       onLoadedMetadata();
     }
   });
+  /**
+   * Swap a failed fragmented stream for the stored file at the same place. The
+   * position is staged before the source changes, because the element's clock
+   * restarts at zero with the new source and must not be drawn or saved.
+   * Returns false when the stored file is what failed.
+   */
+  function fallBackToPlainStream(
+    audio: HTMLAudioElement,
+    resume: boolean,
+    place = audio.readyState >= HTMLMediaElement.HAVE_METADATA ? audio.currentTime : position
+  ) {
+    if (!currentTrack || !streamUrl || offlineSourceUrl || !streamsFragmented(currentTrack)) return false;
+    if (!pendingSeekRef.current) {
+      setPendingSeek({ trackId: currentTrack.id, positionSeconds: place });
+      setPosition(place);
+    }
+    if (resume) {
+      playWhenTrackLoads.current = true;
+      // An automatic resume still waiting for the server's copy stays one.
+      if (resumeReconciliationBookIdRef.current === playbackBookId) resumeAutoplayPendingRef.current = true;
+      setIsPlaying(false);
+      setPlayPending(true, playbackBookId);
+    }
+    setPlainStreamTrackIds((failed) => new Set(failed).add(currentTrack.id));
+    // The swap stops the element without a pause event, which is what saves the
+    // place. Save it here in case the stored file cannot be reached either.
+    void persistProgress();
+    return true;
+  }
+  function noteReached(audio: HTMLAudioElement) {
+    reachedRef.current = { position: audio.currentTime, playing: !audio.paused };
+  }
+  /**
+   * Chromium reports a fragment it cannot read as the end of the track, with
+   * the clock moved to the full length. Taken at its word, that would save the
+   * unheard rest as listened and open the next file. True when the end came too
+   * early and the stored file is taking over from the last position reached.
+   */
+  function recoverFromEarlyEnd(audio: HTMLAudioElement) {
+    if (!audio.ended) {
+      noteReached(audio);
+      return false;
+    }
+    const { position: reached, playing } = reachedRef.current;
+    return endedShortOfTrack(reached, audio.duration) && fallBackToPlainStream(audio, playing, reached);
+  }
+  // A new track has reached nothing yet, whatever the last one did.
+  useLayoutEffect(() => { reachedRef.current = { position: 0, playing: false }; }, [currentTrackKey]);
   // Wrapped's soundtrack pauses the audiobook rather than playing over it.
   const pauseBookForOverlayRef = useRef(() => {});
   pauseBookForOverlayRef.current = () => {
@@ -2151,7 +2218,7 @@ export function MainApp({
   // Only explicit Play starts a request alongside the live progress read.
   // Keep an existing player active during the check, but no empty placeholder.
   const preparedAudio = preparingTrack && preparingTrack.id !== currentTrackKey && isOperaLibre && !demoMode && !native
-    ? <audio key={preparingTrack.id} ref={prepareAudio} src={mediaUrl(preparingTrack.streamUrl)} preload="metadata" />
+    ? <audio key={preparingTrack.id} ref={prepareAudio} src={trackStreamUrl(preparingTrack)} preload="metadata" />
     : null;
 
   return (
@@ -2187,6 +2254,8 @@ export function MainApp({
         preload={nativeAudio ? "none" : "metadata"}
         onLoadedMetadata={onLoadedMetadata}
         onError={() => {
+          const broken = audioRef.current;
+          if (broken && fallBackToPlainStream(broken, !broken.paused)) return;
           const code = audioRef.current?.error?.code;
           const rejected = code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED;
           const message = code === MediaError.MEDIA_ERR_DECODE
@@ -2228,8 +2297,11 @@ export function MainApp({
             failed.pause();
           }
         }}
-        onTimeUpdate={onTimeUpdate}
-        onPlay={() => {
+        // Only the target: whether the track ended is judged once the seek lands.
+        onSeeking={(event) => noteReached(event.currentTarget)}
+        onTimeUpdate={(event) => { if (!recoverFromEarlyEnd(event.currentTarget)) onTimeUpdate(); }}
+        onPlay={(event) => {
+          noteReached(event.currentTarget);
           // Playback can also start natively (lock screen, CarPlay) without
           // going through startPlayback; real listening must always count as
           // touched or its progress would never be persisted. Only the
@@ -2251,7 +2323,9 @@ export function MainApp({
         // Web media emits `play` as soon as paused becomes false; `playing`
         // is the point buffering has ended and audible playback actually began.
         onPlaying={() => clearPlayPendingForBook(playbackBookId)}
-        onPause={() => {
+        onPause={(event) => {
+          // The end of a track pauses it first, and this pause is saved.
+          recoverFromEarlyEnd(event.currentTarget);
           // Anything that plays after a pause is a fresh action, never the
           // automatic resume that flag was armed for.
           autoResumePlayEventPendingRef.current = false;
@@ -2259,7 +2333,8 @@ export function MainApp({
           setIsPlaying(false);
           void persistProgress();
         }}
-        onEnded={() => {
+        onEnded={(event) => {
+          if (recoverFromEarlyEnd(event.currentTarget)) return;
           // A chapter that ends with its file stops here, before the next
           // track starts. The book's last track ends the wait either way.
           const nextTrackIndex = activeTrackIndex + 1;

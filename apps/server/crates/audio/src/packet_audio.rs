@@ -1,23 +1,24 @@
 //! Native streaming view with a constant-size AAC packet table. Padding is
 //! generated for bounded reads, never written to the library. All timing and
 //! decoder metadata stays byte-for-byte intact.
+use crate::fragmented_audio::FragmentedAudio;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
 pub struct PacketAudio {
     pub header: Vec<u8>,
     pub length: u64,
-    sizes: Vec<u16>,
+    pub(crate) sizes: Vec<u16>,
     anchors: Vec<(usize, u64)>,
     width: usize,
 }
 
-fn u32_at(b: &[u8], p: usize) -> Option<u32> {
+pub(crate) fn u32_at(b: &[u8], p: usize) -> Option<u32> {
     Some(u32::from_be_bytes(
         b.get(p..p.checked_add(4)?)?.try_into().ok()?,
     ))
 }
-fn atoms(mut b: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
+pub(crate) fn atoms(mut b: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
     let mut result = Vec::new();
     while !b.is_empty() {
         let n = u32_at(b, 0)? as usize;
@@ -33,7 +34,7 @@ fn atoms(mut b: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
     }
     Some(result)
 }
-fn child<'a>(b: &'a [u8], kind: &[u8]) -> Option<&'a [u8]> {
+pub(crate) fn child<'a>(b: &'a [u8], kind: &[u8]) -> Option<&'a [u8]> {
     let matches: Vec<_> = atoms(b.get(8..)?)?
         .into_iter()
         .filter(|(k, _)| *k == kind)
@@ -43,7 +44,7 @@ fn child<'a>(b: &'a [u8], kind: &[u8]) -> Option<&'a [u8]> {
     }
     Some(matches[0].1)
 }
-fn atom(kind: &[u8], body: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn atom(kind: &[u8], body: &[u8]) -> Option<Vec<u8>> {
     let mut b = u32::try_from(body.len().checked_add(8)?)
         .ok()?
         .to_be_bytes()
@@ -344,6 +345,32 @@ impl PacketAudio {
         }
         Ok(output)
     }
+    /// Contiguous runs of the source file holding packets `first..end`.
+    pub(crate) fn extents(&self, first: usize, end: usize) -> Vec<(u64, usize)> {
+        let mut result: Vec<(u64, usize)> = Vec::new();
+        let mut anchor = self.anchors.partition_point(|(s, _)| *s <= first) - 1;
+        let (base, position) = self.anchors[anchor];
+        let mut position = position
+            + self.sizes[base..first]
+                .iter()
+                .map(|n| u64::from(*n))
+                .sum::<u64>();
+        for sample in first..end {
+            if let Some((start, moved)) = self.anchors.get(anchor + 1)
+                && *start == sample
+            {
+                anchor += 1;
+                position = *moved;
+            }
+            let size = usize::from(self.sizes[sample]);
+            match result.last_mut() {
+                Some((start, length)) if *start + *length as u64 == position => *length += size,
+                _ => result.push((position, size)),
+            }
+            position += size as u64;
+        }
+        result
+    }
 }
 fn descriptor(b: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     let tag = *b.first()?;
@@ -441,8 +468,16 @@ pub struct CachedAudio {
     pub audio: PacketAudio,
     pub revision: u64,
     key: FileKey,
+    // Small beside the packet sizes it indexes, so not counted in the budget.
+    fragmented: std::sync::OnceLock<Option<FragmentedAudio>>,
 }
 impl CachedAudio {
+    /// The browser view of this file, or `None` when it cannot carry one.
+    pub fn fragmented(&self) -> Option<&FragmentedAudio> {
+        self.fragmented
+            .get_or_init(|| FragmentedAudio::new(&self.audio))
+            .as_ref()
+    }
     pub fn unchanged(&self, file: &File) -> bool {
         file.metadata().ok().and_then(|m| file_key(&m)) == Some(self.key)
     }
@@ -465,6 +500,7 @@ pub fn cached(file: &mut File) -> Option<std::sync::Arc<CachedAudio>> {
             audio,
             revision: revision(key),
             key,
+            fragmented: std::sync::OnceLock::new(),
         })
     });
     if file_key(&file.metadata().ok()?) != Some(key) {
@@ -489,10 +525,22 @@ pub fn cached(file: &mut File) -> Option<std::sync::Arc<CachedAudio>> {
     result
 }
 
+/// A small playable file: four packets in two chunks.
 #[cfg(any(test, feature = "test-fixtures"))]
 pub fn fixture() -> Vec<u8> {
+    let packets = [&b"ab"[..], b"cde", b"fghi", b"jklmn"];
+    fixture_of(&packets.map(<[u8]>::to_vec), &[(4, 1024)], &[])
+}
+
+/// `packets`, two to a chunk with a gap between chunks, on `timing` runs of
+/// (count, duration) with the media times in `edits`.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn fixture_of(packets: &[Vec<u8>], timing: &[(u32, u32)], edits: &[i32]) -> Vec<u8> {
     fn make(k: &[u8], b: &[u8]) -> Vec<u8> {
         atom(k, b).unwrap()
+    }
+    fn words(values: &[u32]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_be_bytes()).collect()
     }
 
     let mut decoder = vec![0x40];
@@ -506,45 +554,65 @@ pub fn fixture() -> Vec<u8> {
     let mut entry = vec![0; 28];
     entry[6..8].copy_from_slice(&1u16.to_be_bytes());
     entry.extend_from_slice(&make(b"esds", &descriptors));
-    let mut sd = vec![0; 4];
-    sd.extend_from_slice(&1u32.to_be_bytes());
+    let mut sd = words(&[0, 1]);
     sd.extend_from_slice(&make(b"mp4a", &entry));
-    let mut sizes = vec![0; 8];
-    sizes.extend_from_slice(&4u32.to_be_bytes());
-    for size in [2u32, 3, 4, 5] {
-        sizes.extend_from_slice(&size.to_be_bytes());
+    let mut sizes = words(&[0, 0, packets.len() as u32]);
+    let mut payload = Vec::new();
+    let mut offsets = Vec::new();
+    for (chunk, group) in packets.chunks(2).enumerate() {
+        if chunk > 0 {
+            payload.extend_from_slice(b"----");
+        }
+        offsets.push(payload.len() as u32);
+        for packet in group {
+            sizes.extend_from_slice(&(packet.len() as u32).to_be_bytes());
+            payload.extend_from_slice(packet);
+        }
     }
-    let mut sc = vec![0; 4];
-    for v in [1u32, 1, 2, 1] {
-        sc.extend_from_slice(&v.to_be_bytes());
+    let mut chunks = vec![1, 2, 1];
+    if packets.len() % 2 == 1 {
+        chunks.extend_from_slice(&[offsets.len() as u32, 1, 1]);
     }
-    let mut offsets = vec![0; 4];
-    offsets.extend_from_slice(&2u32.to_be_bytes());
-    offsets.extend_from_slice(&[0; 8]);
-    let timing = make(b"stts", &[0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 4, 0, 0, 4, 0]);
-    let mut tables = make(b"stsd", &sd);
-    tables.extend_from_slice(&make(b"stsz", &sizes));
-    tables.extend_from_slice(&make(b"stsc", &sc));
-    tables.extend_from_slice(&make(b"stco", &offsets));
-    tables.extend_from_slice(&timing);
-    let mut refs = vec![0; 4];
-    refs.extend_from_slice(&1u32.to_be_bytes());
+    let mut sc = words(&[0, chunks.len() as u32 / 3]);
+    sc.extend_from_slice(&words(&chunks));
+    let mut times = words(&[0, timing.len() as u32]);
+    for (count, delta) in timing {
+        times.extend_from_slice(&words(&[*count, *delta]));
+    }
+    let mut refs = words(&[0, 1]);
     refs.extend_from_slice(&make(b"url ", &[0, 0, 0, 1]));
-    let mut minf = make(b"dinf", &make(b"dref", &refs));
-    minf.extend_from_slice(&make(b"stbl", &tables));
     let mut handler = vec![0; 8];
     handler.extend_from_slice(b"soun");
-    let mut mdia = make(b"hdlr", &handler);
-    mdia.extend_from_slice(&make(b"minf", &minf));
-    let mut moov = make(b"moov", &make(b"trak", &make(b"mdia", &mdia)));
-    let mut ftyp = make(b"ftyp", b"M4A \0\0\0\0");
-    let start = ftyp.len() + moov.len() + 8;
-    let p = moov.windows(4).position(|b| b == b"stco").unwrap() + 12;
-    moov[p..p + 4].copy_from_slice(&(start as u32).to_be_bytes());
-    moov[p + 4..p + 8].copy_from_slice(&((start + 9) as u32).to_be_bytes());
-    ftyp.extend_from_slice(&moov);
-    ftyp.extend_from_slice(&make(b"mdat", b"abcde----fghijklmn"));
-    ftyp
+    let ftyp = make(b"ftyp", b"M4A \0\0\0\0");
+    let movie = |start: u32| {
+        let mut tables = make(b"stsd", &sd);
+        tables.extend_from_slice(&make(b"stsz", &sizes));
+        tables.extend_from_slice(&make(b"stsc", &sc));
+        let mut co = words(&[0, offsets.len() as u32]);
+        co.extend(offsets.iter().flat_map(|o| (o + start).to_be_bytes()));
+        tables.extend_from_slice(&make(b"stco", &co));
+        tables.extend_from_slice(&make(b"stts", &times));
+        let mut minf = make(b"dinf", &make(b"dref", &refs));
+        minf.extend_from_slice(&make(b"stbl", &tables));
+        let mut mdia = make(b"mdhd", &words(&[0, 0, 0, 44_100, 0, 0]));
+        mdia.extend_from_slice(&make(b"hdlr", &handler));
+        mdia.extend_from_slice(&make(b"minf", &minf));
+        let mut track = make(b"tkhd", &words(&[0, 0, 0, 1, 0, 0]));
+        if !edits.is_empty() {
+            let mut list = words(&[0, edits.len() as u32]);
+            for time in edits {
+                list.extend_from_slice(&words(&[1000, *time as u32, 0x0001_0000]));
+            }
+            track.extend_from_slice(&make(b"edts", &make(b"elst", &list)));
+        }
+        track.extend_from_slice(&make(b"mdia", &mdia));
+        make(b"moov", &make(b"trak", &track))
+    };
+    let start = ftyp.len() + movie(0).len() + 8;
+    let mut file = ftyp;
+    file.extend_from_slice(&movie(start as u32));
+    file.extend_from_slice(&make(b"mdat", &payload));
+    file
 }
 
 #[cfg(test)]

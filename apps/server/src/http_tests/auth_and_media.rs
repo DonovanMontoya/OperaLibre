@@ -201,6 +201,7 @@ async fn book_access_grants_are_enforced_on_every_book_route() {
         format!("/api/books/{denied}"),
         format!("/api/books/{denied}/cover"),
         format!("/api/books/{denied}/tracks/{denied_track}/stream"),
+        format!("/api/books/{denied}/tracks/{denied_track}/stream?fragmented=1"),
         format!("/api/books/{denied}/tracks/{denied_track}/packet-stream?op=bootstrap"),
     ] {
         let response = server.get(&uri, &reader).await;
@@ -429,6 +430,115 @@ async fn compact_audio_stream_ranges_use_the_compact_representation() {
         server.get(&format!("{route}?compact=1"), &token).await.body,
         fixture_wav()
     );
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn fragmented_audio_stream_is_an_ordinary_byte_range_resource() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let (book, track) = server.first_book_and_track(&token).await;
+    let packets: Vec<Vec<u8>> = (0..1500).map(|i| vec![i as u8; 300 + i % 200]).collect();
+    let original = packet_audio::fixture_of(&packets, &[(1500, 1024)], &[1024]);
+    let path = server.state.library_root.join("fragmented.m4b");
+    fs::write(&path, &original).await.unwrap();
+    server
+        .state
+        .library
+        .write()
+        .await
+        .track_paths
+        .insert(track.clone(), path.clone());
+    let route = format!("/api/books/{book}/tracks/{track}/stream");
+    let request = |method: &str, headers: &[(header::HeaderName, String)]| {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(format!("{route}?fragmented=1"))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"));
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        server.send(request.body(Body::empty()).unwrap())
+    };
+    let plain = server.get(&route, &token).await;
+    assert_eq!(plain.body, original);
+    assert_eq!(
+        server
+            .get(&format!("{route}?fragmented=0"), &token)
+            .await
+            .body,
+        original
+    );
+
+    let whole = request("GET", &[]).await;
+    assert_eq!(whole.status, StatusCode::OK);
+    assert_eq!(whole.header(header::CACHE_CONTROL), "private");
+    assert_eq!(whole.header(header::CONTENT_TYPE), "audio/mp4");
+    assert_eq!(whole.header(header::ACCEPT_RANGES), "bytes");
+    assert!(whole.body.windows(4).any(|bytes| bytes == b"moof"));
+    let length = whole.body.len();
+    assert_eq!(whole.header(header::CONTENT_LENGTH), length.to_string());
+    let etag = whole.header(header::ETAG).to_string();
+    let compact = server.get(&format!("{route}?compact=1"), &token).await;
+    assert_ne!(etag, plain.header(header::ETAG));
+    assert_ne!(etag, compact.header(header::ETAG));
+
+    let head = request("HEAD", &[]).await;
+    assert_eq!(head.status, StatusCode::OK);
+    assert_eq!(head.header(header::CONTENT_LENGTH), length.to_string());
+    assert_eq!(head.header(header::ETAG), etag);
+    assert!(head.body.is_empty());
+
+    for (range, start, end) in [
+        ("bytes=0-1".to_string(), 0, 1),
+        // Past one body window, through several fragments.
+        ("bytes=10-400000".to_string(), 10, 400_000),
+        (format!("bytes={}-", length - 7), length - 7, length - 1),
+        ("bytes=-3".to_string(), length - 3, length - 1),
+    ] {
+        for if_range in [None, Some(etag.clone())] {
+            let mut headers = vec![
+                (header::RANGE, range.clone()),
+                (header::ACCEPT_ENCODING, "gzip".into()),
+            ];
+            headers.extend(if_range.map(|tag| (header::IF_RANGE, tag)));
+            let response = request("GET", &headers).await;
+            assert_eq!(response.status, StatusCode::PARTIAL_CONTENT);
+            assert_eq!(
+                response.header(header::CONTENT_RANGE),
+                format!("bytes {start}-{end}/{length}")
+            );
+            assert_eq!(
+                response.header(header::CONTENT_LENGTH),
+                (end - start + 1).to_string()
+            );
+            assert_eq!(response.header(header::CONTENT_ENCODING), "");
+            assert_eq!(response.body, whole.body[start..=end]);
+        }
+    }
+    let past = request("GET", &[(header::RANGE, format!("bytes={length}-"))]).await;
+    assert_eq!(past.status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(
+        past.header(header::CONTENT_RANGE),
+        format!("bytes */{length}")
+    );
+    // A resume of the stored file must not be answered with this layout.
+    let stale = request(
+        "GET",
+        &[
+            (header::RANGE, "bytes=5-9".into()),
+            (header::IF_RANGE, plain.header(header::ETAG).to_string()),
+        ],
+    )
+    .await;
+    assert_eq!(stale.status, StatusCode::OK);
+    assert_eq!(stale.body, whole.body);
+
+    // Everything the packet reader refuses keeps its stored bytes.
+    for unsupported in [fixture_wav(), b"not an MP4".to_vec()] {
+        fs::write(&path, &unsupported).await.unwrap();
+        assert_eq!(request("GET", &[]).await.body, unsupported);
+    }
 }
 
 #[tokio::test]

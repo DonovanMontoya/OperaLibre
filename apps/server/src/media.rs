@@ -47,6 +47,9 @@ pub(crate) enum FileCaching {
     /// Native audio can request a compact MP4 sample index. Unsupported files
     /// retain their ordinary byte representation.
     CompactAudio,
+    /// Browsers can request an MP4 indexed in fragments. Files the packet
+    /// reader does not support retain their ordinary byte representation.
+    FragmentedAudio,
     /// Kept and revalidated with a content `ETag`.
     Revalidated,
 }
@@ -87,6 +90,68 @@ fn resume_etag(metadata: &std::fs::Metadata, removed: u64) -> Option<String> {
         modified.as_nanos(),
         removed
     ))
+}
+
+/// Validator for the fragmented view. Its layout is fixed by the source file,
+/// so the tag names both; change the suffix whenever the layout changes.
+fn fragmented_etag(metadata: &std::fs::Metadata) -> Option<String> {
+    let source = resume_etag(metadata, 0)?;
+    Some(format!("{}-fragmented1\"", source.trim_end_matches('"')))
+}
+
+/// Reads the fragmented view a window at a time on the blocking pool. The
+/// source is checked with every window: a replaced file ends the response
+/// instead of splicing two recordings together.
+struct FragmentedBody {
+    source: Arc<packet_audio::CachedAudio>,
+    file: Option<std::fs::File>,
+    offset: u64,
+    end: u64,
+    reading: Option<tokio::task::JoinHandle<io::Result<(std::fs::File, Bytes)>>>,
+}
+
+impl futures_core::Stream for FragmentedBody {
+    type Item = io::Result<Bytes>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        use std::task::Poll;
+        if self.reading.is_none() {
+            let count = (self.end - self.offset).min(MEDIA_STREAM_BUFFER_CAPACITY as u64) as usize;
+            // The file is gone after a failed window, which ended the body.
+            let Some(mut file) = self.file.take().filter(|_| count > 0) else {
+                return Poll::Ready(None);
+            };
+            let source = self.source.clone();
+            let offset = self.offset;
+            self.reading = Some(tokio::task::spawn_blocking(move || {
+                let view = source
+                    .fragmented()
+                    .ok_or_else(|| io::Error::other("Fragmented audio is unavailable"))?;
+                let bytes = view.read(&source.audio, &mut file, offset, count)?;
+                if !source.unchanged(&file) {
+                    return Err(io::Error::other("Audio source changed"));
+                }
+                Ok((file, Bytes::from(bytes)))
+            }));
+        }
+        let Some(reading) = self.reading.as_mut() else {
+            return Poll::Ready(None);
+        };
+        let result = std::task::ready!(std::pin::Pin::new(reading).poll(context));
+        self.reading = None;
+        Poll::Ready(Some(match result {
+            Ok(Ok((file, bytes))) => {
+                self.file = Some(file);
+                self.offset += bytes.len() as u64;
+                Ok(bytes)
+            }
+            Ok(Err(error)) => Err(error),
+            Err(error) => Err(io::Error::other(error)),
+        }))
+    }
 }
 
 /// `If-Range` allows the range only for the exact strong validator this
@@ -571,13 +636,14 @@ pub(crate) async fn stream_track(
         &[&state.library_root],
         headers,
         None,
-        if query
-            .as_deref()
-            .is_some_and(|query| query.split('&').any(|part| part == "compact=1"))
-        {
-            FileCaching::CompactAudio
-        } else {
-            FileCaching::Private
+        match query.as_deref() {
+            Some(query) if query.split('&').any(|part| part == "fragmented=1") => {
+                FileCaching::FragmentedAudio
+            }
+            Some(query) if query.split('&').any(|part| part == "compact=1") => {
+                FileCaching::CompactAudio
+            }
+            _ => FileCaching::Private,
         },
     )
     .await
@@ -632,7 +698,7 @@ pub(crate) async fn serve_file_response(
     } else {
         None
     };
-    let (file, metadata, etag, compact) =
+    let (file, metadata, etag, compact, fragmented) =
         tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
             // The blocking hash retains its slot if the request is cancelled.
             let _permit = hash_permit;
@@ -654,22 +720,47 @@ pub(crate) async fn serve_file_response(
                 } else {
                     None
                 };
-            Ok((file, metadata, etag, compact))
+            let fragmented = if caching == FileCaching::FragmentedAudio
+                && faststart::is_mp4_file(&path_for_open)
+            {
+                let source =
+                    packet_audio::cached(&mut file).filter(|source| source.fragmented().is_some());
+                // "Unsupported" is only an answer about a file at rest.
+                // Serving a changing one as stored would mix two layouts.
+                if file
+                    .metadata()
+                    .ok()
+                    .as_ref()
+                    .and_then(packet_audio::file_revision)
+                    != packet_audio::file_revision(&metadata)
+                {
+                    return Err(ApiError::conflict("Audio source changed"));
+                }
+                source
+            } else {
+                None
+            };
+            Ok((file, metadata, etag, compact, fragmented))
         })
         .await
         .map_err(|error| ApiError::internal(format!("Could not open media file: {error}")))??;
     let removed = compact.as_ref().map_or(0, |header| header.removed);
-    let file_size = metadata.len() - removed;
+    let view = fragmented.as_ref().and_then(|source| source.fragmented());
+    let file_size = view.map_or(metadata.len() - removed, |view| view.length);
     // Companions keep their content hash (or none when too large to hash);
     // audio gets a cheaper validator so an interrupted download can resume.
     let validator = if revalidated {
         etag.clone()
+    } else if view.is_some() {
+        fragmented_etag(&metadata)
     } else {
         resume_etag(&metadata, removed)
     };
     let content_type = media_content_type(&file_path);
     let cache_control = match caching {
-        FileCaching::Private | FileCaching::CompactAudio => MEDIA_CACHE_CONTROL,
+        FileCaching::Private | FileCaching::CompactAudio | FileCaching::FragmentedAudio => {
+            MEDIA_CACHE_CONTROL
+        }
         FileCaching::Revalidated => COMPANION_CACHE_CONTROL,
     };
     // The client already holds this exact file; a range of it is moot.
@@ -722,24 +813,34 @@ pub(crate) async fn serve_file_response(
         None => (StatusCode::OK, 0, file_size - 1),
     };
 
-    let mut file = fs::File::from_std(file);
-    let prefix = compact
-        .as_ref()
-        .filter(|header| start < header.bytes.len() as u64)
-        .map(|header| {
-            let stop = (end + 1).min(header.bytes.len() as u64) as usize;
-            header.bytes.slice(start as usize..stop)
+    let body = if let Some(source) = fragmented {
+        Body::from_stream(FragmentedBody {
+            source,
+            file: Some(file),
+            offset: start,
+            end: end + 1,
+            reading: None,
         })
-        .unwrap_or_default();
-    let disk_length = end - start + 1 - prefix.len() as u64;
-    if disk_length > 0 {
-        file.seek(SeekFrom::Start(start + prefix.len() as u64 + removed))
-            .await?;
-    }
-    let reader =
-        tokio::io::AsyncReadExt::chain(std::io::Cursor::new(prefix), file.take(disk_length));
-    let stream = ReaderStream::with_capacity(reader, MEDIA_STREAM_BUFFER_CAPACITY);
-    let body = Body::from_stream(stream);
+    } else {
+        let mut file = fs::File::from_std(file);
+        let prefix = compact
+            .as_ref()
+            .filter(|header| start < header.bytes.len() as u64)
+            .map(|header| {
+                let stop = (end + 1).min(header.bytes.len() as u64) as usize;
+                header.bytes.slice(start as usize..stop)
+            })
+            .unwrap_or_default();
+        let disk_length = end - start + 1 - prefix.len() as u64;
+        if disk_length > 0 {
+            file.seek(SeekFrom::Start(start + prefix.len() as u64 + removed))
+                .await?;
+        }
+        let reader =
+            tokio::io::AsyncReadExt::chain(std::io::Cursor::new(prefix), file.take(disk_length));
+        let stream = ReaderStream::with_capacity(reader, MEDIA_STREAM_BUFFER_CAPACITY);
+        Body::from_stream(stream)
+    };
 
     let mut response = Response::builder()
         .status(status)
