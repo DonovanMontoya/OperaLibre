@@ -41,6 +41,12 @@ def right():
         for n in left(d): (d / n).unlink()
         (d / keep[0]).write_bytes(data); a, t = align(f, text, d / 'p.json'); check(f'{name}: not used, no harm', a == want and t > limit, t)
     whole_text = json.dumps(body).encode(); with_file('half a file', whole_text[:len(whole_text) // 2]); with_file('noise', os.urandom(50000)); with_file('an empty one', b''); with_file('another edition', json.dumps({**body, 'edition': 'x'}).encode()); with_file('cut into other pieces', json.dumps({**body, 'piece_seconds': 15}).encode()); with_file('too few hashes', json.dumps({**body, 'tenths': body['tenths'][:-16]}).encode()); with_file('one hash changed', json.dumps({**body, 'tenths': body['tenths'][:1600] + '0' * 16 + body['tenths'][1616:]}).encode())
+    # A server gives a whole track from the library itself, where anybody's files may lie, and has the answer elsewhere.
+    for n in left(d): (d / n).unlink()
+    (d / keep[0]).write_bytes(whole_text); a, t = align(f, text, d / 'p.json'); check('the file as it was: used', a == want and t < limit, t); a, t = align(f, text, e / 'q.json'); check('the answer goes to another folder: not used', a == want and t > limit, t)
+    many = json.dumps({**body, 'samples': 1600 << 17, 'tenths': '0' * (16 << 17), 'words': []}).encode()
+    for n in range(20): (d / f'.heard-2-{n}').write_bytes(many)
+    (d / keep[0]).unlink(); a, t2 = align(f, text, d / 'p.json'); check('twenty files of two megabytes: no more than eight read, no harm', a == want and t2 < t + 1.5, (t, t2))
     for n in left(d): (d / n).unlink()
     # A pipe nobody writes to would be waited for, and a file without end read until the memory is full.
     os.mkfifo(d / '.heard-1-0'); (d / '.heard-1-1').symlink_to('/dev/zero')

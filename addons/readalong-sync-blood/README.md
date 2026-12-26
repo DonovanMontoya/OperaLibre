@@ -132,6 +132,8 @@ only when every whole tenth is the same; anything else is heard as before. For t
 
 - Files are only left where the answer goes to the folder the sound is in, as servers do it. They go when `serve` ends, or with
   the server's scratch folder when it was killed.
+- They are only looked for under the same condition. A server gives a whole track from the library itself and has the answer elsewhere, and
+  files with these names there are not ours. No more than 8 MB of them are read.
 - Only the small model's words are kept, because those are the ones `align` would hear.
 - A sound that was cut at another place by a resampler has other samples and is heard again.
 
