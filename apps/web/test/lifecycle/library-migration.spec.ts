@@ -1,9 +1,23 @@
+import { createReadStream } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { once } from 'node:events';
 import { execFileSync } from 'node:child_process';
 import { get, type IncomingMessage } from 'node:http';
 import type { Page } from '@playwright/test';
 import { test, expect, type AppServer } from './server';
+
+// Compare every byte, including the tail, without retaining another complete track.
+async function expectAudio(source: AsyncIterable<Buffer | string>, expected: Buffer) {
+  let offset = 0;
+  for await (const chunk of source) {
+    if (typeof chunk === 'string' || !chunk.equals(expected.subarray(offset, offset + chunk.length))) {
+      throw new Error(`Audio differs in chunk starting at byte ${offset}`);
+    }
+    offset += chunk.length;
+  }
+  expect(offset).toBe(expected.length);
+}
 
 async function openOwnerAdministration(page: Page, server: AppServer) {
   await page.goto(server.url);
@@ -63,16 +77,19 @@ test('the owner moves the library from Administration and resumes from the new f
   // Keep an HTTP response larger than the socket buffers open until the source is detached.
   const audioPath = join(server.directory, 'library', book.title, '01 Track.wav');
   const audio = await readFile(audioPath);
-  const large = Buffer.concat([audio, Buffer.alloc(48 * 1024 * 1024, 23)]);
+  const large = Buffer.alloc(audio.length + 48 * 1024 * 1024, 23);
+  audio.copy(large);
   large.writeUInt32LE(large.length - 8, 4);
   large.writeUInt32LE(large.length - 44, 40);
   await writeFile(audioPath, large);
   const streamUrl = `${server.url}/api/books/${book.id}/tracks/${track.id}/stream`;
   const headers = { Authorization: `Bearer ${server.token}` };
-  const pending = await new Promise<IncomingMessage>((resolve, reject) => {
-    get(streamUrl, { headers }, response => response.once('readable', () => resolve(response))).on('error', reject);
+  const openStream = () => new Promise<IncomingMessage>((resolve, reject) => {
+    get(streamUrl, { headers }, resolve).on('error', reject);
   });
+  const pending = await openStream();
   expect(pending.statusCode).toBe(200);
+  if (!pending.readableLength) await once(pending, 'readable');
   await page.getByRole('button', { name: 'Move library', exact: true }).click();
   // Hold the first status poll until the accepted POST's progress state is visible.
   // A fast disk can otherwise finish between consecutive browser frames.
@@ -92,16 +109,13 @@ test('the owner moves the library from Administration and resumes from the new f
   await expect(page.getByText('Library moved.', { exact: false })).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText('Current server folder', { exact: false })).toContainText(destination);
   await rename(join(server.directory, 'library'), join(server.directory, 'original'));
-  const chunks: Buffer[] = [];
-  for await (const chunk of pending) chunks.push(chunk);
-  expect(Buffer.concat(chunks).equals(large)).toBe(true);
+  await expectAudio(pending, large);
   await card.screenshot({ path: testInfo.outputPath('complete.png') });
   expect((await server.progress(book.id))?.positionSeconds).toBe(42);
-  const stream = await page.request.get(`${server.url}/api/books/${book.id}/tracks/${track.id}/stream`, {
-    headers: { Authorization: `Bearer ${server.token}` }
-  });
-  expect(stream.ok()).toBe(true);
-  expect((await stream.body()).equals(await readFile(join(destination, book.title, '01 Track.wav')))).toBe(true);
+  const stream = await openStream();
+  expect(stream.statusCode).toBe(200);
+  await expectAudio(stream, large);
+  await expectAudio(createReadStream(join(destination, book.title, '01 Track.wav')), large);
 });
 
 test('a conflicting confirmation follows the move already in progress', async ({ page, server }) => {
