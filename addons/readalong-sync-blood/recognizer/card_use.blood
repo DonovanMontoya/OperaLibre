@@ -85,7 +85,11 @@ pub fn card_speed(id: str) -> (f64, str) needs { std.sys.Fs, std.sys.Env, std.sy
     if setting(CARD_SETTING) == .Some("off") { return (0.0f64, "$CARD_SETTING is off") }
     if std.os.macos() { return (0.0f64, "a Mac's graphics are not used yet") }
     let t = trial_of(id)
-    if t.why != "" { return (0.0f64, t.why) }
+    if t.why != "" {
+        // What a system says that lets nobody at the card.
+        let refused = std.os.target() is .Linux && (t.why.starts_with("vkEnumeratePhysicalDevices") || t.why == "no card")
+        return (0.0f64, if refused { "no card answered (${t.why}). For one from AMD or Intel the server's user may have to be in the group \"render\"" } else { t.why })
+    }
     if t.there >= t.here { return (0.0f64, "the processor is faster than ${t.card.split("|")[0]}") }
     (30.0f64 / t.there, "")
 }

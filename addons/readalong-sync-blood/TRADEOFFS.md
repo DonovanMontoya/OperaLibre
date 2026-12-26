@@ -213,6 +213,8 @@ Measured on an RTX 2080 beside a Ryzen 3 3100, Windows, Whisper `base`, with the
 
 - The products and the rounding were written anew after that, and have run only on the card that Mesa plays with the processor. There Whisper `tiny` wrote 271 of 271 words
   the same and the small English model 238 of 239, none more than 0.08 s from its place.
-- **No card from AMD or Intel was tried**, and the English encoder on no real card yet.
+- **No card from AMD or Intel has worked with it yet**, for want of a machine that lets us at one, and the English encoder ran on no real card.
+- On a laptop whose NVIDIA driver was updated without a restart, that driver never answered. The first sound took 15 s longer, the next no longer than
+  without a card, and the words were the same.
 - A Mac's graphics are not used. That would need Metal, or a library that translates Vulkan for it.
 - With a card the larger English model may lead where the processor alone would be too slow for it.

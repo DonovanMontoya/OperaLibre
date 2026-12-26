@@ -228,10 +228,14 @@ without it only finds no library. Macs have no Vulkan, so there the processor do
 **Whether it is used is tried, not assumed.** The first time a model could need the card, the program starts itself once more (`probe MODEL --provider=card`) and
 lets both hear the same thirty seconds. The card is taken only when its answers are as good and the whole sound is done sooner with it,
 getting ready included. That goes into `card-MODEL.json` in the cache of models and holds for that card and that driver. A failed or slower card is
-tried again after a day, a missing one is looked for after an hour. Sounds below 20 s stay on the processor.
+tried again after a day. One that is missing, or whose driver never answered, is looked for after an hour. Sounds below 20 s stay on the processor.
+
+On Linux whoever runs the server needs access to `/dev/dri/renderD*` for cards from AMD and Intel, on most systems by being in the group
+`render`: `sudo usermod -aG render USER`, and a new login. `plan --gpu` says so when a card is refused.
 
 What can go wrong with a driver, and what then happens (`tools/fake_vulkan.c` does each of these on purpose):
-- It crashes or hangs when it is opened: that was the other program. It gets 15 s to say it is there and 90 s in all.
+- It crashes or hangs when it is opened: that was the other program. It gets 15 s to say it is there and 90 s in all. NVIDIA's does that when it
+  was updated and the machine not started anew since.
 - It runs out of memory, loses the device, or answers with what is no number, in the middle of a sound: the processor hears the piece that was lost and
   all after it, and the card is left alone for a day.
 - It takes the program down later: every use is noted before it begins and crossed off when it ends. After five without an end the card is left alone for a day.
