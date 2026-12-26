@@ -2,7 +2,7 @@ import { test as base, expect } from '@playwright/test';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { createWriteStream } from 'node:fs';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, truncate, writeFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, resolve, join } from 'node:path';
@@ -11,18 +11,18 @@ import type { Book, Progress } from '../../src/types';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 
-function wav(seconds = 180) {
+async function writeSilentTrack(path: string, seconds = 180) {
   const bytes = seconds * 8000 * 2;
-  const data = Buffer.alloc(44 + bytes);
+  const data = Buffer.alloc(44);
   data.write('RIFF'); data.writeUInt32LE(36 + bytes, 4); data.write('WAVEfmt ', 8);
   data.writeUInt32LE(16, 16); data.writeUInt16LE(1, 20); data.writeUInt16LE(1, 22);
   data.writeUInt32LE(8000, 24); data.writeUInt32LE(16000, 28);
   data.writeUInt16LE(2, 32); data.writeUInt16LE(16, 34); data.write('data', 36);
   data.writeUInt32LE(bytes, 40);
-  return data;
+  // Extending a fresh file supplies zero-valued PCM without writing the silence.
+  await writeFile(path, data);
+  await truncate(path, data.length + bytes);
 }
-
-const defaultAudio = wav();
 
 async function unusedPort() {
   const probe = createServer();
@@ -104,7 +104,7 @@ export const test = base.extend<{ server: AppServer }>({
       for (const title of ['First Book', 'Second Book']) {
         const folder = join(directory, 'library', title);
         await mkdir(folder, { recursive: true });
-        for (const track of ['01', '02']) await writeFile(join(folder, `${track} Track.wav`), defaultAudio);
+        for (const track of ['01', '02']) await writeSilentTrack(join(folder, `${track} Track.wav`));
       }
       await writeFile(join(directory, 'server.config'), [
         'deployment_mode = lan', 'host = 127.0.0.1', `port = ${port}`,
