@@ -95,7 +95,7 @@ pub fn need_model(id: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Proce
 }
 
 pub fn known_model(id: str) fails { Wrong } {
-    if id == ACCURATE_GPU { fail wrong("$id needs a graphics card, and this recognizer runs on the processor only.") }
+    if id == ACCURATE_GPU { fail wrong("$id is for the other add-on. This recognizer runs $ACCURATE on the graphics card.") }
     if files_of(id).len() == 0 { fail wrong("Unknown speech model: $id") }
 }
 
@@ -145,9 +145,16 @@ pub struct Model { pub encoder: Encoder, pub decoder: Decoder, pub ears: Ears, p
 
 /// Hears several stretches of a sound, each by itself, and gives the words of each. A thread takes a whole stretch: sharing out every step of
 /// one stretch keeps threads waiting for each other. Where there are fewer stretches than threads, those left over help inside them.
-pub fn Model.hear(m: Model, file: [u8], samples: [f32], rate: u64, spans: Vec<Span>, mut kept: Kept) -> Vec<Vec<Word>> needs { Crew, std.tasks.Tasks } {
+///
+/// With a `card` the encoder's share is done there, one stretch after the other. When it stops serving, `card` becomes none, and
+/// all is heard here.
+pub fn Model.hear(m: Model, file: [u8], samples: [f32], rate: u64, spans: Vec<Span>, mut card: Option<EncoderCard>, mut kept: Kept) -> Vec<Vec<Word>> needs { Driver, Crew, std.tasks.Tasks } {
     let out = Vec.filled<Vec<Word>>(spans.len(), [])
     if spans.len() == 0 { return out }
+    if card is .Some(c) {
+        if m.hear_there(file, samples, rate, spans, c, mut out) { return out }
+        card = .None
+    }
     let longest: u64 = 0
     for s in spans { longest = std.num.max(longest, s.to - s.from) }
     m.encoder.ready_places(file, std.num.max(1u64, encoded_rows(frames_of(longest * 16000 / rate + 1))), mut kept)
@@ -155,6 +162,25 @@ pub fn Model.hear(m: Model, file: [u8], samples: [f32], rate: u64, spans: Vec<Sp
     let each = std.num.max(1u64, Crew.size() / spans.len())
     std.tasks.par_for_chunks_mut(mut out.view_of_mut(), 1) { i, mut words => provide { Hands(each) } { words[0] = m.words(file, samples[spans[i].from..spans[i].to], rate, ready) } }
     out
+}
+
+/// The same with the card. False when it did not serve.
+priv fn Model.hear_there(m: Model, file: [u8], samples: [f32], rate: u64, spans: Vec<Span>, card: EncoderCard, mut out: Vec<Vec<Word>>) -> bool needs { Driver, Crew, std.tasks.Tasks } {
+    let each = std.num.max(1u64, Crew.size() / spans.len())
+    let pictures = Vec.filled<Vec<f32>>(spans.len(), [])
+    std.tasks.par_for_chunks_mut(mut pictures.view_of_mut(), 1) { i, mut p => provide { Hands(each) } { p[0] = m.ears.hear(to_16000(samples[spans[i].from..spans[i].to], rate).view_of()) } }
+    let rows: Vec<Vec<f32>> = []
+    let served = try {
+        for p in pictures { let frames = p.len() / m.ears.bands; rows.push(if card.fits(frames) { card.run(m.encoder, p.view_of(), frames)? } else { [] }) }
+        true
+    } catch { Gone { .. } => false }
+    if !served { return false }
+    // What was too long or too short for the card is heard here.
+    let own = Kept.none()
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), 1) { i, mut words => provide { Hands(each) } {
+        words[0] = if rows[i].len() > 0 { words_of(m.decoder.write(rows[i].view_of()), m.pieces, m.hundredths) } else { m.words(file, samples[spans[i].from..spans[i].to], rate, own) }
+    } }
+    true
 }
 
 pub fn Model.words(m: Model, file: [u8], samples: [f32], rate: u64, kept: Kept) -> Vec<Word> needs { Crew, std.tasks.Tasks } {
