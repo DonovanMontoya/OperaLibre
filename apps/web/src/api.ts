@@ -870,7 +870,7 @@ export async function removeChapterNotesProvider() {
   return request<ChapterNotesStatus>("/api/experimental-features/chapter-notes/provider", { method: "DELETE" });
 }
 
-export type ChapterNote = {
+export type ChapterNote = Readonly<{
   index: number;
   title: string;
   startSeconds: number;
@@ -879,22 +879,23 @@ export type ChapterNote = {
   charactersOfText: number;
   synopsis?: string;
   summary?: string;
-  people?: string[];
-  terms?: string[];
+  people?: readonly string[];
+  terms?: readonly string[];
   model?: string;
   textTruncated?: boolean;
-};
-export type BookChapterNotes = {
+}>;
+export type BookChapterNotes = Readonly<{
   bookId: string;
-  chapters: ChapterNote[];
+  chapters: readonly ChapterNote[];
   updatedAt: string | null;
-  generation: { state: "running" | "partial" | "failed"; step: string; completed: number; total: number; error?: string } | null;
-};
+  generation: Readonly<{ state: "running" | "partial" | "failed"; step: string; completed: number; total: number; error?: string }> | null;
+}>;
 
 const chapterNotesRoute = (bookId: string) => `/api/books/${encodeURIComponent(bookId)}/chapter-notes`;
 
 export async function getBookChapterNotes(bookId: string, signal?: AbortSignal) {
-  return requestConditional<BookChapterNotes>(chapterNotesRoute(bookId), { signal }, undefined, true);
+  // The panel schedules its next poll even when a 304 returns the same snapshot.
+  return requestConditional<BookChapterNotes>(chapterNotesRoute(bookId), { signal });
 }
 
 export async function generateBookChapterNotes(bookId: string, mode: "missing" | "regenerate") {
