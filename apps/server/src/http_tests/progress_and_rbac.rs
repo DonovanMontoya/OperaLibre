@@ -102,6 +102,19 @@ async fn linked_redownload_shows_finished_without_reusing_the_old_playback_posit
     assert_eq!(other_item["id"], replacement);
     assert!(other_item["userMediaProgress"].is_null());
 
+    for (listener, status) in [(&owner, "finished"), (&reader, "notStarted")] {
+        let agent = create_agent(&server, listener, &["library", "progress"]).await;
+        let (failed, detail) = call_agent_tool(
+            &server,
+            &agent,
+            "get_book",
+            serde_json::json!({"bookId": replacement}),
+        )
+        .await;
+        assert!(!failed, "{detail}");
+        assert_eq!(detail["status"], status);
+    }
+
     let unmarked = server
         .send_json(
             "PUT",
@@ -313,6 +326,45 @@ async fn progress_route_enforces_forward_stale_regression_seek_and_clock_skew_ru
         (later["bookPositionSeconds"].as_f64().unwrap() - 6.5).abs() < 0.001,
         "a future-skewed clock locked out a healthy device"
     );
+}
+
+#[tokio::test]
+async fn read_saved_progress_only_needs_the_catalogue_for_track_offsets() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let user_id = server.state.users.read().await.users[0].id.clone();
+    let book = server.state.library.read().await.books[0].clone();
+    let uri = format!("/api/books/{}/progress", book.id);
+    let mut expected = save_position(
+        &server,
+        &token,
+        &book.id,
+        &book.tracks[1].id,
+        3.0,
+        serde_json::json!({
+            "bookPositionSeconds": 13.0,
+            "recording": {"id": "a".repeat(32), "sequence": 1}
+        }),
+    )
+    .await;
+    expected.as_object_mut().unwrap().remove("accepted");
+    let guard = server.state.library.write().await;
+    let response = tokio::time::timeout(Duration::from_secs(5), server.get(&uri, &token))
+        .await
+        .expect("a saved position must not wait for a catalogue writer");
+    drop(guard);
+    assert_eq!(response.json(), expected);
+
+    // A legacy checkpoint needs the first track's ten seconds added back.
+    let mut legacy: Progress = serde_json::from_value(expected.clone()).unwrap();
+    legacy.book_position_seconds = 0.0;
+    server
+        .state
+        .progress
+        .set(&user_id, &book.id, legacy)
+        .await
+        .unwrap();
+    assert_eq!(server.get(&uri, &token).await.json(), expected);
 }
 
 #[tokio::test]
