@@ -27,6 +27,8 @@ pub struct Graph {
     /// The first outputs of the LSTM nodes, first to last.
     pub recurrent: Vec<str>
     pub notes: Map<str, str>
+    /// How its weights will be multiplied, see `Weights`.
+    pub fours: bool
 }
 
 priv fn damaged() -> Wrong { wrong("The speech model file is damaged.") }
@@ -137,8 +139,8 @@ priv fn read_node(mut g: Graph, d: [u8], m: Field) fails { Wrong } {
 }
 
 /// Reads a whole model file.
-pub fn read_graph(d: [u8]) -> Graph fails { Wrong } {
-    let g = Graph { tensors: [], names: Map.new(), sources: Map.new(), recurrent: [], notes: Map.new() }
+pub fn read_graph(d: [u8], fours: bool) -> Graph fails { Wrong } {
+    let g = Graph { tensors: [], names: Map.new(), sources: Map.new(), recurrent: [], notes: Map.new(), fours }
     let at: u64 = 0
     while next_field(d, mut at, d.len())? is .Some(f) {
         let i = f.from
@@ -203,8 +205,8 @@ pub fn Graph.step_of(g: Graph, name: str, kind: Kind) -> Weights fails { Wrong }
     if t.kind != kind || t.size != n || t.dims.len() < 2 || zero < 0 || zero > 255 || n == 0 || !(scale > 0.0f32) { fail damaged() }
     // A matrix is inputs by outputs. A convolution is outputs by inputs, and by the places of its window.
     let turned = t.dims.len() > 2
-    if turned { Weights { at: t.at, rows: n / t.dims[0], cols: t.dims[0], zero: zero.to_i32(), scale, turned } }
-    else { Weights { at: t.at, rows: t.dims[0], cols: t.dims[1], zero: zero.to_i32(), scale, turned } }
+    if turned { Weights { at: t.at, rows: n / t.dims[0], cols: t.dims[0], zero: zero.to_i32(), scale, turned, fours: g.fours } }
+    else { Weights { at: t.at, rows: t.dims[0], cols: t.dims[1], zero: zero.to_i32(), scale, turned, fours: g.fours } }
 }
 
 priv fn count_of(dims: Vec<u64>) -> Option<u64> { let n: Option<u64> = try Tensor { kind: .Byte, dims: dims.clone(), at: 0, size: 0, number: 0.0f32, whole: 0 }.count(); n }
@@ -215,5 +217,5 @@ test "a shape that no memory holds is refused, and a step without weights has no
     assert count_of([0, 7]) == .Some(0) && count_of([512, 1024]) == .Some(524288)
     let sources: Map<str, Vec<str>> = Map.new()
     let _ = sources.insert("a_output_0_output_quantized", ["x", "nowhere"])
-    assert !Graph { tensors: [], names: Map.new(), sources: move sources, recurrent: [], notes: Map.new() }.is_signed("a")
+    assert !Graph { tensors: [], names: Map.new(), sources: move sources, recurrent: [], notes: Map.new(), fours: false }.is_signed("a")
 }
