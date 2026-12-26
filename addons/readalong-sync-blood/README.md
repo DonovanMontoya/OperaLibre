@@ -21,6 +21,7 @@ servers need no change. `addon-shim.mjs` is for an add-on that keeps Node: shipp
 | `script.blood`, `language.blood` | the text: words, sentences, numbers as they are read, its language |
 | `match.blood`, `fine.blood`, `align.blood` | alignment |
 | `english.blood` | how 121,735 English words are spoken, and what the sounds of English are usually like (generated) |
+| `sparse.blood` | alignment that hears only a little of the sound: [SPARSE.md](SPARSE.md) |
 | `models.blood`, `plan.blood`, `main.blood` | finding models, choosing them, the commands |
 | `fetch.blood` | fetching models |
 | `lately.blood` | the words `serve` leaves for `align` |
@@ -28,17 +29,22 @@ servers need no change. `addon-shim.mjs` is for an add-on that keeps Node: shipp
 ## What the servers ask of the add-on
 The server runs these command lines (`apps/server/src/sync/{aligner,runtime,planning}.rs`, `chapter_notes.rs`), and so does the
 Blood server of pull request 715, "both servers" below. `CLI` is `cli` of `ADDON.json` followed by its `cliArgs`. Every call
-ends with `--overwrite`. The folder of the add-on's ffmpeg comes first on PATH.
+has `--overwrite`. The folder of the add-on's ffmpeg comes first on PATH.
 
 | Call | Then read |
 |---|---|
 | `CLI align AUDIO TEXT.txt OUT.json [--language=xx] --overwrite` | `OUT.json` |
+| `CLI sparse TRACK TEXT.txt OUT.json --from=S --to=S --or-say-why --overwrite` | `OUT.json` |
 | `CLI detect-speech-language AUDIO OUT.json --overwrite` | `OUT.json` |
 | `CLI transcribe AUDIO OUT.json --engine=whisper --whisper.model=M [--language=xx] --overwrite` | `OUT.json` |
 | `cli recognize.mjs plan OUT.json [--language=xx] [--gpu] --overwrite` | `OUT.json` |
 | `cli recognize.mjs serve --model=M [--idle=30]` | a reply line for each request line |
 
 - AUDIO is 16 kHz mono 16-bit WAV cut by ffmpeg: up to 360 s for `align` and recognition, 30 s for the language.
+- `sparse` is asked first, for whole chapters or files, when the owner has turned quick alignment on. That setting is only there when
+  `ADDON.json` has `"quickAlignment": true`. TRACK is the audiobook's own file. An answer that is not to be trusted is
+  `{"timeline":[],"refused":"fit"}` (or `much`, `ends`, `nothing`, `memory`) with exit code 0, and the server then uses `align`. Only the Rust
+  server asks for it so far.
 - `xx` is two letters, from the book. It is left out when the book does not say. `M` is `tiny.en` and, for a second try and
   for chapter notes, `base.en`; for other languages than English `tiny` and `base`. When a chapter is tried with a larger
   model it is `small.en` or `small`. English books use Parakeet (`serve`)

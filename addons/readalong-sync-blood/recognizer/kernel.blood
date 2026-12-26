@@ -101,6 +101,17 @@ pub fn Weights.unpack(w: Weights, data: [u8], mut out: [i16]) needs { std.tasks.
     std.tasks.par_for_chunks_mut(mut out[0..size], KC * wide) { i, mut block => pack_block(data, w, i * KC, std.num.min(KC, w.rows - i * KC), 0, wide / NR, mut block) }
 }
 
+/// `unpack` by the calling thread.
+pub fn Weights.unpack_alone(w: Weights, data: [u8], mut out: [i16]) {
+    let wide = (w.cols + NR - 1) / NR * NR
+    let k: u64 = 0
+    while k < w.rows {
+        let n = std.num.min(KC, w.rows - k)
+        pack_block(data, w, k, n, 0, wide / NR, mut out[k * wide..(k + (n + 1) / 2 * 2) * wide])
+        k = k + KC
+    }
+}
+
 pub fn Weights.unpacked(w: Weights, data: [u8]) -> Vec<i16> needs { std.tasks.Tasks } {
     let out = Vec.filled<i16>(w.room(), 0i16)
     w.unpack(data, mut out.view_of_mut())

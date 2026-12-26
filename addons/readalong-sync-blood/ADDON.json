@@ -7,5 +7,6 @@
   "cli": "recognizer",
   "cliArgs": [],
   "ffmpeg": "ffmpeg",
-  "recognizer": "recognizer"
+  "recognizer": "recognizer",
+  "quickAlignment": true
 }

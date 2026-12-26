@@ -1,0 +1,1225 @@
+/// `align` that hears only a small part of a recording. The words heard in a few short windows pin the text to the sound and
+/// teach what this narrator's sounds are like, starting from what the sounds of English are usually like. The text between the windows is
+/// then laid along the sound with that alone. Where it does not fit, more is heard. See SPARSE.md.
+namespace recognizer
+
+/// How a run went, as `--trace` tells it.
+pub struct Effort { pub heard: f64, pub windows: u64, pub good: u64, pub hearing: f64, pub laying: f64 }
+
+/// One window that was listened to. `full`: it is part of a stretch that was heard from beginning to end, with sound around it.
+priv struct Window { from: f64, to: f64, words: Vec<Word>, full: bool }
+
+/// What is known between two windows: tokens `w0..w1` lie between `from` and `to`.
+@derive(Copy)
+priv struct Gap { w0: u64, w1: u64, from: f64, to: f64 }
+
+/// Sound at the edges of a window whose words may be cut in half.
+priv const EDGE: f64 = 0.4f64
+
+/// `pairs`, cut at the phrases that occur once on both sides also when the table would be small. It is made after every listening.
+priv fn pairs_between(written: Vec<Token>, heard: Vec<Token>) -> Vec<Pair> {
+    let out: Vec<Pair> = []
+    let (w, h) = (0u64, 0u64)
+    for a in anchors(written, heard) {
+        if a.written < w || a.heard < h { continue }
+        within(written, heard, w, a.written, h, a.heard, mut out)
+        out.push(a)
+        w = a.written + 1
+        h = a.heard + 1
+    }
+    within(written, heard, w, written.len(), h, heard.len(), mut out)
+    out
+}
+
+/// The pairs that can be believed. A window counts when most of what was heard in it is in the text, close together. In a stretch
+/// that was heard from beginning to end every pair with one right beside it is believed.
+priv fn believed(written: Vec<Token>, heard: Vec<Token>, bounds: Vec<u64>, full: Vec<bool>, mut good: Vec<bool>, mut near_text: Vec<bool>) -> Vec<Pair> {
+    let all = pairs_between(written, heard)
+    near_text.clear()
+    for _ in 0..heard.len() { near_text.push(false) }
+    for p in all { if in_a_row(all, p) >= 2 { near_text[p.heard] = true } }
+    let out: Vec<Pair> = []
+    good.clear()
+    for i in 0..bounds.len() - 1 {
+        let (h0, h1) = (bounds[i], bounds[i + 1])
+        let some: Vec<Pair> = []
+        for p in all { if p.heard >= h0 && p.heard < h1 { some.push(p) } }
+        if full[i] {
+            let kept: u64 = 0
+            for k in 0..some.len() {
+                let beside = false
+                if k > 0 { beside = some[k].written <= some[k - 1].written + 2 && some[k].heard <= some[k - 1].heard + 2 }
+                if k + 1 < some.len() && some[k + 1].written <= some[k].written + 2 && some[k + 1].heard <= some[k].heard + 2 { beside = true }
+                if beside { out.push(some[k]); kept = kept + 1 }
+            }
+            good.push(kept >= 4)
+            continue
+        }
+        // The part of them that lies together: around the middle one, no further off than the window is long.
+        let near: Vec<Pair> = []
+        if some.len() > 0 {
+            let m = some[some.len() / 2]
+            for p in some {
+                let a = p.written.to_i64() - m.written.to_i64()
+                let b = p.heard.to_i64() - m.heard.to_i64()
+                let off = if a > b { a - b } else { b - a }
+                if off <= 6i64 || in_a_row(some, p) >= 4 { near.push(p) }
+            }
+        }
+        // Half credits and half title: enough words that lie exactly together are believed too.
+        let exact: u64 = 0
+        if near.len() > 0 { let m = near[near.len() / 2]; for p in near { if p.written + m.heard <= m.written + p.heard + 1 && m.written + p.heard <= p.written + m.heard + 1 { exact = exact + 1 } } }
+        let ok = near.len() >= 4 && (near.len() * 2 >= h1 - h0 || exact >= 6)
+        good.push(ok)
+        if ok { for p in near { out.push(p) } }
+    }
+    out
+}
+
+/// How many pairs with nothing between them, on either side, `p` is one of.
+priv fn in_a_row(some: Vec<Pair>, p: Pair) -> u64 {
+    let k: u64 = 0
+    let high = some.len()
+    while k < high { let middle = (k + high) / 2; if some[middle].heard < p.heard { k = middle + 1 } else { high = middle } }
+    let (a, b) = (k, k)
+    while a > 0 { if some[a - 1].heard + 1 != some[a].heard || some[a - 1].written + 1 != some[a].written { break }; a = a - 1 }
+    while b + 1 < some.len() { if some[b].heard + 1 != some[b + 1].heard || some[b].written + 1 != some[b + 1].written { break }; b = b + 1 }
+    b - a + 1
+}
+
+/// Speech that was heard and is not in the text: many words in a row, with no or much less text between the ones around them.
+priv fn foreign_of(joined: Vec<Pair>, times: Vec<Time>, near: Vec<bool>) -> Vec<Active> {
+    let out: Vec<Active> = []
+    let n = times.len()
+    let from: u64 = 0
+    for k in 0..joined.len() + 1 {
+        let to = if k < joined.len() { joined[k].heard } else { n }
+        let text = if k == 0 || k == joined.len() { 0 } else { joined[k].written - joined[k - 1].written - 1 }
+        // Where nobody listened in between, the text there says nothing about these words.
+        let i = from
+        while i < to {
+            // Two words in a row that are in the text may be it, though that was not enough to believe them.
+            if near[i] { i = i + 1; continue }
+            let first = i
+            i = i + 1
+            while i < to { if near[i] || times[i].start > times[i - 1].end + 3.0f64 { break }; i = i + 1 }
+            let through = first == from && i == to && from > 0 && to < n
+            if through { through = times[from].start < times[from - 1].end + 3.0f64 && times[to].start < times[to - 1].end + 3.0f64 }
+            if i - first >= STRAY && (!through || text * 3 < i - first) { out.push(Active { start: times[first].start - 0.1f64, end: times[i - 1].end + 0.1f64 }) }
+        }
+        from = to + 1
+    }
+    out
+}
+priv const STRAY: u64 = 6
+
+/// What of `parts` lies in none of `others`.
+priv fn without(parts: Vec<Active>, others: Vec<Active>) -> Vec<Active> {
+    let out: Vec<Active> = []
+    for p in parts {
+        let at = p.start
+        for o in others {
+            if o.end <= at || o.start >= p.end { continue }
+            if o.start > at { out.push(Active { start: at, end: o.start }) }
+            at = std.num.max(at, o.end)
+        }
+        if at < p.end { out.push(Active { start: at, end: p.end }) }
+    }
+    out
+}
+
+/// A Roman number as a figure, or nothing.
+priv fn roman(word: str) -> str {
+    let sum: u64 = 0
+    let last: u64 = 0
+    for c in word.chars() {
+        let v: u64 = if c == 'I' { 1 } else if c == 'V' { 5 } else if c == 'X' { 10 } else if c == 'L' { 50 } else if c == 'C' { 100 } else { 0 }
+        if v == 0 { return "" }
+        sum = if v > last && last > 0 { sum + v - last * 2 } else { sum + v }
+        last = v
+    }
+    if sum == 0 { "" } else { "$sum" }
+}
+
+/// The first part that ends after `at`.
+priv fn part_at(parts: Vec<Active>, at: f64) -> u64 {
+    let (low, high) = (0u64, parts.len())
+    while low < high { let middle = (low + high) / 2; if parts[middle].end <= at { low = middle + 1 } else { high = middle } }
+    low
+}
+
+/// Seconds of speech between `from` and `to`.
+priv fn speech_in(parts: Vec<Active>, from: f64, to: f64) -> f64 {
+    let sum = 0.0f64
+    let k = part_at(parts, from)
+    while k < parts.len() {
+        if parts[k].start >= to { break }
+        let (a, b) = (std.num.max(parts[k].start, from), std.num.min(parts[k].end, to))
+        if b > a { sum = sum + (b - a) }
+        k = k + 1
+    }
+    sum
+}
+
+/// The stretches between the believed windows, with the ones before the first and after the last.
+priv fn gaps_of(written: Vec<Token>, times: Vec<Time>, joined: Vec<Pair>, total: f64) -> Vec<Gap> {
+    let out: Vec<Gap> = []
+    let w: u64 = 0
+    let at = 0.0f64
+    for p in joined {
+        if p.written > w { out.push(Gap { w0: w, w1: p.written, from: at, to: std.num.max(at, times[p.heard].start) }) }
+        w = p.written + 1
+        at = times[p.heard].end
+    }
+    if w < written.len() { out.push(Gap { w0: w, w1: written.len(), from: at, to: total }) }
+    out
+}
+
+/// A stretch that is laid by itself: `says[from..to]` along the frames `begin..end`. It answers for `first..last` of them.
+pub struct Stretch { from: u64, to: u64, begin: u64, end: u64, first: u64, last: u64, says: Vec<Say>, steps: Vec<Step>, ends: Vec<u64> }
+
+/// The stretch, or when `apart` its pieces of about `PIECE` seconds. Each also lays `LEAD` seconds of what its neighbours answer for,
+/// since the way is not free at its ends. It is cut only where every word is known to within that.
+pub fn Stretch.in_pieces(s: Stretch, says: Vec<Say>, n: u64, apart: bool, mut out: Vec<Stretch>) {
+    let first = s.from
+    let k = s.from
+    while apart && k < s.to {
+        let at = says[k].start
+        if at < says[first].start + PIECE || at > s.end.to_f64() / 100.0f64 - PIECE * 0.5f64 { k = k + 1; continue }
+        let (a, b) = around(s, says, k)
+        let known = true
+        for i in a..b { if !says[i].said || says[i].to - says[i].from > LEAD * 2.0f64 { known = false } }
+        if !known { k = k + 20; continue }
+        s.piece(says, n, first, k, mut out)
+        first = k
+    }
+    s.piece(says, n, first, s.to, mut out)
+}
+priv const PIECE: f64 = 20.0f64
+priv const LEAD: f64 = 8.0f64
+
+/// The words within `LEAD` seconds of word `k`.
+priv fn around(s: Stretch, says: Vec<Say>, k: u64) -> (u64, u64) {
+    let (a, b) = (k, k)
+    while a > s.from && says[a].start > says[k].start - LEAD { a = a - 1 }
+    while b < s.to && says[b].start < says[k].start + LEAD { b = b + 1 }
+    (a, b)
+}
+
+/// The piece that answers for `first..last`.
+priv fn Stretch.piece(s: Stretch, says: Vec<Say>, n: u64, first: u64, last: u64, mut out: Vec<Stretch>) {
+    let from = if first > s.from { around(s, says, first).0 } else { s.from }
+    let to = if last < s.to { around(s, says, last).1 } else { s.to }
+    let begin = if from > s.from { std.num.clamp(frame(says[from].start, n), s.begin, s.end) } else { s.begin }
+    let end = if to < s.to { std.num.clamp(frame(says[to - 1].end, n), begin, s.end) } else { s.end }
+    out.push(Stretch { from, to, begin, end, first, last, says: [], steps: [], ends: [] })
+}
+
+/// A sound changes while it lasts, so it has a beginning, a middle and an end. As in `LISTED` of `fine.blood`.
+priv const PARTS: u64 = 3
+priv fn part_of(sound: u64, i: u64) -> u64 { (sound - 1) * PARTS + 1 + i }
+
+/// The sounds of every word that is looked for: those of word `k` are `sounds[at[k]..at[k + 1]]`.
+pub struct Spelling { at: Vec<u64>, sounds: Vec<u64> }
+priv fn spell(says: Vec<Say>, mut sounds: Sounds) -> Spelling {
+    let out = Spelling { at: [0u64], sounds: [] }
+    let one: Vec<u64> = []
+    for y in says {
+        one.clear()
+        if stands_for_words(y.text) { for _ in 0..letters_in(y.text) { one.push(sounds.number("?")) } } else { sounds_of(y.text, mut sounds, mut one) }
+        if one.len() == 0 { one.push(sounds.number("?")) }
+        for k in one { out.sounds.push(k) }
+        out.at.push(out.sounds.len())
+    }
+    out
+}
+
+/// The way through the sounds of `says`, as `sharpen` makes it, for frames counted from `begin` on. `first`: the number of the first of them in
+/// `spelling`. `rough`: a sound has only its first and its last part, and what is in the middle may be in either.
+priv fn steps_of(says: Vec<Say>, spelling: Spelling, first: u64, begin: u64, n: u64, rough: bool) -> Vec<Step> {
+    let zero = begin.to_f64() / 100.0f64
+    let steps: Vec<Step> = []
+    for k in 0..says.len() {
+        if !says[k].said { continue }
+        let (from, to) = (frame(says[k].from - zero, n), frame(says[k].to - zero, n))
+        steps.push(Step { part: QUIET, word: k, opens: false, closes: false, last: false, from, to })
+        let (a, b) = (spelling.at[first + k], spelling.at[first + k + 1])
+        for i in a..b {
+            for j in 0..PARTS {
+                if rough && j == 1 { continue }
+                let last = j + 1 == PARTS
+                steps.push(Step { part: part_of(spelling.sounds[i], j), word: k, opens: i == a && j == 0, closes: last && i + 1 == b, last, from, to })
+            }
+        }
+    }
+    steps.push(Step { part: QUIET, word: says.len(), opens: false, closes: false, last: false, from: 0, to: n })
+    for i in 0..steps.len() - 1 { if steps[i].part == QUIET { steps[i].from = if i == 0 { 0 } else { steps[i - 1].from } } }
+    let last = steps.len() - 1
+    // A stretch may hold only text that was not read.
+    if last > 0 { steps[last].from = steps[last - 1].from }
+    for i in 0..steps.len() { if steps[i].to < steps[i].from { steps[i].to = steps[i].from } }
+    steps
+}
+
+priv const NUMBERED: [str; 9] = ["chapter", "book", "part", "volume", "act", "scene", "canto", "section", "letter"]
+
+/// What listening gave: the text and the heard words taken apart, which belong together, and where someone speaks.
+pub struct Pinned { written: Vec<Token>, firsts: Vec<u64>, speech: Vec<Active>, parts: Vec<Active>, foreign: Vec<Active>, windows: Vec<Window>, clocks: Vec<Time>, bounds: Vec<u64>, good: Vec<bool>, joined: Vec<Pair>, total: f64, most: f64, apart: f64, pauses: Vec<bool>, fresh: Vec<Active> }
+
+/// What is known before listening.
+pub fn begin_sparsely(text: str, script: Script, sound: [f32], share: f64, seconds: f64) -> Pinned needs { std.tasks.Tasks } {
+    let total = sound.len().to_f64() / 16000.0f64
+    let written: Vec<Token> = []
+    let firsts: Vec<u64> = []
+    for i in 0..script.words.len() {
+        let w = script.words[i]
+        firsts.push(written.len())
+        // "CHAPTER XI", and "XI" on a line of its own, are numbers.
+        let number = roman(text[w.from..w.to])
+        if number != "" {
+            let before = if i > 0 { text[script.words[i - 1].to..w.from].clone() } else { "\n" }
+            let after = if i + 1 < script.words.len() { text[w.to..script.words[i + 1].from].clone() } else { "\n" }
+            let named = false
+            if i > 0 { let told = spoken(text[script.words[i - 1].from..script.words[i - 1].to], true); if told.len() == 1 { for t in NUMBERED { if told[0] == t { named = true } } } }
+            if !named && !(before.contains("\n") && after.contains("\n")) { number = "" }
+        }
+        for t in spoken(if number != "" { number } else { text[w.from..w.to].clone() }, true) { written.push(Token { text: t.clone(), of: i }) }
+        if written.len() == firsts[i] { written.push(Token { text: "", of: i }) }
+    }
+    firsts.push(written.len())
+    // A narrator pauses where something stands between two words, seldom elsewhere.
+    let pauses: Vec<bool> = []
+    for t in written {
+        let first = pauses.len() == firsts[t.of]
+        let stop = t.of == 0
+        if first && !stop { let between = text[script.words[t.of - 1].to..script.words[t.of].from]; stop = between.trim() != "" || between.contains("\n") }
+        pauses.push(first && stop)
+    }
+    Pinned { written: move written, firsts: move firsts, speech: speaking(sound), parts: [], foreign: [], windows: [], clocks: [], bounds: [], good: [], joined: [], total, most: std.num.max(total * share * 3.0f64, seconds * 10.0f64), apart: std.num.max(200.0f64, seconds / share * 1.2f64), pauses: move pauses, fresh: [] }
+}
+
+/// One window, or none when it was heard already.
+priv fn Pinned.window(p: Pinned, middle: f64, seconds: f64, size: u64, mut out: Vec<Listen>) {
+    if p.knows(middle, seconds) { return }
+    let from = std.num.clamp(middle - seconds / 2.0f64, 0.0f64, std.num.max(p.total - seconds, 0.0f64))
+    let a = whole(from * 16000.0f64)
+    let b = std.num.min(whole((from + seconds) * 16000.0f64), size)
+    out.push(Listen { begin: a, end: b, from: a, to: b, full: false, words: [] })
+}
+
+/// `share` of the recording in windows of `seconds`, spread evenly with one at each end, and one more than are needed to learn from
+/// where there is room for them.
+pub fn Pinned.first(p: Pinned, share: f64, seconds: f64, size: u64, ends: bool) -> Vec<Listen> {
+    let room = std.num.min(whole(p.total / (seconds * 4.0f64)) + 1, ENOUGH + 1)
+    let count = std.num.max(std.num.max(2u64, room), whole(round_up(p.total * share / seconds)))
+    let out: Vec<Listen> = []
+    for i in 0..count { p.window(seconds / 2.0f64 + std.num.max(p.total - seconds, 0.0f64) * i.to_f64() / (count - 1).to_f64(), seconds, size, mut out) }
+    if ends && p.total > seconds * 20.0f64 {
+        for k in 1u64..4 { p.window((seconds - EDGE) * k.to_f64() + seconds * 0.5f64, seconds, size, mut out) }
+        p.window(p.total - seconds * 1.5f64 + EDGE, seconds, size, mut out)
+    }
+    out
+}
+
+/// Finds the heard words in the text.
+priv fn Pinned.join(mut p: Pinned) {
+    let heard: Vec<Token> = []
+    let clocks: Vec<Time> = []
+    let bounds: Vec<u64> = [0u64]
+    let full: Vec<bool> = []
+    let told = 0.0f64
+    for w in p.windows {
+        // What two windows heard is taken from the first.
+        let words: Vec<Word> = []
+        for x in w.words {
+            let middle = (x.start + x.end) / 2.0f64
+            if middle >= told { told = std.num.max(told, x.end); words.push(Word { text: x.text.clone(), start: x.start, end: x.end }) }
+        }
+        take_apart(words, true, PARAKEET.late, mut heard, mut clocks); bounds.push(heard.len()); full.push(w.full)
+    }
+    let good: Vec<bool> = []
+    // Two windows that overlap may tell the same moment twice. Time only goes forward.
+    let joined: Vec<Pair> = []
+    let near: Vec<bool> = []
+    let last = 0.0f64
+    for q in believed(p.written, heard, bounds, full, mut good, mut near) { if clocks[q.heard].start >= last { last = clocks[q.heard].start; joined.push(q) } }
+    p.foreign = foreign_of(joined, clocks, near)
+    p.parts = without(p.speech, p.foreign)
+    p.joined = move joined
+    p.clocks = move clocks; p.bounds = move bounds; p.good = move good
+}
+
+/// The first and the last useful window, or none.
+priv fn Pinned.span(p: Pinned) -> Option<(u64, u64)> {
+    let n = p.windows.len()
+    let i: u64 = 0
+    while i < n && !p.good[i] { i = i + 1 }
+    if i == n { return .None }
+    let j = n - 1
+    while !p.good[j] { j = j - 1 }
+    .Some((i, j))
+}
+
+/// Seconds heard without those before and after the text, such as credits.
+priv fn Pinned.inside(p: Pinned) -> f64 {
+    let sum = 0.0f64
+    let .Some((a, b)) = p.span() else { return 0.0f64 }
+    for k in a..b + 1 { if !p.windows[k].full { sum = sum + (p.windows[k].to - p.windows[k].from) } }
+    sum
+}
+
+pub fn Pinned.heard(p: Pinned) -> f64 { let n = 0.0f64; for w in p.windows { n = n + (w.to - w.from) }; n }
+
+/// Whether most of the stretch was heard already.
+priv fn Pinned.knows(p: Pinned, middle: f64, seconds: f64) -> bool {
+    for w in p.windows { if middle > w.from - seconds * 0.2f64 && middle < w.to + seconds * 0.2f64 { return true } }
+    false
+}
+
+/// Adds a window. Where one lies over a stretch that was heard with sound around it, what sticks out on either side stands for itself, so
+/// that the words of all windows stay in their order.
+pub fn Pinned.put(mut p: Pinned, move extra: Window) {
+    let news: Vec<Window> = []
+    if extra.full {
+        let olds = p.windows.clone()
+        p.windows = []
+        for w in olds { if w.full || w.to <= extra.from || w.from >= extra.to { p.windows.push(w.clone()) } else { sticking_out(w, [Active { start: extra.from, end: extra.to }], mut news) } }
+        news.push(move extra)
+    } else {
+        let over: Vec<Active> = []
+        for w in p.windows { if w.full && w.from < extra.to && w.to > extra.from { over.push(Active { start: w.from, end: w.to }) } }
+        if over.len() == 0 { news.push(move extra) } else { sticking_out(extra, over, mut news) }
+    }
+    for w in news {
+        let at: u64 = 0
+        while at < p.windows.len() && p.windows[at].from <= w.from { at = at + 1 }
+        let _ = try p.windows.insert(at, w.clone())
+    }
+}
+
+/// The parts of a window outside of `over`, with their words.
+priv fn sticking_out(w: Window, over: Vec<Active>, mut out: Vec<Window>) {
+    for q in without([Active { start: if w.full { w.from } else { w.from + EDGE }, end: if w.full { w.to } else { w.to - EDGE } }], over) {
+        let words: Vec<Word> = []
+        for x in w.words { let middle = (x.start + x.end) / 2.0f64; if middle >= q.start && middle < q.end { words.push(Word { text: x.text.clone(), start: x.start, end: x.end }) } }
+        if words.len() > 0 { out.push(Window { from: q.start, to: q.end, words: move words, full: true }) }
+    }
+}
+
+/// Whether nothing is gained by listening to the moment again: it was heard with sound around it, or words that follow each other in the text
+/// were believed right before and after it.
+priv fn Pinned.settled(p: Pinned, at: f64) -> bool {
+    for w in p.windows { if w.full && at >= w.from - 0.5f64 && at <= w.to + 0.5f64 { return true } }
+    let before: Option<u64> = .None
+    for q in p.joined {
+        let t = p.clocks[q.heard]
+        if t.start <= at { before = if t.end > at - NEARBY { .Some(q.written) } else { .None }; continue }
+        // Text between the two that was not heard may be in the wrong place, or not have been read.
+        return if before is .Some(w) { t.start < at + NEARBY && q.written <= w + 3 } else { false }
+    }
+    false
+}
+priv const NEARBY: f64 = 1.5f64
+/// Seconds heard around a doubtful place at first.
+priv const LOOK: f64 = 5.0f64
+
+/// Something to listen to: samples `begin..end`, of which the words in `from..to` count, and what was heard.
+pub struct Listen { pub begin: u64, pub end: u64, from: u64, to: u64, full: bool, pub words: Vec<Word> }
+
+/// How to hear doubtful places better: one more window at each, or when there is one already, all that lies between the believed words
+/// before and after it, but no more than `MENDED` seconds at a time. Empty when nothing is left to hear.
+pub fn Pinned.plan(mut p: Pinned, places: Vec<f64>, size: u64) -> Vec<Listen> {
+    let out: Vec<Listen> = []
+    let gaps = gaps_of(p.written, p.clocks, p.joined, p.total)
+    for middle in places {
+        // One that lies in what is about to be heard waits for the next round.
+        let soon = false
+        for l in out { if middle * 16000.0f64 > l.from.to_f64() - 16000.0f64 && middle * 16000.0f64 < l.to.to_f64() + 16000.0f64 { soon = true } }
+        if soon || p.settled(middle) { continue }
+        if !p.knows(middle, LOOK) {
+            let from = std.num.clamp(middle - LOOK / 2.0f64, 0.0f64, std.num.max(p.total - LOOK, 0.0f64))
+            let (a, b) = (whole(from * 16000.0f64), std.num.min(whole((from + LOOK) * 16000.0f64), size))
+            out.push(Listen { begin: a, end: b, from: a, to: b, full: false, words: [] })
+            continue
+        }
+        let (from, to) = (std.num.max(middle - MENDED / 2.0f64, 0.0f64), std.num.min(middle + MENDED / 2.0f64, p.total))
+        for g in gaps { if middle >= g.from && middle <= g.to && g.to > g.from { from = std.num.max(from, g.from - 1.0f64); to = std.num.min(to, g.to + 1.0f64) } }
+        // What was heard from beginning to end already, or is about to be, is not heard again.
+        for w in p.windows { if w.full && w.to <= middle { from = std.num.max(from, w.to) }; if w.full && w.from >= middle { to = std.num.min(to, w.from) } }
+        for l in out { let (a, b) = (l.from.to_f64() / 16000.0f64, l.to.to_f64() / 16000.0f64); if l.full && b <= middle { from = std.num.max(from, b) }; if l.full && a >= middle { to = std.num.min(to, a) } }
+        if to - from < 1.0f64 { continue }
+        let (first, last) = (whole(from * 16000.0f64), std.num.min(whole(to * 16000.0f64), size))
+        p.windows.retain { w => w.full || w.from < from || w.to > to }
+        let pieces = std.num.max((last - first + 383999) / 384000, 1u64)
+        for i in 0..pieces {
+            let (a, b) = (first + (last - first) * i / pieces, first + (last - first) * (i + 1) / pieces)
+            out.push(Listen { begin: if a > 24000 { a - 24000 } else { 0 }, end: std.num.min(b + 24000, size), from: a, to: b, full: true, words: [] })
+        }
+    }
+    out
+}
+
+/// Takes in what was heard.
+pub fn Pinned.take(mut p: Pinned, heard: Vec<Listen>) {
+    p.fresh.clear()
+    // In their order in the recording.
+    for l in heard {
+        let zero = l.begin.to_f64() / 16000.0f64
+        let (from, to) = (l.from.to_f64() / 16000.0f64, l.to.to_f64() / 16000.0f64)
+        let words: Vec<Word> = []
+        for w in l.words {
+            let (start, end) = (w.start + zero, w.end + zero)
+            let counts = if l.full { let middle = (start + end) / 2.0f64; middle >= from && middle < to } else { (start >= from + EDGE || from <= 0.0f64) && (end <= to - EDGE || to >= p.total) }
+            if counts { words.push(Word { text: w.text.clone(), start, end }) }
+        }
+        p.put(Window { from, to, words: move words, full: l.full })
+        p.fresh.push(Active { start: from, end: to })
+    }
+    p.join()
+}
+priv const MENDED: f64 = 48.0f64
+
+/// Windows in the middle of the text in which none of it was heard.
+pub fn Pinned.lost(p: Pinned) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let .Some((a, b)) = p.span() else { return out }
+    for k in a..b { if !p.good[k] && !p.windows[k].full { out.push((p.windows[k].from + p.windows[k].to) / 2.0f64) } }
+    out
+}
+
+/// Where to listen next, judging by length alone: beside the last windows that were no use at either end of the recording, in the middle
+/// of stretches that are too long, and in the middle of those whose speech does not fit their text.
+pub fn Pinned.next(p: Pinned, seconds: f64, size: u64) -> Vec<Listen> {
+    let out: Vec<Listen> = []
+    let .Some((i, last)) = p.span() else {
+        // Nothing of the text was heard yet: the middle of the longest stretch that was not listened to.
+        let (longest, middle, at) = (0.0f64, 0.0f64, 0.0f64)
+        let n = p.windows.len()
+        for k in 0..n + 1 {
+            let to = if k < n { p.windows[k].from } else { p.total }
+            if to - at > longest { longest = to - at; middle = (at + to) / 2.0f64 }
+            if k < n { at = std.num.max(at, p.windows[k].to) }
+        }
+        if longest > seconds && p.heard() + seconds < p.most { p.window(middle, seconds, size, mut out) }
+        return out
+    }
+    let n = p.windows.len()
+    // Credits and the like: right beside what was heard at either end, until some of the text is. They are seldom short.
+    if i > 0 {
+        let at = 0.0f64
+        for k in 0..i { if p.windows[k].from <= at + 1.0f64 { at = p.windows[k].to } }
+        for _ in 0..AT_ONCE {
+            if at >= CREDITS || at + seconds * 0.7f64 >= p.windows[i].from { break }
+            p.window(at + seconds * 0.5f64 - EDGE, seconds, size, mut out)
+            at = at + seconds - EDGE
+        }
+    }
+    if last + 1 < n {
+        let at = p.total
+        let k = n
+        while k > last + 1 { k = k - 1; if p.windows[k].to >= at - 1.0f64 { at = p.windows[k].from } }
+        if at > p.total - CREDITS && at - seconds * 0.7f64 > p.windows[last].to { p.window(at - seconds * 0.5f64 + EDGE, seconds, size, mut out) }
+    }
+    // Nothing of the text far from an end, though all that was heard there was no use: something is between them.
+    if last + 1 < n && p.windows[last].to < p.total - CREDITS - seconds { p.window((p.windows[last].to + p.windows[last + 1].from) / 2.0f64, seconds, size, mut out) }
+    if i > 0 && p.windows[i].from > CREDITS + seconds { p.window((p.windows[i].from + p.windows[i - 1].to) / 2.0f64, seconds, size, mut out) }
+    if p.inside() + seconds > p.most { return out }
+    // Enough of them to learn the sounds from, and none too far from the next.
+    let useful: u64 = 0
+    for g in p.good { if g { useful = useful + 1 } }
+    let (longest, centre) = (0.0f64, 0.0f64)
+    let far_ones: u64 = 0
+    for k in i..last {
+        let far = p.windows[k + 1].from - p.windows[k].to
+        if far > longest { longest = far; centre = p.windows[k].to + far / 2.0f64 }
+        if far > p.apart { far_ones = far_ones + 1; p.window(p.windows[k].to + far / 2.0f64, seconds, size, mut out) }
+    }
+    if far_ones == 0 && longest > seconds * 3.0f64 && useful < ENOUGH { p.window(centre, seconds, size, mut out); return out }
+    let gaps = gaps_of(p.written, p.clocks, p.joined, p.total)
+    let speeds: Vec<f64> = []
+    for g in gaps { let s = speech_in(p.parts, g.from, g.to); if g.to - g.from > seconds { speeds.push(s / length_of(p.written, g.w0, g.w1)) } }
+    if speeds.len() < 2 { return out }
+    sort_up(mut speeds)
+    let usual = speeds[speeds.len() / 2]
+    let left = p.most - p.inside()
+    for g in gaps {
+        if g.to - g.from < seconds * 1.5f64 || left < seconds { continue }
+        let s = speech_in(p.parts, g.from, g.to)
+        let off = (s - length_of(p.written, g.w0, g.w1) * usual).abs()
+        if off > std.num.max(2.0f64, s * MISFIT) { let before = out.len(); p.window((g.from + g.to) / 2.0f64, seconds, size, mut out); if out.len() > before { left = left - seconds } }
+    }
+    out
+}
+priv const AT_ONCE: u64 = 3
+/// How much shorter or longer than its text a stretch may be.
+priv const MISFIT: f64 = 0.3f64
+
+/// What laying needs to know of the sound, and which sound each frame was found to be the last time.
+pub struct Portrait { x: Vec<f32>, loud: Vec<f32>, path: Vec<u64>, last: Vec<Time> }
+pub fn picture_of(sound: [f32], ears: Ears) -> Portrait needs { std.tasks.Tasks } {
+    Portrait { x: described(sound, ears), loud: loudness(sound, frames_of(sound.len())), path: [], last: [] }
+}
+
+/// What `describe` makes of `Ears.hear`, a second of sound at a time, so that the rows in between are never held for the whole
+/// recording. How loud each band is on the whole is reckoned from a part of a long recording.
+priv fn described(sound: [f32], ears: Ears) -> Vec<f32> needs { std.tasks.Tasks } {
+    let n = frames_of(sound.len())
+    let bands = ears.bands
+    let step = n / 40000 + 1
+    let some = (n + 8 * step - 1) / (8 * step)
+    let sample = Vec.filled<f32>(some * 8 * bands, 0.0f32)
+    std.tasks.par_for_chunks_mut(mut sample.view_of_mut(), 32 * 8 * bands) { i, mut part =>
+        for k in 0..part.len() / (8 * bands) {
+            let first = (i * 32 + k) * 8 * step
+            if first + 8 <= n { ears.eight(sound, first, 8, mut part[k * 8 * bands..(k + 1) * 8 * bands]) }
+        }
+    }
+    let full = if some > 0 { (some * 8 * step <= n) } else { true }
+    let count = (if full { some } else { some - 1 }) * 8
+    let (mean, by) = (Vec.filled<f32>(bands, 0.0f32), Vec.filled<f32>(bands, 0.0f32))
+    if count > 0 {
+        let sums = Vec.filled<f64>(bands * 2, 0.0f64)
+        for t in 0..count { for b in 0..bands { let v = sample[t * bands + b].to_f64(); sums[b] = sums[b] + v; sums[bands + b] = sums[bands + b] + v * v } }
+        for b in 0..bands { let m = sums[b] / count.to_f64(); mean[b] = m.to_f32(); by[b] = (1.0f64 / (std.num.max(sums[bands + b] / count.to_f64() - m * m, 0.0f64).sqrt() + 0.00001f64) / bands.to_f64()).to_f32() }
+    }
+    // For each band its share in the twelve numbers, and four that stay zero.
+    let waves = Vec.filled<f32>(bands * 16, 0.0f32)
+    for c in 0..PLAIN { for b in 0..bands { waves[b * 16 + c] = std.f64.cos(3.141592653589793f64 * c.to_f64() * (b.to_f64() + 0.5f64) / bands.to_f64()).to_f32() * by[b] } }
+    let plain = Vec.filled<f32>(n * 16, 0.0f32)
+    std.tasks.par_for_chunks_mut(mut plain.view_of_mut(), 128 * 16) { i, mut part =>
+        let rows = Vec.filled<f32>(8 * bands, 0.0f32)
+        let count = part.len() / 16
+        let t: u64 = 0
+        while t < count {
+            let few = std.num.min(8u64, count - t)
+            ears.eight(sound, i * 128 + t, few, mut rows)
+            for l in 0..few {
+                let (low, high) = (std.simd.f32x8.splat(0.0f32), std.simd.f32x8.splat(0.0f32))
+                for b in 0..bands {
+                    let v = std.simd.f32x8.splat(rows[l * bands + b] - mean[b])
+                    low = low + v * std.simd.f32x8.load_slice(waves, b * 16)
+                    high = high + v * std.simd.f32x8.load_slice(waves, b * 16 + 8)
+                }
+                std.simd.f32x8.store_slice(low, mut part, (t + l) * 16)
+                std.simd.f32x8.store_slice(high, mut part, (t + l) * 16 + 8)
+            }
+            t = t + 8
+        }
+    }
+    let out = Vec.filled<f32>(n * DIMS, 0.0f32)
+    let from = plain.view_of()
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), 1024 * DIMS) { i, mut part =>
+        for u in 0..part.len() / DIMS {
+            let t = i * 1024 + u
+            let (a, b) = (if t >= 2 { t - 2 } else { 0 }, std.num.min(t + 2, n - 1))
+            for c in 0..PLAIN { part[u * DIMS + c] = from[t * 16 + c]; part[u * DIMS + PLAIN + c] = from[b * 16 + c] - from[a * 16 + c] }
+        }
+    }
+    out
+}
+
+/// `learn` from the frames whose sound is known. A part of them is enough when there are many. After all kinds comes what breath is like.
+priv fn learn_from(x: [f32], path: [u64], kinds: u64) -> Likes {
+    let step = path.len() / TAUGHT + 1
+    let rows: Vec<f32> = []
+    let which: Vec<u64> = []
+    let breath = Vec.filled<f32>(DIMS, 0.0f32)
+    let breaths = 0.0f32
+    let t: u64 = 0
+    while t < path.len() {
+        if path[t] == BREATH { breaths = breaths + 1.0f32; for d in 0..DIMS { breath[d] = breath[d] + x[t * DIMS + d] } }
+        else if path[t] != NO_TOKEN { which.push(path[t]); for d in 0..DIMS { rows.push(x[t * DIMS + d]) } }
+        t = t + step
+    }
+    let out = learn(rows.view_of(), which.view_of(), kinds, true)
+    for d in 0..DIMS { out.mean.push(breath[d] / std.num.max(breaths, 1.0f32)) }
+    out
+}
+priv const TAUGHT: u64 = 100000
+
+/// The times of all written words, laid along the sound between what was heard. The first time takes six rounds, later ones fewer.
+pub fn lay_sparsely(script: Script, mut picture: Portrait, pinned: Pinned, mut odd: Vec<f64>) -> Vec<Time> needs { Crew, std.tasks.Tasks } {
+    let Pinned { written, firsts, parts, foreign, windows, clocks, bounds, joined, good, pauses, total, fresh, .. } = pinned
+    if joined.len() == 0 { return [] }
+
+    // Everything to look for: heard words where they were heard, the others spread over the speech between them.
+    let says: Vec<Say> = []
+    let sure: Vec<bool> = []
+    let cut: Vec<u64> = []
+    let next: u64 = 0
+    let gaps = gaps_of(written, clocks, joined, total)
+    let g: u64 = 0
+    let unread = false
+    let window: u64 = 0
+    for i in 0..written.len() {
+        if next < joined.len() && joined[next].written == i {
+            let t = clocks[joined[next].heard]
+            let h = joined[next].heard
+            says.push(Say { text: written[i].text.clone(), start: t.start, end: t.end, from: t.start - PARAKEET.reach, to: t.end + PARAKEET.reach, loose: false, maybe: false, said: true, written: i })
+            sure.push(true)
+            // The recording is cut at one believed word in the middle of every window.
+            while bounds[window + 1] <= h { window = window + 1 }
+            if h * 2 >= bounds[window] + bounds[window + 1] { let fresh = cut.len() == 0 || says[cut[cut.len() - 1]].start < bounds_start(windows[window]); if fresh { cut.push(i) } }
+            next = next + 1
+            continue
+        }
+        while gaps[g].w1 <= i { g = g + 1 }
+        let q = gaps[g]
+        // Between speech that is not in the text and the first word that was heard, or after the last, text lies beside that word.
+        let close = length_of(written, q.w0, q.w1) * 0.12f64 + 3.0f64
+        // Where such speech was heard, the text lies past it.
+        if q.w0 == 0 {
+            let past = -1.0f64
+            for o in foreign { if o.end <= q.to + 0.2f64 { past = o.end } }
+            if past > 0.0f64 { q.from = std.num.min(past, q.to) } else if !good[0] { q.from = std.num.max(q.from, q.to - close) }
+        }
+        if q.w1 == written.len() {
+            let past = -1.0f64
+            for o in foreign { if past < 0.0f64 && o.start >= q.from - 0.2f64 { past = o.start } }
+            if past > 0.0f64 { q.to = std.num.max(past, q.from) } else if !good[good.len() - 1] { q.to = std.num.min(q.to, q.from + close) }
+        }
+        // Text without room for it was not read.
+        if i == q.w0 {
+            let room = speech_in(parts, q.from, q.to) + 0.3f64
+            unread = length_of(written, q.w0, q.w1) * FASTEST > room
+            let same = picture.last.len() == written.len()
+            for f in fresh { if f.start < q.to && f.end > q.from { same = false } }
+            if same && !unread {
+                for k in q.w0..q.w1 { let t = picture.last[k]; says.push(Say { text: written[k].text.clone(), start: t.start, end: t.end, from: std.num.max(t.start - 2.0f64, q.from - 0.3f64), to: std.num.min(t.end + 2.0f64, q.to + 0.3f64), loose: true, maybe: false, said: true, written: k }) }
+            }
+            else if unread { for k in q.w0..q.w1 { says.push(Say { text: written[k].text.clone(), start: q.from, end: q.from, from: q.from, to: q.to, loose: true, maybe: true, said: false, written: k }) } } else { spread_by_letters(written, q, parts, mut says) }
+        }
+        sure.push(false)
+    }
+    let x = picture.x.view_of()
+    let loud = picture.loud.clone()
+    let n = loud.len()
+    for o in foreign { for t in frame(std.num.max(o.start, 0.0f64), n)..frame(o.end, n) { loud[t] = STRAYED } }
+    let strange_start = !good[0]
+    let strange_end = !good[good.len() - 1]
+    let sounds = Sounds.new(true)
+    let spelling = spell(says, mut sounds)
+    // What is known at first: the heard words, and the silence.
+    let again = picture.path.len() == n
+    let path = if again { picture.path.clone() } else { Vec.filled<u64>(n, QUIET) }
+    if !again { for p in pinned.speech { for t in frame(p.start, n)..frame(p.end, n) { path[t] = NO_TOKEN } } }
+    for t in 0..n { if loud[t] == STRAYED { path[t] = NO_TOKEN } }
+    for k in 0..says.len() {
+        if !sure[k] { continue }
+        let (from, to) = (frame(says[k].start, n), frame(says[k].end, n))
+        let (first, count) = (spelling.at[k], spelling.at[k + 1] - spelling.at[k])
+        for t in from..to { let q = (t - from) * count * PARTS / (to - from); path[t] = part_of(spelling.sounds[first + q / PARTS], q % PARTS) }
+    }
+    let kinds = part_of(sounds.names.len(), 0)
+    // Sentences of which nothing was heard may turn out not to have been read: 1 where one begins, 2 where it ends, 3 for both.
+    let whole_ones = Vec.filled<u8>(says.len(), 0u8)
+    for z in script.sentences {
+        if z.last == z.first { continue }
+        let (a, b) = (firsts[z.first], firsts[z.last])
+        let none = true
+        for k in a..b { if sure[k] || !says[k].said { none = false } }
+        if none { whole_ones[a] = whole_ones[a] | 1u8; whole_ones[b - 1] = whole_ones[b - 1] | 2u8 }
+    }
+    let all: Vec<Stretch> = []
+    let stretches: Vec<Stretch> = []
+    let first: u64 = 0
+    let begin: u64 = 0
+    for c in 0..cut.len() + 1 {
+        let last = if c < cut.len() { cut[c] } else { says.len() }
+        let end = if c < cut.len() { frame(says[last].start, n) } else { n }
+        if last > first && end > begin { all.push(Stretch { from: first, to: last, begin, end, first, last, says: [], steps: [], ends: [] }); first = last; begin = end }
+    }
+    for round in (if again { AGAIN } else { 0 })..PACES.len() {
+        let likes = learn_from(x, path.view_of(), kinds)
+        // Once all is about in its place, long stretches are laid in pieces, so that no thread has much more to do than the others.
+        stretches.clear()
+        for s in all { s.in_pieces(says, n, round > 0, mut stretches) }
+        for s in mut stretches {
+            let some: Vec<Say> = []
+            for k in s.from..s.to { some.push(says[k].clone()) }
+            s.steps = steps_of(some, spelling, s.from, s.begin, s.end - s.begin, PACES[round] > 1)
+            s.says = move some
+        }
+        let breaths: u64 = 0
+        for t in 0..n { if path[t] == BREATH { breaths = breaths + 1 } }
+        let breathing = breaths >= 100
+        let sums = x
+        std.tasks.par_for_chunks_mut(mut stretches.view_of_mut(), 1) { _, mut p =>
+p[0].ends = lay_quickly(sums[p[0].begin * DIMS..p[0].end * DIMS], loud.view_of()[p[0].begin..p[0].end], likes, kinds, p[0].steps, p[0].says, pauses.view_of()[p[0].from..p[0].to], whole_ones.view_of()[p[0].from..p[0].to], p[0].begin.to_f64() / 100.0f64, p[0].begin == 0 && strange_start, p[0].end == n && strange_end, breathing, PACES[round])
+        }
+        let t: u64 = 0
+        let lost = false
+        for s in stretches {
+            if s.ends.len() == 0 { lost = true; continue }
+            let sound_from: u64 = 0
+            for j in 0..s.steps.len() {
+                let k = s.from + s.steps[j].word
+                // What another piece answers for.
+                if k < s.first || (k >= s.last && s.last < s.to) { continue }
+                let sound = if (j == 0 && s.begin == 0 && strange_start) || (j + 1 == s.steps.len() && s.end == n && strange_end) { NO_TOKEN } else { s.steps[j].part }
+                let start = std.num.max(if j == 0 { s.begin } else { s.begin + s.ends[j - 1] }, t)
+                let (a, b) = (start, std.num.max(s.begin + s.ends[j], start))
+                // Two pieces may not agree on where one goes over into the other.
+                if s.first > s.from && !lost { while t < start { path[t] = QUIET; t = t + 1 } }
+                t = start
+                lost = false
+                while t < b { path[t] = sound; t = t + 1 }
+                // The rough rounds do not tell the parts of a sound apart: each is given a third of it.
+                if PACES[round] > 1 && sound != QUIET && sound != NO_TOKEN {
+                    if !s.steps[j].last { sound_from = a } else { for i in sound_from..b { path[i] = sound + 1 - PARTS + (i - sound_from) * PARTS / (b - sound_from) } }
+                }
+                if sound == QUIET && b > a + 30 { for i in a + BESIDE..b - BESIDE { if loud[i] >= 0.0f32 { path[i] = BREATH } } }
+                if sound == QUIET { for i in a..b { if loud[i] == STRAYED { path[i] = NO_TOKEN } } }
+                if s.steps[j].opens { says[k].start = a.to_f64() / 100.0f64 }
+                if s.steps[j].closes { says[k].end = b.to_f64() / 100.0f64 }
+            }
+        }
+        // Later rounds look less far around the last answer.
+        let reach = REACHES[round]
+        for k in 0..says.len() { if !sure[k] && says[k].said { says[k].from = std.num.max(says[k].from, says[k].start - reach); says[k].to = std.num.min(says[k].to, says[k].end + reach) } }
+    }
+    // How much better each word's frames would fit any sound at all than the ones they were given.
+    odd.clear()
+    {
+        let likes = learn_from(x, path.view_of(), kinds)
+        let loss = Vec.filled<f32>(n, 0.0f32)
+        let sums = x
+        let paths = path.view_of()
+        std.tasks.par_for_chunks_mut(mut loss.view_of_mut(), 1000) { i, mut part =>
+            for t in 0..part.len() {
+                let best = -1.0e30f32
+                for k in 1..kinds { best = std.num.max(best, fit(sums, likes, k, i * 1000 + t)) }
+                part[t] = if paths[i * 1000 + t] == QUIET || paths[i * 1000 + t] >= BREATH { 0.0f32 } else { best - fit(sums, likes, paths[i * 1000 + t], i * 1000 + t) }
+            }
+        }
+        let each: Vec<f64> = []
+        let no_way = Vec.filled<bool>(says.len(), false)
+        for s in stretches { if s.ends.len() == 0 { for k in s.first..s.last { no_way[k] = true } } }
+        for y in says {
+            let sum = 0.0f64
+            let (a, b) = (frame(y.start, n), frame(y.end, n))
+            for t in a..b { sum = sum + loss[t].to_f64() }
+            each.push(if y.said && no_way[each.len()] { 99.0f64 } else if !y.said { 0.0f64 } else if b > a { sum / (b - a).to_f64() } else { 99.0f64 })
+        }
+        for i in 0..firsts.len() - 1 { let sum = 0.0f64; for k in firsts[i]..firsts[i + 1] { sum = sum + each[k] }; odd.push(sum / (firsts[i + 1] - firsts[i]).to_f64()) }
+    }
+    picture.path = move path
+    picture.last.clear()
+    for y in says { picture.last.push(Time { start: y.start, end: y.end, sure: true }) }
+    let out: Vec<Time> = []
+    let floor = 0.0f64
+    for i in 0..script.words.len() {
+        let start = std.num.max(says[firsts[i]].start, floor)
+        let end = std.num.max(says[firsts[i + 1] - 1].end, start)
+        floor = start
+        out.push(Time { start, end, sure: true })
+    }
+    out
+}
+
+/// How often doubtful places are listened to again.
+pub const RETURNS: u64 = 8
+/// The round a later laying begins with.
+priv const AGAIN: u64 = 1
+/// Hundredths of a second in a frame, for each round: roughly first. And how many seconds around its answer the next one looks.
+priv const PACES: [u64; 5] = [2, 2, 2, 1, 1]
+priv const REACHES: [f64; 5] = [6.0f64, 3.0f64, 1.5f64, 0.8f64, 0.8f64]
+
+priv fn bounds_start(w: Window) -> f64 { w.from }
+
+/// Spreads the tokens of a gap over the speech in it, by their letters.
+priv fn spread_by_letters(written: Vec<Token>, g: Gap, parts: Vec<Active>, mut says: Vec<Say>) {
+    let speech = speech_in(parts, g.from, g.to)
+    let letters = length_of(written, g.w0, g.w1)
+    // Without enough speech in it, evenly over all of it.
+    let even = speech < 0.2f64
+    let whole_time = if even { std.num.max(g.to - g.from, 0.01f64) } else { speech }
+    let reach = std.num.clamp(whole_time * 0.2f64, 3.0f64, 30.0f64)
+    let part = std.num.min(part_at(parts, g.from), std.num.max(parts.len(), 1) - 1)
+    let passed = 0.0f64
+    let done = 0.0f64
+    for i in g.w0..g.w1 {
+        let at = done / letters * whole_time
+        let start = g.from + at
+        if !even {
+            loop {
+                let a = std.num.max(parts[part].start, g.from)
+                let b = std.num.min(parts[part].end, g.to)
+                let size = std.num.max(b - a, 0.0f64)
+                if at < passed + size || part + 1 >= parts.len() || parts[part].start >= g.to { start = std.num.min(a + (at - passed), g.to); break }
+                passed = passed + size
+                part = part + 1
+            }
+        }
+        done = done + weight(written[i].text)
+        let end = start + weight(written[i].text) / letters * whole_time
+        says.push(Say { text: written[i].text.clone(), start, end, from: std.num.max(start - reach, g.from - 0.3f64), to: std.num.min(end + reach, g.to + 0.3f64), loose: true, maybe: false, said: true, written: i })
+    }
+}
+
+/// Smallest first. There are never more than a few dozen.
+priv fn sort_up(mut xs: Vec<f64>) {
+    for i in 1..xs.len() {
+        let k = i
+        while k > 0 && xs[k - 1] > xs[k] { let a = xs[k]; xs[k] = xs[k - 1]; xs[k - 1] = a; k = k - 1 }
+    }
+}
+
+/// `active_parts` for long recordings: the same filters and limits, half a minute at a time by every thread. Each begins a little
+/// earlier than what it answers for, by when it has forgotten that it did not hear the beginning.
+priv fn speaking(xs: [f32]) -> Vec<Active> needs { std.tasks.Tasks } {
+    let n = xs.len() / 160
+    let loud = Vec.filled<u8>(n, 0u8)
+    // Powers of ten for 4 dB a second downwards, for 15 dB below the peak, and for the quietest peak, -30 dB.
+    let fall = std.f64.exp(0.0f64 - 2.302585092994046f64 * 0.4f64 / 16000.0f64)
+    std.tasks.par_for_chunks_mut(mut loud.view_of_mut(), 3000) { i, mut part =>
+        let begin = i * 3000 * 160
+        let first = if begin > 128000 { begin - 128000 } else { 0 }
+        let high = Filter.at(100.0f64, true)
+        let low = Filter.at(1000.0f64, false)
+        let power = 0.000001f64
+        let peak = 0.000001f64
+        for k in first..begin + part.len() * 160 {
+            let y = low.next(high.next(xs[k].to_f64()))
+            let gap = y * y - power
+            power = std.num.max(power + gap * (if gap >= 0.0f64 { 0.025f64 } else { 0.000625f64 }), 0.000001f64)
+            peak = std.num.max(power, peak * fall)
+            if k >= begin && k % 160 == 0 { if power >= std.num.max(peak, 0.001f64) * 0.03162277660168379f64 { part[(k - begin) / 160] = 1u8 } }
+        }
+    }
+    let out: Vec<Active> = []
+    let end = 0.0f64
+    for t in 0..n {
+        if loud[t] == 0u8 { continue }
+        let from = std.num.max(t.to_f64() / 100.0f64 - 0.2f64, 0.0f64)
+        let to = (t + 1).to_f64() / 100.0f64
+        if out.len() > 0 && from <= end { let last = out.len() - 1; out[last].end = to } else { out.push(Active { start: from, end: to }) }
+        end = to
+    }
+    out
+}
+
+/// How loud each frame is between the recording's silence and its speech: -1 in a pause, 1 in the middle of speech, 0 between.
+priv fn loudness(sound: [f32], n: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+    let level = Vec.filled<f32>(n, 0.0f32)
+    std.tasks.par_for_chunks_mut(mut level.view_of_mut(), 4096) { i, mut part =>
+        for t in 0..part.len() {
+            let sum = 0.0000001f32
+            let (a, b) = (std.num.min((i * 4096 + t) * 160, sound.len()), std.num.min((i * 4096 + t) * 160 + 160, sound.len()))
+            for k in a..b { sum = sum + sound[k] * sound[k] }
+            part[t] = std.f64.ln(sum.to_f64()).to_f32()
+        }
+    }
+    // Some of them tell as well as all what is quiet here and what is loud.
+    let sorted: Vec<f32> = []
+    let step = n / 50000 + 1
+    let k: u64 = 0
+    while k < n { sorted.push(level[k]); k = k + step }
+    sorted.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let low = sorted[sorted.len() / 20]
+    let high = sorted[sorted.len() * 8 / 10]
+    let (pause, speech) = (low + (high - low) * HUSH, low + (high - low) * SPEECH)
+    let out = Vec.filled<f32>(n, 0.0f32)
+    let levels = level.view_of()
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), 4096) { i, mut part =>
+        for u in 0..part.len() {
+            // A consonant is silent for a moment, so its neighbours count too.
+            let t = i * 4096 + u
+            let (most, least) = (levels[t], levels[t])
+            for k in (if t >= 6 { t - 6 } else { 0 })..std.num.min(t + 7, n) { most = std.num.max(most, levels[k]); if k + 3 > t && k < t + 4 { least = std.num.min(least, levels[k]) } }
+            if most < pause { part[u] = -1.0f32 } else if least > speech { part[u] = 1.0f32 }
+        }
+    }
+    out
+}
+/// Marks frames of speech that is not in the text.
+priv const STRAYED: f32 = -2.0f32
+/// The noises in pauses, the spare half of the quiet.
+priv const BREATH: u64 = 0xffff_ffff_fffe
+/// Frames at the ends of a pause that may belong to the words.
+priv const BESIDE: u64 = 10
+/// How much worse than breath a frame of a pause is taken to fit it, so that silence stays silence.
+priv const GASP: f32 = 1.0f32
+/// `scale` and `skip` of `fine.blood`, for a longer way with less to hold on to.
+priv const MATTER: f32 = 0.19f32
+priv const MISSED: f32 = 18.0f32
+/// How much it matters how long the parts of sounds usually last.
+priv const LASTING: f32 = 1.0f32
+/// The price of a word's sound in a pause, or of silence in the middle of speech, for each frame.
+priv const MISPLACED: f32 = 6.0f32
+/// The price of each frame of silence between two words with nothing written between them.
+priv const NO_REASON: f32 = 0.25f32
+/// How much worse than the best sound a frame may be before speech that is not in the text explains it better.
+priv const STRANGE: f32 = 4.5f32
+/// The price of leaving out a sentence.
+priv const DROP: f32 = 25.0f32
+priv const HUSH: f32 = 0.35f32
+priv const SPEECH: f32 = 0.65f32
+
+/// `lay` for a long way: every sound's score for every frame is worked out once, and all words are said. `strange_start`: the
+/// recording may begin with speech that is not in the text, `strange_end`: it may end with some. Empty when there is no way.
+priv fn lay_quickly(x: [f32], loud: [f32], likes: Likes, kinds: u64, steps: Vec<Step>, says: Vec<Say>, pauses: [bool], whole_ones: [u8], zero: f64, strange_start: bool, strange_end: bool, breathing: bool, pace: u64) -> Vec<u64> {
+    if pace > 1 {
+        // Roughly: every few frames as one.
+        let n = loud.len()
+        let m = (n + pace - 1) / pace
+        let (rough, some) = (Vec.with_capacity<f32>(m * DIMS), Vec.with_capacity<f32>(m))
+        let part = std.simd.f32x8.splat(1.0f32 / pace.to_f32())
+        for t in 0..m {
+            for i in 0u64..3 {
+                let sum = std.simd.f32x8.splat(0.0f32)
+                for k in 0..pace { sum = sum + std.simd.f32x8.load_slice(x, std.num.min(t * pace + k, n - 1) * DIMS + i * 8) }
+                let v: [f32; 8] = std.simd.f32x8.to_array(sum * part)
+                for w in v { rough.push(w) }
+            }
+            let (least, most) = (loud[t * pace], loud[t * pace])
+            for k in t * pace..std.num.min((t + 1) * pace, n) { least = std.num.min(least, loud[k]); most = std.num.max(most, loud[k]) }
+            some.push(if least == STRAYED { STRAYED } else if least == most { least } else { 0.0f32 })
+        }
+        let fewer: Vec<Step> = []
+        for q in steps { fewer.push(Step { part: q.part, word: q.word, opens: q.opens, closes: q.closes, last: q.last, from: q.from / pace, to: std.num.min((q.to + pace - 1) / pace, m) }) }
+        let ends = lay_at(rough.view_of(), some.view_of(), likes, kinds, fewer, says, pauses, whole_ones, zero, strange_start, strange_end, breathing, pace)
+        for e in mut ends { e = std.num.min(e * pace, n) }
+        return ends
+    }
+    lay_at(x, loud, likes, kinds, steps, says, pauses, whole_ones, zero, strange_start, strange_end, breathing, 1)
+}
+
+/// `lay_quickly` for frames of `pace` hundredths of a second.
+priv fn lay_at(x: [f32], loud: [f32], likes: Likes, kinds: u64, steps: Vec<Step>, says: Vec<Say>, pauses: [bool], whole_ones: [u8], zero: f64, strange_start: bool, strange_end: bool, breathing: bool, pace: u64) -> Vec<u64> {
+    let n = loud.len()
+    let matter = MATTER * pace.to_f32()
+    let low = -1.0e30f32
+    let used = Vec.filled<bool>(kinds, false)
+    for s in steps { used[s.part] = true }
+    let table = Vec.filled<f32>((kinds + 1) * n, 0.0f32)
+    let best = Vec.filled<f32>(n, low)
+    for k in 0..kinds {
+        if !used[k] { continue }
+        // What lies in the middle of a sound may be in either of its two rough parts.
+        let beside = if pace == 1 || k == QUIET { k } else if (k - 1) % PARTS == 0 { k + 1 } else { k - 1 }
+        for t in 0..n {
+            let v = fit(x, likes, k, t)
+            if beside != k { v = std.num.max(v, fit(x, likes, beside, t)) }
+            if k != QUIET && v > best[t] { best[t] = v }
+            if k == QUIET { if loud[t] > 0.0f32 { v = v - MISPLACED } } else if loud[t] < 0.0f32 { v = v - MISPLACED }
+            table[k * n + t] = v * matter
+        }
+    }
+    // Breath is in a pause but not silent.
+    if breathing { for t in 0..n { table[t] = std.num.max(table[t], (fit(x, likes, kinds, t) - GASP) * matter) } }
+    for t in 0..n { table[kinds * n + t] = std.num.max(table[QUIET * n + t], (best[t] - STRANGE) * matter) }
+    for t in 0..n { if loud[t] == STRAYED { table[t] = table[kinds * n + t] } }
+    let count = steps.len()
+    let starts: Vec<u64> = [0u64]
+    for s in steps { starts.push(starts[starts.len() - 1] + (s.to - s.from + 1)) }
+    let how = Vec.filled<u8>(starts[count], 0u8)
+    let before: Vec<f32> = [0.0f32]
+    let before_from: u64 = 0
+    let earlier: Vec<f32> = []
+    let earlier_from: u64 = 0
+    let earliest: Vec<f32> = []
+    let earliest_from: u64 = 0
+    // What was reached before the sentence that is being laid, and the step it begins with.
+    let aside: Vec<f32> = []
+    let aside_from: u64 = 0
+    let opened: u64 = 0
+    let first_of = Vec.filled<u64>(count, 0)
+    for s in 0..count {
+        let p = steps[s]
+        if p.part == QUIET && p.word < says.len() && s > 0 { if whole_ones[p.word] & 1u8 == 1u8 { aside = before.clone(); aside_from = before_from; opened = s } }
+        let droppable = if p.closes { whole_ones[p.word] & 2u8 == 2u8 && opened > 0 } else { false }
+        if droppable { first_of[s] = opened }
+        let wide = p.to - p.from + 1
+        let now = Vec.filled<f32>(wide, low)
+        let base = starts[s]
+        let pulled = if p.opens { !says[p.word].loose } else { false }
+        let at = if pulled { says[p.word].start - zero } else { 0.0f64 }
+        let row = if (s == 0 && strange_start) || (s + 1 == count && strange_end) { kinds } else { p.part }
+        let score_of = table.view_of()[row * n..(row + 1) * n]
+        // How long the parts of sounds usually last. Of the rough ones only that they go on.
+        let stay = if row == kinds { 0.0f32 } else { likes.stay[p.part] * LASTING * pace.to_f32() }
+        let open = if row == kinds || pace > 1 { 0.0f32 } else { likes.open[p.part] * LASTING }
+        let dear = if p.part == QUIET && p.word < says.len() && s > 0 { if pauses[p.word] { 0.0f32 } else { NO_REASON * pace.to_f32() } } else { 0.0f32 }
+        let on = low
+        for t in p.from..p.to + 1 {
+            let score = low
+            let way = 0u8
+            if t > p.from {
+                let enter = value(before, before_from, t - 1)
+                if pulled { enter = enter - pull((t - 1) * pace, at, PARAKEET.doubt) }
+                enter = enter + open
+                let begun = on + stay
+                let which = 1u8
+                if enter > begun { begun = enter; which = 0u8 }
+                on = if begun > low { begun + score_of[t - 1] - dear } else { low }
+                score = on
+                way = which
+            }
+            if p.part == QUIET { let v = value(before, before_from, t); if v > score { score = v; way = 2u8 } }
+            else if p.last { let v = (if pace > 1 { value(earlier, earlier_from, t) } else { value(earliest, earliest_from, t) }) - MISSED; if v > score { score = v; way = 3u8 } }
+            if droppable { let v = value(aside, aside_from, t) - DROP; if v > score { score = v; way = 4u8 } }
+            now[t - p.from] = score
+            how[base + t - p.from] = way
+        }
+        earliest = move earlier
+        earliest_from = earlier_from
+        earlier = move before
+        earlier_from = before_from
+        before = move now
+        before_from = p.from
+    }
+    if value(before, before_from, n) <= low { return [] }
+    let ends = Vec.filled<u64>(count, 0)
+    let t = n
+    let s = count
+    while s > 0 {
+        let k = s - 1
+        ends[k] = t
+        let way = how[starts[k] + t - steps[k].from]
+        if way == 2u8 { s = k; continue }
+        if way == 3u8 { let more = if pace > 1 { 1u64 } else { 2u64 }; for i in 1..more + 1 { ends[k - i] = t }; s = k - more; continue }
+        if way == 4u8 { for i in first_of[k]..k { ends[i] = t }; s = first_of[k]; continue }
+        while how[starts[k] + t - steps[k].from] == 1u8 { t = t - 1 }
+        t = t - 1
+        s = k
+    }
+    ends
+}
+
+/// Where the text does not fit the sound: the middles of the places whose words, a dozen on each side taken together, fit much worse
+/// than is usual here. Worst first.
+pub fn doubtful(times: Vec<Time>, odd: Vec<f64>) -> Vec<f64> {
+    let n = times.len()
+    let out: Vec<f64> = []
+    if n < 30 || odd.len() != n { return out }
+    let found: Vec<(f64, f64)> = []
+    fits_badly(times, odd, 12, DOUBT, mut found)
+    fits_badly(times, odd, FEW, DOUBT_FEW, mut found)
+    found.sort_by { a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } }
+    for f in found { out.push(f.1) }
+    out
+}
+priv const DOUBT: f64 = 2.2f64
+/// The same for a few words, which must fit worse.
+priv const FEW: u64 = 4
+priv const DOUBT_FEW: f64 = 2.6f64
+
+/// The middles of the places whose words, `beside` on each side taken together, fit `many` times worse than is usual.
+priv fn fits_badly(times: Vec<Time>, odd: Vec<f64>, beside: u64, many: f64, mut found: Vec<(f64, f64)>) {
+    let n = times.len()
+    let smooth: Vec<f64> = []
+    for i in 0..n {
+        let near: Vec<f64> = []
+        for k in (if i > beside { i - beside } else { 0 })..std.num.min(i + beside + 1, n) { near.push(odd[k]) }
+        sort_up(mut near)
+        smooth.push(near[near.len() / 2])
+    }
+    let all = smooth.clone()
+    all.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let limit = all[n / 2] * many
+    let i: u64 = 0
+    while i < n {
+        if smooth[i] < limit { i = i + 1; continue }
+        let top = i
+        while i < n && smooth[i] >= limit { if smooth[i] > smooth[top] { top = i }; i = i + 1 }
+        found.push((smooth[top] / limit, (times[top].start + times[top].end) / 2.0f64))
+    }
+}
+/// Speech that is not in the text is looked for this far into the recording, and this far before its end.
+priv const CREDITS: f64 = 90.0f64
+priv const ENOUGH: u64 = 4
+
+/// Where text that was passed over may be after all: between the words around it, in the longest part that was not heard with sound
+/// around it.
+pub fn Pinned.skipped(p: Pinned, times: Vec<Time>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let n = times.len()
+    let i: u64 = 0
+    while i < n {
+        let first = i
+        while i < n && times[i].end <= times[first].start + 0.02f64 { i = i + 1 }
+        if i - first >= 4 {
+            let known: Vec<Active> = []
+            for w in p.windows { if w.full { known.push(Active { start: w.from, end: w.to }) } }
+            let (longest, middle) = (1.2f64, -1.0f64)
+            for q in without([Active { start: times[first].start, end: if i < n { times[i].start } else { p.total } }], known) { if q.end - q.start > longest { longest = q.end - q.start; middle = (q.start + q.end) / 2.0f64 } }
+            if middle >= 0.0f64 { out.push(middle) }
+        }
+        i = std.num.max(i, first + 1)
+    }
+    out
+}
+
+/// Where more is said than the words that were laid there account for, as when the text lacks a passage: the words beside it are then
+/// drawn out over it or pushed past it, though each may fit its sound. A dozen words at a time are weighed against how long this
+/// narrator takes for so many letters. A long place is given at several moments, so that it is heard in few rounds.
+pub fn Pinned.hollow(p: Pinned, times: Vec<Time>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let n = times.len()
+    if n < 30 || p.firsts.len() != n + 1 { return out }
+    let spare: Vec<f64> = []
+    let letters: Vec<f64> = []
+    let (spoken_for, all) = (0.0f64, 0.0f64)
+    for i in 0..n {
+        let to = if i + 1 < n { times[i + 1].start } else { times[i].end }
+        let s = speech_in(p.parts, times[i].start, std.num.max(to, times[i].start))
+        let l = length_of(p.written, p.firsts[i], p.firsts[i + 1])
+        spare.push(s); letters.push(l)
+        spoken_for = spoken_for + s; all = all + l
+    }
+    // Long holes count for the usual speed as well, so no word counts for more than a second.
+    let (some, theirs) = (0.0f64, 0.0f64)
+    for i in 0..n { if spare[i] < 1.0f64 { some = some + spare[i]; theirs = theirs + letters[i] } }
+    let usual = if theirs > 0.0f64 { some / theirs } else { spoken_for / all }
+    for i in 0..n { spare[i] = spare[i] - letters[i] * usual }
+    let i: u64 = 0
+    while i < n {
+        let to = std.num.min(i + HOLLOW_WORDS, n)
+        let sum = 0.0f64
+        for k in i..to { sum = sum + spare[k] }
+        if sum < HOLLOW_SECONDS { i = i + 1; continue }
+        // Beside the words that are drawn out most. All of it, when it is long.
+        let most = i
+        for k in i..to { if spare[k] > spare[most] { most = k } }
+        let (from, end) = if spare[most] > sum * 0.5f64 { (times[most].start, if most + 1 < n { times[most + 1].start } else { times[most].end }) } else { (times[i].start, if to < n { times[to].start } else { times[n - 1].end }) }
+        let count = whole((end - from) / MENDED) + 1
+        for k in 0..count { out.push(from + (end - from) * (k.to_f64() + 0.5f64) / count.to_f64()) }
+        i = to
+    }
+    // Where the place was heard from beginning to end already, its words were read in what is left unheard beside it.
+    let gaps = gaps_of(p.written, p.clocks, p.joined, p.total)
+    let known: Vec<Active> = []
+    for w in p.windows { if w.full { known.push(Active { start: w.from, end: w.to }) } }
+    for at in mut out {
+        if !p.settled(at) { continue }
+        for g in gaps {
+            if at < g.from || at > g.to { continue }
+            let longest = 1.2f64
+            let middle = at
+            for q in without([Active { start: g.from, end: g.to }], known) { if q.end - q.start > longest { longest = q.end - q.start; middle = (q.start + q.end) / 2.0f64 } }
+            at = middle
+            break
+        }
+    }
+    out
+}
+priv const HOLLOW_WORDS: u64 = 12
+priv const HOLLOW_SECONDS: f64 = 4.0f64
+
+/// Why the answer cannot be trusted, or nothing: "fit" when text still lies where the sound does not fit it, "much" when so much had
+/// to be heard that little is saved, "ends" when it was not found where the text begins or ends, "nothing" when there is no answer.
+pub fn Pinned.distrust(p: Pinned, times: Vec<Time>, odd: Vec<f64>, seconds: f64) -> str {
+    if times.len() == 0 { return "nothing" }
+    if p.heard() > p.total * MUCH && p.heard() > 120.0f64 { return "much" }
+    for at in doubtful(times, odd) { if !p.settled(at) { return "fit" } }
+    if p.skipped(times).len() > 0 { return "fit" }
+    for at in p.hollow(times) { if !p.settled(at) { return "fit" } }
+    let .Some((a, b)) = p.span() else { return "nothing" }
+    // A few words heard in a short window are no less in the text.
+    let (from, to) = (p.windows[a].from, p.windows[b].to)
+    if p.joined.len() > 0 { from = std.num.min(from, p.clocks[p.joined[0].heard].start); to = std.num.max(to, p.clocks[p.joined[p.joined.len() - 1].heard].end) }
+    if from > CREDITS + seconds * 2.0f64 || to < p.total - CREDITS - seconds * 2.0f64 { return "ends" }
+    ""
+}
+priv const MUCH: f64 = 0.45f64
