@@ -170,6 +170,33 @@ impl NormalizedCovers {
         }
     }
 
+    /// Drop a picture whose stored cover turned out different, so the next
+    /// scan works it out again instead of replacing the file every time.
+    pub(crate) fn forget(&mut self, picture: &str) {
+        self.changed |= self.current.remove(picture).is_some();
+    }
+
+    /// Failing to save costs the next scan its shortcut, never this scan.
+    pub(crate) async fn save(self, covers_dir: &FsPath) {
+        if !self.changed && self.previous.is_empty() && self.previous_side.is_empty() {
+            return;
+        }
+        let saved = SavedCache {
+            normalizer: COVER_NORMALIZER_VERSION,
+            server: updates::current_version(),
+            pictures: self.current,
+            side_pictures: self.current_side,
+        };
+        let path = covers_dir.join(CACHE_FILE);
+        let written = match serde_json::to_vec(&saved) {
+            Ok(contents) => write_bytes_atomic(&path, &contents).await,
+            Err(error) => Err(error.into()),
+        };
+        if let Err(error) = written {
+            tracing::warn!("could not save {}: {}", path.display(), error.message);
+        }
+    }
+
     /// Whether the picture file at `path` is a copy of the cover with this
     /// tag, as stored or before it was normalized. `read` is called only when
     /// the file may have changed since the last scan.
@@ -223,33 +250,6 @@ impl NormalizedCovers {
             self.changed = true;
         }
         same
-    }
-
-    /// Drop a picture whose stored cover turned out different, so the next
-    /// scan works it out again instead of replacing the file every time.
-    pub(crate) fn forget(&mut self, picture: &str) {
-        self.changed |= self.current.remove(picture).is_some();
-    }
-
-    /// Failing to save costs the next scan its shortcut, never this scan.
-    pub(crate) async fn save(self, covers_dir: &FsPath) {
-        if !self.changed && self.previous.is_empty() && self.previous_side.is_empty() {
-            return;
-        }
-        let saved = SavedCache {
-            normalizer: COVER_NORMALIZER_VERSION,
-            server: updates::current_version(),
-            pictures: self.current,
-            side_pictures: self.current_side,
-        };
-        let path = covers_dir.join(CACHE_FILE);
-        let written = match serde_json::to_vec(&saved) {
-            Ok(contents) => write_bytes_atomic(&path, &contents).await,
-            Err(error) => Err(error.into()),
-        };
-        if let Err(error) = written {
-            tracing::warn!("could not save {}: {}", path.display(), error.message);
-        }
     }
 }
 
