@@ -461,9 +461,9 @@ pub(crate) fn build_router(
     // Routes that are expected to take a long time, and so are not given the
     // request timeout above.
     //
-    // An upload is bounded by `max_upload_bytes` while it streams, and a book
-    // download builds its archive before the response begins -- minutes, for a
-    // large book. A timeout here would cut off exactly the transfers that most
+    // An upload is bounded by `max_upload_bytes` while it streams, and a
+    // read-along export builds its archive before the response begins --
+    // minutes, for a large book. A timeout here would cut off exactly the transfers that most
     // need to finish, and neither route can hang without an operation behind
     // it hanging first.
     //
