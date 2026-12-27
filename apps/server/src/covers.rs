@@ -208,7 +208,7 @@ pub(crate) const COVER_NORMALIZER_VERSION: u32 = 1;
 /// unusual header is not worth trusting.
 pub(crate) fn cover_working_bytes(bytes: &[u8]) -> Option<u64> {
     /// Tables, rows in progress and the encoder's own state.
-    const FIXED_BYTES: u64 = 8 * 1024 * 1024;
+    const FIXED_BYTES: u64 = 16 * 1024 * 1024;
     let raster = match image::guess_format(bytes).ok()? {
         ImageFormat::Jpeg => jpeg_raster(bytes)?,
         ImageFormat::Png => png_raster(bytes)?,
@@ -785,7 +785,7 @@ pub(crate) fn jpeg_header(width: u16, height: u16, sampling: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    /// Peaks measured with a counting allocator, less the picture's own bytes.
+    /// Peaks measured with a counting allocator, less two copies of the picture.
     /// Measure again after updating the image crates.
     #[test]
     fn working_bytes_cover_the_measured_peaks() {
