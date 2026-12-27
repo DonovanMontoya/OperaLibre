@@ -282,7 +282,7 @@ async fn run_server() -> anyhow::Result<()> {
     // retries it on a backoff, and any other trigger's rescan counts too.
     start_startup_scan(state.clone()).await;
     // The scan writes only the database and library identities, which the
-    // update snapshot covers. Work that persists anywhere else waits until an
+    // update snapshot covers, and derived cover files. Work that persists anywhere else waits until an
     // update trial is committed; without a trial it starts at once.
     let deferred = state.clone();
     tokio::spawn(async move {
@@ -757,7 +757,7 @@ fn build_app_state(
         password_task_slots: Arc::new(Semaphore::new(PASSWORD_TASK_CONCURRENCY)),
         download_task_slots: Arc::new(Semaphore::new(config.max_concurrent_book_downloads)),
         gift_sender_slots: Arc::new(Semaphore::new(config.max_concurrent_book_downloads)),
-        catalogue_slots: Arc::new(Semaphore::new(CATALOGUE_CONCURRENCY)),
+        catalogue_slots: CatalogueSlots::server(),
         catalogue_account_slots: Arc::new(Mutex::new(HashMap::new())),
         epub_entry_slots: Arc::new(Semaphore::new(EPUB_ENTRY_CONCURRENCY)),
         epub_entry_account_slots: Arc::new(Mutex::new(HashMap::new())),

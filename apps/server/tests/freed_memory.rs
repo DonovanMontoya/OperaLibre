@@ -48,19 +48,26 @@ impl Server {
         fs::write(
             root.path().join("server.config"),
             format!(
-                "deployment_mode = local\nport = {port}\nlibrary_root = books\ndata_dir = data\ndownload_temp_dir = downloads\n"
+                "deployment_mode = local\nport = {port}\nlibrary_root = books\ndata_dir = data\ndownload_temp_dir = downloads\nmin_download_free_gib = 0\n"
             ),
         )
         .unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_operalibre-server"));
+        // The server reads these for settings the file leaves out, which could
+        // point it at a real installation.
         for (name, _) in env::vars_os() {
-            if name.to_string_lossy().starts_with("MALLOC_") {
-                command.env_remove(name);
+            let text = name.to_string_lossy();
+            if ["MALLOC_", "OPERALIBRE_", "LIBATION_"]
+                .iter()
+                .any(|prefix| text.starts_with(prefix))
+            {
+                command.env_remove(&name);
             }
         }
         let child = command
             .current_dir(root.path())
             .env_remove("GLIBC_TUNABLES")
+            .env_remove("HOST")
             .env("HOME", root.path().join("home"))
             .env("PATH", root.path().join("bin"))
             .env(
