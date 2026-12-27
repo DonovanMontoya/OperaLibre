@@ -293,7 +293,9 @@ fn jpeg_frame(segment: &[u8]) -> Option<Raster> {
     }
     let sampling = || {
         components
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|component| (u64::from(component[1] >> 4), u64::from(component[1] & 15)))
     };
     if sampling().any(|(across, down)| !(1..=4).contains(&across) || !(1..=4).contains(&down)) {

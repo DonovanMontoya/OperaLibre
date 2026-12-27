@@ -24,6 +24,8 @@ struct Job {
     _share: Share,
 }
 
+type Encode = fn(&[u8], Option<PathBuf>, &HashSet<u64>) -> Option<NormalizedCover>;
+
 struct Workers {
     jobs: Option<mpsc::Sender<Job>>,
     encoded: mpsc::Receiver<EncodedCover>,
@@ -159,11 +161,7 @@ impl Drop for CoverEncoder {
 }
 
 impl Workers {
-    fn start(
-        count: usize,
-        stored_lengths: &Arc<HashSet<u64>>,
-        encode: fn(&[u8], Option<PathBuf>, &HashSet<u64>) -> Option<NormalizedCover>,
-    ) -> Self {
+    fn start(count: usize, stored_lengths: &Arc<HashSet<u64>>, encode: Encode) -> Self {
         let (jobs, waiting) = mpsc::channel::<Job>();
         let (done, encoded) = mpsc::channel();
         let waiting = Arc::new(StdMutex::new(waiting));
