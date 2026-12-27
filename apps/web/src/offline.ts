@@ -559,7 +559,8 @@ export async function getCachedProgress(userId: string, bookId: string, batch?: 
 // local files. Keep the normal per-book checks for possible hits, including
 // partial downloads that still need to migrate their legacy tracks.
 export async function downloadCandidates(books: Book[], scope: string): Promise<Book[]> {
-  if (Capacitor.isNativePlatform() || books.length < 32) return books;
+  if (Capacitor.isNativePlatform()) return nativeDownloadCandidates(books, scope);
+  if (books.length < 32) return books;
   const limit = 20_000;
   const db = await openDatabase();
   const keys = await new Promise<IDBValidKey[]>((resolve, reject) => {
@@ -573,6 +574,33 @@ export async function downloadCandidates(books: Book[], scope: string): Promise<
   return books.filter((book) => book.tracks.some((track) =>
     present.has(mediaKey(book.id, `track:${track.id}`, scope)) || present.has(`${book.id}:track:${track.id}`)
   ));
+}
+
+// A downloaded book sits in a folder named after it, under its server or, from
+// older versions, directly under the media root. A book with neither folder
+// cannot be downloaded; every other book still gets the normal check. The
+// listings may only rule a book out when they are beyond doubt.
+async function nativeDownloadCandidates(books: Book[], scope: string): Promise<Book[]> {
+  if (!books.length) return books;
+  // A transfer the OS is still running may create its folder after the listings.
+  const downloading = new Set((await getActiveBookBackgroundDownloads(books)).map(({ book }) => book.id));
+  // List the root first. Migration moves folders from there to the server's
+  // folder, so a book moved in between still shows up in the second listing.
+  const root = await queueFiles(MEDIA_ROOT);
+  const scoped = await queueFiles(`${MEDIA_ROOT}/${safePathSegment(scope)}`);
+  // Android reports a folder it could not read as empty. The server's folder
+  // holds at least the saved library, so an empty listing proves nothing.
+  if (!root.size || !scoped.size || scope !== getServerStorageKey()) return books;
+  const names = [...root.keys(), ...scoped.keys()];
+  // The app only writes names made by safePathSegment.
+  if (!names.every((name) => /^[A-Za-z0-9._-]+$/.test(name))) return books;
+  const present = new Set(names.map((name) => name.toLowerCase()));
+  if (!present.has(safePathSegment(scope).toLowerCase())) return books;
+  // Every per-book check used to start this cleanup; now there may be none.
+  void clearLegacyMediaBlobs();
+  return books.filter((book) => downloading.has(book.id)
+    // Imported and matched device copies name their own files.
+    || book.tracks.some((track) => track.localFilePath) || present.has(safePathSegment(book.id).toLowerCase()));
 }
 
 export async function isBookDownloaded(book: Book) {

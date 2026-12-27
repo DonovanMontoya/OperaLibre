@@ -15,83 +15,183 @@ pub(crate) fn libation_sidecar_for_group_in(
     grouped_files: &[PathBuf],
     listings: &mut DirectoryFiles,
 ) -> Option<LibationSidecarMetadata> {
-    let directory = grouped_files.first()?.parent()?;
-    let mut candidates = listings
-        .non_audio_files(directory)
-        .iter()
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| {
-                    name.to_ascii_lowercase()
-                        .ends_with(LIBATION_METADATA_SIDECAR_SUFFIX)
-                })
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-    if candidates.is_empty() {
+    let first_file = grouped_files.first()?;
+    let directory = first_file.parent()?;
+    // A loose book is keyed by its own file and shares its folder with every
+    // other loose book, so those records are read once for the whole scan. A
+    // folder book is the only reader of its folder, so nothing is kept for it.
+    if first_file != group_key {
+        return LibationSidecars::read(
+            root,
+            listings.non_audio_files(directory),
+            MAX_KEPT_SIDECAR_BYTES,
+        )
+        .claim(root, group_key, grouped_files);
+    }
+    if !listings.libation_sidecars.contains_key(directory) {
+        let sidecars = LibationSidecars::read(
+            root,
+            listings.non_audio_files(directory),
+            MAX_KEPT_SIDECAR_BYTES,
+        );
+        listings
+            .libation_sidecars
+            .insert(directory.to_path_buf(), sidecars);
+    }
+    listings
+        .libation_sidecars
+        .get(directory)?
+        .claim(root, group_key, grouped_files)
+}
+
+/// How much parsed text one folder's sidecars may hold in memory. Records past
+/// it keep only their keys and are read again by the book that claims them.
+const MAX_KEPT_SIDECAR_BYTES: usize = 16 * 1024 * 1024;
+
+struct LibationSidecar {
+    path: PathBuf,
+    asin: Option<String>,
+    kept: Option<LibationSidecarMetadata>,
+}
+
+/// The usable Libation sidecars of one folder in path order, with the first
+/// one for each ASIN and file stem.
+pub(crate) struct LibationSidecars {
+    records: Vec<LibationSidecar>,
+    by_asin: HashMap<String, usize>,
+    by_stem: HashMap<String, usize>,
+}
+
+impl LibationSidecars {
+    pub(crate) fn read(root: &ScanRoot, files: &[PathBuf], mut keep_bytes: usize) -> Self {
+        let mut candidates = files
+            .iter()
+            .filter_map(|path| Some((path, libation_sidecar_stem(path)?)))
+            .collect::<Vec<_>>();
+        candidates.sort();
+
+        let mut sidecars = Self {
+            records: Vec::new(),
+            by_asin: HashMap::new(),
+            by_stem: HashMap::new(),
+        };
+        for (path, stem) in candidates {
+            let Some(metadata) = read_libation_sidecar(root, path) else {
+                continue;
+            };
+            let position = sidecars.records.len();
+            if let Some(asin) = &metadata.asin {
+                sidecars.by_asin.entry(asin.clone()).or_insert(position);
+            }
+            sidecars
+                .by_stem
+                .entry(normalize_match_key(stem))
+                .or_insert(position);
+            let asin = metadata.asin.clone();
+            let remaining = keep_bytes.checked_sub(metadata.text_bytes());
+            keep_bytes = remaining.unwrap_or(keep_bytes);
+            sidecars.records.push(LibationSidecar {
+                path: path.clone(),
+                asin,
+                kept: remaining.map(|_| metadata),
+            });
+        }
+        sidecars
+    }
+
+    /// The first sidecar, in path order, that names this book's ASIN or files.
+    pub(crate) fn claim(
+        &self,
+        root: &ScanRoot,
+        group_key: &FsPath,
+        grouped_files: &[PathBuf],
+    ) -> Option<LibationSidecarMetadata> {
+        if self.records.is_empty() {
+            return None;
+        }
+        let known_asins = grouped_files
+            .iter()
+            .filter_map(|path| extract_asin_from_path(path))
+            .collect::<HashSet<_>>();
+        let by_asin = known_asins
+            .iter()
+            .filter_map(|asin| self.by_asin.get(asin))
+            .min();
+        let by_stem = grouped_files
+            .iter()
+            .map(PathBuf::as_path)
+            .chain([group_key])
+            .filter_map(|path| path.file_stem().and_then(|name| name.to_str()))
+            .filter_map(|stem| self.by_stem.get(&normalize_match_key(stem)))
+            .min();
+
+        // Only a book that owns its folder may claim a sidecar that names neither
+        // its ASIN nor its files. Loose files in `library_root` share a directory
+        // with every other loose book, so an unrelated record must not win there.
+        let position = by_asin
+            .into_iter()
+            .chain(by_stem)
+            .min()
+            .copied()
+            .or_else(|| (group_key.is_dir() && known_asins.is_empty()).then_some(0))?;
+        let record = &self.records[position];
+        match &record.kept {
+            Some(metadata) => Some(metadata.clone()),
+            None => read_libation_sidecar(root, &record.path)
+                .filter(|metadata| metadata.asin == record.asin),
+        }
+    }
+}
+
+/// The part of a Libation sidecar's file name that names its book, or `None`
+/// for any other file.
+fn libation_sidecar_stem(path: &FsPath) -> Option<&str> {
+    let name = path.file_name()?.to_str()?;
+    name.to_ascii_lowercase()
+        .ends_with(LIBATION_METADATA_SIDECAR_SUFFIX)
+        .then(|| &name[..name.len() - LIBATION_METADATA_SIDECAR_SUFFIX.len()])
+}
+
+fn read_libation_sidecar(root: &ScanRoot, path: &FsPath) -> Option<LibationSidecarMetadata> {
+    let (file, metadata) = root.open(path).ok()?;
+    if metadata.len() > MAX_LIBATION_METADATA_BYTES {
         return None;
     }
-    candidates.sort();
+    let mut contents = String::new();
+    file.take(MAX_LIBATION_METADATA_BYTES + 1)
+        .read_to_string(&mut contents)
+        .ok()?;
+    if contents.len() as u64 > MAX_LIBATION_METADATA_BYTES {
+        return None;
+    }
+    parse_libation_sidecar(&contents)
+}
 
-    let known_asins = grouped_files
-        .iter()
-        .filter_map(|path| extract_asin_from_path(path))
-        .collect::<HashSet<_>>();
-    let audio_stems = grouped_files
-        .iter()
-        .filter_map(|path| path.file_stem().and_then(|name| name.to_str()))
-        .map(normalize_match_key)
-        .collect::<Vec<_>>();
-    let group_stem = group_key
-        .file_stem()
-        .and_then(|name| name.to_str())
-        .map(normalize_match_key);
-
-    let mut parsed = candidates
+impl LibationSidecarMetadata {
+    /// Bytes of text this record holds.
+    fn text_bytes(&self) -> usize {
+        let summary = &self.summary;
+        [
+            &self.title,
+            &self.subtitle,
+            &self.author,
+            &self.narrator,
+            &self.asin,
+            &summary.album,
+            &summary.subtitle,
+            &summary.publisher,
+            &summary.published_date,
+            &summary.description,
+            &summary.language,
+            &summary.series,
+            &summary.series_position,
+        ]
         .into_iter()
-        .filter_map(|path| {
-            let (file, metadata) = root.open(&path).ok()?;
-            if metadata.len() > MAX_LIBATION_METADATA_BYTES {
-                return None;
-            }
-            let mut contents = String::new();
-            file.take(MAX_LIBATION_METADATA_BYTES + 1)
-                .read_to_string(&mut contents)
-                .ok()?;
-            if contents.len() as u64 > MAX_LIBATION_METADATA_BYTES {
-                return None;
-            }
-            Some((path, parse_libation_sidecar(&contents)?))
-        })
-        .collect::<Vec<_>>();
-
-    let owns_sidecar = |path: &FsPath, sidecar: &LibationSidecarMetadata| {
-        if sidecar
-            .asin
-            .as_ref()
-            .is_some_and(|asin| known_asins.contains(asin))
-        {
-            return true;
-        }
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            return false;
-        };
-        let stem_key =
-            normalize_match_key(&name[..name.len() - LIBATION_METADATA_SIDECAR_SUFFIX.len()]);
-        Some(&stem_key) == group_stem.as_ref() || audio_stems.iter().any(|stem| stem == &stem_key)
-    };
-
-    // Only a book that owns its folder may claim a sidecar that names neither
-    // its ASIN nor its files. Loose files in `library_root` share a directory
-    // with every other loose book, so an unrelated record must not win there.
-    let selected = parsed
-        .iter()
-        .position(|(path, sidecar)| owns_sidecar(path, sidecar))
-        .or_else(|| {
-            (group_key.is_dir() && known_asins.is_empty() && !parsed.is_empty()).then_some(0)
-        })?;
-    Some(parsed.swap_remove(selected).1)
+        .flatten()
+        .chain(&summary.genres)
+        .map(String::len)
+        .sum()
+    }
 }
 
 pub(crate) fn parse_libation_sidecar(contents: &str) -> Option<LibationSidecarMetadata> {
