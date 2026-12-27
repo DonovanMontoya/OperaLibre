@@ -386,9 +386,13 @@ pub(crate) async fn profile_wrapped(
             });
     }
 
-    let signals = wrapped_signals(&state, &auth).await?;
     let available_years = history_years(&days, &sessions, &completions);
     let year = pick_year(requested, current_year, &available_years);
+    let signals = if could_rank_books(books.len(), &sessions, year) {
+        wrapped_signals(&state, &auth).await?
+    } else {
+        WrappedSignals::default()
+    };
     Ok(Json(build_wrapped(WrappedInput {
         year,
         available_years,
@@ -399,6 +403,18 @@ pub(crate) async fn profile_wrapped(
         work_ids: &work_ids,
         signals: &signals,
     })))
+}
+
+/// Each work in the pull ranking needs metadata and a sitting this year.
+/// Either count can rule out a ranking before we load the scoring signals.
+fn could_rank_books(book_count: usize, sessions: &[ReadingSession], year: i32) -> bool {
+    book_count >= MIN_PULL_BOOKS
+        && sessions
+            .iter()
+            .filter(|row| in_year(&row.started_on, year) && row.listened_seconds > 0.0)
+            .take(MIN_PULL_BOOKS)
+            .count()
+            == MIN_PULL_BOOKS
 }
 
 /// This listener's ratings, clip counts and requests, and the library's
@@ -1956,6 +1972,20 @@ mod tests {
         assert_eq!(fastest.book_id, "long");
         assert_eq!(fastest.days, 10);
         assert_eq!(fastest.duration_seconds, 40.0 * 3600.0);
+    }
+
+    #[test]
+    fn pull_needs_enough_books_and_positive_sittings_in_the_selected_year() {
+        let mut sessions = vec![
+            session("1", "a", MARCH_2_MS, 60.0, None),
+            session("2", "b", MARCH_2_MS, 60.0, None),
+            session("3", "c", MARCH_2_MS, 0.0, None),
+            session("4", "c", MARCH_2_MS - 365 * 24 * HOUR_MS, 60.0, None),
+        ];
+        assert!(!could_rank_books(3, &sessions, 2026));
+        sessions.push(session("5", "c", MARCH_2_MS, 60.0, None));
+        assert!(!could_rank_books(2, &sessions, 2026));
+        assert!(could_rank_books(3, &sessions, 2026));
     }
 
     #[test]

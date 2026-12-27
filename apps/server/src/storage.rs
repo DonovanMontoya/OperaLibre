@@ -376,12 +376,11 @@ impl ProgressStore {
                 for user_id in user_ids {
                     let keys = std::iter::once(user_id.as_str()).chain(book_id.as_deref());
                     let rows = statement.query_map(rusqlite::params_from_iter(keys), |row| {
-                        let book_id: String = row.get("book_id")?;
-                        Ok((book_id.clone(), progress_from_row(row, book_id)?))
+                        progress_from_row(row, row.get("book_id")?)
                     })?;
                     for row in rows {
-                        let (book_id, progress) = row?;
-                        found.insert(progress_key(&user_id, &book_id), progress);
+                        let progress = row?;
+                        found.insert(progress_key(&user_id, &progress.book_id), progress);
                     }
                 }
                 Ok(found)
