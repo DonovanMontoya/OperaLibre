@@ -55,6 +55,26 @@ test("Release archive checks consume long listings and reject invalid packages",
   }
 });
 
+test("Release packages for servers carry compressed web files, the Android app does not", () => {
+  const job = (name) => {
+    const found = releaseWorkflow.match(new RegExp(`^  ${name}:\\n(?:(?:    .*)?\\n)+`, "m"))?.[0];
+    assert.ok(found, `Missing release job ${name}`);
+    return found;
+  };
+  const steps = job("frontend").split(/^      - name: /m).slice(1);
+  const step = (pattern) => {
+    const index = steps.findIndex((text) => pattern.test(text));
+    assert.notEqual(index, -1, `Missing frontend step ${pattern}`);
+    return index;
+  };
+  const compress = step(/npm run compress:dist -w @operalibre\/web/);
+  assert.ok(step(/name: \$\{\{ inputs\.channel \}\}-android-web-dist/) < compress);
+  assert.ok(compress < step(/package_release\.mjs/));
+  assert.ok(compress < step(/name: \$\{\{ inputs\.channel \}\}-web-dist/));
+  assert.match(job("android"), /name: \$\{\{ inputs\.channel \}\}-android-web-dist/);
+  assert.match(job("native"), /name: \$\{\{ inputs\.channel \}\}-web-dist/);
+});
+
 const libationFunctions = ["config_value", "set_config", "configured_port", "configured_data_dir",
   "configured_libation_path", "configured_libation_files_dir", "ensure_libation_files_dir"].map((name) => {
   const definition = installer.match(new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?^\\}`, "m"));
