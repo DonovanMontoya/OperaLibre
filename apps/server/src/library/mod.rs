@@ -5,6 +5,7 @@ use crate::*;
 pub(crate) use operalibre_audio::FFMPEG_TRACK_INPUT_OPTIONS;
 
 mod api;
+mod cover_cache;
 mod cue;
 mod identity;
 mod metadata;
@@ -13,6 +14,7 @@ mod scan;
 mod tests;
 
 pub(crate) use api::*;
+pub(crate) use cover_cache::*;
 pub(crate) use cue::{MAX_CUE_BYTES, is_cue_sheet, prepare_uploaded_cues};
 pub(crate) use identity::*;
 pub(crate) use metadata::*;
@@ -407,7 +409,7 @@ pub(crate) struct TrackMetadata {
     pub(crate) asin: Option<String>,
     pub(crate) chapters: Vec<ParsedChapter>,
     #[serde(skip)]
-    pub(crate) cover_art: Option<EmbeddedImage>,
+    pub(crate) cover_art: Option<NormalizedCover>,
     pub(crate) summary: MetadataSummary,
 }
 

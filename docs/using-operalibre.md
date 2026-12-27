@@ -140,7 +140,7 @@ remembers your choice.
 
 An administrator opens **Administration → Users & access** to add a reader, remove one, reset a password, or limit their shelf to selected books. In the native apps, Administration is inside **Settings**. Give every household member their own account rather than sharing the administrator password. See [Users & Accounts](users.md) for owner and administrator permissions.
 
-If every administrator password is lost, the server owner can recover access by following [Resetting a forgotten admin password](users.md#resetting-a-forgotten-admin-password). Keep a backup of `data_dir`: it contains accounts and listening progress.
+If you forget an administrator or owner password, see [Resetting a forgotten admin password](users.md#resetting-a-forgotten-admin-password) before signing out or changing any files. Keep a [backup](deployment.md#backups) of `data_dir` to preserve accounts and listening progress.
 
 ## Use it on a phone or tablet
 
