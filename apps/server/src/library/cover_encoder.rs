@@ -345,15 +345,23 @@ mod tests {
         let cover = encoder.finish().pop().unwrap().cover.unwrap();
         let etag = cover.etag.clone();
         let root = ScanRoot::new(dir.path()).unwrap();
-        // The track cannot be read again, so only the staged file can serve.
-        let scanned = ScannedCover::new(root, &track, cover);
-        let books = vec![("book".to_string(), scanned)];
-        let (stored, _) = write_covers(dir.path(), books, &HashMap::new()).unwrap();
-        assert_eq!(stored["book"].etag, etag);
-        assert_eq!(
-            std::fs::read(&stored["book"].path).unwrap(),
-            normalize_cover(&data).unwrap()
-        );
+        // The track cannot be read again, so only the staged file can serve,
+        // also for a second book with the same picture.
+        let scanned = |name: &str| {
+            let cover = ScannedCover::new(root.clone(), &track, cover.clone());
+            (name.to_string(), cover)
+        };
+        for books in [vec![scanned("one"), scanned("two")], vec![scanned("three")]] {
+            let names = books.iter().map(|book| book.0.clone()).collect::<Vec<_>>();
+            let (stored, _) = write_covers(dir.path(), books, &HashMap::new()).unwrap();
+            for name in names {
+                assert_eq!(stored[&name].etag, etag);
+                assert_eq!(
+                    std::fs::read(&stored[&name].path).unwrap(),
+                    normalize_cover(&data).unwrap()
+                );
+            }
+        }
     }
 
     #[test]

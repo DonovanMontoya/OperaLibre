@@ -94,7 +94,7 @@ impl NormalizedCovers {
     /// so ask `cover` for the result only after `finish`.
     pub(crate) fn queue(&mut self, track: &FsPath, picture: &[u8]) -> String {
         let key = hex_digest(Sha256::digest(picture));
-        if !self.known(&key) && self.queued.insert(key.clone()) {
+        if self.recall(&key).is_none() && self.queued.insert(key.clone()) {
             self.changed = true;
             self.encoder.encode(track, key.clone(), picture);
         }
@@ -118,11 +118,13 @@ impl NormalizedCovers {
         })
     }
 
-    fn known(&mut self, key: &str) -> bool {
-        if let Some(cover) = self.previous.remove(key) {
-            self.current.insert(key.to_string(), cover);
+    fn recall(&mut self, key: &str) -> Option<Option<NormalizedCover>> {
+        if let Some(cover) = self.current.get(key) {
+            return Some(cover.clone());
         }
-        self.current.contains_key(key)
+        let cover = self.previous.remove(key)?;
+        self.current.insert(key.to_string(), cover.clone());
+        Some(cover)
     }
 
     /// Drop a picture whose stored cover turned out different, so the next

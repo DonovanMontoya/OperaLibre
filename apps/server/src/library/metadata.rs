@@ -670,6 +670,10 @@ pub(crate) fn write_covers<T: CoverSource + Send>(
     published: &HashMap<String, CachedCover>,
 ) -> anyhow::Result<(HashMap<String, CachedCover>, Vec<PathBuf>)> {
     create_private_directory(covers_dir)?;
+    let mut staged_uses = HashMap::<PathBuf, usize>::new();
+    for staged in extracted.iter().filter_map(|(_, input)| input.staged()) {
+        *staged_uses.entry(staged.to_path_buf()).or_default() += 1;
+    }
 
     let written = parallel_map_vec(extracted, |(book_id, input)| -> anyhow::Result<Option<(String, String, CachedCover)>> {
             let file_name = format!("{}.cover", sanitize_filename(&book_id));
@@ -685,12 +689,25 @@ pub(crate) fn write_covers<T: CoverSource + Send>(
                     || std::fs::read(&path)
                         .ok()
                         .is_some_and(|existing| bytes_etag(&existing) == input.etag()));
-            // Books sharing one picture share its staged file: the first takes
-            // it and the others make their own copy below.
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|since_epoch| since_epoch.as_nanos())
+                .unwrap_or(0);
+            let temp_path = covers_dir.join(format!(".{file_name}.{nanos}.tmp"));
             let stored = unchanged
-                || input
-                    .staged()
-                    .is_some_and(|staged| replace_file_blocking(staged, &path).is_ok());
+                || input.staged().is_some_and(|staged| {
+                    if staged_uses.get(staged) == Some(&1) {
+                        return replace_file_blocking(staged, &path).is_ok();
+                    }
+                    // Books sharing one picture each keep their own copy of it.
+                    let copied = std::fs::copy(staged, &temp_path)
+                        .is_ok_and(|copied| copied == input.len())
+                        && replace_file_blocking(&temp_path, &path).is_ok();
+                    if !copied {
+                        let _ = std::fs::remove_file(&temp_path);
+                    }
+                    copied
+                });
             let (mime_type, etag, len) = if stored {
                 (
                     input.mime_type().to_string(),
@@ -702,11 +719,6 @@ pub(crate) fn write_covers<T: CoverSource + Send>(
                     tracing::warn!(book_id = %book_id, "cover art disappeared before it could be cached");
                     return Ok(None);
                 };
-                let nanos = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|since_epoch| since_epoch.as_nanos())
-                    .unwrap_or(0);
-                let temp_path = covers_dir.join(format!(".{file_name}.{nanos}.tmp"));
                 #[expect(clippy::disallowed_methods, reason = "writes a temp file that replace_file_blocking publishes")]
                 std::fs::write(&temp_path, &image.data)?;
                 replace_file_blocking(&temp_path, &path).map_err(|error| {
