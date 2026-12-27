@@ -839,8 +839,8 @@ export type ChapterNotesSchedule = ChapterNotesScheduleRule & {
 
 const CHAPTER_NOTES_SCHEDULE = "/api/experimental-features/chapter-notes/schedule";
 
-export function getChapterNotesSchedule() {
-  return request<ChapterNotesSchedule>(CHAPTER_NOTES_SCHEDULE);
+export function getChapterNotesSchedule(signal?: AbortSignal) {
+  return request<ChapterNotesSchedule>(CHAPTER_NOTES_SCHEDULE, { signal });
 }
 
 export function setChapterNotesSchedule(rule: ChapterNotesScheduleRule) {
