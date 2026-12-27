@@ -1684,11 +1684,21 @@ html.native-app.platform-ios.dark-mode :is(.audible-management, .audible-login-d
   clip-path: inset(50%);
 }
 
-.book-list.is-grid {
+/* A page spans the grid and lays its covers out on the same columns. */
+.book-list.is-grid,
+.book-list.is-grid .shelf-page {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
   gap: 18px 14px;
+}
+
+.book-list.is-grid {
   padding: 4px 0;
+}
+
+.book-list.is-grid .shelf-page {
+  grid-column: 1 / -1;
+  align-content: start;
 }
 
 .book-sort-group {
