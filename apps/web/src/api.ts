@@ -894,8 +894,8 @@ export type BookChapterNotes = {
 
 const chapterNotesRoute = (bookId: string) => `/api/books/${encodeURIComponent(bookId)}/chapter-notes`;
 
-export async function getBookChapterNotes(bookId: string) {
-  return requestConditional<BookChapterNotes>(chapterNotesRoute(bookId), undefined, undefined, true);
+export async function getBookChapterNotes(bookId: string, signal?: AbortSignal) {
+  return requestConditional<BookChapterNotes>(chapterNotesRoute(bookId), { signal }, undefined, true);
 }
 
 export async function generateBookChapterNotes(bookId: string, mode: "missing" | "regenerate") {
