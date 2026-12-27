@@ -145,6 +145,13 @@ pub(crate) struct ProfileStatsQuery {
     pub(crate) tz_offset_minutes: Option<i32>,
 }
 
+impl ProfileStatsQuery {
+    pub(crate) fn today(&self) -> i64 {
+        let offset = sanitized_tz_offset_minutes(self.tz_offset_minutes);
+        ymd_to_days(&today_ymd(offset)).unwrap_or(0)
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ProfileStats {
@@ -254,13 +261,22 @@ pub(crate) async fn record_activity(
     }
 }
 
+/// Sum every measured second, including days too short to extend a streak.
+/// A book's playback position can include deliberate seeks.
+pub(crate) fn listening_hours(activity: &BTreeMap<String, f64>) -> f64 {
+    activity
+        .values()
+        .map(|seconds| seconds.max(0.0))
+        .sum::<f64>()
+        / 3600.0
+}
+
 pub(crate) async fn profile_stats(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthUser>,
     Query(query): Query<ProfileStatsQuery>,
 ) -> Result<Json<ProfileStats>, ApiError> {
-    let tz_offset_minutes = sanitized_tz_offset_minutes(query.tz_offset_minutes);
-    let today = ymd_to_days(&today_ymd(tz_offset_minutes)).unwrap_or(0);
+    let today = query.today();
     // Read progress first: holding the library lock across this query would
     // queue a rescan's publish, and every listing behind it, on the database.
     let progress_map = state.progress.summaries_for_user(&auth.id).await?;
@@ -345,8 +361,7 @@ pub(crate) async fn profile_stats(
     // so this is time spent listening, not how far into books the reader has
     // reached. Nothing estimates the era before the log existed; that history
     // is unmeasured, and `measuring_since` says so rather than guessing.
-    let total_seconds_activity: f64 = user_activity.values().map(|seconds| seconds.max(0.0)).sum();
-    let total_hours_read = total_seconds_activity / 3600.0;
+    let total_hours_read = listening_hours(user_activity);
     let measuring_since = user_activity
         .iter()
         .find(|(_, seconds)| **seconds > 0.0)

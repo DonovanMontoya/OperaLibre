@@ -21,7 +21,7 @@ import { readBoundedGiftResponse } from "./giftLocalAssets.ts";
 import { createShelfCoverQueue, shelfCoverEvictions, type CachedShelfCover } from "./shelfCoverBudget.ts";
 import { loadGiftLocalSyncMap } from "./giftLocalSync.ts";
 import { createResponseSnapshots } from "./responseSnapshots.ts";
-import type { AuthUser, Book, CompanionFile, Progress, SyncMap, Track } from "./types";
+import type { AuthUser, Book, BookInfo, CompanionFile, Progress, SyncMap, Track } from "./types";
 
 const DB_NAME = "operalibre-offline";
 const DB_VERSION = 1;
@@ -151,7 +151,7 @@ const legacyTrackFilePath = (book: Book, track: Track) =>
   `${bookDirectory(book.id)}/${trackFileName(track, fileExtension(track.fileName, "mp3"))}`;
 const unscopedTrackFilePath = (book: Book, track: Track, extension: string) =>
   `${legacyBookDirectory(book.id)}/${trackFileName(track, extension)}`;
-function coverExtension(book: Book) {
+function coverExtension(book: BookInfo) {
   switch (book.coverArtContentType?.toLowerCase()) {
     case "image/png": return "png";
     case "image/webp": return "webp";
@@ -160,8 +160,8 @@ function coverExtension(book: Book) {
   }
 }
 
-const unversionedCoverFilePath = (book: Book) => `${bookDirectory(book.id)}/cover.${coverExtension(book)}`;
-const coverFilePath = (book: Book) => {
+const unversionedCoverFilePath = (book: BookInfo) => `${bookDirectory(book.id)}/cover.${coverExtension(book)}`;
+const coverFilePath = (book: BookInfo) => {
   const revision = coverRevision(book);
   return revision ? `${bookDirectory(book.id)}/cover-${revision}.${coverExtension(book)}` : unversionedCoverFilePath(book);
 };
@@ -199,7 +199,7 @@ export async function cancelBookOfflineDownload(book: Pick<Book, "id">, retryMis
 // forgotten so the next caller tries again instead of treating the book as
 // already migrated and then finding no files at the new path.
 const legacyBookMigrations = new Map<string, Promise<void>>();
-function migrateLegacyBookDirectory(book: Book) {
+function migrateLegacyBookDirectory(book: BookInfo) {
   const migrationKey = `${getServerStorageKey()}:${book.id}`;
   let migration = legacyBookMigrations.get(migrationKey);
   if (!migration) {
@@ -212,7 +212,7 @@ function migrateLegacyBookDirectory(book: Book) {
   return migration;
 }
 
-async function moveLegacyBookDirectory(book: Book) {
+async function moveLegacyBookDirectory(book: BookInfo) {
   const destination = bookDirectory(book.id);
   if (await fileExists(destination)) return;
   const legacy = legacyBookDirectory(book.id);
@@ -559,7 +559,8 @@ export async function getCachedProgress(userId: string, bookId: string, batch?: 
 // local files. Keep the normal per-book checks for possible hits, including
 // partial downloads that still need to migrate their legacy tracks.
 export async function downloadCandidates(books: Book[], scope: string): Promise<Book[]> {
-  if (Capacitor.isNativePlatform() || books.length < 32) return books;
+  if (Capacitor.isNativePlatform()) return nativeDownloadCandidates(books, scope);
+  if (books.length < 32) return books;
   const limit = 20_000;
   const db = await openDatabase();
   const keys = await new Promise<IDBValidKey[]>((resolve, reject) => {
@@ -573,6 +574,33 @@ export async function downloadCandidates(books: Book[], scope: string): Promise<
   return books.filter((book) => book.tracks.some((track) =>
     present.has(mediaKey(book.id, `track:${track.id}`, scope)) || present.has(`${book.id}:track:${track.id}`)
   ));
+}
+
+// A downloaded book sits in a folder named after it, under its server or, from
+// older versions, directly under the media root. A book with neither folder
+// cannot be downloaded; every other book still gets the normal check. The
+// listings may only rule a book out when they are beyond doubt.
+async function nativeDownloadCandidates(books: Book[], scope: string): Promise<Book[]> {
+  if (!books.length) return books;
+  // A transfer the OS is still running may create its folder after the listings.
+  const downloading = new Set((await getActiveBookBackgroundDownloads(books)).map(({ book }) => book.id));
+  // List the root first. Migration moves folders from there to the server's
+  // folder, so a book moved in between still shows up in the second listing.
+  const root = await queueFiles(MEDIA_ROOT);
+  const scoped = await queueFiles(`${MEDIA_ROOT}/${safePathSegment(scope)}`);
+  // Android reports a folder it could not read as empty. The server's folder
+  // holds at least the saved library, so an empty listing proves nothing.
+  if (!root.size || !scoped.size || scope !== getServerStorageKey()) return books;
+  const names = [...root.keys(), ...scoped.keys()];
+  // The app only writes names made by safePathSegment.
+  if (!names.every((name) => /^[A-Za-z0-9._-]+$/.test(name))) return books;
+  const present = new Set(names.map((name) => name.toLowerCase()));
+  if (!present.has(safePathSegment(scope).toLowerCase())) return books;
+  // Every per-book check used to start this cleanup; now there may be none.
+  void clearLegacyMediaBlobs();
+  return books.filter((book) => downloading.has(book.id)
+    // Imported and matched device copies name their own files.
+    || book.tracks.some((track) => track.localFilePath) || present.has(safePathSegment(book.id).toLowerCase()));
 }
 
 export async function isBookDownloaded(book: Book) {
@@ -826,7 +854,7 @@ export async function getOfflineTrackUrl(book: Book, track: Track): Promise<stri
   return record ? URL.createObjectURL(record.blob) : null;
 }
 
-async function nativeCoverPath(book: Book, allowLegacy: boolean): Promise<string | null> {
+async function nativeCoverPath(book: BookInfo, allowLegacy: boolean): Promise<string | null> {
   const directory = bookDirectory(book.id);
   const currentPath = coverFilePath(book);
   await migrateLegacyBookDirectory(book);
@@ -850,7 +878,7 @@ async function nativeCoverPath(book: Book, allowLegacy: boolean): Promise<string
   return null;
 }
 
-async function webCoverRecord(book: Book, allowLegacy: boolean) {
+async function webCoverRecord(book: BookInfo, allowLegacy: boolean) {
   const scope = getServerStorageKey();
   const current = await readMedia(book.id, coverMediaKind(book), scope);
   if (current?.blob.size) return current;
@@ -868,7 +896,7 @@ export type ShelfCoverVariant = "display" | "thumb";
 // will, so the shelf keeps its own copy, named by the cover's revision.
 const COVER_CACHE_ROOT = "cover-cache";
 const coverCacheDirectory = () => `${COVER_CACHE_ROOT}/${safePathSegment(getServerStorageKey())}`;
-function shelfCoverPath(book: Book, variant: ShelfCoverVariant = "display") {
+function shelfCoverPath(book: BookInfo, variant: ShelfCoverVariant = "display") {
   const revision = coverRevision(book);
   if (!revision) return null;
   const stem = `${coverCacheDirectory()}/${safePathSegment(book.id)}-${safePathSegment(revision)}`;
@@ -878,7 +906,7 @@ function shelfCoverPath(book: Book, variant: ShelfCoverVariant = "display") {
 const queueShelfCover = createShelfCoverQueue();
 
 /** Keeps a cover the shelf just showed, so it appears at once next time. */
-export async function cacheShelfCover(book: Book, url: string, variant: ShelfCoverVariant = "display") {
+export async function cacheShelfCover(book: BookInfo, url: string, variant: ShelfCoverVariant = "display") {
   if (!Capacitor.isNativePlatform() || isDemoMode()) return;
   const path = shelfCoverPath(book, variant);
   if (!path) return;
@@ -934,7 +962,7 @@ export async function cacheShelfCover(book: Book, url: string, variant: ShelfCov
 }
 
 export async function getOfflineCoverUrl(
-  book: Book,
+  book: BookInfo,
   allowLegacy = navigator.onLine === false,
   variant: ShelfCoverVariant = "display"
 ): Promise<string | null> {

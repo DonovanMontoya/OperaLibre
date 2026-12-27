@@ -1,0 +1,23 @@
+// Every `stride`th row with the ones before and after it, number by number: three in a row for each.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer A { uvec2 halves[]; };
+layout(std430, binding = 1) readonly buffer B { float wholes[]; };
+layout(std430, binding = 3) writeonly buffer D { uvec2 answer[]; };
+layout(push_constant) uniform Say { uint rows, width, stride, how; };
+
+float one(uint at) {
+    if ((how & WIDE) != 0u) return wholes[at];
+    vec2 two = unpackHalf2x16(halves[at / 4u][(at / 2u) % 2u]);
+    return two[at % 2u];
+}
+
+void main() {
+    uint i = gl_GlobalInvocationID.x * 4u, row = gl_WorkGroupID.y;
+    if (i >= width * 3u) return;
+    vec4 v = vec4(0.0);
+    for (uint k = 0u; k < 4u; k++) {
+        uint c = (i + k) / 3u, from = row * stride + (i + k) % 3u;
+        if (from > 0u && from <= rows) v[k] = one((from - 1u) * width + c);
+    }
+    answer[(row * width * 3u + i) / 4u] = closed(v);
+}

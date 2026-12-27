@@ -1,0 +1,162 @@
+/// The same products for ARM, which multiplies bytes and adds them up in fours: one instruction does what takes six with
+/// numbers of 16 bits. Both factors have to be bytes for that, so the zero points come off afterwards:
+/// `sum (a)(w - zero) = sum b * w - zero * sum b - low * sum (w - zero)` where `b = a + low` is a byte.
+/// Bytes travel two by two in slices of `i16`, so that both kinds share their room.
+namespace recognizer
+
+@inline(always)
+priv fn bytes_at(xs: [i16], at: u64) -> simd<u8, 16> {
+    let bytes: [u8; 16] = [0u8; 16]
+    std.simd.i16x8.store(std.simd.i16x8.load_slice(xs, at), mut bytes, 0)
+    std.simd.u8x16.load(bytes, 0)
+}
+
+@inline(always)
+priv fn put_fours(v: simd<u32, 8>, mut out: [i16], at: u64) {
+    let bytes: [u8; 32] = [0u8; 32]
+    std.simd.u32x8.store(v, mut bytes, 0)
+    std.simd.i16x16.store_slice(std.simd.i16x16.load(bytes, 0), mut out, at)
+}
+
+/// Eight bytes, each as 32 bits.
+@inline(always)
+fn eight_of(xs: [u8], at: u64) -> simd<u32, 8> {
+    let x: [u8] = xs[at..at + 8]
+    std.simd.u32x8.from_array([x[0].to_u32(), x[1].to_u32(), x[2].to_u32(), x[3].to_u32(), x[4].to_u32(), x[5].to_u32(), x[6].to_u32(), x[7].to_u32()])
+}
+
+/// The byte for input `k` and column `j`, or the one that stands for zero from input `end` on and beyond the last column.
+priv fn byte_or_zero(data: [u8], w: Weights, k: u64, end: u64, j: u64) -> i32 {
+    if k >= end || j >= w.cols { w.zero } else { data[w.at + (if w.turned { j * w.rows + k } else { k * w.cols + j })].to_i32() }
+}
+
+/// One panel: for every four of the inputs `k0..k0 + n` their bytes for sixteen columns, and last the sum of each column
+/// without the zero point. Missing columns and inputs count as zero.
+@overflow(wrap)
+fn pack_fours(data: [u8], w: Weights, k0: u64, n: u64, j0: u64, mut out: [i16]) {
+    let rounds = (n + 3) / 4
+    let whole = j0 + NR <= w.cols
+    let ready: u64 = 0
+    if whole && w.turned {
+        // Sixteen inputs of a column lie together.
+        while ready + 4 <= n / 4 {
+            for side in 0u64..2 {
+                let r: [[u32; 4]; 8] = [[0u32; 4]; 8]
+                for j in 0u64..8 { r[j] = std.simd.u32x4.to_array(std.simd.u32x4.load(data, w.at + (j0 + side * 8 + j) * w.rows + k0 + ready * 4)) }
+                for p in 0u64..4 { put_fours(std.simd.u32x8.from_array([r[0][p], r[1][p], r[2][p], r[3][p], r[4][p], r[5][p], r[6][p], r[7][p]]), mut out, (ready + p) * 32 + side * 16) }
+            }
+            ready = ready + 4
+        }
+    } else if whole {
+        let (second, third, fourth) = (std.simd.u32x8.splat(256u32), std.simd.u32x8.splat(65536u32), std.simd.u32x8.splat(16777216u32))
+        while ready < n / 4 {
+            let at = w.at + (k0 + ready * 4) * w.cols + j0
+            for side in 0u64..2 {
+                let x = eight_of(data, at + side * 8) | eight_of(data, at + w.cols + side * 8) * second
+                put_fours(x | eight_of(data, at + w.cols * 2 + side * 8) * third | eight_of(data, at + w.cols * 3 + side * 8) * fourth, mut out, ready * 32 + side * 16)
+            }
+            ready = ready + 1
+        }
+    }
+    for p in ready..rounds { for j in 0..NR { for i in 0u64..2 {
+        let k = p * 4 + i * 2
+        out[p * 32 + j * 2 + i] = (byte_or_zero(data, w, k0 + k, k0 + n, j0 + j) | (byte_or_zero(data, w, k0 + k + 1, k0 + n, j0 + j) << 8)).to_i16()
+    } } }
+    let ones = std.simd.u8x16.splat(1u8)
+    for q in 0u64..4 {
+        let sum = std.simd.u32x4.splat(0u32)
+        for p in 0..rounds { sum = std.simd.u8x16.udot(sum, bytes_at(out, p * 32 + q * 8), ones) }
+        let bytes: [u8; 16] = [0u8; 16]
+        std.simd.u32x4.store(sum - std.simd.u32x4.splat((w.zero * rounds.to_i32() * 4).to_u32()), mut bytes, 0)
+        std.simd.i16x8.store_slice(std.simd.i16x8.load(bytes, 0), mut out, rounds * 32 + q * 8)
+    }
+}
+
+/// What comes off a row's sums: `low` times the sums of the columns, and `less`.
+@derive(Copy)
+struct Off { low: u32, less: u32 }
+
+/// Writes every four of a row's inputs four times over as bytes, sixteen of them every `apart` rounds from `line` on.
+@overflow(wrap)
+fn repeat_fours(xs: [i16], zero: i32, line: u64, apart: u64, mut out: [i16]) -> Off {
+    let (least, most) = (0i16, 0i16)
+    for x in xs { least = std.num.min(least, x); most = std.num.max(most, x) }
+    let low = 0i32 - least.to_i32()
+    assert most.to_i32() + low < 256
+    let bytes: [u8; 128] = [0u8; 128]
+    let rounds = (xs.len() + 3) / 4
+    let sum: i32 = 0
+    for k in 0..rounds * 4 {
+        let b = if k < xs.len() { xs[k].to_i32() + low } else { low }
+        bytes[k] = b.to_u8()
+        sum = sum + b
+    }
+    for p in 0..rounds {
+        let four = std.simd.u32x4.splat(bytes[p * 4].to_u32() | (bytes[p * 4 + 1].to_u32() << 8) | (bytes[p * 4 + 2].to_u32() << 16) | (bytes[p * 4 + 3].to_u32() << 24))
+        let some: [u8; 16] = [0u8; 16]
+        std.simd.u32x4.store(four, mut some, 0)
+        std.simd.i16x8.store_slice(std.simd.i16x8.load(some, 0), mut out, (p * apart + line) * 8)
+    }
+    Off { low: low.to_u32(), less: (sum * zero).to_u32() }
+}
+
+/// Takes off what is too much and writes four sums down, or adds them when `more`.
+@inline(always) @overflow(wrap)
+priv fn settle(v: simd<u32, 4>, columns: [i16], q: u64, off: Off, mut out: [i32], at: u64, more: bool) {
+    let bytes: [u8; 16] = [0u8; 16]
+    std.simd.i16x8.store(std.simd.i16x8.load_slice(columns, q * 8), mut bytes, 0)
+    std.simd.u32x4.store(v - std.simd.u32x4.load(bytes, 0) * std.simd.u32x4.splat(off.low) - std.simd.u32x4.splat(off.less), mut bytes, 0)
+    let sums = std.simd.i32x4.load(bytes, 0)
+    std.simd.i32x4.store_slice(if more { sums + std.simd.i32x4.load_slice(out, at) } else { sums }, mut out, at)
+}
+
+/// Six rows of inputs by one panel. 24 sums, four columns and an input fit the 32 registers.
+@inline(never) @overflow(wrap)
+fn six_fours(a: [i16], panel: [i16], rounds: u64, off: [Off; 6], mut out: [i32], cols: u64, more: bool) {
+    let zero = std.simd.u32x4.splat(0u32)
+    let a0 = zero; let a1 = zero; let a2 = zero; let a3 = zero
+    let b0 = zero; let b1 = zero; let b2 = zero; let b3 = zero
+    let c0 = zero; let c1 = zero; let c2 = zero; let c3 = zero
+    let d0 = zero; let d1 = zero; let d2 = zero; let d3 = zero
+    let e0 = zero; let e1 = zero; let e2 = zero; let e3 = zero
+    let f0 = zero; let f1 = zero; let f2 = zero; let f3 = zero
+    for p in 0..rounds {
+        let w = panel[p * 32..p * 32 + 32]
+        let xs = a[p * 48..p * 48 + 48]
+        let (w0, w1, w2, w3) = (bytes_at(w, 0), bytes_at(w, 8), bytes_at(w, 16), bytes_at(w, 24))
+        let x = bytes_at(xs, 0)
+        a0 = std.simd.u8x16.udot(a0, x, w0); a1 = std.simd.u8x16.udot(a1, x, w1); a2 = std.simd.u8x16.udot(a2, x, w2); a3 = std.simd.u8x16.udot(a3, x, w3)
+        x = bytes_at(xs, 8)
+        b0 = std.simd.u8x16.udot(b0, x, w0); b1 = std.simd.u8x16.udot(b1, x, w1); b2 = std.simd.u8x16.udot(b2, x, w2); b3 = std.simd.u8x16.udot(b3, x, w3)
+        x = bytes_at(xs, 16)
+        c0 = std.simd.u8x16.udot(c0, x, w0); c1 = std.simd.u8x16.udot(c1, x, w1); c2 = std.simd.u8x16.udot(c2, x, w2); c3 = std.simd.u8x16.udot(c3, x, w3)
+        x = bytes_at(xs, 24)
+        d0 = std.simd.u8x16.udot(d0, x, w0); d1 = std.simd.u8x16.udot(d1, x, w1); d2 = std.simd.u8x16.udot(d2, x, w2); d3 = std.simd.u8x16.udot(d3, x, w3)
+        x = bytes_at(xs, 32)
+        e0 = std.simd.u8x16.udot(e0, x, w0); e1 = std.simd.u8x16.udot(e1, x, w1); e2 = std.simd.u8x16.udot(e2, x, w2); e3 = std.simd.u8x16.udot(e3, x, w3)
+        x = bytes_at(xs, 40)
+        f0 = std.simd.u8x16.udot(f0, x, w0); f1 = std.simd.u8x16.udot(f1, x, w1); f2 = std.simd.u8x16.udot(f2, x, w2); f3 = std.simd.u8x16.udot(f3, x, w3)
+    }
+    let columns = panel[rounds * 32..rounds * 32 + 32]
+    settle(a0, columns, 0, off[0], mut out, cols * 0 + 0, more); settle(a1, columns, 1, off[0], mut out, cols * 0 + 4, more); settle(a2, columns, 2, off[0], mut out, cols * 0 + 8, more); settle(a3, columns, 3, off[0], mut out, cols * 0 + 12, more)
+    settle(b0, columns, 0, off[1], mut out, cols * 1 + 0, more); settle(b1, columns, 1, off[1], mut out, cols * 1 + 4, more); settle(b2, columns, 2, off[1], mut out, cols * 1 + 8, more); settle(b3, columns, 3, off[1], mut out, cols * 1 + 12, more)
+    settle(c0, columns, 0, off[2], mut out, cols * 2 + 0, more); settle(c1, columns, 1, off[2], mut out, cols * 2 + 4, more); settle(c2, columns, 2, off[2], mut out, cols * 2 + 8, more); settle(c3, columns, 3, off[2], mut out, cols * 2 + 12, more)
+    settle(d0, columns, 0, off[3], mut out, cols * 3 + 0, more); settle(d1, columns, 1, off[3], mut out, cols * 3 + 4, more); settle(d2, columns, 2, off[3], mut out, cols * 3 + 8, more); settle(d3, columns, 3, off[3], mut out, cols * 3 + 12, more)
+    settle(e0, columns, 0, off[4], mut out, cols * 4 + 0, more); settle(e1, columns, 1, off[4], mut out, cols * 4 + 4, more); settle(e2, columns, 2, off[4], mut out, cols * 4 + 8, more); settle(e3, columns, 3, off[4], mut out, cols * 4 + 12, more)
+    settle(f0, columns, 0, off[5], mut out, cols * 5 + 0, more); settle(f1, columns, 1, off[5], mut out, cols * 5 + 4, more); settle(f2, columns, 2, off[5], mut out, cols * 5 + 8, more); settle(f3, columns, 3, off[5], mut out, cols * 5 + 12, more)
+}
+
+/// One row of inputs by four panels.
+@inline(never) @overflow(wrap)
+fn line_fours(a: [i16], panels: [i16], rounds: u64, off: Off, mut out: [i32], more: bool) {
+    let sums: [[simd<u32, 4>; 4]; 4] = [[std.simd.u32x4.splat(0u32); 4]; 4]
+    let size = rounds * 32 + 32
+    for p in 0..rounds {
+        let x = bytes_at(a, p * 8)
+        for c in 0u64..4 {
+            let w = panels[c * size + p * 32..c * size + p * 32 + 32]
+            for q in 0u64..4 { sums[c][q] = std.simd.u8x16.udot(sums[c][q], x, bytes_at(w, q * 8)) }
+        }
+    }
+    for c in 0u64..4 { for q in 0u64..4 { settle(sums[c][q], panels[c * size + rounds * 32..(c + 1) * size], q, off, mut out, c * 16 + q * 4, more) } }
+}

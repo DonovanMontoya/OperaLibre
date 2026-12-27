@@ -1,0 +1,301 @@
+/// Arithmetic on rows of 32-bit floats, eight at a time. The formulas for the curved functions are the ones ONNX
+/// Runtime uses on the processor, constant for constant, so that the results round the same way.
+namespace recognizer
+
+/// How a row of floats is written as whole numbers from 0 to 255: `scale` per step, with `zero` standing for 0.
+@derive(Copy)
+pub struct Steps { pub scale: f32, pub zero: f32 }
+
+/// The lowest and highest number met, 0 always included.
+@derive(Copy)
+pub struct Range { pub low: f32, pub high: f32 }
+pub fn Range.none() -> Range { Range { low: 0.0f32, high: 0.0f32 } }
+pub fn Range.with(a: Range, b: Range) -> Range {
+    Range { low: if b.low < a.low { b.low } else { a.low }, high: if b.high > a.high { b.high } else { a.high } }
+}
+
+/// The nearest whole number, the even one when two are as near.
+@inline
+priv fn nearest(x: f32) -> f32 { (x + 12582912.0f32) - 12582912.0f32 }
+
+pub fn Range.steps(r: Range) -> Steps {
+    let scale = (r.high - r.low) / 255.0f32
+    if scale == 0.0f32 { return Steps { scale: 1.0f32, zero: 0.0f32 } }
+    let zero = 0.0f32 - r.low / scale
+    Steps { scale, zero: nearest(if zero < 0.0f32 { 0.0f32 } else if zero > 255.0f32 { 255.0f32 } else { zero }) }
+}
+
+pub fn range_of(xs: [f32]) -> Range {
+    let low = std.simd.f32x8.splat(0.0f32)
+    let high = low
+    let whole = xs.len() / 8 * 8
+    let i: u64 = 0
+    while i < whole {
+        let v = std.simd.f32x8.load_slice(xs, i)
+        low = std.simd.f32x8.min(v, low)
+        high = std.simd.f32x8.max(v, high)
+        i = i + 8
+    }
+    let r = Range { low: std.simd.f32x8.reduce_min(low), high: std.simd.f32x8.reduce_max(high) }
+    while i < xs.len() { r = r.with(Range { low: xs[i], high: xs[i] }); i = i + 1 }
+    r
+}
+
+/// The bits of eight floats as whole numbers.
+@inline(always)
+priv fn bits_of(v: simd<f32, 8>) -> simd<i32, 8> {
+    let bytes: [u8; 32] = [0u8; 32]
+    std.simd.f32x8.store(v, mut bytes, 0)
+    std.simd.i32x8.load(bytes, 0)
+}
+
+/// Writes `xs` as steps with the zero point already taken off, the way `multiply` wants its inputs.
+@overflow(wrap)
+pub fn quantize(xs: [f32], s: Steps, mut out: [i16]) {
+    assert out.len() >= xs.len()
+    let scale = std.simd.f32x8.splat(s.scale)
+    let low = std.simd.f32x8.splat(0.0f32 - s.zero)
+    let high = std.simd.f32x8.splat(255.0f32 - s.zero)
+    // Added to a small number, this leaves the number itself, rounded, in the low bits.
+    let bias = std.simd.f32x8.splat(12582912.0f32)
+    let offset = std.simd.i32x8.splat(0x4b400000)
+    let whole = xs.len() / 16 * 16
+    let i: u64 = 0
+    while i < whole {
+        let a = std.simd.f32x8.min(std.simd.f32x8.max(std.simd.f32x8.load_slice(xs, i) / scale, low), high)
+        let b = std.simd.f32x8.min(std.simd.f32x8.max(std.simd.f32x8.load_slice(xs, i + 8) / scale, low), high)
+        let x: [i32; 8] = std.simd.i32x8.to_array(bits_of(a + bias) - offset)
+        let y: [i32; 8] = std.simd.i32x8.to_array(bits_of(b + bias) - offset)
+        std.simd.i16x16.store_slice(std.simd.i16x16.from_array([
+            x[0].to_i16(), x[1].to_i16(), x[2].to_i16(), x[3].to_i16(), x[4].to_i16(), x[5].to_i16(), x[6].to_i16(), x[7].to_i16(),
+            y[0].to_i16(), y[1].to_i16(), y[2].to_i16(), y[3].to_i16(), y[4].to_i16(), y[5].to_i16(), y[6].to_i16(), y[7].to_i16()]), mut out, i)
+        i = i + 16
+    }
+    while i < xs.len() {
+        let x = xs[i] / s.scale
+        x = if x < 0.0f32 - s.zero { 0.0f32 - s.zero } else if x > 255.0f32 - s.zero { 255.0f32 - s.zero } else { x }
+        out[i] = nearest(x).to_i32().to_i16()
+        i = i + 1
+    }
+}
+
+/// `quantize` for rows that need an even length: `width` numbers per row, one spare zero after them when it is odd.
+pub fn quantize_rows(xs: [f32], width: u64, s: Steps, mut out: [i16]) {
+    let stride = (width + 1) / 2 * 2
+    if stride == width { quantize(xs, s, mut out); return }
+    for r in 0..xs.len() / width {
+        quantize(xs[r * width..(r + 1) * width], s, mut out[r * stride..r * stride + width])
+        out[r * stride + width] = 0i16
+    }
+}
+
+/// `out = whole * scale + bias`, row after row as long as `bias`.
+pub fn to_floats(whole: [i32], scale: f32, bias: [f32], mut out: [f32]) {
+    let n = bias.len()
+    assert out.len() >= whole.len() && n % 8 == 0 && whole.len() % n == 0
+    let s = std.simd.f32x8.splat(scale)
+    for r in 0..whole.len() / n {
+        let from = whole[r * n..(r + 1) * n]
+        let to = r * n
+        let i: u64 = 0
+        while i < n {
+            std.simd.f32x8.store_slice(std.simd.i32x8.to_f32(std.simd.i32x8.load_slice(from, i)) * s + std.simd.f32x8.load_slice(bias, i), mut out, to + i)
+            i = i + 8
+        }
+    }
+}
+
+/// `xs = xs + (whole * scale + bias) * by`.
+pub fn add_floats(whole: [i32], scale: f32, bias: [f32], by: f32, mut xs: [f32]) {
+    let n = bias.len()
+    assert xs.len() >= whole.len() && n % 8 == 0 && whole.len() % n == 0
+    let s = std.simd.f32x8.splat(scale)
+    let half = std.simd.f32x8.splat(by)
+    for r in 0..whole.len() / n {
+        let from = whole[r * n..(r + 1) * n]
+        let to = r * n
+        let i: u64 = 0
+        while i < n {
+            let v = (std.simd.i32x8.to_f32(std.simd.i32x8.load_slice(from, i)) * s + std.simd.f32x8.load_slice(bias, i)) * half
+            std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(xs, to + i) + v, mut xs, to + i)
+            i = i + 8
+        }
+    }
+}
+
+/// Layer normalisation of every row: mean 0 and spread 1, then the learned gain and offset. Mean and spread are found
+/// as the reference finds them, number by number with a running mean (Welford's method), because a sum in any other
+/// order ends in another last bit. For the last normalisation of a layer, which it joins with the addition before it,
+/// it takes plain sums instead: `last`. Each number waits for the one before it, so eight rows go side by side.
+pub fn normalize(xs: [f32], gain: [f32], offset: [f32], last: bool, mut out: [f32]) {
+    let n = gain.len()
+    assert out.len() >= xs.len() && n % 8 == 0 && offset.len() == n
+    let rows = xs.len() / n
+    let r: u64 = 0
+    while r < rows {
+        let many = std.num.min(8u64, rows - r)
+        // Too few rows left: the last one stands in for the missing ones.
+        let side = Side { a: row(xs, n, r, many, 0), b: row(xs, n, r, many, 1), c: row(xs, n, r, many, 2), d: row(xs, n, r, many, 3), e: row(xs, n, r, many, 4), f: row(xs, n, r, many, 5), g: row(xs, n, r, many, 6), h: row(xs, n, r, many, 7) }
+        let (means, spreads) = if last { side.plain() } else { side.running() }
+        for i in 0..many { scale_row(row(xs, n, r, many, i), means[i], spreads[i], gain, offset, mut out[(r + i) * n..(r + i + 1) * n]) }
+        r = r + many
+    }
+}
+
+/// Row `r + i` of rows of `n` numbers, or the last of the `many` when there is no such row.
+@inline
+priv fn row(xs: [f32], n: u64, r: u64, many: u64, i: u64) -> [f32] { let at = r + std.num.min(i, many - 1); xs[at * n..(at + 1) * n] }
+
+/// Eight rows of one length.
+@derive(Copy)
+priv struct Side { a: [f32], b: [f32], c: [f32], d: [f32], e: [f32], f: [f32], g: [f32], h: [f32] }
+
+/// Number `i` of each row.
+@inline(always)
+priv fn Side.at(s: Side, i: u64) -> simd<f32, 8> { std.simd.f32x8.from_array([s.a[i], s.b[i], s.c[i], s.d[i], s.e[i], s.f[i], s.g[i], s.h[i]]) }
+
+/// Means and spreads from the sum and the sum of squares.
+priv fn Side.plain(s: Side) -> ([f32; 8], [f32; 8]) {
+    let sum = std.simd.f32x8.splat(0.0f32)
+    let squares = sum
+    for i in 0..s.a.len() {
+        let x = s.at(i)
+        sum = sum + x
+        squares = squares + x * x
+    }
+    let count = std.simd.f32x8.splat(s.a.len().to_f32())
+    let mean = sum / count
+    let spread = std.simd.f32x8.sqrt(squares / count - mean * mean + std.simd.f32x8.splat(0.00001f32))
+    (std.simd.f32x8.to_array(mean), std.simd.f32x8.to_array(spread))
+}
+
+/// Means and spreads by Welford's method.
+priv fn Side.running(s: Side) -> ([f32; 8], [f32; 8]) {
+    let mean = std.simd.f32x8.splat(0.0f32)
+    let sum = mean
+    let one = std.simd.f32x8.splat(1.0f32)
+    let count = mean
+    for i in 0..s.a.len() {
+        let x = s.at(i)
+        count = count + one
+        let gap = x - mean
+        mean = mean + gap / count
+        sum = sum + (x - mean) * gap
+    }
+    let spread = std.simd.f32x8.sqrt(sum / count + std.simd.f32x8.splat(0.00001f32))
+    (std.simd.f32x8.to_array(mean), std.simd.f32x8.to_array(spread))
+}
+
+priv fn scale_row(xs: [f32], mean: f32, spread: f32, gain: [f32], offset: [f32], mut out: [f32]) {
+    let m = std.simd.f32x8.splat(mean)
+    let d = std.simd.f32x8.splat(spread)
+    let i: u64 = 0
+    while i + 8 <= xs.len() {
+        std.simd.f32x8.store_slice((std.simd.f32x8.load_slice(xs, i) - m) / d * std.simd.f32x8.load_slice(gain, i) + std.simd.f32x8.load_slice(offset, i), mut out, i)
+        i = i + 8
+    }
+}
+
+@inline(always)
+priv fn fused(a: simd<f32, 8>, b: simd<f32, 8>, c: f32) -> simd<f32, 8> { std.simd.f32x8.fma(a, b, std.simd.f32x8.splat(c)) }
+
+/// 1 / (1 + e^-x).
+@inline(always)
+pub fn logistic(x0: simd<f32, 8>) -> simd<f32, 8> {
+    let x = std.simd.f32x8.min(std.simd.f32x8.max(x0, std.simd.f32x8.splat(-18.0f32)), std.simd.f32x8.splat(18.0f32))
+    let s = x * x
+    let p = fused(s, std.simd.f32x8.splat(4.37031012579801e-11f32), 1.15627324459942e-07f32)
+    p = fused(p, s, 6.08574864600143e-05f32)
+    p = fused(p, s, 8.51377133304701e-03f32)
+    p = fused(p, s, 2.48287947061529e-01f32)
+    p = p * x
+    let q = fused(s, std.simd.f32x8.splat(6.10247389755681e-13f32), 5.76102136993427e-09f32)
+    q = fused(q, s, 6.29106785017040e-06f32)
+    q = fused(q, s, 1.70198817374094e-03f32)
+    q = fused(q, s, 1.16817656904453e-01f32)
+    q = fused(q, s, 9.93151921023180e-01f32)
+    std.simd.f32x8.min(std.simd.f32x8.max(p / q + std.simd.f32x8.splat(0.5f32), std.simd.f32x8.splat(0.0f32)), std.simd.f32x8.splat(1.0f32))
+}
+
+/// The hyperbolic tangent.
+@inline(always)
+pub fn hyperbolic(x0: simd<f32, 8>) -> simd<f32, 8> {
+    let x = std.simd.f32x8.min(std.simd.f32x8.max(x0, std.simd.f32x8.splat(-9.0f32)), std.simd.f32x8.splat(9.0f32))
+    let s = x * x
+    let p = fused(s, std.simd.f32x8.splat(-2.76076847742355e-16f32), 2.00018790482477e-13f32)
+    p = fused(p, s, -8.60467152213735e-11f32)
+    p = fused(p, s, 5.12229709037114e-08f32)
+    p = fused(p, s, 1.48572235717979e-05f32)
+    p = fused(p, s, 6.37261928875436e-04f32)
+    p = fused(p, s, 4.89352455891786e-03f32)
+    p = p * x
+    let q = fused(s, std.simd.f32x8.splat(1.19825839466702e-06f32), 1.18534705686654e-04f32)
+    q = fused(q, s, 2.26843463243900e-03f32)
+    q = fused(q, s, 4.89352518554385e-03f32)
+    p / q
+}
+
+/// `x * logistic(x)` in place, the bend between the layers.
+pub fn bend(mut xs: [f32]) {
+    let i: u64 = 0
+    while i + 8 <= xs.len() {
+        let v = std.simd.f32x8.load_slice(xs, i)
+        std.simd.f32x8.store_slice(v * logistic(v), mut xs, i)
+        i = i + 8
+    }
+    assert i == xs.len()
+}
+
+/// e^x for x no higher than 88.
+@inline(always) @overflow(wrap)
+priv fn power(x0: simd<f32, 8>) -> simd<f32, 8> {
+    let x = std.simd.f32x8.max(x0, std.simd.f32x8.splat(-88.3762626647949f32))
+    let bias = std.simd.f32x8.splat(12582912.0f32)
+    let biased = fused(x, std.simd.f32x8.splat(1.44269504088896341f32), 12582912.0f32)
+    let m = biased - bias
+    let r = std.simd.f32x8.fma(m, std.simd.f32x8.splat(-6.93145752e-1f32), x)
+    r = std.simd.f32x8.fma(m, std.simd.f32x8.splat(-1.42860677e-6f32), r)
+    let p = fused(r, std.simd.f32x8.splat(std.f32.from_bits(0x3AB4A000u32)), std.f32.from_bits(0x3C092F6Eu32))
+    p = fused(p, r, std.f32.from_bits(0x3D2AADADu32))
+    p = fused(p, r, std.f32.from_bits(0x3E2AAA28u32))
+    p = fused(p, r, std.f32.from_bits(0x3EFFFFFBu32))
+    p = fused(p, r, 1.0f32)
+    p = fused(p, r, 1.0f32)
+    // 2 to the whole number m, made from the bits that hold it.
+    let power_bits = (bits_of(biased) << std.simd.i32x8.splat(23)) + std.simd.i32x8.splat(0x3f800000)
+    let bytes: [u8; 32] = [0u8; 32]
+    std.simd.i32x8.store(power_bits, mut bytes, 0)
+    p * std.simd.f32x8.load(bytes, 0)
+}
+
+/// Turns a row of scores into shares that add up to 1.
+pub fn softmax(mut xs: [f32]) {
+    if xs.len() == 0 { return }
+    let whole = xs.len() / 8 * 8
+    let top = xs[0]
+    for i in 1..xs.len() { if xs[i] > top { top = xs[i] } }
+    let less = std.simd.f32x8.splat(0.0f32 - top)
+    let sum = std.simd.f32x8.splat(0.0f32)
+    let i: u64 = 0
+    while i < whole {
+        let e = power(std.simd.f32x8.load_slice(xs, i) + less)
+        std.simd.f32x8.store_slice(e, mut xs, i)
+        sum = sum + e
+        i = i + 8
+    }
+    // The last few numbers join the eight running sums, and those are added in pairs: the order decides the last bit.
+    if i < xs.len() {
+        let some: [f32; 8] = [0.0f32; 8]
+        for k in i..xs.len() { some[k - i] = xs[k] }
+        let e: [f32; 8] = std.simd.f32x8.to_array(power(std.simd.f32x8.from_array(some) + less))
+        for k in 0u64..8 { if i + k < xs.len() { some[k] = e[k]; xs[i + k] = e[k] } else { some[k] = 0.0f32 } }
+        sum = sum + std.simd.f32x8.from_array(some)
+    }
+    let t: [f32; 8] = std.simd.f32x8.to_array(sum)
+    let total = ((t[0] + t[1]) + (t[2] + t[3])) + ((t[4] + t[5]) + (t[6] + t[7]))
+    let share = 1.0f32 / total
+    let by = std.simd.f32x8.splat(share)
+    i = 0
+    while i < whole { std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(xs, i) * by, mut xs, i); i = i + 8 }
+    while i < xs.len() { xs[i] = xs[i] * share; i = i + 1 }
+}
