@@ -11,6 +11,19 @@ import type { DeviceDownloadActivity } from "./SettingsCards";
 import type { LibrarySource } from "./shelfSort";
 import type { NativeTab } from "./nativeTabs";
 
+/** Whether both lists hold the same books with the same file records behind them. */
+function sameOfflineFiles(previous: Book[], books: Book[]) {
+  return previous.length === books.length && previous.every((before, index) => {
+    const book = books[index];
+    return before === book || (before.id === book.id
+      && before.tracks === book.tracks
+      && before.readingFile === book.readingFile
+      && before.companions === book.companions
+      && before.syncFile === book.syncFile
+      && before.coverArtUrl === book.coverArtUrl);
+  });
+}
+
 export function useOfflineDownloads({
   audioRef,
   books,
@@ -64,10 +77,18 @@ export function useOfflineDownloads({
   const [readiness, setReadiness] = useState<Record<string, OfflineReadiness>>({});
   const [online, setOnline] = useState(navigator.onLine !== false);
   const scope = getServerStorageKey();
-  const scanKey = useMemo(() => JSON.stringify([scope, books.map((book) => [
-    book.id, book.tracks.map((track) => [track.id, track.fileName, track.localFilePath]),
-    book.readingFile, book.companions, book.syncFile, book.coverArtUrl
-  ])]), [books, scope]);
+  const scanned = useRef<{ books: Book[]; scope: string; key: string } | null>(null);
+  const scanKey = useMemo(() => {
+    const last = scanned.current;
+    // Every progress save rebuilds `books` around the same files, and spelling
+    // out each track of a large library takes long enough to stall the page.
+    const key = last?.scope === scope && sameOfflineFiles(last.books, books) ? last.key : JSON.stringify([scope, books.map((book) => [
+      book.id, book.tracks.map((track) => [track.id, track.fileName, track.localFilePath]),
+      book.readingFile, book.companions, book.syncFile, book.coverArtUrl
+    ])]);
+    scanned.current = { books, scope, key };
+    return key;
+  }, [books, scope]);
 
   useEffect(() => {
     const update = () => setOnline(navigator.onLine !== false);
