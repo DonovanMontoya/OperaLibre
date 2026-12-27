@@ -69,7 +69,7 @@ export class EtagCache {
 
 // A parsed sync map can run to several megabytes, so only the last couple of
 // books opened keep theirs; the small listing entries get the larger budget.
-const SYNC_MAP_PATH = /^\/api\/books\/[^/]+\/sync$/;
+const SYNC_MAP_PATH = /^\/api\/books\/[^/]+\/sync(\?words=0)?$/;
 export const SYNC_MAP_MAX_ENTRIES = 2;
 
 // One small answer per book or job: a reader browsing many books, or a run of
