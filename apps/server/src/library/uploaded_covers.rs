@@ -33,14 +33,12 @@ impl FileStamp {
         use std::os::unix::fs::MetadataExt;
         let now = now.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
         let settled_before = i64::try_from(now).ok()? - SETTLED_SECONDS;
-        let stamp = Self {
+        (metadata.mtime().max(metadata.ctime()) < settled_before).then(|| Self {
             len: metadata.len(),
             inode: metadata.ino(),
             modified: (metadata.mtime(), metadata.mtime_nsec()),
             changed: (metadata.ctime(), metadata.ctime_nsec()),
-        };
-        (stamp.has_change_time() && metadata.mtime().max(metadata.ctime()) < settled_before)
-            .then_some(stamp)
+        })
     }
 
     /// Without a change time nothing proves a file unchanged, so it is read.
@@ -48,14 +46,37 @@ impl FileStamp {
     fn new(_: &std::fs::Metadata, _: SystemTime) -> Option<Self> {
         None
     }
+}
 
-    /// Filesystems without change times repeat the modification time, or give
-    /// the creation time in steps of 10 ms or more. An upload is moved into
-    /// place after it is written, so elsewhere its two times differ.
-    #[cfg(unix)]
-    fn has_change_time(&self) -> bool {
-        self.changed != self.modified && self.changed.1 % 10_000_000 != 0
+/// Whether the file's filesystem keeps change times, if that is known.
+#[cfg(target_os = "linux")]
+fn keeps_change_times(file: &std::fs::File) -> Option<bool> {
+    use std::os::fd::AsRawFd;
+    let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: the descriptor is open for the whole call, and `stat` is only
+    // read below, after the call reports that it filled it in.
+    if unsafe { libc::fstatfs(file.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
+        return None;
     }
+    match unsafe { stat.assume_init() }.f_type as u64 & 0xffff_ffff {
+        // ext, XFS, Btrfs, ZFS, F2FS, bcachefs, tmpfs, overlayfs, NFS
+        0xef53 | 0x5846_5342 | 0x9123_683e | 0x2fc1_2fc1 | 0xf2f5_2010 | 0xca45_1a4e
+        | 0x0102_1994 | 0x794c_7630 | 0x6969 => Some(true),
+        // FAT, which reports the creation time on some kernels
+        0x4d44 => Some(false),
+        _ => None,
+    }
+}
+#[cfg(not(target_os = "linux"))]
+fn keeps_change_times(_: &std::fs::File) -> Option<bool> {
+    None
+}
+
+/// Filesystems without change times repeat the modification time instead,
+/// which a program can set back. Two equal times prove nothing there, but are
+/// common elsewhere: a small cover is written within one tick of the clock.
+fn change_time_counts(keeps_change_times: Option<bool>, stamp: &FileStamp) -> bool {
+    keeps_change_times.unwrap_or(stamp.changed != stamp.modified)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -117,7 +138,8 @@ impl UploadedCovers {
         now: SystemTime,
     ) -> Option<CachedCover> {
         let (file, metadata, path) = open_cover_override(root, book_path, book_id, name)?;
-        let stamp = FileStamp::new(&metadata, now);
+        let stamp = FileStamp::new(&metadata, now)
+            .filter(|stamp| change_time_counts(keeps_change_times(&file), stamp));
         if let Some(known) = self.previous.remove(name) {
             if stamp.as_ref() == Some(&known.stamp) {
                 let cover = CachedCover {
@@ -165,7 +187,6 @@ impl UploadedCovers {
 mod tests {
     use super::*;
     use crate::covers::{publish_cover, read_cover_override};
-    use std::os::unix::fs::MetadataExt;
 
     struct Library {
         root: tempfile::TempDir,
@@ -197,6 +218,12 @@ mod tests {
             if let Some(published) = published {
                 published.keep().unwrap();
             }
+            // Only a filesystem known to keep change times may leave the two
+            // times equal, which happens when the clock has not ticked.
+            let file = std::fs::File::open(&cover.path).unwrap();
+            if keeps_change_times(&file) != Some(true) {
+                set_modified(&cover.path, SystemTime::now() - Duration::from_secs(60));
+            }
             (name, cover)
         }
 
@@ -222,6 +249,11 @@ mod tests {
         fn saved(&self) -> usize {
             UploadedCovers::load(self.data.path()).previous.len()
         }
+    }
+
+    fn set_modified(path: &FsPath, modified: SystemTime) {
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(modified).unwrap();
     }
 
     fn later() -> SystemTime {
@@ -271,11 +303,7 @@ mod tests {
         let overwrite = |bytes: &[u8]| {
             std::thread::sleep(Duration::from_millis(50));
             std::fs::write(&cover.path, bytes).unwrap();
-            let file = std::fs::File::options()
-                .write(true)
-                .open(&cover.path)
-                .unwrap();
-            file.set_modified(modified).unwrap();
+            set_modified(&cover.path, modified);
         };
         overwrite(&edited);
         assert_eq!(library.scan(&name, later()).await, (None, false));
@@ -315,19 +343,21 @@ mod tests {
     }
 
     #[test]
-    fn files_without_a_change_time_are_never_remembered() {
-        let library = Library::new();
-        let (_, cover) = library.upload(1);
-        let metadata = std::fs::metadata(&cover.path).unwrap();
+    fn equal_times_only_matter_where_change_times_are_uncertain() {
         let stamp = |changed| FileStamp {
             len: 1,
             inode: 1,
-            modified: (5, 123_456_789),
+            modified: (5, 100),
             changed,
         };
-        assert!(stamp((metadata.ctime(), 123_456_788)).has_change_time());
-        for changed in [(5, 123_456_789), (9, 0), (9, 120_000_000)] {
-            assert!(!stamp(changed).has_change_time());
+        let (same, moved) = (stamp((5, 100)), stamp((5, 101)));
+        for (keeps, same_counts, moved_counts) in [
+            (Some(true), true, true),
+            (None, false, true),
+            (Some(false), false, false),
+        ] {
+            assert_eq!(change_time_counts(keeps, &same), same_counts);
+            assert_eq!(change_time_counts(keeps, &moved), moved_counts);
         }
     }
 }
