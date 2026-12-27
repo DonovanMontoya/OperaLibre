@@ -168,3 +168,53 @@ test("a download completed during the inventory keeps its badge and details", as
   await published.promise;
   assert.deepEqual(harness.states[0], { [books[0].id]: state });
 });
+
+test("progress saves do not spell out every track again, and changed files still rescan", () => {
+  const refs: Array<{ current: unknown }> = [];
+  let cursor = 0;
+  let scanKey: unknown;
+  const hook = loadHook("useOfflineDownloads", {
+    react: {
+      useRef: (current: unknown) => refs[cursor++] ??= { current },
+      useEffect: (_run: unknown, deps: unknown[]) => { if (deps.length === 4) scanKey = deps[0]; },
+      useMemo: (run: () => unknown) => run(),
+      useState: (initial: unknown) => [initial, () => {}]
+    },
+    "./offline": {}, "./api": { getServerStorageKey: () => scope }, "./offlineReadiness": {}, "./formatting": {}, "./localLibrary": {}
+  });
+  let scope = "fixture";
+  let reads = 0;
+  const books = library(20).map((book) => ({
+    ...book,
+    tracks: book.tracks.map((track) => ({ ...track, get fileName() { reads += 1; return track.fileName; } }))
+  }));
+  const render = (next: unknown[]) => {
+    cursor = 0;
+    reads = 0;
+    hook({ books: next, booksRef: { current: next } });
+    return scanKey;
+  };
+  const first = render(books);
+  assert.ok(reads > 0, "precondition: the first render reads the tracks");
+  const saved = books.map((book, index) => index === 3 ? { ...book, progress: { status: "inProgress" } } : book);
+  assert.equal(render(saved), first);
+  assert.equal(reads, 0, "a progress save must not walk the tracks");
+
+  assert.equal(render(structuredClone(library(20))), first, "a refetch of the same files keeps the finished scan");
+  const change = (over: object) => saved.map((book, index) => index === 3 ? { ...book, ...over } : book);
+  const seen = new Set([first]);
+  for (const over of [
+    { tracks: [] }, { readingFile: { name: "new.epub" } }, { companions: [{ name: "map.pdf" }] },
+    { syncFile: { name: "new.json" } }, { coverArtUrl: "/new-cover" }, { id: "renamed" }
+  ]) {
+    render(saved);
+    const key = render(change(over));
+    assert.ok(!seen.has(key), `${Object.keys(over)[0]} must start a new scan`);
+    seen.add(key);
+  }
+  render(saved);
+  assert.notEqual(render(saved.slice(1)), first);
+  render(saved);
+  scope = "another server";
+  assert.notEqual(render(saved), first, "another server must start a new scan");
+});

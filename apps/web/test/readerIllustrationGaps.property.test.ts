@@ -85,3 +85,124 @@ test("a pause is never spent on a page that has text of its own to read", async 
     assert.deepEqual(gaps, []);
   }), { seed: SEED, numRuns: 300 });
 });
+
+type FakeNode = {
+  nodeType: number;
+  localName?: string;
+  textContent: string;
+  childNodes: FakeNode[];
+  querySelector: () => null;
+  querySelectorAll: () => FakeNode[];
+};
+
+function fakeNode(nodeType: number, content: string | FakeNode[], localName?: string): FakeNode {
+  const childNodes = typeof content === "string" ? [] : content;
+  const textContent = typeof content === "string" ? content : content.map((child) => child.textContent).join("");
+  return { nodeType, localName, textContent, childNodes, querySelector: () => null, querySelectorAll: () => [] };
+}
+const textNode = (text: string) => fakeNode(3, text);
+const element = (localName: string, children: FakeNode[] = []) => fakeNode(1, children, localName);
+
+/** Chapter text as it reads when each space is decided from the whole string so far. */
+function referenceText(body: FakeNode) {
+  const images: Array<{ element: FakeNode; offset: number }> = [];
+  let text = "";
+  const visit = (node: FakeNode) => {
+    if (node.nodeType === 3) {
+      for (const ch of node.textContent) {
+        if (ch === "\u00ad") continue;
+        if (/\s/.test(ch)) {
+          if (text && !text.endsWith(" ")) text += " ";
+        } else {
+          text += ch.toLowerCase();
+        }
+      }
+    } else if (node.nodeType === 1) {
+      if (/^(img|svg|image)$/i.test(node.localName ?? "")) images.push({ element: node, offset: text.length });
+      else node.childNodes.forEach(visit);
+    }
+  };
+  visit(body);
+  return { text, images };
+}
+
+/** The picture between two sentences, chosen from the reference text. */
+function referencePicture(body: FakeNode, before: string, after: string) {
+  const { text, images } = referenceText(body);
+  const [beforeNeedle, afterNeedle] = [before, after].map((value) => referenceText(textNode(value)).text.trim());
+  if (!beforeNeedle || !afterNeedle) return null;
+  const afterAt = text.indexOf(afterNeedle);
+  const beforeAt = text.lastIndexOf(beforeNeedle, afterAt);
+  if (afterAt < 0 || beforeAt < 0) return null;
+  return images.find(({ offset }) => offset >= beforeAt + beforeNeedle.length && offset <= afterAt)?.element ?? null;
+}
+
+/** The picture the reader turns to in a pause between two sentences of one section. */
+async function pictureShown(body: FakeNode, before: string, after: string) {
+  let shown: unknown = null;
+  const only = {
+    href: "one.xhtml", index: 0, document: { body },
+    cfiFromElement: (picture: unknown) => { shown = picture; return "picture-cfi"; }
+  };
+  const book = epubBook({ spine: { get: (key) => key === 0 || key === only.href ? only : null }, load: async () => undefined });
+  await findIllustrationGaps(book, [
+    { startSeconds: 0, endSeconds: 10, href: only.href, text: before },
+    { startSeconds: 14, endSeconds: 20, href: only.href, text: after }
+  ]);
+  return shown;
+}
+
+// Spaces that do and do not collapse, characters that vanish, change length in
+// lower case or take two units, and halves of a pair split across nodes.
+const awkward = fc.constantFrom(
+  " ", " ", "  ", "\n\t", "\r", "\f", "\v", "\u00a0", "\u1680", "\u2003", "\u2028", "\u2029", "\u202f", "\u3000", "\ufeff",
+  "\u00ad", " \u00ad ", "\u200b", "\u0085", "a", "a", "B", "b", ".", "\u0130", "\u03a3", "\u00df", "\u{1f600}", "\u{10400}", "\ud83d", "\ude00"
+);
+const awkwardText = fc.array(awkward, { maxLength: 6 }).map((parts) => parts.join(""));
+const nodes = fc.letrec<{ node: FakeNode }>((tie) => ({
+  node: fc.oneof(
+    { maxDepth: 4, withCrossShrink: true },
+    { weight: 5, arbitrary: awkwardText.map(textNode) },
+    { weight: 2, arbitrary: fc.constantFrom("img", "svg", "image", "IMG").map((name) => element(name)) },
+    { weight: 1, arbitrary: awkwardText.map((text) => fakeNode(8, text)) },
+    { weight: 3, arbitrary: fc.array(tie("node"), { maxLength: 5 }).map((children) => element("span", children)) }
+  )
+})).node;
+
+test("the picture shown in a pause is the one a whole-string reading of the chapter picks", async () => {
+  let found = 0;
+  await fc.assert(fc.asyncProperty(
+    fc.array(nodes, { maxLength: 10 }).map((children) => element("body", children)),
+    // Sentences are cut from the chapter around one of its pictures.
+    fc.record({ picture: fc.nat(), before: fc.integer({ min: 1, max: 12 }), after: fc.integer({ min: 1, max: 12 }), skip: fc.nat({ max: 2 }) }),
+    async (body, cut) => {
+      const { text, images } = referenceText(body);
+      const at = images.length ? images[cut.picture % images.length].offset : 0;
+      const before = text.slice(Math.max(0, at - cut.before), at);
+      const after = text.slice(at + cut.skip, at + cut.skip + cut.after);
+      const expected = referencePicture(body, before, after);
+      if (expected) found += 1;
+      assert.ok(await pictureShown(body, before, after) === expected, JSON.stringify({ text, before, after }));
+    }
+  ), { seed: SEED, numRuns: 1500 });
+  assert.ok(found > 150, `only ${found} runs had a picture to find`);
+});
+
+test("finding a picture does not reread the chapter for every word", async () => {
+  const sentences = Array.from({ length: 400 }, (_, index) => `Sentence number ${index} of a long chapter. `);
+  const picture = element("img");
+  const body = element("body", sentences.flatMap((sentence, index) =>
+    index === 200 ? [picture, element("p", [textNode(sentence)])] : [element("p", [textNode(sentence)])]));
+  const endsWith = String.prototype.endsWith;
+  let reread = 0;
+  String.prototype.endsWith = function (this: string, ...args) {
+    reread += this.length;
+    return endsWith.apply(this, args);
+  };
+  try {
+    assert.equal(await pictureShown(body, sentences[199], sentences[200]), picture);
+  } finally {
+    String.prototype.endsWith = endsWith;
+  }
+  assert.ok(reread <= body.textContent.length, `${reread} characters reread in a ${body.textContent.length} character chapter`);
+});
