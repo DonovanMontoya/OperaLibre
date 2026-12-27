@@ -176,7 +176,7 @@ async fn companions_are_classified_and_served_without_a_sync_map() {
 
 /// A sync sidecar, written beside the audio for the scan to find. Long enough
 /// that compressing it is worthwhile.
-fn build_test_sync_sidecar(fragment_count: usize, precision: &str) -> Vec<u8> {
+pub(super) fn build_test_sync_sidecar(fragment_count: usize, precision: &str) -> Vec<u8> {
     let fragments = (0..fragment_count)
         .map(|index| {
             let start = index as f64 * 3.0;
