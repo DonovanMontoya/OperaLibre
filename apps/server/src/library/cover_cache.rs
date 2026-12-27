@@ -139,7 +139,7 @@ impl NormalizedCovers {
         normalize: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
     ) -> Option<NormalizedCover> {
         let key = hex_digest(Sha256::digest(picture));
-        let cover = self.known(&key).unwrap_or_else(|| {
+        let cover = self.recall(&key).unwrap_or_else(|| {
             self.changed = true;
             let cover = normalize(picture).map(|data| NormalizedCover {
                 picture: String::new(),
@@ -155,7 +155,7 @@ impl NormalizedCovers {
         })
     }
 
-    fn known(&mut self, key: &str) -> Option<Option<NormalizedCover>> {
+    fn recall(&mut self, key: &str) -> Option<Option<NormalizedCover>> {
         if let Some(cover) = self.current.get(key) {
             return Some(cover.clone());
         }
@@ -189,7 +189,7 @@ impl NormalizedCovers {
             .or_else(|| self.current_side.remove(&path));
         if let Some(side) = previous {
             if stamp.as_ref() == Some(&side.stamp)
-                && let Some(cover) = self.known(&side.picture)
+                && let Some(cover) = self.recall(&side.picture)
             {
                 let same =
                     side.etag == cover_etag || cover.is_some_and(|cover| cover.etag == cover_etag);
