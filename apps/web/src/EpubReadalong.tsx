@@ -36,7 +36,7 @@ import {
   readStoredFontScale
 } from "./readerFontScale";
 import { canCatchUp, resolveListeningCfi } from "./readerCatchUp";
-import { findIllustrationGaps, illustrationGapAt, imageCfiOnPage, type IllustrationGap } from "./readerIllustrationGaps";
+import { illustrationGapAt, imageCfiOnPage, watchIllustrationGaps, type IllustrationGap } from "./readerIllustrationGaps";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Chapter, SyncFragment, SyncRecoveryGap } from "./types";
@@ -150,6 +150,7 @@ export function EpubReadalong({
   const highlightStyleRef = useRef("");
   const highlightedFragmentRef = useRef(-1);
   const autoNavHrefRef = useRef<string | null>(null);
+  const followFailuresRef = useRef(0);
   const lastLocationRef = useRef<Location | null>(null);
   const locationRef = useRef<Location | null>(null);
   // The place being read, as a CFI: what the reader reopens to and turns
@@ -410,6 +411,23 @@ export function EpubReadalong({
     pendingFollowTargetRef.current = { target, retried: false };
     anchorCfiRef.current = null;
     restoringUntilRef.current = 0;
+  }, []);
+
+  // A chapter that fails to load would otherwise strand the reader: the effect
+  // below asks for each destination once. Ask again, less and less often, while
+  // the narration still wants it and the listener has not turned a page.
+  const displayFollowed = useCallback((rendition: Rendition, target: string) => {
+    void rendition.display(target).then(() => {
+      followFailuresRef.current = 0;
+    }, () => {
+      const wait = Math.min(1000 * 2 ** followFailuresRef.current, 10_000);
+      followFailuresRef.current += 1;
+      window.setTimeout(() => {
+        if (renditionRef.current !== rendition || !followRef.current || autoNavHrefRef.current !== target) return;
+        autoNavHrefRef.current = null;
+        setFollowRequest((request) => request + 1);
+      }, wait);
+    });
   }, []);
 
   const resumeFollowing = useCallback(() => {
@@ -1300,8 +1318,8 @@ export function EpubReadalong({
     }
     const controller = new AbortController();
     const fragments = syncFragments;
-    void findIllustrationGaps(book, fragments, audioChapters, controller.signal).then((gaps) => {
-      if (!controller.signal.aborted) setIllustrationResult({ url, fragments, audioChapters, toc, gaps });
+    void watchIllustrationGaps(book, fragments, audioChapters, controller.signal, (gaps) => {
+      setIllustrationResult({ url, fragments, audioChapters, toc, gaps });
     }).catch(() => {
       if (!controller.signal.aborted) setIllustrationResult({ url, fragments, audioChapters, toc, gaps: [] });
     });
@@ -1381,7 +1399,7 @@ export function EpubReadalong({
         )) {
         autoNavHrefRef.current = pictureTarget;
         followTakesPage(illustrationGap.cfi ? { cfi: illustrationGap.cfi } : { href: illustrationGap.href });
-        void rendition.display(pictureTarget);
+        displayFollowed(rendition, pictureTarget);
       }
       return;
     }
@@ -1402,7 +1420,7 @@ export function EpubReadalong({
         autoNavHrefRef.current = fragment.href;
         highlightedFragmentRef.current = -1;
         followTakesPage({ href: fragment.href });
-        void rendition.display(fragment.href);
+        displayFollowed(rendition, fragment.href);
       }
       return;
     }
@@ -1510,7 +1528,7 @@ export function EpubReadalong({
     highlightCfiRef.current = cfi;
     highlightStyleRef.current = sentenceStyleKey;
     keepOnPage(spokenCfi() ?? cfi);
-  }, [ensureSearchIndex, follow, followLeadSeconds, followRequest, followTakesPage, syncFragments, fragmentIndex, illustrationGap, isReady, location, positionSeconds, readerTheme, colorVision, strongerCues, relayoutTick, removeAnnotation, tapFragment]);
+  }, [displayFollowed, ensureSearchIndex, follow, followLeadSeconds, followRequest, followTakesPage, syncFragments, fragmentIndex, illustrationGap, isReady, location, positionSeconds, readerTheme, colorVision, strongerCues, relayoutTick, removeAnnotation, tapFragment]);
 
   const percent = location?.start?.percentage;
   const locationLabel = Number.isFinite(percent ?? NaN)

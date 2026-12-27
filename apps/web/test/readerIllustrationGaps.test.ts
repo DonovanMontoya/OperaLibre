@@ -3,7 +3,7 @@ import { it } from "node:test";
 import type { EpubContents as Contents } from "../src/epub/index.ts";
 import { epubBook } from "./epubFake.ts";
 import type { Chapter } from "../src/types.ts";
-import { findIllustrationGaps, illustrationGapAt, imageCfiOnPage } from "../src/readerIllustrationGaps.ts";
+import { findIllustrationGaps, illustrationGapAt, imageCfiOnPage, watchIllustrationGaps, type IllustrationGap } from "../src/readerIllustrationGaps.ts";
 
 it("acknowledges a visible image even when the page's text bounds stop before its CFI", () => {
   const cfi = "epubcfi(/6/20!/4/10/2)";
@@ -502,4 +502,153 @@ it("ends a separate chapter title picture when its prose starts in the next spin
     assert.equal(illustrationGapAt(gaps, 5), null);
     assert.equal(illustrationGapAt(gaps, 30), null);
   }
+});
+
+/** A streamed book: a figure page between every two prose chapters, and every read counted. */
+function streamedBook(chapterCount: number, options: { fail?: (href: string, attempt: number) => boolean; padding?: number } = {}) {
+  const reads = new Map<string, number>();
+  let active = 0, peak = 0, parses = 0;
+  const sections = Array.from({ length: chapterCount * 2 }, (_, index) => ({
+    href: index % 2 ? `figure${index}.xhtml` : `chapter${index}.xhtml`, index, cfiFromElement: () => `cfi-${index}`
+  }));
+  const book = epubBook({
+    spine: { get: (key) => typeof key === "number" ? sections[key] : sections.find((section) => section.href === key) },
+    load: async () => { throw new Error("chapters are read through readSectionHtml"); },
+    readSectionHtml: async ({ href }) => {
+      const attempt = (reads.get(href) ?? 0) + 1;
+      reads.set(href, attempt);
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise((resolve) => setImmediate(resolve));
+      active -= 1;
+      if (options.fail?.(href, attempt)) throw new Error("EPUB entry request failed with 503");
+      return (href.startsWith("figure") ? "<body><img/></body>" : "<body>Prose.</body>") + " ".repeat(options.padding ?? 0);
+    },
+    parseSectionHtml: () => {
+      parses += 1;
+      const image = { nodeType: 1, localName: "img", childNodes: [], getAttribute: () => "" };
+      return { body: { nodeType: 1, localName: "body", textContent: "", childNodes: [image],
+        querySelector: () => image, querySelectorAll: () => [image] } };
+    }
+  });
+  const fragments = Array.from({ length: chapterCount }, (_, index) => ({
+    startSeconds: index * 100 + 1, endSeconds: index * 100 + 70, href: `chapter${index * 2}.xhtml`, text: "Prose."
+  }));
+  const chapters = fragments.map((_, index) => ({ ...chapter(index * 100), title: `Chapter ${index + 1}`, endSeconds: index * 100 + 100 }));
+  return { book, fragments, chapters, reads, counts: () => ({ peak, parses, most: Math.max(...reads.values()) }) };
+}
+
+it("reads each chapter of a streamed book once, one at a time, and not again after a refresh", async () => {
+  const { book, fragments, chapters, reads, counts } = streamedBook(20);
+  const gaps = await findIllustrationGaps(book, fragments, chapters);
+  assert.equal(gaps.filter((gap) => gap.href.startsWith("figure")).length, 19);
+  // The figure page after the last chapter follows no pause, so it stays unread.
+  assert.equal(reads.size, 39);
+  assert.deepEqual([counts().most, counts().peak], [1, 1]);
+  // A library refresh hands over equal chapters in new objects.
+  assert.deepEqual(await findIllustrationGaps(book, fragments.map((f) => ({ ...f })), chapters.map((c) => ({ ...c }))), gaps);
+  assert.equal(counts().most, 1);
+});
+
+it("tries a chapter again after its read fails instead of remembering it as empty", async () => {
+  const whole = streamedBook(6);
+  const expected = await findIllustrationGaps(whole.book, whole.fragments, whole.chapters);
+  const blip = streamedBook(6, { fail: (href, attempt) => href === "figure5.xhtml" && attempt === 1 });
+  assert.notDeepEqual(await findIllustrationGaps(blip.book, blip.fragments, blip.chapters), expected);
+  assert.deepEqual(await findIllustrationGaps(blip.book, blip.fragments, blip.chapters), expected);
+  let offline = true;
+  const outage = streamedBook(6, { fail: (href) => offline && Number(/\d+/.exec(href)) > 4 });
+  assert.notDeepEqual(await findIllustrationGaps(outage.book, outage.fragments, outage.chapters), expected);
+  offline = false;
+  assert.deepEqual(await findIllustrationGaps(outage.book, outage.fragments, outage.chapters), expected);
+  assert.equal(outage.reads.get("figure1.xhtml"), 1);
+});
+
+const settle = async () => { for (let turn = 0; turn < 50; turn += 1) await new Promise((resolve) => setImmediate(resolve)); };
+
+it("shows what it found during an outage at once, and the rest when the connection returns", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const whole = streamedBook(6);
+  const expected = await findIllustrationGaps(whole.book, whole.fragments, whole.chapters);
+  let offline = true;
+  const outage = streamedBook(6, { fail: () => offline });
+  const total = () => [...outage.reads.values()].reduce((sum, count) => sum + count, 0);
+  const reported: IllustrationGap[][] = [];
+  const watch = watchIllustrationGaps(outage.book, outage.fragments, outage.chapters, new AbortController().signal, (gaps) => reported.push(gaps));
+  await settle();
+  assert.deepEqual(reported, [[]]);
+  // Each look during the outage costs one request, not another scan.
+  const before = total();
+  for (const wait of [1000, 2000]) { t.mock.timers.tick(wait); await settle(); }
+  assert.deepEqual([reported.length, total() - before], [1, 2]);
+  offline = false;
+  t.mock.timers.tick(4000);
+  await watch;
+  assert.deepEqual(reported, [[], expected]);
+});
+
+it("gives up on a chapter that never loads, without giving up the others", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { book, fragments, chapters, reads } = streamedBook(6, { fail: (href) => href === "figure5.xhtml" });
+  const reported: IllustrationGap[][] = [];
+  const watch = watchIllustrationGaps(book, fragments, chapters, new AbortController().signal, (gaps) => reported.push(gaps));
+  for (const wait of [1000, 2000, 4000, 8000, 16_000, 30_000]) { await settle(); t.mock.timers.tick(wait); }
+  await watch;
+  assert.equal(reported.length, 1);
+  assert.equal(reported[0].filter((gap) => gap.href.startsWith("figure")).length, 4);
+  assert.equal([...reads].filter(([href, count]) => href !== "figure5.xhtml" && count > 1).length, 0);
+});
+
+it("stops looking when the reader closes, and cancels the reads it started", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const controller = new AbortController();
+  const { book, fragments, chapters, reads } = streamedBook(6, { fail: () => true });
+  const total = () => [...reads.values()].reduce((sum, count) => sum + count, 0);
+  const watch = watchIllustrationGaps(book, fragments, chapters, controller.signal, () => undefined);
+  await settle();
+  const before = total();
+  controller.abort();
+  await watch;
+  t.mock.timers.tick(60_000);
+  await settle();
+  assert.equal(total(), before);
+
+  // A server that never answers: a new scan sends its own request instead of joining the stuck one.
+  let stuck = true;
+  const cancelled: boolean[] = [];
+  const hung = streamedBook(6);
+  const answer = hung.book.readSectionHtml.bind(hung.book);
+  hung.book.readSectionHtml = (section, signal) => stuck
+    ? new Promise((_, reject) => signal?.addEventListener("abort", () => { cancelled.push(true); reject(signal.reason); }))
+    : answer(section, signal);
+  const closing = new AbortController();
+  const first = findIllustrationGaps(hung.book, hung.fragments, hung.chapters, closing.signal);
+  await settle();
+  stuck = false;
+  closing.abort();
+  await assert.rejects(first, { name: "AbortError" });
+  assert.equal(cancelled.length, 1);
+  assert.equal((await findIllustrationGaps(hung.book, hung.fragments, hung.chapters)).filter((gap) => gap.href.startsWith("figure")).length, 5);
+});
+
+it("stops reading when the reader closes", async () => {
+  const controller = new AbortController();
+  const { book, fragments, chapters, reads } = streamedBook(20);
+  const scan = findIllustrationGaps(book, fragments, chapters, controller.signal);
+  controller.abort();
+  await assert.rejects(scan, { name: "AbortError" });
+  assert.equal(reads.size, 1);
+});
+
+it("does not keep more illustrated chapters than fit, and finds the same pictures", async () => {
+  const small = streamedBook(6);
+  const large = streamedBook(6, { padding: 3 * 1024 * 1024 });
+  assert.deepEqual(
+    await findIllustrationGaps(large.book, large.fragments, large.chapters),
+    await findIllustrationGaps(small.book, small.fragments, small.chapters)
+  );
+  // The six prose chapters need no markup and two figure pages fit. The other
+  // three are read again when needed.
+  await findIllustrationGaps(large.book, large.fragments, large.chapters);
+  assert.equal([...large.reads.values()].filter((count) => count === 1).length, 8);
 });
