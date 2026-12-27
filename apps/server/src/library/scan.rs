@@ -589,7 +589,7 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
     let cover_root = state.library_root.clone();
     let cover_paths = book_paths.clone();
     let published_covers = state.library.read().await.embedded_cover_art.clone();
-    let (cover_art, embedded_cover_art, stale_covers, normalized_covers) =
+    let (cover_art, embedded_cover_art, stale_covers, normalized_covers, uploaded_covers) =
         tokio::task::spawn_blocking(move || {
             let scanned = extracted_covers
                 .iter()
@@ -612,15 +612,17 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
                 }
             }
             let mut covers = embedded.clone();
+            let mut uploaded_covers = uploaded_covers::UploadedCovers::load(&covers_dir);
+            let now = std::time::SystemTime::now();
             for (id, metadata) in &metadata_overrides.books {
                 if let Some(name) = &metadata.cover_file_name
                     && let Some(path) = cover_paths.get(id)
-                    && let Some(cover) = read_cover_override(&cover_root, path, id, name)
+                    && let Some(cover) = uploaded_covers.read(&cover_root, path, id, name, now)
                 {
                     covers.insert(id.clone(), cover);
                 }
             }
-            Ok::<_, anyhow::Error>((covers, embedded, stale, normalized_covers))
+            Ok::<_, anyhow::Error>((covers, embedded, stale, normalized_covers, uploaded_covers))
         })
         .await
         .map_err(|error| anyhow::anyhow!("cover extraction failed: {error}"))??;
@@ -655,6 +657,7 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
         library.catalogue_error = false;
     }
     remove_stale_covers(&stale_covers);
+    uploaded_covers.save(&state.covers_dir).await;
     normalized_covers.save(&state.covers_dir).await;
     sync_report::schedule_backfill(state);
     schedule_analysis(state);

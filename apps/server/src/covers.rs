@@ -535,7 +535,7 @@ fn cover_directory(root: &FsPath, book_path: &FsPath) -> Result<PathBuf, ApiErro
     }
 }
 
-fn publish_cover(
+pub(crate) fn publish_cover(
     root: &FsPath,
     book_path: &FsPath,
     book_id: &str,
@@ -585,6 +585,16 @@ pub(crate) fn read_cover_override(
     book_id: &str,
     name: &str,
 ) -> Option<CachedCover> {
+    let (file, _, path) = open_cover_override(root, book_path, book_id, name)?;
+    read_open_cover(file, path, book_id, name)
+}
+
+pub(crate) fn open_cover_override(
+    root: &FsPath,
+    book_path: &FsPath,
+    book_id: &str,
+    name: &str,
+) -> Option<(std::fs::File, std::fs::Metadata, PathBuf)> {
     if !valid_cover_name(book_id, name) {
         return None;
     }
@@ -594,6 +604,15 @@ pub(crate) fn read_cover_override(
     if !metadata.is_file() || metadata.len() > MAX_STORED_COVER_BYTES {
         return None;
     }
+    Some((file, metadata, path))
+}
+
+pub(crate) fn read_open_cover(
+    file: std::fs::File,
+    path: PathBuf,
+    book_id: &str,
+    name: &str,
+) -> Option<CachedCover> {
     let mut bytes = Vec::new();
     std::io::Read::read_to_end(&mut file.take(MAX_STORED_COVER_BYTES + 1), &mut bytes).ok()?;
     if bytes.len() as u64 > MAX_STORED_COVER_BYTES

@@ -12,6 +12,7 @@ mod metadata;
 mod scan;
 #[cfg(test)]
 mod tests;
+mod uploaded_covers;
 
 pub(crate) use api::*;
 pub(crate) use cover_cache::*;
