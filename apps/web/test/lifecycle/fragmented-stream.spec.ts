@@ -50,9 +50,11 @@ const switchQuickStart = (server: AppServer, enabled: boolean) =>
   server.json('/api/experimental-features/quick-start/enabled', 'PUT', { enabled });
 const partSeconds = (book: { tracks: Array<{ durationSeconds?: number | null }> }) => book.tracks[0].durationSeconds!;
 const start = (page: Page) => page.getByRole('button', { name: /^Play( Long Book)?$/ }).first().click();
-const position = (page: Page) => page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.currentTime);
-const source = (page: Page) => page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.currentSrc);
-const playing = (page: Page) => page.locator('audio').evaluate((audio: HTMLAudioElement) => !audio.paused);
+/** The player's own element; one being prepared for the next book comes after it. */
+const player = (page: Page) => page.locator('audio').first();
+const position = (page: Page) => player(page).evaluate((audio: HTMLAudioElement) => audio.currentTime);
+const source = (page: Page) => player(page).evaluate((audio: HTMLAudioElement) => audio.currentSrc);
+const playing = (page: Page) => player(page).evaluate((audio: HTMLAudioElement) => !audio.paused);
 const isFragmented = (url: string) => new URL(url).searchParams.get('fragmented') === '1';
 
 /** Every position the page draws or saves: on the server, in localStorage and in IndexedDB. */
