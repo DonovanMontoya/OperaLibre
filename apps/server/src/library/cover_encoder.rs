@@ -8,7 +8,8 @@ use std::sync::{Condvar, Mutex as StdMutex, mpsc};
 const STAGED_DIRECTORY: &str = "staged";
 const MAX_WORKERS: usize = 4;
 /// What the pictures being encoded, and the few waiting, may need together.
-/// Two 3000-pixel covers fit, or four of a more common size.
+/// Two 3000-pixel covers fit, or three of a more common size. One that cannot
+/// be sized up beforehand counts as all of it, so it is encoded alone.
 const MEMORY_BUDGET: u64 = 256 * 1024 * 1024;
 
 pub(super) struct EncodedCover {
@@ -92,13 +93,13 @@ impl CoverEncoder {
             staged,
             _share: self
                 .budget
-                .take(cover_working_bytes(data) + data.len() as u64),
+                .take(cover_working_bytes(data).unwrap_or(MEMORY_BUDGET)),
             data: data.to_vec(),
         };
         let stored_lengths = &self.stored_lengths;
         let pool = self
             .workers
-            .get_or_insert_with(|| Workers::start(workers, stored_lengths));
+            .get_or_insert_with(|| Workers::start(workers, stored_lengths, encode));
         // Sending fails only once every worker has panicked, which `finish`
         // reports.
         if let Some(jobs) = &pool.jobs {
@@ -158,7 +159,11 @@ impl Drop for CoverEncoder {
 }
 
 impl Workers {
-    fn start(count: usize, stored_lengths: &Arc<HashSet<u64>>) -> Self {
+    fn start(
+        count: usize,
+        stored_lengths: &Arc<HashSet<u64>>,
+        encode: fn(&[u8], Option<PathBuf>, &HashSet<u64>) -> Option<NormalizedCover>,
+    ) -> Self {
         let (jobs, waiting) = mpsc::channel::<Job>();
         let (done, encoded) = mpsc::channel();
         let waiting = Arc::new(StdMutex::new(waiting));
@@ -274,6 +279,7 @@ impl Drop for Share {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::covers::jpeg_header;
 
     fn png(width: u32, seed: u8) -> Vec<u8> {
         let mut bytes = io::Cursor::new(Vec::new());
@@ -401,15 +407,34 @@ mod tests {
     }
 
     #[test]
+    fn a_panicking_decoder_is_reported_and_holds_nothing_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut encoder = CoverEncoder::new(dir.path(), HashMap::new());
+        encoder.workers = Some(Workers::start(2, &Arc::default(), |_, _, _| {
+            panic!("a decoder bug")
+        }));
+        // Each of these needs the whole budget, so one that never gave its
+        // share back would leave the next waiting for good.
+        for index in 0..6 {
+            encoder.encode_with(FsPath::new("a.mp3"), index.to_string(), b"unknown", 2);
+        }
+        let budget = encoder.budget.clone();
+        let finished = std::panic::AssertUnwindSafe(|| encoder.finish().len());
+        assert!(std::panic::catch_unwind(finished).is_err());
+        assert_eq!(*budget.used.lock().unwrap(), 0);
+        assert!(!dir.path().join(STAGED_DIRECTORY).exists());
+    }
+
+    #[test]
     fn the_budget_admits_two_large_covers_and_one_of_any_size() {
         let budget = Arc::new(Budget::default());
-        let large = cover_working_bytes_for(3000, 3000);
+        let large = cover_working_bytes(&jpeg_header(3000, 3000, &[0x11; 3])).unwrap();
         assert!(2 * large <= MEMORY_BUDGET && 3 * large > MEMORY_BUDGET);
         let first = budget.take(large);
         let second = budget.take(large);
         let waiting = {
             let budget = budget.clone();
-            std::thread::spawn(move || drop(budget.take(2 * MEMORY_BUDGET)))
+            std::thread::spawn(move || drop(budget.take(MEMORY_BUDGET)))
         };
         std::thread::sleep(Duration::from_millis(50));
         assert!(!waiting.is_finished());

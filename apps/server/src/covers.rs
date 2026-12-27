@@ -202,20 +202,117 @@ fn decode_cover(
 /// pictures, so remembered results are dropped.
 pub(crate) const COVER_NORMALIZER_VERSION: u32 = 1;
 
-/// A high estimate of the memory `normalize_cover` needs for a picture.
-pub(crate) fn cover_working_bytes(bytes: &[u8]) -> u64 {
-    ImageReader::new(io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()
-        .and_then(|reader| reader.into_dimensions().ok())
-        .map_or(0, |(width, height)| cover_working_bytes_for(width, height))
+/// The most memory `normalize_cover` can need for a picture, itself included,
+/// read from the picture's own header. `None` when that does not tell: a WebP
+/// can hold a frame larger than the size it announces, and a damaged or
+/// unusual header is not worth trusting.
+pub(crate) fn cover_working_bytes(bytes: &[u8]) -> Option<u64> {
+    /// Tables, rows in progress and the encoder's own state.
+    const FIXED_BYTES: u64 = 8 * 1024 * 1024;
+    let raster = match image::guess_format(bytes).ok()? {
+        ImageFormat::Jpeg => jpeg_raster(bytes)?,
+        ImageFormat::Png => png_raster(bytes)?,
+        _ => return None,
+    };
+    let area = |width: u32, height: u32| u64::from(width) * u64::from(height);
+    let decoded = area(raster.width, raster.height) * raster.pixel_bytes;
+    let longest = raster.width.max(raster.height).max(1600);
+    let side = |side: u32| (u64::from(side) * 1600).div_ceil(u64::from(longest)) as u32;
+    let small = area(side(raster.width), side(raster.height));
+    // One after the other: the decoder beside its output, the shrunk copy
+    // beside the original, then that copy turned or as RGBA beside its PNG.
+    let decoding = decoded + raster.decoder_bytes;
+    let shrinking = decoded + small * raster.pixel_bytes;
+    let encoding = small * (raster.pixel_bytes + raster.pixel_bytes.max(4 + PNG_PIXEL_BYTES));
+    // The picture, the copy the decoder makes, and profiles taken from it.
+    let input = bytes.len() as u64 * 3;
+    Some(input + FIXED_BYTES + decoding.max(shrinking).max(encoding))
 }
 
-/// Three bytes a pixel once decoded and six for the coefficients a progressive
-/// JPEG keeps beside them, then the resized copy, its PNG and the encoder.
-pub(crate) fn cover_working_bytes_for(width: u32, height: u32) -> u64 {
-    const RESIZED_COPY_BYTES: u64 = 32 * 1024 * 1024;
-    (u64::from(width) * u64::from(height)).min(MAX_COVER_PIXELS) * 9 + RESIZED_COPY_BYTES
+/// What the finished PNG and its encoder take for each RGBA pixel.
+const PNG_PIXEL_BYTES: u64 = 16;
+
+struct Raster {
+    width: u32,
+    height: u32,
+    pixel_bytes: u64,
+    /// What the decoder holds beside the decoded pixels.
+    decoder_bytes: u64,
+}
+
+fn png_raster(bytes: &[u8]) -> Option<Raster> {
+    let number = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+    if bytes.get(12..16)? != b"IHDR" {
+        return None;
+    }
+    // A palette can turn into RGBA, and so can RGB with a transparent colour.
+    let pixel_bytes = if *bytes.get(24)? == 16 { 8 } else { 4 };
+    let image_data = bytes.windows(4).position(|name| name == b"IDAT")?;
+    // A colour profile is unpacked, up to the decoder's limit.
+    let profile = bytes[..image_data].windows(4).any(|name| name == b"iCCP");
+    Some(Raster {
+        width: number(16)?,
+        height: number(20)?,
+        pixel_bytes,
+        decoder_bytes: if profile {
+            MAX_DECODER_WORKING_BYTES
+        } else {
+            0
+        },
+    })
+}
+
+/// Reads the one frame header, and stops at the first thing out of place.
+fn jpeg_raster(bytes: &[u8]) -> Option<Raster> {
+    let short = |at: usize| Some(u16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?));
+    let mut raster = None;
+    let mut at = 2;
+    loop {
+        let marker = short(at)?;
+        let length = usize::from(short(at + 2)?);
+        let segment = bytes.get(at + 4..at + 2 + length.max(2))?;
+        match marker {
+            0xffda => return raster,
+            0xffc0..=0xffc2 if raster.is_none() => raster = Some(jpeg_frame(segment)?),
+            // Huffman and quantization tables, restarts, application data and
+            // comments.
+            0xffc4 | 0xffdb | 0xffdd | 0xffe0..=0xffef | 0xfffe => {}
+            _ => return None,
+        }
+        at += 2 + length;
+    }
+}
+
+fn jpeg_frame(segment: &[u8]) -> Option<Raster> {
+    let &[_, h1, h2, w1, w2, count, ref components @ ..] = segment else {
+        return None;
+    };
+    let (width, height) = (u16::from_be_bytes([w1, w2]), u16::from_be_bytes([h1, h2]));
+    if !matches!(count, 1 | 3 | 4) || components.len() != usize::from(count) * 3 {
+        return None;
+    }
+    let sampling = || {
+        components
+            .chunks_exact(3)
+            .map(|component| (u64::from(component[1] >> 4), u64::from(component[1] & 15)))
+    };
+    if sampling().any(|(across, down)| !(1..=4).contains(&across) || !(1..=4).contains(&down)) {
+        return None;
+    }
+    let across = sampling().map(|component| component.0).max()?;
+    let down = sampling().map(|component| component.1).max()?;
+    // A progressive picture, or one stored a colour at a time, keeps two bytes
+    // for every sample of every block until its last scan has been read.
+    let units = u64::from(width).div_ceil(across * 8) * u64::from(height).div_ceil(down * 8);
+    let blocks = sampling()
+        .map(|component| component.0 * component.1)
+        .sum::<u64>();
+    Some(Raster {
+        width: width.into(),
+        height: height.into(),
+        pixel_bytes: if count == 1 { 1 } else { 3 },
+        decoder_bytes: units * blocks * 64 * 2,
+    })
 }
 
 pub(crate) fn normalize_cover(bytes: &[u8]) -> Result<Vec<u8>, ApiError> {
@@ -653,9 +750,86 @@ pub(crate) fn set_book_cover(book: &mut Book, cover: Option<&CachedCover>, overr
     book.cover_art_content_type = cover.map(|cover| cover.mime_type.clone());
 }
 
+/// A JPEG up to its first scan: a progressive frame with the given sampling.
+#[cfg(test)]
+pub(crate) fn jpeg_header(width: u16, height: u16, sampling: &[u8]) -> Vec<u8> {
+    let count = sampling.len() as u8;
+    let mut bytes = vec![
+        0xff,
+        0xd8,
+        0xff,
+        0xe0,
+        0,
+        4,
+        1,
+        2,
+        0xff,
+        0xc2,
+        0,
+        8 + 3 * count,
+        8,
+    ];
+    bytes.extend(height.to_be_bytes());
+    bytes.extend(width.to_be_bytes());
+    bytes.push(count);
+    for (id, sampling) in (1..).zip(sampling) {
+        bytes.extend([id, *sampling, 0]);
+    }
+    bytes.extend([0xff, 0xda, 0, 2]);
+    bytes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Peaks measured with a counting allocator, less the picture's own bytes.
+    /// Measure again after updating the image crates.
+    #[test]
+    fn working_bytes_cover_the_measured_peaks() {
+        let png = |side: u32, depth: u8, extra: &[u8]| {
+            let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+            bytes.extend(side.to_be_bytes());
+            bytes.extend(side.to_be_bytes());
+            bytes.extend([depth, 6, 0, 0, 0]);
+            bytes.extend(extra);
+            bytes.extend(b"IDAT");
+            bytes
+        };
+        let progressive = |side: u16, sampling: &[u8]| jpeg_header(side, side, sampling);
+        for (picture, peak) in [
+            (progressive(3000, &[0x22, 0x11, 0x11]), 57_000_000),
+            (progressive(4000, &[0x22, 0x11, 0x11]), 100_000_000),
+            (progressive(3000, &[0x11; 3]), 85_000_000),
+            (progressive(4000, &[0x11; 3]), 151_000_000),
+            (progressive(4000, &[0x11; 4]), 185_000_000),
+            (progressive(4000, &[0x11]), 51_000_000),
+            (png(1600, 8, b""), 62_000_000),
+            (png(1600, 16, b""), 72_000_000),
+            (png(2828, 16, b""), 85_000_000),
+            (png(3000, 8, b"iCCP"), 62_000_000),
+        ] {
+            let estimate = cover_working_bytes(&picture).unwrap();
+            assert!(estimate >= peak, "{estimate} is under {peak}");
+            assert!(estimate < peak * 2, "{estimate} is far over {peak}");
+        }
+    }
+
+    #[test]
+    fn pictures_that_cannot_be_sized_up_are_told_apart() {
+        let jpeg = jpeg_header(1000, 1000, &[0x22, 0x11, 0x11]);
+        assert!(cover_working_bytes(&jpeg).is_some());
+        for end in 0..jpeg.len() - 1 {
+            assert_eq!(cover_working_bytes(&jpeg[..end]), None);
+        }
+        let mut two_frames = jpeg.clone();
+        two_frames.splice(2..2, jpeg[8..jpeg.len() - 4].iter().copied());
+        assert_eq!(cover_working_bytes(&two_frames), None);
+        let webp = b"RIFF\0\0\0\0WEBPVP8X";
+        for other in [&b""[..], b"not a picture", webp, b"\x89PNG\r\n\x1a\n"] {
+            assert_eq!(cover_working_bytes(other), None);
+        }
+    }
 
     fn encoded(format: ImageFormat, width: u32, height: u32) -> Vec<u8> {
         let mut bytes = io::Cursor::new(Vec::new());
