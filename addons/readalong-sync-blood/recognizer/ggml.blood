@@ -1,0 +1,101 @@
+/// Reads Whisper models in the form whisper.cpp keeps them (GGML): eleven sizes, the weights of the pitches, the word
+/// pieces, and then one tensor after another, each with its name. As in `onnx.blood`, nothing here trusts the file.
+namespace recognizer
+
+/// A matrix of 16-bit floats in the file: for each of `outputs` numbers a row of `inputs` weights, from byte `at` on.
+@derive(Copy)
+pub struct Table { pub at: u64, pub inputs: u64, pub outputs: u64 }
+
+priv struct Stored { at: u64, count: u64, half: bool }
+
+/// The sizes of a model and where its parts lie.
+pub struct Ggml {
+    /// Word pieces with the special ones, rows of the sound, numbers in a row, heads, layers that listen and that write,
+    /// rows of text, and pitches.
+    pub vocab: u64, pub frames: u64, pub width: u64, pub heads: u64, pub ears: u64, pub hands: u64, pub places: u64, pub bands: u64
+    /// For each pitch the weight of each of 201 frequencies.
+    pub filters: Vec<f32>
+    /// Where each word piece's bytes are.
+    pub pieces: Vec<(u64, u64)>
+    parts: Map<str, Stored>
+}
+
+priv fn broken() -> Wrong { wrong("The Whisper model file is damaged.") }
+
+/// The next whole number of the file, no larger than `most`.
+priv fn count_at(d: [u8], mut at: u64, most: u64) -> u64 fails { Wrong } {
+    if at > d.len() || d.len() - at < 4 { fail broken() }
+    let n = d[at].to_u64() | d[at + 1].to_u64() << 8 | d[at + 2].to_u64() << 16 | d[at + 3].to_u64() << 24
+    if n > most { fail broken() }
+    at = at + 4
+    n
+}
+
+/// Moves past `size` bytes and gives where they began.
+priv fn pass(d: [u8], mut at: u64, size: u64) -> u64 fails { Wrong } {
+    if at > d.len() || size > d.len() - at { fail broken() }
+    at = at + size
+    at - size
+}
+
+pub fn read_ggml(d: [u8]) -> Ggml fails { Wrong } {
+    let at: u64 = 0
+    if count_at(d, mut at, 0xffff_ffff)? != 0x67676d6c { fail broken() }
+    let sizes: Vec<u64> = []
+    for _ in 0..11 { sizes.push(count_at(d, mut at, 100_000)?) }
+    let (vocab, frames, width, heads, ears) = (sizes[0], sizes[1], sizes[2], sizes[3], sizes[4])
+    let (places, hands, bands) = (sizes[5], sizes[8], sizes[9])
+    // The one shape of all Whisper models: 30 seconds as 1500 rows, 448 rows of text, 64 numbers for each head.
+    if frames != 1500 || places != 448 || heads == 0 || heads > 20 || width != heads * 64 || sizes[6] != width || sizes[7] != heads || ears == 0 || ears > 32 || hands == 0 || hands > 32
+        || (bands != 80 && bands != 128) || vocab < 51864 || vocab > 51866 { fail broken() }
+    if sizes[10] != 1 { fail wrong("This Whisper model is stored in a form the recognizer does not know.") }
+    if count_at(d, mut at, 128)? != bands || count_at(d, mut at, 201)? != 201 { fail broken() }
+    let filters = floats_at(d, pass(d, mut at, bands * 201 * 4)?, bands * 201, false)
+    let known = count_at(d, mut at, vocab)?
+    let pieces = Vec.with_capacity<(u64, u64)>(known)
+    for _ in 0..known {
+        let size = count_at(d, mut at, 1000)?
+        let from = pass(d, mut at, size)?
+        pieces.push((from, from + size))
+    }
+    let parts: Map<str, Stored> = Map.new()
+    while at < d.len() {
+        let dims = count_at(d, mut at, 4)?
+        let long = count_at(d, mut at, 200)?
+        let kind = count_at(d, mut at, 1000)?
+        if kind > 1 { fail wrong("This Whisper model is stored in a form the recognizer does not know.") }
+        let count: u64 = 1
+        for _ in 0..dims { count = count * count_at(d, mut at, 100_000)?; if count > 1u64 << 32 { fail broken() } }
+        let from = pass(d, mut at, long)?
+        let name = try { d[from..from + long].to_str()? } catch { _ => fail broken() }
+        let _ = parts.insert(move name, Stored { at: pass(d, mut at, count * (if kind == 1 { 2u64 } else { 4u64 }))?, count, half: kind == 1 })
+    }
+    Ggml { vocab, frames, width, heads, ears, hands, places, bands, filters: move filters, pieces: move pieces, parts: move parts }
+}
+
+priv fn floats_at(d: [u8], at: u64, count: u64, half: bool) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(count)
+    for i in 0..count { out.push(if half { widen(d[at + i * 2].to_u32() | d[at + i * 2 + 1].to_u32() << 8) } else { float_at(d, at + i * 4) }) }
+    out
+}
+
+/// The 32-bit float for the bits of a 16-bit one.
+priv fn widen(h: u32) -> f32 {
+    let small = std.f32.from_bits((h & 0x7fffu32) << 13) * std.f32.from_bits(0x77800000u32)
+    let size = if h & 0x7c00u32 == 0x7c00u32 { std.f32.from_bits(0x7f800000u32 | (h & 0x3ffu32) << 13) } else { small }
+    if h & 0x8000u32 != 0u32 { 0.0f32 - size } else { size }
+}
+
+/// The `count` numbers of the part `name`.
+pub fn Ggml.numbers(g: Ggml, d: [u8], name: str, count: u64) -> Vec<f32> fails { Wrong } {
+    let .Some(p) = g.parts.get_view_str(name) else { fail wrong("The Whisper model has no part named $name.") }
+    if p.count != count { fail wrong("The Whisper model's $name has ${p.count} numbers; expected $count.") }
+    floats_at(d, p.at, count, p.half)
+}
+
+/// The matrix `name`.
+pub fn Ggml.table(g: Ggml, name: str, inputs: u64, outputs: u64) -> Table fails { Wrong } {
+    let .Some(p) = g.parts.get_view_str(name) else { fail wrong("The Whisper model has no part named $name.") }
+    if p.count != inputs * outputs || !p.half { fail wrong("The Whisper model's $name has another size than expected.") }
+    Table { at: p.at, inputs, outputs }
+}
