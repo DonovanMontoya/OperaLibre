@@ -119,8 +119,9 @@ async fn a_clip_is_fitted_to_the_book_and_bounded() {
     )
     .await;
     assert_eq!(fitted.status, StatusCode::OK, "{}", fitted.text());
-    assert_eq!(fitted.json()["startSeconds"], 0.0);
-    assert_eq!(fitted.json()["endSeconds"], 20.0);
+    let fitted = fitted.json();
+    assert_eq!(fitted["startSeconds"], 0.0);
+    assert_eq!(fitted["endSeconds"], 20.0);
 
     for (payload, why) in [
         (
@@ -148,6 +149,25 @@ async fn a_clip_is_fitted_to_the_book_and_bounded() {
         assert_eq!(refused.status, StatusCode::BAD_REQUEST, "accepted: {why}");
     }
     assert_eq!(listed_clips(&server, &owner, &book).await.len(), 1);
+
+    // At edit time only the first track's duration is still known.
+    {
+        let mut library = server.state.library.write().await;
+        let current = library.book_mut(&book).unwrap();
+        current.duration_seconds = None;
+        current.tracks[1].duration_seconds = None;
+    }
+    let id = fitted["id"].as_str().unwrap();
+    let edited = server
+        .send_json(
+            "PUT",
+            &format!("/api/books/{book}/clips/{id}"),
+            &owner,
+            serde_json::json!({ "startSeconds": 3.0, "endSeconds": 30.0 }),
+        )
+        .await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.text());
+    assert_eq!(edited.json()["endSeconds"], 10.0);
 }
 
 #[tokio::test]
