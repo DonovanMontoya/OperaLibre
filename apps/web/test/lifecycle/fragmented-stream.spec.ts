@@ -210,6 +210,45 @@ for (const state of ['playing', 'paused'] as const) {
   }
 }
 
+/** Keep the page from running anything, media events included, while the audio plays on. */
+const blockPage = (page: Page, seconds: number) => page.evaluate(ms => {
+  const until = performance.now() + ms;
+  while (performance.now() < until) { /* busy */ }
+}, seconds * 1000);
+
+for (const speed of [1, 3]) {
+  test(`a track that ends at ${speed}x while the page is busy moves on to the next file`, async ({ page, server }) => {
+    const streams = watchStreams(page);
+    const book = await openLongBook(page, server, 600);
+    await start(page);
+    await expect.poll(() => position(page)).toBeGreaterThan(601);
+    await player(page).evaluate((audio: HTMLAudioElement, rate) => { audio.playbackRate = rate; }, speed);
+    const from = partSeconds(book) - 8 * speed;
+    await seekTo(page, from);
+    await expect.poll(() => position(page)).toBeGreaterThan(from + 0.3);
+    streams.length = 0;
+    await blockPage(page, 10);
+    await expect.poll(() => source(page)).toContain(book.tracks[1].id);
+    expect(streams.filter(url => url.includes(book.tracks[0].id) && !isFragmented(url))).toEqual([]);
+  });
+}
+
+test('damage near the end is still caught when the page is busy right after the seek', async ({ page, server }) => {
+  test.setTimeout(120_000);
+  const book = await openLongBook(page, server, 600);
+  const target = Math.floor(partSeconds(book)) - 20;
+  await start(page);
+  await expect.poll(() => position(page)).toBeGreaterThan(601);
+  await damageStream(page);
+  await blockPage(page, 8);
+  await seekTo(page, target);
+  await blockPage(page, 10);
+  await expect.poll(async () => isFragmented(await source(page)), { timeout: 40_000 }).toBe(false);
+  await expect.poll(() => position(page)).toBeGreaterThan(target + 1);
+  expect(await source(page)).toContain(book.tracks[0].id);
+  expect(await playing(page)).toBe(true);
+});
+
 test('a book whose saved place is damaged resumes there from the stored file', async ({ page, server }) => {
   // Finding the damage and starting the stored file takes over 20 seconds on a busy machine.
   test.setTimeout(120_000);
