@@ -387,7 +387,6 @@ async fn import_scan(state: &AppState, job: &str) -> anyhow::Result<()> {
         discover(&folder)
     })
     .await??;
-    let mut items = Vec::new();
     let mut seen = HashSet::new();
     let total = candidates.len();
     let mut published = false;
@@ -461,11 +460,17 @@ async fn import_scan(state: &AppState, job: &str) -> anyhow::Result<()> {
                 }
             }
         }
-        items.push(item);
-        state.libro.status.write().await.items = items.clone();
+        // The import gate serializes scans and folder changes. Replace the
+        // previous scan on the first result, then publish just the new item.
+        let mut status = state.libro.status.write().await;
+        if index == 0 {
+            status.items.clear();
+        }
+        status.items.push(item);
     }
     observations.retain(|key, _| seen.contains(key));
-    // Keep receipt visibility even if the user removes their original download.
+    // Show receipts for removed downloads only once the scan succeeds.
+    let mut receipt_items = Vec::new();
     for (source, receipt) in &settings.imported {
         if seen.contains(source) {
             continue;
@@ -481,7 +486,7 @@ async fn import_scan(state: &AppState, job: &str) -> anyhow::Result<()> {
             },
         );
         item.imported_at = Some(receipt.imported_at.clone());
-        items.push(item);
+        receipt_items.push(item);
     }
     let indexed: HashSet<PathBuf> = state
         .library
@@ -504,11 +509,13 @@ async fn import_scan(state: &AppState, job: &str) -> anyhow::Result<()> {
         .await;
         rescan_library(state).await?;
     }
-    *state.libro.status.write().await = ScanStatus {
-        items,
-        last_checked: Some(unix_now_millis().to_string()),
-        error: None,
-    };
+    let mut status = state.libro.status.write().await;
+    if total == 0 {
+        status.items.clear();
+    }
+    status.items.extend(receipt_items);
+    status.last_checked = Some(unix_now_millis().to_string());
+    status.error = None;
     Ok(())
 }
 
@@ -735,6 +742,70 @@ mod tests {
         assert!(publish(&before, &source, &library, 1_000_000, 0).is_err());
         assert!(discover(&source).unwrap().is_empty());
         assert!(!library.join("Book").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn scan_publishes_only_the_current_prefix_until_it_succeeds() {
+        let root = tempfile::tempdir().unwrap();
+        let (state, _) = crate::unit_tests::fake_libation_state(root.path());
+        let folder = root.path().join("downloads");
+        std::fs::create_dir(&folder).unwrap();
+        for name in ["A.zip", "B.zip", "C.mp3"] {
+            std::fs::write(folder.join(name), "download").unwrap();
+        }
+        let mut settings = Settings {
+            folder: Some(folder),
+            ..Default::default()
+        };
+        let path = settings_path(&state);
+        write_json_atomic(&path, &settings).await.unwrap();
+        let job = create_job(&state, "libro-import").await;
+        import_scan(&state, &job).await.unwrap();
+        let previous = state.libro.status.read().await.clone();
+        assert_eq!(previous.items.len(), 3);
+
+        // Only C can settle. A full receipt history stops the next scan at C.
+        for observation in state.libro.gate.lock().await.values_mut() {
+            observation.1 = Instant::now() - SETTLE_TIME;
+        }
+        for i in 0..MAX_ITEMS {
+            settings.imported.insert(
+                i.to_string(),
+                Receipt {
+                    destination: format!("Previous {i}"),
+                    signature: String::new(),
+                    imported_at: "1".into(),
+                },
+            );
+        }
+        write_json_atomic(&path, &settings).await.unwrap();
+        let error = import_scan(&state, &job).await.unwrap_err();
+        assert!(error.to_string().contains("Import history is full"));
+        {
+            let status = state.libro.status.read().await;
+            assert_eq!(status.last_checked, previous.last_checked);
+            assert_eq!(
+                status
+                    .items
+                    .iter()
+                    .map(|item| item.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["A", "B"]
+            );
+        }
+
+        // An empty successful scan replaces the partial list with receipts.
+        let empty = tempfile::tempdir().unwrap();
+        settings.folder = Some(empty.path().to_owned());
+        settings.imported.retain(|key, _| key == "0");
+        write_json_atomic(&path, &settings).await.unwrap();
+        state.libro.status.write().await.error = Some(error.to_string());
+        import_scan(&state, &job).await.unwrap();
+        let status = state.libro.status.read().await;
+        assert_eq!(status.items.len(), 1);
+        assert_eq!(status.items[0].name, "Previous 0");
+        assert!(status.error.is_none());
     }
 
     #[cfg(unix)]

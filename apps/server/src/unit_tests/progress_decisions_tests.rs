@@ -793,6 +793,44 @@ async fn lost_confirmation_recovery_is_durable_and_cannot_cross_a_foreign_write(
     }
 }
 
+#[tokio::test]
+async fn progress_summaries_omit_the_recording_but_keep_position_and_completion() {
+    let root = tempfile::tempdir().unwrap();
+    let database = Database::open(&root.path().join("operalibre.db")).unwrap();
+    let store = ProgressStore::new(database);
+    let mut saved = stored_at(45.0, 0);
+    saved.finished_override = Some(false);
+    saved.recording = Some(
+        serde_json::from_value(serde_json::json!({"id": "a".repeat(32), "sequence": 5})).unwrap(),
+    );
+    store.set("reader", "book", saved.clone()).await.unwrap();
+
+    let own = store.summaries_for_user("reader").await.unwrap();
+    let readers = HashSet::from(["reader".to_owned(), "other".to_owned()]);
+    store
+        .set("other", "elsewhere", saved.clone())
+        .await
+        .unwrap();
+    let shared = store.summaries_for_users(&readers, None).await.unwrap();
+    let single = store
+        .summaries_for_users(&readers, Some("book"))
+        .await
+        .unwrap();
+    assert_eq!(shared.len(), 2);
+    assert_eq!(single.len(), 1);
+    let full = store.get("reader", "book").await.unwrap().unwrap();
+    assert_eq!(full.recording, saved.recording);
+
+    saved.recording = None;
+    let key = progress_key("reader", "book");
+    for row in [&own["book"], &shared[&key], &single[&key]] {
+        assert_eq!(
+            serde_json::to_value(row).unwrap(),
+            serde_json::to_value(&saved).unwrap()
+        );
+    }
+}
+
 #[test]
 fn progress_recording_schema_upgrade_preserves_existing_positions() {
     for half_applied in [false, true] {

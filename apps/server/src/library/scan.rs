@@ -175,39 +175,51 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
         .unwrap_or_default();
 
     let metadata_root = input_root.clone();
-    let (track_fingerprints_by_path, fingerprint_cache, mut metadata_by_path, mut covers_by_path) =
-        tokio::task::spawn_blocking(move || {
-            let mut metadata_by_path = HashMap::with_capacity(scanned_files.len());
-            let mut covers_by_path = HashMap::new();
-            let mut budget = MetadataCounter {
-                remaining: 128 * 1024 * 1024,
-            };
-            let (fingerprints, cache) = fingerprint_tracks_in(
-                &metadata_root,
-                &library_root,
-                &scanned_files,
-                cached_fingerprints,
-                |path, file| {
-                    let mut metadata = read_track_metadata_file(file, path);
-                    if let Some(image) = metadata.cover_art.take() {
-                        let cover =
-                            ScannedCover::from_image_in(metadata_root.clone(), path, &image);
-                        covers_by_path.insert(path.to_path_buf(), cover);
-                    }
-                    serde_json::to_writer(&mut budget, &metadata)?;
-                    metadata_by_path.insert(path.to_path_buf(), metadata);
-                    Ok(())
-                },
-            )?;
-            cue::apply_cue_sheets(
-                &metadata_root,
-                &cue_sheets,
-                &mut metadata_by_path,
-                &mut budget,
-            )?;
-            Ok::<_, anyhow::Error>((fingerprints, cache, metadata_by_path, covers_by_path))
-        })
-        .await??;
+    let covers_dir = state.covers_dir.clone();
+    let (
+        track_fingerprints_by_path,
+        fingerprint_cache,
+        mut metadata_by_path,
+        mut covers_by_path,
+        mut normalized_covers,
+    ) = tokio::task::spawn_blocking(move || {
+        let mut normalized_covers = NormalizedCovers::load(&covers_dir);
+        let mut metadata_by_path = HashMap::with_capacity(scanned_files.len());
+        let mut covers_by_path = HashMap::new();
+        let mut budget = MetadataCounter {
+            remaining: 128 * 1024 * 1024,
+        };
+        let (fingerprints, cache) = fingerprint_tracks_in(
+            &metadata_root,
+            &library_root,
+            &scanned_files,
+            cached_fingerprints,
+            |path, file| {
+                let mut metadata = read_track_metadata_file(file, path, &mut normalized_covers);
+                if let Some(cover) = metadata.cover_art.take() {
+                    let cover = ScannedCover::new(metadata_root.clone(), path, cover);
+                    covers_by_path.insert(path.to_path_buf(), cover);
+                }
+                serde_json::to_writer(&mut budget, &metadata)?;
+                metadata_by_path.insert(path.to_path_buf(), metadata);
+                Ok(())
+            },
+        )?;
+        cue::apply_cue_sheets(
+            &metadata_root,
+            &cue_sheets,
+            &mut metadata_by_path,
+            &mut budget,
+        )?;
+        Ok::<_, anyhow::Error>((
+            fingerprints,
+            cache,
+            metadata_by_path,
+            covers_by_path,
+            normalized_covers,
+        ))
+    })
+    .await??;
     identities
         .fingerprint_cache
         .insert(DEFAULT_ROOT_ID.to_string(), fingerprint_cache);
@@ -577,21 +589,41 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
     let cover_root = state.library_root.clone();
     let cover_paths = book_paths.clone();
     let published_covers = state.library.read().await.embedded_cover_art.clone();
-    let (cover_art, embedded_cover_art, stale_covers) = tokio::task::spawn_blocking(move || {
-        let (embedded, stale) = write_covers(&covers_dir, extracted_covers, &published_covers)?;
-        let mut covers = embedded.clone();
-        for (id, metadata) in &metadata_overrides.books {
-            if let Some(name) = &metadata.cover_file_name
-                && let Some(path) = cover_paths.get(id)
-                && let Some(cover) = read_cover_override(&cover_root, path, id, name)
-            {
-                covers.insert(id.clone(), cover);
+    let (cover_art, embedded_cover_art, stale_covers, normalized_covers) =
+        tokio::task::spawn_blocking(move || {
+            let scanned = extracted_covers
+                .iter()
+                .map(|(id, cover)| {
+                    (
+                        id.clone(),
+                        cover.picture.clone(),
+                        cover.etag.clone(),
+                        cover.len,
+                    )
+                })
+                .collect::<Vec<_>>();
+            let (embedded, stale) = write_covers(&covers_dir, extracted_covers, &published_covers)?;
+            for (id, picture, etag, len) in scanned {
+                if embedded
+                    .get(&id)
+                    .is_none_or(|cover| cover.etag != etag || cover.len != len)
+                {
+                    normalized_covers.forget(&picture);
+                }
             }
-        }
-        Ok::<_, anyhow::Error>((covers, embedded, stale))
-    })
-    .await
-    .map_err(|error| anyhow::anyhow!("cover extraction failed: {error}"))??;
+            let mut covers = embedded.clone();
+            for (id, metadata) in &metadata_overrides.books {
+                if let Some(name) = &metadata.cover_file_name
+                    && let Some(path) = cover_paths.get(id)
+                    && let Some(cover) = read_cover_override(&cover_root, path, id, name)
+                {
+                    covers.insert(id.clone(), cover);
+                }
+            }
+            Ok::<_, anyhow::Error>((covers, embedded, stale, normalized_covers))
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("cover extraction failed: {error}"))??;
 
     {
         let mut library = state.library.write().await;
@@ -623,6 +655,7 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
         library.catalogue_error = false;
     }
     remove_stale_covers(&stale_covers);
+    normalized_covers.save(&state.covers_dir).await;
     sync_report::schedule_backfill(state);
     schedule_analysis(state);
     crate::covers::schedule_thumb_warming(state);
@@ -1031,25 +1064,31 @@ pub(super) fn find_sync_file_in(
 }
 
 #[derive(Default)]
-pub(crate) struct DirectoryFiles(HashMap<PathBuf, Vec<PathBuf>>);
+pub(crate) struct DirectoryFiles {
+    non_audio: HashMap<PathBuf, Vec<PathBuf>>,
+    /// Filled only for the folder that loose books share.
+    pub(crate) libation_sidecars: HashMap<PathBuf, LibationSidecars>,
+}
 
 impl DirectoryFiles {
     /// Loose books share the root directory. Exclude audio on the first walk
     /// so each book only checks neighboring files that could accompany it.
     pub(crate) fn non_audio_files(&mut self, directory: &FsPath) -> &[PathBuf] {
-        self.0.entry(directory.to_path_buf()).or_insert_with(|| {
-            WalkDir::new(directory)
-                .max_depth(1)
-                .into_iter()
-                .filter_map(Result::ok)
-                .filter(|entry| entry.file_type().is_file())
-                .filter(|entry| !is_supported_audio_file(entry.path()))
-                .filter(|entry| {
-                    !is_ignored_library_entry(&entry.file_name().to_string_lossy(), false)
-                })
-                .map(walkdir::DirEntry::into_path)
-                .collect()
-        })
+        self.non_audio
+            .entry(directory.to_path_buf())
+            .or_insert_with(|| {
+                WalkDir::new(directory)
+                    .max_depth(1)
+                    .into_iter()
+                    .filter_map(Result::ok)
+                    .filter(|entry| entry.file_type().is_file())
+                    .filter(|entry| !is_supported_audio_file(entry.path()))
+                    .filter(|entry| {
+                        !is_ignored_library_entry(&entry.file_name().to_string_lossy(), false)
+                    })
+                    .map(walkdir::DirEntry::into_path)
+                    .collect()
+            })
     }
 }
 
