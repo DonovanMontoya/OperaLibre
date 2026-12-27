@@ -1,0 +1,421 @@
+/// Finds where heard words begin and end to the hundredth of a second. The recogniser places a word to the nearest
+/// 80 ms and mostly too late. Here every word is spelled out in sounds: for English as the list in english.blood says,
+/// else roughly from its letters. What each sound is like is learned from the recording itself, for English from what is
+/// usual on, and the sounds are laid along it so that all fit best (a hidden Markov model with one Gaussian for each part
+/// of a sound, trained by Viterbi).
+namespace recognizer
+
+/// Numbers that describe one hundredth of a second: twelve for its spectrum and twelve for how that changes.
+priv const DIMS: u64 = 24
+priv const PLAIN: u64 = 12
+
+priv const QUIET: u64 = 0
+/// A frame of which it is not known what is said in it.
+priv const UNKNOWN: u64 = 0xffff_ffff
+
+/// The sounds met so far. Sound 0 is no speech. `english`: the first ones are those of english.blood.
+pub struct Sounds { names: Map<str, u64>, english: bool, summing: bool, pub sums: Vec<f64> }
+pub fn Sounds.new(english: bool) -> Sounds {
+    let s = Sounds { names: Map.new(), english, summing: false, sums: [] }
+    let _ = s.names.insert("", QUIET)
+    if english { for i in 0..SIGNS.len() { let _ = s.number(SIGNS[i..i + 1].clone()) } }
+    s
+}
+/// Adds up what the sounds are like in `sums`, for tools/make_english.py. For each part of a sound: its frames, how often it was
+/// said, and the sums of the numbers of its frames less what is peculiar to the recording.
+pub fn Sounds.sum_up(mut s: Sounds) { s.summing = true }
+priv fn Sounds.number(mut s: Sounds, name: str) -> u64 {
+    if s.names.lookup_str(name) is .Some(n) { return n }
+    let n = s.names.len()
+    let _ = s.names.insert(name.clone(), n)
+    n
+}
+
+/// How the list says `word` is spoken, as a place in it. The list is sorted, one word a line.
+priv fn listed(word: str) -> Option<(u64, u64)> {
+    let list: [u8] = WORDS
+    let sought: [u8] = word
+    let (low, high) = (0u64, list.len())
+    while low < high {
+        // The line that holds the middle, and how far it begins like the word.
+        let from = (low + high) / 2
+        while from > low && list[from - 1] != 10u8 { from = from - 1 }
+        let to = list.find_byte(from, list.len(), 10u8)
+        let gap = list.find_byte(from, to, 32u8)
+        let k: u64 = 0
+        while k < sought.len() && from + k < gap && list[from + k] == sought[k] { k = k + 1 }
+        if from + k == gap && k == sought.len() { return .Some((gap + 1, to)) }
+        if from + k == gap || (k < sought.len() && sought[k] > list[from + k]) { low = to + 1 } else { high = from }
+    }
+    .None
+}
+/// The sounds of a word of the list, or of two of its words written as one: "washwater".
+priv fn Sounds.look_up(mut s: Sounds, word: str, mut out: Vec<u64>) -> bool {
+    let found: Vec<(u64, u64)> = []
+    if listed(word) is .Some(p) { found.push(p) }
+    else if std.text.is_ascii(word) {
+        let at = word.len()
+        while at > SHORTEST_PART && found.len() == 0 {
+            at = at - 1
+            if at + SHORTEST_PART > word.len() { continue }
+            if listed(word[..at]) is .Some(a) { if listed(word[at..]) is .Some(b) { found.push(a); found.push(b) } }
+        }
+    }
+    for p in found { for i in p.0..p.1 { out.push(s.number(WORDS[i..i + 1].clone())) } }
+    found.len() > 0
+}
+priv const SHORTEST_PART: u64 = 3
+
+/// Letters that stand for one sound together, longest first, and what they sound like.
+priv const TOGETHER: [(str, str); 52] = [
+    ("tion", "S n"), ("sion", "S n"), ("igh", "y"), ("tch", "C"), ("dge", "J"), ("eau", "o"), ("ough", "o"),
+    ("th", "T"), ("sh", "S"), ("ch", "C"), ("ph", "f"), ("ck", "k"), ("ng", "N"), ("qu", "k w"), ("wh", "w"), ("gh", ""), ("wr", "r"), ("kn", "n"),
+    ("ee", "I"), ("ea", "I"), ("ie", "I"), ("ei", "I"), ("oo", "U"), ("ou", "W"), ("ow", "W"), ("ew", "U"), ("ue", "U"), ("ai", "A"), ("ay", "A"), ("ey", "I"), ("oa", "o"), ("oi", "O"), ("oy", "O"), ("au", "O"), ("aw", "O"),
+    ("er", "R"), ("ir", "R"), ("ur", "R"), ("ar", "a r"), ("or", "O r"), ("ce", "s e"), ("ci", "s i"), ("cy", "s I"), ("ge", "J e"), ("sc", "s k"),
+    ("bb", "b"), ("dd", "d"), ("ll", "l"), ("ss", "s"), ("tt", "t"), ("x", "k s"), ("c", "k"),
+]
+
+/// The sounds of a word in lower case.
+priv fn sounds_of(word: str, mut s: Sounds, mut out: Vec<u64>) {
+    if s.english && s.look_up(word, mut out) { return }
+    let end = word.len()
+    let bare = end
+    // A silent e at the end, also before s and d.
+    if end > 3 && word.ends_with("e") && !word.ends_with("ee") { bare = end - 1 }
+    let i: u64 = 0
+    let last = ""
+    while i < bare {
+        let taken: u64 = 0
+        for t in TOGETHER {
+            if t.0.len() + i <= end && std.text.matches_at(word, i, t.0) {
+                taken = std.num.min(t.0.len(), bare - i)
+                if t.1 != "" { for p in t.1.split(" ") { let name: str = p.clone(); if name != last { out.push(s.number(name)) }; last = name } }
+                break
+            }
+        }
+        if taken == 0 {
+            taken = 1
+            while i + taken < end && word.byte(i + taken) >= 128u8 && word.byte(i + taken) < 192u8 { taken = taken + 1 }
+            let name: str = word[i..i + taken].clone()
+            if name == "y" && i + 1 == end && end > 2 { name = "I" }
+            else if s.english { name = match name { "a" => "&", "j" => "J", "q" => "k", "y" if i == 0 => "j", _ => name } }
+            if name != last { out.push(s.number(name)) }
+            last = name
+        }
+        i = i + taken
+    }
+}
+
+/// The rows of `Ears.hear` as cepstra with their changes. The high ones matter less and are smaller by nature.
+priv fn describe(rows: [f32], bands: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+    let n = rows.len() / bands
+    let waves = Vec.with_capacity<f32>(PLAIN * bands)
+    for c in 0..PLAIN { for b in 0..bands { waves.push(std.f64.cos(3.141592653589793f64 * c.to_f64() * (b.to_f64() + 0.5f64) / bands.to_f64()).to_f32() / bands.to_f32()) } }
+    let out = Vec.filled<f32>(n * DIMS, 0.0f32)
+    let table = waves.view_of()
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), 256 * DIMS) { i, mut part =>
+        for t in 0..part.len() / DIMS {
+            let row = rows[(i * 256 + t) * bands..(i * 256 + t + 1) * bands]
+            for c in 0..PLAIN {
+                let w = table[c * bands..(c + 1) * bands]
+                let sum = 0.0f32
+                for b in 0..bands { sum = sum + row[b] * w[b] }
+                part[t * DIMS + c] = sum
+            }
+        }
+    }
+    for t in 0..n {
+        let (a, b) = (if t >= 2 { t - 2 } else { 0 }, std.num.min(t + 2, n - 1))
+        for c in 0..PLAIN { out[t * DIMS + PLAIN + c] = out[b * DIMS + c] - out[a * DIMS + c] }
+    }
+    out
+}
+
+/// How the sounds are laid. A sound changes while it lasts, so it has `parts`; quiet has one, number 0. `scale` weighs the
+/// sound against the recogniser's times and against passing over, for neighbouring frames say much the same. `skip` is the
+/// price of passing over a sound that was not said.
+@derive(Copy)
+priv struct Manner { parts: u64, rounds: u64, scale: f32, skip: f32 }
+/// Words spelled as they are spoken, with sounds that are known, against words spelled from letters, some of which are silent.
+priv const LISTED: Manner = Manner { parts: 3, rounds: 6, scale: 0.15f32, skip: 14.0f32 }
+priv const GUESSED: Manner = Manner { parts: 2, rounds: 10, scale: 0.2f32, skip: 9.0f32 }
+priv fn Manner.number(m: Manner, sound: u64, i: u64) -> u64 { (sound - 1) * m.parts + 1 + i }
+
+/// One part of a sound of one word, and the frames it may lie in. `last`: the sound ends with it.
+@derive(Copy)
+priv struct Step { part: u64, word: u64, opens: bool, closes: bool, last: bool, from: u64, to: u64 }
+
+/// The end of every step, and the words that were not said.
+priv struct Way { ends: Vec<u64>, passed: Vec<bool> }
+
+/// What the parts of the sounds are like: means, one spread for all, and what it costs to begin one and to stay in it.
+/// `own` is how the speech of this recording differs from what is usual.
+priv struct Likes { mean: Vec<f32>, sharp: Vec<f32>, open: Vec<f32>, stay: Vec<f32>, own: Vec<f32> }
+
+/// How well frame `t` fits part `k`, as the logarithm of its probability but for a constant.
+@inline
+priv fn fit(x: [f32], likes: Likes, k: u64, t: u64) -> f32 {
+    let a: [f32] = x[t * DIMS..(t + 1) * DIMS]
+    let m = likes.mean[k * DIMS..(k + 1) * DIMS]
+    let s: [f32] = likes.sharp
+    let sum = std.simd.f32x8.splat(0.0f32)
+    for i in 0u64..3 {
+        let d = std.simd.f32x8.load_slice(a, i * 8) - std.simd.f32x8.load_slice(m, i * 8)
+        sum = sum + d * d * std.simd.f32x8.load_slice(s, i * 8)
+    }
+    let v: [f32; 8] = std.simd.f32x8.to_array(sum)
+    0.0f32 - ((v[0] + v[1]) + (v[2] + v[3])) - ((v[4] + v[5]) + (v[6] + v[7]))
+}
+
+/// The frame at `t` seconds, or `n`, the number of frames.
+priv fn frame(t: f64, n: u64) -> u64 { std.num.min(whole(round_up(t * 100.0f64)), n) }
+
+/// Something to look for in the sound: a spoken word with the time it is expected at, and the stretch it must lie in.
+pub struct Say {
+    pub text: str, pub start: f64, pub end: f64, pub from: f64, pub to: f64
+    /// The expected time is only where to begin looking.
+    pub loose: bool
+    /// It may not have been said at all. Whether it was is written to `said`.
+    pub maybe: bool, pub said: bool
+    /// The written token it is, or a number past all.
+    pub written: u64
+}
+
+/// Moves the times of `says` to where the sound says they are. An expected time is off by about `doubt` seconds. `rows` is the picture of the recording from second `zero` on.
+pub fn sharpen(rows: [f32], bands: u64, zero: f64, doubt: f64, mut says: [Say], mut sounds: Sounds) needs { std.tasks.Tasks } {
+    let n = rows.len() / bands
+    if n < 10 || says.len() == 0 { return }
+    let x = describe(rows, bands)
+    let manner = if sounds.english { LISTED } else { GUESSED }
+    // The way through: quiet, the sounds of the first word, quiet, and so on.
+    let steps: Vec<Step> = []
+    let spelled: Vec<u64> = []
+    for k in 0..says.len() {
+        let (from, to) = (frame(says[k].from - zero, n), frame(says[k].to - zero, n))
+        steps.push(Step { part: QUIET, word: k, opens: false, closes: false, last: false, from, to })
+        spelled.clear()
+        sounds_of(says[k].text, mut sounds, mut spelled)
+        // Of a number in digits only its length is known: any speech will do.
+        if stands_for_words(says[k].text) { spelled.clear(); for _ in 0..letters_in(says[k].text) { spelled.push(sounds.number("?")) } }
+        if spelled.len() == 0 { spelled.push(sounds.number("?")) }
+        for i in 0..spelled.len() {
+            for j in 0..manner.parts {
+                let last = j + 1 == manner.parts
+                steps.push(Step { part: manner.number(spelled[i], j), word: k, opens: i + j == 0, closes: last && i + 1 == spelled.len(), last, from, to })
+            }
+        }
+    }
+    steps.push(Step { part: QUIET, word: says.len(), opens: false, closes: false, last: false, from: 0, to: n })
+    narrow(mut steps, MOST_PLACES)
+    // Quiet reaches from where the word before may begin to where the next one may end.
+    for i in 0..steps.len() - 1 { if steps[i].part == QUIET { steps[i].from = if i == 0 { 0 } else { steps[i - 1].from } } }
+    let last = steps.len() - 1
+    steps[last].from = steps[last - 1].from
+    let kinds = manner.number(sounds.names.len(), 0)
+    // At first every sound of a word is given an equal share of it. Where a word may lie that was not heard, nothing is known: taken
+    // for quiet, its sounds would teach that quiet is like speech.
+    let path = Vec.filled<u64>(n, QUIET)
+    for s in says { if s.maybe || s.end <= s.start { for t in frame(s.from - zero, n)..frame(s.to - zero, n) { path[t] = UNKNOWN } } }
+    let i: u64 = 0
+    while i < steps.len() {
+        if steps[i].part == QUIET { i = i + 1; continue }
+        let first = i
+        while i < steps.len() && steps[i].part != QUIET { i = i + 1 }
+        let s = says[steps[first].word]
+        if s.maybe || s.end <= s.start { continue }
+        let (from, to) = (frame(s.start - zero, n), frame(s.end - zero, n))
+        for t in from..to { path[t] = steps[first + (t - from) * (i - first) / (to - from)].part }
+    }
+    for round in 0..manner.rounds {
+        let likes = learn(x.view_of(), path.view_of(), kinds, sounds.english)
+        let .Some(way) = lay(x.view_of(), likes, manner, steps, says, zero, doubt, n) else { return }
+        // `ends[s]` is the frame after the last one of step `s`; one that was passed over ends where it begins.
+        let t: u64 = 0
+        for s in 0..steps.len() { while t < way.ends[s] { path[t] = steps[s].part; t = t + 1 } }
+        if round + 1 < manner.rounds { continue }
+        for s in 0..steps.len() {
+            let k = steps[s].word
+            if steps[s].opens { says[k].start = zero + way.ends[s - 1].to_f64() / 100.0f64; says[k].said = !way.passed[k] }
+            if steps[s].closes { says[k].end = zero + way.ends[s].to_f64() / 100.0f64 }
+        }
+        if sounds.summing { sounds.sum(x.view_of(), path.view_of(), kinds, likes, steps, way) }
+    }
+}
+
+/// How many places all steps together may have to be tried in: a byte of memory each, and most of the time. Ordinary text needs half of it.
+priv const MOST_PLACES: u64 = 100_000_000
+/// No stretch is made shorter than this, in frames.
+priv const NARROWEST: u64 = 1000
+
+/// Where a long text may lie anywhere in a long stretch, its steps have too many places. Each then keeps only those around its share of it.
+priv fn narrow(mut steps: Vec<Step>, most: u64) {
+    let all: u64 = 0
+    for s in steps { all = all + (s.to - s.from + 1) }
+    if all <= most { return }
+    let i: u64 = 0
+    while i < steps.len() {
+        let first = i
+        let (from, to) = (steps[i].from, steps[i].to)
+        while i < steps.len() && steps[i].from == from && steps[i].to == to { i = i + 1 }
+        let wide = to - from
+        let kept = std.num.max((wide.to_f64() * most.to_f64() / all.to_f64()).to_u64(), NARROWEST)
+        if kept >= wide || i - first < 2 { continue }
+        for k in first..i {
+            steps[k].from = from + (wide - kept) * (k - first) / (i - first - 1)
+            steps[k].to = steps[k].from + kept
+        }
+    }
+}
+
+/// Adds to `sums`.
+priv fn Sounds.sum(mut s: Sounds, x: [f32], path: [u64], kinds: u64, likes: Likes, steps: Vec<Step>, way: Way) {
+    let wide = 2 + DIMS
+    while s.sums.len() < kinds * wide { s.sums.push(0.0f64) }
+    for i in 0..steps.len() { if way.ends[i] > (if i == 0 { 0 } else { way.ends[i - 1] }) { let at = steps[i].part * wide + 1; s.sums[at] = s.sums[at] + 1.0f64 } }
+    for t in 0..path.len() {
+        let at = path[t] * wide
+        s.sums[at] = s.sums[at] + 1.0f64
+        for d in 0..DIMS { s.sums[at + 2 + d] = s.sums[at + 2 + d] + (x[t * DIMS + d] - likes.own[d]).to_f64() }
+    }
+}
+
+/// As if every sound had been heard this many times being as usual, or, when nothing is known of it, like the average.
+priv const USUAL_WEIGHT: f32 = 20.0f32
+priv const AVERAGE_WEIGHT: f32 = 4.0f32
+/// How long a part lasts when nothing is known of it, and quiet, in frames.
+priv const LASTS: f32 = 4.0f32
+priv const QUIET_LASTS: f32 = 30.0f32
+
+/// What every part of the sounds is like in the frames that `path` gives it, leaning on what is usual.
+priv fn learn(x: [f32], path: [u64], kinds: u64, english: bool) -> Likes {
+    let n = path.len()
+    let known = if english { USUAL.len() / ROW } else { 0 }
+    let mean = Vec.filled<f32>(kinds * DIMS, 0.0f32)
+    let count = Vec.filled<f32>(kinds, 0.0f32)
+    let spoken_frames = 1.0f32
+    let sure = 1.0f32
+    for t in 0..n {
+        let k = path[t]
+        if k == UNKNOWN { continue }
+        sure = sure + 1.0f32
+        count[k] = count[k] + 1.0f32
+        for d in 0..DIMS { mean[k * DIMS + d] = mean[k * DIMS + d] + x[t * DIMS + d] }
+        if k != QUIET { spoken_frames = spoken_frames + 1.0f32 }
+    }
+    let speech = Vec.filled<f32>(DIMS, 0.0f32)
+    let own = Vec.filled<f32>(DIMS, 0.0f32)
+    for k in 1..kinds { for d in 0..DIMS {
+        speech[d] = speech[d] + mean[k * DIMS + d] / spoken_frames
+        own[d] = own[d] + (mean[k * DIMS + d] - (if k < known { count[k] * USUAL[k * ROW + 1 + d] } else { 0.0f32 })) / spoken_frames
+    } }
+    for k in 0..kinds { for d in 0..DIMS {
+        let (before, weight) = if k < known { (USUAL[k * ROW + 1 + d] + own[d], USUAL_WEIGHT) } else { (speech[d], AVERAGE_WEIGHT) }
+        mean[k * DIMS + d] = (mean[k * DIMS + d] + weight * before) / (count[k] + weight)
+    } }
+    let spread: [f32; 24] = [0.0f32; 24]
+    for t in 0..n { if path[t] != UNKNOWN { for d in 0..DIMS { let e = x[t * DIMS + d] - mean[path[t] * DIMS + d]; spread[d] = spread[d] + e * e } } }
+    let sharp: Vec<f32> = []
+    for d in 0..DIMS { sharp.push(0.5f32 / (spread[d] / sure + 0.000001f32)) }
+    let (open, stay): (Vec<f32>, Vec<f32>) = ([], [])
+    for k in 0..kinds {
+        let lasts = (if k < known { USUAL[k * ROW] } else if k == QUIET { QUIET_LASTS } else { LASTS }).to_f64()
+        open.push(LENGTH * std.f64.ln(1.0f64 / lasts).to_f32())
+        stay.push(LENGTH * std.f64.ln(1.0f64 - 1.0f64 / lasts).to_f32())
+    }
+    Likes { mean: move mean, sharp: move sharp, open: move open, stay: move stay, own: move own }
+}
+/// The numbers for a part in `USUAL`: how long it lasts, and its means.
+priv const ROW: u64 = 25
+
+/// The best way through all steps, as the end of each; `.None` when there is none. A sound may be passed over, for
+/// letters that are not said, and so may the quiet between words.
+priv fn lay(x: [f32], likes: Likes, manner: Manner, steps: Vec<Step>, says: [Say], zero: f64, doubt: f64, n: u64) -> Option<Way> {
+    let low = -1.0e30f32
+    // `best[t]`: the best score with everything up to this step laid before frame t. For every step, how each was reached:
+    // 0 the step began at this frame, 1 it went on, 2 it was passed over, 3 it and the other parts of its sound were.
+    let count = steps.len()
+    let starts: Vec<u64> = [0u64]
+    for s in steps { starts.push(starts[starts.len() - 1] + (s.to - s.from + 1)) }
+    let how = Vec.filled<u8>(starts[count], 0u8)
+    let before: Vec<f32> = [0.0f32]
+    let before_from: u64 = 0
+    let earlier: Vec<f32> = []
+    let earlier_from: u64 = 0
+    let earliest: Vec<f32> = []
+    let earliest_from: u64 = 0
+    // What was reached before the quiet of a word that may not have been said, for each such word in a row.
+    let aside: Vec<f32> = []
+    let aside_from: u64 = 0
+    let first_of = Vec.filled<u64>(says.len() + 1, 0)
+    for s in 0..count {
+        let p = steps[s]
+        let wide = p.to - p.from + 1
+        let now = Vec.filled<f32>(wide, low)
+        let base = starts[s]
+        if p.part == QUIET { first_of[p.word] = s; if p.word < says.len() { if says[p.word].maybe { aside = before.clone(); aside_from = before_from } } }
+        let guessed = !p.opens || says[p.word].loose || says[p.word].maybe
+        let at = if p.word < says.len() { says[p.word].start - zero } else { 0.0f64 }
+        let droppable = p.closes && says[p.word].maybe
+        let on = low
+        for t in p.from..p.to + 1 {
+            // Reached frame t: by going on through frame t - 1, or by passing over.
+            let score = low
+            let way = 0u8
+            if t > p.from {
+                let enter = value(before, before_from, t - 1)
+                if !guessed { enter = enter - pull(t - 1, at, doubt) }
+                enter = enter + likes.open[p.part]
+                let begun = on + likes.stay[p.part]
+                let which = 1u8
+                if enter > begun { begun = enter; which = 0u8 }
+                on = if begun > low { begun + fit(x, likes, p.part, t - 1) * manner.scale } else { low }
+                score = on
+                way = which
+            }
+            if p.part == QUIET { let v = value(before, before_from, t); if v > score { score = v; way = 2u8 } }
+            else if p.last { let v = (if manner.parts == 3 { value(earliest, earliest_from, t) } else { value(earlier, earlier_from, t) }) - manner.skip; if v > score { score = v; way = 3u8 } }
+            if droppable { let v = value(aside, aside_from, t); if v > score { score = v; way = 4u8 } }
+            now[t - p.from] = score
+            how[base + t - p.from] = way
+        }
+        earliest = move earlier
+        earliest_from = earlier_from
+        earlier = move before
+        earlier_from = before_from
+        before = move now
+        before_from = p.from
+    }
+    if value(before, before_from, n) <= low { return .None }
+    let ends = Vec.filled<u64>(count, 0)
+    let passed = Vec.filled<bool>(says.len() + 1, false)
+    let t = n
+    let s = count
+    while s > 0 {
+        let k = s - 1
+        ends[k] = t
+        let way = how[starts[k] + t - steps[k].from]
+        if way == 2u8 { s = k; continue }
+        if way == 4u8 {
+            let first = first_of[steps[k].word]
+            for i in first..k { ends[i] = t }
+            passed[steps[k].word] = true
+            s = first
+            continue
+        }
+        if way == 3u8 { for i in 1..manner.parts { ends[k - i] = t }; s = k + 1 - manner.parts; continue }
+        // Back through the frames of this step to the one it began with.
+        while how[starts[k] + t - steps[k].from] == 1u8 { t = t - 1 }
+        t = t - 1
+        s = k
+    }
+    .Some(Way { ends: move ends, passed: move passed })
+}
+
+/// Weighs how long sounds usually last.
+priv const LENGTH: f32 = 0.6f32
+
+@inline
+priv fn value(xs: Vec<f32>, from: u64, t: u64) -> f32 { if t >= from && t - from < xs.len() { xs[t - from] } else { -1.0e30f32 } }
+
+/// The price of beginning a word at frame t where `at` seconds was expected.
+priv fn pull(t: u64, at: f64, doubt: f64) -> f32 { let d = (t.to_f64() / 100.0f64 - at) / doubt; (d * d * 0.5f64).to_f32() }
