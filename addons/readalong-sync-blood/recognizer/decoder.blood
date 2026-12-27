@@ -1,0 +1,196 @@
+/// Writes down what the encoder heard. A small network that remembers the text so far (one or more LSTM layers) and a
+/// joiner that puts its opinion and the encoder's together: which word piece comes next, and how many rows to skip.
+namespace recognizer
+
+/// One LSTM layer.
+priv struct Memory { inputs: Weights, inputs_ready: Vec<i16>, back: Weights, back_ready: Vec<i16>, bias: Vec<f32>, size: u64 }
+
+pub struct Decoder {
+    /// Word pieces known, the empty one last.
+    pub pieces: u64
+    /// Eighths of a step: rows of the picture for each row of the encoder.
+    pub shorter: u64
+    size: u64
+    table: Vec<u8>, table_zero: i32, table_scale: f32
+    memories: Vec<Memory>
+    heard: Linear, heard_ready: Vec<i16>
+    said: Linear, said_ready: Vec<i16>
+    choose: Linear, choose_ready: Vec<i16>
+}
+
+/// The signed weights of an LSTM layer, unpacked. The file writes them as -128 to 127; moved up by 128 they are the
+/// bytes the kernel reads.
+priv fn signed_weights(g: Graph, file: [u8], inputs: Vec<str>, at: u64, scale_at: u64, size: u64) -> (Weights, Vec<i16>) needs { std.tasks.Tasks } fails { Wrong } {
+    let i = g.find(inputs[at])?
+    let scale = g.tensors[g.find(inputs[scale_at])?]
+    let zero = g.tensors[g.find(inputs[scale_at + 1])?]
+    let t = g.tensors[i]
+    if t.kind != Kind.Signed || t.dims.len() != 3 || t.dims[0] != 1 || t.dims[2] != size * 4 || t.size != t.count()? || zero.whole != 0 || !(scale.number > 0.0f32) { fail damaged() }
+    let moved = moved_up(file[t.at..t.at + t.size])
+    let w = Weights { at: 0, rows: t.dims[1], cols: size * 4, zero: 128, scale: scale.number, turned: false, fours: g.fours }
+    (w, w.unpacked(moved.view_of()))
+}
+
+priv fn moved_up(signed: [u8]) -> Vec<u8> { let out = Vec.with_capacity<u8>(signed.len()); for b in signed { out.push(b ^ 128u8) }; out }
+
+/// A step of the joiner, unpacked. The small model has it unsigned, the larger one signed.
+priv fn joiner_step(j: Graph, file: [u8], node: str, bias: str) -> (Linear, Vec<i16>) needs { std.tasks.Tasks } fails { Wrong } {
+    if !j.is_signed(node) { let l = step(j, file, node, bias)?; let ready = l.w.unpacked(file); return (move l, move ready) }
+    let w = j.step_of(node, .Signed)?
+    let moved = moved_up(file[w.at..w.at + w.rows * w.cols])
+    let here = Weights { at: 0, rows: w.rows, cols: w.cols, zero: w.zero, scale: w.scale, turned: w.turned, fours: w.fours }
+    (Linear { w: here, bias: offsets(j, file, bias, w.cols)? }, here.unpacked(moved.view_of()))
+}
+
+pub fn Decoder.read(d: Graph, df: [u8], j: Graph, jf: [u8], encoder_width: u64, notes: Graph) -> Decoder needs { std.tasks.Tasks } fails { Wrong } {
+    let unknown = "This speech model has a shape the recognizer does not know."
+    let table = g_embedding(d)?
+    let size = d.tensors[table].dims[1]
+    let memories: Vec<Memory> = []
+    for name in d.recurrent {
+        let .Some(inputs) = d.sources.get_view(name) else { fail damaged() }
+        if inputs.len() < 12 { fail damaged() }
+        let (from_text, ready_i) = signed_weights(d, df, inputs, 1, 8, size)?
+        let (from_before, ready_r) = signed_weights(d, df, inputs, 2, 10, size)?
+        if from_text.rows != size || from_before.rows != size { fail wrong(unknown) }
+        let both = d.floats(df, inputs[3], size * 8)?
+        let bias = Vec.with_capacity<f32>(size * 4)
+        for k in 0..size * 4 { bias.push(both[k] + both[size * 4 + k]) }
+        memories.push(Memory {
+            inputs: from_text, inputs_ready: move ready_i
+            back: from_before, back_ready: move ready_r
+            bias: move bias, size
+        })
+    }
+    if memories.len() == 0 || size % 16 != 0 { fail wrong(unknown) }
+    let (heard, heard_ready) = joiner_step(j, jf, "/enc/MatMul", "enc.bias")?
+    let (said, said_ready) = joiner_step(j, jf, "/pred/MatMul", "pred.bias")?
+    let (choose, choose_ready) = joiner_step(j, jf, "/joint_net/joint_net.2/MatMul", "joint_net.2.bias")?
+    let inner = heard.w.cols
+    let pieces = (notes.note("vocab_size") ?? 0) + 1
+    if heard.w.rows != encoder_width || said.w.rows != size || said.w.cols != inner || choose.w.rows != inner || inner % 16 != 0 { fail wrong(unknown) }
+    if pieces < 2 || d.tensors[table].dims[0] != pieces || choose.w.cols <= pieces { fail wrong(unknown) }
+    Decoder {
+        pieces, shorter: notes.note("subsampling_factor") ?? 8, size
+        table: df[d.tensors[table].at..d.tensors[table].at + d.tensors[table].size].to_vec(), table_zero: d.tensors[d.find("prediction.embed.weight_zero_point")?].whole.to_i32(), table_scale: d.tensors[d.find("prediction.embed.weight_scale")?].number
+        memories: move memories
+        heard_ready: move heard_ready, said_ready: move said_ready, choose_ready: move choose_ready
+        heard: move heard, said: move said, choose: move choose
+    }
+}
+
+/// The table that turns a word piece into a row of numbers.
+priv fn g_embedding(d: Graph) -> u64 fails { Wrong } {
+    let i = d.find("prediction.embed.weight_quantized")?
+    let t = d.tensors[i]
+    if t.kind != Kind.Byte || t.dims.len() != 2 || t.size != t.count()? { fail damaged() }
+    i
+}
+
+/// What the text so far has left behind: for each LSTM layer its last answer and its memory.
+pub struct State { pub answer: Vec<Vec<f32>>, pub kept: Vec<Vec<f32>> }
+
+/// One row through a step.
+priv fn one(l: Linear, ready: [i16], xs: [f32]) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(l.w.cols)
+    let s = range_of(xs).steps()
+    let q = Vec.filled<i16>(even(xs.len()), 0i16)
+    quantize(xs, s, mut q.view_of_mut())
+    let whole = Vec.filled<i32>(l.w.cols, 0i32)
+    let no_file: Vec<u8> = []
+    multiply(q.view_of(), even(l.w.rows), 1, no_file.view_of(), l.w, ready, mut whole.view_of_mut())
+    let scale = s.scale * l.w.scale
+    for i in 0..l.w.cols { out.push(whole[i].to_f32() * scale + l.bias[i]) }
+    out
+}
+
+/// Tells the text network that `piece` was said. Returns its new opinion.
+pub fn Decoder.say(d: Decoder, piece: u64, mut state: State) -> Vec<f32> {
+    let n = d.size
+    let x = Vec.with_capacity<f32>(n)
+    for i in 0..n { x.push((d.table[piece * n + i].to_i32() - d.table_zero).to_f32() * d.table_scale) }
+    for l in 0..d.memories.len() {
+        let m = d.memories[l]
+        let gates = m.bias.clone()
+        m.inputs.gather(m.inputs_ready.view_of(), x.view_of(), mut gates.view_of_mut())
+        m.back.gather(m.back_ready.view_of(), state.answer[l].view_of(), mut gates.view_of_mut())
+        // In the order the file has them: in, out, forget, new.
+        let i: u64 = 0
+        while i < n {
+            let let_in = logistic(std.simd.f32x8.load_slice(gates, i))
+            let let_out = logistic(std.simd.f32x8.load_slice(gates, n + i))
+            let keep_on = logistic(std.simd.f32x8.load_slice(gates, n * 2 + i))
+            let fresh = hyperbolic(std.simd.f32x8.load_slice(gates, n * 3 + i))
+            let c = std.simd.f32x8.load_slice(state.kept[l], i) * keep_on + let_in * fresh
+            std.simd.f32x8.store_slice(c, mut state.kept[l], i)
+            std.simd.f32x8.store_slice(hyperbolic(c) * let_out, mut state.answer[l], i)
+            i = i + 8
+        }
+        x = state.answer[l].clone()
+    }
+    x
+}
+
+/// `sums = sums + xs times the weights`.
+priv fn Weights.gather(w: Weights, ready: [i16], xs: [f32], mut sums: [f32]) {
+    let s = range_of(xs).steps()
+    let q = Vec.filled<i16>(xs.len(), 0i16)
+    quantize(xs, s, mut q.view_of_mut())
+    let whole = Vec.filled<i32>(w.cols, 0i32)
+    let no_file: Vec<u8> = []
+    multiply(q.view_of(), xs.len(), 1, no_file.view_of(), w, ready, mut whole.view_of_mut())
+    let scale = s.scale * w.scale
+    for i in 0..w.cols { sums[i] = sums[i] + whole[i].to_f32() * scale }
+}
+
+/// What the joiner makes of one row of the encoder and an opinion of the text network.
+pub fn Decoder.join(d: Decoder, row: [f32], said: [f32]) -> Vec<f32> {
+    d.weigh(one(d.heard, d.heard_ready.view_of(), row).view_of(), one(d.said, d.said_ready.view_of(), said).view_of())
+}
+
+priv fn Decoder.weigh(d: Decoder, heard: [f32], opinion: [f32]) -> Vec<f32> {
+    let sum = Vec.with_capacity<f32>(heard.len())
+    for i in 0..heard.len() { let x = heard[i] + opinion[i]; sum.push(if x > 0.0f32 { x } else { 0.0f32 }) }
+    one(d.choose, d.choose_ready.view_of(), sum.view_of())
+}
+
+/// A word piece heard: which one, at which row of the encoder, and for how many rows.
+@derive(Copy)
+pub struct Said { pub piece: u64, pub at: u64, pub rows: u64 }
+
+/// The first of the highest numbers.
+priv fn highest(xs: [f32]) -> u64 { let best: u64 = 0; for i in 0..xs.len() { if xs[i] > xs[best] { best = i } }; best }
+
+/// At most this many pieces for one row, so that a confused model cannot stay on it.
+priv const PIECES_PER_ROW: u64 = 5
+
+/// Goes through the encoder's rows and always takes the likeliest piece.
+pub fn Decoder.write(d: Decoder, rows: [f32]) -> Vec<Said> {
+    let width = d.heard.w.rows
+    let total = rows.len() / width
+    let out: Vec<Said> = []
+    if total == 0 { return out }
+    let state = State { answer: [], kept: [] }
+    for m in d.memories { state.answer.push(Vec.filled<f32>(m.size, 0.0f32)); state.kept.push(Vec.filled<f32>(m.size, 0.0f32)) }
+    let opinion = one(d.said, d.said_ready.view_of(), d.say(d.pieces - 1, mut state).view_of())
+    let t: u64 = 0
+    let on_row: u64 = 0
+    let heard: Vec<f32> = []
+    let heard_at = total
+    while t < total {
+        if heard_at != t { heard = one(d.heard, d.heard_ready.view_of(), rows[t * width..(t + 1) * width]); heard_at = t }
+        let scores = d.weigh(heard.view_of(), opinion.view_of())
+        let piece = highest(scores[0..d.pieces])
+        let skip = highest(scores[d.pieces..])
+        if piece != d.pieces - 1 {
+            out.push(Said { piece, at: t, rows: skip })
+            opinion = one(d.said, d.said_ready.view_of(), d.say(piece, mut state).view_of())
+            on_row = on_row + 1
+        }
+        if skip > 0 { on_row = 0 }
+        if on_row >= PIECES_PER_ROW { on_row = 0; skip = 1 }
+        if piece == d.pieces - 1 && skip == 0 { skip = 1 }
+        t = t + skip
+    }
+    out
+}

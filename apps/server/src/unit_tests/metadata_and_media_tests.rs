@@ -981,6 +981,158 @@ fn libation_sidecar_is_only_claimed_by_the_book_it_names() {
     );
 }
 
+/// Loose books sharing one folder with sidecars that match by ASIN, by name,
+/// by both, by neither, or cannot be used at all. Returns each book with the
+/// title it must take.
+fn loose_books_with_mixed_sidecars(
+    root: &std::path::Path,
+) -> Vec<(std::path::PathBuf, Option<&'static str>)> {
+    let record = |title: &str, asin: &str| format!(r#"{{ "title": "{title}", "asin": "{asin}" }}"#);
+    let oversized = format!(
+        r#"{{ "title": "Oversized", "publisher_summary": "{}" }}"#,
+        "x".repeat(super::MAX_LIBATION_METADATA_BYTES as usize)
+    );
+    for (name, contents) in [
+        ("Asin.metadata.json", record("By ASIN", "B000000001")),
+        ("Stem.METADATA.JSON", record("By stem", "B000000002")),
+        // Two records name the same book: the first path wins, whichever
+        // of the ASIN or the file name matched.
+        ("A copy.metadata.json", record("First copy", "B000000003")),
+        (
+            "Twice [B000000003].metadata.json",
+            record("Second copy", "B000000003"),
+        ),
+        ("Named.metadata.json", record("Named first", "B000000004")),
+        ("Z copy.metadata.json", record("Named later", "B000000005")),
+        // Both names fold to the same key.
+        (
+            "Same, Name.metadata.json",
+            record("Folded first", "B000000006"),
+        ),
+        ("Same-- Name.metadata.json", "{}".to_string()),
+        (
+            "Same. Name.metadata.json",
+            record("Folded later", "B000000007"),
+        ),
+        // A broken record must not hide a usable one behind it.
+        (
+            "0 broken.metadata.json",
+            r#"{ "asin": "B000000008""#.to_string(),
+        ),
+        ("1 usable.metadata.json", record("Usable", "B000000008")),
+        ("Oversized.metadata.json", oversized),
+        ("Malformed.metadata.json", "not json".to_string()),
+        ("Orphan.metadata.json", record("Orphan", "B000000009")),
+        ("Plain.json", record("Not a sidecar", "B000000010")),
+    ] {
+        std::fs::write(root.join(name), contents).unwrap();
+    }
+    [
+        ("Renamed [B000000001].m4b", Some("By ASIN")),
+        ("Stem.m4b", Some("By stem")),
+        ("Stem.mp3", Some("By stem")),
+        ("Twice [B000000003].m4b", Some("First copy")),
+        ("Named [B000000005].m4b", Some("Named later")),
+        ("Named.m4b", Some("Named first")),
+        ("Same Name.m4b", Some("Folded first")),
+        ("Broken [B000000008].m4b", Some("Usable")),
+        ("Oversized.m4b", None),
+        ("Malformed.m4b", None),
+        ("Plain.m4b", None),
+        ("Unrelated.m4b", None),
+    ]
+    .into_iter()
+    .map(|(name, title)| {
+        let path = root.join(name);
+        std::fs::write(&path, b"").unwrap();
+        (path, title)
+    })
+    .collect()
+}
+
+#[test]
+fn loose_books_claim_the_same_sidecars_with_shared_or_fresh_listings() {
+    let root = tempfile::tempdir().unwrap();
+    let books = loose_books_with_mixed_sidecars(root.path());
+    let mut shared = super::DirectoryFiles::default();
+    for (path, title) in &books {
+        let files = std::slice::from_ref(path);
+        for listings in [&mut shared, &mut super::DirectoryFiles::default()] {
+            assert_eq!(
+                super::libation_sidecar_for_group(path, files, listings)
+                    .and_then(|found| found.title)
+                    .as_deref(),
+                *title,
+                "{}",
+                path.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn loose_books_read_a_shared_folder_of_sidecars_once_per_scan() {
+    let root = tempfile::tempdir().unwrap();
+    let books = loose_books_with_mixed_sidecars(root.path());
+    let mut listings = super::DirectoryFiles::default();
+    let mut claim = |path: &std::path::PathBuf| {
+        super::libation_sidecar_for_group(path, std::slice::from_ref(path), &mut listings)
+            .and_then(|found| found.title)
+    };
+    claim(&books[0].0);
+    // With the files gone, only what the first book read can answer the rest.
+    for entry in std::fs::read_dir(root.path()).unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .extension()
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("json"))
+        {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    for (path, title) in &books {
+        assert_eq!(claim(path).as_deref(), *title, "{}", path.display());
+    }
+}
+
+#[test]
+fn sidecars_past_the_memory_limit_are_read_again_when_claimed() {
+    let folder = tempfile::tempdir().unwrap();
+    let books = loose_books_with_mixed_sidecars(folder.path());
+    let root = super::ScanRoot::new(folder.path()).unwrap();
+    let files = super::DirectoryFiles::default()
+        .non_audio_files(folder.path())
+        .to_vec();
+    for limit in [0, 40] {
+        let sidecars = super::LibationSidecars::read(&root, &files, limit);
+        for (path, title) in &books {
+            assert_eq!(
+                sidecars
+                    .claim(&root, path, std::slice::from_ref(path))
+                    .and_then(|found| found.title)
+                    .as_deref(),
+                *title,
+                "{}",
+                path.display()
+            );
+        }
+    }
+
+    // A record that was replaced since it was indexed belongs to another book.
+    let sidecars = super::LibationSidecars::read(&root, &files, 0);
+    let stem = folder.path().join("Stem.m4b");
+    std::fs::write(
+        folder.path().join("Stem.METADATA.JSON"),
+        r#"{ "title": "Replaced", "asin": "B000000011" }"#,
+    )
+    .unwrap();
+    assert!(
+        sidecars
+            .claim(&root, &stem, std::slice::from_ref(&stem))
+            .is_none()
+    );
+}
+
 #[test]
 fn mpeg4_audio_is_served_as_the_registered_container_type() {
     for name in ["book.m4b", "book.m4a", "book.mp4", "BOOK.M4B"] {

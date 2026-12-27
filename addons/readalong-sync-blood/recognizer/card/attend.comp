@@ -1,0 +1,45 @@
+// One row asks and up to 1504 answer: how well each key fits the question, those weights as shares of one, and that
+// mixture of the values. One group for each head and row.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer A { uvec2 questions[]; };
+layout(std430, binding = 1) readonly buffer B { uvec2 keys[]; };
+layout(std430, binding = 2) readonly buffer C { uvec2 values[]; };
+layout(std430, binding = 3) writeonly buffer D { uvec2 mixed[]; };
+layout(std430, binding = 4) writeonly buffer E { float seen[]; };
+// `more`: how many keys each next row sees more. `seen_at`: where the weights go, or nowhere when it is all ones.
+layout(push_constant) uniform Say { uint width, count, more; float by; uint seen_at, seen_step; };
+shared float weights[1504];
+shared float parts[64];
+shared vec4 sums[64];
+
+void main() {
+    uint me = gl_LocalInvocationIndex, head = gl_WorkGroupID.x, row = gl_WorkGroupID.y;
+    uint n = min(count + row * more, 1504u), at = head * 16u, wide = width / 4u;
+    float top = -3.0e38;
+    for (uint i = me; i < n; i += 64u) {
+        float sum = 0.0;
+        for (uint k = 0u; k < 16u; k++) sum += dot(opened(questions[row * wide + at + k]), opened(keys[i * wide + at + k]));
+        sum *= by;
+        weights[i] = sum;
+        top = max(top, sum);
+        if (seen_at != 0xffffffffu) seen[seen_at + (head * gl_NumWorkGroups.y + row) * seen_step + i] = sum;
+    }
+    parts[me] = top;
+    barrier();
+    for (uint i = 0u; i < 64u; i++) top = max(top, parts[i]);
+    barrier();
+    float sum = 0.0;
+    for (uint i = me; i < n; i += 64u) { float w = exp(max(weights[i] - top, -100.0)); weights[i] = w; sum += w; }
+    parts[me] = sum;
+    barrier();
+    sum = 0.0;
+    for (uint i = 0u; i < 64u; i++) sum += parts[i];
+    barrier();
+    // Sixteen fours of a value, and a quarter of the rows for each of four.
+    uint k = me % 16u;
+    vec4 mix4 = vec4(0.0);
+    for (uint i = me / 16u; i < n; i += 4u) mix4 += rough(vec4(weights[i] / sum)).x * opened(values[i * wide + at + k]);
+    sums[me] = mix4;
+    barrier();
+    if (me < 16u) mixed[row * wide + at + k] = closed(sums[k] + sums[k + 16u] + sums[k + 32u] + sums[k + 48u]);
+}

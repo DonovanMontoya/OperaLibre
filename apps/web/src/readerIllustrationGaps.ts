@@ -73,14 +73,18 @@ function leadingImage(body: HTMLElement | null | undefined) {
 function imageBetweenSnippets(body: HTMLElement, before: string, after?: string, options: { unique?: boolean; endsDocument?: boolean; sequence?: { index: number; count: number } } = {}): Element | null {
   const images: Array<{ element: Element; offset: number }> = [];
   let normalized = "";
+  // Reading the end of the growing string would recopy the whole chapter per word.
+  let lastWasSpace = true;
   const visit = (node: Node) => {
     if (node.nodeType === 3) {
       for (const ch of node.textContent ?? "") {
         if (ch === "\u00ad") continue;
         if (/\s/.test(ch)) {
-          if (normalized && !normalized.endsWith(" ")) normalized += " ";
+          if (!lastWasSpace) normalized += " ";
+          lastWasSpace = true;
         } else {
           normalized += ch.toLowerCase();
+          lastWasSpace = false;
         }
       }
       return;
