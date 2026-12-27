@@ -275,7 +275,7 @@ async fn main() -> anyhow::Result<()> {
     // retries it on a backoff, and any other trigger's rescan counts too.
     start_startup_scan(state.clone()).await;
     // The scan writes only the database and library identities, which the
-    // update snapshot covers. Work that persists anywhere else waits until an
+    // update snapshot covers, and derived cover files. Work that persists anywhere else waits until an
     // update trial is committed; without a trial it starts at once.
     let deferred = state.clone();
     tokio::spawn(async move {
