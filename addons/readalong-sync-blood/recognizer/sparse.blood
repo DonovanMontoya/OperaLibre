@@ -729,7 +729,7 @@ pub fn lay_sparsely(script: Script, mut picture: Portrait, pinned: Pinned, mut o
         let end = if c < cut.len() { frame(says[last].start, n) } else { n }
         if last > first && end > begin { all.push(Stretch { from: first, to: last, begin, end, first, last, says: [], steps: [], ends: [] }); first = last; begin = end }
     }
-    for round in (if again { AGAIN } else { 0 })..PACES.len() {
+    for round in (if again { SAID_AGAIN } else { 0 })..PACES.len() {
         let likes = learn_from(x, path.view_of(), kinds)
         // Once all is about in its place, long stretches are laid in pieces, so that no thread has much more to do than the others.
         stretches.clear()
@@ -820,7 +820,7 @@ p[0].ends = lay_quickly(sums[p[0].begin * DIMS..p[0].end * DIMS], loud.view_of()
 /// How often doubtful places are listened to again.
 pub const RETURNS: u64 = 8
 /// The round a later laying begins with.
-priv const AGAIN: u64 = 1
+priv const SAID_AGAIN: u64 = 1
 /// Hundredths of a second in a frame, for each round: roughly first. And how many seconds around its answer the next one looks.
 priv const PACES: [u64; 5] = [2, 2, 2, 1, 1]
 priv const REACHES: [f64; 5] = [6.0f64, 3.0f64, 1.5f64, 0.8f64, 0.8f64]

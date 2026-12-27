@@ -9,9 +9,9 @@ namespace recognizer
 
 /// A step that multiplies by 8-bit weights and adds an offset.
 pub struct Linear { w: Weights, bias: Vec<f32> }
-priv struct Norm { gain: Vec<f32>, offset: Vec<f32> }
+pub struct Norm { gain: Vec<f32>, offset: Vec<f32> }
 
-priv struct Layer {
+pub struct Layer {
     norm1: Norm, wide1: Linear, narrow1: Linear
     norm_att: Norm, query: Linear, key: Linear, value: Linear, place: Linear, bias_u: Vec<f32>, bias_v: Vec<f32>, join: Linear
     norm_conv: Norm, gate: Linear, near: Linear, after: Linear
@@ -333,7 +333,7 @@ pub fn Kept.none() -> Kept { Kept { total: 0, steps: Steps { scale: 0.0f32, zero
 priv fn Kept.serves(kept: Kept, total: u64, steps: Steps) -> bool { total <= kept.total && steps.scale == kept.steps.scale && steps.zero == kept.steps.zero }
 
 /// The waves for the distances between `total` rows, from the farthest ahead to the farthest behind.
-priv fn Encoder.waves_for(e: Encoder, file: [u8], total: u64) -> Vec<f32> {
+pub fn Encoder.waves_for(e: Encoder, file: [u8], total: u64) -> Vec<f32> {
     let count = total * 2 - 1
     let start = (e.wave_rows - count) / 2
     let waves = Vec.with_capacity<f32>(count * e.width)

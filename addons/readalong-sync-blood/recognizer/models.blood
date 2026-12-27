@@ -46,10 +46,16 @@ pub fn late_of(id: str) -> f64 { if id == ACCURATE { 0.08f64 } else { 0.0f64 } }
 /// What follows `first` in `text`, when it begins with it.
 pub fn after(text: str, first: str) -> Option<str> { if text.starts_with(first) { .Some(text[first.len()..].clone()) } else { .None } }
 
+/// The folder a file lies in, if it has one. Windows writes `\\` where others write `/`.
+pub fn folder_of(path: str) -> Option<str> {
+    let plain = if std.os.windows() { path.replace("\\", "/") } else { path.clone() }
+    try { .Some(std.path.parent(plain)?.clone()) } catch { _ => .None }
+}
+
 /// The folder this program lies in.
 pub fn own_folder() -> str needs { std.sys.Process } {
     let me: Option<str> = try std.sys.Process.self_path()
-    if me is .Some(p) { (std.path.parent(p) ?? "/").clone() } else { "." }
+    if me is .Some(p) { folder_of(p) ?? "/" } else { "." }
 }
 
 priv fn setting(name: str) -> Option<str> needs { std.sys.Env } {
@@ -57,10 +63,13 @@ priv fn setting(name: str) -> Option<str> needs { std.sys.Env } {
     .None
 }
 
+priv fn home_folder() -> str needs { std.sys.Env } { (if std.os.windows() { setting("USERPROFILE") } else { setting("HOME") }) ?? "/" }
+
 /// Where the larger model and the speed measurement are kept, outside the add-on so that an update keeps them.
 pub fn cache_folder() -> str needs { std.sys.Env } {
     if setting("OPERALIBRE_READALONG_MODELS") is .Some(p) { return p }
-    let home = setting("HOME") ?? "/"
+    let home = home_folder()
+    if std.os.windows() { return "${setting("LOCALAPPDATA") ?? "$home/AppData/Local"}/OperaLibre/readalong-models" }
     if std.os.macos() { return "$home/Library/Application Support/OperaLibre/readalong-models" }
     "${setting("XDG_DATA_HOME") ?? "$home/.local/share"}/operalibre/readalong-models"
 }
@@ -86,7 +95,7 @@ pub fn need_model(id: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Proce
 }
 
 pub fn known_model(id: str) fails { Wrong } {
-    if id == ACCURATE_GPU { fail wrong("$id needs a graphics card, and this recognizer runs on the processor only.") }
+    if id == ACCURATE_GPU { fail wrong("$id is for the other add-on. This recognizer runs $ACCURATE on the graphics card.") }
     if files_of(id).len() == 0 { fail wrong("Unknown speech model: $id") }
 }
 
@@ -99,17 +108,15 @@ pub fn ensure_model(id: str) -> (str, bool) needs { Host, std.sys.Env, std.sys.F
 }
 
 /// The file of a Whisper model, given as "tiny" or "base.en": beside the program, in the cache, or where echogarden put it. None
-/// when it is in none of these places.
+/// when it is in none of these places. One of another length is no model: a copy was broken off, or it is a folder.
 pub fn find_whisper(id: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Wrong } {
-    let known = false
-    for k in ["tiny", "tiny.en", "base", "base.en", "small", "small.en"] { if id == k { known = true } }
-    if !known { fail wrong("Unknown Whisper model: $id") }
+    let files = files_of("$WHISPER_ID$id")
+    if files.len() == 0 { fail wrong("Unknown Whisper model: $id") }
     let own = own_folder()
-    let home = setting("HOME") ?? "/"
-    let theirs = if std.os.macos() { "$home/Library/Application Support/echogarden" } else { "$home/.local/share/echogarden" }
+    let home = home_folder()
+    let theirs = if std.os.windows() { "${setting("LOCALAPPDATA") ?? "$home/AppData/Local"}/echogarden" } else if std.os.macos() { "$home/Library/Application Support/echogarden" } else { "$home/.local/share/echogarden" }
     for p in ["$own/models/ggml-$id.bin", "$own/../models/ggml-$id.bin", "${cache_folder()}/ggml-$id.bin", "${cache_folder()}/$WHISPER_ID$id/ggml-$id.bin", "$theirs/packages/whisper.cpp-$id-20240405/ggml-$id.bin"] {
-        let s: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(p))
-        if s is .Some(_) { return .Some(p.clone()) }
+        if size_at(p) == .Some(files[0].1) { return .Some(p.clone()) }
     }
     .None
 }
@@ -138,16 +145,53 @@ pub struct Model { pub encoder: Encoder, pub decoder: Decoder, pub ears: Ears, p
 
 /// Hears several stretches of a sound, each by itself, and gives the words of each. A thread takes a whole stretch: sharing out every step of
 /// one stretch keeps threads waiting for each other. Where there are fewer stretches than threads, those left over help inside them.
-pub fn Model.hear(m: Model, file: [u8], samples: [f32], rate: u64, spans: Vec<Span>, mut kept: Kept) -> Vec<Vec<Word>> needs { Crew, std.tasks.Tasks } {
+///
+/// With a `card` the encoder's share is done there, one stretch after the other. When it stops serving, `card` becomes none, and
+/// the rest is heard here.
+pub fn Model.hear(m: Model, file: [u8], samples: [f32], rate: u64, spans: Vec<Span>, mut card: Option<EncoderCard>, mut kept: Kept) -> Vec<Vec<Word>> needs { Driver, Crew, std.tasks.Tasks } {
     let out = Vec.filled<Vec<Word>>(spans.len(), [])
     if spans.len() == 0 { return out }
+    let done: u64 = 0
+    if card is .Some(c) {
+        done = m.hear_there(file, samples, rate, spans, c, mut out)
+        if done == spans.len() { return out }
+        card = .None
+    }
     let longest: u64 = 0
-    for s in spans { longest = std.num.max(longest, s.to - s.from) }
+    for s in spans[done..] { longest = std.num.max(longest, s.to - s.from) }
     m.encoder.ready_places(file, std.num.max(1u64, encoded_rows(frames_of(longest * 16000 / rate + 1))), mut kept)
     let ready: Kept = kept
-    let each = std.num.max(1u64, Crew.size() / spans.len())
-    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), 1) { i, mut words => provide { Hands(each) } { words[0] = m.words(file, samples[spans[i].from..spans[i].to], rate, ready) } }
+    let each = std.num.max(1u64, Crew.size() / (spans.len() - done))
+    let all = out.view_of_mut()
+    std.tasks.par_for_chunks_mut(mut all[done..], 1) { i, mut words => provide { Hands(each) } { let s = spans[done + i]; words[0] = m.words(file, samples[s.from..s.to], rate, ready) } }
     out
+}
+
+/// The same with the card, and how many stretches were heard before it stopped serving. As many are taken at a time as there are threads, so
+/// that a recording of many hours needs no more memory than it does here.
+priv fn Model.hear_there(m: Model, file: [u8], samples: [f32], rate: u64, spans: Vec<Span>, card: EncoderCard, mut out: Vec<Vec<Word>>) -> u64 needs { Driver, Crew, std.tasks.Tasks } {
+    let own = Kept.none()
+    let done: u64 = 0
+    while done < spans.len() {
+        let count = std.num.min(std.num.max(1u64, Crew.size()), spans.len() - done)
+        let each = std.num.max(1u64, Crew.size() / count)
+        let pictures = Vec.filled<Vec<f32>>(count, [])
+        std.tasks.par_for_chunks_mut(mut pictures.view_of_mut(), 1) { i, mut p => provide { Hands(each) } { let s = spans[done + i]; p[0] = m.ears.hear(to_16000(samples[s.from..s.to], rate).view_of()) } }
+        let rows: Vec<Vec<f32>> = []
+        let served = try {
+            for p in pictures { let frames = p.len() / m.ears.bands; rows.push(if card.fits(frames) { card.run(m.encoder, p.view_of(), frames)? } else { [] }) }
+            true
+        } catch { Gone { .. } => false }
+        if !served { return done }
+        // What was too long or too short for the card is heard here.
+        let all = out.view_of_mut()
+        std.tasks.par_for_chunks_mut(mut all[done..done + count], 1) { i, mut words => provide { Hands(each) } {
+            let s = spans[done + i]
+            words[0] = if rows[i].len() > 0 { words_of(m.decoder.write(rows[i].view_of()), m.pieces, m.hundredths) } else { m.words(file, samples[s.from..s.to], rate, own) }
+        } }
+        done = done + count
+    }
+    done
 }
 
 pub fn Model.words(m: Model, file: [u8], samples: [f32], rate: u64, kept: Kept) -> Vec<Word> needs { Crew, std.tasks.Tasks } {
@@ -168,11 +212,11 @@ pub fn Model.words_all(m: Model, file: [u8], sound: [f32], pieces: Vec<(u64, u64
     out
 }
 
-/// Joins the three files of a model.
-pub fn Model.join(ef: [u8], df: [u8], jf: [u8], tokens: str) -> Model needs { std.tasks.Tasks } fails { Wrong } {
-    let e = read_graph(ef)?
+/// Joins the three files of a model. `fours` says how its weights will be multiplied.
+pub fn Model.join(fours: bool, ef: [u8], df: [u8], jf: [u8], tokens: str) -> Model needs { std.tasks.Tasks } fails { Wrong } {
+    let e = read_graph(ef, fours)?
     let encoder = Encoder.read(e, ef)?
-    let decoder = Decoder.read(read_graph(df)?, df, read_graph(jf)?, jf, encoder.width, e)?
+    let decoder = Decoder.read(read_graph(df, fours)?, df, read_graph(jf, fours)?, jf, encoder.width, e)?
     let pieces = read_pieces(tokens, decoder.pieces)?
     let bands = encoder.bands
     let hundredths = decoder.shorter

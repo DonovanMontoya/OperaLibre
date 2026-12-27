@@ -15,8 +15,9 @@ rec = shutil.copy2(rec, M / 'recognizer')
 env = {'HOME': str(T), 'PATH': '/usr/bin', 'OPERALIBRE_READALONG_MODELS': str(M)}
 def check(what, ok, more=''):
     global bad; bad += not ok; print(('ok   ' if ok else 'FAIL ') + what, more, flush=True)
+APART = []
 def run(*a, limit=100):
-    o = T / 'o.json'; o.unlink(missing_ok=True); t = time.time(); p = subprocess.run([rec, *map(str, a), '--overwrite'], env=env, capture_output=True, text=True, timeout=limit); p.took = time.time() - t; p.out = json.loads(o.read_text()) if o.exists() else None; return p
+    o = T / 'o.json'; o.unlink(missing_ok=True); t = time.time(); p = subprocess.run([*APART, rec, *map(str, a), '--overwrite'], env=env, capture_output=True, text=True, timeout=limit); p.took = time.time() - t; p.out = json.loads(o.read_text()) if o.exists() else None; return p
 hear = lambda s, *more: run('transcribe', s, T / 'o.json', '--engine=whisper', '--whisper.model=tiny', *(more or ['--language=en'])); tell = lambda s: run('detect-speech-language', s, T / 'o.json')
 fine = lambda p: p.returncode in (0, 1) and (p.returncode == 1) == (p.out is None) and (p.returncode == 0 or p.stderr.strip() != '')
 copy = M / 'ggml-tiny.bin'
@@ -31,6 +32,9 @@ if 'sound' in only:
         s = sound('s.wav', s); p, q = tell(s), hear(s); check(f'{what}: an answer', p.returncode == q.returncode == 0 and isinstance(p.out, list) and isinstance(q.out, list), f'{len(p.out or [])} languages, {len(q.out or [])} paragraphs, {q.took:.1f}s')
     s = sound('s.wav', b''.join(struct.pack('<h', int(r.gauss(0, 3000))) for _ in range(16000 * 65))); p, q = tell(s), hear(s); check('65 seconds of noise: an answer in time', p.returncode == q.returncode == 0 and q.took < 60, f'{q.took:.1f}s')
     s = sound('s.wav', b''.join(struct.pack('<h', 20000 if i // 40 % 2 else -20000) for i in range(16000 * 35))); q = hear(s); check('35 seconds of a loud tone', q.returncode == 0 and q.took < 60, f'{q.took:.1f}s')
+    many = lambda q: sum(len(s['timeline']) for g in q.out for s in g['timeline']) if q.out else 0; full = many(hear(short, '--language=en'))
+    for by in (.3, .1, .01):
+        n = many(hear(sound('s.wav', b''.join(struct.pack('<h', round(x * by)) for x, in struct.iter_unpack('<h', speech))), '--language=en')); check(f'speech at {by} of its volume: as many words', full > 20 and abs(n - full) <= full * .1, f'{n} for {full}')
     p = hear(short, '--language=tlh'); check('a language no one knows', p.returncode == 1 and "language identifier 'tlh'" in p.stderr)
     p = hear(short, '--language=de'); check('English heard as German: an answer', p.returncode == 0)
     p = hear(short, '--x'); check('no language given: it is found', p.returncode == 0 and len(p.out) == 1)
@@ -67,7 +71,8 @@ if 'model' in only:
         for v in (0, 1, 0x7fffffff, 0xffffffff): p = changed(at, struct.pack('<I', v), tell); codes[p.returncode] = codes.get(p.returncode, 0) + 1; bad += (not fine(p)); fine(p) or print('     at', at, v, p.returncode, p.stderr[-200:])
     check('every count of the description changed: a refusal', set(codes) == {1} or set(codes) == {0, 1} and codes[0] < 12, str(codes))
     for cut in (0, 3, 40, 60000, words + 1000, parts[3][1] + 5, size // 2, size - 1):
-        os.truncate(copy, cut); p = tell(short); check(f'the first {cut} bytes only: refused', p.returncode == 1 and p.out is None, p.stderr.strip()[:70]); shutil.copyfile(good, copy)
+        # It asks for the whole one then. Here it must not get it.
+        os.truncate(copy, cut); APART[:] = ['unshare', '-Urn']; p = tell(short); APART.clear(); check(f'the first {cut} bytes only: refused', p.returncode == 1 and p.out is None and 'could not be reached' in p.stderr, p.stderr.strip()[:70]); shutil.copyfile(good, copy)
 if 'weights' in only:
     find = lambda s: next(p for p in parts if p[0] == s)
     for name in ('encoder.blocks.1.attn_ln.weight', 'decoder.blocks.2.mlp_ln.bias', 'decoder.token_embedding.weight', 'encoder.conv1.weight', 'decoder.positional_embedding'):

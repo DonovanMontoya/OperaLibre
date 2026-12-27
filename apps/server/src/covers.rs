@@ -197,6 +197,11 @@ fn decode_cover(
     Ok((decoded, orientation))
 }
 
+/// Scans remember what each embedded picture normalizes to. Raise this when
+/// `normalize_cover` starts producing different bytes, or accepting different
+/// pictures, so remembered results are dropped.
+pub(crate) const COVER_NORMALIZER_VERSION: u32 = 1;
+
 pub(crate) fn normalize_cover(bytes: &[u8]) -> Result<Vec<u8>, ApiError> {
     let (decoded, orientation) = decode_cover(bytes)?;
     let (width, height) = (decoded.width(), decoded.height());
@@ -721,6 +726,29 @@ mod tests {
             let decoded = image::load_from_memory(&safe).unwrap();
             assert_eq!((decoded.width(), decoded.height()), (17, 23));
         }
+    }
+
+    /// An encoder or resizer upgrade that changes the output is caught here:
+    /// raise `COVER_NORMALIZER_VERSION` along with these tags.
+    #[test]
+    fn normalized_output_is_pinned_to_the_normalizer_version() {
+        let etag = |width, height| {
+            let mut bytes = io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(width, height, |x, y| {
+                image::Rgb([(x * 7) as u8, (y * 5) as u8, (x ^ y) as u8])
+            }))
+            .write_to(&mut bytes, ImageFormat::Png)
+            .unwrap();
+            bytes_etag(&normalize_cover(bytes.get_ref()).unwrap()).replace('"', "")
+        };
+        assert_eq!(COVER_NORMALIZER_VERSION, 1);
+        assert_eq!(
+            [etag(64, 48), etag(1700, 20)],
+            [
+                "7f51fa6d865f670ac34141dc319eb19ce60e5227",
+                "2d012c0e5d3504347717a55c13626df9afa41fd0"
+            ]
+        );
     }
 
     #[test]
