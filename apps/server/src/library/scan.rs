@@ -1,3 +1,4 @@
+use super::parsed_tracks::ParsedTracks;
 use super::*;
 
 pub(crate) const SCAN_SHRINK_FLOOR: f64 = 0.5;
@@ -115,7 +116,17 @@ pub(crate) async fn rescan_library(state: &AppState) -> anyhow::Result<()> {
     rescan_library_locked(&state.current_library()).await
 }
 
+/// Rescan for an owner who asked: every audio file is read, changed or not.
+pub(crate) async fn reread_library(state: &AppState) -> anyhow::Result<()> {
+    let _rescan_guard = state.rescan_lock.lock().await;
+    scan_library(&state.current_library(), true).await
+}
+
 pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()> {
+    scan_library(state, false).await
+}
+
+async fn scan_library(state: &AppState, read_every_file: bool) -> anyhow::Result<()> {
     let mut identities = match load_library_identities(&state.library_identities_file).await {
         Ok(identities) => identities,
         Err(error) if error.downcast_ref::<NewerIdentityFormat>().is_some() => {
@@ -181,14 +192,20 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
 
     let metadata_root = input_root.clone();
     let covers_dir = state.covers_dir.clone();
+    let parsed_tracks_file = state
+        .library_identities_file
+        .with_file_name("parsed-tracks.cache");
+    let saved_tracks = parsed_tracks_file.clone();
     let (
         track_fingerprints_by_path,
         fingerprint_cache,
         mut metadata_by_path,
         mut covers_by_path,
         mut normalized_covers,
+        parsed_tracks,
     ) = tokio::task::spawn_blocking(move || {
         let mut normalized_covers = NormalizedCovers::load(&covers_dir, book_of_track);
+        let mut parsed_tracks = ParsedTracks::load(&saved_tracks, read_every_file);
         let mut metadata_by_path = HashMap::with_capacity(scanned_files.len());
         let mut pictures = Vec::new();
         let mut budget = MetadataCounter {
@@ -199,9 +216,9 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
             &library_root,
             &scanned_files,
             cached_fingerprints,
-            |path, file| {
-                let mut metadata =
-                    read_track_metadata_file(file, path, Some(&mut normalized_covers));
+            |scanned| {
+                let path = scanned.path;
+                let mut metadata = parsed_tracks.read(scanned, &mut normalized_covers);
                 if let Some(picture) = metadata.cover_art.take() {
                     pictures.push((path.to_path_buf(), picture));
                 }
@@ -231,6 +248,7 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
             metadata_by_path,
             covers_by_path,
             normalized_covers,
+            parsed_tracks,
         ))
     })
     .await??;
@@ -320,7 +338,19 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
     let library_root = state.library_root.clone();
     let companion_root = input_root.clone();
     let sync_dir = state.sync_dir.clone();
-    let previous_sync_probes = state.library.read().await.sync_probes.clone();
+    let (previous_sync_probes, previous_analyses) = {
+        let library = state.library.read().await;
+        (
+            library.sync_probes.clone(),
+            library.companion_analyses.clone(),
+        )
+    };
+    let scan_cache_file = scan_cache_file(state);
+    let (scan_cache, previous_sync_probes, previous_analyses) =
+        tokio::task::spawn_blocking(move || {
+            ScanCache::load(scan_cache_file, previous_sync_probes, previous_analyses)
+        })
+        .await?;
     let (
         metadata_overrides,
         mut books,
@@ -330,13 +360,14 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
         sync_probes,
         extracted_covers,
         pending_companions,
+        mut normalized_covers,
     ) = tokio::task::spawn_blocking(move || {
         let mut listings = DirectoryFiles::default();
         let sync_root = ScanRoot::new(&sync_dir).ok();
         let mut track_paths = HashMap::new();
         let mut book_paths = HashMap::new();
         let mut sync_paths = HashMap::new();
-        let mut sync_probes = SyncProbeCache::new();
+        let mut sync_candidates: Vec<(String, Option<PathBuf>)> = Vec::new();
         let mut extracted_covers: Vec<(String, ScannedCover)> = Vec::new();
         let mut books = Vec::new();
         let mut pending_companions: Vec<(usize, Vec<PathBuf>)> = Vec::new();
@@ -428,20 +459,10 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
                 }
             }
             let book_chapters = build_book_chapters(&tracks);
-            let sync_file = find_sync_file_in(
-                &input_root,
-                &book_id,
-                &group_key,
-                &grouped_files,
-                &title,
-                sync_root.as_ref().map(|root| (root, sync_dir.as_path())),
-                &mut listings,
-                &previous_sync_probes,
-                &mut sync_probes,
-            );
-            if let Some(sync_file) = sync_file.as_ref() {
-                sync_paths.insert(book_id.clone(), sync_file.path.clone());
-            }
+            sync_candidates.push((
+                book_id.clone(),
+                find_sync_sidecar(&group_key, &grouped_files, &title, &mut listings),
+            ));
 
             let mut book = Book {
                 id: book_id.clone(),
@@ -466,7 +487,7 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
                 ),
                 reading_file: None,
                 companions: Vec::new(),
-                sync_file: sync_file.map(|sync_file| sync_file.file),
+                sync_file: None,
                 chapters: book_chapters,
                 metadata: metadata_summary,
                 tracks,
@@ -486,6 +507,7 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
                 &grouped_files,
                 &book.title,
                 embedded_cover.as_ref(),
+                &mut normalized_covers,
                 &mut listings,
             );
             if let Some(name) = metadata_overrides
@@ -521,6 +543,26 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
             pending_companions.push((books.len(), companion_candidates));
             books.push(book);
         }
+        // Reading a map means hashing all of it. That streams, so a map on
+        // every worker costs no memory to speak of.
+        let sync = sync_root.as_ref().map(|root| (root, sync_dir.as_path()));
+        let sync_files = parallel_map_slice(&sync_candidates, |(book_id, sidecar)| {
+            resolve_sync_file(
+                &input_root,
+                book_id,
+                sidecar.as_deref(),
+                sync,
+                &previous_sync_probes,
+            )
+        });
+        let mut sync_probes = SyncProbeCache::new();
+        for (book, (sync_file, probes)) in books.iter_mut().zip(sync_files) {
+            sync_probes.extend(probes);
+            if let Some(sync_file) = sync_file {
+                sync_paths.insert(book.id.clone(), sync_file.path);
+                book.sync_file = Some(sync_file.file);
+            }
+        }
         (
             metadata_overrides,
             books,
@@ -530,11 +572,11 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
             sync_probes,
             extracted_covers,
             pending_companions,
+            normalized_covers,
         )
     })
     .await?;
 
-    let previous_analyses = state.library.read().await.companion_analyses.clone();
     let candidate_paths = pending_companions
         .iter()
         .flat_map(|(_, paths)| paths.iter().cloned())
@@ -639,6 +681,7 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
         .await
         .map_err(|error| anyhow::anyhow!("cover extraction failed: {error}"))??;
 
+    let scan_cache = scan_cache.contents(&sync_probes, &companion_analyses);
     {
         let mut library = state.library.write().await;
         let current_overrides = state.metadata_overrides.read().await;
@@ -670,6 +713,13 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
     }
     remove_stale_covers(&stale_covers);
     normalized_covers.save(&state.covers_dir).await;
+    scan_cache.save().await;
+    tracing::debug!(
+        reused = parsed_tracks.reused,
+        parsed = parsed_tracks.parsed,
+        "read audio tags"
+    );
+    parsed_tracks.save(&parsed_tracks_file).await;
     sync_report::schedule_backfill(state);
     schedule_analysis(state);
     crate::covers::schedule_thumb_warming(state);
@@ -847,36 +897,19 @@ pub(crate) fn is_plain_file_token(id: &str) -> bool {
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct ProbedSyncMap {
     pub(crate) outdated: bool,
     pub(crate) identity: sync_report::MapIdentity,
 }
 
-// Include inode and change time where available, so an atomic replacement
-// with preserved modification time and size still invalidates both caches.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct SyncFileVersion {
-    size: u64,
-    modified: std::time::SystemTime,
-    revision: Option<u64>,
-}
-
-impl SyncFileVersion {
-    pub(crate) fn from_metadata(metadata: &std::fs::Metadata) -> Option<Self> {
-        Some(Self {
-            size: metadata.len(),
-            modified: metadata.modified().ok()?,
-            revision: crate::packet_audio::file_revision(metadata),
-        })
-    }
-}
-
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct CachedSyncProbe {
-    version: SyncFileVersion,
-    generated: bool,
-    probe: ProbedSyncMap,
+    pub(super) version: FileVersion,
+    /// Just before the map was opened to read it.
+    pub(super) read_at: std::time::SystemTime,
+    pub(super) generated: bool,
+    pub(super) probe: ProbedSyncMap,
 }
 
 pub(crate) type SyncProbeCache = HashMap<PathBuf, CachedSyncProbe>;
@@ -955,22 +988,16 @@ pub(crate) fn find_sync_file(
     listings: &mut DirectoryFiles,
 ) -> Option<DiscoveredSyncFile> {
     let root = ScanRoot::new(grouped_files.first()?.parent()?).ok()?;
-    let previous = SyncProbeCache::new();
-    let mut next = SyncProbeCache::new();
-    find_sync_file_in(
+    let sidecar = find_sync_sidecar(group_key, grouped_files, book_title, listings);
+    let sync_root = ScanRoot::new(sync_dir).ok();
+    resolve_sync_file(
         &root,
         book_id,
-        group_key,
-        grouped_files,
-        book_title,
-        ScanRoot::new(sync_dir)
-            .ok()
-            .as_ref()
-            .map(|root| (root, sync_dir)),
-        listings,
-        &previous,
-        &mut next,
+        sidecar.as_deref(),
+        sync_root.as_ref().map(|root| (root, sync_dir)),
+        &SyncProbeCache::new(),
     )
+    .0
 }
 
 fn probe_sync_map_cached(
@@ -978,45 +1005,39 @@ fn probe_sync_map_cached(
     path: &FsPath,
     generated: bool,
     previous: &SyncProbeCache,
-    next: &mut SyncProbeCache,
+    met: &mut Vec<(PathBuf, CachedSyncProbe)>,
 ) -> Option<ProbedSyncMap> {
+    let now = std::time::SystemTime::now();
     let (file, metadata) = root.open(path).ok()?;
-    let Some(version) = SyncFileVersion::from_metadata(&metadata) else {
+    let Some(version) = FileVersion::from_metadata(&metadata) else {
         return probe_sync_map_file(file, generated);
     };
-    let probe = match previous.get(path) {
+    let (probe, read_at) = match previous.get(path) {
         Some(cached) if cached.version == version && cached.generated == generated => {
-            cached.probe.clone()
+            (cached.probe.clone(), cached.read_at)
         }
-        _ => probe_sync_map_file(file, generated)?,
+        _ => (probe_sync_map_file(file, generated)?, now),
     };
-    next.insert(
+    met.push((
         path.to_path_buf(),
         CachedSyncProbe {
             version,
+            read_at,
             generated,
             probe: probe.clone(),
         },
-    );
+    ));
     Some(probe)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "scan helper receives per-scan roots, caches, and book descriptors"
-)]
-pub(super) fn find_sync_file_in(
-    root: &ScanRoot,
-    book_id: &str,
+/// The sync map lying beside a book, if there is one.
+fn find_sync_sidecar(
     group_key: &FsPath,
     grouped_files: &[PathBuf],
     book_title: &str,
-    sync: Option<(&ScanRoot, &FsPath)>,
     listings: &mut DirectoryFiles,
-    previous_probes: &SyncProbeCache,
-    next_probes: &mut SyncProbeCache,
-) -> Option<DiscoveredSyncFile> {
-    let sidecar = find_companion_file(
+) -> Option<PathBuf> {
+    find_companion_file(
         group_key,
         grouped_files,
         book_title,
@@ -1032,10 +1053,34 @@ pub(super) fn find_sync_file_in(
                 .and_then(|name| name.to_str())
                 .map(|name| name[..name.len() - SYNC_SIDECAR_SUFFIX.len()].to_string())
         },
-    );
+    )
+}
+
+/// Chooses between a book's sidecar and its generated map. Also returns what
+/// it learned about each map it met, for the next scan.
+fn resolve_sync_file(
+    root: &ScanRoot,
+    book_id: &str,
+    sidecar: Option<&FsPath>,
+    sync: Option<(&ScanRoot, &FsPath)>,
+    previous_probes: &SyncProbeCache,
+) -> (Option<DiscoveredSyncFile>, Vec<(PathBuf, CachedSyncProbe)>) {
+    let mut met = Vec::new();
+    let found = choose_sync_file(root, book_id, sidecar, sync, previous_probes, &mut met);
+    (found, met)
+}
+
+fn choose_sync_file(
+    root: &ScanRoot,
+    book_id: &str,
+    sidecar: Option<&FsPath>,
+    sync: Option<(&ScanRoot, &FsPath)>,
+    previous_probes: &SyncProbeCache,
+    met: &mut Vec<(PathBuf, CachedSyncProbe)>,
+) -> Option<DiscoveredSyncFile> {
     let sidecar = sidecar.and_then(|path| {
-        probe_sync_map_cached(root, &path, false, previous_probes, next_probes)
-            .map(|probe| (path, probe))
+        probe_sync_map_cached(root, path, false, previous_probes, met)
+            .map(|probe| (path.to_path_buf(), probe))
     });
     let generated = sync.and_then(|(root, dir)| {
         if !is_plain_file_token(book_id)
@@ -1044,8 +1089,7 @@ pub(super) fn find_sync_file_in(
             return None;
         }
         let path = dir.join(format!("{book_id}{SYNC_SIDECAR_SUFFIX}"));
-        probe_sync_map_cached(root, &path, true, previous_probes, next_probes)
-            .map(|probe| (path, probe))
+        probe_sync_map_cached(root, &path, true, previous_probes, met).map(|probe| (path, probe))
     });
     let (path, probe, source) = match (sidecar, generated) {
         (Some((_, sidecar)), Some((path, generated)))

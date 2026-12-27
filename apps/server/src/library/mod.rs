@@ -10,7 +10,9 @@ mod cover_encoder;
 mod cue;
 mod identity;
 mod metadata;
+mod parsed_tracks;
 mod scan;
+mod scan_cache;
 #[cfg(test)]
 mod tests;
 
@@ -19,7 +21,10 @@ pub(crate) use cover_cache::*;
 pub(crate) use cue::{MAX_CUE_BYTES, is_cue_sheet, prepare_uploaded_cues};
 pub(crate) use identity::*;
 pub(crate) use metadata::*;
+#[cfg(all(test, unix))]
+pub(crate) use parsed_tracks::plant_parsed_tracks;
 pub(crate) use scan::*;
+pub(crate) use scan_cache::*;
 
 pub(crate) const AUDIO_EXTENSIONS: &[&str] = &[
     "aac", "aiff", "flac", "m4a", "m4b", "mp3", "mp4", "ogg", "opus", "wav",
@@ -354,7 +359,7 @@ pub(crate) struct Chapter {
     pub(crate) source: String,
 }
 
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MetadataSummary {
     pub(crate) album: Option<String>,
@@ -369,7 +374,7 @@ pub(crate) struct MetadataSummary {
     pub(crate) raw_fields: Vec<MetadataField>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MetadataField {
     pub(crate) key: String,
@@ -401,7 +406,7 @@ pub(crate) struct BookMetadataUpdate {
     pub(crate) asin: Option<String>,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, Serialize, Deserialize)]
 pub(crate) struct TrackMetadata {
     pub(crate) title: Option<String>,
     pub(crate) author: Option<String>,
@@ -412,10 +417,13 @@ pub(crate) struct TrackMetadata {
     /// The embedded picture, as named by `NormalizedCovers::queue`.
     #[serde(skip)]
     pub(crate) cover_art: Option<String>,
+    /// The whole file was read, so parsing it again would find the same.
+    #[serde(skip)]
+    pub(crate) complete: bool,
     pub(crate) summary: MetadataSummary,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, Serialize, Deserialize)]
 pub(crate) struct ParsedChapter {
     pub(crate) title: String,
     pub(crate) start_seconds: f64,

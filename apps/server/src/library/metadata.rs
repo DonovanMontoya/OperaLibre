@@ -54,6 +54,7 @@ pub(super) fn read_track_metadata_file(
         .or_else(|| tag.and_then(|tag| tag.artist().map(clean_tag_text)));
 
     TrackMetadata {
+        complete: !input.read_failed(),
         title: tag
             .and_then(|tag| tag.title().map(clean_tag_text))
             .or_else(|| summary.album.clone()),

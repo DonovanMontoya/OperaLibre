@@ -197,7 +197,7 @@ impl Workers {
     }
 }
 
-fn encode(
+pub(super) fn encode(
     data: &[u8],
     staged: Option<PathBuf>,
     stored_lengths: &HashSet<u64>,
