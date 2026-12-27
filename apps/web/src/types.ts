@@ -87,6 +87,9 @@ export type Book = {
   audioAnalysis?: AudioAnalysis;
 };
 
+/** A book without its reader's progress. */
+export type BookInfo = Omit<Book, "progress">;
+
 export type VolumeGainSource = "default" | "manual" | "auto";
 
 export type AudioFlag = "quiet" | "inconsistent" | "lopsided";

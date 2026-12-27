@@ -1,0 +1,195 @@
+/// The English encoder on a graphics card: the same steps as in `encoder.blood`, with all that lies between them kept on the card. The
+/// weights lie there as the bytes they are in the file. What goes from step to step is not made into bytes, as it is on the processor to
+/// be fast, but kept as 16-bit floats, so the card is a little nearer to the model as it was trained.
+namespace recognizer
+
+/// A step that multiplies by 8-bit weights and adds an offset. `how` says how the weights lie.
+@derive(Copy)
+priv struct CardStep { by: i32, offsets: i32, inputs: u64, outputs: u64, how: u32, scale: f32, zero: f32 }
+
+priv struct CardLayer {
+    norm1: CardEven, wide1: CardStep, narrow1: CardStep
+    /// The question is made twice, with what every place likes to hear added, and with how far away it likes to look.
+    norm_att: CardEven, asks_what: CardStep, asks_where: CardStep, key: CardStep, value: CardStep, places: i32, join: CardStep
+    norm_conv: CardEven, gate: CardStep, near: i32, span: u64, after: CardStep
+    norm2: CardEven, wide2: CardStep, narrow2: CardStep
+    norm_out: CardEven
+}
+
+pub struct EncoderCard {
+    first: i32, deep1: i32, cross1: CardStep, deep2: i32, cross2: CardStep, out: CardStep, depth: u64
+    layers: Vec<CardLayer>
+    /// The picture of the sound, and what the convolutions make of it.
+    picture: i32, large: i32, small: i32, other: i32
+    /// What the layers pass on, and what each step makes of it.
+    x: i32, even: i32, what: i32, where_: i32, key: i32, value: i32, inner: i32, weights: i32, far: i32, shares: i32
+    answer: i32
+    /// Rows of the longest sound the places were made for.
+    most: u64
+}
+
+/// Rows of the longest sound the card has room for, almost 36 seconds.
+priv const MOST_HEARD: u64 = 448
+priv fn blocks(n: u64) -> u64 { (n + 31) / 32 * 32 }
+
+priv fn CardStep.go(s: CardStep, from: i32, out: Lie, rows: u64, how: u32, apart: bool) needs { Driver } fails { Gone } {
+    let b = rows_of(s.by, if s.how & TURNED != 0u32 { s.outputs } else { s.inputs })
+    multiply_there(rows_of(from, s.inputs), b, s.offsets, out, rows, s.inputs, s.outputs, 1, s.how | how, s.scale, s.zero, apart)?
+}
+
+/// `part`: how much of the answer is wanted.
+priv fn step_there(file: [u8], l: Linear, part: f32) -> CardStep needs { Driver } fails { Gone } {
+    let r = room(l.w.rows * l.w.cols)?
+    let _ = done(Driver.put_bytes(1u32, r, 0, file[l.w.at..l.w.at + l.w.rows * l.w.cols]))?
+    let offsets = Vec.with_capacity<f32>(l.bias.len())
+    for b in l.bias { offsets.push(b * part) }
+    CardStep { by: r, offsets: floats_there(offsets.view_of())?, inputs: l.w.rows, outputs: l.w.cols, how: BYTES | SHIFTED | (if l.w.turned { 0u32 } else { TURNED }), scale: l.w.scale * part, zero: l.w.zero.to_f32() }
+}
+priv fn norm_there(n: Norm) -> CardEven needs { Driver } fails { Gone } { CardEven { gain: floats_there(n.gain.view_of())?, offsets: floats_there(n.offset.view_of())? } }
+
+/// The weights of a convolution within channels, place by place, with the offsets behind them.
+priv fn taps_there(file: [u8], l: Linear) -> i32 needs { Driver } fails { Gone } {
+    let out = Vec.with_capacity<f32>((l.w.rows + 1) * l.w.cols)
+    for t in taps_of(file, l) { out.push(t.to_f32() * l.w.scale) }
+    for b in l.bias { out.push(b) }
+    floats_there(out.view_of())?
+}
+
+/// The last step before the layers reads the short picture channel by channel, and the card has it place by place: here its weights are
+/// put in that order instead.
+priv fn out_there(file: [u8], l: Linear, depth: u64) -> CardStep needs { Driver } fails { Gone } {
+    let bands = l.w.rows / depth
+    let bytes = Vec.with_capacity<u8>(l.w.rows * l.w.cols)
+    for f in 0..bands { for c in 0..depth {
+        let i = c * bands + f
+        for j in 0..l.w.cols { bytes.push(file[l.w.at + (if l.w.turned { j * l.w.rows + i } else { i * l.w.cols + j })]) }
+    } }
+    let r = room(bytes.len())?
+    let _ = done(Driver.put_bytes(1u32, r, 0, bytes.view_of()))?
+    CardStep { by: r, offsets: floats_there(l.bias.view_of())?, inputs: l.w.rows, outputs: l.w.cols, how: BYTES | SHIFTED | TURNED, scale: l.w.scale, zero: l.w.zero.to_f32() }
+}
+
+/// A number of at most 1 as a 16-bit float.
+@overflow(wrap)
+priv fn half_of(x: f32) -> u32 {
+    let bits = std.f32.to_bits(x)
+    let size = bits & 0x7fff_ffffu32
+    let sign = bits >> 16 & 0x8000u32
+    // Below 2^-14 the steps no longer grow finer.
+    if size < 0x3880_0000u32 { return sign | (std.f32.from_bits(size) * 16777216.0f32).round().to_u32() }
+    sign | (((size + 0xfffu32 + (size >> 13 & 1u32)) >> 13) - 0x1_c000u32)
+}
+
+/// Brings the encoder to the card that is open.
+pub fn Encoder.to_card(e: Encoder, file: [u8]) -> EncoderCard needs { Driver } fails { Gone } {
+    let (width, depth, rows) = (e.width, e.first.w.cols, MOST_HEARD)
+    let halves = rows * width * 2
+    let inner = std.num.max(e.layers[0].wide1.w.cols, width * 2)
+    let count = std.num.min(rows, (e.wave_rows + 1) / 2) * 2 - 1
+    // The waves for the distances between rows. What each layer makes of them is the same for every sound.
+    let bytes = Vec.with_capacity<u8>(count * width * 2)
+    for v in e.waves_for(file, (count + 1) / 2) { let h = half_of(v); bytes.push((h & 255u32).to_u8()); bytes.push((h >> 8).to_u8()) }
+    let waves = room(bytes.len())?
+    let _ = done(Driver.put_bytes(1u32, waves, 0, bytes.view_of()))?
+    let layers: Vec<CardLayer> = []
+    for l in e.layers {
+        let query = step_there(file, l.query, 1.0f32)?
+        let (what, where_) = (l.query.bias.clone(), l.query.bias.clone())
+        for i in 0..width { what[i] = what[i] + l.bias_u[i]; where_[i] = where_[i] + l.bias_v[i] }
+        let asks_what = query
+        let asks_where = query
+        asks_what.offsets = floats_there(what.view_of())?
+        asks_where.offsets = floats_there(where_.view_of())?
+        let places = room(count * width * 2)?
+        step_there(file, l.place, 1.0f32)?.go(waves, rows_of(places, width), count, 0u32, false)?
+        layers.push(CardLayer {
+            norm1: norm_there(l.norm1)?, wide1: step_there(file, l.wide1, 1.0f32)?, narrow1: step_there(file, l.narrow1, 0.5f32)?
+            norm_att: norm_there(l.norm_att)?, asks_what, asks_where, key: step_there(file, l.key, 1.0f32)?, value: step_there(file, l.value, 1.0f32)?, places, join: step_there(file, l.join, 1.0f32)?
+            norm_conv: norm_there(l.norm_conv)?, gate: step_there(file, l.gate, 1.0f32)?, near: taps_there(file, l.near)?, span: l.near.w.rows, after: step_there(file, l.after, 1.0f32)?
+            norm2: norm_there(l.norm2)?, wide2: step_there(file, l.wide2, 1.0f32)?, narrow2: step_there(file, l.narrow2, 0.5f32)?
+            norm_out: norm_there(l.norm_out)?
+        })
+    }
+    let small = rows * 2 * half(half(e.bands)) * depth * 2
+    let c = EncoderCard {
+        first: taps_there(file, e.first)?, deep1: taps_there(file, e.deep1)?, cross1: step_there(file, e.cross1, 1.0f32)?, deep2: taps_there(file, e.deep2)?, cross2: step_there(file, e.cross2, 1.0f32)?
+        out: out_there(file, e.out, depth)?, depth, layers: move layers
+        picture: room(rows * 8 * e.bands * 4)?, large: room(rows * 4 * half(e.bands) * depth * 2)?, small: room(small)?, other: room(small)?
+        x: room(halves * 2)?, even: room(halves)?, what: room(halves)?, where_: room(halves)?, key: room(halves)?, value: room(halves)?, inner: room(rows * inner * 2)?
+        weights: room(e.heads * rows * rows * 4)?, far: room(e.heads * rows * rows * 2 * 4)?, shares: room(e.heads * rows * rows * 2)?
+        answer: room_here(halves * 2)?, most: (count + 1) / 2
+    }
+    finish()?
+    c
+}
+
+/// Whether the card has room for a picture of so many rows.
+pub fn EncoderCard.fits(c: EncoderCard, frames: u64) -> bool { let rows = encoded_rows(frames); rows > 0 && rows <= c.most }
+
+/// What `Encoder.run` makes of a picture, for one that `fits`.
+pub fn EncoderCard.run(c: EncoderCard, e: Encoder, picture: [f32], frames: u64) -> Vec<f32> needs { Driver } fails { Gone } {
+    let (width, depth, total) = (e.width, c.depth, encoded_rows(frames))
+    let _ = done(Driver.put(4u32, c.picture, 0, picture))?
+    let (t, f) = (half(frames), half(e.bands))
+    c.shrink(c.picture, c.first, c.large, frames, e.bands, WIDE | CUT)?
+    c.shrink(c.large, c.deep1, c.small, t, f, 0u32)?
+    t = half(t)
+    f = half(f)
+    c.cross1.go(c.small, rows_of(c.other, depth), t * f, CUT, false)?
+    c.shrink(c.other, c.deep2, c.small, t, f, 0u32)?
+    c.cross2.go(c.small, rows_of(c.other, depth), total * half(f), CUT, false)?
+    c.out.go(c.other, rows_of(c.x, width), total, WIDE, false)?
+    finish()?
+    for l in c.layers {
+        c.bend_rows(l.norm1, l.wide1, l.narrow1, width, total)?
+        c.look(l, width, e.heads, total)?
+        l.norm_conv.go(c.x, c.even, width, total)?
+        l.gate.go(c.even, rows_of(c.inner, width * 2), total, 0u32, false)?
+        let _ = done(Driver.run(AROUND, 0i32, [c.inner, l.near, c.inner, c.even], [total.to_u32(), width.to_u32(), l.span.to_u32()], ((width + 255) / 256).to_u32(), total.to_u32(), 1u32))?
+        l.after.go(c.even, rows_of(c.x, width), total, ADDED, false)?
+        c.bend_rows(l.norm2, l.wide2, l.narrow2, width, total)?
+        l.norm_out.go(c.x, c.x, width, total)?
+        // Windows stops a card that is busy with one thing for two seconds.
+        finish()?
+    }
+    copy(c.x, 0, c.answer, 0, total * width * 4)?
+    finish()?
+    let out = Vec.filled<f32>(total * width, 0.0f32)
+    let _ = done(Driver.get(4u32, c.answer, 0, mut out.view_of_mut()))?
+    out
+}
+
+/// A convolution that halves a picture of `times` by `bands` places both ways.
+priv fn EncoderCard.shrink(c: EncoderCard, from: i32, taps: i32, to: i32, times: u64, bands: u64, how: u32) needs { Driver } fails { Gone } {
+    let _ = done(Driver.run(SHRINK, 0i32, [from, from, taps, to], [times.to_u32(), bands.to_u32(), c.depth.to_u32(), how], ((c.depth + 255) / 256).to_u32(), half(bands).to_u32(), half(times).to_u32()))?
+}
+
+/// The step where a row bends itself, half of it added.
+priv fn EncoderCard.bend_rows(c: EncoderCard, norm: CardEven, wide: CardStep, narrow: CardStep, width: u64, rows: u64) needs { Driver } fails { Gone } {
+    norm.go(c.x, c.even, width, rows)?
+    wide.go(c.even, rows_of(c.inner, wide.outputs), rows, SMOOTH, false)?
+    narrow.go(c.inner, rows_of(c.x, width), rows, ADDED, false)?
+}
+
+/// Rows of `width` numbers, of which each head has its `size`.
+priv fn heads_of(room: i32, width: u64, size: u64) -> Lie { Lie { room, at: 0, stride: width, head: size } }
+
+/// Attention: every row looks at every other one, by what is there and by how far away it is.
+priv fn EncoderCard.look(c: EncoderCard, l: CardLayer, width: u64, heads: u64, total: u64) needs { Driver } fails { Gone } {
+    let size = width / heads
+    let count = total * 2 - 1
+    let (wide, far) = (blocks(total), blocks(count))
+    let by = 1.0f32 / size.to_f32().sqrt()
+    l.norm_att.go(c.x, c.even, width, total)?
+    l.asks_what.go(c.even, rows_of(c.what, width), total, 0u32, false)?
+    l.asks_where.go(c.even, rows_of(c.where_, width), total, 0u32, true)?
+    l.key.go(c.even, rows_of(c.key, width), total, 0u32, true)?
+    l.value.go(c.even, rows_of(c.value, width), total, 0u32, true)?
+    multiply_there(heads_of(c.what, width, size), heads_of(c.key, width, size), -1i32, Lie { room: c.weights, at: 0, stride: wide, head: total * wide }, total, size, total, heads, WIDE, by, 0.0f32, false)?
+    // The places begin with the farthest ahead of the longest sound, and this one needs those in the middle.
+    let places = Lie { room: l.places, at: (c.most - total) * width, stride: width, head: size }
+    multiply_there(heads_of(c.where_, width, size), places, -1i32, Lie { room: c.far, at: 0, stride: far, head: total * far }, total, size, count, heads, WIDE, by, 0.0f32, true)?
+    let _ = done(Driver.run(SHARES, 0i32, [c.weights, c.far, c.weights, c.shares], [total.to_u32(), wide.to_u32(), far.to_u32()], total.to_u32(), heads.to_u32(), 1u32))?
+    multiply_there(Lie { room: c.shares, at: 0, stride: wide, head: total * wide }, heads_of(c.value, width, size), -1i32, heads_of(c.what, width, size), total, total, size, heads, TURNED, 1.0f32, 0.0f32, false)?
+    l.join.go(c.what, rows_of(c.x, width), total, ADDED, false)?
+}
