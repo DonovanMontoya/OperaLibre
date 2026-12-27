@@ -317,6 +317,23 @@ for (const stream of ['stored file', 'fragmented stream'] as const) {
   }
 }
 
+test('Play starts the track over while a slow move to its very end is still on its way', async ({ page, server }) => {
+  const book = await openLongBook(page, server, 600);
+  await start(page);
+  await expect.poll(() => position(page)).toBeGreaterThan(601);
+  await pause(page);
+  let arrive = () => {};
+  const arrived = new Promise<void>(resolve => { arrive = resolve; });
+  await page.route(/[?&]fragmented=1/, async route => { await arrived; await route.continue(); });
+  await page.locator('audio').evaluate((audio: HTMLAudioElement) => { audio.currentTime = audio.duration; });
+  expect(await page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.seeking)).toBe(true);
+  await start(page);
+  arrive();
+  await expect.poll(async () => await playing(page) && await position(page) > 0.5).toBe(true);
+  expect(await position(page)).toBeLessThan(15);
+  expect(await source(page)).toContain(book.tracks[0].id);
+});
+
 test('a book with raised volume only ever plays the stored file', async ({ page, server }) => {
   const streams: string[] = [];
   page.on('request', request => { if (request.url().includes('/stream')) streams.push(request.url()); });

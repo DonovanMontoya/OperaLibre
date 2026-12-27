@@ -71,10 +71,11 @@ export function lostListeningPlace(audio: MediaClock): ListeningPlace | null {
 /**
  * Play on a track that stands at its very end starts it over. An element does
  * that by itself, except that Chromium does not count a paused fragmented track
- * moved there as ended, and would finish it instead.
+ * moved there as ended, and would finish it instead. Over a slow connection the
+ * move can still be on its way when Play is pressed; it counts all the same.
  */
 export function playStartsOver(audio: MediaClock): boolean {
-  return isFragmentedStream(audio.src) && audio.paused && !audio.seeking && audio.currentTime >= audio.duration;
+  return isFragmentedStream(audio.src) && audio.paused && audio.currentTime >= audio.duration;
 }
 
 /** The position to show and save: the clock, unless it has lost the listener's place. */

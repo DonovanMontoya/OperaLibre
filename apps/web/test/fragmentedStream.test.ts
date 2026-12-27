@@ -99,6 +99,6 @@ test("Play starts over only from a paused fragmented track at its very end", () 
   assert.equal(playStartsOver(element(2400)), true);
   assert.equal(playStartsOver(element(2399.9)), false);
   assert.equal(playStartsOver(element(2400, { paused: false })), false);
-  assert.equal(playStartsOver(element(2400, { seeking: true })), false, "a seek still in flight finishes the track, as the stored file does");
+  assert.equal(playStartsOver(element(2400, { seeking: true })), true, "a move to the end still on its way");
   assert.equal(playStartsOver(element(2400, { src: "http://host/stream" })), false);
 });
