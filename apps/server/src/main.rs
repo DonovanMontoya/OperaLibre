@@ -76,6 +76,7 @@ mod allocator;
 mod app;
 mod auth;
 mod backup;
+mod book_zip;
 mod catalogue;
 mod chapter_notes;
 mod clips;
