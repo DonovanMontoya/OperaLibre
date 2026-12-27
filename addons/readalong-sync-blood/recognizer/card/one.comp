@@ -1,0 +1,20 @@
+// The same product for a few rows. There is little to do for each output then, so 32 parts share the inputs of four: a card
+// is fast when it has many small things to do at once, and slow when a few things wait for its memory again and again.
+layout(local_size_x = 64) in;
+shared vec4 parts[64];
+
+void main() {
+    uint me = gl_LocalInvocationIndex, share = me % 32u, j = (gl_WorkGroupID.x * 2u + me / 32u) * 4u, row = gl_WorkGroupID.y, head = gl_WorkGroupID.z;
+    uint from_a = (a_at + head * a_head + row * a_step) / 4u, from_b = b_at + head * b_head + j * b_step;
+    vec4 sum = vec4(0.0);
+    if (j < outputs) for (uint k = share; k < inputs / 4u; k += 32u) {
+        vec4 x = opened(a[from_a + k]);
+        uint at = from_b + k * 4u;
+        sum += vec4(dot(x, weights(at)), dot(x, weights(at + b_step)), dot(x, weights(at + 2u * b_step)), dot(x, weights(at + 3u * b_step)));
+    }
+    parts[me] = sum;
+    barrier();
+    if (share != 0u) return;
+    for (uint i = 1u; i < 32u; i++) sum += parts[me + i];
+    put(row, j, head, sum);
+}

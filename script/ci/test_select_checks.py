@@ -55,6 +55,38 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(select(['apps/web/src/usePlaybackRestore.ts']), {'web', 'web_lifecycle', 'playback', 'android', 'formal'})
         self.assertNotIn('formal', select(['apps/server/src/http.rs']))
 
+    def test_gift_contract_inputs_run_the_server_job(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / '.github/workflows/ci.yml').read_text(encoding='utf-8')
+        server = workflow.split('\n  server:\n')[1].split('\n  server-windows:\n')[0]
+        pending = [root / path for path in re.findall(r'apps/web/test/\S+\.test\.ts', server)]
+        self.assertTrue(pending)
+        archive = (root / 'script/test_gift_server_archive.mjs').read_text(encoding='utf-8')
+        native = re.findall(r'apps/web/android/[\w/.-]+\.java', archive)
+        self.assertTrue(native)
+        # Follow runtime imports so a new shared dependency cannot be missed.
+        inputs = set(native) | {'apps/web/test/giftLocalReader.browser.mjs',
+                                'apps/web/test/gift-local-reader.tsx'}
+        while pending:
+            source = pending.pop().resolve()
+            path = source.relative_to(root).as_posix()
+            if path in inputs:
+                continue
+            inputs.add(path)
+            for name in re.findall(r'^(?:import|export)\s+(?!type\b)(?:[^;"\']*?\sfrom\s+)?["\'](\.{1,2}/[^"\']+)["\']',
+                                   source.read_text(encoding='utf-8'), re.MULTILINE):
+                target = source.parent / name
+                pending.append(target if target.suffix else target.with_suffix('.ts'))
+        self.assertIn('apps/web/src/giftSelectionModel.ts', inputs)
+        for path in inputs:
+            with self.subTest(path=path):
+                self.assertIn('server', select([path]))
+        self.assertEqual(select(['apps/web/src/giftSelectionModel.ts']),
+                         {'server', 'web', 'web_lifecycle', 'playback', 'android'})
+        for path in ['apps/web/src/App.tsx', 'apps/web/android/build.gradle']:
+            with self.subTest(path=path):
+                self.assertNotIn('server', select([path]))
+
     def test_changelog_does_not_hide_code_changes(self):
         self.assertEqual(select(['CHANGELOG.md', 'apps/web/src/App.tsx']), {'web', 'web_lifecycle', 'playback', 'android'})
 
