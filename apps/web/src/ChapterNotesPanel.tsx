@@ -62,22 +62,51 @@ function BookNotes({ book }: { book: Book }) {
 
   const running = notes?.generation?.state === "running";
   useEffect(() => {
-    if (!running) return;
-    if (busy) return;
-    let cancelled = false;
-    let timer: number;
-    async function poll() {
+    if (!running || busy) return;
+    let timer: number | undefined;
+    let polling = new AbortController();
+    // Keep the deadline across short tab switches. Zero means the panel
+    // opened hidden or an in-flight check needs replacing on return.
+    let nextPollAt = 0;
+    function schedule(delay = GENERATION_POLL_MS) {
+      const { signal } = polling;
+      nextPollAt = Date.now() + delay;
+      timer = window.setTimeout(() => poll(signal), delay);
+    }
+    function pause() {
+      window.clearTimeout(timer);
+      polling.abort();
+    }
+    async function poll(signal: AbortSignal) {
+      if (signal.aborted || document.hidden) return;
+      nextPollAt = 0;
       try {
-        const next = await getBookChapterNotes(book.id);
-        if (cancelled) return;
+        const next = await getBookChapterNotes(book.id, signal);
+        if (signal.aborted) return;
         setNotes(next);
-        if (next.generation?.state === "running") timer = window.setTimeout(poll, GENERATION_POLL_MS);
+        if (next.generation?.state !== "running") return stop();
       } catch {
-        if (!cancelled) timer = window.setTimeout(poll, GENERATION_POLL_MS);
+        // Retry transient failures on the normal cadence.
+      }
+      if (!signal.aborted) schedule();
+    }
+    function visibilityChanged() {
+      if (document.hidden) pause();
+      else if (polling.signal.aborted) {
+        polling = new AbortController();
+        const remaining = nextPollAt - Date.now();
+        if (remaining > 0) schedule(Math.min(remaining, GENERATION_POLL_MS));
+        else void poll(polling.signal);
       }
     }
-    timer = window.setTimeout(poll, GENERATION_POLL_MS);
-    return () => { cancelled = true; window.clearTimeout(timer); };
+    function stop() {
+      document.removeEventListener("visibilitychange", visibilityChanged);
+      pause();
+    }
+    if (document.hidden) pause();
+    else schedule();
+    document.addEventListener("visibilitychange", visibilityChanged);
+    return stop;
   }, [book.id, running, busy]);
 
   if (!onServer || !status?.enabled || !notes) return null;
