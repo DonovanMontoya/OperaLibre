@@ -1066,6 +1066,7 @@ pub(crate) fn check_download_capacity(state: &AppState, source_bytes: u64) -> Re
                 "Book downloads are limited to {} GiB.",
                 limit / GIBIBYTE_BYTES
             ),
+            retry_after_seconds: RETRY_AFTER_SECONDS,
         });
     }
     let available_bytes = available_space(&state.download_temp_dir)?;
@@ -1077,6 +1078,7 @@ pub(crate) fn check_download_capacity(state: &AppState, source_bytes: u64) -> Re
                 source_bytes.div_ceil(GIBIBYTE_BYTES),
                 state.min_download_free_bytes / GIBIBYTE_BYTES
             ),
+            retry_after_seconds: RETRY_AFTER_SECONDS,
         });
     }
 
