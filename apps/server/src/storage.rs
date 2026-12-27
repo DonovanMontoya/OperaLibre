@@ -303,6 +303,13 @@ fn upsert_progress(
     Ok(())
 }
 
+// Summary views never use playback receipts. A null keeps the same row
+// decoder without copying and parsing each recording's JSON.
+const PROGRESS_SUMMARIES: &str =
+    "SELECT book_id, track_id, position_seconds, book_position_seconds,
+            duration_seconds, updated_at, finished_override, NULL AS recording
+     FROM progress WHERE user_id = ?1";
+
 #[derive(Debug)]
 pub(crate) struct ProgressStore {
     db: Database,
@@ -331,15 +338,14 @@ impl ProgressStore {
             .await
     }
 
-    pub(crate) async fn list_for_user(
+    pub(crate) async fn summaries_for_user(
         &self,
         user_id: &str,
     ) -> Result<HashMap<String, Progress>, ApiError> {
         let user_id = user_id.to_string();
         self.db
             .read(move |connection| {
-                let mut statement =
-                    connection.prepare_cached("SELECT * FROM progress WHERE user_id = ?1")?;
+                let mut statement = connection.prepare_cached(PROGRESS_SUMMARIES)?;
                 let rows = statement.query_map(params![user_id], |row| {
                     let book_id: String = row.get("book_id")?;
                     Ok((book_id.clone(), progress_from_row(row, book_id)?))
@@ -349,21 +355,27 @@ impl ProgressStore {
             .await
     }
 
-    pub(crate) async fn list_for_users(
+    pub(crate) async fn summaries_for_users(
         &self,
         user_ids: &HashSet<String>,
+        book_id: Option<&str>,
     ) -> Result<HashMap<String, Progress>, ApiError> {
         if user_ids.is_empty() {
             return Ok(HashMap::new());
         }
         let user_ids: Vec<String> = user_ids.iter().cloned().collect();
+        let book_id = book_id.map(str::to_owned);
         self.db
             .read(move |connection| {
                 let mut found = HashMap::new();
-                let mut statement =
-                    connection.prepare_cached("SELECT * FROM progress WHERE user_id = ?1")?;
+                let mut statement = if book_id.is_some() {
+                    connection.prepare_cached(&format!("{PROGRESS_SUMMARIES} AND book_id = ?2"))?
+                } else {
+                    connection.prepare_cached(PROGRESS_SUMMARIES)?
+                };
                 for user_id in user_ids {
-                    let rows = statement.query_map(params![user_id], |row| {
+                    let keys = std::iter::once(user_id.as_str()).chain(book_id.as_deref());
+                    let rows = statement.query_map(rusqlite::params_from_iter(keys), |row| {
                         let book_id: String = row.get("book_id")?;
                         Ok((book_id.clone(), progress_from_row(row, book_id)?))
                     })?;

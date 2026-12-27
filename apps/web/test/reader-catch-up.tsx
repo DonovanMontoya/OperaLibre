@@ -71,7 +71,7 @@ function Fixture() {
       } : null}
       url="/fixture.epub"
       loadSource={async () => streaming ? new URL("/api/books/fixture/companions/ebook", location.href).href : bytes.slice(0)}
-      loadCachedSource={streaming ? async () => bytes.slice(0) : undefined}
+      loadCachedSource={streaming && !params.has("nocache") ? async () => bytes.slice(0) : undefined}
       listeningChapter={`Chapter ${chapter}`}
       syncFragments={narration ? fragments : null} positionSeconds={position} onSeekTo={setPosition}
       pageTurnAnimation={params.has("page-turn")} />}
