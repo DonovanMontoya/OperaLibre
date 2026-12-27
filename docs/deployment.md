@@ -36,7 +36,7 @@ You can also omit the bundled web app and run OperaLibre as a headless API/media
   data/                     # operalibre.db, sync maps, cover cache
 ```
 
-After building, create that layout by copying the release binary and the *contents* of `apps/web/dist/` into `web/`. Keep `server.config` and `data/` outside the source checkout so updates do not touch your accounts or progress.
+After building, create that layout by copying the release binary and the *contents* of `apps/web/dist/` into `web/`. Keep `server.config` and `data/` outside the source checkout so updates do not touch your accounts or progress. When you update by hand, empty `web/` first: release packages keep compressed `.br` and `.gz` copies beside the text files, and one left over from an older version is served in place of the new file.
 
 When the Rust server serves this versioned `web/` directory directly, an owner can install verified frontend-only updates from Administration without restarting the server. OperaLibre saves the prior bundle under `data/update-backups`. Frontends deployed to a separate static host must still be updated through that host.
 
