@@ -558,3 +558,95 @@ async fn a_mislabelled_language_is_suggested_not_applied_and_the_override_fixes_
     assert_eq!(grades(&report), [Some(Grade::Good); 3]);
     assert!(report.chapters.iter().all(|c| c.diagnosis.is_none()));
 }
+
+/// Gives the book the add-on's own recognizer, answering from the script.
+fn serve_recognizer(book: &mut SpokenBook) {
+    let answer = r#""$0" transcribe "$audio" "$output" < /dev/null"#;
+    let plan =
+        r#"if [ "$2" = plan ]; then printf '{"model":"parakeet-tdt-110m"}' > "$3"; exit 0; fi"#;
+    write_executable(
+        &book.runtime.cli_path,
+        &format!(
+            "#!/bin/sh\n{plan}\n{}{FAKE_ECHOGARDEN}",
+            FAKE_SERVE.replace("RECOGNIZE", answer)
+        ),
+    );
+    let recognizer = book.runtime.cli_path.with_file_name("recognize.mjs");
+    std::fs::write(&recognizer, "").unwrap();
+    book.runtime.recognizer = Some(recognizer);
+}
+
+/// Syncs the book and says whether the check stopped it.
+async fn stopped_early(book: &SpokenBook) -> bool {
+    let (job, _) =
+        create_queued_job(&book.state, SYNC_GENERATE_JOB_KIND, Some("fixture".into())).await;
+    let Err(error) = book.run_job(&job, None).await else {
+        return false;
+    };
+    let failure = error.downcast_ref::<sync_report::DiagnosedFailure>();
+    if let Some(entry) = book.state.jobs.write().await.get_mut(&job) {
+        entry.cause = failure.map(|failure| failure.cause);
+    }
+    update_job_finished(&book.state, &job, "failed", None, Some(error.to_string())).await;
+    let stopped = error.to_string() == WRONG_TEXT;
+    assert!(!stopped || failure.unwrap().cause == Cause::EditionMismatch);
+    stopped
+}
+
+#[tokio::test]
+async fn an_unrelated_ebook_stops_the_sync_at_once_unless_it_is_started_again() {
+    let mut book = SpokenBook::new(&[9, 10, 11, 12, 13], Some("en"));
+    serve_recognizer(&mut book);
+    assert!(stopped_early(&book).await);
+    let count = |command: &str| {
+        let calls = book.calls();
+        calls
+            .iter()
+            .filter(|call| call.starts_with(command))
+            .count()
+    };
+    assert_eq!(
+        (count("transcribe"), count("detect"), count("align")),
+        (12, 1, 0)
+    );
+    assert!(!stopped_early(&book).await);
+    assert!(count("transcribe") > 24);
+}
+
+#[tokio::test]
+async fn a_matching_or_doubtful_ebook_is_synced_as_before() {
+    let mut book = SpokenBook::new(&[0, 1, 2, 3, 4], Some("en"));
+    serve_recognizer(&mut book);
+    book.run(None).await;
+    let transcribed = book.calls();
+    // One sample is enough: the first chapter is heard straight after it.
+    assert!(transcribed[0].starts_with("transcribe 3.wav"));
+    assert!(transcribed[1].starts_with("transcribe 1.wav"));
+
+    // One chapter in five is in the EPUB.
+    let mut book = SpokenBook::new(&[9, 10, 11, 0, 12], Some("en"));
+    serve_recognizer(&mut book);
+    assert!(!stopped_early(&book).await);
+
+    // The narration is in another language than the EPUB.
+    let mut book = SpokenBook::new(&[9, 10, 11, 12, 13], Some("nl"));
+    serve_recognizer(&mut book);
+    assert!(!stopped_early(&book).await);
+
+    // An earlier sync got something out of it.
+    let mut book = SpokenBook::new(&[9, 10, 11, 12, 13], Some("en"));
+    serve_recognizer(&mut book);
+    let map = generated_map_path(&book.state, "fixture");
+    std::fs::write(map, r#"{"version":2,"fragments":[]}"#).unwrap();
+    assert!(!stopped_early(&book).await);
+
+    // Mostly music or noise.
+    let mut book = SpokenBook::new(&[9, 10, 11, 12, 13], Some("en"));
+    serve_recognizer(&mut book);
+    book.control("noisy", "1.wav\n2.wav\n4.wav\n");
+    assert!(!stopped_early(&book).await);
+
+    // Whisper alone mishears too much to judge by.
+    let book = SpokenBook::new(&[9, 10, 11, 12, 13], Some("en"));
+    assert!(!stopped_early(&book).await);
+}

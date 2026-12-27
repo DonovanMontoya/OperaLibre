@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 mod epub;
 mod labels;
+mod overlap;
 mod recognition;
 mod scopes;
 #[cfg(test)]
@@ -29,6 +30,7 @@ pub use epub::{
 use labels::label_match_score;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub use labels::parse_label;
+pub use overlap::BookWords;
 pub use recognition::{
     RecognizedWord, find_recovery_anchor, find_window_anchor, interrupted_passages,
     recognition_anchor_count, recognition_misses_ending, recognition_misses_opening,
@@ -56,6 +58,7 @@ pub const SOURCE_FINGERPRINT_PARTS: &[&str] = &[
     include_str!("transcript.rs"),
     include_str!("timeline.rs"),
     include_str!("recognition.rs"),
+    include_str!("overlap.rs"),
     include_str!("scopes.rs"),
     include_str!("labels.rs"),
 ];

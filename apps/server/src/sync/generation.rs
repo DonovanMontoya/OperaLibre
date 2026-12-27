@@ -380,6 +380,36 @@ pub(crate) async fn run_sync_generation(
     let mut gave_up = false;
     let previous_map = tokio::sync::OnceCell::new();
     pause_at_checkpoint(state, job_id).await?;
+    if rerun.is_none()
+        && recognition.cloud.is_none()
+        && run.completed_scopes == 0
+        && !fs::try_exists(&map_path).await.unwrap_or(true)
+        && !already_told(state, book_id).await
+    {
+        update_job_progress(
+            state,
+            job_id,
+            JobProgress::new("Checking that the ebook matches").fraction(0.025),
+        )
+        .await;
+        let another_book = tokio::select! {
+            biased;
+            _ = wait_for_manual_pause(state, job_id) => {
+                pause_at_checkpoint(state, job_id).await?;
+                return Err(SyncPaused.into());
+            }
+            heard = aligner.hears_another_book(&epub, tracks) => heard,
+        };
+        if another_book {
+            update_job_output(state, job_id, &format!("{WRONG_TEXT}\n")).await;
+            return Err(sync_report::DiagnosedFailure {
+                cause: sync_report::Cause::EditionMismatch,
+                heard_language: None,
+                message: WRONG_TEXT.into(),
+            }
+            .into());
+        }
+    }
     for (position, &scope_number) in selected.iter().enumerate().skip(run.completed_scopes) {
         let scope = &scopes[scope_number];
         let track = &tracks[scope.track_index];

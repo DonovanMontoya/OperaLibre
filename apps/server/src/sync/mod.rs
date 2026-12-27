@@ -9,6 +9,7 @@ mod queue;
 mod runtime;
 #[cfg(test)]
 mod tests;
+mod wrong_text;
 
 #[cfg(test)]
 pub(crate) use api::sync_file_book_id;
@@ -33,7 +34,7 @@ pub(crate) use runtime::{
     run_alignment_cli,
 };
 
-use self::{aligner::*, api::*, generation::*, planning::*, queue::*, runtime::*};
+use self::{aligner::*, api::*, generation::*, planning::*, queue::*, runtime::*, wrong_text::*};
 
 /// Source files hashed into sync checkpoints so any sync-pipeline change
 /// invalidates stale checkpoint state.
@@ -45,4 +46,5 @@ pub(super) const SOURCE_FINGERPRINT_PARTS: &[&str] = &[
     include_str!("planning.rs"),
     include_str!("aligner.rs"),
     include_str!("runtime.rs"),
+    include_str!("wrong_text.rs"),
 ];

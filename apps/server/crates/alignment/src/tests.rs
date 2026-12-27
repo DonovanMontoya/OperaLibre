@@ -2028,6 +2028,26 @@ fn recognized_runs_are_counted_against_the_text_in_any_order() {
 }
 
 #[test]
+fn a_books_words_tell_its_narration_and_its_retelling_from_another_book() {
+    let told = "Then came Telemachus to the ships—and there Penelope wept. ";
+    let book = BookWords::new([told.repeat(3).as_str(), "Then all went home."]);
+    assert_eq!(
+        book.share_of_runs(&spoken("to the ships and there Penelope wept", 0.0)),
+        1.0
+    );
+    let retold = spoken("the son of the house, Telemachus, then found Penelope", 0.0);
+    assert_eq!(book.share_of_runs(&retold), 0.0);
+    assert_eq!(
+        book.names_in(&retold).collect::<Vec<_>>(),
+        ["telemachus", "penelope"]
+    );
+    // "Then" opens sentences; it is nobody's name.
+    let other = spoken("then the whale went down", 0.0);
+    assert_eq!(book.names_in(&other).count(), 0);
+    assert_eq!(book.share_of_runs(&[]), 0.0);
+}
+
+#[test]
 fn source_fingerprint_covers_every_alignment_production_module() {
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut production_files = std::fs::read_dir(&dir)
