@@ -73,14 +73,18 @@ function leadingImage(body: HTMLElement | null | undefined) {
 function imageBetweenSnippets(body: HTMLElement, before: string, after?: string, options: { unique?: boolean; endsDocument?: boolean; sequence?: { index: number; count: number } } = {}): Element | null {
   const images: Array<{ element: Element; offset: number }> = [];
   let normalized = "";
+  // Reading the end of the growing string would recopy the whole chapter per word.
+  let lastWasSpace = true;
   const visit = (node: Node) => {
     if (node.nodeType === 3) {
       for (const ch of node.textContent ?? "") {
         if (ch === "\u00ad") continue;
         if (/\s/.test(ch)) {
-          if (normalized && !normalized.endsWith(" ")) normalized += " ";
+          if (!lastWasSpace) normalized += " ";
+          lastWasSpace = true;
         } else {
           normalized += ch.toLowerCase();
+          lastWasSpace = false;
         }
       }
       return;
@@ -164,6 +168,94 @@ function overlayGap(gaps: IllustrationGap[], named: IllustrationGap) {
   ];
 }
 
+/** When to look again for chapters that could not be read, about a minute in all. */
+const RETRY_WAITS_MS = [1000, 2000, 4000, 8000, 16_000, 30_000];
+/** Characters of illustrated chapters kept per open book, so a huge one cannot fill a phone's memory. */
+const MAX_KEPT_MARKUP = 8 * 1024 * 1024;
+/** Errs towards a match (an entity can expand to an image); the parsed document decides. */
+export const MAY_HOLD_PICTURE = /<(?:[^\s<>/:]+:)?(?:img|svg|image)\b|<!ENTITY/i;
+
+type ReadChapters = {
+  /** Markup of the chapters read so far, or null for one without a picture. */
+  chapters: Map<Section, string | null>;
+  keptMarkup: number;
+  /** Chapters whose last read failed, the longest untried first. */
+  failed: Set<Section>;
+};
+const readChapters = new WeakMap<EpubBook, ReadChapters>();
+
+function chaptersReadFrom(book: EpubBook) {
+  let read = readChapters.get(book);
+  if (!read) readChapters.set(book, read = { chapters: new Map(), keptMarkup: 0, failed: new Set() });
+  return read;
+}
+
+/** Read a chapter, or reuse it from an earlier read of this open book. A failure is noted, never kept as an empty chapter. */
+async function readChapter(book: EpubBook, section: Section, signal?: AbortSignal): Promise<string | null> {
+  const read = chaptersReadFrom(book);
+  const known = read.chapters.get(section);
+  if (known !== undefined) return known;
+  let html: string;
+  try {
+    html = await book.readSectionHtml(section, signal);
+  } catch (error) {
+    if (!signal?.aborted) {
+      read.failed.delete(section);
+      read.failed.add(section);
+    }
+    throw error;
+  }
+  read.failed.delete(section);
+  const markup = MAY_HOLD_PICTURE.test(html) ? html : null;
+  const size = markup?.length ?? 0;
+  if (!read.chapters.has(section) && read.keptMarkup + size <= MAX_KEPT_MARKUP) {
+    read.keptMarkup += size;
+    read.chapters.set(section, markup);
+  }
+  return markup;
+}
+
+function pause(milliseconds: number, signal: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, milliseconds);
+    signal.addEventListener("abort", finish);
+    if (signal.aborted) finish();
+  });
+}
+
+/**
+ * Report the pictures found, at once even when some chapters could not be read,
+ * then look again in the background until those chapters can be. Each look
+ * during an outage costs one request.
+ */
+export async function watchIllustrationGaps(
+  book: EpubBook,
+  fragments: SyncFragment[],
+  audioChapters: Chapter[] | undefined,
+  signal: AbortSignal,
+  onGaps: (gaps: IllustrationGap[]) => void
+) {
+  const scan = async () => {
+    const gaps = await findIllustrationGaps(book, fragments, audioChapters, signal);
+    if (!signal.aborted) onGaps(gaps);
+  };
+  await scan();
+  const { failed } = chaptersReadFrom(book);
+  for (const wait of RETRY_WAITS_MS) {
+    const [section] = failed;
+    if (!section) return;
+    await pause(wait, signal);
+    if (signal.aborted) return;
+    const back = await readChapter(book, section, signal).then(() => true, () => false);
+    if (back) await scan();
+  }
+}
+
 /**
  * Find narrated pictures that have no sync fragments. EPUB spine order gives
  * their page order; audiobook chapter markers give exact turns when present.
@@ -176,17 +268,20 @@ export async function findIllustrationGaps(
 ): Promise<IllustrationGap[]> {
   signal?.throwIfAborted();
   // Inspection must not populate or unload the renderer's shared Section cache.
-  // Keep at most one privately loaded document between inspections.
+  // Keep at most one privately parsed document between inspections.
   let cached: { section: Section; inspection: Pick<Section, "document" | "cfiFromElement"> } | null = null;
   const inspect = async (section: Section) => {
     signal?.throwIfAborted();
     if (section.document) return section;
     if (cached?.section === section) return cached.inspection;
     cached = null;
-    const document = await book.load(section.url);
+    const html = await readChapter(book, section, signal);
     signal?.throwIfAborted();
-    if (!(document instanceof Document)) throw new Error("EPUB section did not contain a document");
-    const inspection = { document, cfiFromElement: section.cfiFromElement.bind(section) };
+    // Every pass looks for a picture, so a chapter without one needs no document.
+    const inspection = {
+      document: html === null ? undefined : book.parseSectionHtml(section, html),
+      cfiFromElement: section.cfiFromElement.bind(section)
+    };
     cached = { section, inspection };
     return inspection;
   };
@@ -424,6 +519,7 @@ export async function findIllustrationGaps(
     if (!section) continue;
     let inspected: Pick<Section, "document" | "cfiFromElement">;
     let hasHeading = checkedHeadings.get(after.href);
+    if (hasHeading === false) continue;
     try {
       inspected = await inspect(section);
       if (hasHeading === undefined) {
@@ -462,6 +558,7 @@ export async function findIllustrationGaps(
     if (!section) continue;
     let inspected: Pick<Section, "document" | "cfiFromElement">;
     let hasHeading = checkedHeadings.get(firstAfter.href);
+    if (hasHeading === false) continue;
     try {
       inspected = await inspect(section);
       if (hasHeading === undefined) {

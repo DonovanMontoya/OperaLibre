@@ -5,7 +5,7 @@ import { memo, type PointerEvent, useEffect, useLayoutEffect, useMemo, useRef, u
 import { compactProgressLabel } from "./bookProgress";
 import type { ShelfViewMode } from "./shelfView";
 import { bookReadingAvailability, SHELF_FACET_PREVIEW_COUNT, type ShelfFacetOption, type ShelfFilters, tagForShelfSort } from "./shelfFilters";
-import type { Book } from "./types";
+import type { ShelfBook } from "./shelfBooks";
 import { summarizeSharedProgress } from "./sharedProgress";
 import { bookSortGroupCaption, shelfLetterIndex, type SortMode } from "./shelfSort";
 import { bookProgressLabel, bookSubtitle, countLabel, durationFromTracks, formatDurationLabel } from "./formatting";
@@ -99,7 +99,7 @@ export function ShelfFacetGroup({
   );
 }
 
-type ShelfRun = { label: string | null; collapsed: boolean; items: Array<{ book: Book; index: number }>; /** Its size while only its first rows are drawn. */ total?: number };
+type ShelfRun = { label: string | null; collapsed: boolean; items: Array<{ book: ShelfBook; index: number }>; /** Its size while only its first rows are drawn. */ total?: number };
 
 const letterName = (letter: string) => letter === "#" ? "Numbers and symbols" : letter;
 const runSize = (run: ShelfRun) => run.total ?? run.items.length;
@@ -240,8 +240,8 @@ export const ShelfBookList = memo(function ShelfBookList({
   native: boolean;
   readalongEnabled: boolean;
   sentenceFollowAvailable: boolean;
-  sentenceFollowAvailableForBook?: (book: Book) => boolean;
-  onSelectBook: (book: Book) => void;
+  sentenceFollowAvailableForBook?: (book: ShelfBook) => boolean;
+  onSelectBook: (bookId: string) => void;
   onToggleGroup: (label: string) => void;
 }) {
   const isCompactView = viewMode === "compact";
@@ -304,7 +304,7 @@ export const ShelfBookList = memo(function ShelfBookList({
   }, [rowCount, staged, whole, windowed]);
   // A series or a tag's reading order is a sequence; the books left over
   // under "Standalone" or "Untagged", and every genre or status, are not.
-  const isSequence = (book: Book) => sortMode === "series" ? !!book.metadata.series?.trim()
+  const isSequence = (book: ShelfBook) => sortMode === "series" ? !!book.metadata.series?.trim()
     : sortMode === "tag" && !!tagForShelfSort(book, shelfTags);
   const renderRun = (run: ShelfRun) => (
         <section className={`book-sort-run ${run.collapsed ? "is-collapsed" : ""} ${isSequence(run.items[0].book) ? "is-sequence" : ""}`} key={`${run.label ?? "book"}-${run.items[0].book.id}`} data-letter={lettered ? run.label ?? undefined : undefined}>
@@ -377,7 +377,7 @@ export const ShelfBookList = memo(function ShelfBookList({
               key={book.id}
               data-book-id={book.id}
               className={`book-row ${book.id === selectedBookId ? "active" : ""} ${book.id === playbackBookId ? "playing" : ""} ${book.progress?.status === "inProgress" ? "in-progress" : ""} ${unavailableOffline ? "offline-unavailable" : ""} ${hasMissingOfflineFiles ? "has-offline-warning" : ""}`}
-              onClick={() => onSelectBook(book)}
+              onClick={() => onSelectBook(book.id)}
             >
               {native || viewMode === "grid" || book.coverArtUrl ? (
                 <CoverArt book={book} size="small" />

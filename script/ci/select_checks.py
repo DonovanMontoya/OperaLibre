@@ -1,4 +1,4 @@
-"""Select PR checks conservatively; main and unfamiliar paths run everything."""
+"""Select affected checks conservatively. Unfamiliar paths run everything."""
 import json
 import os
 from pathlib import Path
@@ -14,10 +14,23 @@ FORMAL_INPUTS = {
     'apps/web/src/usePlaybackRestore.ts', 'apps/web/src/useProgressSync.ts',
     'apps/web/src/usePlaybackControls.ts',
 }
+# Gift contract tests in the server job read these through the gift modules.
+GIFT_CONTRACT_INPUTS = {
+    'apps/web/src/mediaFiles.ts', 'apps/web/src/readalong.ts',
+    'apps/web/src/syncGeneration.ts',
+}
 VERSION_FILES = {
     f'apps/{component}/Cargo.{extension}': f'operalibre-{component}'
     for component in ('server', 'launcher') for extension in ('toml', 'lock')
 }
+
+
+def gift_contract_input(path):
+    """Web and Android gift code is checked against real server output."""
+    if path in GIFT_CONTRACT_INPUTS:
+        return True
+    return (path.startswith(('apps/web/src/', 'apps/web/test/', 'apps/web/android/'))
+            and path.rsplit('/', 1)[-1].lower().startswith('gift'))
 
 
 def select(paths):
@@ -27,6 +40,9 @@ def select(paths):
             continue
         if path in FORMAL_INPUTS:
             selected.add('formal')
+        if gift_contract_input(path):
+            # Only the server job generates the fixtures these contracts need.
+            selected.add('server')
         if path.startswith('verification/'):
             selected.add('formal')
         elif path.startswith('apps/server/'):
@@ -97,9 +113,22 @@ def select_revision(base, head):
     return select(relevant)
 
 
+def select_push(base, head):
+    # New branches, missing history and rewritten refs need a full run.
+    # For a fast-forward the merge base is exactly the pre-push tip,
+    # including every commit when several land together.
+    if not base or set(base) == {'0'}:
+        return CHECKS
+    if subprocess.run(['git', 'merge-base', '--is-ancestor', base, head]).returncode:
+        return CHECKS
+    return select_revision(base, head)
+
+
 if __name__ == '__main__':
     if os.environ.get('GITHUB_EVENT_NAME') == 'pull_request':
         selected = select_revision(os.environ['BASE_SHA'], os.environ['HEAD_SHA'])
+    elif os.environ.get('GITHUB_EVENT_NAME') == 'push':
+        selected = select_push(os.environ.get('PUSH_BASE'), os.environ['GITHUB_SHA'])
     else:
         selected = CHECKS
     with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:
