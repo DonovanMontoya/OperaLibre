@@ -270,7 +270,7 @@ fn upsert_progress(
     book_id: &str,
     progress: &Progress,
 ) -> rusqlite::Result<()> {
-    connection.execute(
+    let mut statement = connection.prepare_cached(
         "INSERT INTO progress (
              user_id, book_id, track_id, position_seconds,
              book_position_seconds, duration_seconds, updated_at, finished_override, recording
@@ -283,23 +283,23 @@ fn upsert_progress(
              updated_at            = excluded.updated_at,
              finished_override     = excluded.finished_override,
              recording             = excluded.recording",
-        params![
-            user_id,
-            book_id,
-            progress.track_id,
-            progress.position_seconds,
-            progress.book_position_seconds,
-            progress.duration_seconds,
-            progress.updated_at,
-            progress.finished_override.map(i64::from),
-            progress
-                .recording
-                .as_ref()
-                .map(serde_json::to_string)
-                .transpose()
-                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?,
-        ],
     )?;
+    statement.execute(params![
+        user_id,
+        book_id,
+        progress.track_id,
+        progress.position_seconds,
+        progress.book_position_seconds,
+        progress.duration_seconds,
+        progress.updated_at,
+        progress.finished_override.map(i64::from),
+        progress
+            .recording
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?,
+    ])?;
     Ok(())
 }
 
@@ -947,12 +947,12 @@ impl ActivityLog {
         self.db
             .call_while_guarded(move |connection| {
                 let _state_guard = state_guard;
-                let written = connection.execute(
+                let mut statement = connection.prepare_cached(
                     "INSERT INTO activity (user_id, day, seconds)
                      SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?1)
                      ON CONFLICT (user_id, day) DO UPDATE SET seconds = excluded.seconds",
-                    params![row_user_id, row_day, total],
                 )?;
+                let written = statement.execute(params![row_user_id, row_day, total])?;
                 if written == 0 {
                     return Ok(0.0);
                 }
