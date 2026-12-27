@@ -5,33 +5,35 @@ the evidence. "Rust" is the server in `apps/server`.
 
 ## Speed and size
 
-`compare_speed.py`, 1,500 books (about 3,500 files), optimised Rust build with everything on `main` up to #762, a laptop with
-16 GB, 2026-12-26, median of three runs; rows with a note of their own are older.
+`compare_speed.py`, 1,500 books (about 3,500 files), optimised Rust build with everything on `main` at `7ec04c95`, a laptop with
+16 GB and other work going on, 2026-12-27, median of three runs. The scans and starts: both servers in turns, five rounds. Rows with a
+note of their own are older.
 One client on the same machine; differences under about 20% are noise.
 
 | | Rust | Blood | Better |
 |---|---|---|---|
-| First start and scan, files of a few seconds (median of 5) | 0.48 s | 0.54 s | Rust, slightly |
-| The same, 60 M4B of ten hours and 600 MP3 of 15 minutes | 17.7 s | 2.8 s | Blood |
-| Later start | 0.48 s | 0.27 s | Blood |
-| Memory after the scan | 57 MB | 57 MB | even |
-| Memory after heavy use | 132 MB | 108 MB | Blood, slightly; 126 to 144 and 107 to 122 MB, and even the day before |
-| Health check | 0.28 ms | 0.19 ms | about even |
-| One book | 0.48 ms | 0.45 ms | even; Rust reads less for it since #758 and #759 |
-| Whole listing | 28.6 ms | 27.4 ms | even |
-| Whole listing, packed, asked again | 79 ms, 385 KB | 0.6 ms, 386 KB | Blood |
-| Unchanged listing (304) | 0.23 ms | 0.20 ms | even |
-| Save a place (100 books, 24 rounds of 250 in turns) | 0.67 ms | 0.53 ms | Blood, in 24 of 24 rounds |
-| Rescan, nothing changed | 472 ms | 229 ms | Blood |
-| The same, the 60 M4B and 600 MP3 | 13.3 s | 0.7 s | Blood |
+| First start and scan, files of a few seconds | 0.48 s | 0.51 s | even |
+| The same, 60 M4B of ten hours and 600 MP3 of 15 minutes, with covers | 2.5 s | 1.9 s | Blood; Rust took 17.7 s before #769 |
+| The same, 120 books with covers of 1,400 pixels | 13.8 s | 7.2 s | Blood |
+| The same, 1,500 books in one folder with a Libation record each | 0.89 s | 0.45 s | Blood |
+| Later start, the four libraries in that order | 0.40, 0.30, 0.27, 0.87 s | 0.24, 0.14, 0.23, 0.29 s | Blood |
+| Rescan, nothing changed, the same | 0.41, 0.27, 0.12, 0.80 s | 0.22, 0.07, 0.07, 0.27 s | Blood |
+| Memory after the scan | 53 MB | 57 MB | Rust, slightly |
+| Memory after heavy use | 109 MB | 106 MB | even; 107 to 129 and 104 to 122 MB |
+| Health check | 0.23 ms | 0.23 ms | even |
+| One book | 0.62 ms | 0.52 ms | about even |
+| Whole listing | 35 ms | 30 ms | about even |
+| Whole listing, packed, asked again | 95 ms, 385 KB | 0.6 ms, 386 KB | Blood |
+| Unchanged listing (304) | 0.31 ms | 0.23 ms | about even |
+| Save a place (100 books, 24 rounds of 250 in turns, 2026-12-26) | 0.67 ms | 0.53 ms | Blood, in 24 of 24 rounds |
 | Rescan on a Windows PC, 3,000 small files | 0.41 s | 0.23 s | Blood |
 | Small track request on a Windows PC | 0.71 ms | 0.58 ms | Blood |
 | Loudness of 3,000 new short tracks on a Windows PC, both servers at work | 66 s | 90 s | Rust; each `ffmpeg` gets a console of its own there, which is likely why |
-| Stats page | 0.66 ms | 0.48 ms | Blood |
-| Small requests, 32 at once | 4,800/s | 5,700/s | Blood, slightly; 3,200 and 6,000 the day before |
-| Listing, 8 at once | 1.6 ms | 3.4 ms | Rust, see below |
+| Stats page | 0.80 ms | 0.58 ms | Blood |
+| Small requests, 32 at once | 3,600/s | 4,200/s | Blood, slightly; 4,800 and 5,700 the day before, with less going on |
+| Listing, 8 at once | 4.3 ms | 4.6 ms | even, see below |
 | Restore a backup with 22,680 days of listening over as many, on Linux and on Windows | 0.2 s | 0.4 to 0.5 s | Rust, see below |
-| Stream 400 MB | 0.14 s | 0.12 s | about even |
+| Stream 400 MB | 0.17 s | 0.16 s | even |
 | Move a library of 500 MB, in use (one run) | 5.4 s | 2.6 s | Blood |
 | The same, not in use (median of 12) | 1.7 s | 1.6 s | even; single runs vary from 0.7 to 3 s |
 | Program | 33 MB | 18 MB, 2 MB of it rustls | Blood |
@@ -42,7 +44,7 @@ One client on the same machine; differences under about 20% are noise.
 | The same, one listener | 9.6 | 17.8 | Rust |
 | Processor, nobody there; one listener | 0.02 %; 0.13 % | 0.03 %; 0.23 % | Rust, slightly |
 
-"Listing, 8 at once" was measured before #764. Rust answered most of those with 429, Blood answered them all.
+Until #764 Rust answered most of "Listing, 8 at once" with 429, so its 1.6 ms from then were no fair comparison.
 
 About 70 % of a restore is bsqlite deleting and writing rows: 5 µs for each row deleted and 6 for each written, where SQLite needs
 less than 0.1 and 1. Preparing the statement once, dropping the table and writing over the rows were tried on 2026-12-26; the best of them
