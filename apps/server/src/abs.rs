@@ -339,7 +339,12 @@ fn chapters(book: &Book) -> Vec<AbsChapter> {
         .collect()
 }
 
-fn library_item(book: &Book, media_token: &str, include_audio_files: bool) -> AbsLibraryItem {
+fn library_item(
+    book: &Book,
+    summary: Option<BookProgress>,
+    media_token: &str,
+    include_audio_files: bool,
+) -> AbsLibraryItem {
     let duration = book_duration(book);
     let cover_path = book
         .cover_art_url
@@ -357,8 +362,7 @@ fn library_item(book: &Book, media_token: &str, include_audio_files: bool) -> Ab
             }]
         })
         .unwrap_or_default();
-    let (progress, current_time, is_finished) = book
-        .progress
+    let (progress, current_time, is_finished) = summary
         .as_ref()
         .map(|saved| {
             (
@@ -402,7 +406,7 @@ fn library_item(book: &Book, media_token: &str, include_audio_files: bool) -> Ab
         } else {
             Vec::new()
         },
-        user_media_progress: book.progress.as_ref().map(|saved| AbsItemProgress {
+        user_media_progress: summary.map(|saved| AbsItemProgress {
             progress: saved
                 .percent_complete
                 .map(|percent| percent / 100.0)
@@ -629,7 +633,7 @@ pub(crate) async fn abs_library_items(
         .take(limit)
         .collect();
     let selected_ids: HashSet<String> = selected.iter().map(|book| book.id.clone()).collect();
-    let enrichment = ProgressEnrichment::load(&state, &auth, &selected).await?;
+    let reader = ReaderProgress::load(&state, &auth, &selected).await?;
     drop(selected);
     let media_token = session.media_token;
     tokio::task::spawn_blocking(move || {
@@ -646,7 +650,8 @@ pub(crate) async fn abs_library_items(
                 spool.bytes(b",")?;
             }
             spool.json(&library_item(
-                &enrichment.apply_catalogue(book)?,
+                book,
+                reader.for_catalogue_book(book)?,
                 &media_token,
                 false,
             ))?;
@@ -801,7 +806,7 @@ pub(crate) async fn abs_search(
             .collect()
     };
     let selected_ids: HashSet<String> = selected.iter().map(|book| book.id.clone()).collect();
-    let enrichment = ProgressEnrichment::load(&state, &auth, &selected).await?;
+    let reader = ReaderProgress::load(&state, &auth, &selected).await?;
     drop(selected);
     tokio::task::spawn_blocking(move || {
         let mut spool = CatalogueSpool::new(lease)?;
@@ -817,7 +822,12 @@ pub(crate) async fn abs_search(
                 spool.bytes(b",")?;
             }
             spool.json(&AbsSearchResult {
-                library_item: library_item(&enrichment.apply_catalogue(book)?, &media_token, false),
+                library_item: library_item(
+                    book,
+                    reader.for_catalogue_book(book)?,
+                    &media_token,
+                    false,
+                ),
             })?;
             spool.finish_item()?;
         }
@@ -869,7 +879,7 @@ pub(crate) async fn abs_author(
         return Err(ApiError::not_found("Author not found."));
     }
     let ids: HashSet<String> = selected.iter().map(|book| book.id.clone()).collect();
-    let enrichment = ProgressEnrichment::load(&state, &auth, &selected).await?;
+    let reader = ReaderProgress::load(&state, &auth, &selected).await?;
     drop(selected);
     tokio::task::spawn_blocking(move || {
         let first = library
@@ -896,7 +906,8 @@ pub(crate) async fn abs_author(
                 spool.bytes(b",")?;
             }
             spool.json(&library_item(
-                &enrichment.apply_catalogue(book)?,
+                book,
+                reader.for_catalogue_book(book)?,
                 &session.media_token,
                 false,
             ))?;
@@ -925,8 +936,13 @@ pub(crate) async fn abs_library_item(
             .cloned()
             .ok_or(ApiError::not_found("Library item not found."))?
     };
-    let book = book_with_progress(&state, &auth, book).await?;
-    Ok(Json(library_item(&book, &session.media_token, true)))
+    let reader = ReaderProgress::load(&state, &auth, &[&book]).await?;
+    Ok(Json(library_item(
+        &book,
+        reader.for_book(&book),
+        &session.media_token,
+        true,
+    )))
 }
 
 pub(crate) async fn abs_play(
