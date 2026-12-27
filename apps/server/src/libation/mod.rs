@@ -280,7 +280,7 @@ pub(crate) struct LibationAccessResponse {
 /// The raw sidecar Libation can save beside a liberated audiobook. Its schema
 /// mirrors Audible responses and has changed over time, so we extract the
 /// stable, user-facing fields rather than deserializing one rigid version.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct LibationSidecarMetadata {
     pub(crate) title: Option<String>,
     pub(crate) subtitle: Option<String>,
