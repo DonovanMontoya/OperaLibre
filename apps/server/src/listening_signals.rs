@@ -423,7 +423,7 @@ pub(crate) fn read_ratings(
 #[derive(Debug, Default)]
 pub(crate) struct SharedRatings {
     by_book: HashMap<(String, String), BookRating>,
-    /// By (listener, work): the newest rating of any edition.
+    /// The newest fallback rating for each (listener, work).
     by_work: HashMap<(String, String), (BookRating, u64)>,
     work_by_book: HashMap<String, String>,
 }
@@ -438,25 +438,65 @@ impl SharedRatings {
         };
         for row in rows {
             // The book's work now, else the one it belonged to when rated.
-            let work_id = ratings
+            if let Some(work_id) = ratings
                 .work_by_book
                 .get(&row.book_id)
-                .cloned()
-                .or_else(|| row.work_id.clone());
-            if let Some(work_id) = work_id {
-                let entry = ratings
-                    .by_work
-                    .entry((row.user_id.clone(), work_id))
-                    .or_insert((row.rating, row.rated_at_ms));
-                if row.rated_at_ms > entry.1 {
-                    *entry = (row.rating, row.rated_at_ms);
-                }
+                .or(row.work_id.as_ref())
+            {
+                Self::record_work_rating(&mut ratings.by_work, &row, work_id);
             }
             ratings
                 .by_book
                 .insert((row.user_id, row.book_id), row.rating);
         }
         ratings
+    }
+
+    /// Build only the indexes `for_reader` can use for this edition.
+    pub(crate) fn for_book(
+        rows: Vec<StoredRating>,
+        work_by_book: HashMap<String, String>,
+        book_id: &str,
+    ) -> Self {
+        let mut ratings = Self {
+            work_by_book,
+            ..Self::default()
+        };
+        if rows.is_empty() {
+            return ratings;
+        }
+        let work_id = ratings.work_by_book.get(book_id);
+        for row in rows {
+            // A rating on this edition always wins. Other editions can
+            // only contribute a fallback on the requested work.
+            if row.book_id == book_id {
+                ratings
+                    .by_book
+                    .insert((row.user_id, row.book_id), row.rating);
+            } else if let Some(work_id) = work_id
+                && ratings
+                    .work_by_book
+                    .get(&row.book_id)
+                    .or(row.work_id.as_ref())
+                    == Some(work_id)
+            {
+                Self::record_work_rating(&mut ratings.by_work, &row, work_id);
+            }
+        }
+        ratings
+    }
+
+    fn record_work_rating(
+        by_work: &mut HashMap<(String, String), (BookRating, u64)>,
+        row: &StoredRating,
+        work_id: &str,
+    ) {
+        let entry = by_work
+            .entry((row.user_id.clone(), work_id.to_owned()))
+            .or_insert((row.rating, row.rated_at_ms));
+        if row.rated_at_ms > entry.1 {
+            *entry = (row.rating, row.rated_at_ms);
+        }
     }
 
     pub(crate) fn for_reader(&self, user_id: &str, book_id: &str) -> Option<BookRating> {
@@ -474,15 +514,14 @@ impl SharedRatings {
 }
 
 /// The ratings these listeners have given, for [`SharedRatings`].
-pub(crate) async fn load_shared_ratings(
+pub(crate) async fn load_shared_rating_rows(
     state: &AppState,
     user_ids: HashSet<String>,
-    work_by_book: HashMap<String, String>,
-) -> Result<SharedRatings, ApiError> {
+) -> Result<Vec<StoredRating>, ApiError> {
     if user_ids.is_empty() {
-        return Ok(SharedRatings::default());
+        return Ok(Vec::new());
     }
-    let rows = state
+    state
         .database
         .read(move |connection| {
             let mut rows = Vec::new();
@@ -491,8 +530,7 @@ pub(crate) async fn load_shared_ratings(
             }
             Ok(rows)
         })
-        .await?;
-    Ok(SharedRatings::new(rows, work_by_book))
+        .await
 }
 
 /// Every event, or one user's events of one kind. Reading by user uses the
@@ -679,6 +717,36 @@ mod tests {
         assert_eq!(ratings.for_reader("sam", "new"), Some(BookRating::Liked));
         assert_eq!(ratings.for_reader("lee", "new"), None);
         assert_eq!(ratings.for_reader("ana", "elsewhere"), None);
+    }
+
+    #[test]
+    fn single_book_ratings_keep_only_the_requested_edition_and_its_fallbacks() {
+        let works = HashMap::from([
+            ("new".into(), "work".into()),
+            ("linked".into(), "work".into()),
+            ("moved".into(), "other".into()),
+        ]);
+        let rating = |book: &str, work: Option<&str>, rating, rated_at_ms| StoredRating {
+            user_id: "sam".into(),
+            book_id: book.into(),
+            work_id: work.map(str::to_owned),
+            rating,
+            rated_at_ms,
+        };
+        let mut rows = vec![
+            rating("gone", Some("work"), BookRating::Liked, 2),
+            rating("linked", None, BookRating::Loved, 2),
+            rating("moved", Some("work"), BookRating::Disliked, 3),
+        ];
+        let fallback = SharedRatings::for_book(rows.clone(), works.clone(), "new");
+        assert!(fallback.by_book.is_empty());
+        assert_eq!(fallback.by_work.len(), 1);
+        assert_eq!(fallback.for_reader("sam", "new"), Some(BookRating::Liked));
+
+        rows.push(rating("new", None, BookRating::Loved, 1));
+        let direct = SharedRatings::for_book(rows, works, "new");
+        assert_eq!(direct.by_book.len(), 1);
+        assert_eq!(direct.for_reader("sam", "new"), Some(BookRating::Loved));
     }
 
     #[test]
