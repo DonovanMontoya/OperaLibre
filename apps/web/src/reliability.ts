@@ -345,6 +345,17 @@ function withoutAnsweredSeek(local: Progress, attempted: Progress): Progress {
     ? { ...local, unansweredSeek: undefined } : local;
 }
 
+/** A recording can fork after seeing another branch, even in the same tab. */
+export function recordingIncludesBranch(
+  recording: NonNullable<Progress["recording"]>, prior: NonNullable<Progress["recording"]>
+): boolean {
+  return !!prior.branchId && recording.id === prior.id && (
+    recording.branchId === prior.branchId
+    || (!!prior.editId && recording.parentEditId === prior.editId)
+    || (recording.priorBranches?.[prior.branchId] ?? 0) >= prior.sequence
+  );
+}
+
 /**
  * A successful earlier save advances the baseline of edits queued behind it,
  * not their position. The server's explicit `accepted` flag is the signal: it
@@ -359,12 +370,8 @@ export function rebasePendingProgress(current: Progress, attempted: Progress, sa
   const previousRecording = ownedProgressRecording(local);
   const receipt = saved.recording;
   if (previousRecording?.branchId && receipt?.branchId) {
-    const descendsFromReceipt = previousRecording.id === receipt.id && (
-      previousRecording.branchId === receipt.branchId
-      || previousRecording.parentEditId === receipt.editId
-      || (previousRecording.priorBranches?.[receipt.branchId] ?? 0) >= receipt.sequence
-    );
-    if (!descendsFromReceipt && (receipt.deliberate || local.localWriterId !== attempted.localWriterId)) return local;
+    if (!recordingIncludesBranch(previousRecording, receipt)
+      && (receipt.deliberate || local.localWriterId !== attempted.localWriterId)) return local;
   }
   // Recovery can read an older journal when cache reads or journal writes
   // fail. An actual accepted receipt orders its newer edit after that save.
