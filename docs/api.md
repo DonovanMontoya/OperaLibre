@@ -443,7 +443,7 @@ semantics. Job kind is `libro-import` and uses the standard jobs endpoints.
 | `DELETE` | `/api/libation/accounts/login/{session_id}` | Cancel a pending account sign-in. Only the administrator who started it, or an owner. |
 | `PUT` | `/api/libation/accounts/{profile_id}` | Rename a managed Audible account. Admin only. |
 | `DELETE` | `/api/libation/accounts/{profile_id}` | Remove a managed account and its isolated Libation profile. Owner only. |
-| `GET` | `/api/libation/books` | Audible library known to Libation. |
+| `GET` | `/api/libation/books` | Audible library known to Libation. While a download, refresh, or sign-in is using Libation, this is the last list it exported and the response has `x-operalibre-stale: true`; ownership and access are still current. Returns `503` with `Retry-After` when there is no list yet. |
 | `GET` | `/api/libation/covers/{picture_id}` | Audible cover-art proxy. Accepts the media token. `size=thumb` prefers Libation's 300-pixel copy. |
 | `POST` | `/api/libation/sync` | Refresh Libation's library scan. Authenticated readers may call it; non-administrators are subject to the configured per-account hourly limit. |
 | `POST` | `/api/libation/books/{asin}/liberate` | Download one title. Admin or directly permitted reader. Returns `429` at 100 unfinished downloads per user or 1,000 saved downloads overall. |

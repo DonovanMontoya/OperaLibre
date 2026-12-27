@@ -736,6 +736,7 @@ pub(crate) fn build_router(
                     axum::http::header::ETAG,
                     axum::http::header::RETRY_AFTER,
                     axum::http::HeaderName::from_static("x-next-cursor"),
+                    axum::http::HeaderName::from_static(LIBATION_STALE_HEADER),
                 ])
                 .allow_credentials(true)
                 // The phone apps are cross-origin and send Authorization, so
