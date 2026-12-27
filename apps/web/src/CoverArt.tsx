@@ -5,7 +5,7 @@ import { getServerStorageKey, mediaUrl } from "./api";
 import { displayCoverPath, thumbCoverPath } from "./bookCover";
 import { coverRetryDelay, coverRetrySignal } from "./coverRetry";
 import { cacheShelfCover } from "./offline";
-import type { Book, LibationBook } from "./types";
+import type { BookInfo, LibationBook } from "./types";
 import { knownOfflineCover, useOfflineCover } from "./useOfflineCover";
 
 export function DownloadRing({ fraction }: { fraction: number | null }) {
@@ -137,7 +137,7 @@ export function CoverImage({ source, preview = null, className, small, onLoad, o
   );
 }
 
-export function CoverArt({ book, size }: { book: Book; size: "small" | "large" }) {
+export function CoverArt({ book, size }: { book: BookInfo; size: "small" | "large" }) {
   const className = size === "small" ? "cover-mark" : "large-cover";
   const variant = size === "small" ? "thumb" : "display";
   const keyFor = (kind: "thumb" | "display") => JSON.stringify([getServerStorageKey(), book.id, kind, book.coverArtUrl,
