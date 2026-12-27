@@ -12,13 +12,12 @@ pub(super) fn read_track_metadata_in(
     file_path: &FsPath,
 ) -> anyhow::Result<TrackMetadata> {
     let (file, _) = root.open(file_path)?;
-    let mut covers = NormalizedCovers::default();
-    Ok(read_track_metadata_file(file, file_path, &mut covers))
+    Ok(read_track_metadata_file(file, file_path, None))
 }
 pub(super) fn read_track_metadata_file(
     file: std::fs::File,
     file_path: &FsPath,
-    covers: &mut NormalizedCovers,
+    covers: Option<&mut NormalizedCovers>,
 ) -> TrackMetadata {
     let _parse_guard = METADATA_PARSE_LOCK
         .lock()
@@ -69,9 +68,9 @@ pub(super) fn read_track_metadata_file(
             .and_then(extract_asin)
             .or_else(|| extract_asin_from_path(file_path)),
         chapters,
-        cover_art: tag
-            .and_then(cover_picture)
-            .and_then(|picture| covers.normalize(picture)),
+        cover_art: covers
+            .zip(tag.and_then(cover_picture))
+            .map(|(covers, picture)| covers.queue(file_path, picture)),
         summary,
     }
 }
@@ -593,6 +592,8 @@ pub(crate) struct ScannedCover {
     pub(crate) len: u64,
     /// Identifies the embedded picture in `NormalizedCovers`.
     pub(crate) picture: String,
+    /// Where this scan already wrote the cover out, ready to be moved in place.
+    pub(crate) staged: Option<PathBuf>,
     pub(crate) source: PathBuf,
     pub(crate) root: ScanRoot,
 }
@@ -605,6 +606,7 @@ impl ScannedCover {
             etag: cover.etag,
             len: cover.len,
             picture: cover.picture,
+            staged: cover.staged,
             source: source.to_path_buf(),
         }
     }
@@ -614,6 +616,10 @@ pub(crate) trait CoverSource {
     fn mime_type(&self) -> &str;
     fn etag(&self) -> &str;
     fn len(&self) -> u64;
+    /// A file holding exactly this cover, free to be moved.
+    fn staged(&self) -> Option<&FsPath> {
+        None
+    }
     fn into_image(self) -> Option<EmbeddedImage>;
 }
 
@@ -649,6 +655,10 @@ impl CoverSource for ScannedCover {
         self.len
     }
 
+    fn staged(&self) -> Option<&FsPath> {
+        self.staged.as_deref()
+    }
+
     fn into_image(self) -> Option<EmbeddedImage> {
         read_track_cover_art_in(&self.root, &self.source)
     }
@@ -675,7 +685,13 @@ pub(crate) fn write_covers<T: CoverSource + Send>(
                     || std::fs::read(&path)
                         .ok()
                         .is_some_and(|existing| bytes_etag(&existing) == input.etag()));
-            let (mime_type, etag, len) = if unchanged {
+            // Books sharing one picture share its staged file: the first takes
+            // it and the others make their own copy below.
+            let stored = unchanged
+                || input
+                    .staged()
+                    .is_some_and(|staged| replace_file_blocking(staged, &path).is_ok());
+            let (mime_type, etag, len) = if stored {
                 (
                     input.mime_type().to_string(),
                     input.etag().to_string(),

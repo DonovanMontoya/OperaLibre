@@ -168,6 +168,11 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
         .iter()
         .flat_map(|(_, grouped_files)| grouped_files.iter().cloned())
         .collect::<Vec<_>>();
+    let book_of_track = groups
+        .iter()
+        .enumerate()
+        .flat_map(|(book, (_, files))| files.iter().map(move |file| (file.clone(), book)))
+        .collect::<HashMap<_, _>>();
     let library_root = state.library_root.clone();
     let cached_fingerprints = identities
         .fingerprint_cache
@@ -183,9 +188,9 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
         mut covers_by_path,
         mut normalized_covers,
     ) = tokio::task::spawn_blocking(move || {
-        let mut normalized_covers = NormalizedCovers::load(&covers_dir);
+        let mut normalized_covers = NormalizedCovers::load(&covers_dir, book_of_track);
         let mut metadata_by_path = HashMap::with_capacity(scanned_files.len());
-        let mut covers_by_path = HashMap::new();
+        let mut pictures = Vec::new();
         let mut budget = MetadataCounter {
             remaining: 128 * 1024 * 1024,
         };
@@ -195,16 +200,25 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
             &scanned_files,
             cached_fingerprints,
             |path, file| {
-                let mut metadata = read_track_metadata_file(file, path, &mut normalized_covers);
-                if let Some(cover) = metadata.cover_art.take() {
-                    let cover = ScannedCover::new(metadata_root.clone(), path, cover);
-                    covers_by_path.insert(path.to_path_buf(), cover);
+                let mut metadata =
+                    read_track_metadata_file(file, path, Some(&mut normalized_covers));
+                if let Some(picture) = metadata.cover_art.take() {
+                    pictures.push((path.to_path_buf(), picture));
                 }
                 serde_json::to_writer(&mut budget, &metadata)?;
                 metadata_by_path.insert(path.to_path_buf(), metadata);
                 Ok(())
             },
         )?;
+        normalized_covers.finish();
+        let covers_by_path = pictures
+            .into_iter()
+            .filter_map(|(path, picture)| {
+                let cover = normalized_covers.cover(&picture)?;
+                let cover = ScannedCover::new(metadata_root.clone(), &path, cover);
+                Some((path, cover))
+            })
+            .collect::<HashMap<_, _>>();
         cue::apply_cue_sheets(
             &metadata_root,
             &cue_sheets,

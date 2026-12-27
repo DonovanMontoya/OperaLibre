@@ -800,6 +800,7 @@ mod tests {
             etag: bytes_etag(art),
             len: art.len() as u64,
             picture: String::new(),
+            staged: None,
             source: folder.join("Audio Name.m4b"),
         };
         for name in [

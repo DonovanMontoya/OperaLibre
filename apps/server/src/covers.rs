@@ -202,6 +202,22 @@ fn decode_cover(
 /// pictures, so remembered results are dropped.
 pub(crate) const COVER_NORMALIZER_VERSION: u32 = 1;
 
+/// A high estimate of the memory `normalize_cover` needs for a picture.
+pub(crate) fn cover_working_bytes(bytes: &[u8]) -> u64 {
+    ImageReader::new(io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|reader| reader.into_dimensions().ok())
+        .map_or(0, |(width, height)| cover_working_bytes_for(width, height))
+}
+
+/// Three bytes a pixel once decoded and six for the coefficients a progressive
+/// JPEG keeps beside them, then the resized copy, its PNG and the encoder.
+pub(crate) fn cover_working_bytes_for(width: u32, height: u32) -> u64 {
+    const RESIZED_COPY_BYTES: u64 = 32 * 1024 * 1024;
+    (u64::from(width) * u64::from(height)).min(MAX_COVER_PIXELS) * 9 + RESIZED_COPY_BYTES
+}
+
 pub(crate) fn normalize_cover(bytes: &[u8]) -> Result<Vec<u8>, ApiError> {
     let (decoded, orientation) = decode_cover(bytes)?;
     let (width, height) = (decoded.width(), decoded.height());

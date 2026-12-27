@@ -6,6 +6,7 @@ pub(crate) use operalibre_audio::FFMPEG_TRACK_INPUT_OPTIONS;
 
 mod api;
 mod cover_cache;
+mod cover_encoder;
 mod cue;
 mod identity;
 mod metadata;
@@ -408,8 +409,9 @@ pub(crate) struct TrackMetadata {
     pub(crate) duration_seconds: Option<f64>,
     pub(crate) asin: Option<String>,
     pub(crate) chapters: Vec<ParsedChapter>,
+    /// The embedded picture, as named by `NormalizedCovers::queue`.
     #[serde(skip)]
-    pub(crate) cover_art: Option<NormalizedCover>,
+    pub(crate) cover_art: Option<String>,
     pub(crate) summary: MetadataSummary,
 }
 

@@ -870,10 +870,11 @@ fn m4b_cover_art_survives_the_tag_read() {
         .expect("ffmpeg should run");
     assert!(created.success());
 
-    let cover = super::read_track_metadata(&book)
-        .cover_art
+    let root = ScanRoot::new(book.parent().unwrap()).unwrap();
+    let cover = super::read_track_cover_art_in(&root, &book)
         .expect("the embedded cover should be read back");
-    assert!(cover.len > 0);
+    assert_eq!(cover.mime_type, "image/png");
+    assert!(!cover.data.is_empty());
 }
 
 #[test]
