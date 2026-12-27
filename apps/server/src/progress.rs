@@ -1314,6 +1314,9 @@ impl FinishedWorks {
     }
 
     fn finished_at(&self, user_id: &str, book_id: &str) -> Option<&str> {
+        if self.finished_at.is_empty() {
+            return None;
+        }
         let work_id = self.work_by_book.get(book_id)?;
         self.finished_at
             .get(&(user_id.to_string(), work_id.clone()))
@@ -1730,5 +1733,18 @@ mod catalogue_preparation_tests {
             "preparation allocated {allocated} bytes before rejecting an oversized book"
         );
         assert_eq!(result.unwrap_err().status, StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[test]
+    fn unfinished_works_need_no_lookup_key() {
+        let mut works = FinishedWorks::default();
+        works.work_by_book.insert("book".into(), "work".into());
+        let (finish, bytes) =
+            crate::test_alloc::allocated_bytes(|| works.finished_at("reader", "book"));
+        assert_eq!(finish, None);
+        assert_eq!(bytes, 0);
+
+        works.record("reader", "work", "123");
+        assert_eq!(works.finished_at("reader", "book"), Some("123"));
     }
 }
