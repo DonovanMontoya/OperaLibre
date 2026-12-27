@@ -48,7 +48,10 @@ test('the cover grid draws only the covers near the reader, in whole rows', asyn
 
   const last = page.locator(`[data-book-id="book-${COUNT - 1}"]`);
   await expect(last).toHaveCount(0);
-  await page.locator('.book-row').first().press('End');
+  // WebKit scrolls to the focused book a frame or two later, which would undo End.
+  await page.locator('.book-row').first().focus();
+  await page.evaluate(async () => { for (let frame = 0; frame < 10; frame++) await new Promise(requestAnimationFrame); });
+  await page.keyboard.press('End');
   await expect(last).toBeInViewport();
   await page.locator('.library-pane').evaluate(pane => { pane.scrollTop = 0; });
   await expect(last).toHaveCount(0);
@@ -108,4 +111,85 @@ test('widening the cover grid partway down does not send the reader back up', as
   await expect(page.locator('.book-letter').first()).toBeAttached();
   await expect(page.locator('.book-row')).toHaveCount(COUNT);
   expect(await pane.evaluate(element => element.scrollTop)).toBeGreaterThan(5000);
+});
+
+/** The first book at the top of the shelf, by number, and how far down it sits. */
+const reading = (page: Page) => page.locator('.library-pane').evaluate(pane => {
+  const top = pane.getBoundingClientRect().top;
+  const row = [...pane.querySelectorAll<HTMLElement>('.book-row')].find(book => book.getBoundingClientRect().bottom > top + 1);
+  return row ? Number(row.dataset.bookId!.slice(5)) : -1;
+});
+
+test('a jump to a distant part of the shelf never shows it empty', async ({ page }) => {
+  await openShelf(page, 'grid', 390);
+  const empty = await page.locator('.library-pane').evaluate(async pane => {
+    let frames = 0;
+    for (const part of [0.5, 0.9, 0.2, 1, 0]) {
+      pane.scrollTop = (pane.scrollHeight - pane.clientHeight) * part;
+      // The scroll event comes before a frame's callbacks, and painting after them.
+      for (let frame = 0; frame < 3; frame++) {
+        await new Promise(requestAnimationFrame);
+        const view = pane.getBoundingClientRect();
+        if (![...pane.querySelectorAll('.book-row')].some(row => {
+          const box = row.getBoundingClientRect();
+          return box.bottom > view.top && box.top < view.bottom;
+        })) frames++;
+      }
+    }
+    return frames;
+  });
+  expect(empty).toBe(0);
+});
+
+test('turning the phone and larger text keep the reader at the same book', async ({ page }) => {
+  await openShelf(page, 'grid', 390);
+  await page.locator('.library-pane').evaluate(pane => { pane.scrollTop = 20_000; });
+  await expect.poll(() => reading(page)).toBeGreaterThan(100);
+  const book = await reading(page);
+  // Within the row it was in, however many now share it.
+  const near = () => expect.poll(async () => Math.abs(await reading(page) - book)).toBeLessThan(4);
+  await page.setViewportSize({ width: 844, height: 390 });
+  await near();
+  await page.setViewportSize({ width: 390, height: 900 });
+  await near();
+  await page.evaluate(() => { document.documentElement.style.fontSize = '24px'; });
+  await near();
+  await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+  await near();
+  await expectWholeRows(page);
+});
+
+test('more covers across than any shelf shows today still fill whole rows', async ({ page }) => {
+  await openShelf(page, 'grid', 620);
+  for (const across of [5, 7, 11]) {
+    await page.addStyleTag({ content: `.book-list.is-grid, .book-list.is-grid .shelf-page { grid-template-columns: repeat(${across}, 1fr) !important; }` });
+    await page.setViewportSize({ width: 620 - across, height: 900 });
+    await expect.poll(() => page.locator('.book-list').evaluate(list => getComputedStyle(list).gridTemplateColumns.split(' ').length)).toBe(across);
+    await expectWholeRows(page);
+  }
+});
+
+test('every book can be reached when the browser never reports a size or a crossing', async ({ page }) => {
+  await page.addInitScript(() => {
+    class Silent { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } }
+    Object.assign(window, { IntersectionObserver: Silent, ResizeObserver: Silent });
+  });
+  await openShelf(page, 'grid', 620);
+  const seen = await page.locator('.library-pane').evaluate(async pane => {
+    const books = new Set<string>();
+    for (let y = 0; ; y += 700) {
+      pane.scrollTop = y;
+      await new Promise(requestAnimationFrame);
+      const view = pane.getBoundingClientRect();
+      for (const row of pane.querySelectorAll<HTMLElement>('.book-row')) {
+        const box = row.getBoundingClientRect();
+        if (box.bottom > view.top && box.top < view.bottom) books.add(row.dataset.bookId!);
+      }
+      if (pane.scrollTop < y) return books.size;
+    }
+  });
+  expect(seen).toBe(COUNT);
+  await page.locator('.library-pane').evaluate(pane => { pane.scrollTop = 0; });
+  await page.setViewportSize({ width: 390, height: 900 });
+  await expectWholeRows(page);
 });

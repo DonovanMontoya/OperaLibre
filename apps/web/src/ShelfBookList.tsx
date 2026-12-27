@@ -1,3 +1,4 @@
+import { CoverPages } from "./CoverPages";
 import { ShelfPage } from "./ShelfPage";
 import { BookHeadphones, BookOpen, Check, ChevronDown, Cloud, Images, Search, Smartphone, Timer, TriangleAlert, Users } from "lucide-react";
 import { hasExtras } from "./readalong";
@@ -11,7 +12,7 @@ import { bookSortGroupCaption, shelfLetterIndex, type SortMode } from "./shelfSo
 import { bookProgressLabel, bookSubtitle, countLabel, durationFromTracks, formatDurationLabel } from "./formatting";
 import { CoverArt } from "./CoverArt";
 import type { OfflineReadiness } from "./offlineReadiness";
-import { SHELF_FIRST_ROWS_PER_LEAF, firstShelfRows, SHELF_GRID_PAGE, SHELF_STAGING_MIN_ROWS, shelfRowCount } from "./shelfStaging";
+import { SHELF_FIRST_ROWS_PER_LEAF, firstShelfRows, SHELF_STAGING_MIN_ROWS, shelfRowCount } from "./shelfStaging";
 
 /**
  * One column of the filter panel: a heading and a cloud of toggleable chips.
@@ -468,7 +469,7 @@ export const ShelfBookList = memo(function ShelfBookList({
           })}</div>}
         </section>
   );
-  const pageSize = isGridView ? SHELF_GRID_PAGE : SHELF_FIRST_ROWS_PER_LEAF;
+  const pageSize = SHELF_FIRST_ROWS_PER_LEAF;
   return (
     <div ref={list} className={`book-list ${viewMode === "grid" ? "is-grid" : viewMode === "compact" ? "is-list is-compact" : "is-list"} ${lettered ? "is-lettered" : ""}`}
       onKeyDown={longFlatList ? (event) => {
@@ -480,7 +481,7 @@ export const ShelfBookList = memo(function ShelfBookList({
         pane.scrollTop = pane.scrollHeight;
       } : undefined}
     >
-      {shownColumns.map((column, columnIndex) => (
+      {windowed && isGridView ? <CoverPages runs={columns[0]} render={renderRun} /> : shownColumns.map((column, columnIndex) => (
         <div className="book-leaf" key={`leaf-${columnIndex}`}>
           {windowed ? Array.from({ length: Math.ceil(column.length / pageSize) }, (_, index) => {
             const start = index * pageSize;
