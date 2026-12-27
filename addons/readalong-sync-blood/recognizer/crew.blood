@@ -1,0 +1,6 @@
+/// How the work is shared out among threads.
+namespace recognizer
+
+/// How many threads may work.
+pub shareable service Crew { fn size() -> u64 from {} }
+pub layer Hands(count: u64): Crew { fn size() -> u64 { count } }
