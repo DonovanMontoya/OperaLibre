@@ -602,7 +602,7 @@ async fn achievements_and_series_follow_what_the_listener_finished() {
         .await;
     assert_eq!(marked.status, StatusCode::OK, "{}", marked.text());
 
-    let secret = create_agent(&server, &owner, &["library", "progress", "history"]).await;
+    let secret = create_agent(&server, &owner, &["library", "progress"]).await;
     let (failed, found) = call_agent_tool(
         &server,
         &secret,
@@ -624,8 +624,14 @@ async fn achievements_and_series_follow_what_the_listener_finished() {
     assert_eq!(series["finished"], 1);
     assert_eq!(series["next"]["title"], "Caliban's War");
 
-    let (failed, found) =
-        call_agent_tool(&server, &secret, "get_achievements", serde_json::json!({})).await;
+    let history_only = create_agent(&server, &owner, &["history"]).await;
+    let (failed, found) = call_agent_tool(
+        &server,
+        &history_only,
+        "get_achievements",
+        serde_json::json!({}),
+    )
+    .await;
     assert!(!failed, "{found}");
     let achievement = |id: &str| {
         found["achievements"]
@@ -660,6 +666,52 @@ async fn achievements_and_series_follow_what_the_listener_finished() {
     assert!(found["series"][0].get("finished").is_none());
     assert!(found["series"][0].get("next").is_none());
     assert!(found["series"][0]["books"][0].get("status").is_none());
+}
+
+#[tokio::test]
+async fn agent_achievements_count_every_second_but_only_consecutive_active_days() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let me = server.get("/api/auth/me", &owner).await.json();
+    let user_id = me["id"].as_str().unwrap();
+    let secret = create_agent(&server, &owner, &["history"]).await;
+    // Exactly 24 hours. The 30-second day breaks the streak but still
+    // contributes to the listening milestone, as does the isolated last day.
+    for (day, seconds) in [
+        ("2025-01-01", 3600.0),
+        ("2025-01-02", 30.0),
+        ("2025-01-03", 31.0),
+        ("2025-01-04", 31.0),
+        ("2025-01-11", 82708.0),
+    ] {
+        server
+            .state
+            .activity
+            .add_seconds(user_id, day, seconds)
+            .await
+            .unwrap();
+    }
+    for offset in [-720, 0, 840] {
+        let (failed, found) = call_agent_tool(
+            &server,
+            &secret,
+            "get_achievements",
+            serde_json::json!({"tzOffsetMinutes": offset}),
+        )
+        .await;
+        assert!(!failed, "{found}");
+        let achievement = |id: &str| {
+            found["achievements"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["id"] == id)
+                .unwrap()
+        };
+        assert_eq!(achievement("streak-7")["current"], 2.0);
+        assert_eq!(achievement("listening-24")["current"], 24.0);
+        assert_eq!(achievement("listening-24")["earned"], true);
+    }
 }
 
 #[tokio::test]
@@ -886,6 +938,8 @@ async fn catalogue_slots_follow_compressed_body_lifetimes_and_are_fair_between_r
         .await
         .unwrap();
     assert_eq!(held.status(), StatusCode::OK);
+    // Refusals below come after a wait, which this skips.
+    tokio::time::pause();
     for uri in [
         "/api/opds/books",
         "/abs/api/libraries/operalibre/filterdata",
@@ -895,6 +949,7 @@ async fn catalogue_slots_follow_compressed_body_lifetimes_and_are_fair_between_r
         assert_eq!(blocked.status, StatusCode::TOO_MANY_REQUESTS);
         assert!(blocked.headers.contains_key(header::RETRY_AFTER));
     }
+    tokio::time::resume();
     let peer = server
         .router
         .clone()
@@ -902,10 +957,12 @@ async fn catalogue_slots_follow_compressed_body_lifetimes_and_are_fair_between_r
         .await
         .unwrap();
     assert_eq!(peer.status(), StatusCode::OK);
+    tokio::time::pause();
     assert_eq!(
         server.get("/api/books", &other).await.status,
         StatusCode::TOO_MANY_REQUESTS
     );
+    tokio::time::resume();
     // Playback/progress are outside the catalogue quota.
     assert_eq!(
         server.get("/api/auth/me", &owner).await.status,
@@ -919,6 +976,100 @@ async fn catalogue_slots_follow_compressed_body_lifetimes_and_are_fair_between_r
     drop(peer);
     assert_eq!(
         server.get("/api/opds/books", &reader).await.status,
+        StatusCode::OK
+    );
+}
+
+fn catalogue_request(method: &str, uri: &str, token: &str) -> Request<Body> {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(SocketAddr::from((
+            [127, 0, 0, 1],
+            51234,
+        ))));
+    request
+}
+
+#[tokio::test]
+async fn listings_asked_for_together_are_all_served() {
+    let server = TestServer::start(2).await;
+    let owner = server.setup_owner().await;
+    let mut readers = Vec::new();
+    for name in ["together-one", "together-two", "together-three"] {
+        readers.push(server.add_reader(&owner, name).await);
+    }
+    let mut pending = tokio::task::JoinSet::new();
+    for (method, uri, token) in [
+        ("GET", "/api/books", &owner),
+        ("GET", "/api/books", &owner),
+        ("GET", "/api/opds/books", &owner),
+        ("GET", "/abs/api/libraries/operalibre/items", &owner),
+        ("POST", "/api/library/rescan", &owner),
+        ("GET", "/api/books", &readers[0]),
+        ("GET", "/api/books", &readers[1]),
+        ("GET", "/api/books", &readers[2]),
+    ] {
+        let request = catalogue_request(method, uri, token);
+        let router = server.router.clone();
+        pending.spawn(async move {
+            let response = router.oneshot(request).await.unwrap();
+            let status = response.status();
+            // The slot is held until the body has been read.
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (uri, status)
+        });
+    }
+    for (uri, status) in pending.join_all().await {
+        assert_eq!(status, StatusCode::OK, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn a_flood_of_listings_holds_two_and_refuses_the_rest() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let mut accounts = vec![owner.clone()];
+    for name in ["flood-one", "flood-two", "flood-three", "flood-four"] {
+        accounts.push(server.add_reader(&owner, name).await);
+    }
+    tokio::time::pause();
+    // Every response is kept unread, as a stalled client would leave it.
+    let mut pending = tokio::task::JoinSet::new();
+    for request in 0..50 {
+        let token = &accounts[request % accounts.len()];
+        let request = catalogue_request("GET", "/api/books", token);
+        pending.spawn(server.router.clone().oneshot(request));
+    }
+    let responses = pending.join_all().await;
+    let mut held = 0;
+    let mut refused_at_once = 0;
+    let mut refused_after_waiting = 0;
+    for response in &responses {
+        let response = response.as_ref().unwrap();
+        if response.status() == StatusCode::OK {
+            held += 1;
+            continue;
+        }
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        match response.headers()[header::RETRY_AFTER].to_str().unwrap() {
+            "5" => refused_at_once += 1,
+            "2" => refused_after_waiting += 1,
+            other => panic!("unexpected Retry-After {other}"),
+        }
+    }
+    assert_eq!((held, refused_after_waiting, refused_at_once), (2, 16, 32));
+    drop(responses);
+    tokio::time::resume();
+    assert_eq!(
+        server.get("/api/books", &owner).await.status,
         StatusCode::OK
     );
 }

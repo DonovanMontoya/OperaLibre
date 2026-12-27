@@ -1,0 +1,248 @@
+/// The picture of a sound: how loud each of the pitches is, every 10 ms. Every step rounds as it does in the reference,
+/// sherpa-onnx with kaldi-native-fbank, kissfft and glibc: one last bit that differs here grows through the encoder's
+/// layers until now and then another word wins.
+namespace recognizer
+
+priv const FFT: u64 = 512
+priv const HALF: u64 = 256
+priv const WINDOW: u64 = 400
+priv const SHIFT: u64 = 160
+priv const TURN: f64 = 6.283185307179586f64
+
+/// Eight frames side by side, one in each lane.
+priv const LANES: u64 = 8
+
+pub struct Ears {
+    pub bands: u64
+    window: Vec<f32>
+    /// cos and sin of every step of a full turn in 256, and of the first quarter turn in 512 that joins the halves.
+    turns: Vec<(f32, f32)>, joins: Vec<(f32, f32)>
+    /// Where each number goes before the transform.
+    places: Vec<u64>
+    /// The first bin, and the weights from it on, for each band.
+    bands_from: Vec<u64>, bands_by: Vec<Vec<f32>>
+}
+
+/// Slaney's scale of pitch: straight up to 1000 Hz, by equal ratios above it.
+priv fn to_mel(hz: f32) -> f32 { if hz <= 1000.0f32 { hz * 3.0f32 / 200.0f32 } else { log_of(hz / 1000.0f32) * 14.54507827758789f32 + 15.0f32 } }
+priv fn to_hz(mel: f32) -> f32 { if mel <= 15.0f32 { mel * 66.66666412353516f32 } else { std.f64.exp(((mel - 15.0f32) * 0.06875177472829819f32).to_f64()).to_f32() * 1000.0f32 } }
+
+/// The table and the polynomial of `log_of`, as bits: for each sixteenth of the range 1 / c and ln c.
+priv const LOG_TABLE: [u64; 32] = [
+    0x3ff661ec79f8f3be, 0xbfd57bf7808caade, 0x3ff571ed4aaf883d, 0xbfd2bef0a7c06ddb, 0x3ff49539f0f010b0, 0xbfd01eae7f513a67, 0x3ff3c995b0b80385, 0xbfcb31d8a68224e9,
+    0x3ff30d190c8864a5, 0xbfc6574f0ac07758, 0x3ff25e227b0b8ea0, 0xbfc1aa2bc79c8100, 0x3ff1bb4a4a1a343f, 0xbfba4e76ce8c0e5e, 0x3ff12358f08ae5ba, 0xbfb1973c5a611ccc,
+    0x3ff0953f419900a7, 0xbfa252f438e10c1e, 0x3ff0000000000000, 0x0, 0x3fee608cfd9a47ac, 0x3faaa5aa5df25984, 0x3feca4b31f026aa0, 0x3fbc5e53aa362eb4,
+    0x3feb2036576afce6, 0x3fc526e57720db08, 0x3fe9c2d163a1aa2d, 0x3fcbc2860d224770, 0x3fe886e6037841ed, 0x3fd1058bc8a07ee1, 0x3fe767dcf5534862, 0x3fd4043057b6ee09,
+]
+
+/// The natural logarithm as glibc's `logf` gives it, for ordinary numbers above 0. One in a thousand of its results is
+/// not the nearest number, and the reference has those too.
+@overflow(wrap)
+priv fn log_of(x: f32) -> f32 {
+    let bits = std.f32.to_bits(x)
+    let from = bits - 0x3f330000u32
+    let i = (from >> 19 & 15u32).to_u64()
+    let k = (from.to_i32() >> 23).to_f64()
+    let z = std.f32.from_bits(bits - (from & 0xff800000u32)).to_f64()
+    let r = z * std.f64.from_bits(LOG_TABLE[i * 2]) - 1.0f64
+    let base = std.f64.from_bits(LOG_TABLE[i * 2 + 1]) + k * std.f64.from_bits(0x3fe62e42fefa39efu64)
+    let square = r * r
+    let y = std.f64.from_bits(0x3fd5575b0be00b6au64) * r + std.f64.from_bits(0xbfdffffef20a4123u64)
+    y = std.f64.from_bits(0xbfd00ea348b88334u64) * square + y
+    (y * square + (base + r)).to_f32()
+}
+
+pub fn Ears.new(bands: u64) -> Ears {
+    let window = Vec.with_capacity<f32>(WINDOW)
+    let step = TURN / (WINDOW - 1).to_f64()
+    // Kaldi's window, a Hann window drawn a little wider.
+    for i in 0..WINDOW { window.push(std.f64.exp(0.85f64 * std.f64.ln(std.num.max(0.5f64 - 0.5f64 * std.f64.cos(step * i.to_f64()), 1.0e-300f64))).to_f32()) }
+    let turns = Vec.with_capacity<(f32, f32)>(HALF)
+    for i in 0..HALF { let a = TURN * i.to_f64() / HALF.to_f64(); turns.push((std.f64.cos(a).to_f32(), (0.0f64 - std.f64.sin(a)).to_f32())) }
+    let joins: Vec<(f32, f32)> = []
+    for i in 0..HALF / 2 { let a = TURN / 2.0f64 * ((i + 1).to_f64() / HALF.to_f64() + 0.5f64); joins.push((std.f64.cos(a).to_f32(), (0.0f64 - std.f64.sin(a)).to_f32())) }
+    // The four digits of a place in base 4, back to front.
+    let places: Vec<u64> = []
+    for i in 0..HALF { places.push((i & 3) << 6 | (i >> 2 & 3) << 4 | (i >> 4 & 3) << 2 | i >> 6) }
+    let step_mel = to_mel(7600.0f32) / (bands + 1).to_f32()
+    let bands_from: Vec<u64> = []
+    let bands_by: Vec<Vec<f32>> = []
+    for b in 0..bands {
+        let low = to_hz(b.to_f32() * step_mel)
+        let middle = to_hz((b + 1).to_f32() * step_mel)
+        let high = to_hz((b + 2).to_f32() * step_mel)
+        let by: Vec<f32> = []
+        let from: u64 = 0
+        for k in 0..HALF + 1 {
+            let hz = k.to_f32() * 31.25f32
+            if hz > low && hz < high {
+                if by.len() == 0 { from = k }
+                let slope = if hz <= middle { (hz - low) / (middle - low) } else { (high - hz) / (high - middle) }
+                by.push(slope * (2.0f32 / (high - low)))
+            }
+        }
+        bands_from.push(from)
+        bands_by.push(move by)
+    }
+    Ears { bands, window: move window, turns: move turns, joins: move joins, places: move places, bands_from: move bands_from, bands_by: move bands_by }
+}
+
+pub fn frames_of(samples: u64) -> u64 { (samples + SHIFT / 2) / SHIFT }
+
+/// The sample at `i`, the sound mirrored at both ends.
+@inline
+priv fn mirrored(xs: [f32], i: i64) -> f32 {
+    let n = xs.len().to_i64()
+    let k = i
+    while k < 0i64 || k >= n { k = if k < 0i64 { 0i64 - k - 1i64 } else { 2i64 * n - 1i64 - k } }
+    xs[k.to_u64()]
+}
+
+/// One row of `bands` numbers for every 10 ms of 16 kHz sound, each band with mean 0 and spread 1.
+pub fn Ears.hear(e: Ears, samples: [f32]) -> Vec<f32> needs { Crew, std.tasks.Tasks } {
+    let frames = frames_of(samples.len())
+    let out = Vec.filled<f32>(frames * e.bands, 0.0f32)
+    if frames == 0 { return out }
+    let step = (share(frames) + LANES - 1) / LANES * LANES
+    std.tasks.par_for_chunks_mut(mut out.view_of_mut(), step * e.bands) { i, mut rows =>
+        let count = rows.len() / e.bands
+        let t: u64 = 0
+        while t < count { e.eight(samples, i * step + t, std.num.min(LANES, count - t), mut rows[t * e.bands..]); t = t + LANES }
+    }
+    e.level(mut out.view_of_mut(), frames)
+    out
+}
+
+/// Gives each band mean 0 and spread 1 over the whole sound. The sums go in the reference's order: four rows at a time
+/// for the mean, row by row for the spread.
+priv fn Ears.level(e: Ears, mut rows: [f32], frames: u64) {
+    let n = frames.to_f32()
+    let w = e.bands
+    for b in 0..w {
+        let sum = rows[b]
+        let t: u64 = 1
+        while t + 4 <= frames {
+            sum = sum + ((rows[t * w + b] + rows[(t + 1) * w + b]) + (rows[(t + 2) * w + b] + rows[(t + 3) * w + b]))
+            t = t + 4
+        }
+        while t < frames { sum = sum + rows[t * w + b]; t = t + 1 }
+        let mean = sum / n
+        let squares = 0.0f32
+        for k in 0..frames { let d = rows[k * w + b] - mean; squares = squares + d * d }
+        let by = 1.0f32 / ((squares / n).sqrt() + 0.00001f32)
+        for k in 0..frames { rows[k * w + b] = (rows[k * w + b] - mean) * by }
+    }
+}
+
+/// Frames `first..first + count`, no more than eight.
+@overflow(wrap)
+priv fn Ears.eight(e: Ears, samples: [f32], first: u64, count: u64, mut rows: [f32]) {
+    let re: [simd<f32, 8>; 256] = [std.simd.f32x8.splat(0.0f32); 256]
+    let im: [simd<f32, 8>; 256] = [std.simd.f32x8.splat(0.0f32); 256]
+    let power: [simd<f32, 8>; 257] = [std.simd.f32x8.splat(0.0f32); 257]
+    let lanes: [f32; 3200] = [0.0f32; 3200]
+    for l in 0..count {
+        let at = ((first + l) * SHIFT + SHIFT / 2).to_i64() - (WINDOW / 2).to_i64()
+        let before = mirrored(samples, at)
+        for i in 0..WINDOW {
+            let x = mirrored(samples, at + i.to_i64())
+            lanes[i * 8 + l] = (x - 0.97f32 * before) * e.window[i]
+            before = x
+        }
+    }
+    // The even numbers go in as the real parts of a transform half as long, the odd ones as the imaginary parts.
+    for i in 0..WINDOW / 2 {
+        re[e.places[i]] = std.simd.f32x8.load_slice(lanes, i * 16)
+        im[e.places[i]] = std.simd.f32x8.load_slice(lanes, i * 16 + 8)
+    }
+    e.transform(mut re, mut im)
+    let first = re[0] + im[0]
+    let last = re[0] - im[0]
+    power[0] = first * first
+    power[HALF] = last * last
+    let half = std.simd.f32x8.splat(0.5f32)
+    for k in 1..HALF / 2 + 1 {
+        // The transform of the even numbers and of the odd ones, taken apart and joined with a turn.
+        let (cr, ci) = e.joins[k - 1]
+        let sum_r = re[k] + re[HALF - k]
+        let sum_i = im[k] - im[HALF - k]
+        let gap_r = re[k] - re[HALF - k]
+        let gap_i = im[k] + im[HALF - k]
+        let wr = std.simd.f32x8.splat(cr)
+        let wi = std.simd.f32x8.splat(ci)
+        let near = gap_r * wr
+        let far = gap_i * wi
+        let turned_i = gap_r * wi + gap_i * wr
+        let (r, i) = (((sum_r + near) - far) * half, (sum_i + turned_i) * half)
+        let (r2, i2) = (((sum_r + far) - near) * half, (turned_i - sum_i) * half)
+        power[k] = r * r + i * i
+        power[HALF - k] = r2 * r2 + i2 * i2
+    }
+    for b in 0..e.bands {
+        let sum = std.simd.f32x8.splat(0.0f32)
+        let from = e.bands_from[b]
+        for k in 0..e.bands_by[b].len() {
+            let i = from + k
+            sum = sum + power[i] * std.simd.f32x8.splat(e.bands_by[b][k])
+        }
+        for l in 0..count {
+            let x = std.simd.f32x8.lane(sum, l)
+            rows[l * e.bands + b] = log_of(x + 0.000000059604644775390625f32)
+        }
+    }
+}
+
+/// The transform of 256 complex numbers, four by four, on numbers already in their turned-round places. These are
+/// kissfft's steps in the order the reference's compiler put the sums, which was allowed to move them about: hence
+/// `(a + b) - c` in places where one would write `a + (b - c)`.
+@overflow(wrap)
+priv fn Ears.transform(e: Ears, mut re: [simd<f32, 8>], mut im: [simd<f32, 8>]) {
+    let m: u64 = 1
+    while m < HALF {
+        let stride = HALF / (m * 4)
+        for k in 0..m {
+            let (c1, s1) = e.turns[k * stride]
+            let (c2, s2) = e.turns[k * stride * 2]
+            let (c3, s3) = e.turns[k * stride * 3]
+            let a = k
+            while a < HALF {
+                let (r1, i1) = turn(re[a + m], im[a + m], c1, s1)
+                let (near2, far2, i2) = parts_of_turn(re[a + m * 2], im[a + m * 2], c2, s2)
+                let (near3, far3, i3) = parts_of_turn(re[a + m * 3], im[a + m * 3], c3, s3)
+                let all_r = (re[a] + near2) - far2
+                let gap_r = (re[a] + far2) - near2
+                let all_i = im[a] + i2
+                let gap_i = im[a] - i2
+                let odd_r = (r1 - far3) + near3
+                let side_r = (r1 - near3) + far3
+                let odd_i = i3 + i1
+                re[a + m * 2] = all_r - odd_r
+                im[a + m * 2] = all_i - odd_i
+                re[a] = odd_r + all_r
+                im[a] = odd_i + all_i
+                re[a + m] = (gap_r + i1) - i3
+                im[a + m] = gap_i - side_r
+                re[a + m * 3] = (gap_r + i3) - i1
+                im[a + m * 3] = side_r + gap_i
+                a = a + m * 4
+            }
+        }
+        m = m * 4
+    }
+}
+
+/// A complex number times cos + i sin.
+@inline(always)
+priv fn turn(r: simd<f32, 8>, i: simd<f32, 8>, c: f32, s: f32) -> (simd<f32, 8>, simd<f32, 8>) {
+    let x = std.simd.f32x8.splat(c)
+    let y = std.simd.f32x8.splat(s)
+    (r * x - i * y, r * y + i * x)
+}
+
+/// `turn` with the two halves of the real part not yet taken together.
+@inline(always)
+priv fn parts_of_turn(r: simd<f32, 8>, i: simd<f32, 8>, c: f32, s: f32) -> (simd<f32, 8>, simd<f32, 8>, simd<f32, 8>) {
+    let x = std.simd.f32x8.splat(c)
+    let y = std.simd.f32x8.splat(s)
+    (r * x, i * y, r * y + i * x)
+}

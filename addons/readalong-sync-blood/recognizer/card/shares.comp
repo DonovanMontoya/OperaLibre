@@ -1,0 +1,36 @@
+// Turns every row of weights into shares of one. What lies behind the last weight of a row becomes 0. With `far`, each weight
+// first gets one more for how far apart the two rows are: row r of those begins with the one that is farthest ahead, and has `far` of them.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer A { vec4 xs[]; };
+layout(std430, binding = 1) readonly buffer B { float places[]; };
+layout(std430, binding = 3) writeonly buffer D { uvec2 halves[]; };
+layout(push_constant) uniform Say { uint count, stride, far; };
+shared float parts[64];
+
+vec4 at_least(uint row, uint i) {
+    vec4 v = xs[row + i];
+    if (far != 0u) {
+        uint at = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * far + count - 1u - gl_WorkGroupID.x + i * 4u;
+        for (uint k = 0u; k < 4u; k++) if (i * 4u + k < count) v[k] += places[at + k];
+    }
+    for (uint k = 0u; k < 4u; k++) if (i * 4u + k >= count) v[k] = -3.0e38;
+    return v;
+}
+
+void main() {
+    uint me = gl_LocalInvocationIndex, n = stride / 4u;
+    uint row = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * n;
+    float top = -3.0e38;
+    for (uint i = me; i < n; i += 64u) { vec4 v = at_least(row, i); top = max(top, max(max(v.x, v.y), max(v.z, v.w))); }
+    parts[me] = top;
+    barrier();
+    for (uint i = 0u; i < 64u; i++) top = max(top, parts[i]);
+    barrier();
+    float sum = 0.0;
+    for (uint i = me; i < n; i += 64u) sum += dot(exp(max(at_least(row, i) - top, vec4(-100.0))), vec4(1.0));
+    parts[me] = sum;
+    barrier();
+    sum = 0.0;
+    for (uint i = 0u; i < 64u; i++) sum += parts[i];
+    for (uint i = me; i < n; i += 64u) halves[row + i] = closed(exp(max(at_least(row, i) - top, vec4(-100.0))) / sum);
+}
