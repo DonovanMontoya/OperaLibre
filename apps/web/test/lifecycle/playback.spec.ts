@@ -543,6 +543,12 @@ test('the shelf stays untouched between saves and shows a jump, a rewind and a f
   await expect(row).not.toContainText('Finished', atOnce);
 });
 
+// The save that starts a book can still say 0, and the next one reaches the
+// server 15 seconds later. That it arrived is enough to show the book took over.
+async function expectFirstSave(server: AppServer, bookId: string) {
+  await expect.poll(async () => await server.progress(bookId) !== null).toBe(true);
+}
+
 // The server refuses to say where the book is, so the app has only its own
 // copies to go by. The shelf's has no position: playing from it would start over.
 for (const action of ['Play in Up Next', 'Continue reading in Up Next', 'the book page opened from its row'] as const) {
@@ -556,7 +562,7 @@ for (const action of ['Play in Up Next', 'Continue reading in Up Next', 'the boo
     const playing = () => page.locator('audio').evaluate((audio: HTMLAudioElement) => !audio.paused);
     await page.locator('.book-row').filter({ hasText: 'Second Book' }).click();
     await page.getByRole('button', { name: 'Play Second Book', exact: true }).first().click();
-    await expect.poll(async () => (await server.progress(second.id))?.positionSeconds ?? 0).toBeGreaterThan(0);
+    await expectFirstSave(server, second.id);
     await page.route(`**/api/books/${book.id}/progress`, route =>
       route.request().method() === 'GET' ? route.abort() : route.continue());
     if (action === 'the book page opened from its row') {
@@ -601,7 +607,7 @@ for (const scenario of ['listening', 'listening offline', 'another device moved 
 
     await page.locator('.book-row').filter({ hasText: 'Second Book' }).click();
     await page.getByRole('button', { name: 'Play Second Book', exact: true }).first().click();
-    await expect.poll(async () => (await server.progress(second.id))?.positionSeconds ?? 0).toBeGreaterThan(0);
+    await expectFirstSave(server, second.id);
     if (scenario === 'another device moved it') {
       newest = 120;
       await server.json(`/api/books/${book.id}/progress`, 'PUT', {
