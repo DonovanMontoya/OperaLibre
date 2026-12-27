@@ -122,7 +122,8 @@ priv fn went_through<T>(move t: Try<T>, until: u64) -> Option<T> needs { std.sys
         .Busy => if std.sys.Clock.now() > until { fail StoreError { message: bsqlite.error_text(bsqlite.Error.Busy) } },
         .Failed(message) => fail StoreError { message },
     }
-    std.sys.Clock.sleep(std.time.millis(5))
+    // A program that writes all the time lets go for a moment only, which looking less often can miss for seconds.
+    std.sys.Clock.sleep(std.time.millis(1))
     .None
 }
 

@@ -46,9 +46,14 @@ priv fn end_code(asked: std.sys.SignalWatcher, over: std.sync.Atomic<i32>) -> u8
         let code = over.load(std.sync.Ordering.Acquire)
         if code != UNDER_WAY { return code.to_u8() }
         if !heard { continue }
-        while Tidy.is_held() { std.sys.Clock.sleep(std.time.millis(20)) }
-        tidy()
-        return 130
+        while !Tidy.end() { std.sys.Clock.sleep(std.time.millis(20)) }
+        // The work goes on until it finds its folder gone. What it writes meanwhile can keep the folder from going.
+        let until = std.sys.Clock.now() + 10000000000
+        loop {
+            tidy()
+            std.sys.Clock.sleep(std.time.millis(10))
+            if !untidy() || std.sys.Clock.now() > until { return 130 }
+        }
     }
 }
 

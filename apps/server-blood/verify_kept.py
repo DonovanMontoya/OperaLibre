@@ -28,8 +28,17 @@ try:
     ok(at(a) == 10, "and the place is as before", at(a)); ok(put(a, 30)[0] == 200 and at(a) == 30, "the next one is saved"); ok(put(b, 5)[0] == 200 and at(b) == 5, "another book too")
     # Released in time: it waits and goes through.
     o.execute("BEGIN IMMEDIATE"); threading.Timer(1.5, lambda: None).start(); r = []; w = threading.Thread(target=lambda: r.append(put(a, 40))); w.start(); time.sleep(1.5); o.execute("COMMIT"); w.join(); ok(r[0][0] == 200 and at(a) == 40, "a short wait goes through", r)
+    # Another program that has the database nearly all the time: 0.4 s of writing on a slow disk, then 3 ms of nothing.
+    going = [1]
+    def hog():
+        q = sqlite3.connect(db, isolation_level=None, timeout=10)
+        while going: q.execute("BEGIN IMMEDIATE"); time.sleep(.4); q.execute("COMMIT"); time.sleep(.003)
+        q.close()
+    w = threading.Thread(target=hog); w.start(); took = []
+    for x in range(1, 16): t = time.time(); s, _ = put(c, x); took.append(time.time() - t if s == 200 else 99); time.sleep(.05)
+    going.clear(); w.join(); ok(max(took) < 1.5 and at(c) == 15, "a program that hardly ever lets go holds up no save for long", [round(t, 1) for t in took])
     # The tables change under the kept statements.
-    o.execute("CREATE INDEX another ON progress (updated_at)"); ok(put(a, 50)[0] == 200 and at(a) == 50, "after a new index"); ok(o.execute("SELECT count(*) FROM progress INDEXED BY another WHERE updated_at > ''").fetchone()[0] == 2, "which the save kept up"); o.execute("DROP INDEX another"); ok(put(a, 60)[0] == 200 and at(a) == 60, "after it went")
+    o.execute("CREATE INDEX another ON progress (updated_at)"); ok(put(a, 50)[0] == 200 and at(a) == 50, "after a new index"); ok(o.execute("SELECT count(*) FROM progress INDEXED BY another WHERE updated_at > ''").fetchone()[0] == 3, "which the save kept up"); o.execute("DROP INDEX another"); ok(put(a, 60)[0] == 200 and at(a) == 60, "after it went")
     # A trigger that refuses: fails after the reading, in the middle of the transaction.
     o.execute("CREATE TRIGGER no BEFORE UPDATE ON progress WHEN new.position_seconds > 100 BEGIN SELECT raise(ABORT, 'no'); END"); s, _ = put(a, 200); ok(s >= 500 and at(a) == 60, "a refused row leaves the old place", (s, at(a))); ok(put(a, 70)[0] == 200 and at(a) == 70, "and the next is saved"); o.execute("DROP TRIGGER no")
     # Changed from outside: the kept reading sees it.

@@ -142,10 +142,16 @@ priv fn landed(move out: std.os.Fd) needs { std.sys.Fs } {
     std.sys.close_quiet(move out)
 }
 
+/// Makes a folder below `into`, but never `into` itself: whoever removed that wants no more of this.
+priv fn landing_folder(into: str, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = std.sys.Fs.stat(into)?
+    std.sys.Fs.make_dir_all(path)?
+}
+
 /// Opens a file to write below `into`, with the folders it is in.
 priv fn landing_file(into: str, name: str) -> std.os.Fd needs { std.sys.Fs } fails { BadArchive } {
     if name.len() == 0 { fail bad_archive("The update archive contains an unsafe path.") }
-    match move (try { std.sys.Fs.make_dir_all(std.path.parent("$into/$name") ?? into)?; std.sys.Fs.open("$into/$name", .Truncate)? }) {
+    match move (try { landing_folder(into, std.path.parent("$into/$name") ?? into)?; std.sys.Fs.open("$into/$name", .Truncate)? }) {
         .Ok(fd) => move fd,
         .Err(e) => fail bad_archive("$name: ${e.kind.message()}"),
     }
@@ -160,6 +166,7 @@ pub fn Landed.runs(l: Landed) -> bool { !l.folder && l.mode & 73 != 0 }
 pub fn unpack_tar(file: str, into: str, most: u64) -> Vec<Landed> needs { std.sys.Fs } fails { BadArchive } {
     let fd = match move (try std.sys.Fs.open(file, .Read)) { .Ok(f) => move f, .Err(e) => fail bad_archive(e.kind.message()) }
     defer std.sys.close_quiet(move fd)
+    if (try std.sys.Fs.make_dir_all(into)) is .Err(e) { fail bad_archive(e.kind.message()) }
     // Headers count as well here, so that a file of nothing but headers comes to an end.
     let f = Flow { at: 0, done: false, decoder: std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: most + 134217728 }), plain: [], pos: 0 }
     let all: Vec<Landed> = []
@@ -204,7 +211,7 @@ pub fn unpack_tar(file: str, into: str, most: u64) -> Vec<Landed> needs { std.sy
         // What is wrong with a folder's permissions does not matter to the server.
         let mode = match (try tar_number(h, 100, 8)) { .Ok(m) => (m & 511).to_u32(), .Err(e) => if kind == '5' { 493 } else { fail e } }
         if kind == '5' {
-            if (try std.sys.Fs.make_dir_all("$into/$to")) is .Err(e) { fail bad_archive("$to: ${e.kind.message()}") }
+            if (try landing_folder(into, "$into/$to")) is .Err(e) { fail bad_archive("$to: ${e.kind.message()}") }
             f.skip(fd, size)?
         } else {
             let out = landing_file(into, to)?
@@ -235,6 +242,7 @@ priv fn zip_landing(name: str) -> Option<str> {
 pub fn unpack_zip(file: str, into: str, most: u64) needs { std.sys.Fs } fails { BadArchive } {
     let fd = match move (try std.sys.Fs.open(file, .Read)) { .Ok(f) => move f, .Err(e) => fail bad_archive(e.kind.message()) }
     defer std.sys.close_quiet(move fd)
+    if (try std.sys.Fs.make_dir_all(into)) is .Err(e) { fail bad_archive(e.kind.message()) }
     let len = std.sys.Fs.size(fd) ?? 0
     try {
         let z = open_zip(fd, len)?
@@ -245,7 +253,7 @@ pub fn unpack_zip(file: str, into: str, most: u64) needs { std.sys.Fs } fails { 
             total += size
             let .Some(to) = zip_landing(name) else { fail bad_archive("The update archive contains an unsafe path.") }
             if name.ends_with("/") || name.ends_with("\\") {
-                if (try std.sys.Fs.make_dir_all("$into/$to")) is .Err(e) { fail bad_archive("$to: ${e.kind.message()}") }
+                if (try landing_folder(into, "$into/$to")) is .Err(e) { fail bad_archive("$to: ${e.kind.message()}") }
                 continue
             }
             let out = landing_file(into, to)?

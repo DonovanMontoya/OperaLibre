@@ -42,12 +42,13 @@ cd "$(dirname "$0")"; [ -f data/operalibre-server.pid ] || exit 0
 kill "$(cat data/operalibre-server.pid)"; rm data/operalibre-server.pid
 '''
 files = work / "release"; files.mkdir()
-def make_package(version, name=None, leave=(), modes={}):
+def make_package(version, name=None, leave=(), modes={}, many=0):
     top = f"operalibre-{version}-combined-{HERE}"; at = work / "make" / top; shutil.rmtree(at.parent, ignore_errors=True); at.mkdir(parents=True)
     def put(p, text, mode=0o644): f = at / p; f.parent.mkdir(parents=True, exist_ok=True); f.write_text(text); f.chmod(mode)
     put("operalibre-server", SERVER + f"# {version}\n", 0o755); put("operalibre-updater", "#!/bin/sh\n", 0o755); put("operalibre-service", "#!/bin/sh\n", 0o755)
     put("open-operalibre", OPEN, 0o755); put("stop-operalibre", STOP, 0o755); put("start.sh", "#!/bin/sh\n", 0o755); put("web/index.html", f"<p>{version}"); put("web/assets/app.js", "1")
     put("VERSION.txt", version + "\n"); put("server.config", (root / "release/combined.config").read_text()); put("START-HERE.txt", "hello\n"); put("audiobooks/PUT_AUDIOBOOKS_HERE.txt", "here\n"); (at / "data").mkdir(); put(".hidden", "x"); put("systemd/a.service", "x")
+    for i in range(many): put(f"web/assets/{i % 30}/{i}.js", "1")
     for p in leave: shutil.rmtree(at / p) if (at / p).is_dir() else (at / p).unlink()
     for p in (at, *at.rglob("*")): p.is_dir() and p.chmod(0o755)  # As in a release, whatever new folders get here.
     for p, mode in modes.items(): (at / p).chmod(mode)
@@ -65,8 +66,8 @@ class Page(http.server.BaseHTTPRequestHandler):
             except OSError: pass  # The program was ended.
         else: s.wfile.write(data)
 slow = []; asked = collections.Counter(); web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page); threading.Thread(target=web.serve_forever, daemon=True).start(); AT = f"http://127.0.0.1:{web.server_address[1]}/"
-def offer(version, k=KEY, says=None, spoil=False, platform=HERE, latest=False, leave=(), modes={}):
-    top = make_package(version, leave=leave, modes=modes); f = files / "download" / version / f"{top}.tar.gz"; data = f.read_bytes()
+def offer(version, k=KEY, says=None, spoil=False, platform=HERE, latest=False, leave=(), modes={}, many=0):
+    top = make_package(version, leave=leave, modes=modes, many=many); f = files / "download" / version / f"{top}.tar.gz"; data = f.read_bytes()
     entry = {"component": "server", "platform": platform, "version": version, "url": f"{AT}download/{version}/{f.name}", "sha256": hashlib.sha256(data).hexdigest(), "size": len(data), "format": "tar.gz", "root": top}
     if platform != HERE: entry["url"] = entry["url"].replace(HERE, platform)
     other = {**entry, "platform": "macos-arm64", "url": entry["url"].replace(HERE, "macos-arm64")}
@@ -74,7 +75,7 @@ def offer(version, k=KEY, says=None, spoil=False, platform=HERE, latest=False, l
     (f.parent / "operalibre-manifest-v1.json").write_text(signed(payload, k)); (f.parent / "SHA256SUMS.txt").write_text(f"{'0' * 64}  other.tar.gz\n{hashlib.sha256(data).hexdigest()}  {f.name}\n")
     if spoil: f.write_bytes(data[:-9] + bytes([data[-9] ^ 1]) + data[-8:])
     if latest: (files / "latest.json").write_text(json.dumps({"url": "x", "tag_name": version, "name": "n"})); shutil.copytree(f.parent, files / "latest/download", dirs_exist_ok=True)
-offer("2.0.0", latest=True); offer("1.0.0"); offer("3.0.0-nightly.20261201.4", modes={"web": 0o750, "web/assets": 0o700, "systemd": 0o775, "audiobooks": 0o711}); offer("4.0.1", k=STRANGER); offer("4.0.2", says="4.0.9"); offer("4.0.3", spoil=True); offer("4.0.4", platform="linux-riscv")
+offer("2.0.0", latest=True); offer("1.0.0"); offer("3.0.0-nightly.20261201.4", modes={"web": 0o750, "web/assets": 0o700, "systemd": 0o775, "audiobooks": 0o711}); offer("4.0.1", k=STRANGER); offer("4.0.2", says="4.0.9"); offer("4.0.3", spoil=True); offer("4.0.4", platform="linux-riscv"); offer("5.0.0", many=3000)
 
 
 # Libation: a `.deb` with the program, and one that is damaged.
@@ -314,6 +315,15 @@ for n in range(max(12, CASES // 4)):
     ends[f"{p.returncode} {is_}"] += 1
     if not fine: check(f"ended early {n}", False, (p.returncode, is_, out, sorted(set(tree(at).items()) ^ set(first.items()))[:6]))
     else: shutil.rmtree(at)
+# Ended in the middle of unpacking many files, which goes on for a moment.
+met = 0; slow.clear()
+for n in range(max(12, CASES // 6)):
+    at, d, p, first = alone(f"middle{n}", ["--version", "5.0.0", "--yes", "--no-start", "--no-libation"])
+    while p.poll() is None and not list(d.glob(".staged-*/new/*/web/assets")): time.sleep(.0005)
+    time.sleep(R.uniform(0, .04)); going = p.poll() is None; p.send_signal(R.choice([signal.SIGINT, signal.SIGTERM])); out = p.communicate(timeout=30)[0]; met += going and p.returncode == 130
+    if (is_ := whole(d)) not in ("1.0.0", "5.0.0") or is_ == "1.0.0" and tree(at) != first or [q for q in at.iterdir() if q.name not in ("bin", "home")]: check(f"ended while unpacking {n}", False, (p.returncode, is_, out, sorted(set(tree(at).items()) ^ set(first.items()))[:6]))
+    else: shutil.rmtree(at)
+check(f"an end while unpacking leaves nothing behind, {met} times", met > 5); slow.append(1)
 at = work / "asked-end"; home = at / "home"; home.mkdir(parents=True); computer(at, {**case(0)[0], "icu": "file", "manager": ""})
 out, code = talk([new, "--no-start"], {"PATH": str(at / "bin"), "HOME": str(home), "OPERALIBRE_TEST_FAULTS": "1", "OPERALIBRE_TEST_UPDATES": AT, "OPERALIBRE_TEST_UPDATE_KEYS": PUB}, lambda q: "\x03"); check("Ctrl-C at a question ends it", code == 130 and not any(home.iterdir()), (code, out))
 slow.clear(); check(f"an end at any moment leaves the old or the new: {dict(ends)}", len(ends) > 2)

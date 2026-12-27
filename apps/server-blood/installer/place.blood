@@ -7,17 +7,25 @@ pub shareable service Tidy {
     /// Removes this folder at the end, whatever that is.
     fn also(folder: str);
     fn all() -> Vec<str>;
-    fn hold(on: bool);
-    fn is_held() -> bool;
+    /// Files are about to be moved into place, which nothing may interrupt until `let_go`. False when the end has begun.
+    fn hold() -> bool;
+    fn let_go();
+    /// Begins the end, after which nothing is moved into place. False while files are being moved.
+    fn end() -> bool;
 }
+
+priv const FREE: u8 = 0
+priv const HELD: u8 = 1
+priv const ENDING: u8 = 2
 
 pub layer Tidy.Live: Tidy {
     let folders: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
-    let held: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    let state: std.sync.Mutex<u8> = std.sync.Mutex.new(FREE)
     fn also(folder: str) { folders.with { mut f => f.push(folder.clone()) } }
     fn all() -> Vec<str> { folders.with { f => f.clone() } }
-    fn hold(on: bool) { held.store(on, std.sync.Ordering.Release) }
-    fn is_held() -> bool { held.load(std.sync.Ordering.Acquire) }
+    fn hold() -> bool { state.with { mut s => if s == ENDING { false } else { s = HELD; true } } }
+    fn let_go() { state.with { mut s => if s == HELD { s = FREE } } }
+    fn end() -> bool { state.with { mut s => if s == HELD { false } else { s = ENDING; true } } }
 }
 
 /// Removes what was made on the way: half an installation is worse than none. A folder made for it goes when nothing is in it.
@@ -28,6 +36,9 @@ pub fn tidy() needs { Tidy, std.sys.Fs } {
         if f.ends_with("/") { let bare = f[..f.len() - 1].clone(); if names_in(bare).len() == 0 { let _ = clear(bare) } } else { let _ = clear(f) }
     }
 }
+
+/// Whether something of it is still there, or there again.
+pub fn untidy() -> bool needs { Tidy, std.sys.Fs } { for f in Tidy.all() { if !f.ends_with("/") && is_there(f) { break true } } else { false } }
 
 /// Makes a folder and those above it. `tidy` removes the ones that were not there, as long as they stay empty.
 pub fn make_new_folder(path: str) needs { Tidy, std.sys.Fs } fails { Stop } {
@@ -41,8 +52,8 @@ pub fn make_new_folder(path: str) needs { Tidy, std.sys.Fs } fails { Stop } {
 /// Moves everything in `from` into `dir`, but for the names in `kept` that stay as they are there. `gone` goes from `dir` as
 /// well. When something cannot be moved, all is put back.
 pub fn put_in_place(from: str, dir: str, kept: Vec<str>, gone: Vec<str>) needs { Tidy, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop } {
-    Tidy.hold(true)
-    defer Tidy.hold(false)
+    if !Tidy.hold() { fail stop("Interrupted. Nothing was changed.") }
+    defer Tidy.let_go()
     let old = "$dir/.previous-${std.sys.Process.pid()}"
     make_folder(old)?
     let (aside, new): (Vec<str>, Vec<str>) = ([], [])
