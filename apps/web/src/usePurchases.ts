@@ -11,7 +11,7 @@ import type {
 } from "./types";
 import { errorMessage, formatLibationMessage } from "./formatting";
 import { isPendingJob, jobSummary, reconcileLibationJobs } from "./jobLabels";
-import { canCheckAudible } from "./libationState";
+import { canCheckAudible, localLibationCatalogIds } from "./libationState";
 import {
   getJob,
   getLibationAccess,
@@ -492,16 +492,15 @@ export function usePurchases({
   }, [currentUser.isAdmin, libationJobsPending, loadBooks, loadLibationBooks]);
 
   useEffect(() => {
-    if (libationJobs.some(isPendingJob)) {
+    if (libationJobs.some(isPendingJob) || libationFinalizingAsins.size === 0) {
       return;
     }
     const remainingAsins = new Set(
-      [...libationFinalizingAsins].filter(
-        (asin) =>
-          !libationFinalizationFailures.has(asin) &&
-          !libationBooks.some((book) => book.catalogId === asin && !!book.localBookId)
-      )
+      [...libationFinalizingAsins].filter((asin) => !libationFinalizationFailures.has(asin))
     );
+    for (const asin of localLibationCatalogIds(libationBooks, remainingAsins)) {
+      remainingAsins.delete(asin);
+    }
     if (remainingAsins.size === 0) {
       return;
     }
@@ -538,9 +537,9 @@ export function usePurchases({
         const now = Date.now();
         const failedAsins: string[] = [];
         let confirmedDownload = false;
+        const confirmedIds = localLibationCatalogIds(nextBooks, remainingAsins);
         for (const asin of remainingAsins) {
-          const localBook = nextBooks.find((book) => book.catalogId === asin && !!book.localBookId);
-          if (localBook) {
+          if (confirmedIds.has(asin)) {
             confirmedDownload = true;
             remainingAsins.delete(asin);
             libationFinalizationStartedRef.current.delete(asin);
