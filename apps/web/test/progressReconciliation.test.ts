@@ -319,12 +319,17 @@ test("a first native recovery journals its identity before a lost reply and surv
     updatedAt: Date.parse("2026-09-30T12:05:00Z")
   });
   let server = f.server;
+  let journaledAtSave: Progress["recording"];
   f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress) => {
-    assert.deepEqual(f.checkpoint().recording, progress.recording);
+    journaledAtSave = f.checkpoint()?.recording;
     server = { ...server, ...progress, updatedAt: "1790769600001", accepted: true };
     throw new Error("response lost");
   };
   await f.restore();
+  assert.equal(server.bookPositionSeconds, 1800);
+  assert.ok(server.recording?.id);
+  assert.deepEqual(journaledAtSave, server.recording);
+
   const reopened = fixture();
   reopened.write(f.checkpoint());
   reopened.options.nativeAudio = true;
