@@ -21,7 +21,7 @@ import { readBoundedGiftResponse } from "./giftLocalAssets.ts";
 import { createShelfCoverQueue, shelfCoverEvictions, type CachedShelfCover } from "./shelfCoverBudget.ts";
 import { loadGiftLocalSyncMap } from "./giftLocalSync.ts";
 import { createResponseSnapshots } from "./responseSnapshots.ts";
-import type { AuthUser, Book, CompanionFile, Progress, SyncMap, Track } from "./types";
+import type { AuthUser, Book, BookInfo, CompanionFile, Progress, SyncMap, Track } from "./types";
 
 const DB_NAME = "operalibre-offline";
 const DB_VERSION = 1;
@@ -151,7 +151,7 @@ const legacyTrackFilePath = (book: Book, track: Track) =>
   `${bookDirectory(book.id)}/${trackFileName(track, fileExtension(track.fileName, "mp3"))}`;
 const unscopedTrackFilePath = (book: Book, track: Track, extension: string) =>
   `${legacyBookDirectory(book.id)}/${trackFileName(track, extension)}`;
-function coverExtension(book: Book) {
+function coverExtension(book: BookInfo) {
   switch (book.coverArtContentType?.toLowerCase()) {
     case "image/png": return "png";
     case "image/webp": return "webp";
@@ -160,8 +160,8 @@ function coverExtension(book: Book) {
   }
 }
 
-const unversionedCoverFilePath = (book: Book) => `${bookDirectory(book.id)}/cover.${coverExtension(book)}`;
-const coverFilePath = (book: Book) => {
+const unversionedCoverFilePath = (book: BookInfo) => `${bookDirectory(book.id)}/cover.${coverExtension(book)}`;
+const coverFilePath = (book: BookInfo) => {
   const revision = coverRevision(book);
   return revision ? `${bookDirectory(book.id)}/cover-${revision}.${coverExtension(book)}` : unversionedCoverFilePath(book);
 };
@@ -199,7 +199,7 @@ export async function cancelBookOfflineDownload(book: Pick<Book, "id">, retryMis
 // forgotten so the next caller tries again instead of treating the book as
 // already migrated and then finding no files at the new path.
 const legacyBookMigrations = new Map<string, Promise<void>>();
-function migrateLegacyBookDirectory(book: Book) {
+function migrateLegacyBookDirectory(book: BookInfo) {
   const migrationKey = `${getServerStorageKey()}:${book.id}`;
   let migration = legacyBookMigrations.get(migrationKey);
   if (!migration) {
@@ -212,7 +212,7 @@ function migrateLegacyBookDirectory(book: Book) {
   return migration;
 }
 
-async function moveLegacyBookDirectory(book: Book) {
+async function moveLegacyBookDirectory(book: BookInfo) {
   const destination = bookDirectory(book.id);
   if (await fileExists(destination)) return;
   const legacy = legacyBookDirectory(book.id);
@@ -826,7 +826,7 @@ export async function getOfflineTrackUrl(book: Book, track: Track): Promise<stri
   return record ? URL.createObjectURL(record.blob) : null;
 }
 
-async function nativeCoverPath(book: Book, allowLegacy: boolean): Promise<string | null> {
+async function nativeCoverPath(book: BookInfo, allowLegacy: boolean): Promise<string | null> {
   const directory = bookDirectory(book.id);
   const currentPath = coverFilePath(book);
   await migrateLegacyBookDirectory(book);
@@ -850,7 +850,7 @@ async function nativeCoverPath(book: Book, allowLegacy: boolean): Promise<string
   return null;
 }
 
-async function webCoverRecord(book: Book, allowLegacy: boolean) {
+async function webCoverRecord(book: BookInfo, allowLegacy: boolean) {
   const scope = getServerStorageKey();
   const current = await readMedia(book.id, coverMediaKind(book), scope);
   if (current?.blob.size) return current;
@@ -868,7 +868,7 @@ export type ShelfCoverVariant = "display" | "thumb";
 // will, so the shelf keeps its own copy, named by the cover's revision.
 const COVER_CACHE_ROOT = "cover-cache";
 const coverCacheDirectory = () => `${COVER_CACHE_ROOT}/${safePathSegment(getServerStorageKey())}`;
-function shelfCoverPath(book: Book, variant: ShelfCoverVariant = "display") {
+function shelfCoverPath(book: BookInfo, variant: ShelfCoverVariant = "display") {
   const revision = coverRevision(book);
   if (!revision) return null;
   const stem = `${coverCacheDirectory()}/${safePathSegment(book.id)}-${safePathSegment(revision)}`;
@@ -878,7 +878,7 @@ function shelfCoverPath(book: Book, variant: ShelfCoverVariant = "display") {
 const queueShelfCover = createShelfCoverQueue();
 
 /** Keeps a cover the shelf just showed, so it appears at once next time. */
-export async function cacheShelfCover(book: Book, url: string, variant: ShelfCoverVariant = "display") {
+export async function cacheShelfCover(book: BookInfo, url: string, variant: ShelfCoverVariant = "display") {
   if (!Capacitor.isNativePlatform() || isDemoMode()) return;
   const path = shelfCoverPath(book, variant);
   if (!path) return;
@@ -934,7 +934,7 @@ export async function cacheShelfCover(book: Book, url: string, variant: ShelfCov
 }
 
 export async function getOfflineCoverUrl(
-  book: Book,
+  book: BookInfo,
   allowLegacy = navigator.onLine === false,
   variant: ShelfCoverVariant = "display"
 ): Promise<string | null> {

@@ -4,6 +4,7 @@ import type { useFinishFeed } from "./useFinishFeed";
 import type { useOfflineDownloads } from "./useOfflineDownloads";
 import type { usePurchases } from "./usePurchases";
 import type { useReaderPreferences } from "./useReaderPreferences";
+import type { ShelfBook } from "./shelfBooks";
 import type { useShelf } from "./useShelf";
 import type { useUploads } from "./useUploads";
 import { PULL_REFRESH_THRESHOLD } from "./usePullToRefresh";
@@ -139,8 +140,8 @@ export function LibraryPane({
   audibleManagement: ReactNode;
   audioRef: RefObject<HTMLAudioElement | null>;
   books: Book[];
-  /** `books` for drawing only: the playing book in it can trail the player. */
-  shelfBooks: Book[];
+  /** `books` as the shelf draws them, without a listening position. */
+  shelfBooks: ShelfBook[];
   capabilities: ServerCapabilities;
   carPlay: ReturnType<typeof useCarPlay>;
   connectPromptDismissed: boolean;
@@ -178,7 +179,7 @@ export function LibraryPane({
   refreshShelf: () => Promise<void>;
   resumeSelectedBook: (book: Book) => void;
   selectBook: (book: Book) => void;
-  selectFromShelf: (book: Book) => void;
+  selectFromShelf: (bookId: string) => void;
   selectedBook: Book;
   setBooks: Dispatch<SetStateAction<Book[]>>;
   setConnectPromptDismissed: Dispatch<SetStateAction<boolean>>;

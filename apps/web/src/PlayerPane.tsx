@@ -1,5 +1,6 @@
 import { BookClips } from "./BookClips";
 import { useBookClips } from "./useBookClips";
+import type { ShelfBook } from "./shelfBooks";
 import type { Clip } from "./clips";
 import type { SkipSource } from "./listeningEventsModel";
 import { createPortal } from "react-dom";
@@ -217,8 +218,8 @@ export function PlayerPane({
   bookDuration: number;
   bookPosition: number;
   books: Book[];
-  /** `books` for drawing only: the playing book in it can trail the player. */
-  shelfBooks: Book[];
+  /** `books` as the shelf draws them, without a listening position. */
+  shelfBooks: ShelfBook[];
   capabilities: ServerCapabilities;
   chapterDuration: number;
   chapterElapsed: number;

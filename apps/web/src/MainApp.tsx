@@ -605,10 +605,9 @@ export function MainApp({
 
   // The memoized shelf needs a select handler with one identity for the
   // component's lifetime that still reaches the latest selectBook.
-  const selectFromShelfRef = useRef<(book: Book) => void>(() => undefined);
-  selectFromShelfRef.current = (row) => {
-    // The shelf draws from a copy that can trail the player (see useShelfBooks).
-    const book = booksRef.current.find((candidate) => candidate.id === row.id);
+  const selectFromShelfRef = useRef<(bookId: string) => void>(() => undefined);
+  selectFromShelfRef.current = (bookId) => {
+    const book = booksRef.current.find((candidate) => candidate.id === bookId);
     if (!book) return;
     if (shelfExpanded) {
       openShelfBook(book.id);
@@ -619,10 +618,8 @@ export function MainApp({
       setLibraryOpen(false);
     });
   };
-  const selectFromShelf = useCallback((book: Book) => selectFromShelfRef.current(book), []);
+  const selectFromShelf = useCallback((bookId: string) => selectFromShelfRef.current(bookId), []);
 
-  // Takes an id so a caller drawing the shelf's older copy still resumes the
-  // book's latest position.
   const continueReadingBookRef = useRef<(bookId: string, play?: boolean) => void>(() => undefined);
   continueReadingBookRef.current = (bookId, play = continueReadingAutoplay) => {
     const book = booksRef.current.find((candidate) => candidate.id === bookId);
@@ -844,7 +841,7 @@ export function MainApp({
   }, [currentTrackKey, playbackBookKey, currentUser.id, nativeAudio, playbackTransitions]);
   const bookIdsKey = useMemo(() => books.map((book) => book.id).join("|"), [books]);
   const booksRef = useRef<Book[]>(books);
-  const shelfBooks = useShelfBooks(books, isPlaying ? playbackBookId : null);
+  const shelfBooks = useShelfBooks(books);
   const carPlay = useCarPlay({
     acknowledgedServerPositionRef,
     bookGains,

@@ -7,7 +7,7 @@ import { readStoredValue, writeStoredValue } from "./appStorage";
 import { booksInProgress, moveQueuedBook, moveQueuedBookEarlier, queuedBooks } from "./readingQueue";
 import { useQueueReorder } from "./useQueueReorder";
 import { useReadingQueue } from "./useReadingQueue";
-import type { Book } from "./types";
+import type { ShelfBook } from "./shelfBooks";
 
 export const ContinueReading = memo(function ContinueReading({
   books,
@@ -19,7 +19,7 @@ export const ContinueReading = memo(function ContinueReading({
   storageKey,
   onOpenBook
 }: {
-  books: Book[];
+  books: ShelfBook[];
   storageKey: string;
   onOpenBook: (id: string) => void;
   onContinue: (bookId: string, play?: boolean) => void;
