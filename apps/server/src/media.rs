@@ -113,7 +113,7 @@ static ETAG_SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphor
 /// milliseconds on ordinary disks, and a client offering the old tag would
 /// then be told its copy was still current.
 fn content_etag(file: &std::fs::File) -> io::Result<Option<String>> {
-    // Large companions remain streamable without conditional validation.
+    // Too large to read before every answer: see `large_companion_etag`.
     if file.metadata()?.len() > MAX_ETAG_BYTES {
         return Ok(None);
     }
@@ -135,6 +135,40 @@ fn content_etag(file: &std::fs::File) -> io::Result<Option<String>> {
         hasher.update(&buffer[..amount]);
     }
     Ok(Some(format!("\"{}\"", hex_digest(hasher.finalize()))))
+}
+
+/// How long a file must have been left alone before its times identify its
+/// bytes. Two writes in one tick of a disk's clock leave the same times, so a
+/// tag given out between them would still match after the second.
+#[cfg(unix)]
+const SETTLED_FILE_AGE: Duration = Duration::from_secs(2);
+
+/// Validator for a companion too large to hash. It covers the file's device,
+/// inode, length and both of its times in nanoseconds. No writer can set the
+/// change time back, so an edit in place and a replacement that keeps the old
+/// modification time both get a new tag. Without a change time (Windows), or
+/// while the file may still be written, there is none and the client reads
+/// the whole file again.
+#[cfg(unix)]
+fn large_companion_etag(
+    metadata: &std::fs::Metadata,
+    now: std::time::SystemTime,
+) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let changed = std::time::UNIX_EPOCH.checked_add(Duration::new(
+        u64::try_from(metadata.ctime()).ok()?,
+        u32::try_from(metadata.ctime_nsec()).ok()?,
+    ))?;
+    if now.duration_since(changed).ok()? < SETTLED_FILE_AGE {
+        return None;
+    }
+    packet_audio::file_revision(metadata)
+        .map(|revision| format!("\"file-{:x}-{revision:016x}\"", metadata.len()))
+}
+
+#[cfg(not(unix))]
+fn large_companion_etag(_: &std::fs::Metadata, _: std::time::SystemTime) -> Option<String> {
+    None
 }
 
 pub(crate) async fn get_cover_art(
@@ -642,9 +676,11 @@ pub(crate) async fn serve_file_response(
             // stall the runtime, and the hash has to be known before the status
             // line so a matching tag can answer 304 without the body.
             let etag = if revalidated {
-                content_etag(&file).map_err(|error| {
-                    ApiError::internal(format!("Could not read media file: {error}"))
-                })?
+                content_etag(&file)
+                    .map_err(|error| {
+                        ApiError::internal(format!("Could not read media file: {error}"))
+                    })?
+                    .or_else(|| large_companion_etag(&metadata, std::time::SystemTime::now()))
             } else {
                 None
             };
@@ -661,7 +697,8 @@ pub(crate) async fn serve_file_response(
     let removed = compact.as_ref().map_or(0, |header| header.removed);
     let file_size = metadata.len() - removed;
     // Companions keep their content hash (or none when too large to hash);
-    // audio gets a cheaper validator so an interrupted download can resume.
+    // `large_companion_etag` then stands in for it. Audio gets a cheaper
+    // validator so an interrupted download can resume.
     let validator = if revalidated {
         etag.clone()
     } else {
@@ -1378,7 +1415,13 @@ mod etag_budget_tests {
         .await
         .unwrap();
         assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
-        assert!(response.headers().get(ETAG).is_none());
+        assert!(
+            response
+                .headers()
+                .get(ETAG)
+                .is_none_or(|tag| tag.as_bytes().starts_with(b"\"file-")),
+            "a large companion was hashed"
+        );
         assert_eq!(
             axum::body::to_bytes(response.into_body(), 1)
                 .await
@@ -1392,6 +1435,107 @@ mod etag_budget_tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_large_companion_revalidates_and_resumes_until_it_changes() {
+        use std::io::{Seek, Write};
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("large.pdf");
+        let write = |path: &FsPath, first: &[u8]| {
+            let mut file = std::fs::File::create(path).unwrap();
+            file.write_all(first).unwrap();
+            file.set_len(MAX_ETAG_BYTES + 1).unwrap();
+        };
+        let request = async |headers: &[(axum::http::HeaderName, &str)]| {
+            let mut map = HeaderMap::new();
+            for (name, value) in headers {
+                map.insert(name.clone(), value.parse().unwrap());
+            }
+            let response =
+                serve_file_response(&path, &[root.path()], map, None, FileCaching::Revalidated)
+                    .await
+                    .unwrap();
+            let tag = response
+                .headers()
+                .get(ETAG)
+                .map(|tag| tag.to_str().unwrap().to_owned());
+            let length = response
+                .headers()
+                .get(CONTENT_LENGTH)
+                .map(|length| length.to_str().unwrap().to_owned());
+            (response.status(), tag, length)
+        };
+        let settle = async || {
+            tokio::time::sleep(SETTLED_FILE_AGE + Duration::from_millis(100)).await;
+        };
+        let whole = Some((MAX_ETAG_BYTES + 1).to_string());
+        let if_range = axum::http::header::IF_RANGE;
+
+        write(&path, b"one");
+        settle().await;
+        let (_, tag, _) = request(&[]).await;
+        let first = tag.expect("a settled file has a validator");
+        let (status, tag, length) = request(&[(IF_NONE_MATCH, &first)]).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED);
+        assert_eq!((tag.as_ref(), length), (Some(&first), None));
+        let (status, _, length) =
+            request(&[(RANGE, "bytes=5-9"), (if_range.clone(), &first)]).await;
+        assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(length.as_deref(), Some("5"));
+
+        // Nothing but the bytes and the change time differs after either
+        // edit: the length and the modification time are put back.
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let restore_time = |path: &FsPath| {
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(modified).unwrap();
+        };
+        let mut previous = first;
+        for change in ["edited in place", "replaced"] {
+            if change == "replaced" {
+                let next = root.path().join("next.pdf");
+                write(&next, b"two");
+                restore_time(&next);
+                std::fs::rename(&next, &path).unwrap();
+            } else {
+                let mut file = std::fs::File::options().write(true).open(&path).unwrap();
+                file.seek(SeekFrom::Start(0)).unwrap();
+                file.write_all(b"ONE").unwrap();
+                drop(file);
+                restore_time(&path);
+            }
+            for settled in [false, true] {
+                if settled {
+                    settle().await;
+                }
+                let (status, tag, _) = request(&[(IF_NONE_MATCH, &previous)]).await;
+                assert_eq!(status, StatusCode::OK, "{change}, settled: {settled}");
+                assert!(tag.is_some() || !settled, "{change}");
+                assert_ne!(tag.as_ref(), Some(&previous), "{change}");
+                let (status, _, length) =
+                    request(&[(RANGE, "bytes=5-9"), (if_range.clone(), &previous)]).await;
+                assert_eq!(status, StatusCode::OK, "{change}, settled: {settled}");
+                assert_eq!(length, whole, "{change}, settled: {settled}");
+            }
+            previous = request(&[]).await.1.unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_large_companion_has_no_tag_while_its_times_may_repeat() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let metadata = std::fs::metadata(file.path()).unwrap();
+        let now = std::time::SystemTime::now();
+        assert_eq!(large_companion_etag(&metadata, now), None);
+        // A disk whose clock runs ahead says nothing about the file's age.
+        assert_eq!(
+            large_companion_etag(&metadata, now - Duration::from_secs(60)),
+            None
+        );
+        assert!(large_companion_etag(&metadata, now + Duration::from_secs(60)).is_some());
     }
 
     #[tokio::test]
