@@ -91,9 +91,9 @@ impl PacketAudio {
                     file.seek(SeekFrom::Start(0)).ok()?;
                     file.read_exact(&mut prefix).ok()?;
                 }
-                b"moov"
-                    if moov.is_none() && media.is_none() && hs == 8 && size <= 32 * 1024 * 1024 =>
-                {
+                // Before the packets or after them: every offset into `mdat`
+                // is absolute, and is checked against it below.
+                b"moov" if moov.is_none() && hs == 8 && size <= 32 * 1024 * 1024 => {
                     let mut b = vec![0; size as usize];
                     file.seek(SeekFrom::Start(offset)).ok()?;
                     file.read_exact(&mut b).ok()?;
