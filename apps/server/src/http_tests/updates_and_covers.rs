@@ -1099,6 +1099,102 @@ async fn uploaded_cover_restores_real_embedded_art_and_leaves_audio_intact() {
 }
 
 #[tokio::test]
+async fn remembered_covers_follow_the_art_and_repair_the_stored_copies() {
+    use lofty::config::WriteOptions;
+    use lofty::picture::{MimeType, Picture};
+    use lofty::tag::{TagExt, TagType};
+    let set_art = |audio: &FsPath, picture: Vec<u8>| {
+        let mut tag = Tag::new(TagType::Id3v2);
+        tag.push_picture(
+            Picture::unchecked(picture)
+                .pic_type(PictureType::CoverFront)
+                .mime_type(MimeType::Png)
+                .build(),
+        );
+        tag.save_to_path(audio, WriteOptions::default()).unwrap();
+    };
+    let etag = |picture: &[u8]| bytes_etag(&normalize_cover(picture).unwrap());
+    let server = TestServer::start(2).await;
+    let state = &server.state;
+    let library = state.library.read().await.clone();
+    let files = library
+        .books
+        .iter()
+        .map(|book| library.track_paths[&book.tracks[0].id].clone())
+        .collect::<Vec<_>>();
+    let scanned = async |restart: bool| {
+        if restart {
+            *state.library.write().await = LibraryState::default();
+        }
+        rescan_library(state).await.unwrap();
+        let library = state.library.read().await;
+        files
+            .iter()
+            .map(|file| {
+                let book = library
+                    .books
+                    .iter()
+                    .find(|book| library.track_paths[&book.tracks[0].id] == *file)
+                    .unwrap();
+                library.cover_art[&book.id].clone()
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // Two books sharing one picture each keep their own copy of it.
+    let (shared, other) = (cover_fixture([180, 60, 10]), cover_fixture([2, 200, 4]));
+    for file in &files {
+        set_art(file, shared.clone());
+    }
+    let first = scanned(false).await;
+    assert_ne!(first[0].path, first[1].path);
+    for cover in &first {
+        assert_eq!(cover.etag, etag(&shared));
+    }
+
+    // The next scan uses what was saved, proven by a planted answer. The
+    // stored copy disagrees with it, so the real cover is still published and
+    // the wrong entry is dropped rather than trusted again.
+    let cache = state.covers_dir.join("normalized.json");
+    let saved = std::fs::read_to_string(&cache).unwrap();
+    let digest = etag(&shared).trim_matches('"').to_string();
+    assert!(saved.contains(&digest));
+    std::fs::write(&cache, saved.replace(&digest, &"0".repeat(40))).unwrap();
+    assert_eq!(scanned(true).await[0].etag, etag(&shared));
+    assert!(
+        !std::fs::read_to_string(&cache)
+            .unwrap()
+            .contains(&"0".repeat(40))
+    );
+    assert_eq!(scanned(true).await[0].etag, etag(&shared));
+    assert_eq!(std::fs::read_to_string(&cache).unwrap(), saved);
+
+    // Missing and damaged copies come back from the audio file.
+    std::fs::remove_file(&first[0].path).unwrap();
+    let mut damaged = std::fs::read(&first[1].path).unwrap();
+    damaged[40] ^= 0xff;
+    std::fs::write(&first[1].path, damaged).unwrap();
+    for cover in scanned(true).await {
+        assert_eq!(
+            bytes_etag(&std::fs::read(&cover.path).unwrap()),
+            etag(&shared)
+        );
+    }
+
+    // Art changed inside one file changes that book only, and a broken cache
+    // never stops a scan.
+    set_art(&files[0], other.clone());
+    std::fs::write(&cache, "{ broken").unwrap();
+    let after = scanned(false).await;
+    assert_eq!(after[0].etag, etag(&other));
+    assert_eq!(after[1].etag, etag(&shared));
+    assert_eq!(
+        bytes_etag(&std::fs::read(&after[0].path).unwrap()),
+        etag(&other)
+    );
+}
+
+#[tokio::test]
 async fn sync_queue_controls_are_durable_and_reject_running_jobs() {
     let server = TestServer::start(0).await;
     let owner = server.setup_owner().await;

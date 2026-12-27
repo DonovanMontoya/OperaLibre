@@ -1611,7 +1611,10 @@ mod chapter_container_compatibility_tests {
         assert_eq!(parsed.title.as_deref(), Some("Large Art"));
         assert_eq!(parsed.chapters.len(), 2);
         let cover = parsed.cover_art.expect("embedded cover");
-        assert_eq!(cover.mime_type, "image/png");
-        assert_eq!(image::load_from_memory(&cover.data).unwrap().width(), 1600);
+        let root = ScanRoot::new(path.parent().unwrap()).unwrap();
+        let stored = read_track_cover_art_in(&root, &path).unwrap();
+        assert_eq!(cover.etag, stored.etag);
+        assert_eq!(stored.mime_type, "image/png");
+        assert_eq!(image::load_from_memory(&stored.data).unwrap().width(), 1600);
     }
 }
