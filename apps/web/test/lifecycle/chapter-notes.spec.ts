@@ -122,3 +122,69 @@ test('a visible poll retries after failure and stops following the previous book
   await expect(page.getByText('Step 5')).toBeVisible();
   expect(await calls()).toBe(5);
 });
+
+async function openSchedule(page: Page, options: { hold?: boolean; fail?: boolean } = {}) {
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
+  await page.addInitScript(({ hold, fail }) => {
+    const fetch = window.fetch;
+    window.notesCalls = 0;
+    window.fetch = async (url, init) => {
+      if (!String(url).endsWith('/api/experimental-features/chapter-notes/schedule')) return fetch(url, init);
+      const call = ++window.notesCalls;
+      if (call === 2 && hold) {
+        await new Promise<void>(resolve => {
+          window.releaseNotesPoll = () => { resolve(); return !!init?.signal?.aborted; };
+        });
+        if (fail) return Response.json({ message: 'Try again' }, { status: 503 });
+      }
+      return Response.json({ enabled: true, localTime: '03:45', timeZone: 'UTC', booksPerRun: 3, lastQueued: call });
+    };
+  }, options);
+  await page.goto(`${site.url}test/chapter-notes.html?schedule`);
+  await expect(page.getByLabel('Books per run')).toHaveValue('3');
+  return () => page.evaluate(() => window.notesCalls);
+}
+
+test('a suspended schedule catches up once even if its timer never fired while hidden', async ({ page }) => {
+  const calls = await openSchedule(page);
+  await page.clock.fastForward(1_000);
+  await setHidden(page, true);
+  await page.clock.setSystemTime(new Date('2026-01-01T00:02:00Z'));
+  await setHidden(page, false);
+  await setHidden(page, false);
+  expect(await calls()).toBe(2);
+  await expect(page.getByText('Last run queued 2 books.')).toBeVisible();
+  await page.clock.fastForward(14_999);
+  expect(await calls()).toBe(2);
+  await page.clock.fastForward(1);
+  await expect(page.getByText('Last run queued 3 books.')).toBeVisible();
+  expect(await calls()).toBe(3);
+});
+
+for (const fail of [false, true]) {
+  test(`schedule polls pause while hidden and ignore a late ${fail ? 'error' : 'result'} without losing edits`, async ({ page }) => {
+    const calls = await openSchedule(page, { hold: true, fail });
+    const books = page.getByLabel('Books per run');
+    await books.fill('7');
+    await setHidden(page, true);
+    await page.clock.fastForward(60_000);
+    expect(await calls()).toBe(1);
+    await setHidden(page, false);
+    expect(await calls()).toBe(2);
+    await setHidden(page, true);
+    await setHidden(page, false);
+    await expect(page.getByText('Last run queued 3 books.')).toBeVisible();
+    expect(await page.evaluate(() => window.releaseNotesPoll())).toBe(true);
+    await setHidden(page, true);
+    await page.clock.fastForward(1_000);
+    await setHidden(page, false);
+    await page.clock.fastForward(13_999);
+    await expect(page.getByText('Last run queued 3 books.')).toBeVisible();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await expect(books).toHaveValue('7');
+    await page.clock.fastForward(1);
+    await expect(page.getByText('Last run queued 4 books.')).toBeVisible();
+    expect(await calls()).toBe(4);
+  });
+}
