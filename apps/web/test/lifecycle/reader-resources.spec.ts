@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { useViteServer } from './viteServer';
 import type { EpubBook as Book, EpubSection as Section } from '../../src/epub/index.ts';
 import type { Chapter, SyncMap } from '../../src/types';
@@ -19,9 +19,9 @@ for (const inline of [false, true]) {
       const book = await fixture.createInspectionBook();
       const reads = new Map<string, number>();
       const read = book.readSectionHtml.bind(book);
-      book.readSectionHtml = async (section) => {
+      book.readSectionHtml = async (section, signal) => {
         reads.set(section.href, (reads.get(section.href) ?? 0) + 1);
-        return read(section);
+        return read(section, signal);
       };
       try {
         const gaps = await findIllustrationGaps(book, fixture.map.fragments, fixture.chapters);
@@ -112,4 +112,91 @@ test('stored text ordinals survive inline elements and comments', async ({ page 
     });
   });
   expect(result).toEqual([[' tail', 2, true], ['more', 2, true]]);
+});
+
+/** Serves the follow-along book the way a real server does, one chapter at a time, and lets a test break the connection. */
+async function streamedFollowBook(page: Page, answer: (chapter: string) => 'serve' | 'drop' | 'hang') {
+  const chapters: string[] = [];
+  await page.route('**/api/books/fixture/companions/ebook/entries/**', async (route) => {
+    const path = new URL(route.request().url()).pathname.split('/entries/')[1];
+    if (/^c\d\.xhtml$/.test(path)) chapters.push(path);
+    if (path === 'META-INF/container.xml') return route.fulfill({ body: '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>' });
+    if (path === 'book.opf') return route.fulfill({ body: `<package><manifest>${[1, 2, 3].map(n => `<item id="c${n}" href="c${n}.xhtml" media-type="application/xhtml+xml"/>`).join('')}</manifest><spine>${[1, 2, 3].map(n => `<itemref idref="c${n}"/>`).join('')}</spine></package>` });
+    const decision = answer(path);
+    if (decision === 'drop') return route.abort('connectionreset');
+    if (decision === 'hang') return;
+    const n = path[1];
+    return route.fulfill({ contentType: 'application/xhtml+xml', body: `<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter ${n}</title></head><body><h1>Chapter ${n}</h1>${Array.from({ length: 30 }, (_, i) => `<p>Chapter ${n}, paragraph ${i + 1}. The reader keeps this page.</p>`).join('')}</body></html>` });
+  });
+  await page.addInitScript(() => localStorage.setItem('operalibre.readerFollow', '1'));
+  await page.goto(`${site.url}test/reader-catch-up.html?streaming&nocache&narration`);
+  return chapters;
+}
+const narrationAt = (page: Page, seconds: number) => page.getByLabel('Narration position').fill(String(seconds));
+
+test('following reaches the narrated chapter after the connection returns', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  let offline = false;
+  await streamedFollowBook(page, (chapter) => offline && chapter !== 'c1.xhtml' ? 'drop' : 'serve');
+  await narrationAt(page, 1);
+  await expect(page.locator('.readalong-highlight').first()).toBeVisible();
+  offline = true;
+  const refused = page.waitForEvent('requestfailed', (request) => request.url().endsWith('/c2.xhtml'));
+  await narrationAt(page, 41);
+  await refused;
+  // The page the listener had stays up during the outage.
+  await expect(page.frameLocator('.epub-stage iframe').locator('h1')).toHaveText('Chapter 1');
+  offline = false;
+  await expect(page.frameLocator('.epub-stage iframe').locator('h1')).toHaveText('Chapter 2');
+  await expect(page.locator('.readalong-highlight').first()).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('a page turned by hand is kept when a chapter that failed to load becomes available', async ({ page }) => {
+  let offline = false;
+  const chapters = await streamedFollowBook(page, (chapter) => offline && chapter !== 'c1.xhtml' ? 'drop' : 'serve');
+  await narrationAt(page, 1);
+  await expect(page.locator('.readalong-highlight').first()).toBeVisible();
+  offline = true;
+  const refused = page.waitForEvent('requestfailed', (request) => request.url().endsWith('/c2.xhtml'));
+  await narrationAt(page, 41);
+  await refused;
+  await page.getByRole('button', { name: 'Next page' }).click();
+  offline = false;
+  const asked = chapters.length;
+  await page.waitForTimeout(2500); // allow-sleep: proves the retry, due after one second, does not happen
+  await expect(page.frameLocator('.epub-stage iframe').locator('h1')).toHaveText('Chapter 1');
+  expect(chapters.length).toBe(asked);
+});
+
+test('a chapter is only called picture-free when its parsed document holds no picture', async ({ page }) => {
+  await page.goto(`${site.url}test/reader-catch-up.html`);
+  const result = await page.evaluate(async () => {
+    const modulePath = '/src/readerIllustrationGaps.ts';
+    const { MAY_HOLD_PICTURE }: typeof import('../../src/readerIllustrationGaps') = await import(modulePath);
+    const pieces = ['<img src="x"/>', '<ImG>', '<image/>', '<IMG\n>', '<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:image/></s:svg>',
+      '<é.x-1:img xmlns:é.x-1="u"/>', '<svg xmlns="http://www.w3.org/2000/svg"></svg>', '&pic;', '&#60;img/>', '&lt;img&gt;', '<![CDATA[', ']]>', '<!--', '-->', '--!>',
+      '<', '</', '>', '/>', '"', ' ', 'img', 'svg', '<p>', '</p>', '<b', '<script>', '</script>', '<title>', '</title>', '<template>', '<table>', '<math>', '<imagex/>', 'prose'];
+    const doctypes = ['', '', '<!DOCTYPE html>', '<!DOCTYPE html [<!ENTITY pic "<img/>">]>', '<!DOCTYPE html [<!ENTITY pic "&#60;&#105;mg/>">]>'];
+    // A fixed seed, so a failure repeats.
+    let seed = 20261226;
+    const pick = <T,>(list: T[]) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return list[Math.floor(seed / 0x80000000 * list.length)]; };
+    const missed: string[] = [];
+    let pictures = 0, free = 0;
+    for (let run = 0; run < 20_000; run += 1) {
+      const body = Array.from({ length: 1 + run % 9 }, () => pick(pieces)).join('');
+      const html = `${pick(doctypes)}<html xmlns="http://www.w3.org/1999/xhtml"><body>${body}</body></html>`;
+      const holds = (['application/xhtml+xml', 'text/html'] as const).some((type) => {
+        const parsed = new DOMParser().parseFromString(html, type);
+        return Array.from(parsed.getElementsByTagName('*')).some((element) => /^(img|svg|image)$/i.test(element.localName));
+      });
+      if (holds) pictures += 1;
+      if (!MAY_HOLD_PICTURE.test(html)) { free += 1; if (holds) missed.push(html); }
+    }
+    return { missed, pictures, free };
+  });
+  expect(result.missed).toEqual([]);
+  expect(result.pictures).toBeGreaterThan(1000);
+  expect(result.free).toBeGreaterThan(1000);
 });
