@@ -7,6 +7,10 @@ on:
   push:
     branches: ["main"]
   pull_request:
+  # Exercise the complete matrix regularly and on demand, even for quiet areas.
+  schedule:
+    - cron: "23 9 * * 2"
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
@@ -15,6 +19,8 @@ concurrency:
 jobs:
   changes:
     uses: ./.github/workflows/select-checks.yml
+    with:
+      select-push: true
 
   server:
     needs: changes
