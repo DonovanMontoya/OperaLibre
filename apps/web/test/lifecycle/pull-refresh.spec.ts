@@ -4,6 +4,26 @@ import { library } from '../performance/fixtures';
 
 const site = useViteServer();
 
+for (const mode of ['demo', 'local']) {
+  test(`the native ${mode} library never contacts Libation`, async ({ page }) => {
+    const requests: string[] = [];
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript(mode => localStorage.setItem(`operalibre.${mode}Mode`, 'true'), mode);
+    await page.route('**/api/libation/**', route => {
+      requests.push(new URL(route.request().url()).pathname);
+      return route.fulfill({ json: [] });
+    });
+    await page.goto(`${site.url}test/duo-shell.html?libro`);
+    await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeVisible();
+    if (mode === 'local') {
+      await page.getByRole('button', { name: 'Get books', exact: true }).click();
+      await expect(page.getByRole('region', { name: 'Libro.fm library' })).toBeVisible();
+    }
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    expect(requests).toEqual([]);
+  });
+}
+
 async function openShelf(page: Page, source: string) {
   const user = { id: 'reader', username: 'Reader', isAdmin: false, isOwner: false,
     allowedBookIds: null, libationAccess: 'approval', createdAt: '1700000000' };
