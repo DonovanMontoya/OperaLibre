@@ -108,14 +108,8 @@ pub fn recognition_needs_retry(recognized: &[RecognizedWord], text: &str) -> boo
     if recognized.len() < 20 {
         return text.split_whitespace().take(20).count() == 20;
     }
-    let mut repetitions = HashMap::new();
-    for run in recognized.windows(4) {
-        let key: Vec<&str> = run.iter().map(|word| word.text.as_str()).collect();
-        let count = repetitions.entry(key).or_insert(0usize);
-        *count += 1;
-        if *count >= 4 {
-            return true;
-        }
+    if stuck_on_a_phrase(recognized, text) {
+        return true;
     }
     let chain = recognition_anchor_chain(recognized, text);
     if chain.len() * 4 < recognized.len().saturating_sub(ANCHOR_NGRAM) {
@@ -126,6 +120,53 @@ pub fn recognition_needs_retry(recognized: &[RecognizedWord], text: &str) -> boo
         let text_words = pair[1].1 - pair[0].1;
         text_words >= 16 && text_words > audio_words * 2
     })
+}
+
+const LOOP_PHRASE: usize = 4;
+const LOOP_REPEATS: usize = 4;
+
+/// Whether the recognizer says a phrase over and over that the narrator does
+/// not. A phrase the text has as often, and about as close together, is the
+/// book's own: a refrain, a litany, or a "said the king" after every line.
+fn stuck_on_a_phrase(recognized: &[RecognizedWord], text: &str) -> bool {
+    let heard: Vec<&str> = recognized.iter().map(|word| word.text.as_str()).collect();
+    let mut repeated = phrase_positions(&heard);
+    repeated.retain(|_, at| at.len() >= LOOP_REPEATS);
+    if repeated.is_empty() {
+        return false;
+    }
+    // A dash joins two words only on the page, so it must not hide a phrase.
+    let words: Vec<String> = text
+        .split_whitespace()
+        .flat_map(|word| word.split(['—', '–', '―', '…']))
+        .flat_map(|word| word.split("--"))
+        .map(normalize_word)
+        .filter(|word| !word.is_empty())
+        .collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let written = phrase_positions(&words);
+    repeated.iter().any(|(phrase, heard)| {
+        let Some(written) = written.get(phrase).filter(|at| at.len() >= heard.len()) else {
+            return true;
+        };
+        (1..LOOP_REPEATS).any(|apart| closest(heard, apart) * 2 < closest(written, apart))
+    })
+}
+
+fn phrase_positions<'a>(words: &'a [&'a str]) -> HashMap<&'a [&'a str], Vec<usize>> {
+    let mut positions: HashMap<_, Vec<usize>> = HashMap::new();
+    for (index, phrase) in words.windows(LOOP_PHRASE).enumerate() {
+        positions.entry(phrase).or_default().push(index);
+    }
+    positions
+}
+
+/// The fewest words between one place in `at` and the one `apart` places on.
+fn closest(at: &[usize], apart: usize) -> usize {
+    at.windows(apart + 1)
+        .map(|run| run[apart] - run[0])
+        .min()
+        .unwrap_or(usize::MAX)
 }
 
 pub fn recognized_runs_in_text(recognized: &[RecognizedWord], text: &str) -> (usize, usize) {

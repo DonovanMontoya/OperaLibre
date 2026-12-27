@@ -1095,6 +1095,99 @@ fn unreliable_recognition_requests_a_bounded_retry() {
     ));
 }
 
+/// `count` lines of dialogue, each ending in the same words.
+fn dialogue(count: usize, tag: &str) -> String {
+    (0..count)
+        .map(|n| format!("“Line{n} brings news{n} from town{n} about matter{n},” {tag} "))
+        .collect()
+}
+
+#[test]
+fn phrases_the_book_repeats_are_not_a_stuck_recognizer() {
+    let counting = (1..12)
+        .map(|n| format!("{n} green bottles hanging on the wall, {n} green bottles. "))
+        .collect::<String>();
+    let verses = (0..6)
+        .map(|n| {
+            format!(
+                "Dancer{n} whispered softly{n} beside water{n}. Will you, won’t you, \
+                 will you, won’t you, will you join the dance? "
+            )
+        })
+        .collect::<String>();
+    let litany = (0..8)
+        .map(|n| format!("From peril{n} and sorrow{n} and evil{n}, good Lord, deliver us. "))
+        .collect::<String>();
+    let dashes = (0..6)
+        .map(|n| format!("And the moral of that is—‘Lesson{n} teaches pupil{n} about virtue{n}.’ "))
+        .collect::<String>();
+    for (name, text) in [
+        ("dialogue", dialogue(8, "said the Mock Turtle.")),
+        ("counting", counting),
+        ("poetry", verses),
+        ("liturgy", litany),
+    ] {
+        assert!(
+            !recognition_needs_retry(&spoken(&text, 0.0), &text),
+            "{name}"
+        );
+    }
+    // The page joins "is" to the next word; the recognizer does not.
+    let heard = spoken(&dashes.replace('—', " "), 0.0);
+    assert!(!recognition_needs_retry(&heard, &dashes));
+    assert!(!recognition_needs_retry(&heard, &dashes.replace('—', "--")));
+}
+
+#[test]
+fn a_recognizer_stuck_on_a_phrase_is_still_caught() {
+    let tag = "said the Mock Turtle.";
+    let text = dialogue(12, tag);
+    let words = text.split_whitespace().collect::<Vec<_>>();
+    let stuck = |from: usize, times: usize| {
+        let phrase = format!("{tag} ").repeat(times);
+        let after = (from + times * 4).min(words.len());
+        spoken(
+            &format!(
+                "{} {phrase}{}",
+                words[..from].join(" "),
+                words[after..].join(" ")
+            ),
+            0.0,
+        )
+    };
+    // More often than the text says it.
+    assert!(recognition_needs_retry(&stuck(32, 20), &text));
+    // Less often than the text says it, but back to back.
+    let start = words[..32].join(" ");
+    let hidden = spoken(&format!("{start} {}", format!("{tag} ").repeat(3)), 0.0);
+    let said = hidden.windows(4).filter(|run| {
+        run.iter()
+            .map(|word| word.text.as_str())
+            .eq(["said", "the", "mock", "turtle"])
+    });
+    assert!((4..12).contains(&said.count()));
+    assert!(recognition_needs_retry(&hidden, &text));
+
+    // A refrain that does repeat back to back, said far too often.
+    let refrain = format!(
+        "{} {} {}",
+        dialogue(3, "said Alice."),
+        "will you join the dance? ".repeat(4),
+        dialogue(3, "said Bill.")
+    );
+    assert!(!recognition_needs_retry(&spoken(&refrain, 0.0), &refrain));
+    let looped = refrain.replacen(
+        "will you",
+        &"will you join the dance? will you".repeat(9),
+        1,
+    );
+    assert!(recognition_needs_retry(&spoken(&looped, 0.0), &refrain));
+
+    // The wrong text, repeats of its own or not.
+    let other = dialogue(12, "cried the old man.");
+    assert!(recognition_needs_retry(&spoken(&text, 0.0), &other));
+}
+
 #[test]
 fn interruptions_split_only_whole_unsupported_sentences_between_unique_speech() {
     let left = "A silver heron watched the quiet river beside the wooden bridge.";
