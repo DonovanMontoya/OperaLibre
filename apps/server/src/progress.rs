@@ -1,6 +1,6 @@
 use crate::*;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct BookProgress {
     pub(crate) status: BookProgressStatus,
@@ -13,7 +13,7 @@ pub(crate) struct BookProgress {
     pub(crate) updated_at: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SharedProgress {
     pub(crate) user_id: String,

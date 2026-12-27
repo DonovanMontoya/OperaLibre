@@ -260,7 +260,7 @@ pub(crate) struct TrackIdentity {
     pub(crate) paths: Vec<IdentityPath>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Track {
     pub(crate) id: String,
@@ -273,7 +273,7 @@ pub(crate) struct Track {
     pub(crate) metadata: MetadataSummary,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Book {
     pub(crate) id: String,
@@ -317,7 +317,7 @@ pub(crate) struct BookTag {
     pub(crate) position: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReadingFile {
     pub(crate) id: String,
@@ -327,7 +327,7 @@ pub(crate) struct ReadingFile {
     pub(crate) url: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SyncFile {
     pub(crate) readalong_export_url: String,
@@ -341,7 +341,7 @@ pub(crate) struct SyncFile {
     pub(crate) report_current: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Chapter {
     pub(crate) id: String,
@@ -355,6 +355,7 @@ pub(crate) struct Chapter {
 
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
+#[derive(PartialEq)]
 pub(crate) struct MetadataSummary {
     pub(crate) album: Option<String>,
     pub(crate) subtitle: Option<String>,
@@ -370,6 +371,7 @@ pub(crate) struct MetadataSummary {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[derive(PartialEq)]
 pub(crate) struct MetadataField {
     pub(crate) key: String,
     pub(crate) value: String,

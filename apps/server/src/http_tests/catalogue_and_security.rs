@@ -1,3 +1,5 @@
+use super::companions_and_sync::build_test_sync_sidecar;
+use super::updates_and_covers::cover_fixture;
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -335,6 +337,133 @@ async fn library_listing_tag_moves_with_every_input_it_is_built_from() {
     assert_eq!(restricted.status, StatusCode::OK, "{}", restricted.text());
     let (status, _) = revalidate(&server, &reader, "/api/books", &reader_tag).await;
     assert_eq!(status, StatusCode::OK, "a tag survived an access change");
+}
+
+#[tokio::test]
+async fn rescans_move_the_listing_tag_only_when_they_find_a_change() {
+    let server = TestServer::start(2).await;
+    let owner = server.setup_owner().await;
+    let folder = server.library_root.join("Book 00");
+    let mut tag = server.get("/api/books", &owner).await.header(header::ETAG);
+
+    async fn rescan(server: &TestServer, owner: &str) {
+        let scanned = server
+            .send_json("POST", "/api/library/rescan", owner, serde_json::json!({}))
+            .await;
+        assert_eq!(scanned.status, StatusCode::OK, "{}", scanned.text());
+        // A new map is graded in the background just after the scan, which
+        // moves the tag once more.
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while server.state.library.read().await.books.iter().any(|book| {
+                book.sync_file
+                    .as_ref()
+                    .is_some_and(|file| !file.report_current)
+            }) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the map was never graded");
+    }
+    /// Scans after a change on disk or in the saved edits, then once more
+    /// with nothing new. Returns the tag of the changed listing.
+    async fn scan_change(server: &TestServer, owner: &str, tag: &str, what: &str) -> String {
+        let before = server.get("/api/books", owner).await.body;
+        rescan(server, owner).await;
+        let after = server.get("/api/books", owner).await.body;
+        assert!(before != after, "{what} is not in the listing");
+        let moved = assert_listing_moved(server, owner, "/api/books", tag, what).await;
+        rescan(server, owner).await;
+        let (status, _) = revalidate(server, owner, "/api/books", &moved).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED, "a second scan: {what}");
+        moved
+    }
+
+    rescan(&server, &owner).await;
+    let (status, same) = revalidate(&server, &owner, "/api/books", &tag).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED, "nothing had changed");
+    assert_eq!(same, tag);
+
+    let write = |name: &str, bytes: Vec<u8>| std::fs::write(folder.join(name), bytes).unwrap();
+    let epub = alignment::build_test_epub_with_text(&long_chapter_text(), "<p>End.</p>");
+    write("Book 00.epub", epub);
+    tag = scan_change(&server, &owner, &tag, "a new ebook").await;
+    write(
+        "Book 00.sync.json",
+        build_test_sync_sidecar(8, alignment::PRECISION_SENTENCE),
+    );
+    tag = scan_change(&server, &owner, &tag, "a new sync map").await;
+    write("Map.png", cover_fixture([200, 10, 10]));
+    tag = scan_change(&server, &owner, &tag, "a new picture").await;
+    std::fs::remove_file(folder.join("Book 00.sync.json")).unwrap();
+    tag = scan_change(&server, &owner, &tag, "a removed sync map").await;
+    write("02 Track.wav", silent_wav(3));
+    tag = scan_change(&server, &owner, &tag, "a longer track").await;
+    let added = server.library_root.join("Book 02");
+    std::fs::create_dir(&added).unwrap();
+    std::fs::write(added.join("01 Track.wav"), silent_wav(2)).unwrap();
+    tag = scan_change(&server, &owner, &tag, "a new book").await;
+
+    // A moved book keeps its ids, so the listing is the same while the paths
+    // behind it are not. Files beside it would get new ids from their path,
+    // and a book with the same audio as another could not be told apart.
+    let listed = server.get("/api/books", &owner).await;
+    let books = listed.json();
+    let moving = books
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|book| book["trackCount"] == 1)
+        .unwrap();
+    let stream = format!(
+        "/api/books/{}/tracks/{}/stream",
+        moving["id"].as_str().unwrap(),
+        moving["tracks"][0]["id"].as_str().unwrap()
+    );
+    let moved = server.library_root.join("Shelf/Book 02");
+    std::fs::create_dir(moved.parent().unwrap()).unwrap();
+    std::fs::rename(&added, &moved).unwrap();
+    rescan(&server, &owner).await;
+    let after = server.get("/api/books", &owner).await;
+    assert_eq!(after.text(), listed.text());
+    assert_eq!(after.header(header::ETAG), tag, "a moved book");
+    let played = server.get(&stream, &owner).await;
+    assert_eq!(played.status, StatusCode::OK, "{}", played.text());
+
+    std::fs::remove_dir_all(&moved).unwrap();
+    tag = scan_change(&server, &owner, &tag, "a removed book").await;
+
+    // Read here because the new audio above gave the book a new id.
+    let (book, _) = server.first_book_and_track(&owner).await;
+    // Saved edits replaced behind the catalogue, as a restore does.
+    server
+        .state
+        .metadata_overrides
+        .mutate(|overrides| {
+            let edit = overrides.books.entry(book.clone()).or_default();
+            edit.title = Some("Renamed".into());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    tag = scan_change(&server, &owner, &tag, "an edited title").await;
+    let cover = cover_fixture([10, 10, 200]);
+    let uploaded = server
+        .upload_cover(&book, &owner, "cover.png", &cover)
+        .await;
+    assert_eq!(uploaded.status, StatusCode::OK, "{}", uploaded.text());
+    tag = assert_listing_moved(&server, &owner, "/api/books", &tag, "a cover upload").await;
+    server
+        .state
+        .metadata_overrides
+        .mutate(|overrides| {
+            let edit = overrides.books.get_mut(&book).unwrap();
+            edit.cover_file_name = None;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    scan_change(&server, &owner, &tag, "a cover taken back").await;
 }
 
 #[tokio::test]
