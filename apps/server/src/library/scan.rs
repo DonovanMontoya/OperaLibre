@@ -1031,25 +1031,31 @@ pub(super) fn find_sync_file_in(
 }
 
 #[derive(Default)]
-pub(crate) struct DirectoryFiles(HashMap<PathBuf, Vec<PathBuf>>);
+pub(crate) struct DirectoryFiles {
+    non_audio: HashMap<PathBuf, Vec<PathBuf>>,
+    /// Filled only for the folder that loose books share.
+    pub(crate) libation_sidecars: HashMap<PathBuf, LibationSidecars>,
+}
 
 impl DirectoryFiles {
     /// Loose books share the root directory. Exclude audio on the first walk
     /// so each book only checks neighboring files that could accompany it.
     pub(crate) fn non_audio_files(&mut self, directory: &FsPath) -> &[PathBuf] {
-        self.0.entry(directory.to_path_buf()).or_insert_with(|| {
-            WalkDir::new(directory)
-                .max_depth(1)
-                .into_iter()
-                .filter_map(Result::ok)
-                .filter(|entry| entry.file_type().is_file())
-                .filter(|entry| !is_supported_audio_file(entry.path()))
-                .filter(|entry| {
-                    !is_ignored_library_entry(&entry.file_name().to_string_lossy(), false)
-                })
-                .map(walkdir::DirEntry::into_path)
-                .collect()
-        })
+        self.non_audio
+            .entry(directory.to_path_buf())
+            .or_insert_with(|| {
+                WalkDir::new(directory)
+                    .max_depth(1)
+                    .into_iter()
+                    .filter_map(Result::ok)
+                    .filter(|entry| entry.file_type().is_file())
+                    .filter(|entry| !is_supported_audio_file(entry.path()))
+                    .filter(|entry| {
+                        !is_ignored_library_entry(&entry.file_name().to_string_lossy(), false)
+                    })
+                    .map(walkdir::DirEntry::into_path)
+                    .collect()
+            })
     }
 }
 
