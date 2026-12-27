@@ -34,20 +34,47 @@ export function isFragmentedStream(source: string): boolean {
   return /[?&]fragmented=1\b/.test(source);
 }
 
-type MediaClock = Pick<HTMLAudioElement, "currentTime" | "duration" | "ended" | "paused" | "seeking" | "src">;
+type MediaClock = Pick<HTMLAudioElement, "currentTime" | "duration" | "ended" | "paused" | "playbackRate" | "readyState" | "seeking" | "src">;
 type ListeningPlace = { position: number; playing: boolean };
+/** `running` is set only while the clock was seen moving: when that was, and how fast it moved. */
+type RecordedPlace = ListeningPlace & { running?: { at: number; rate: number } };
 
 /** Play on an element that had ended goes back to 0; it may run on a little before anyone looks. */
 const RESTART_WINDOW_SECONDS = 5;
-/** Media clocks report several times a second, so an honest end is never this far from the last report. */
+/** Media clocks report several times a second, so an honest end is never this far from where the last report leads. */
 const END_REPORT_GAP_SECONDS = 5;
+/** HTMLMediaElement.HAVE_FUTURE_DATA. Below it the clock is waiting for data. */
+const HAVE_FUTURE_DATA = 3;
 
 /** Each element's place: where the app last sent it, or the last clock worth believing. */
-const listeningPlaces = new WeakMap<MediaClock, ListeningPlace>();
+const listeningPlaces = new WeakMap<MediaClock, RecordedPlace>();
 
 /** Record a move the listener or the app asked for. Every such seek must pass through here. */
 export function placeAskedFor(audio: MediaClock, position: number) {
   listeningPlaces.set(audio, { position, playing: !audio.paused });
+}
+
+/**
+ * Record a clock that lostListeningPlace() believed. `now` is in milliseconds
+ * and never goes back. The clock counts as running only once it has moved on by
+ * itself: time spent paused, seeking or waiting for data plays nothing, and a
+ * damaged stream can take long over each before it reports a false end.
+ */
+export function placeReached(audio: MediaClock, now = performance.now()) {
+  const position = audio.currentTime;
+  const before = listeningPlaces.get(audio);
+  const running = !audio.paused && !audio.seeking && audio.readyState >= HAVE_FUTURE_DATA
+    && before !== undefined && position > before.position;
+  listeningPlaces.set(audio, {
+    position,
+    playing: !audio.paused,
+    ...(running ? { running: { at: now, rate: audio.playbackRate } } : {})
+  });
+}
+
+/** The furthest playback can have come since the place was recorded. A busy page hears of it late. */
+function furthestPosition({ position, running }: RecordedPlace, now: number): number {
+  return running ? position + Math.max(0, now - running.at) / 1000 * running.rate : position;
 }
 
 /**
@@ -57,15 +84,15 @@ export function placeAskedFor(audio: MediaClock, position: number) {
  * listener chose or reached. Returns the place they were at, or null when the
  * clock can be believed. Only fragmented streams are judged.
  */
-export function lostListeningPlace(audio: MediaClock): ListeningPlace | null {
+export function lostListeningPlace(audio: MediaClock, now = performance.now()): ListeningPlace | null {
   const place = listeningPlaces.get(audio);
   if (!place || !isFragmentedStream(audio.src)) return null;
   const clock = audio.currentTime;
   // Playing again after the real end does start over.
   const restarted = clock < RESTART_WINDOW_SECONDS && place.position - clock > 1 && !(place.position >= audio.duration);
   const cutShort = !audio.seeking && (audio.ended || clock >= audio.duration)
-    && audio.duration - place.position > END_REPORT_GAP_SECONDS;
-  return restarted || cutShort ? place : null;
+    && audio.duration - furthestPosition(place, now) > END_REPORT_GAP_SECONDS;
+  return restarted || cutShort ? { position: place.position, playing: place.playing } : null;
 }
 
 /**

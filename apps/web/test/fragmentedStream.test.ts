@@ -6,6 +6,7 @@ import {
   fragmentedStreamPath,
   lostListeningPlace,
   placeAskedFor,
+  placeReached,
   playStartsOver,
   trackSuitsFragmentedStream,
   trustedMediaClock
@@ -43,7 +44,7 @@ test("the request keeps any query the path already has", () => {
 });
 
 function element(currentTime: number, overrides = {}) {
-  return { currentTime, duration: 2400, ended: false, paused: true, seeking: false, src: "http://host/stream?token=t&fragmented=1", ...overrides };
+  return { currentTime, duration: 2400, ended: false, paused: true, playbackRate: 1, readyState: 4, seeking: false, src: "http://host/stream?token=t&fragmented=1", ...overrides };
 }
 
 test("a clock that returns to 0 by itself keeps the listener's place", () => {
@@ -87,6 +88,69 @@ test("the end is believed only when the clock was already near it", () => {
   const seeking = element(2400, { seeking: true });
   placeAskedFor(seeking, 600);
   assert.equal(lostListeningPlace(seeking), null, "a seek to the end still in flight");
+});
+
+/** An element playing at `place`, last heard from at 1000 ms. */
+function heardPlayingAt(place: number, overrides = {}) {
+  const audio = element(place - 0.25, { paused: false, ...overrides });
+  placeReached(audio, 750);
+  audio.currentTime = place;
+  placeReached(audio, 1000);
+  return audio;
+}
+const reachEnd = (audio: ReturnType<typeof element>) => Object.assign(audio, { currentTime: audio.duration, ended: true, paused: true });
+
+test("an end heard of late is believed when playback had time to get there", () => {
+  for (const [place, playbackRate, seconds] of [[2380, 1, 20], [2340, 3, 20], [2385, 0.75, 20], [600, 2, 900]] as const) {
+    const audio = reachEnd(heardPlayingAt(place, { playbackRate }));
+    const now = 1000 + seconds * 1000;
+    assert.equal(lostListeningPlace(audio, now), null, `${place} at ${playbackRate}x`);
+    placeReached(audio, now);
+    assert.equal(lostListeningPlace(audio, now + 60_000), null, "the events that follow");
+  }
+});
+
+test("an end that came too soon for the time and speed played is not believed", () => {
+  for (const [place, playbackRate, seconds] of [[600, 1, 0.25], [600, 3, 20], [2380, 1, 10], [2340, 2, 20], [2380, 0.5, 20]] as const) {
+    const audio = reachEnd(heardPlayingAt(place, { playbackRate }));
+    assert.deepEqual(lostListeningPlace(audio, 1000 + seconds * 1000), { position: place, playing: true }, `${place} at ${playbackRate}x`);
+  }
+});
+
+test("a new speed counts only from when it was set", () => {
+  const audio = heardPlayingAt(2300);
+  Object.assign(audio, { currentTime: 2310, playbackRate: 3 });
+  placeReached(audio, 11_000);
+  reachEnd(audio);
+  assert.notEqual(lostListeningPlace(audio, 21_000), null);
+  assert.equal(lostListeningPlace(audio, 41_000), null);
+});
+
+test("time in which nothing played does not make a false end believable", () => {
+  const hour = 3_600_000;
+  const paused = heardPlayingAt(2300);
+  paused.paused = true;
+  placeReached(paused, 1000);
+  Object.assign(paused, { currentTime: 2400 });
+  assert.deepEqual(lostListeningPlace(paused, hour), { position: 2300, playing: false }, "while paused");
+  Object.assign(paused, { currentTime: 2300, paused: false });
+  placeReached(paused, hour);
+  paused.currentTime = 2300.25;
+  placeReached(paused, hour + 250);
+  assert.deepEqual(lostListeningPlace(reachEnd(paused), hour + 1000), { position: 2300.25, playing: true }, "after resuming");
+
+  const waiting = heardPlayingAt(2300);
+  Object.assign(waiting, { currentTime: 2300.2, readyState: 2 });
+  placeReached(waiting, 1200);
+  assert.notEqual(lostListeningPlace(reachEnd(waiting), hour), null, "waiting for data");
+
+  const sought = heardPlayingAt(600);
+  Object.assign(sought, { currentTime: 2380, seeking: true });
+  placeAskedFor(sought, 2380);
+  placeReached(sought, 1100);
+  sought.seeking = false;
+  placeReached(sought, 1200);
+  assert.notEqual(lostListeningPlace(reachEnd(sought), hour), null, "a seek that never played on");
 });
 
 test("the stored file's clock is never questioned", () => {

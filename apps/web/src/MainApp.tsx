@@ -36,7 +36,7 @@ import { type BookVolumeState, createKeyedQueue, withAutoVolume } from "./autoVo
 import { PlaybackGainChain, streamCanBeBoosted, webAudioBoostSupported } from "./playbackGain";
 import { STREAM_LOAD_FAILED, streamFailureMessage } from "./streamFailure";
 import {
-  browserPlaysFragmentedStreams, fragmentedStreamPath, isFragmentedStream, lostListeningPlace, placeAskedFor, trackSuitsFragmentedStream, trustedMediaClock
+  browserPlaysFragmentedStreams, fragmentedStreamPath, isFragmentedStream, lostListeningPlace, placeAskedFor, placeReached, trackSuitsFragmentedStream, trustedMediaClock
 } from "./fragmentedStream";
 import { useQuickStartAllowed } from "./quickStart";
 import { displayBookDescription, enrichBooksFromLibation } from "./bookMetadata";
@@ -1291,7 +1291,7 @@ export function MainApp({
     }
     const lost = lostListeningPlace(audio);
     if (lost) return fallBackToPlainStream(audio, lost.playing || !audio.paused, lost.position);
-    placeAskedFor(audio, audio.currentTime);
+    placeReached(audio);
     return false;
   }
   // Off reaches a book that is loaded but not playing at once, and a playing
@@ -2329,6 +2329,9 @@ export function MainApp({
           }
         }}
         onSeeking={(event) => { recoverLostPlace(event.currentTarget); }}
+        // Data running out stops the clock, and a new speed changes how far it can get.
+        onWaiting={(event) => { recoverLostPlace(event.currentTarget); }}
+        onRateChange={(event) => { recoverLostPlace(event.currentTarget); }}
         onTimeUpdate={(event) => { if (!recoverLostPlace(event.currentTarget)) onTimeUpdate(); }}
         onPlay={(event) => {
           if (recoverLostPlace(event.currentTarget)) return;
