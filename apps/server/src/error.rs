@@ -6,6 +6,8 @@ use crate::*;
 pub(crate) struct ApiError {
     pub(crate) status: StatusCode,
     pub(crate) message: String,
+    /// What a `429` or `503` tells the client to wait before asking again.
+    pub(crate) retry_after_seconds: u64,
 }
 
 impl ApiError {
@@ -13,6 +15,7 @@ impl ApiError {
         Self {
             status: StatusCode::BAD_REQUEST,
             message: message.into(),
+            retry_after_seconds: RETRY_AFTER_SECONDS,
         }
     }
 
@@ -20,6 +23,7 @@ impl ApiError {
         Self {
             status: StatusCode::BAD_GATEWAY,
             message: message.into(),
+            retry_after_seconds: RETRY_AFTER_SECONDS,
         }
     }
 
@@ -27,6 +31,7 @@ impl ApiError {
         Self {
             status: StatusCode::CONFLICT,
             message: message.into(),
+            retry_after_seconds: RETRY_AFTER_SECONDS,
         }
     }
 
@@ -34,6 +39,7 @@ impl ApiError {
         Self {
             status: StatusCode::PAYLOAD_TOO_LARGE,
             message: message.into(),
+            retry_after_seconds: RETRY_AFTER_SECONDS,
         }
     }
 
@@ -41,6 +47,7 @@ impl ApiError {
         Self {
             status: StatusCode::NOT_FOUND,
             message: message.into(),
+            retry_after_seconds: RETRY_AFTER_SECONDS,
         }
     }
 
@@ -48,6 +55,7 @@ impl ApiError {
         Self {
             status: StatusCode::UNAUTHORIZED,
             message: message.into(),
+            retry_after_seconds: RETRY_AFTER_SECONDS,
         }
     }
 
@@ -55,6 +63,7 @@ impl ApiError {
         Self {
             status: StatusCode::FORBIDDEN,
             message: message.into(),
+            retry_after_seconds: RETRY_AFTER_SECONDS,
         }
     }
 
@@ -62,6 +71,7 @@ impl ApiError {
         Self {
             status: StatusCode::TOO_MANY_REQUESTS,
             message: message.into(),
+            retry_after_seconds: RETRY_AFTER_SECONDS,
         }
     }
 
@@ -69,6 +79,7 @@ impl ApiError {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: message.into(),
+            retry_after_seconds: RETRY_AFTER_SECONDS,
         }
     }
 
@@ -78,12 +89,13 @@ impl ApiError {
         Self {
             status: StatusCode::SERVICE_UNAVAILABLE,
             message: message.into(),
+            retry_after_seconds: RETRY_AFTER_SECONDS,
         }
     }
 }
 
-/// What a `503` tells the client to wait before asking again.
-pub(crate) const SERVICE_UNAVAILABLE_RETRY_AFTER_SECONDS: u64 = 5;
+/// The usual `Retry-After`.
+pub(crate) const RETRY_AFTER_SECONDS: u64 = 5;
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
@@ -105,7 +117,7 @@ impl IntoResponse for ApiError {
         ) {
             response.headers_mut().insert(
                 axum::http::header::RETRY_AFTER,
-                HeaderValue::from(SERVICE_UNAVAILABLE_RETRY_AFTER_SECONDS),
+                HeaderValue::from(self.retry_after_seconds),
             );
         }
         response
@@ -117,6 +129,7 @@ impl From<io::Error> for ApiError {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: error.to_string(),
+            retry_after_seconds: RETRY_AFTER_SECONDS,
         }
     }
 }
@@ -126,6 +139,7 @@ impl From<serde_json::Error> for ApiError {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: error.to_string(),
+            retry_after_seconds: RETRY_AFTER_SECONDS,
         }
     }
 }
@@ -135,6 +149,7 @@ impl From<anyhow::Error> for ApiError {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: error.to_string(),
+            retry_after_seconds: RETRY_AFTER_SECONDS,
         }
     }
 }
@@ -144,6 +159,7 @@ impl From<axum::http::Error> for ApiError {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: error.to_string(),
+            retry_after_seconds: RETRY_AFTER_SECONDS,
         }
     }
 }

@@ -626,45 +626,36 @@ export function usePlaybackControls({
     else setPlayPending(false);
   }
 
-
-  function selectTrack(track: Track, autoPlay = true) {
+  function startFirstTrack(book: Book) {
+    const track = book.tracks[0];
+    if (!track) return false;
     void persistProgress();
-    const targetBook = selectedBook ?? playbackBook;
-    markPlaybackTouched(
-      true,
-      targetBook?.id,
-      true,
-      targetBook
-        ? trackOffsetSeconds(targetBook, targetBook.tracks.findIndex((candidate) => candidate.id === track.id))
-        : undefined
-    );
-    if (selectedBook && playbackBook?.id !== selectedBook.id) {
-      explicitSessionStartBookIdRef.current = selectedBook.id;
+    // Up Next can request a book before the shelf selection has rendered.
+    markPlaybackTouched(true, book.id, true, 0);
+    if (playbackBook?.id !== book.id) {
+      explicitSessionStartBookIdRef.current = book.id;
     }
     setNativePlayerView("now");
     if (native) {
       setNativeTab("reading");
     }
     if (
-      selectedBook?.id === playbackBook?.id &&
+      book.id === playbackBook?.id &&
       track.id === currentTrack?.id &&
       audioRef.current
     ) {
       setPlaybackPosition(audioRef.current, 0);
       setPosition(0);
-      if (autoPlay) {
-        startPlayback(audioRef.current);
-      }
-      return;
+      startPlayback(audioRef.current);
+    } else {
+      setPlaybackBookId(book.id);
+      setCurrentTrackId(track.id);
+      setPendingSeek({ trackId: track.id, positionSeconds: 0 });
+      setPosition(0);
+      playWhenTrackLoads.current = true;
+      wantsAutoplayRef.current = true;
     }
-    if (selectedBook) {
-      setPlaybackBookId(selectedBook.id);
-    }
-    setCurrentTrackId(track.id);
-    setPendingSeek({ trackId: track.id, positionSeconds: 0 });
-    setPosition(0);
-    playWhenTrackLoads.current = autoPlay;
-    wantsAutoplayRef.current = autoPlay;
+    return true;
   }
 
   /**
@@ -708,8 +699,7 @@ export function usePlaybackControls({
         return;
       }
       // "Read it again" on a finished book, or one never opened: track one.
-      if (book.tracks[0]) selectTrack(book.tracks[0]);
-      else setPlayPending(false);
+      if (!startFirstTrack(book)) setPlayPending(false);
       return;
     }
     resumeSelectedBook(book);
@@ -751,10 +741,10 @@ export function usePlaybackControls({
         }
       } else {
         if (server) storeCanonicalServerProgress(book, server);
-        if (playbackBook?.id !== book.id) void persistProgress();
-        if (preview) seekBookPositionInBook(book, preview.bookPositionSeconds, true, preview);
-        else if (book.tracks[0]) selectTrack(book.tracks[0]);
-        else return false;
+        if (preview) {
+          if (playbackBook?.id !== book.id) void persistProgress();
+          seekBookPositionInBook(book, preview.bookPositionSeconds, true, preview);
+        } else if (!startFirstTrack(book)) return false;
       }
       setPlaybackError(null);
       setNativePlayerView("now");
