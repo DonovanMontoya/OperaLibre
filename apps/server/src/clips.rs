@@ -22,6 +22,22 @@ const CLIPS_PER_BOOK_MAX: i64 = 500;
 /// Leaves room inside the request timeout for reading the result back.
 const CLIP_EXPORT_TIMEOUT_SECONDS: u64 = 75;
 
+/// How long copying a clip may hold up the encode that replaces it when the
+/// copy will not do. It comes out of the same allowance.
+const CLIP_COPY_TIMEOUT_SECONDS: u64 = 10;
+
+/// Audio kept, hidden, in front of a copied clip. The decoder needs the packet
+/// before the first one heard, and at the lowest rate below that is 46.4 ms.
+const CLIP_COPY_LEAD_MILLISECONDS: u64 = 47;
+
+/// The rates and packet length of ordinary AAC-LC, which every player reads.
+const CLIP_COPY_SAMPLE_RATES: [i64; 5] = [22_050, 24_000, 32_000, 44_100, 48_000];
+const AAC_PACKET_SAMPLES: i64 = 1024;
+
+/// A richer recording is encoded, so the file stays small enough to send.
+const CLIP_COPY_MAX_BYTES_PER_SECOND: f64 = 20_000.0;
+const CLIP_COPY_CONTAINER_BYTES: f64 = 65_536.0;
+
 /// One export at a time: encoding is the only processor-heavy thing a reader
 /// can ask of the server, and home servers are small.
 static CLIP_EXPORT_SLOT: Semaphore = Semaphore::const_new(1);
@@ -418,12 +434,184 @@ impl Drop for ClipExportFile {
     }
 }
 
-/// Encode the given stretches of audio, in order, into one AAC file.
+/// What ffprobe says about a copied clip.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct CopiedClip {
+    pub(crate) streams: Vec<CopiedStream>,
+    pub(crate) packets: Vec<CopiedPacket>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct CopiedStream {
+    pub(crate) codec_name: String,
+    pub(crate) profile: Option<String>,
+    pub(crate) sample_rate: String,
+    pub(crate) channels: u32,
+    pub(crate) time_base: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct CopiedPacket {
+    pub(crate) pts: i64,
+    pub(crate) duration: i64,
+}
+
+/// Whether a copied clip is ordinary AAC-LC that plays exactly `seconds` of
+/// unbroken audio. Zero is where the clip starts, so its hidden lead is below.
+pub(crate) fn copied_clip_is_exact(clip: &CopiedClip, seconds: f64) -> bool {
+    let ([stream], [first, .., last]) = (clip.streams.as_slice(), clip.packets.as_slice()) else {
+        return false;
+    };
+    let Ok(rate) = stream.sample_rate.parse::<i64>() else {
+        return false;
+    };
+    let millisecond = rate / 1000;
+    let lead = CLIP_COPY_LEAD_MILLISECONDS as i64 * rate / 1000 + AAC_PACKET_SAMPLES;
+    let end = last.pts.saturating_add(last.duration) as f64;
+    stream.codec_name == "aac"
+        && stream.profile.as_deref() == Some("LC")
+        && CLIP_COPY_SAMPLE_RATES.contains(&rate)
+        && stream.time_base == format!("1/{rate}")
+        && matches!(stream.channels, 1 | 2)
+        && (-lead - 1..=-AAC_PACKET_SAMPLES).contains(&first.pts)
+        // A splice, a gap, or HE-AAC's longer packets all leave this line. A
+        // book joined from parts may be a sample off it at every join.
+        && clip.packets.iter().zip(0_i64..).all(|(packet, index)| {
+            let even = first.pts + index * AAC_PACKET_SAMPLES;
+            packet.pts.abs_diff(even) <= millisecond as u64
+        })
+        && (1..=AAC_PACKET_SAMPLES).contains(&last.duration)
+        && (end - seconds * rate as f64).abs() <= millisecond as f64 + 1.0
+}
+
+/// Cut a clip out of an AAC file without encoding it again. False means the
+/// clip has to be encoded instead, and `output` holds nothing worth keeping.
+pub(crate) async fn copy_clip_audio(
+    tools: &faststart::Tools,
+    path: &FsPath,
+    segment: &ClipSegment,
+    tags: &[(&str, String)],
+    output: &FsPath,
+) -> bool {
+    let Some(ffprobe) = &tools.ffprobe else {
+        return false;
+    };
+    if !faststart::is_mp4_file(path) {
+        return false;
+    }
+    let seconds = segment.duration_seconds;
+    let offset = (segment.offset_seconds * 1000.0).round() as u64;
+    let lead = offset.min(CLIP_COPY_LEAD_MILLISECONDS);
+    let mut copy = Command::new(&tools.ffmpeg);
+    copy.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
+    // Seeking, even to zero, drops the packet before a file's first sound.
+    if offset > lead {
+        copy.arg("-ss")
+            .arg(format!("{:.3}", (offset - lead) as f64 / 1000.0));
+    }
+    // The lead lands before zero, where the MP4's edit list hides it.
+    copy.arg("-itsoffset")
+        .arg(format!("-{:.3}", lead as f64 / 1000.0))
+        .args(FFMPEG_TRACK_INPUT_OPTIONS)
+        .arg("-i")
+        .arg(path)
+        .args(["-map", "0:a:0"]);
+    add_clip_tags(&mut copy, tags);
+    copy.arg("-t")
+        .arg(format!("{seconds:.3}"))
+        .args(["-c:a", "copy", "-bsf:a"])
+        // Packets are 21 to 46 ms; the last one is cut to the clip's end.
+        .arg(format!(
+            "setts=duration=min(DURATION\\,max(1\\,round({seconds:.3}/TB)-PTS))"
+        ))
+        .args(["-movflags", "+faststart"])
+        .arg(output);
+    if !matches!(clip_tool_output(copy).await, Ok(done) if done.status.success()) {
+        return false;
+    }
+    let largest = seconds * CLIP_COPY_MAX_BYTES_PER_SECOND + CLIP_COPY_CONTAINER_BYTES;
+    if !matches!(fs::metadata(output).await, Ok(file) if file.len() as f64 <= largest) {
+        return false;
+    }
+
+    let mut probe = Command::new(ffprobe);
+    probe
+        .args(["-v", "error", "-of", "json", "-show_entries"])
+        .arg("stream=codec_name,profile,sample_rate,channels,time_base:packet=pts,duration")
+        .args(FFMPEG_TRACK_INPUT_OPTIONS)
+        .arg(output);
+    // Encoding smooths over damaged audio. A copy would pass it on to players
+    // that may stop there, so it has to decode without a complaint.
+    let mut decode = Command::new(&tools.ffmpeg);
+    decode
+        .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-xerror"])
+        .args(FFMPEG_TRACK_INPUT_OPTIONS)
+        .arg("-i")
+        .arg(output)
+        .args(["-f", "null", "-"]);
+    let probed = async {
+        let done = clip_tool_output(probe).await.map_err(drop)?;
+        let clip = serde_json::from_slice(&done.stdout).map_err(drop)?;
+        let exact = done.status.success() && copied_clip_is_exact(&clip, seconds);
+        exact.then_some(()).ok_or(())
+    };
+    let decoded = async {
+        let done = clip_tool_output(decode).await.map_err(drop)?;
+        let clean = done.status.success() && done.stderr.is_empty();
+        clean.then_some(()).ok_or(())
+    };
+    // Either refusal stops the other check, so the encode starts sooner.
+    tokio::try_join!(probed, decoded).is_ok()
+}
+
+async fn clip_tool_output(mut command: Command) -> std::io::Result<std::process::Output> {
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .output()
+        .await
+}
+
+fn add_clip_tags(command: &mut Command, tags: &[(&str, String)]) {
+    // The book's own tags and chapter list describe the whole recording.
+    command.args(["-map_metadata", "-1", "-map_chapters", "-1"]);
+    for (key, value) in tags {
+        command.arg("-metadata").arg(format!("{key}={value}"));
+    }
+}
+
+/// Put the given stretches of audio, in order, into one AAC file: copied as
+/// they are when a single AAC file holds them all, encoded otherwise.
 pub(crate) async fn export_clip_audio(
+    tools: &faststart::Tools,
+    inputs: &[(PathBuf, ClipSegment)],
+    tags: &[(&str, String)],
+    output: &FsPath,
+) -> Result<(), ApiError> {
+    let started = tokio::time::Instant::now();
+    if let [(path, segment)] = inputs
+        && let Ok(true) = tokio::time::timeout(
+            Duration::from_secs(CLIP_COPY_TIMEOUT_SECONDS),
+            copy_clip_audio(tools, path, segment, tags, output),
+        )
+        .await
+    {
+        return Ok(());
+    }
+    let allowance =
+        Duration::from_secs(CLIP_EXPORT_TIMEOUT_SECONDS).saturating_sub(started.elapsed());
+    encode_clip_audio(&tools.ffmpeg, inputs, tags, output, allowance).await
+}
+
+/// Encode the given stretches of audio, in order, into one AAC file.
+pub(crate) async fn encode_clip_audio(
     ffmpeg: &FsPath,
     inputs: &[(PathBuf, ClipSegment)],
     tags: &[(&str, String)],
     output: &FsPath,
+    allowance: Duration,
 ) -> Result<(), ApiError> {
     let mut command = Command::new(ffmpeg);
     command.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
@@ -451,11 +639,7 @@ pub(crate) async fn export_clip_audio(
             .arg(format!("{joined}concat=n={}:v=0:a=1[clip]", inputs.len()))
             .args(["-map", "[clip]"]);
     }
-    // The book's own tags and chapter list describe the whole recording.
-    command.args(["-map_metadata", "-1", "-map_chapters", "-1"]);
-    for (key, value) in tags {
-        command.arg("-metadata").arg(format!("{key}={value}"));
-    }
+    add_clip_tags(&mut command, tags);
     command
         .args(["-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart"])
         .arg(output)
@@ -464,15 +648,14 @@ pub(crate) async fn export_clip_audio(
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
 
-    let finished = tokio::time::timeout(
-        Duration::from_secs(CLIP_EXPORT_TIMEOUT_SECONDS),
-        command.output(),
-    )
-    .await
-    .map_err(|_| {
-        ApiError::service_unavailable("The server took too long to prepare this clip. Try again.")
-    })?
-    .map_err(|error| ApiError::internal(format!("Could not start ffmpeg: {error}")))?;
+    let finished = tokio::time::timeout(allowance, command.output())
+        .await
+        .map_err(|_| {
+            ApiError::service_unavailable(
+                "The server took too long to prepare this clip. Try again.",
+            )
+        })?
+        .map_err(|error| ApiError::internal(format!("Could not start ffmpeg: {error}")))?;
     if !finished.status.success() {
         return Err(ApiError::internal(format!(
             "ffmpeg could not export the clip: {}",
@@ -562,7 +745,7 @@ pub(crate) async fn clip_audio(
         "{DOWNLOAD_TEMP_PREFIX}clip-{}{CLIP_EXPORT_TEMP_SUFFIX}",
         new_clip_id()
     )));
-    export_clip_audio(&tools.ffmpeg, &inputs, &tags, &output.0).await?;
+    export_clip_audio(&tools, &inputs, &tags, &output.0).await?;
     let audio = fs::read(&output.0).await?;
 
     Ok(Response::builder()

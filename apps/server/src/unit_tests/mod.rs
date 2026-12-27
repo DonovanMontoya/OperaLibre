@@ -2,6 +2,7 @@
 
 use crate::*;
 
+mod clip_export_tests;
 mod database_and_migration_tests;
 mod libation_imports_tests;
 mod libation_workflows_tests;
