@@ -247,7 +247,7 @@ export type SyncReport = {
 };
 
 /** `[startSeconds, endSeconds, offsetUtf16, lengthUtf16]` inside the fragment text. */
-type SyncWord = [number, number, number, number];
+export type SyncWord = [number, number, number, number];
 
 export type SyncFragment = {
   startSeconds: number;
@@ -268,6 +268,8 @@ export type SyncMap = {
   fragments: SyncFragment[];
   /** Hold the reader here until a later reliable sentence, without stopping audio. */
   recoveryGaps?: SyncRecoveryGap[];
+  /** Set here, never by a server: opened without word timings, which come chapter by chapter. Never stored. */
+  wordsOmitted?: true;
 };
 
 export type AlignmentStatus = {
