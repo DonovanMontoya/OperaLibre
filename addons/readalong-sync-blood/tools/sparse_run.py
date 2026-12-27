@@ -11,6 +11,7 @@ total = heard = 0
 with concurrent.futures.ThreadPoolExecutor(4) as pool:
     for name, code, said in pool.map(one, jobs):
         if code: print(f'  {name}: failed {code} {said[0][:200]}'); continue
+        if not said[0]: print(f'  {name}: turned away, there is no sound'); continue
         e = json.loads(said[0]); total += e['total']; heard += e['heard']
         print(f"  {name:12} {e['total']:6.0f} s, heard {e['heard'] / e['total'] * 100:4.1f}% in {e['windows']} windows, {e['good']} of use; hearing {e['hearing']:.2f} s, laying {e['laying']:.2f} s" + (f"; NOT TRUSTED ({e['why']}), all heard in {e['again']:.2f} s" if e['why'] else ''))
 print(f'  all: heard {heard / max(total, 1) * 100:.1f}% of {total:.0f} s')
