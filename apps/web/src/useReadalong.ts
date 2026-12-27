@@ -16,7 +16,7 @@ import {
 import { createAlignmentStatusUpdater, readAlignmentPreference, writeAlignmentPreference } from "./alignmentPreference";
 import { offlineSyncMapIsCurrent, syncMapCacheReducer } from "./syncMapCache";
 import { giftLocalSyncCacheKey } from "./giftLocalSync.ts";
-import type { AuthUser, Book, CompanionFile, JobStatus } from "./types";
+import type { AuthUser, Book, BookInfo, CompanionFile, JobStatus } from "./types";
 import { groupCompanions, hasExtras, readAlongMode, readerStorageKey, syncMapPrecision } from "./readalong";
 import { getOfflineCompanionUrl, getOfflineSyncMap, getOfflineSyncMapEtag, releaseOfflineMediaUrl, saveOfflineSyncMap } from "./offline";
 import { hasPreciseSync } from "./syncGeneration";
@@ -81,7 +81,7 @@ export function useReadalong({
   const mapTracks = selectedBook?.tracks, mapReadingFile = selectedBook?.readingFile, mapCompanions = selectedBook?.companions;
   const selectedMapKey = useMemo(() => mapBookId ? giftLocalSyncCacheKey({ id: mapBookId, source: mapSource, localSyncMap: mapProof, tracks: mapTracks ?? [], readingFile: mapReadingFile ?? null, companions: mapCompanions }) : null, [mapBookId, mapSource, mapProof, mapTracks, mapReadingFile, mapCompanions]);
   const localGiftSync = selectedBook?.source === "device" && !!selectedBook.localSyncMap;
-  const sentenceFollowAvailableForBook = useCallback((book: Book) => book.source === "device"
+  const sentenceFollowAvailableForBook = useCallback((book: BookInfo) => book.source === "device"
     ? readalongOpen && book.id === mapBookId && !!book.localSyncMap && syncMapPrecision(syncMaps[giftLocalSyncCacheKey(book)]) === "sentence"
     : capabilities.sentenceAlignment && alignmentStatus?.enabled === true,
   [syncMaps, readalongOpen, mapBookId, capabilities.sentenceAlignment, alignmentStatus?.enabled]);

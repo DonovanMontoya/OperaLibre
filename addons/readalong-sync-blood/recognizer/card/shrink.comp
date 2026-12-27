@@ -1,0 +1,23 @@
+// A convolution that halves the picture both ways: each place of the answer is made of three by three of what was before. With WIDE
+// there is one number at each place of that, 32 bits wide, and otherwise each channel looks at itself only. One group for each place.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer A { float sound[]; };
+layout(std430, binding = 1) readonly buffer B { uvec2 before[]; };
+layout(std430, binding = 2) readonly buffer C { vec4 taps[]; };
+layout(std430, binding = 3) writeonly buffer D { uvec2 answer[]; };
+layout(push_constant) uniform Say { uint times, bands, depth, how; };
+
+void main() {
+    uint fours = depth / 4u, c = gl_LocalInvocationID.x + gl_WorkGroupID.x * 64u;
+    if (c >= fours) return;
+    // Behind the nine taps lie the offsets.
+    vec4 sum = taps[9u * fours + c];
+    for (uint i = 0u; i < 9u; i++) {
+        uint y = gl_WorkGroupID.z * 2u + i / 3u, x = gl_WorkGroupID.y * 2u + i % 3u;
+        if (y == 0u || y > times || x == 0u || x > bands) continue;
+        uint at = (y - 1u) * bands + x - 1u;
+        sum += taps[i * fours + c] * ((how & WIDE) != 0u ? vec4(sound[at]) : opened(before[at * fours + c]));
+    }
+    if ((how & CUT) != 0u) sum = max(sum, vec4(0.0));
+    answer[(gl_WorkGroupID.z * gl_NumWorkGroups.y + gl_WorkGroupID.y) * fours + c] = closed(sum);
+}

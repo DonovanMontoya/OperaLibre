@@ -1,0 +1,312 @@
+/// The two matrix products everything else is made of. Eight-bit weights stay in the mapped model file; each call
+/// unpacks sixteen columns at a time into a small panel that fits the processor's first cache, so the model is never
+/// held twice in memory.
+namespace recognizer
+
+/// Columns in one panel, inputs in one block, and columns in one block. A block of weights fits the second cache, one
+/// panel of it and six rows of inputs fit the first.
+priv const NR: u64 = 16
+priv const KC: u64 = 128
+priv const NC: u64 = 512
+
+/// Where a matrix of 8-bit weights lies in the model file, from byte `at` on: `rows` inputs by `cols` outputs, or the other way round when
+/// `turned`. The number a byte stands for is `(byte - zero) * scale`. `fours` says which way they are unpacked and multiplied, see `by_fours`.
+@derive(Copy)
+pub struct Weights { pub at: u64, pub rows: u64, pub cols: u64, pub zero: i32, pub scale: f32, pub turned: bool, pub fours: bool }
+
+/// Unpacks inputs `k0..k0 + n` of columns `j0..j0 + 16` as 16-bit numbers with the zero point taken off. Two inputs
+/// lie next to each other, the way `madd` reads them. Missing columns and a missing last input are zero.
+@overflow(wrap)
+priv fn pack(data: [u8], w: Weights, k0: u64, n: u64, j0: u64, mut out: [i16]) {
+    if w.turned && j0 + NR <= w.cols && n % 16 == 0 { pack_turned(data, w, k0, n, j0, mut out) } else { pack_any(data, w, k0, n, j0, mut out) }
+}
+
+/// `pack` for four panels at once. In the file the inputs lie row by row, so 64 columns of one row are 64 bytes in a
+/// line: read together, no line is fetched twice.
+@overflow(wrap)
+priv fn pack_four(data: [u8], w: Weights, k0: u64, n: u64, j0: u64, mut out: [i16]) {
+    let zero = std.simd.i16x16.splat(w.zero.to_i16())
+    let size = n * NR
+    for p in 0..n / 2 {
+        let at = w.at + (k0 + p * 2) * w.cols + j0
+        let a = data[at..at + 64]
+        let b = data[at + w.cols..at + w.cols + 64]
+        for c in 0u64..4 {
+            std.simd.i16x16.store_slice(weave(a, b, c * 16) - zero, mut out, c * size + p * 32)
+            std.simd.i16x16.store_slice(weave(a, b, c * 16 + 8) - zero, mut out, c * size + p * 32 + 16)
+        }
+    }
+}
+
+/// Eight bytes of `a` and of `b` in turn, a0 b0 a1 b1 and so on, each as 16 bits.
+@inline(always) @overflow(wrap)
+priv fn weave(a: [u8], b: [u8], at: u64) -> simd<i16, 16> {
+    let bytes: [u8; 32] = [0u8; 32]
+    std.simd.u32x8.store(eight_of(a, at) | eight_of(b, at) * std.simd.u32x8.splat(65536u32), mut bytes, 0)
+    std.simd.i16x16.load(bytes, 0)
+}
+
+/// `pack` for weights that lie the other way round. Sixteen columns by eight pairs of inputs at a time.
+@overflow(wrap)
+priv fn pack_turned(data: [u8], w: Weights, k0: u64, n: u64, j0: u64, mut out: [i16]) {
+    let zero = std.simd.i16x16.splat(w.zero.to_i16())
+    let k: u64 = 0
+    while k < n {
+        for side in 0u64..2 {
+            let r: [[u32; 8]; 8] = [[0u32; 8]; 8]
+            for j in 0u64..8 { r[j] = pairs_of(std.simd.i16x16.widen_u8(std.simd.u8x16.load(data, w.at + (j0 + side * 8 + j) * w.rows + k0 + k)) - zero) }
+            for p in 0u64..8 {
+                let bytes: [u8; 32] = [0u8; 32]
+                std.simd.u32x8.store(std.simd.u32x8.from_array([r[0][p], r[1][p], r[2][p], r[3][p], r[4][p], r[5][p], r[6][p], r[7][p]]), mut bytes, 0)
+                std.simd.i16x16.store_slice(std.simd.i16x16.load(bytes, 0), mut out, (k / 2 + p) * 32 + side * 16)
+            }
+        }
+        k = k + 16
+    }
+}
+
+/// Eight pairs of 16-bit numbers, each pair as one of 32 bits.
+@inline(always)
+priv fn pairs_of(v: simd<i16, 16>) -> [u32; 8] {
+    let bytes: [u8; 32] = [0u8; 32]
+    std.simd.i16x16.store(v, mut bytes, 0)
+    std.simd.u32x8.to_array(std.simd.u32x8.load(bytes, 0))
+}
+
+/// `pack` for the last columns, and for blocks of an uneven size.
+@overflow(wrap)
+priv fn pack_any(data: [u8], w: Weights, k0: u64, n: u64, j0: u64, mut out: [i16]) {
+    let even = (n + 1) / 2 * 2
+    for k in 0..even {
+        for j in 0..NR {
+            let from = if w.turned { (j0 + j) * w.rows + k0 + k } else { (k0 + k) * w.cols + j0 + j }
+            let x: i16 = if k < n && j0 + j < w.cols { (data[w.at + from].to_i32() - w.zero).to_i16() } else { 0i16 }
+            out[k / 2 * 2 * NR + j * 2 + k % 2] = x
+        }
+    }
+}
+
+/// Numbers in one unpacked panel of `n` inputs, by pairs or by fours.
+@inline
+priv fn panel_size(n: u64, fours: bool) -> u64 { if fours { (n + 3) / 4 * 32 + 32 } else { (n + 1) / 2 * 32 } }
+
+/// Numbers in the unpacked form of these weights.
+pub fn Weights.room(w: Weights) -> u64 {
+    let rest = w.rows % KC
+    (w.rows / KC * panel_size(KC, w.fours) + if rest > 0 { panel_size(rest, w.fours) } else { 0 }) * ((w.cols + NR - 1) / NR)
+}
+
+/// All blocks of the weights unpacked, in the order `multiply` takes them, for weights used by many threads or many
+/// times in a row.
+pub fn Weights.unpack(w: Weights, data: [u8], mut out: [i16]) needs { std.tasks.Tasks } {
+    let count = (w.cols + NR - 1) / NR
+    let size = w.room()
+    std.tasks.par_for_chunks_mut(mut out[0..size], panel_size(KC, w.fours) * count) { i, mut block => pack_block(data, w, i * KC, std.num.min(KC, w.rows - i * KC), 0, count, mut block) }
+}
+
+pub fn Weights.unpacked(w: Weights, data: [u8]) -> Vec<i16> needs { std.tasks.Tasks } {
+    let out = Vec.filled<i16>(w.room(), 0i16)
+    w.unpack(data, mut out.view_of_mut())
+    out
+}
+
+/// `count` panels from column `j0` on.
+priv fn pack_block(data: [u8], w: Weights, k0: u64, n: u64, j0: u64, count: u64, mut out: [i16]) {
+    let size = panel_size(n, w.fours)
+    if w.fours { for c in 0..count { pack_fours(data, w, k0, n, j0 + c * NR, mut out[c * size..(c + 1) * size]) }; return }
+    let c: u64 = 0
+    while c < count {
+        let j = j0 + c * NR
+        if !w.turned && n % 2 == 0 && c + 4 <= count && j + 4 * NR <= w.cols { pack_four(data, w, k0, n, j, mut out[c * size..(c + 4) * size]); c = c + 4 }
+        else { pack(data, w, k0, n, j, mut out[c * size..(c + 1) * size]); c = c + 1 }
+    }
+}
+
+/// `out[r][j] = sum over k of a[r][k] * w[k][j]`, exactly, for `rows` rows of inputs that already have their zero point
+/// taken off. `data` is the model file. `ready` is what `w.unpack` made, or empty to unpack on the way. `a` holds `stride` numbers per row, an even
+/// count no smaller than `w.rows`; the spare ones are zero.
+@overflow(wrap)
+pub fn multiply(a: [i16], stride: u64, rows: u64, data: [u8], w: Weights, ready: [i16], mut out: [i32]) {
+    assert stride % 2 == 0 && stride >= w.rows && a.len() >= rows * stride && out.len() >= rows * w.cols
+    let fours = w.fours
+    let all = (w.cols + NR - 1) / NR
+    let room = if ready.len() == 0 { panel_size(KC, fours) * std.num.min(NC / NR, all) } else { 0 }
+    let block = Vec.filled<i16>(room, 0i16)
+    let inputs: [i16; 6144] = [0i16; 6144]
+    let part: [i32; 96] = [0i32; 96]
+    let off: [Off; 6] = [Off { low: 0u32, less: 0u32 }; 6]
+    let k0: u64 = 0
+    while k0 < w.rows {
+        let n = std.num.min(KC, w.rows - k0)
+        let pairs = (n + 1) / 2
+        let rounds = (n + 3) / 4
+        let size = panel_size(n, fours)
+        let j0: u64 = 0
+        while j0 < w.cols {
+            let m = std.num.min(NC, w.cols - j0)
+            let count = (m + NR - 1) / NR
+            if ready.len() == 0 { pack_block(data, w, k0, n, j0, count, mut block.view_of_mut()) }
+            let columns: [i16] = if ready.len() == 0 { block } else { ready[k0 / KC * panel_size(KC, fours) * all + j0 / NR * size..] }
+            // A single row, as the text network has them, takes four panels at a time instead.
+            let r: u64 = 0
+            if rows == 1 && count % 4 == 0 && j0 + m == j0 + count * NR {
+                if fours { off[0] = repeat_fours(a[k0..k0 + n], w.zero, 0, 1, mut inputs) } else { repeat_pairs(a[k0..k0 + pairs * 2], 0, 16, mut inputs) }
+                let c: u64 = 0
+                while c < count {
+                    let four = columns[c * size..(c + 4) * size]
+                    let j = j0 + c * NR
+                    if fours { line_fours(inputs, four, rounds, off[0], mut out[j..j + 64], k0 > 0) } else { line(inputs, four, pairs, mut out[j..j + 64], k0 > 0) }
+                    c = c + 4
+                }
+                r = 1
+            }
+            while r < rows {
+                let h = std.num.min(6, rows - r)
+                for i in 0..h {
+                    let from = (r + i) * stride + k0
+                    if fours { off[i] = repeat_fours(a[from..from + n], w.zero, i, 6, mut inputs) } else { repeat_pairs(a[from..from + pairs * 2], i, 96, mut inputs) }
+                }
+                for c in 0..count {
+                    let j = j0 + c * NR
+                    let panel = columns[c * size..(c + 1) * size]
+                    if h == 6 && j + NR <= w.cols {
+                        if fours { six_fours(inputs, panel, rounds, off, mut out[r * w.cols + j..], w.cols, k0 > 0) } else { six(inputs, panel, pairs, mut out[r * w.cols + j..], w.cols, k0 > 0) }
+                    } else {
+                        if fours { six_fours(inputs, panel, rounds, off, mut part, NR, false) } else { six(inputs, panel, pairs, mut part, NR, false) }
+                        for i in 0..h { for x in 0..std.num.min(NR, w.cols - j) {
+                            let at = (r + i) * w.cols + j + x
+                            out[at] = if k0 > 0 { out[at] + part[i * NR + x] } else { part[i * NR + x] }
+                        } }
+                    }
+                }
+                r = r + h
+            }
+            j0 = j0 + m
+        }
+        k0 = k0 + n
+    }
+}
+
+/// Writes every pair of a row's inputs eight times over, as line `line` of six, a pair every `apart` numbers. The product could spread a pair over
+/// its lanes itself, but told that every other lane is the same number the compiler splits the one instruction this
+/// is written for into six slower ones.
+@overflow(wrap)
+priv fn repeat_pairs(xs: [i16], line: u64, apart: u64, mut out: [i16]) {
+    for p in 0..xs.len() / 2 {
+        let x = xs[p * 2]
+        let y = xs[p * 2 + 1]
+        std.simd.i16x16.store_slice(std.simd.i16x16.from_array([x, y, x, y, x, y, x, y, x, y, x, y, x, y, x, y]), mut out, p * apart + line * 16)
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn keep(v: simd<i32, 8>, mut out: [i32], at: u64, more: bool) {
+    std.simd.i32x8.store_slice(if more { v + std.simd.i32x8.load_slice(out, at) } else { v }, mut out, at)
+}
+
+/// Six rows of inputs by one panel: as many as sixteen registers hold. The small arrays are for the compiler's sake.
+/// They are gone from the finished program, but until the loops are unrolled they keep each `madd` apart from the sum
+/// it joins. Written as one line, LLVM adds the two halves of the `madd` to the sum one by one and needs six slower
+/// instructions for it.
+@inline(never) @overflow(wrap)
+priv fn six(a: [i16], panel: [i16], pairs: u64, mut out: [i32], cols: u64, more: bool) {
+    let lo: [simd<i32, 8>; 6] = [std.simd.i32x8.splat(0); 6]
+    let hi: [simd<i32, 8>; 6] = [std.simd.i32x8.splat(0); 6]
+    let sums: [simd<i32, 8>; 6] = [std.simd.i32x8.splat(0); 6]
+    let more_sums: [simd<i32, 8>; 6] = [std.simd.i32x8.splat(0); 6]
+    for p in 0..pairs {
+        // What this round reads, cut out first: one check here instead of one for every load, and no branches between.
+        let w = panel[p * 32..p * 32 + 32]
+        let xs = a[p * 96..p * 96 + 96]
+        let u = std.simd.i16x16.load_slice(w, 0)
+        let v = std.simd.i16x16.load_slice(w, 16)
+        for i in 0u64..6 {
+            let x = std.simd.i16x16.load_slice(xs, i * 16)
+            sums[i] = std.simd.i16x16.madd(x, u)
+            more_sums[i] = std.simd.i16x16.madd(x, v)
+        }
+        for i in 0u64..6 {
+            lo[i] = lo[i] + sums[i]
+            hi[i] = hi[i] + more_sums[i]
+        }
+    }
+    for i in 0u64..6 { keep(lo[i], mut out, cols * i, more); keep(hi[i], mut out, cols * i + 8, more) }
+}
+
+/// One row of inputs by four panels. See `six` for the small arrays.
+@inline(never) @overflow(wrap)
+priv fn line(a: [i16], panels: [i16], pairs: u64, mut out: [i32], more: bool) {
+    let all: [simd<i32, 8>; 8] = [std.simd.i32x8.splat(0); 8]
+    let sums: [simd<i32, 8>; 8] = [std.simd.i32x8.splat(0); 8]
+    let size = pairs * 32
+    for p in 0..pairs {
+        let x = std.simd.i16x16.load_slice(a, p * 16)
+        let (w0, w1) = (panels[p * 32..p * 32 + 32], panels[size + p * 32..size + p * 32 + 32])
+        let (w2, w3) = (panels[size * 2 + p * 32..size * 2 + p * 32 + 32], panels[size * 3 + p * 32..size * 3 + p * 32 + 32])
+        for i in 0u64..2 {
+            sums[i] = std.simd.i16x16.madd(x, std.simd.i16x16.load_slice(w0, i * 16))
+            sums[i + 2] = std.simd.i16x16.madd(x, std.simd.i16x16.load_slice(w1, i * 16))
+            sums[i + 4] = std.simd.i16x16.madd(x, std.simd.i16x16.load_slice(w2, i * 16))
+            sums[i + 6] = std.simd.i16x16.madd(x, std.simd.i16x16.load_slice(w3, i * 16))
+        }
+        for i in 0u64..8 { all[i] = all[i] + sums[i] }
+    }
+    for i in 0u64..8 { keep(all[i], mut out, i * 8, more) }
+}
+
+/// Six rows of `n` floats by one panel of sixteen columns.
+@inline(never) @overflow(wrap)
+priv fn float_six(a: [f32], stride: u64, n: u64, panel: [f32], mut out: [f32], cols: u64, more: bool) {
+    let zero = std.simd.f32x8.splat(0.0f32)
+    let a0 = zero; let a1 = zero; let b0 = zero; let b1 = zero; let c0 = zero; let c1 = zero
+    let d0 = zero; let d1 = zero; let e0 = zero; let e1 = zero; let f0 = zero; let f1 = zero
+    // Each row cut to its length: with that the compiler sees that no read can miss, and leaves out six checks a round.
+    let (r0, r1, r2) = (a[0..n], a[stride..stride + n], a[stride * 2..stride * 2 + n])
+    let (r3, r4, r5) = (a[stride * 3..stride * 3 + n], a[stride * 4..stride * 4 + n], a[stride * 5..stride * 5 + n])
+    for k in 0..n {
+        let w = panel[k * 16..k * 16 + 16]
+        let u = std.simd.f32x8.load_slice(w, 0)
+        let v = std.simd.f32x8.load_slice(w, 8)
+        let x = std.simd.f32x8.splat(r0[k])
+        a0 = std.simd.f32x8.fma(x, u, a0); a1 = std.simd.f32x8.fma(x, v, a1)
+        x = std.simd.f32x8.splat(r1[k])
+        b0 = std.simd.f32x8.fma(x, u, b0); b1 = std.simd.f32x8.fma(x, v, b1)
+        x = std.simd.f32x8.splat(r2[k])
+        c0 = std.simd.f32x8.fma(x, u, c0); c1 = std.simd.f32x8.fma(x, v, c1)
+        x = std.simd.f32x8.splat(r3[k])
+        d0 = std.simd.f32x8.fma(x, u, d0); d1 = std.simd.f32x8.fma(x, v, d1)
+        x = std.simd.f32x8.splat(r4[k])
+        e0 = std.simd.f32x8.fma(x, u, e0); e1 = std.simd.f32x8.fma(x, v, e1)
+        x = std.simd.f32x8.splat(r5[k])
+        f0 = std.simd.f32x8.fma(x, u, f0); f1 = std.simd.f32x8.fma(x, v, f1)
+    }
+    hold(a0, mut out, 0, more); hold(a1, mut out, 8, more)
+    hold(b0, mut out, cols, more); hold(b1, mut out, cols + 8, more)
+    hold(c0, mut out, cols * 2, more); hold(c1, mut out, cols * 2 + 8, more)
+    hold(d0, mut out, cols * 3, more); hold(d1, mut out, cols * 3 + 8, more)
+    hold(e0, mut out, cols * 4, more); hold(e1, mut out, cols * 4 + 8, more)
+    hold(f0, mut out, cols * 5, more); hold(f1, mut out, cols * 5 + 8, more)
+}
+
+@inline(always)
+priv fn hold(v: simd<f32, 8>, mut out: [f32], at: u64, more: bool) {
+    std.simd.f32x8.store_slice(if more { v + std.simd.f32x8.load_slice(out, at) } else { v }, mut out, at)
+}
+
+/// `rows` rows of floats, `n` numbers each and `stride` apart, by one panel; `n` is no more than 256. Writes sixteen columns of `out`, or adds
+/// to them when `more`. `out` has room for all sixteen in every row.
+pub fn float_panel(a: [f32], stride: u64, rows: u64, n: u64, panel: [f32], mut out: [f32], cols: u64, more: bool) {
+    let r: u64 = 0
+    while r + 6 <= rows { float_six(a[r * stride..], stride, n, panel, mut out[r * cols..], cols, more); r = r + 6 }
+    if r == rows { return }
+    // The rows left over, in a block of six of their own.
+    let left = rows - r
+    let some: [f32; 1536] = [0.0f32; 1536]
+    let sums: [f32; 96] = [0.0f32; 96]
+    for i in 0..left { let row = a[(r + i) * stride..(r + i) * stride + n]; for k in 0..n { some[i * n + k] = row[k] } }
+    float_six(some, n, n, panel, mut sums, 16, false)
+    for i in 0..left {
+        hold(std.simd.f32x8.load_slice(sums, i * 16), mut out, (r + i) * cols, more)
+        hold(std.simd.f32x8.load_slice(sums, i * 16 + 8), mut out, (r + i) * cols + 8, more)
+    }
+}

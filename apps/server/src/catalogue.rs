@@ -18,6 +18,39 @@ pub(crate) const CATALOGUE_BOOK_BYTES: u64 = 2 * 1024 * 1024;
 /// kilobytes and stays in the buffer.
 pub(crate) const CATALOGUE_MEMORY_LIMIT: usize = 4 * 1024 * 1024;
 
+/// How long a request waits for a slot before it is refused. The app gives a
+/// listing eight seconds to start answering, building it included.
+const CATALOGUE_WAIT: Duration = Duration::from_secs(3);
+/// How many requests may wait, for one account and for the whole server.
+/// Past either, a request is refused at once.
+const CATALOGUE_ACCOUNT_WAITERS: usize = 4;
+const CATALOGUE_WAITERS: usize = 16;
+
+/// The listings that may exist at once, and the requests that may wait for
+/// one of them to finish.
+#[derive(Clone)]
+pub(crate) struct CatalogueSlots {
+    active: Arc<Semaphore>,
+    waiting: Arc<Semaphore>,
+}
+
+impl CatalogueSlots {
+    pub(crate) fn server() -> Self {
+        Self::new(CATALOGUE_CONCURRENCY, CATALOGUE_WAITERS)
+    }
+
+    fn account() -> Self {
+        Self::new(1, CATALOGUE_ACCOUNT_WAITERS)
+    }
+
+    fn new(active: usize, waiting: usize) -> Self {
+        Self {
+            active: Arc::new(Semaphore::new(active)),
+            waiting: Arc::new(Semaphore::new(waiting)),
+        }
+    }
+}
+
 pub(crate) struct CatalogueLease {
     _server: OwnedSemaphorePermit,
     _account: OwnedSemaphorePermit,
@@ -25,26 +58,52 @@ pub(crate) struct CatalogueLease {
 
 impl CatalogueLease {
     pub(crate) async fn acquire(state: &AppState, user: &AuthUser) -> Result<Self, ApiError> {
-        let slots = {
+        let account = {
             let mut accounts = state.catalogue_account_slots.lock().await;
-            accounts.retain(|_, slots| Arc::strong_count(slots) > 1);
+            // Every lease and every waiting request holds `active` itself.
+            accounts.retain(|_, slots| Arc::strong_count(&slots.active) > 1);
             accounts
                 .entry(user.id.clone())
-                .or_insert_with(|| Arc::new(Semaphore::new(1)))
+                .or_insert_with(CatalogueSlots::account)
                 .clone()
         };
+        Self::admit(&account, &state.catalogue_slots).await
+    }
+
+    /// Take a slot, waiting briefly in arrival order when none is free. The
+    /// account's own slot comes first, so a request waiting on it holds none
+    /// of the server's and each account waits for the server only once. A
+    /// request that is dropped, as when its client disconnects, stops waiting.
+    async fn admit(account: &CatalogueSlots, server: &CatalogueSlots) -> Result<Self, ApiError> {
         let busy =
-            |_| ApiError::too_many_requests("A catalogue response is still in use. Retry shortly.");
-        let account = slots.try_acquire_owned().map_err(busy)?;
-        let server = state
-            .catalogue_slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(busy)?;
-        Ok(Self {
-            _server: server,
-            _account: account,
-        })
+            || ApiError::too_many_requests("A catalogue response is still in use. Retry shortly.");
+        if let Ok(account) = account.active.clone().try_acquire_owned()
+            && let Ok(server) = server.active.clone().try_acquire_owned()
+        {
+            return Ok(Self {
+                _server: server,
+                _account: account,
+            });
+        }
+        let _account_wait = account.waiting.try_acquire().map_err(|_| busy())?;
+        let _server_wait = server.waiting.try_acquire().map_err(|_| busy())?;
+        let lease = async {
+            let account = account.active.clone().acquire_owned().await?;
+            let server = server.active.clone().acquire_owned().await?;
+            Ok::<_, tokio::sync::AcquireError>(Self {
+                _server: server,
+                _account: account,
+            })
+        };
+        match tokio::time::timeout(CATALOGUE_WAIT, lease).await {
+            Ok(Ok(lease)) => Ok(lease),
+            // The wait counts towards the usual delay, so a client behind a
+            // long download asks again no later than if refused at once.
+            _ => Err(ApiError {
+                retry_after_seconds: RETRY_AFTER_SECONDS - CATALOGUE_WAIT.as_secs(),
+                ..busy()
+            }),
+        }
     }
 }
 
@@ -529,5 +588,107 @@ mod tests {
         let file = spool.file.as_mut().unwrap();
         file.flush().unwrap();
         assert_eq!(file.get_ref().metadata().unwrap().len(), 12);
+    }
+
+    /// Whether a request is still waiting once everything ready has run.
+    async fn waits(request: &mut (impl Future<Output = Result<CatalogueLease, ApiError>> + Unpin)) {
+        tokio::select! {
+            biased;
+            _ = request => panic!("a request was answered while it should wait"),
+            () = tokio::task::yield_now() => {}
+        }
+    }
+
+    fn all_free(slots: &CatalogueSlots, active: usize, waiting: usize) {
+        assert_eq!(slots.active.available_permits(), active);
+        assert_eq!(slots.waiting.available_permits(), waiting);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn colliding_requests_are_served_in_arrival_order() {
+        let server = CatalogueSlots::server();
+        let accounts: Vec<_> = (0..4).map(|_| CatalogueSlots::account()).collect();
+        let first = CatalogueLease::admit(&accounts[0], &server).await.unwrap();
+        let second = CatalogueLease::admit(&accounts[1], &server).await.unwrap();
+        let mut third = Box::pin(CatalogueLease::admit(&accounts[2], &server));
+        let mut fourth = Box::pin(CatalogueLease::admit(&accounts[3], &server));
+        waits(&mut third).await;
+        waits(&mut fourth).await;
+
+        drop(first);
+        waits(&mut fourth).await;
+        let third = third.await.unwrap();
+        drop(second);
+        let fourth = fourth.await.unwrap();
+        assert_eq!(server.active.available_permits(), 0);
+
+        drop((third, fourth));
+        all_free(&server, CATALOGUE_CONCURRENCY, CATALOGUE_WAITERS);
+        for account in &accounts {
+            all_free(account, 1, CATALOGUE_ACCOUNT_WAITERS);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_account_waiting_on_itself_leaves_the_server_slot_to_others() {
+        let server = CatalogueSlots::server();
+        let (slow, other) = (CatalogueSlots::account(), CatalogueSlots::account());
+        let _download = CatalogueLease::admit(&slow, &server).await.unwrap();
+        let mut waiting: Vec<_> = (0..CATALOGUE_ACCOUNT_WAITERS)
+            .map(|_| Box::pin(CatalogueLease::admit(&slow, &server)))
+            .collect();
+        for request in &mut waiting {
+            waits(request).await;
+        }
+        let started = tokio::time::Instant::now();
+        let refused = CatalogueLease::admit(&slow, &server).await.err().unwrap();
+        assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(refused.retry_after_seconds, RETRY_AFTER_SECONDS);
+        for _ in 0..3 {
+            CatalogueLease::admit(&other, &server).await.unwrap();
+        }
+        assert_eq!(started.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_abandoned_request_gives_up_its_place() {
+        let server = CatalogueSlots::server();
+        let accounts: Vec<_> = (0..4).map(|_| CatalogueSlots::account()).collect();
+        let first = CatalogueLease::admit(&accounts[0], &server).await.unwrap();
+        let _second = CatalogueLease::admit(&accounts[1], &server).await.unwrap();
+        // Holds its account's slot while it waits for the server's.
+        let mut abandoned = Box::pin(CatalogueLease::admit(&accounts[2], &server));
+        let mut next = Box::pin(CatalogueLease::admit(&accounts[3], &server));
+        waits(&mut abandoned).await;
+        waits(&mut next).await;
+        assert_eq!(accounts[2].active.available_permits(), 0);
+
+        drop(abandoned);
+        all_free(&accounts[2], 1, CATALOGUE_ACCOUNT_WAITERS);
+        assert_eq!(server.waiting.available_permits(), CATALOGUE_WAITERS - 1);
+        drop(first);
+        next.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_long_wait_is_refused_and_asks_again_no_later_than_before() {
+        let server = CatalogueSlots::server();
+        let account = CatalogueSlots::account();
+        let _download = CatalogueLease::admit(&account, &server).await.unwrap();
+        let started = tokio::time::Instant::now();
+        let refused = CatalogueLease::admit(&account, &server)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            started.elapsed() + Duration::from_secs(refused.retry_after_seconds),
+            Duration::from_secs(RETRY_AFTER_SECONDS)
+        );
+        assert_eq!(
+            account.waiting.available_permits(),
+            CATALOGUE_ACCOUNT_WAITERS
+        );
+        assert_eq!(server.waiting.available_permits(), CATALOGUE_WAITERS);
     }
 }

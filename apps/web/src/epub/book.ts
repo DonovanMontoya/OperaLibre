@@ -270,13 +270,18 @@ export class EpubBook {
     return parseMarkupDocument(text, resolved);
   }
 
+  /** Parses markup from readSectionHtml the way load() does. */
+  parseSectionHtml(section: EpubSection, html: string): Document {
+    return parseMarkupDocument(html, section.url);
+  }
+
   /** Wrap bitmap pages so they follow the usual asset substitution and content policy. */
-  async readSectionHtml(section: EpubSection): Promise<string> {
+  async readSectionHtml(section: EpubSection, signal?: AbortSignal): Promise<string> {
     if (section.mediaType.startsWith("image/") && section.mediaType !== "image/svg+xml") {
       const src = section.url.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
       return `<html xmlns="http://www.w3.org/1999/xhtml"><head/><body><img src="${src}" alt=""/></body></html>`;
     }
-    return this.archive.getText(section.url);
+    return this.archive.getText(section.url, signal);
   }
 
   /** Refreshes resource URLs if a streaming archive fell back to a cached offline copy. */

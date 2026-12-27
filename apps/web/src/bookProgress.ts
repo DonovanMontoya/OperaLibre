@@ -1,4 +1,7 @@
-import type { Book } from "./types";
+import type { BookProgress } from "./types";
+
+/** Any book, whole or as the shelf draws it, seen through the progress fields used here. */
+type WithProgress<Fields extends keyof BookProgress> = { progress: Pick<BookProgress, Fields> | null };
 
 /**
  * Where a book sits for the viewer. The three values mirror the server's
@@ -26,7 +29,7 @@ const READING_STATUS_LABELS: Record<ReadingStatus, string> = {
  * has never opened are all the same thing on the shelf: not started. Anything
  * unrecognised lands there too rather than inventing a fourth group.
  */
-export function readingStatus(book: Pick<Book, "progress">): ReadingStatus {
+export function readingStatus(book: WithProgress<"status">): ReadingStatus {
   const status = book.progress?.status;
   return status === "inProgress" || status === "finished" ? status : "notStarted";
 }
@@ -47,7 +50,7 @@ export function readingStatusRank(status: ReadingStatus) {
  * on the chip's title/aria-label so the short form never costs a screen reader
  * anything.
  */
-export function compactProgressLabel(book: Pick<Book, "progress">): string | null {
+export function compactProgressLabel(book: WithProgress<"status" | "percentComplete">): string | null {
   const status = readingStatus(book);
   if (status === "notStarted") return null;
   if (status === "finished") return READING_STATUS_LABELS.finished;
@@ -57,6 +60,6 @@ export function compactProgressLabel(book: Pick<Book, "progress">): string | nul
 }
 
 /** Groups the shelf by status; callers break the tie themselves, as with every other sort. */
-export function compareReadingStatus(a: Pick<Book, "progress">, b: Pick<Book, "progress">) {
+export function compareReadingStatus(a: WithProgress<"status">, b: WithProgress<"status">) {
   return readingStatusRank(readingStatus(a)) - readingStatusRank(readingStatus(b));
 }
