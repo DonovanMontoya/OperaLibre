@@ -248,6 +248,7 @@ export function renderEpubReader({
     activeCompanion,
     activeCompanionIsBook,
     activeCompanionUrl,
+    loadSyncWords,
     narrationFollowActive,
     readerScope,
     selectedSyncFragments,
@@ -284,6 +285,7 @@ export function renderEpubReader({
             loadCompanionBytes(selectedBook, activeCompanion, companionUrl, signal)
           }
           syncFragments={narrationFollowActive && activeCompanionIsBook ? selectedSyncFragments : null}
+          loadSyncWords={loadSyncWords}
           syncRecoveryGaps={narrationFollowActive && activeCompanionIsBook ? selectedSyncRecoveryGaps : undefined}
           audioChapters={selectedBook.chapters}
           positionSeconds={narrationFollowActive && isViewingPlayingBook ? bookPosition : 0}

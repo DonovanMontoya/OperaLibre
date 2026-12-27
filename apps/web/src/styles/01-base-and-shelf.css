@@ -142,6 +142,10 @@ html:not(.native-app) .web-shell {
   height: 100vh;
   height: 100dvh;
   min-height: 0;
+  /* An auto row would size itself from the panes. Where scrollbars take up
+     space, Chromium then lays out the whole shelf twice, with and without its
+     scrollbar, each time the player's clock moves. */
+  grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
 }
 
