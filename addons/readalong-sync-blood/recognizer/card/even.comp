@@ -1,0 +1,31 @@
+// Gives every row mean 0 and spread 1, then the learned gain and offset. One group for each row.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer A { vec4 xs[]; };
+layout(std430, binding = 1) readonly buffer B { vec4 gain[]; };
+layout(std430, binding = 2) readonly buffer C { vec4 offsets[]; };
+layout(std430, binding = 3) writeonly buffer D { uvec2 halves[]; };
+layout(std430, binding = 4) writeonly buffer E { vec4 wholes[]; };
+layout(push_constant) uniform Say { uint width, how, from, to; };
+shared float parts[64];
+
+float all_parts() { float sum = 0.0; for (uint i = 0u; i < 64u; i++) sum += parts[i]; return sum; }
+
+void main() {
+    uint me = gl_LocalInvocationIndex, n = width / 4u, row = (from / 4u) + gl_WorkGroupID.x * n;
+    float sum = 0.0;
+    for (uint i = me; i < n; i += 64u) sum += dot(xs[row + i], vec4(1.0));
+    parts[me] = sum;
+    barrier();
+    float mean = all_parts() / float(width);
+    barrier();
+    sum = 0.0;
+    for (uint i = me; i < n; i += 64u) { vec4 v = xs[row + i] - mean; sum += dot(v, v); }
+    parts[me] = sum;
+    barrier();
+    float scale = 1.0 / sqrt(all_parts() / float(width) + 0.00001);
+    uint at = to / 4u + gl_WorkGroupID.x * n;
+    for (uint i = me; i < n; i += 64u) {
+        vec4 v = (xs[row + i] - mean) * scale * gain[i] + offsets[i];
+        if ((how & WIDE) != 0u) wholes[at + i] = v; else halves[at + i] = closed(v);
+    }
+}
