@@ -101,4 +101,9 @@ test("Play starts over only from a paused fragmented track at its very end", () 
   assert.equal(playStartsOver(element(2400, { paused: false })), false);
   assert.equal(playStartsOver(element(2400, { seeking: true })), true, "a move to the end still on its way");
   assert.equal(playStartsOver(element(2400, { src: "http://host/stream" })), false);
+  const thrown = element(2400);
+  placeAskedFor(thrown, 2000);
+  assert.equal(playStartsOver(thrown), false, "damage threw the clock to the end");
+  placeAskedFor(thrown, 2400);
+  assert.equal(playStartsOver(thrown), true, "the listener went to the end");
 });

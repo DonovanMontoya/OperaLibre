@@ -75,7 +75,8 @@ export function lostListeningPlace(audio: MediaClock): ListeningPlace | null {
  * move can still be on its way when Play is pressed; it counts all the same.
  */
 export function playStartsOver(audio: MediaClock): boolean {
-  return isFragmentedStream(audio.src) && audio.paused && audio.currentTime >= audio.duration;
+  // A clock that damage threw to the end is no place to start over from.
+  return isFragmentedStream(audio.src) && audio.paused && audio.currentTime >= audio.duration && !lostListeningPlace(audio);
 }
 
 /** The position to show and save: the clock, unless it has lost the listener's place. */
