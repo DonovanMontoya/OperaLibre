@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import { test, expect, type Page } from '@playwright/test';
 import { useViteServer } from './viteServer';
 import type { EpubBook as Book, EpubSection as Section } from '../../src/epub/index.ts';
@@ -199,4 +200,47 @@ test('a chapter is only called picture-free when its parsed document holds no pi
   expect(result.missed).toEqual([]);
   expect(result.pictures).toBeGreaterThan(1000);
   expect(result.free).toBeGreaterThan(1000);
+});
+
+test('stored chapters are reused after one check, and a replaced EPUB never shows an old one', async ({ page }) => {
+  // A real server on another origin, so the browser's own cache answers as it does for the phone apps.
+  let archive = 'a1-b1';
+  let asked: string[] = [];
+  const books = createServer((request, response) => {
+    const entry = (request.url ?? '').split('/entries/')[1];
+    const etag = `"${archive}-c0de-20"`;
+    const unchanged = request.headers['if-none-match'] === etag;
+    asked.push(`${unchanged ? 304 : 200} ${entry}`);
+    response.writeHead(unchanged ? 304 : 200, {
+      ETag: etag, 'Cache-Control': 'private, no-cache', 'Content-Type': 'application/xhtml+xml',
+      'Access-Control-Allow-Origin': request.headers.origin ?? '*', 'Access-Control-Allow-Credentials': 'true',
+      'Access-Control-Expose-Headers': 'ETag', Vary: 'Origin'
+    });
+    response.end(unchanged ? undefined : `${entry} of ${archive}`);
+  });
+  await new Promise<void>(resolve => books.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = books.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a port');
+    await page.goto(`${site.url}test/reader-catch-up.html`);
+    const read = async () => {
+      asked = [];
+      return page.evaluate(async source => {
+        const module: typeof import('../../src/streamingEpub') = await import(/* @vite-ignore */ `${location.origin}/src/streamingEpub.ts`);
+        const book = (await module.prepareStreamingEpub(source, new AbortController().signal))!;
+        return Promise.all(['/one.xhtml', '/two.xhtml'].map(path => book.getText(path)));
+      }, `http://127.0.0.1:${address.port}/api/books/one/companions/two`);
+    };
+    expect(await read()).toEqual(['one.xhtml of a1-b1', 'two.xhtml of a1-b1']);
+    expect(asked.length).toBe(3);
+    await page.reload();
+    expect(await read()).toEqual(['one.xhtml of a1-b1', 'two.xhtml of a1-b1']);
+    expect(asked).toEqual(['304 META-INF/container.xml']);
+    archive = 'a1-b2';
+    await page.reload();
+    expect(await read()).toEqual(['one.xhtml of a1-b2', 'two.xhtml of a1-b2']);
+  } finally {
+    books.closeAllConnections();
+    await new Promise(resolve => books.close(resolve));
+  }
 });
