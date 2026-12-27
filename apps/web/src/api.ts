@@ -1992,6 +1992,29 @@ export async function getSyncMap(bookId: string, signal?: AbortSignal) {
   return requestConditional<SyncMap>(syncMapRoute(bookId), { signal }, undefined, false, "idle");
 }
 
+/**
+ * The map without its word timings, about a fifth of the download, for a reader
+ * that asks for words chapter by chapter. A server too old to leave them out
+ * answers with the whole map, and one that cannot leave them out of this map is
+ * asked for the whole one.
+ */
+export async function getSyncMapToRead(bookId: string, signal?: AbortSignal): Promise<SyncMap> {
+  if (isDemoMode()) return getSyncMap(bookId, signal);
+  let map: SyncMap;
+  try {
+    map = await requestConditional<SyncMap>(`${syncMapRoute(bookId)}?words=0`, { signal }, undefined, false, "idle");
+  } catch (error) {
+    if (signal?.aborted || !(error instanceof ApiError) || (error.status !== 413 && error.status < 500)) throw error;
+    return getSyncMap(bookId, signal);
+  }
+  return map.fragments.some((fragment) => fragment.words?.length) ? map : { ...map, wordsOmitted: true };
+}
+
+/** One chapter's sentences with their word timings. */
+export async function getSyncChapter(bookId: string, href: string, signal?: AbortSignal) {
+  return (await request<SyncMap>(`${syncMapRoute(bookId)}?href=${encodeURIComponent(href)}`, { signal }, 120_000)).fragments;
+}
+
 /** Syncs the whole book, or with `chapters` (report indices), re-runs just those. */
 export async function generateSyncMap(bookId: string, chapters?: number[]) {
   return request<JobCreated>(`/api/books/${encodeURIComponent(bookId)}/sync/generate`, {
