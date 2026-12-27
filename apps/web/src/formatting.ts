@@ -1,6 +1,6 @@
 import { progressTimestamp } from "./reliability";
 import { getServerUrl } from "./api";
-import type { Book, LibationStatus, Track } from "./types";
+import type { Book, BookProgress, LibationStatus, Track } from "./types";
 
 export function formatTime(value: number | null | undefined) {
   if (!Number.isFinite(value ?? NaN)) {
@@ -48,7 +48,7 @@ export function formatLibationMessage(status: LibationStatus | null): string | n
   return rawMessage;
 }
 
-export function bookSubtitle(book: Book) {
+export function bookSubtitle(book: Pick<Book, "author" | "narrator">) {
   return [book.author, book.narrator ? `Narrated by ${book.narrator}` : null]
     .filter(Boolean)
     .join(" • ");
@@ -67,7 +67,7 @@ export function trackOffsetSeconds(book: Book, trackIndex: number) {
     .reduce((sum, track) => sum + (track.durationSeconds ?? 0), 0);
 }
 
-export function durationFromTracks(book: Book) {
+export function durationFromTracks(book: Pick<Book, "tracks">) {
   return book.tracks.reduce((sum, track) => sum + (track.durationSeconds ?? 0), 0);
 }
 
@@ -109,7 +109,7 @@ export function formatDurationLabel(seconds: number | null | undefined) {
   return `${Math.max(1, minutes)}m`;
 }
 
-export function bookProgressLabel(book: Book) {
+export function bookProgressLabel(book: { progress: Pick<BookProgress, "status" | "remainingSeconds"> | null }) {
   if (!book.progress || book.progress.status === "notStarted") {
     return "Not started";
   }

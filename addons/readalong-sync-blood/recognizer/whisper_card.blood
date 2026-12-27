@@ -1,0 +1,158 @@
+/// Whisper on a graphics card: the same steps as in `whisper.blood`, with all that lies between them kept on the card. The sound's
+/// picture goes there, and what comes back for each piece is how likely every piece is to be next, and where the decoder looked.
+namespace recognizer
+
+/// A layer, with the keys and values of what it listens to (`heard`) and of what was written so far.
+priv struct CardBlock { own: CardLook, sound: Option<CardLook>, norm: CardEven, wide: CardTurn, narrow: CardTurn, heard_keys: i32, heard_values: i32, keys: i32, values: i32 }
+
+pub struct WhisperCard {
+    near: CardTurn, half: CardTurn, places: i32, ears: Vec<CardBlock>, ears_out: CardEven
+    names: CardTurn, hands: Vec<CardBlock>, hands_out: CardEven
+    /// The heads whose looks come back.
+    heads: Vec<u64>
+    /// What the layers pass on, and what each step makes of it.
+    x: i32, even: i32, query: i32, key: i32, value: i32, inner: i32, weights: i32, shares: i32, mixed: i32, seen: i32
+    picture: i32, windows: i32, scores: i32
+    /// What goes there and comes back piece by piece.
+    row: i32, answer: i32
+}
+
+/// Rows of the sound, rounded up to whole blocks of the products.
+priv const ROWS: u64 = 1504
+
+priv fn table_there(d: [u8], t: Table) -> i32 needs { Driver } fails { Gone } {
+    let bytes = t.inputs * t.outputs * 2
+    // The last few rows are read in eights.
+    let r = room((t.outputs + 7) / 8 * 8 * t.inputs * 2)?
+    let _ = done(Driver.put_bytes(1u32, r, 0, d[t.at..t.at + bytes]))?
+    r
+}
+/// `by`: what the offsets are multiplied with, where the answer is, too.
+priv fn turn_there(d: [u8], t: Turn, by: f32) -> CardTurn needs { Driver } fails { Gone } {
+    let offsets = t.bias.clone()
+    for i in 0..offsets.len() { offsets[i] = offsets[i] * by }
+    CardTurn { by: table_there(d, t.by)?, offsets: if offsets.len() == 0 { -1i32 } else { floats_there(offsets.view_of())? }, inputs: t.by.inputs, outputs: t.by.outputs }
+}
+priv fn even_there(e: Even) -> CardEven needs { Driver } fails { Gone } { CardEven { gain: floats_there(e.gain.view_of())?, offsets: floats_there(e.offset.view_of())? } }
+priv fn look_there(d: [u8], l: Look, by: f32) -> CardLook needs { Driver } fails { Gone } {
+    CardLook { norm: even_there(l.norm)?, query: turn_there(d, l.query, by)?, key: turn_there(d, l.key, 1.0f32)?, value: turn_there(d, l.value, 1.0f32)?, join: turn_there(d, l.join, 1.0f32)? }
+}
+priv fn blocks_there(w: Whisper, d: [u8], blocks: Vec<Block>) -> Vec<CardBlock> needs { Driver } fails { Gone } {
+    let out: Vec<CardBlock> = []
+    let width = w.sizes.width
+    for b in blocks {
+        let writes = b.sound is .Some(_)
+        out.push(CardBlock {
+            own: look_there(d, b.own, 1.0f32)?, sound: if b.sound is .Some(s) { .Some(look_there(d, s, QUARTER)?) } else { .None }
+            norm: even_there(b.norm)?, wide: turn_there(d, b.wide, 1.0f32)?, narrow: turn_there(d, b.narrow, 1.0f32)?
+            heard_keys: if writes { room(ROWS * width * 2)? } else { -1i32 }, heard_values: if writes { room(ROWS * width * 2)? } else { -1i32 }
+            keys: if writes { room(w.sizes.places * width * 2)? } else { -1i32 }, values: if writes { room(w.sizes.places * width * 2)? } else { -1i32 }
+        })
+    }
+    out
+}
+
+/// Brings the model to the card that is open. `heads`: those whose looks are wanted, layer times heads plus head.
+pub fn Whisper.to_card(w: Whisper, d: [u8], heads: Vec<u64>) -> WhisperCard needs { Driver } fails { Gone } {
+    let (width, count) = (w.sizes.width, w.sizes.heads)
+    let halves = ROWS * width * 2
+    let c = WhisperCard {
+        near: turn_there(d, w.near, 1.0f32)?, half: turn_there(d, w.half, 1.0f32)?, places: floats_there(w.sound_places.view_of())?, ears: blocks_there(w, d, w.ears)?, ears_out: even_there(w.ears_out)?
+        names: turn_there(d, Turn { by: w.names, bias: [] }, 1.0f32)?, hands: blocks_there(w, d, w.hands)?, hands_out: even_there(w.hands_out)?
+        heads: heads.clone()
+        x: room(halves * 2)?, even: room(halves)?, query: room(halves)?, key: room(halves)?, value: room(halves)?, inner: room(halves * 4)?
+        weights: room(count * ROWS * ROWS * 4)?, shares: room(count * ROWS * ROWS * 2)?, mixed: room(halves)?, seen: room(w.sizes.hands * count * ROWS * 4)?
+        picture: room(ROWS * 2 * w.sizes.bands * 4)?, windows: room(ROWS * 2 * std.num.max(w.sizes.bands * 3, width * 3 / 2) * 2)?, scores: room((w.sizes.vocab + 3) * 4)?
+        row: room_here(w.sizes.places * width * 4)?, answer: room_here(w.sizes.vocab * 4 + heads.len() * w.sizes.frames * 4)?
+    }
+    finish()?
+    c
+}
+
+/// Every `stride`th row of `from` with its neighbours.
+priv fn WhisperCard.windows_of(c: WhisperCard, from: i32, rows: u64, width: u64, stride: u64, how: u32) needs { Driver } fails { Gone } {
+    let _ = done(Driver.run(WINDOWS, 0i32, [from, from, from, c.windows], [rows.to_u32(), width.to_u32(), stride.to_u32(), how], ((width * 3 + 255) / 256).to_u32(), (rows / stride).to_u32(), 1u32))?
+}
+
+/// The step where rows bend themselves, added to `x`.
+priv fn WhisperCard.bend_rows(c: WhisperCard, b: CardBlock, rows: u64) needs { Driver } fails { Gone } {
+    b.norm.go(c.x, c.even, b.wide.inputs, rows)?
+    b.wide.go(c.even, rows_of(c.inner, b.wide.outputs), rows, BENT, 1.0f32, false)?
+    b.narrow.go(c.inner, rows_of(c.x, b.narrow.outputs), rows, ADDED, 1.0f32, false)?
+}
+
+priv fn by_head(room: i32, width: u64) -> Lie { heads_of(room, width, HEAD) }
+
+/// Listens to thirty seconds, as `Whisper.listen` does. What was heard stays on the card.
+pub fn WhisperCard.listen(c: WhisperCard, w: Whisper, picture: [f32]) needs { Driver } fails { Gone } {
+    let (width, frames, heads) = (w.sizes.width, w.sizes.frames, w.sizes.heads)
+    let _ = done(Driver.put(4u32, c.picture, 0, picture))?
+    c.windows_of(c.picture, frames * 2, w.sizes.bands, 1, WIDE)?
+    c.near.go(c.windows, rows_of(c.inner, width), frames * 2, BENT, 1.0f32, false)?
+    c.windows_of(c.inner, frames * 2, width, 2, 0u32)?
+    copy(c.places, 0, c.x, 0, frames * width * 4)?
+    c.half.go(c.windows, rows_of(c.x, width), frames, BENT | ADDED, 1.0f32, false)?
+    for b in c.ears {
+        b.own.norm.go(c.x, c.even, width, frames)?
+        b.own.query.go(c.even, rows_of(c.query, width), frames, 0u32, 1.0f32, false)?
+        b.own.key.go(c.even, rows_of(c.key, width), frames, 0u32, 1.0f32, true)?
+        b.own.value.go(c.even, rows_of(c.value, width), frames, 0u32, 1.0f32, true)?
+        multiply_there(by_head(c.query, width), by_head(c.key, width), -1i32, Lie { room: c.weights, at: 0, stride: ROWS, head: frames * ROWS }, frames, HEAD, frames, heads, WIDE, 0.125f32, 0.0f32, false)?
+        let _ = done(Driver.run(SHARES, 0i32, [c.weights, c.weights, c.weights, c.shares], [frames.to_u32(), ROWS.to_u32(), 0u32], frames.to_u32(), heads.to_u32(), 1u32))?
+        multiply_there(Lie { room: c.shares, at: 0, stride: ROWS, head: frames * ROWS }, by_head(c.value, width), -1i32, by_head(c.mixed, width), frames, frames, HEAD, heads, TURNED, 1.0f32, 0.0f32, false)?
+        b.own.join.go(c.mixed, rows_of(c.x, width), frames, ADDED, 1.0f32, false)?
+        c.bend_rows(b, frames)?
+        // Windows stops a card that is busy with one thing for two seconds.
+        finish()?
+    }
+    c.ears_out.go(c.x, c.even, width, frames)?
+    for b in c.hands {
+        let .Some(l) = b.sound else { continue }
+        l.key.go(c.even, rows_of(b.heard_keys, width), frames, 0u32, QUARTER, false)?
+        l.value.go(c.even, rows_of(b.heard_values, width), frames, 0u32, 1.0f32, true)?
+    }
+    finish()?
+}
+
+/// Rows of `query` look at `count` keys, each at `more` more than the one before it. Their looks go to `seen`, when that is a place there.
+priv fn WhisperCard.attend(c: WhisperCard, keys: i32, values: i32, width: u64, rows: u64, count: u64, more: u64, by: f32, seen: Option<u64>) needs { Driver } fails { Gone } {
+    let to = if seen is .Some(at) { at.to_u32() } else { 0xffff_ffffu32 }
+    let _ = done(Driver.run(ATTEND, 0i32, [c.query, keys, values, c.mixed, c.seen], [width.to_u32(), count.to_u32(), more.to_u32(), std.f32.to_bits(by), to, ROWS.to_u32()], (width / HEAD).to_u32(), rows.to_u32(), 1u32))?
+}
+
+/// Writes `pieces` behind the `so_far` ones that are there, the first as if at place `at`. Only for a single one it is learned what comes next:
+/// `scores` gets how likely each piece is, and `seen` the looks of the heads that were asked for, one after the other.
+pub fn WhisperCard.write(c: WhisperCard, w: Whisper, d: [u8], pieces: [u64], so_far: u64, at: u64, mut scores: [f32], mut seen: [f32]) needs { Driver } fails { Gone } {
+    let (width, frames, rows) = (w.sizes.width, w.sizes.frames, pieces.len())
+    if rows == 0 { return }
+    assert so_far + rows <= w.sizes.places && at + rows <= w.sizes.places
+    let x = Vec.with_capacity<f32>(rows * width)
+    for p in pieces { assert p < w.sizes.vocab; for v in floats_at(d, w.names.at + p * width * 2, width, true) { x.push(v) } }
+    add(w.text_places[at * width..(at + rows) * width], mut x.view_of_mut())
+    let _ = done(Driver.put(4u32, c.row, 0, x.view_of()))?
+    copy(c.row, 0, c.x, 0, rows * width * 4)?
+    for l in 0..c.hands.len() {
+        let b = c.hands[l]
+        b.own.norm.go(c.x, c.even, width, rows)?
+        b.own.query.go(c.even, rows_of(c.query, width), rows, 0u32, 1.0f32, false)?
+        b.own.key.go(c.even, Lie { room: b.keys, at: so_far * width, stride: width, head: 0 }, rows, 0u32, 1.0f32, true)?
+        b.own.value.go(c.even, Lie { room: b.values, at: so_far * width, stride: width, head: 0 }, rows, 0u32, 1.0f32, true)?
+        c.attend(b.keys, b.values, width, rows, so_far + 1, 1, 0.125f32, .None)?
+        b.own.join.go(c.mixed, rows_of(c.x, width), rows, ADDED, 1.0f32, false)?
+        if b.sound is .Some(s) {
+            s.norm.go(c.x, c.even, width, rows)?
+            s.query.go(c.even, rows_of(c.query, width), rows, 0u32, QUARTER, false)?
+            c.attend(b.heard_keys, b.heard_values, width, rows, frames, 0, 1.0f32, if rows == 1 { .Some(l * w.sizes.heads * ROWS) } else { .None })?
+            s.join.go(c.mixed, rows_of(c.x, width), rows, ADDED, 1.0f32, false)?
+        }
+        c.bend_rows(b, rows)?
+    }
+    if rows > 1 { finish()?; return }
+    c.hands_out.go(c.x, c.even, width, 1)?
+    c.names.go(c.even, rows_of(c.scores, w.sizes.vocab), 1, WIDE, 1.0f32, false)?
+    copy(c.scores, 0, c.answer, 0, w.sizes.vocab * 4)?
+    for i in 0..c.heads.len() { copy(c.seen, c.heads[i] * ROWS * 4, c.answer, (w.sizes.vocab + i * frames) * 4, frames * 4)? }
+    finish()?
+    let _ = done(Driver.get(4u32, c.answer, 0, mut scores))?
+    let _ = done(Driver.get(4u32, c.answer, w.sizes.vocab * 4, mut seen))?
+}
