@@ -1223,6 +1223,31 @@ async fn wrapped_shows_only_the_signed_in_readers_year() {
     assert_eq!(theirs["sessionCount"], 0);
     assert_eq!(theirs["topBooks"].as_array().unwrap().len(), 0);
     assert_eq!(theirs["availableYears"].as_array().unwrap().len(), 0);
+
+    // Older daily totals are enough to tell that year's story even while
+    // the catalogue is busy and a later year has book details.
+    server
+        .state
+        .activity
+        .add_seconds(&owner_id, "2025-03-02", 900.0)
+        .await
+        .unwrap();
+    let guard = server.state.library.write().await;
+    let older = tokio::time::timeout(
+        Duration::from_secs(5),
+        server.get("/api/profile/wrapped?year=2025&tzOffsetMinutes=0", &owner),
+    )
+    .await
+    .expect("a year with only daily totals needs no catalogue");
+    drop(guard);
+    assert_eq!(older.status, StatusCode::OK, "{}", older.text());
+    let older = older.json();
+    assert_eq!(older["year"], 2025);
+    assert_eq!(older["availableYears"], serde_json::json!([2026, 2025]));
+    assert_eq!(older["totalSeconds"], 900.0);
+    assert_eq!(older["activeDays"], 1);
+    assert_eq!(older["sessionCount"], 0);
+    assert!(older.get("detailsSince").is_none());
 }
 
 #[tokio::test]
