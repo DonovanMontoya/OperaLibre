@@ -2117,6 +2117,14 @@ test("a cold Resume reconciles a newer listening position from another device", 
   assert.equal(f.writes.length, 0);
 });
 
+function simulateSaveOutages(f: ReturnType<typeof fixture>, down: { server: boolean }) {
+  const saveProgress = f.dependencies["./api"].saveProgress;
+  f.dependencies["./api"].saveProgress = async (...args) => {
+    if (down.server) throw new TypeError("Failed to fetch");
+    return saveProgress(...args);
+  };
+}
+
 function carCheckpointFixture(session: { bookPositionSeconds: number; updatedAt: number;
   intentionalRegression?: boolean; baseUpdatedAt?: string },
 { unplayed = false, journaled = !unplayed }: { unplayed?: boolean; journaled?: boolean } = {}) {
@@ -2150,11 +2158,7 @@ function carCheckpointFixture(session: { bookPositionSeconds: number; updatedAt:
     if (down.indexedDB) throw new Error("IndexedDB unavailable");
     return indexedDB.get(bookId) ?? null;
   };
-  const saveProgress = f.dependencies["./api"].saveProgress;
-  f.dependencies["./api"].saveProgress = async (...args: Parameters<typeof saveProgress>) => {
-    if (down.server) throw new TypeError("Failed to fetch");
-    return saveProgress(...args);
-  };
+  simulateSaveOutages(f, down);
   const carPlay = { supportsCarPlay: () => true, setCarPlaybackOwner: () => {},
     getCarPlayState: async () => ({ carOwnedBookId: null, sessions: native.map(entry => ({ ...entry })) }),
     stopCarPlayback: async () => ({ carOwnedBookId: null, sessions: native.map(entry => ({ ...entry })) }),
@@ -2615,7 +2619,7 @@ for (const reply of ["a refusal before the first checkpoint", "a later refusal",
 }
 
 // A server that keeps its copy on a stale base or an unflagged rewind.
-function revisionServer(f: ReturnType<typeof fixture>) {
+function revisionServer(f: ReturnType<typeof fixture>, down?: { server: boolean }) {
   let stored = f.server;
   f.dependencies["./api"].getProgress = async () => stored;
   f.dependencies["./api"].saveProgress = async (_id: string, progress: Progress, options: any) => {
@@ -2631,6 +2635,7 @@ function revisionServer(f: ReturnType<typeof fixture>) {
       updatedAt: String(Number(stored.updatedAt) + 1) };
     return { ...stored, accepted: true };
   };
+  if (down) simulateSaveOutages(f, down);
   return { get: () => stored, set: (progress: Progress) => { stored = progress; } };
 }
 
@@ -2638,12 +2643,7 @@ test("a CarPlay rewind in the same millisecond as a refused phone save survives 
   const now = Date.parse("2026-09-30T12:00:00Z");
   t.mock.timers.enable({ apis: ["Date"], now });
   const c = carCheckpointFixture({ bookPositionSeconds: 800, updatedAt: now, intentionalRegression: true });
-  const server = revisionServer(c.f);
-  const onlineSave = c.f.dependencies["./api"].saveProgress;
-  c.f.dependencies["./api"].saveProgress = async (...args) => {
-    if (c.down.server) throw new TypeError("Failed to fetch");
-    return onlineSave(...args);
-  };
+  const server = revisionServer(c.f, c.down);
   Object.assign(c.down, { localStorageWrites: true, server: true });
   const { car, sync } = c.open();
   c.f.options.restoredProgressBookId.current = "book";
@@ -2663,12 +2663,7 @@ test("a CarPlay rewind in the same millisecond as a refused phone save survives 
 
 test("a paused player follows another device past an unanswered save no store would take", async () => {
   const c = carCheckpointFixture({ bookPositionSeconds: 800, updatedAt: Date.now() + 1000 });
-  const server = revisionServer(c.f);
-  const onlineSave = c.f.dependencies["./api"].saveProgress;
-  c.f.dependencies["./api"].saveProgress = async (...args) => {
-    if (c.down.server) throw new TypeError("Failed to fetch");
-    return onlineSave(...args);
-  };
+  const server = revisionServer(c.f, c.down);
   Object.assign(c.down, { localStorageWrites: true, indexedDB: true, server: true });
   c.f.options.playerOnScreen = () => true;
   const { sync } = c.open();
@@ -2962,12 +2957,7 @@ for (const phoneListensAfter of [false, true]) {
     const rewoundAt = Date.now() + (phoneListensAfter ? -60_000 : 60_000);
     const c = carCheckpointFixture({ bookPositionSeconds: 800, updatedAt: rewoundAt, intentionalRegression: true });
     const { f } = c;
-    const server = revisionServer(f);
-    const online = f.dependencies["./api"].saveProgress;
-    f.dependencies["./api"].saveProgress = async (...args) => {
-      if (c.down.server) throw new TypeError("Failed to fetch");
-      return online(...args);
-    };
+    const server = revisionServer(f, c.down);
     const { car, sync } = c.open();
     f.options.restoredProgressBookId.current = "book";
     f.options.playbackTouchedRef.current = true;
@@ -2994,11 +2984,6 @@ for (const phoneListensAfter of [false, true]) {
 
 function openOfflinePlayer(c: ReturnType<typeof carCheckpointFixture>) {
   const { f } = c;
-  const online = f.dependencies["./api"].saveProgress;
-  f.dependencies["./api"].saveProgress = async (...args) => {
-    if (c.down.server) throw new TypeError("Failed to fetch");
-    return online(...args);
-  };
   // Run the restore effect before any CarPlay listener can retry the session.
   const { useEffect } = f.dependencies.react;
   f.dependencies.react.useEffect = () => 0;
@@ -3013,7 +2998,7 @@ function openOfflinePlayer(c: ReturnType<typeof carCheckpointFixture>) {
 test("a phone seek answered during restore cannot authorize a later backward clock", async () => {
   const c = carCheckpointFixture(carSession, { journaled: false });
   const { f } = c;
-  const server = revisionServer(f);
+  const server = revisionServer(f, c.down);
   const { sync } = openOfflinePlayer(c);
   f.options.restoredProgressBookId.current = "book";
   f.options.playbackTouchedRef.current = true;
@@ -3071,7 +3056,7 @@ for (const [source, resumed, stillFull = false] of [
     t.mock.timers.enable({ apis: ["Date"], now: updatedAt + 20_000 });
     const c = carCheckpointFixture({ bookPositionSeconds: 800, updatedAt, intentionalRegression: true }, { journaled: stillFull });
     const { f } = c;
-    const server = revisionServer(f);
+    const server = revisionServer(f, c.down);
     const { car, sync, rewind } = await adoptRewindWhileOffline(c, stillFull);
     f.options.nativeAudio = true;
     if (source === "matching native recovery" || source === "later native listening") {
@@ -3112,12 +3097,7 @@ for (const [source, resumed, stillFull = false] of [
 async function offlineRewindWithStorageFull(device: "phone" | "car", to: number, then?: "phone" | "car") {
   const c = carCheckpointFixture({ bookPositionSeconds: to, updatedAt: Date.now() + 1000, intentionalRegression: true });
   const { f } = c;
-  const server = revisionServer(f);
-  const online = f.dependencies["./api"].saveProgress;
-  f.dependencies["./api"].saveProgress = async (...args) => {
-    if (c.down.server) throw new TypeError("Failed to fetch");
-    return online(...args);
-  };
+  const server = revisionServer(f, c.down);
   Object.assign(c.down, { localStorageWrites: true, server: true });
   f.options.restoredProgressBookId.current = "book";
   f.options.playbackTouchedRef.current = true;
