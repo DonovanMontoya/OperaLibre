@@ -115,11 +115,12 @@ const asked = (phone, leave, clean) => {
 // and keeps all it has; the other phone stays with React's.
 // `safe` leaves the page at an address that browsers trust, which seals and signatures need. `tidy` takes out of all that is
 // compared what is drawn by lot, and `before` readies a page that is not open yet.
+// `looks` counts how often the phone's folders and files are looked at, which is to be no more often than React does it.
 // `also` tells more about the page, to be compared after every step.
 // `phone` says what it is; `leave` which calls and `ignore` which requests are not compared, `hide` which elements.
 export const update = async p => { p.$swap?.(); await p.reload(); };
 const clean0 = (b, s) => b.clean(s);
-async function run(name, { phone = {}, api = {}, store = {}, steps = [], width = 390, height = 844, calm = true, hide = [], drop = [], ignore = [], leave = [], settle = 5, limit = 8000, car, alone, init, disk, covers, forget, sound, diary, updates, also, tidy = x => x, safe, before }, out) {
+async function run(name, { phone = {}, api = {}, store = {}, steps = [], width = 390, height = 844, calm = true, hide = [], drop = [], ignore = [], leave = [], settle = 5, limit = 8000, car, alone, init, disk, covers, forget, sound, diary, updates, also, tidy = x => x, safe, before, looks }, out) {
   const both = await Promise.all([react, blood].map(async (dist, side) => {
     const made = await serve(updates && side && updates !== "back" ? react : dist, { "GET /api/health": [200, { ok: true, ready: true, serverId: "srv-1" }], ...(typeof api === "function" ? api() : api) }), c = await browser.newContext({ viewport: { width, height }, hasTouch: true, reducedMotion: calm ? "reduce" : "no-preference" }), wrong = [], it = new Phone(phone), s = { ...made, url: safe ? made.url : made.url.replace("127.0.0.1", "books.lan") }; // The apps refuse an address that means the phone itself.
     await c.exposeFunction("__phone", async (n, m, how) => { try { return { good: await it.call(n, m, how) }; } catch (e) { return { bad: e.message, code: e.code }; } });
@@ -149,6 +150,7 @@ async function run(name, { phone = {}, api = {}, store = {}, steps = [], width =
     if (shots) for (const [i, k] of ["react", "blood"].entries()) await both[i].p.screenshot({ path: path.join(shots, `${name} ${label} ${k}.png`.replaceAll(" ", "-")) });
   }
   check(out, `${name}: the picture held over the page is lifted, and no more often`, both[1].it.lifted <= both[0].it.lifted && !both[1].it.lifted === !both[0].it.lifted, `${both[0].it.lifted} and ${both[1].it.lifted}`);
+  if (looks) { const n = both.map(({ it }) => ["readdir", "stat"].reduce((n, k) => n + (it.asked[`Filesystem.${k}`] ?? 0), 0)); check(out, `${name}: looks at the phone's files no more often`, n[1] <= n[0], `${n[0]} and ${n[1]}`); out.push(`     ${name}, looks at files: React ${n[0]}, Blood ${n[1]}`); }
   if (disk) { const l = both.map(({ it, clean }) => [...it.disk.all].filter(([k, f]) => !disk.skip?.test(k)).map(([k, f]) => clean(`${k} ${!f ? "folder" : /library-.*json$/.test(k) ? JSON.stringify(JSON.parse(f.bytes).books) : `${f.bytes.length} ${f.bytes.subarray(0, 60).toString("latin1").replace(/[^ -~]/g, ".")}`}`)).sort()); check(out, `${name}: leaves the same files`, l[0].join() === l[1].join(), `\n  only React ${l[0].filter(x => !l[1].includes(x)).join("\n             ").slice(0, 900)}\n  only Blood ${l[1].filter(x => !l[0].includes(x)).join("\n             ").slice(0, 900)}`); }
   if (process.env.CALLS) out.push(`     ${name}, calls: ${both.map(({ it }) => Object.values(it.asked).reduce((a, b) => a + b, 0)).join(" and ")}`);
   if (process.env.PUTS) for (const [i, { s, clean }] of both.entries()) for (const x of s.asked.filter(x => x[0] === "PUT" || /rating|auth.me|Sessions|UserPlayed/.test(x[1]))) out.push(`     ${i ? "Blood" : "React"} ${clean(x[1])} ${x[2]}`);

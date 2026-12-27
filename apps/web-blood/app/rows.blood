@@ -247,7 +247,7 @@ fn App.draw_progress(_a: App, mut v: dom.View<Msg>, b: rules.Book, compact: bool
     v.el("span", "book-progress ${if b.progress is .Some(g) { g.status.clone() } else { "notStarted" }}") { mut v =>
         if compact { v.attr("title", full); v.attr("aria-label", full) }
         v.words("em", "", label)
-        if b.progress is .Some(g) { if g.status == "inProgress" { if g.percent_complete is .Some(x) { v.el("i", "") { mut v => v.attr("style", "width: ${rules.number(rules.between(0.0, x, 100.0))}%;") } } } }
+        if b.progress is .Some(g) { if g.status == "inProgress" { if b.shown_percent() is .Some(x) { v.el("i", "") { mut v => v.attr("style", "width: ${rules.number(rules.between(0.0, x, 100.0))}%;") } } } }
     }
 }
 

@@ -27,5 +27,10 @@ pub fn Book.compact_progress(b: Book) -> Option<str> {
     }
 }
 
+/// What a row of the shelf shows of the place in a book moves in the steps a reader can see: whole minutes left and whole
+/// hundredths. Saving the place every two seconds then leaves the row alone nearly every time.
+pub fn Book.shown_minutes(b: Book) -> Option<f64> { if b.progress is .Some(p) { if p.remaining_seconds is .Some(s) { return .Some(std.f64.ceil(s / 60.0)) } }; .None }
+pub fn Book.shown_percent(b: Book) -> Option<f64> { if b.progress is .Some(p) { if p.percent_complete is .Some(x) { return .Some(round(x)) } }; .None }
+
 /// Below nought when `a` belongs before `b`; callers break the tie.
 pub fn compare_reading_status(a: Book, b: Book) -> i64 { a.reading_status().rank() - b.reading_status().rank() }

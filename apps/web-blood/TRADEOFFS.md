@@ -201,6 +201,10 @@ Measured 2026-12-24 with `speed_*.mjs`, one after another on a machine that othe
 - Pictures that fail are tried again as in React, but only their own rows are drawn again.
 - When the browser's store never answers, the shelf comes from the server at once. React still shows "Loading library…" after ten seconds.
 
+- **A chapter that does not come leaves the page as it is,** in both apps. In search of the pictures a narrator describes, React reads the
+  chapters one at a time, this app up to four. At most 8 MiB of a book's chapters are kept; others are fetched again when needed.
+- When the phone's lists of folders both say that a server has nothing there, no book is looked for by itself. React then checks each one.
+
 ## Not tested well
 
 - **Chromium only, and a made-up server.** Safari matters most, since the iPhone and Mac apps use it. Until 2026-12-25 the page
@@ -219,7 +223,14 @@ Measured 2026-12-24 with `speed_*.mjs`, one after another on a machine that othe
 - Books as shops sell them: the reader was tried with made-up ones and the demo's Alice. A page with tens of thousands of
   nested elements freezes it for about 20 seconds, as in React.
 
+- The limit of 8 MiB for a book's chapters was never reached in a test, and a request that hangs instead of failing holds a page for up
+  to 60 seconds.
+- After a few minutes of use the tests' browser stops drawing and playing in both apps, so a long run has differences that are gone when
+  the suite is repeated alone. In the last full run (2026-12-27) 27 of 33 suites had none at once. Four more were clean when repeated,
+  `verify_player_more` in all but the keyboard's place named above, and `verify_rules` has the differences it always had.
+
 ## Not ported
 
-Nothing is known to be missing. React and this app were compared by what the tests do and by going through its source file by
-file, so something small may have been overlooked.
+The app was compared with React at `7ec04c95`, by what the tests do and by going through its source file by file, so something small may
+have been overlooked. These came to `main` later and were not looked at here yet: #770, #780, #782, #790, #800, #802 and #813. #782 is about
+keeping a place after rewinding offline, so it comes first.

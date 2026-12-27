@@ -41,11 +41,12 @@ export const browser = await chromium.launch({ executablePath: exe, args: ["--bl
 // `look` compares pictures of the page too, or of one element, but for a few hundred dots: React cuts sentences into pieces, which moves letters by a hair. `calm` asks for less motion, `hide` leaves elements out, `ignore` requests, and `count` compares how often each is made.
 let nth = 0; const [part, parts] = (process.env.PART ?? "1/1").split("/").map(Number);
 export function scenario(name, o) { if (nth++ % parts === part - 1 && (!process.env.ONLY || new RegExp(process.env.ONLY).test(name))) waiting.push([name, o]); }
-async function run(name, { api = {}, store = {}, steps = [], width = 1200, height = 800, calm = true, hide = [], ignore = [], count = false, settle = 4, now, zone, platform, only, title, noGl, tones, look, also, unkept }, out) {
+async function run(name, { api = {}, store = {}, steps = [], width = 1200, height = 800, calm = true, hide = [], ignore = [], count = false, settle = 4, now, zone, platform, only, title, noGl, tones, look, also, unkept, init }, out) {
   const leave = [...LATER, ...ignore]; for (const x of leave) left_out.add(String(x));
   const both = await Promise.all([react, blood].map(async dist => {
     const s = await serve(dist, { ...DEFAULTS, ...(typeof api === "function" ? api() : api) }), c = await browser.newContext({ viewport: { width, height }, acceptDownloads: true, reducedMotion: calm ? "reduce" : "no-preference", ...(zone && { timezoneId: zone }) }), p = await c.newPage(), wrong = [];
     p.on("pageerror", e => wrong.push(String(e))); p.setDefaultTimeout(4000); const clean = x => x.replaceAll(s.url, "ORIGIN").replace(RegExp(`(?<!\\w)${new URL(s.url).port}(?!\\w)`, "g"), "PORT").replace(/operalibre-[0-9a-f]{8}/g, "operalibre-KEY");
+    if (init) await p.addInitScript(init);
     await p.addInitScript(({ now, platform, noGl, tones }) => {
       if (now) { const Real = Date, at = Real.parse(now); globalThis.Date = class extends Real { constructor(...x) { if (x.length) super(...x); else super(at); } static now() { return at; } }; }
       if (platform) {

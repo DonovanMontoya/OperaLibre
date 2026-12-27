@@ -123,7 +123,7 @@ priv fn App.reading_row(a: App, mut v: dom.View<Msg>, at: u64) {
             a.cover(mut v, at, true)
             v.el("span", "continue-reading-copy") { mut v =>
                 a.queue_copy(mut v, at)
-                let percent: Option<f64> = if b.progress is .Some(g) { g.percent_complete } else { .None }
+                let percent = b.shown_percent()
                 v.el("span", "continue-reading-progress") { mut v =>
                     v.words("span", "", b.progress_label())
                     if percent is .Some { v.words("span", "", b.compact_progress() ?? "") }

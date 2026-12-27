@@ -32,6 +32,11 @@ struct Files {
     data: str = ""
     path: str = ""
     names: Vec<str> = []
+    /// What the phone said of its folders can be doubted, so every book is looked for by itself, once. `probing` while the
+    /// answers of the last round are only to tell which are here.
+    unsure: bool = false
+    probed: Map<str, bool> = Map.new<str, bool>()
+    probing: bool = false
     late: Vec<str> = []
     early_names: Vec<str> = []
     folders: Map<str, Folder> = Map.new<str, Folder>()
@@ -97,6 +102,7 @@ fn read_done(text: str) -> Vec<Done> {
     } } }
     out
 }
+priv fn Done.missing(d: Done) -> bool { d.good && d.said == "null" }
 priv fn listing(d: Done) -> Vec<rules.DiskFile> { if !d.good { return [] }; let r = rules.Reader.new(d.said); rules.read_listing(mut r) }
 
 fn App.look_at_phone(mut a: App, mut p: dom.Page<Msg>) {
@@ -104,6 +110,20 @@ fn App.look_at_phone(mut a: App, mut p: dom.Page<Msg>) {
     let (root_, covers) = (a.book_root(), a.cover_root())
     a.disk(mut p, [line2("src", root_), line2("uri", root_), line2("src", rules.MEDIA_ROOT), line2("list", root_), line2("list", rules.MEDIA_ROOT), line2("src", covers), line2("list", covers), line2("src", "device-library"), "[\"blobs\"]"], false, .Files(.Roots))
 }
+
+/// The lists of folders may only rule a book out when they are beyond doubt: a book that is here must never seem gone.
+/// Android calls a folder empty that it could not read, and this server's holds at least the library as it was last heard.
+priv fn App.doubts_folders(a: App, own: Done, all: Done) -> bool {
+    let (mine, top, name) = (listing(own), listing(all), std.text.ascii_lower_str(rules.safe_segment(a.server_key())))
+    let there = false
+    for f in top { if std.text.ascii_lower_str(f.name) == name { there = true }; if rules.safe_segment(f.name) != f.name { return true } }
+    for f in mine { if rules.safe_segment(f.name) != f.name { return true } }
+    // Before the first library was kept, both say that this server has nothing here.
+    if own.missing() && !there && (all.missing() || top.len() > 0) { return false }
+    mine.len() == 0 || !there
+}
+/// By name, without capitals: some disks do not tell them apart.
+priv fn by_name(names: Vec<str>) -> Map<str, bool> { let m = Map.new<str, bool>(); for n in names { m.insert(std.text.ascii_lower_str(n), true) }; m }
 
 /// Follows the library: every book with a folder has it listed. An early folder moves to where books are now.
 fn App.settle_files(mut a: App, mut p: dom.Page<Msg>) {
@@ -114,10 +134,23 @@ fn App.settle_files(mut a: App, mut p: dom.Page<Msg>) {
     a.phone.files.version = a.library.edition.to_u64() + 1
     let moves: Vec<str> = []
     let want: Vec<str> = []
+    let (own, old) = (by_name(a.phone.files.names), by_name(a.phone.files.early_names))
+    if a.phone.files.unsure {
+        let ask: Vec<str> = []
+        for b in a.library.books {
+            let name = rules.safe_segment(b.id)
+            let low = std.text.ascii_lower_str(name)
+            if b.source == "device" || own.contains(low) || old.contains(low) || a.phone.files.probed.contains(name) { continue }
+            a.phone.files.probed.insert(name.clone(), true)
+            ask.push(name)
+        }
+        if ask.len() > 0 { a.phone.files.listed = ask; a.phone.files.probing = true; a.phone.files.asking = true; a.list_folders(mut p); return }
+    }
     for b in a.library.books {
         let name = rules.safe_segment(b.id)
         if a.phone.files.folders.get_view(name) is .Some { continue }
-        let (here, early) = (a.phone.files.names.contains(name), a.phone.files.early_names.contains(name))
+        let low = std.text.ascii_lower_str(name)
+        let (here, early) = (own.contains(low), old.contains(low))
         if !here && !early { continue }
         if !here { moves.push(line3("rename", "${rules.MEDIA_ROOT}/$name", "${a.book_root()}/$name")) }
         a.phone.files.folders.insert(name.clone(), Folder { name: name.clone(), moved: !here })
@@ -137,6 +170,14 @@ priv fn App.list_folders(a: App, mut p: dom.Page<Msg>) {
 /// The sound of an early version may have an ending that no player knows; it gets the one it has now.
 priv fn App.take_folders(mut a: App, mut p: dom.Page<Msg>, text: str) {
     let got = read_done(text)
+    if a.phone.files.probing {
+        // Now it is known which are here, and those are gone through as always.
+        let all = a.phone.files.listed.clone()
+        for i in 0..all.len() { if i * 2 + 1 >= got.len() { break }; if got[i * 2].good && !got[i * 2].missing() { a.phone.files.names.push(all[i].clone()) } else if got[i * 2 + 1].good && !got[i * 2 + 1].missing() { a.phone.files.early_names.push(all[i].clone()) } }
+        a.phone.files.probing = false; a.phone.files.asking = false; a.phone.files.version = 0
+        a.settle_files(mut p)
+        return
+    }
     let fixes: Vec<Rename> = []
     for i in 0..a.phone.files.listed.len() {
         let name = a.phone.files.listed[i].clone()
@@ -257,6 +298,7 @@ fn App.at_files(mut a: App, mut p: dom.Page<Msg>, m: FilesMsg, h: dom.Heard) {
             let d = read_done(h.text)
             if d.len() < 8 { a.phone.files.known = true; return }
             a.phone.files.from = d[0].said.clone(); a.phone.files.path = d[1].said.clone(); a.phone.files.early = d[2].said.clone(); a.phone.files.covers = d[5].said.clone(); a.phone.files.data = d[7].said.clone()
+            a.phone.files.unsure = a.doubts_folders(d[3], d[4])
             a.phone.files.names = [f.name.clone() for f in listing(d[3]) if f.folder]
             a.phone.files.early_names = [f.name.clone() for f in listing(d[4]) if f.folder && !f.name.starts_with("operalibre-")]
             for f in listing(d[6]) { if !f.folder && f.size > 0.0 { a.phone.files.shelf.insert(f.name.clone(), true) } }

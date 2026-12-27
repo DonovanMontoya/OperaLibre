@@ -160,7 +160,7 @@ priv fn Volume.stand(mut x: Volume, mut p: dom.Page<Msg>, k: u64) {
 /// The page stands, and this is on it.
 priv fn Volume.seen(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, said: str) {
     let .Some(s) = x.shown else { return }
-    let back = if x.goal is .Some(g) { g.back } else { false }
+    let back = if x.goal is .Some(g) { if g.led.len() > 0 { x.tale.misses = 0 }; g.back } else { false }
     x.goal = .None
     let base = x.epub.sections[s].base.clone()
     let n = [rules.to_number(w).to_u64() for w in rules.pieces(said, ' ') if w.len() > 0]
@@ -181,7 +181,7 @@ priv fn Volume.seen(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, said: str) 
     x.slow = false
     if x.flipping { x.flipping = false; let _ = phone_do(mut p, "placed", "", .None) }
     // The next chapter is there before the last page of this one is turned.
-    if x.streams && !a.env.saves { if x.epub.beside(s.to_i64(), 1) is .Some(n) { if x.epub.sections[n].kind.starts_with("image/") == false { let _ = x.want(mut p, x.epub.sections[n].path.clone()) } } }
+    if x.streams && !a.env.saves { if x.epub.beside(s.to_i64(), 1) is .Some(n) { if x.epub.sections[n].kind.starts_with("image/") == false { let _ = x.want_page(mut p, n) } } }
     let shown = if x.anchor is .Some(c) { rules.on_page(epub.compare_cfi(c, from), epub.compare_cfi(c, to)) } else { false }
     let next = rules.place_after_page(x.anchor, .Some(from), .Some(to), shown, back || a.now < x.restoring)
     if next.1 { x.restoring = 0.0 }
@@ -195,7 +195,7 @@ priv fn Volume.seen(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, said: str) 
 fn Volume.begin_restore(mut x: Volume, a: App) { x.restoring = a.now + 5000.0 }
 
 @inline(never)
-fn Volume.go_to(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, move g: Goal) { x.goal = .Some(move g); x.go_on(mut a, mut p) }
+fn Volume.go_to(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, move g: Goal) { x.try_anew(g.section); x.goal = .Some(move g); x.go_on(mut a, mut p) }
 
 /// Somebody turns pages themselves: the narrator does not turn them back, and where they stop is the place to remember.
 @inline(never)
@@ -272,7 +272,7 @@ fn Volume.chapter_place(mut x: Volume, mut p: dom.Page<Msg>, title: Option<str>)
     let base = x.epub.sections[s].base.clone()
     let hash = rules.find_text(href, "#", 0) ?? href.len()
     if hash + 1 >= href.len() { return (true, .Some("epubcfi($base!/4/2)")) }
-    let i = x.want(mut p, x.epub.sections[s].path.clone()).to_u64()
+    let i = x.want_page(mut p, s)
     if x.files[i].hold == Hold.Asked { return (false, .None) }
     let t = epub.read_tree(x.files[i].text, true)
     let n = t.with_id(rules.decoded(href[hash + 1..href.len()].clone()))
@@ -295,14 +295,14 @@ priv fn Volume.move_to(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, to: str,
     if x.goal is .Some { return }
     let at = if epub.read_cfi(to) is .Some(c) { c.section() ?? x.epub.sections.len() } else { x.epub.sections.len() }
     if at >= x.epub.sections.len() { x.notice = "That place could not be opened. Your reading place is saved."; return }
-    if !returning { let k = x.return_key(a); a.keep(mut p, k, was); x.back_to = .Some(was) }
+    if !returning { let k = x.return_key(a); a.keep(mut p, k, was); x.back_to = .Some(was.clone()) }
     x.set_follow(mut a, mut p, false)
     x.by_hand = true
     x.anchor = .Some(to.clone())
     x.begin_restore(a)
     x.notice = if returning { "" } else { "Moved to ${a.listening_chapter() ?? "null"}." }
     x.offers = !returning && !x.listening
-    x.go_to(mut a, mut p, Goal { section: at, spot: to.clone(), back: true })
+    x.go_to(mut a, mut p, Goal { section: at, spot: to.clone(), back: true, was })
 }
 fn Volume.can_catch_up(x: Volume) -> bool { if x.ahead is .Some(t) { if x.anchor is .Some(s) { return x.ready && epub.compare_cfi(t, s) == Option<i64>.Some(1) } }; false }
 

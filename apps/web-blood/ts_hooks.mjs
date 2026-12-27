@@ -8,6 +8,8 @@ const src = pathToFileURL(process.env.SRC + "/").href;
 globalThis.__serverUrl = "http://server.test";
 const stubs = { "./api": "export const getServerUrl = () => globalThis.__serverUrl; export const getServerStorageKey = () => \"s\"; export const getServerType = () => \"operalibre\";",
   // fflate is not installed here, and nothing compared opens an archive.
+  // The rule in this one stands beside a hook, and is asked without React.
+  "shelfBooks:react": "export const useRef = current => ({ current });",
   "./epub/zip.ts": "export class EpubAssetLimitError extends Error {}", "./epub/archive.ts": "export class ZipEpubArchive {}",
 };
 // A normal web build already supplies the generated module. A separate
@@ -58,6 +60,7 @@ globalThis.__record = (module, name, f) => typeof f !== "function" || /^class\s/
 registerHooks({
   resolve(specifier, context, next) {
     const from = context.parentURL ?? "";
+    if (specifier === "react" && from.startsWith(`${src}shelfBooks.ts`)) return { url: "stub:shelfBooks:react", shortCircuit: true };
     if ((process.env.STUB_API || specifier.includes("generated")) && specifier in stubs && from.startsWith(src)) return { url: `stub:${specifier}`, shortCircuit: true };
     if (specifier.startsWith(".") && !/\.[a-z]+$/.test(specifier)) {
       const url = new URL(specifier + ".ts", from);

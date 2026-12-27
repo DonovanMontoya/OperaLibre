@@ -184,3 +184,55 @@ test "a finished book can be removed while a different confirmation is declined"
     assert t.a.on_phone("a") && !t.a.on_phone("b")
     assert t.a.phone.files.notice.words == "Removed the finished download of Second"
 }
+
+/// What the phone says first of the folder of this server and of the one above it. True when each book is then asked for by itself.
+priv fn asks_each(own: str, all: str) -> bool {
+    let t = file_test()
+    t.a.phone.files = Files {}
+    t.a.look_at_phone(mut t.p)
+    let _ = t.sent()
+    t.reply(1, 1, "[[true,\"local\"],[true,\"uri\"],[true,\"early\"],$own,$all,[true,\"covers\"],[true,null],[true,\"data\"],[true,null]]")
+    t.sent().contains("offline-media/b")
+}
+priv fn folder(names: [str]) -> str { let s = ""; for n in names { if s.len() > 0 { s.push(",") }; s.push("{\"name\":\"$n\",\"type\":\"directory\"}") }; "[true,{\"files\":[$s]}]" }
+
+test "lists of folders in doubt leave every book to be looked for by itself" {
+    let me = rules.safe_segment((App { env: Env { platform: "ios" } }).server_key())
+    let (gone, failed) = ("[true,null]", "[false,\"I/O error\"]")
+    // Nothing downloaded, and nothing in doubt: no book is asked about.
+    assert !asks_each(folder(["library-u"]), folder([me.clone(), "operalibre-other"]))
+    // The library was never kept here, as at the first start.
+    assert !asks_each(gone, gone)
+    assert !asks_each(gone, folder(["operalibre-other"]))
+    // One that failed, one that says it is empty or not there although the other knows better, and names no app writes.
+    assert asks_each(failed, folder([me.clone()]))
+    assert asks_each(folder(["library-u"]), failed)
+    assert asks_each(folder([]), folder([me.clone()]))
+    assert asks_each(folder(["library-u"]), folder([]))
+    assert asks_each(gone, folder([me.clone()]))
+    assert asks_each(folder(["library-u"]), gone)
+    assert asks_each(folder(["library-u"]), folder(["operalibre-other"]))
+    assert asks_each(folder(["library-u", "Bücher"]), folder([me.clone()]))
+}
+
+test "a book that was in doubt is found, and an early copy of another moves" {
+    let t = file_test()
+    t.a.phone.files.names = []
+    t.a.phone.files.unsure = true
+    t.a.settle_files(mut t.p)
+    let _ = t.sent()
+    // The first is where books are now and the second where they were once.
+    t.reply(1, 1, r#"[[true,{"files":[{"name":"track-one.m4a","size":10}]}],[true,null],[true,null],[true,{"files":[{"name":"track-two.mp3","size":10}]}]]"#)
+    let moves = t.sent()
+    assert moves.contains("rename") && moves.contains("offline-media/b") && !moves.contains("offline-media/a")
+    t.reply(2, 1, "[[true,null],[true,null]]")
+    t.reply(3, 1, r#"[[true,{"files":[{"name":"track-one.m4a","size":10}]}],[true,null],[true,{"files":[{"name":"track-two.mp3","size":10}]}],[true,null]]"#)
+    assert t.a.on_phone("a") && t.a.on_phone("b")
+}
+
+test "a folder is found whatever its capitals" {
+    let t = file_test()
+    t.a.phone.files.names = ["A"]
+    t.a.settle_files(mut t.p)
+    assert t.sent().contains("offline-media/")
+}

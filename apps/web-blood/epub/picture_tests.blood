@@ -5,8 +5,8 @@ priv fn shelf(pages: [str]) -> (Book, Looked) {
     let (items, spine) = ("", "")
     for i in 0..pages.len() { items.push("<item id='c$i' href='c$i.xhtml' media-type='application/xhtml+xml'/>"); spine.push("<itemref idref='c$i'/>") }
     let b = read_package("<package><manifest>$items</manifest><spine>$spine</spine></package>", "/b.opf")
-    let l = Looked { pages: Map.new<u64, Glance>(), wants: [] }
-    for i in 0..pages.len() { l.pages.insert(i, glance(read_tree(pages[i], true))) }
+    let l = Looked.new()
+    for i in 0..pages.len() { l.pages.insert(i, glance(pages[i], b.sections[i].base)) }
     (b, l)
 }
 const PLATE: str = "<html><body><div><img alt='Map of the bay'/></div></body></html>"
@@ -24,7 +24,41 @@ test "pictures between, in and before the text" {
     // Nothing to follow, nothing found; and pages that are not known yet are asked for.
     let none: Vec<rules.Sentence> = []
     assert find_pictures(b, none, marks, mut l).len() == 0
-    let empty = Looked { pages: Map.new<u64, Glance>(), wants: [] }
+    let empty = Looked.new()
     let _ = find_pictures(b, all, marks, mut empty)
     assert empty.wants.contains(1)
+}
+
+test "a page without a picture is not read, and one with an odd picture is" {
+    for s in ["<html><body><p>An image, an IMG and svg.</p></body></html>", "<html xmlns:xlink='x'><body>&#60;img/></body></html>", "", "<im"] { assert !may_picture(s) }
+    for s in ["<img src='x'/>", "<ImG>", "<image/>", "<IMG\n>", "<s:svg xmlns:s='u'><s:image/></s:svg>", "<x-1:img xmlns:x-1='u'/>", "<svg></svg>"] { assert may_picture(s) }
+}
+
+test "a page is kept as its words and pictures only" {
+    let g = glance("<html><body><h1>Ein  <b>Wort</b>\u{ad}e</h1>\n<p>\n Two<svg><title>Not said</title><image/><img alt='in'/></svg> </p><p>three</p></body></html>", "/6/2")
+    assert g.words == "ein worte two three"
+    assert g.shots.len() == 2
+    assert g.shots[0].outer && g.shots[0].at == 13 && g.shots[0].place == "epubcfi(/6/2!/4/4/2)"
+    assert !g.shots[1].outer && g.shots[1].label == "in"
+    assert !g.leads && g.only
+}
+
+test "pages that could not be had are left out and not asked for again and again" {
+    let (b, l) = shelf(["<html><body><p>One.</p></body></html>", PLATE, "<html><body><p>Two.</p></body></html>"])
+    let all = [said(0, 0.0, "c0.xhtml", "One."), said(1, 40.0, "c2.xhtml", "Two.")]
+    let marks: Vec<Mark> = []
+    assert find_pictures(b, all, marks, mut l).len() == 1
+    let short = Looked.new()
+    short.lacks.push(1)
+    assert find_pictures(b, all, marks, mut short).len() == 0
+    assert short.wants.len() == 0
+}
+
+test "the last of several is found, and none beyond the end" {
+    assert last_text("ab ab ab", "ab", 6) == Option<u64>.Some(6)
+    assert last_text("ab ab ab", "ab", 5) == Option<u64>.Some(3)
+    assert last_text("ab ab ab", "ab", 99) == Option<u64>.Some(6)
+    assert last_text("ab", "ab", 0) == Option<u64>.Some(0)
+    assert last_text("xab", "ab", 0) is .None
+    assert last_text("a", "ab", 9) is .None
 }

@@ -134,10 +134,13 @@ fn App.at_server(mut a: App, mut p: dom.Page<Msg>, m: ServerMsg, h: dom.Heard) {
             if h.status == 503 { a.admin.server.restart.until = std.num.min(a.admin.server.restart.latest, a.now + 120000.0) }
             if a.now < a.admin.server.restart.until { let _ = after(mut p, 2000.0, .Server(.RestartTick)); return }
             let other = a.admin.server.restart.engine.len() > 0
-            a.admin.server.restart = Restart {}; a.admin.server.installing = false
-            if other { a.admin.notice = ""; a.ask_within(mut p, "GET", "/api/update", .None, 10000, .Server(.StayedBehind)); return }
+            a.admin.server.restart = Restart {}
+            // It counts as under way until it is known what became of it.
+            if other { a.ask_within(mut p, "GET", "/api/update", .None, 10000, .Server(.StayedBehind)); return }
+            a.admin.server.installing = false
             a.admin.notice = "The server has not confirmed the target version. Check the last update result and update.log before retrying."
         }
+        .StayedBehind => a.admin.server.installing = false
         .Told => { let _ = p.ask("reload", "{}", .None) }
         _ => ()
     }
@@ -160,12 +163,18 @@ fn App.at_server(mut a: App, mut p: dom.Page<Msg>, m: ServerMsg, h: dom.Heard) {
         .Switch => {
             let .Some(x) = a.admin.server.release.clone() else { return }
             let .Some(o) = x.other else { return }
-            if !o.can_switch || !a.is_owner() || a.admin.server.updating() { return }
+            if !o.can_switch || !a.is_owner() || a.admin.server.busy() { return }
             let trying = o.engine == "blood"
             let n = a.note(.SwitchServer, round, o.version, o.engine, x.channel ?? "")
-            ask_first(mut p, n, "${if trying { "Change to the Blood server" } else { "Go back to the standard server" }}?\n\nOperaLibre restarts, and this page reconnects by itself. Books, accounts and listening places stay as they are now.${if trying { " You can go back here at any time. If you want to be able to undo everything, export a backup under Overview first." } else { "" }}")
+            ask_first(mut p, n, "${if trying { "Change to the Blood server" } else { "Go back to the standard server" }} ${o.version}?\n\nOperaLibre restarts, and this page reconnects by itself. Books, accounts and listening places stay as they are now.${if trying { " You can go back here at any time, and keep what was changed meanwhile. To be able to undo that too, stop OperaLibre and copy its data folder first." } else { "" }}")
         }
-        .StayedBehind => { let last = if went_well(h) { text_in(h.text, "lastUpdateResult") } else { "" }; a.admin.error = "The server did not change over.${if last.len() > 0 { " $last" } else { " Look in update.log for the reason." }}" }
+        .StayedBehind => {
+            // Nothing answers, so it may still be on its way.
+            if !went_well(h) { a.admin.notice = "The server has not confirmed the change. Check the last update result and update.log before trying again."; return }
+            a.admin.notice = ""
+            let last = text_in(h.text, "lastUpdateResult")
+            a.admin.error = "The server did not change over.${if last.len() > 0 { " $last" } else { " Look in update.log for the reason." }}"
+        }
         .InstallWeb => {
             let .Some(x) = a.admin.server.web.clone() else { return }
             if !x.available || !x.can_install || !a.is_owner() || a.admin.server.installing_web || a.admin.server.updating() { return }

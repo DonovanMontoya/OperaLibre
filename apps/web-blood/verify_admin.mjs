@@ -92,6 +92,11 @@ for (const [engine, legacy] of [["rust", false], ["blood", false], ["blood", tru
     })
   });
 }, [at("Experiments"), ["the server", lab("Blood server")], ["restarting", click(".experiment-switch"), [true]], ["back again", wait(4700)]], { width: 1300, height: 900, settle: 8 });
+// The clock is put past the two minutes that both wait for it.
+go("the other server never answers", () => { let gone = false; const here = on("rust"), lost = k => () => gone ? "drop" : here[k];
+  return admin({ ...here, "POST /api/update/install": () => { gone = true; return ok({ version: "1.2.0", restarting: true }); }, "GET /api/update": lost("GET /api/update"), "GET /api/update/channel": lost("GET /api/update/channel") });
+}, [at("Experiments"), ["the server", lab("Blood server")], ["restarting", click(".experiment-switch"), [true]], ["no answer", all(p => p.evaluate(() => { const now = Date.now; Date.now = () => now.call(Date) + 130000; }), p => p.getByText("has not confirmed the change").waitFor())]], { width: 1300, height: 900, settle: 8 });
+go("the other server waits for a check", admin({ ...on("rust"), "GET /api/update": ({ url }) => url.includes("refresh") ? slow(1200, on("rust")["GET /api/update"])({}) : on("rust")["GET /api/update"] }), [["overview", open], ["held", all(press("Check for updates"), section("Experiments"), lab("Blood server"), p => p.locator(".experiment-switch:disabled").waitFor({ timeout: 900 }))], ["and no longer", p => p.locator(".experiment-switch:enabled").waitFor()]], { width: 1300, height: 900, settle: 8 });
 labs({ "GET /api/experimental-features/book-gifts": ok({ enabled: true, configured: true, canSend: true }), "PUT /api/experimental-features/book-gifts/enabled": ({ body }) => ok({ ...body, configured: true, canSend: false }) }, [["gifts", lab("Book gifts")], ["kept", click(".experiment-switch"), [false]], ["off", click(".experiment-switch"), [true]]], { name: "gifts are turned off", hide: [".experiment-body"], ignore: [...quiet, /book-gifts\/(config|setup|owner)/, /gift/] });
 labs({ "GET /api/experimental-features/agent-access": no("Broken") }, [["assistants", lab("AI assistants")]], { name: "an experiment that fails" });
 const addon = more => ({ ...ADDON, ...more }), GONE = { installed: false, enabled: false, installedVersion: null, canInstall: true };

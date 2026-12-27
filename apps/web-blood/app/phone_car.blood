@@ -288,7 +288,8 @@ fn App.settle_car(mut a: App, mut p: dom.Page<Msg>) {
 }
 /// Whether anything can have changed since the last look; looking itself reads every book.
 priv fn App.shelf_mark(a: App) -> str {
-    let place = if a.playing_book() is .Some(i) { place_mark(a.library.books[i]) } else { 0 }
+    // The list the car gets moves with the minute being heard, as in `shelf_name`.
+    let place = if a.playing_book() is .Some(i) { let b = a.library.books[i]; dom.stamp(place_mark(b), std.f64.floor((if b.progress is .Some(g) { g.book_position_seconds } else { 0.0 }) / 60.0).to_bits()) } else { 0 }
     "${a.library.edition} ${a.library.version} ${a.phone.files.turns} $place ${rules.number(a.player.speed)} ${a.player.mutations} ${rules.number(a.player_gain())} ${a.player.level.gains.len()}"
 }
 /// What of the shelf the car shows, short enough to compare.

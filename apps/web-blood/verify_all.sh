@@ -1,15 +1,20 @@
 #!/bin/bash
 # Checks, tests and builds the web app, then compares it with React's build in a browser.
 # Usage: [SERVERS=RUST_SERVER,BLOOD_SERVER] ./verify_all.sh REACT_DIST NODE_MODULES CHROMIUM OUT
+# SUITES=pattern only compares, with the scripts whose names fit it and the app that OUT has already, so that a run can be
+# split into parts. SUITES=none checks, tests and builds, and compares nothing.
 set -eo pipefail
 cd "$(dirname "$0")"
-blood check
-blood test | tail -n 1
-./build.sh "$4" "$1"
+if [ "${SUITES:-none}" = none ]; then
+  blood check
+  blood test | tail -n 1
+  ./build.sh "$4" "$1"
+fi
 if [ -f "$1/VERSION.txt" ]; then cmp "$1/VERSION.txt" "$4/VERSION.txt"; else test ! -e "$4/VERSION.txt"; fi
 work=$(mktemp -d); trap 'rm -r "$work"' EXIT
 bad=0
 for f in verify_*.mjs; do
+  if [ -n "$SUITES" ] && ! [[ $f =~ $SUITES ]]; then continue; fi
   case $f in
     verify_lib*) continue ;;
     verify_rules.mjs)

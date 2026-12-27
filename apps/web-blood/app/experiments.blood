@@ -265,7 +265,7 @@ fn App.draw_experiments(a: App, mut v: dom.View<Msg>) {
             v.words("p", "experiment-summary", match x {
                 .Follow => "Highlights each sentence in the EPUB reader as it is read, plays from a sentence you tap, and turns the pages.", .Assistants => "Lets each listener connect an AI assistant they already use, such as Claude or Codex.",
                 .Gifts => "Send a book to someone as a one-time link. They open it in the OperaLibre app, unwrap it, and keep their own copy, with no account on this server.", .Notes => "Gives each chapter a spoiler-free synopsis, a full summary, and the people and places in it.",
-                .Server => "Runs OperaLibre on a server written anew in the Blood language. It does the same as the standard one, and is smaller and lighter on memory.",
+                .Server => "Runs OperaLibre on a server written anew in the Blood language. It does the same as the standard one, on the same data.",
             })
             if !a.is_owner() { detail(mut v, "Only an owner can change experiments.") } else { v.skip() }
             line(mut v, "admin-experiment-detail", "alert", match x { .Follow => "", .Assistants => a.labs.assistants.error.clone(), .Gifts => a.labs.gifts.error.clone(), .Notes => a.labs.notes.error.clone(), .Server => "" })
@@ -305,7 +305,7 @@ priv fn App.draw_experiment_head(a: App, mut v: dom.View<Msg>, x: Experiment) {
                 if flips { experiment_switch(mut v, x.title(), add.enabled, busy, .Labs(.AddonFlip)) } else if installs { button(mut v, "experiment-primary", busy, .Labs(.AddonInstall)) { mut v => a.install_words(mut v, "Install add-on") } }
                 return
             }
-            if x == Experiment.Server { let can = if a.other_server() is .Some(o) { o.can_switch } else { false }; experiment_switch(mut v, x.title(), a.on_blood(), a.admin.server.updating() || !can, .Server(.Switch)); return }
+            if x == Experiment.Server { let can = if a.other_server() is .Some(o) { o.can_switch } else { false }; experiment_switch(mut v, x.title(), a.on_blood(), a.admin.server.busy() || !can, .Server(.Switch)); return }
             let t = match x { .Assistants => a.labs.assistants, .Gifts => a.labs.gifts, _ => a.labs.notes }
             experiment_switch(mut v, x.title(), t.on, !t.known || t.busy, .Labs(.Flip(x)))
         }
@@ -325,7 +325,7 @@ priv fn App.draw_experiment_facts(a: App, mut v: dom.View<Msg>, x: Experiment) {
     match x {
         .Server => {
             say_fact(mut v, "What stays", "Books, accounts, listening places and settings. Both servers use the same data, so what you listen to while trying it is still there when you go back.")
-            say_fact(mut v, "How it changes over", "OperaLibre restarts with the other server, on the data as it is. If that one does not start, the one you have now comes back by itself. A backup from Overview is wise before a first try.")
+            say_fact(mut v, "How it changes over", "OperaLibre restarts with the other server, on the data as it is. If that one does not start, the one you have now comes back by itself. To be able to undo everything, stop OperaLibre and copy its data folder before a first try.")
             say_fact(mut v, "How finished it is", "It is new, and few people have used it so far. Turn this off at any time to go back to the standard server.")
         }
         .Follow => {

@@ -604,7 +604,7 @@ priv fn App.settle_naming(mut a: App, mut p: dom.Page<Msg>) {
     let o = rules.Out.new()
     o.open('{'); o.field("title", if c.chapter is .Some(k) { b.chapters[k].title.clone() } else { t.title.clone() }); o.field("artist", b.author ?? "Audiobook"); o.field("album", b.title)
     let own = a.local_cover(b, false, true)
-    let art = if own.len() > 0 { own } else if (b.cover_art_url ?? "").len() > 0 { a.media_url(b.cover_art_url ?? "") } else { "" }
+    let art = if own.len() > 0 { own } else { a.far_cover(b, false) }
     if art.len() > 0 { o.field("artworkUrl", art) }
     if c.chapter is .Some(k) { let s = a.player.segments[k]; o.field_number("chapterStartSeconds", s.start - start); o.field_number("chapterDurationSeconds", s.seconds) }
     o.key("chapters"); o.open('[')

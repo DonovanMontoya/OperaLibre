@@ -82,14 +82,15 @@ const acts = {
   // The phone's own files, several at once or, with `row`, one after another until one fails. Bytes travel to the phone as
   // letters. "gone" takes a whole address instead of a path, and "hold" writes what `picture` fetched.
   async disk({ all, row }, answer) {
-    const fs = (what, how) => tools.cap.nativePromise("Filesystem", what, { directory: "DATA", ...how }), said = x => x?.message ?? "";
+    const fs = (what, how) => tools.cap.nativePromise("Filesystem", what, { directory: "DATA", ...how }), said = x => x?.message ?? "", absent = x => x?.code ? x.code === "OS-PLUG-FILE-0008" : x?.message === "File does not exist.";
     const does = {
-      list: path => fs("readdir", { path }), uri: path => fs("getUri", { path }).then(x => x.uri), src: path => fs("getUri", { path }).then(x => tools.cap.convertFileSrc(x.uri)), stat: path => fs("stat", { path }),
+      // Nothing at all for a folder that is not there, and an empty list for one with nothing in it.
+      list: path => fs("readdir", { path }).catch(x => { if (absent(x)) return null; throw x; }), uri: path => fs("getUri", { path }).then(x => x.uri), src: path => fs("getUri", { path }).then(x => tools.cap.convertFileSrc(x.uri)), stat: path => fs("stat", { path }),
       mkdir: async path => { const there = () => fs("stat", { path }).then(x => x.type === "directory", () => false); if (await there()) return; try { await fs("mkdir", { path, recursive: true }); } catch (x) { if (!await there()) throw x; } },
       // A book normally has only one of its two possible folders. Only explicit absence counts as removed.
       rmdir: async path => {
         try { await fs("rmdir", { path, recursive: true }); }
-        catch (x) { if (x?.code !== "OS-PLUG-FILE-0008" && (x?.code || x?.message !== "File does not exist.")) throw x; }
+        catch (x) { if (!absent(x)) throw x; }
       },
       delete: path => fs("deleteFile", { path }), gone: path => tools.cap.nativePromise("Filesystem", "deleteFile", { path }).catch(() => 0),
       rename: (from, to) => fs("rename", { from, to, toDirectory: "DATA" }), read: async path => read.decode(unletter((await fs("readFile", { path })).data)), write: (path, text) => fs("writeFile", { path, data: letters_of(write.encode(text)) }), hold: path => fs("writeFile", { path, data: letters_of(held) }),

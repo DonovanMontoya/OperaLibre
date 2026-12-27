@@ -110,7 +110,7 @@ pub fn library_after_upload(current: [Book], move server: Vec<Book>, device: [Bo
 pub fn books_in_progress(books: [Book], playing: Option<str>) -> Vec<u64> {
     let going: Vec<u64> = []
     let when: Vec<f64> = []
-    for i in 0..books.len() { if books[i].progress is .Some(p) { if p.status == "inProgress" { going.push(i); when.push(if playing == Option<str>.Some(books[i].id.clone()) { INFINITY } else { progress_timestamp(p.updated_at) }) } } }
+    for i in 0..books.len() { if books[i].progress is .Some(p) { if p.status == "inProgress" { going.push(i); when.push(if (if playing is .Some(x) { x == books[i].id } else { false }) { INFINITY } else { progress_timestamp(p.updated_at) }) } } }
     [going[k] for k in order_of(going.len(), { a, b => compare_numbers(when[b], when[a]) })]
 }
 

@@ -49,10 +49,24 @@ test "a rollback to Blood reports the update result instead of reloading" {
     a.admin.server.installing = true
     a.admin.server.restart = Restart { target: "0.5.9", engine: "rust", until: 120000.0 }
     a.at_server(mut p, .RestartSeen, dom.Heard { status: 200, text: "{\"currentVersion\":\"0.5.9\",\"engine\":\"blood\"}" })
-    assert !a.admin.server.updating()
+    assert a.admin.server.updating()
     assert a.admin.server.engine == "blood"
     a.at_server(mut p, .StayedBehind, dom.Heard { status: 200, text: "{\"lastUpdateResult\":\"Restored the previous server\"}" })
+    assert !a.admin.server.updating()
     assert a.admin.error == "The server did not change over. Restored the previous server"
+}
+
+test "a server that never answers is not said to have stayed behind" {
+    let a = App { env: Env {}, now: 121000.0 }
+    let p = dom.Page.new<Msg>()
+    a.admin.open = true
+    a.admin.server.installing = true
+    a.admin.server.restart = Restart { target: "0.6.0", engine: "blood", until: 120000.0 }
+    a.at_server(mut p, .RestartSeen, dom.Heard { status: 0 })
+    a.at_server(mut p, .StayedBehind, dom.Heard { status: 0 })
+    assert !a.admin.server.updating()
+    assert a.admin.error == ""
+    assert a.admin.notice.starts_with("The server has not confirmed the change.")
 }
 
 test "an ordinary update waits for the version alone" {

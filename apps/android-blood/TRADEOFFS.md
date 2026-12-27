@@ -64,3 +64,4 @@ plays it with the network and the server gone.
 
 - Gifts work, but stay switched off, as they are today.
 - Nothing builds or ships this app yet.
+- #781 (a resumed download is checked before it replaces a track) and #814 came to `main` on 2026-12-27 and were not looked at here yet.

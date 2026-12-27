@@ -504,8 +504,11 @@ fn App.settle_session(mut a: App, mut p: dom.Page<Msg>) {
     let o = rules.Out.new()
     o.open('{'); o.key("meta"); o.open('{')
     o.field("title", if c.chapter is .Some(k) { b.chapters[k].title.clone() } else { t.title.clone() }); o.field("artist", b.author ?? "Audiobook"); o.field("album", b.title)
-    let own = if a.env.is_native() { a.phone_cover(b, false, true) } else { "" }
-    if own.len() > 0 || (b.cover_art_url ?? "").len() > 0 { o.key("artwork"); o.open('['); o.open('{'); o.field("src", if own.len() > 0 { own } else { a.media_url(b.cover_art_url ?? "") }); o.field("sizes", "512x512"); o.field("type", b.cover_art_content_type ?? "image/jpeg"); o.close('}'); o.close(']') }
+    let art = if a.env.is_native() { a.phone_cover(b, false, true) } else { "" }
+    if art.len() == 0 { art = a.far_cover(b, false) }
+    // The server makes its smaller pictures as JPEG, whatever the large one was.
+    let kind = if rules.has_text(art, "size=display") { "image/jpeg" } else { b.cover_art_content_type ?? "image/jpeg" }
+    if art.len() > 0 { o.key("artwork"); o.open('['); o.open('{'); o.field("src", art); o.field("sizes", "512x512"); o.field("type", kind); o.close('}'); o.close(']') }
     o.close('}'); o.close('}')
     let meta = o.done()
     if meta != a.player.session.shown { a.player.session.shown = meta.clone(); let _ = p.ask("session", meta, .None) }

@@ -1,7 +1,7 @@
 /** The shelf, clips, covers, shops, jobs and sync quality. */
 import { NOW, book, chapter, hex, id, int, list, odd, pick, r, some, stamp, text, track } from "./kit.mjs";
 export default async function ({ rule, load }) {
-  const m = {}; for (const n of ["shelfFilters", "shelfGroups", "shelfLabels", "shelfView", "shelfSort", "shelfStaging", "shelfCoverBudget", "libraryMerge", "readingQueue", "bookMetadata", "metadataEditor", "metadataSuggestions", "clips", "finishFeed", "avatars", "bookCover", "coverRetry", "storeBookFacts", "audibleBooks", "purchaseRefresh", "libationHelp", "libationState", "libroDevicePolicy", "jobLabels", "jobTiming", "syncJobFeed", "syncJobProgress", "syncQuality", "chapterNoteCoverage"]) m[n] = await load(n);
+  const m = {}; for (const n of ["shelfFilters", "shelfGroups", "shelfLabels", "shelfView", "shelfSort", "shelfStaging", "shelfCoverBudget", "libraryMerge", "readingQueue", "shelfBooks", "bookMetadata", "metadataEditor", "metadataSuggestions", "clips", "finishFeed", "avatars", "bookCover", "coverRetry", "storeBookFacts", "audibleBooks", "purchaseRefresh", "libationHelp", "libationState", "libroDevicePolicy", "jobLabels", "jobTiming", "syncJobFeed", "syncJobProgress", "syncQuality", "chapterNoteCoverage"]) m[n] = await load(n);
   const store = (raw) => ({ getItem: () => raw, setItem() {}, removeItem() {} }), full = (b) => b && { id: "b", ...b }, all = (b) => b.map(full), none = (x) => x === undefined ? null : x;
   const f = m.shelfFilters, g = m.shelfGroups, l = m.shelfLabels, q = m.readingQueue, bm = m.bookMetadata, c = m.clips, bc = m.bookCover, sq = m.syncQuality;
 
@@ -48,7 +48,8 @@ export default async function ({ rule, load }) {
   rule("libraryAfterUpload", m.libraryMerge.libraryAfterUpload, { random: () => { const [s, d] = pair(); return [s.map((b) => ({ ...b, progress: pick(b.progress, book().progress) })), s, d]; }, args: (...a) => a.map((x) => x.map(wholeBook)), want: marked, got: marked });
   const queue = () => [...new Set(list(6, () => pick("b0", "b1", "b2", "b3", "b4", "gone")))];
   const where = (out, books) => out.map((b) => books.findIndex((x) => x.id === b.id)), different = () => { const n = int(0, 7); return Array.from({ length: n }, (_, i) => book(i)); };
-  rule("booksInProgress", (b, p) => where(q.booksInProgress(b, p), b), { random: () => [different(), pick(null, "b1", "b3")] }); rule("queuedBooks", (i, b) => where(q.queuedBooks(i, b), b), { random: () => [queue(), different()], args: (i, b) => [i, all(b)] });
+  const onShelf = (b) => m.shelfBooks.nextShelfBooks(null, b).shown;
+  rule("booksInProgress", (b, p) => where(q.booksInProgress(onShelf(b), p), b), { random: () => [different(), pick(null, "b1", "b3")] }); rule("queuedBooks", (i, b) => where(q.queuedBooks(i, b), b), { random: () => [queue(), different()], args: (i, b) => [i, all(b)] });
   rule("readingQueueKey", q.readingQueueKey, { random: () => [text(1), text(1)] }); rule("parseReadingQueue", q.parseReadingQueue, { random: () => [pick(null, "", "{}", "[1", "[1,\"a\",\"a\",\"\",null,\"b\"]", JSON.stringify(queue()))] });
   const part = (i) => pick(i, i.filter(() => r() < .7)); rule("moveQueuedBookEarlier", q.moveQueuedBookEarlier, { random: () => { const i = queue(); return [i, pick(...i, "b9"), part(i)]; }, args: (i, x, v) => [i, x, v ?? i] }); rule("moveQueuedBook", q.moveQueuedBook, { random: () => { const i = queue(); return [i, pick(...i, "b9"), int(-1, 7), part(i)]; }, args: (i, x, n, v) => [i, x, n, v ?? i] });
 
@@ -122,6 +123,8 @@ export default async function ({ rule, load }) {
   rule("chapterNames", sq.chapterNames, { random: () => [list(6, jobChapter)] }); rule("syncJobScope", sq.syncJobScope, { random: () => [job(), "Dune"] }); rule("syncJobAttention", sq.syncJobAttention, { random: () => [{ ...job(), status: pick("completed", "completed", "failed") }] });
   const note = () => ({ index: pick(0, 1, 2, 9, 1.5, -1), title: pick("A", "B"), startSeconds: 0, summary: pick(undefined, " ", "s", "s", "s") });
   rule("chapterNoteCoverage", (title, chapters, notes) => { const o = m.chapterNoteCoverage.chapterNoteCoverage({ title, chapters }, notes); return { ...o, summaries: o.summaries.map((x) => notes.indexOf(x)) }; }, { random: () => ["A", list(7, () => ({ ...chapter(0), title: pick("A", "B", "A"), startSeconds: 0 })), list(6, note)], recorded: (b, n) => [b.title, b.chapters, n] });
+  // What a row shows of the place in a book. Last, so that the made-up inputs of the others stay the same.
+  rule("shelfProgress", (b) => { const p = onShelf([b])[0].progress; return p && [p.remainingSeconds, p.percentComplete]; }, { random: () => [book()], args: (b) => [full(b)] });
 }
 async function coverCase({ createShelfCoverQueue }) {
   const run = createShelfCoverQueue(), steps = [], log = []; let out = null, end = null; const settled = async () => { for (let i = 0; i < 60; i++) await null; };

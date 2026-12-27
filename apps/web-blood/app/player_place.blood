@@ -239,7 +239,9 @@ fn App.place_shown(mut a: App, i: u64, before: rules.ReadingStatus) {
 /// What a row of the shelf shows of the place in a book, as a number for its stamp.
 fn place_mark(b: rules.Book) -> u64 {
     let .Some(g) = b.progress else { return 0 }
-    dom.stamp(g.status.len(), rules.most(0.0, g.percent_complete ?? 0.0).to_bits())
+    // The words for its state differ in length or in their first letter.
+    let state = g.status.len() * 256 + (if g.status.len() > 0 { g.status.byte(0).to_u64() } else { 0 })
+    dom.stamp(dom.stamp(state, (b.shown_minutes() ?? -1.0).to_bits()), (b.shown_percent() ?? -1.0).to_bits())
 }
 
 /// The best place this device knows without asking.

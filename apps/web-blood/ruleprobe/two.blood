@@ -66,6 +66,7 @@ fn two(f: str, a: Args) -> Option<str> fails { std.json.Bad } {
         "mergeLibraryBooks" => json(rules.merge_library(a.books(0)?, a.books(1)?)),
         "libraryAfterUpload" => json(rules.library_after_upload(a.books(0)?, a.books(1)?, a.books(2)?)),
         "booksInProgress" => picked(rules.books_in_progress(a.books(0)?, a.os(1))),
+        "shelfProgress" => { let b = a.book(0)?; if b.progress is .Some { let seconds: Option<f64> = if b.shown_minutes() is .Some(x) { .Some(x * 60.0) } else { .None }; "[${json(seconds)},${json(b.shown_percent())}]" } else { "null" } },
         "readingQueueKey" => json(rules.queue_key(a.s(0), a.s(1))),
         "parseReadingQueue" => json(rules.read_queue(a.os(0))),
         "queuedBooks" => picked(rules.queued_books(texts(a, 0), a.books(1)?)),

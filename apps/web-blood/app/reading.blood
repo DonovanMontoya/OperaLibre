@@ -30,6 +30,8 @@ enum ReaderMsg {
     Stat, Flip(bool), Unflip(bool), Finger, Pages(bool), Kept, Saves, Again
     // The narration.
     Map, Anew
+    // A page that did not come is asked for again: one the narrator went to, and one that may have pictures.
+    LedAgain, LookAgain(u32)
 }
 
 /// What the book looked at has to read or to look at.

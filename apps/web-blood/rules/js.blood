@@ -89,8 +89,11 @@ pub fn find_text(s: str, part: str, from: u64) -> Option<u64> {
     let a: [u8] = s
     let b: [u8] = part
     let i = from
+    if b.len() == 0 { return if from <= a.len() { .Some(from) } else { .None } }
+    let first = b[0]
     while i + b.len() <= a.len() {
-        let k: u64 = 0
+        if a[i] != first { i += 1; continue }
+        let k: u64 = 1
         while k < b.len() && a[i + k] == b[k] { k += 1 }
         if k == b.len() { return .Some(i) }
         i += 1

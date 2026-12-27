@@ -196,7 +196,7 @@ priv fn Volume.flip(mut x: Volume, mut a: App, mut p: dom.Page<Msg>, ahead: bool
     if x.goal is .Some || x.laying { x.turns += if ahead { 1 } else { -1 }; return }
     x.step(mut a, mut p, ahead)
     // Nothing more that way, so nothing will be shown.
-    if x.page == page && x.shown == section && x.goal is .None && !x.laying { x.flipping = false; let _ = phone_do(mut p, "placed", "", .None) }
+    if x.flipping && x.page == page && x.shown == section && x.goal is .None && !x.laying { x.flipping = false; let _ = phone_do(mut p, "placed", "", .None) }
 }
 
 /// The file on the phone was read, or was not: then the server has it, unless the book is the phone's own.

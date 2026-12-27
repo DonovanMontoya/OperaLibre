@@ -164,7 +164,8 @@ priv fn App.ask_wishes(mut a: App, mut p: dom.Page<Msg>) {
 fn App.settle_bought(mut a: App, mut p: dom.Page<Msg>) {
     let shop = a.purchases.source == Source.Audible || a.purchases.source == Source.All
     if shop && !a.library.has_catalog && !a.audible.list.loading { if a.audible.state is .Some(x) { if x.enabled { a.load_catalog(mut p, false) } } }
-    let wishing = shop && a.me_wishes()
+    // Without a server of its own nobody can approve anything.
+    let wishing = shop && a.me_wishes() && !a.is_alone("")
     if wishing != a.audible.list.wishing {
         a.audible.list.wishing = wishing
         p.stop_where { m => m is .Audible(.Bought(.Wishes)) | .Audible(.Bought(.WishTick)) }

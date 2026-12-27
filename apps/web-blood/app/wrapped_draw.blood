@@ -19,7 +19,8 @@ priv fn App.year_cover(a: App, mut v: dom.View<Msg>, b: rules.YearBook, class: s
         v.el("span", "wrapped-cover wrapped-cover-blank $class") { mut v => v.attr("aria-hidden", "true"); v.words("span", "", rules.first_char(b.title)) }
         return
     }
-    let from = if own.len() > 0 { own } else { a.media_url(path) }
+    // Only the small rows and tiles have a class of their own.
+    let from = if own.len() > 0 { own } else { a.media_url(if class.len() > 0 { rules.thumb_cover(path) } else { rules.display_cover(path) }) }
     v.el("img", "wrapped-cover $class") { mut v => v.attr("src", from); v.attr("alt", ""); v.on("error", .Story(.CoverGone(at))) }
 }
 
