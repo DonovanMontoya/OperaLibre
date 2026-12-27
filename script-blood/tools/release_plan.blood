@@ -24,7 +24,7 @@ pub const MANIFEST: str = "operalibre-manifest-v1.json"
 /// GitHub lists no more files than this for a comparison.
 priv const MOST_FILES: u64 = 300
 /// What never reaches the server, launcher or web packages of a nightly.
-priv const ELSEWHERE: [str; 7] = ["apps/web/ios/", "apps/web/android/", "apps/macos/", "share-broker/", "com-operalibre-site/", "docs/", "verification/"]
+priv const ELSEWHERE: [str; 9] = ["apps/web/ios/", "apps/web/android/", "apps/macos/", "share-broker/", "com-operalibre-site/", "docs/", "verification/", "share-broker-blood/", "script-blood/"]
 priv const NOT_SHIPPED: [str; 5] = ["Package.swift", "AGENTS.md", "CHANGELOG.md", "CONTRIBUTING.md", "README.md"]
 /// These hold packaging steps, so they count.
 priv const SHIPPING: [str; 2] = [".github/workflows/build-release.yml", ".github/workflows/release.yml"]
@@ -32,6 +32,8 @@ priv const SHIPPING: [str; 2] = [".github/workflows/build-release.yml", ".github
 priv fn is_shipped(path: str) -> bool {
     if path == "" { return false }
     for p in ELSEWHERE { if path.starts_with(p) { return false } }
+    // No nightly has a package with the Blood versions in it.
+    if is_blood_app(path) { return false }
     for p in NOT_SHIPPED { if path == p { return false } }
     if folder_of(path) == "script/ci" && path.ends_with(".py") && name_of(path) != ".py" { return false }
     !path.starts_with(".github/") || (for p in SHIPPING { if path == p { break true } } else { false })

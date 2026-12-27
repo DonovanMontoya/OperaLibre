@@ -1,15 +1,16 @@
 name: Blood server as an image
 
 # A test only: the image is built from source, tried beside the published one, and thrown away.
+# It runs for changes to the Blood version only, so that a change to the original never waits for the port. Start it by hand to see
+# whether the two have drifted apart.
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - "apps/server-blood/Dockerfile*"
       - "apps/server-blood/container/**"
       - "apps/server-blood/verify_container.py"
       - "apps/server-blood/verify_image.py"
-      - "release/docker-entrypoint.sh"
-      - "compose.yaml"
       - ".github/workflows/blood-image.yml"
 
 permissions:

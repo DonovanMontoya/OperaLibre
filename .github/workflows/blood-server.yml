@@ -1,12 +1,16 @@
 name: Blood server on other systems
 
 # A test only: nothing built here is released.
+# It runs for changes to the Blood version only, so that a change to the original never waits for the port. Start it by hand to see
+# whether the two have drifted apart.
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - "apps/server-blood/**"
+      # A new version number alone is no reason to compare everything again.
+      - "!apps/server-blood/server/version.blood"
       - "script/ci/link_blood.py"
-      - "script/package_release.mjs"
       - ".github/workflows/blood-server.yml"
 
 permissions:
@@ -120,6 +124,8 @@ jobs:
             apps/server-blood/shield/rustls -> ../lib/target
           shared-key: blood-server-${{ matrix.platform }}
           cache-on-failure: true
+          # What a pull request saves only it can read, and it pushes out what everyone uses.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build the TLS library
         env:
           AWS_LC_SYS_PREBUILT_NASM: "1"
@@ -164,7 +170,7 @@ jobs:
             done
             python -c "import os; print(os.path.abspath('media-tools'))" >> "$GITHUB_PATH"
           fi
-          python -m pip install mutagen pillow cryptography psutil distlib
+          python -m pip install mutagen==1.48.1 pillow==13.0.0 cryptography==51.0.1 psutil==7.2.2 distlib==0.4.5
       - name: Compare
         env:
           PYTHONUTF8: "1"
@@ -205,6 +211,8 @@ jobs:
             apps/server-blood/rtctest/rustpeer
           shared-key: blood-gifts-linux-arm64
           cache-on-failure: true
+          # What a pull request saves only it can read, and it pushes out what everyone uses.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build the servers and the test programs
         run: |
           apps/server-blood/shield/build.sh
@@ -221,7 +229,7 @@ jobs:
       - name: Get what the tests need
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg qemu-user
-          python -m pip install mutagen cryptography
+          python -m pip install mutagen==1.48.1 cryptography==51.0.1
           # Each test makes a network that holds only itself, as an ordinary user.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Start as in a container

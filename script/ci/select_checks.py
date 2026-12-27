@@ -25,6 +25,10 @@ VERSION_FILES = {
 }
 
 
+# The Blood versions of these have workflows of their own, and nothing here builds them.
+BLOOD = re.compile(r'(apps/[a-z]+|addons/readalong-sync|share-broker|script)-blood/')
+
+
 def gift_contract_input(path):
     """Web and Android gift code is checked against real server output."""
     if path in GIFT_CONTRACT_INPUTS:
@@ -59,7 +63,7 @@ def select(paths):
             selected.update({'web', 'web_lifecycle', 'playback', 'android'})
         elif path.startswith('apps/macos/') or path in {'Package.swift', 'Package.resolved'}:
             selected.update({'apple', 'mac_host'})
-        elif path.startswith(('com-operalibre-site/', 'addons/readalong-sync/')):
+        elif path.startswith(('com-operalibre-site/', 'addons/readalong-sync/')) or BLOOD.match(path):
             continue
         elif path.startswith('share-broker/'):
             selected.update({'web', 'server'})

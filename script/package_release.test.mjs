@@ -274,6 +274,23 @@ test("The Blood server is packaged and listed only as server-blood", async () =>
   }
 });
 
+test("A Blood server that is behind with the data format is not packaged", async () => {
+  const fixture = await mkdtemp(path.join(os.tmpdir(), "operalibre-package-behind-"));
+  try {
+    await cp("release", path.join(fixture, "release"), { recursive: true });
+    const source = "apps/server-blood/server/schema.blood";
+    await mkdir(path.join(fixture, path.dirname(source)), { recursive: true });
+    await writeFile(path.join(fixture, source), (await readFile(source, "utf8")).replace(/(SCHEMA_VERSION: \w+ = )\d+/, "$14"));
+    await writeFile(path.join(fixture, "server"), "operalibre-blood-server/1.2.3;");
+    const refused = spawnSync(process.execPath, [path.resolve("script/package_release.mjs"), "--kind", "blood", "--platform", "linux-x64",
+      "--binary", "server", "--launcher", "server", "--web", "release", "--output", "out", "--version", "1.2.3"], { cwd: fixture, encoding: "utf8" });
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /does not use the data format of this release yet: SCHEMA_VERSION/);
+  } finally {
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
+
 for (const [installed, target, allowed] of [
   ["0.5.0", "0.5.1", true],
   ["0.5.0", "0.5.1-nightly.20260927.1", false],

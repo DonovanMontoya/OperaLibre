@@ -1,12 +1,14 @@
 name: Blood launcher on other systems
 
 # A test only: nothing built here is released.
+# It runs for changes to the Blood version only, so that a change to the original never waits for the port. Start it by hand to see
+# whether the two have drifted apart.
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - "apps/launcher-blood/**"
       - "script/ci/link_blood.py"
-      - "script/test_managed_handoff.py"
       - ".github/workflows/blood-launcher.yml"
 
 permissions:

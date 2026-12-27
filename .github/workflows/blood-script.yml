@@ -1,13 +1,13 @@
 name: Blood tools for the repository
 
 # A test only: nothing here is wired into a release, and `gh`, the API and every key are made up.
+# It runs for changes to the Blood version only, so that a change to the original never waits for the port. Start it by hand to see
+# whether the two have drifted apart.
 on:
+  workflow_dispatch:
   pull_request:
     paths:
-      - "script/**"
       - "script-blood/**"
-      - "com-operalibre-site/**"
-      - "release/**"
       - "apps/server-blood/installer/**"
       - "apps/server-blood/follow/**"
       - "apps/server-blood/streaming/**"

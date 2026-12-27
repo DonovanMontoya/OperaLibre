@@ -146,6 +146,20 @@ async function stageUpdate({ binary, launcher, output, platform, version, web })
   );
 }
 
+// UPDATE.json promises that both servers can use the same data, so an owner can
+// change from one to the other. The Rust server's tests hold the promise for it.
+async function requireSameData() {
+  const promised = JSON.parse(await readFile("release/data-compatibility.json", "utf8"));
+  const source = "apps/server-blood/server/schema.blood";
+  const schema = await readFile(source, "utf8");
+  for (const [name, key] of [["SCHEMA_VERSION", "databaseSchema"], ["STORAGE_VERSION", "storageVersion"]]) {
+    const own = schema.match(new RegExp(`const ${name}: \\w+ = (\\d+)`))?.[1];
+    if (Number(own) !== promised[key]) {
+      throw new Error(`The Blood server does not use the data format of this release yet: ${name} in ${source} is ${own ?? "missing"}, not ${promised[key]}.`);
+    }
+  }
+}
+
 async function main() {
   const options = parseArguments(process.argv.slice(2));
   const kind = requireOption(options, "kind");
@@ -185,6 +199,7 @@ async function main() {
   if (isBlood && mark[1] !== version) {
     throw new Error(`This Blood server was built as ${mark[1]}, not ${version}. Run apps/server-blood/set_version.sh ${version} and build it again.`);
   }
+  if (isBlood) await requireSameData();
   await clear();
 
   if (kind === "update") {

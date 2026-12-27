@@ -16,7 +16,7 @@ RULES = {"check_workflow_action_pinning": "pinned_actions", "check_no_forbidden_
          "check_no_cross_crate_path_includes": "sources_within_crates", "check_rust_crates_deny_allow_attributes": "no_bare_allow", "check_server_config_parity": "known_settings",
          "check_mapping_revision_literal": "plain_revision", "check_playback_speed_parity": "same_speeds", "check_ffmpeg_protocol_whitelist": "files_only_media",
          "check_no_unannotated_test_sleeps": "no_sleeping_tests", "check_web_no_import_cycles": "no_import_cycles", "check_api_routes_documented": "documented_routes",
-         "check_verification_configs_exist": "models_exist", "check_blood_server_contract": "one_contract"}
+         "check_verification_configs_exist": "models_exist"}
 WITH_FILES = {"never_tracked", "names_apart", "sources_within_crates", "no_bare_allow"}
 work = pathlib.Path(tempfile.mkdtemp(prefix="opl-checks-")); failed = 0
 
@@ -161,14 +161,13 @@ PIECES = {
     ".md": ["/api/x/{y}", "`", "\n", "/api/", "|", "port"],
     ".config": ["# new_key = 1\n", "no-such = 2\n", "=", "#", "\n", "## port=1\n"],
     ".sh": ['"a/b.tla|c.cfg|x"\n', '"', "|", "\n", '"progress-replay/ProgressReplay.tla|none.cfg|pass"\n'],
-    ".blood": ['VERSION: str = "9.9.9"\n', "const SCHEMA_VERSION: u64 = 99\n", '"', ";", "1", "operalibre-blood-server/8.8.8;"],
     ".json": [],
 }
 PIECES[".tsx"] = PIECES[".ts"]
 PLACES = [("pinned_actions", ".github/workflows/*.yml"), ("sources_within_crates", "apps/*/src/**/*.rs"), ("no_bare_allow", "**/Cargo.toml"), ("known_settings", "apps/server/src/config.rs"), ("known_settings", "server.config.example"),
           ("known_settings", "docs/configuration.md"), ("plain_revision", "apps/server/crates/alignment/src/lib.rs"), ("same_speeds", "apps/web/src/playbackSpeed.ts"), ("same_speeds", "apps/web/ios/App/App/CarPlayCoordinator.swift"),
           ("files_only_media", "apps/server/src/**/*.rs"), ("files_only_media", "apps/server/crates/*/src/**/*.rs"), ("no_sleeping_tests", "apps/web/test/**/*.ts"), ("no_import_cycles", "apps/web/src/*.ts"), ("no_import_cycles", "apps/web/src/*.tsx"),
-          ("documented_routes", "apps/server/src/app.rs"), ("documented_routes", "docs/api.md"), ("models_exist", "verification/run.sh"), ("one_contract", "apps/server-blood/server/version.blood"), ("one_contract", "apps/server-blood/server/schema.blood")]
+          ("documented_routes", "apps/server/src/app.rs"), ("documented_routes", "docs/api.md"), ("models_exist", "verification/run.sh")]
 THEIRS = {ours: theirs for theirs, ours in RULES.items()}
 
 

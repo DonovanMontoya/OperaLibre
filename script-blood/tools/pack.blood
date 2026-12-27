@@ -142,6 +142,36 @@ priv fn clear(folder: str) needs { std.sys.Fs } fails { Wrong } {
     make_folder(folder)?
 }
 
+@derive(std.Json, Copy)
+priv struct Promised { @std.Json(rename: "databaseSchema") schema: u64, @std.Json(rename: "storageVersion") storage: u64 }
+
+/// UPDATE.json promises that both servers can use the same data, so that an owner can change from one to the other. The
+/// Rust server's tests hold the promise for it.
+priv fn same_data(root: str) needs { std.sys.Fs } fails { Wrong } {
+    let source = "apps/server-blood/server/schema.blood"
+    let schema = needed_text("$root/$source")?
+    let promised: Option<Promised> = try std.json.decode<Promised>(needed_text("$root/release/data-compatibility.json")?)
+    let .Some(p) = promised else { fail wrong("release/data-compatibility.json cannot be read") }
+    for (name, wanted) in [("SCHEMA_VERSION", p.schema), ("STORAGE_VERSION", p.storage)] {
+        let own = constant_in(schema, name)
+        if own != Option<u64>.Some(wanted) { fail wrong("The Blood server does not use the data format of this release yet: $name in $source is ${if own is .Some(n) { "$n" } else { "missing" }}, not $wanted.") }
+    }
+}
+priv fn constant_in(s: str, name: str) -> Option<u64> {
+    let i: u64 = 0
+    while find(s, "const $name: ", i) is .Some(j) {
+        i = j + 1
+        let k = j + name.len() + 8
+        while k < s.len() && is_word(s.byte(k)) { k += 1 }
+        if !at(s, k, " = ") { continue }
+        let to = k + 3
+        while to < s.len() && is_digit(s.byte(to)) { to += 1 }
+        let n: Option<u64> = try std.num.parse_u64(s[k + 3..to])
+        if n is .Some(_) { return n }
+    }
+    .None
+}
+
 pub fn pack(args: Vec<str>, root: str) needs { std.sys.Fs } fails { Wrong } {
     let o = options_in(args)?
     let (kind, out, version) = (option(o, "kind")?, absolute(option(o, "output")?), option(o, "version")?)
@@ -160,6 +190,7 @@ pub fn pack(args: Vec<str>, root: str) needs { std.sys.Fs } fails { Wrong } {
     // It compares its own version with VERSION.txt, and with another one it could be neither updated nor replaced.
     if built is .Some(v) { if v != version { fail wrong("This Blood server was built as $v, not $version. Run apps/server-blood/set_version.sh $version and build it again.") } }
     let p = Parts { binary, launcher: option(o, "launcher")?, web: option(o, "web")?, out: out.clone(), version, platform, engine: if kind == "blood" { "blood" } else { "" }, root: root.clone() }
+    if kind == "blood" { same_data(root)? }
     clear(out)?
     // The old servers' own kind of update, for as long as release/update-policy.json asks for it.
     if kind == "update" { p.common()? } else { p.combined()? }

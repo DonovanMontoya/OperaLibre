@@ -13,6 +13,16 @@ class SelectionTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(select([path]), CHECKS)
 
+    def test_blood_versions_have_their_own_workflows(self):
+        for path in ['apps/server-blood/server/version.blood', 'apps/web-blood/build.sh', 'apps/android-blood/app/build.sh',
+                     'addons/readalong-sync-blood/sync/main.blood', 'share-broker-blood/build.sh', 'script-blood/tools/main.blood']:
+            with self.subTest(path=path):
+                self.assertEqual(select([path]), set())
+                self.assertEqual(select([path, 'apps/launcher/src/main.rs']), {'launcher', 'web'})
+        for path in ['script/ci/link_blood.py', '.github/workflows/blood-server.yml', 'apps/server-blood', 'new-blood/file']:
+            with self.subTest(path=path):
+                self.assertEqual(select([path]), CHECKS)
+
     def test_server_contract_and_playback(self):
         self.assertTrue({'server', 'server_windows', 'bookplayer', 'playback', 'web'} <= select(['apps/server/src/http.rs']))
 

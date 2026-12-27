@@ -47,6 +47,9 @@ test("scheduled builds skip changes that only touch native apps, docs or CI", ()
     (route) => route === "releases/latest" ? stable : comparison, releases);
   assert.equal(plan(compare("apps/web/ios/App/App/AppDelegate.swift", "apps/web/android/app/build.gradle",
     "apps/macos/Sources/OperaLibre/App.swift", "docs/api.md", ".github/workflows/ci.yml", "CHANGELOG.md")).publish, false);
+  assert.equal(plan(compare("apps/server-blood/server/app.blood", "apps/web-blood/build.sh", "apps/launcher-blood/README.md",
+    "script-blood/tools/main.blood", "share-broker-blood/build.sh")).publish, false);
+  assert.equal(plan(compare("apps/server-blood/README.md", "apps/server/src/main.rs")).publish, true);
   const ciScript = "script/ci/retry_lost_runners.py";
   assert.equal(plan(compare(ciScript, "script/ci/test_retry_lost_runners.py")).publish, false);
   for (const other of ["script/test_release_upgrade.py", "script/ci/nested/tool.py", "script/ci/tool.mjs"]) {

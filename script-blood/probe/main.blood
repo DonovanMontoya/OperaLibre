@@ -32,7 +32,6 @@ priv fn answers(name: str, root: str) -> Vec<str> needs { std.sys.Fs, std.sys.St
         "no_import_cycles" => tools.no_import_cycles(root),
         "documented_routes" => tools.documented_routes(root),
         "models_exist" => tools.models_exist(root),
-        "one_contract" => tools.one_contract(root),
         "select" => [tools.chosen(tools.select(given()))],
         "version" => { let g = given(); ["${tools.only_package_version(root, g[0], g[1])}"] },
         "retry" => { let at: Option<std.time.Timestamp> = try std.time.parse_rfc3339(root); let .Some(now) = at else { fail tools.wrong("not a time: $root") }; ["${r.id ?? 0}" for r in tools.runs_to_retry(now)?] },

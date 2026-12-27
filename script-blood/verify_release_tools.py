@@ -136,16 +136,16 @@ def family(f): families.append(f); return f
 # The originals' own tests.
 
 def own_tests():
-    home = checkout("own", "apps/server/src/update_manifest.rs", "apps/macos/Sources/OperaLibre/ReleaseSignature.swift", ".github/workflows/build-release.yml")
+    home = checkout("own", "apps/server/src/update_manifest.rs", "apps/macos/Sources/OperaLibre/ReleaseSignature.swift", ".github/workflows/build-release.yml", "apps/server-blood/server/schema.blood")
     put(home / "package.json", '{"type":"module"}')
     for tool in ("gh", "git"): shutil.copy(HERE / "standin/fake.mjs", (home / "bin").mkdir(exist_ok=True) or home / "bin" / tool); (home / "bin" / tool).chmod(0o755)
     shutil.copytree(ROOT / "script", home / "script/original", ignore=shutil.ignore_patterns("*.test.mjs", "ci", "follow-along", "testenv"))
     for f in (HERE / "standin").glob("*.mjs"):
         if f.name != "fake.mjs": shutil.copyfile(f, home / {"patch.mjs": "script/file-picker/patch.mjs", "run.mjs": "script/performance/run.mjs"}.get(f.name, f"script/{f.name}"))
     env = {**clean, "BLOOD_TOOLS": TOOLS, "BLOOD_PROBE": PROBE, "BLOOD_ROOT": str(home), "BLOOD_WORK": str((home / "work").mkdir() or home / "work")}
-    # These two start a copy of version.mjs without what stands in for it. Both are done below: `version` compares whole
-    # runs, also in a folder that takes nothing, where the last file cannot be put in place.
-    skip = {"version": ["--test-skip-pattern", "failed iOS replacement", "--test-skip-pattern", "a server bump writes both"]}
+    # These start a script in a folder of their own, without what stands in for it. All are done below: `version` compares whole
+    # runs, also in a folder that takes nothing, where the last file cannot be put in place, and `package` some with other numbers.
+    skip = {"version": ["--test-skip-pattern", "failed iOS replacement", "--test-skip-pattern", "a server bump writes both"], "package_release": ["--test-skip-pattern", "is behind with the data format"]}
     for name in ("resolve_release", "publish_release", "version", "stage_android_release", "release_signing", "package_release", "generate_release_notes", "file-picker/patch", "performance/run"):
         if ONLY and name not in ONLY and "own" not in ONLY: continue
         done = subprocess.run([NODE, "--test", "--test-reporter=tap", *skip.get(name, []), f"script/{name}.test.mjs"], cwd=home, env=env, capture_output=True, text=True)
@@ -196,7 +196,7 @@ def plan(rng):
         for t in {t["name"] for t in tags} | {source or "x"}:
             if rng.random() < .95: files[key_of(f"repos/o/r/commits/{t}")] = json.dumps({"sha": some(sha, sha, sha, pinned or "c", "b" * 40)})
             files[key_of(f"repos/o/r/releases/tags/{t}")] = json.dumps(release(t))
-        changed = [some("docs/api.md", "apps/web/ios/App.swift", "CHANGELOG.md", ".github/workflows/ci.yml", "apps/macos/x", "Package.swift", "share-broker/a.ts", "com-operalibre-site/b", "verification/c", "README.md", "script/ci/a.py",
+        changed = [some("docs/api.md", "apps/web/ios/App.swift", "CHANGELOG.md", ".github/workflows/ci.yml", "apps/macos/x", "Package.swift", "share-broker/a.ts", "share-broker-blood/a", "script-blood/b", "apps/web-blood/c", "apps/x-blood/d", "apps/-blood/e", "apps/web2-blood/f", "apps/web-blood", "com-operalibre-site/b", "verification/c", "README.md", "script/ci/a.py",
                         *(["apps/server/src/main.rs", ".github/workflows/release.yml", "docsy/x", "apps/web/iosx/a", "Package.swift.bak", "x/README.md", "script/ci/a.mjs", "script/ci/b/a.py", "script/ci/.py", "script/a.py", ".github/workflows/build-release.yml.old", ""] if rng.random() < .3 else [])) for _ in range(some(0, 1, 2, 5, 299, 300))]
         comparison = {"status": some("ahead", "ahead", "ahead", "identical", "diverged"), "files": [{"filename": c, **({"previous_filename": some("docs/x", "apps/server/x")} if rng.random() < .02 else {})} for c in changed]}
         if rng.random() < .05: comparison.pop("files")
@@ -450,6 +450,9 @@ def package(rng):
         here = work / "p"; shutil.rmtree(here, ignore_errors=True)
         for t in ("a", "b"):
             shutil.copytree(root / "release", here / t / "release"); shutil.copyfile(ROOT / "LICENSE.md", here / t / "LICENSE.md"); put(here / t / "apps/server/Cargo.toml")
+        # What the Blood server says of its data, which is right most of the time.
+        said = "".join(rng.choice([f"pub const {n}: i64 = {v}\n"] * 12 + [f"const {n}: u32 = {v + 1}\n", f"const {n}: = {v}\n", f"const {n}: i64 = \nconst {n}: i64 = {v}9", ""]) for n, v in (("SCHEMA_VERSION", 5), ("STORAGE_VERSION", 1)))
+        for t in ("a", "b"): put(here / t / "apps/server-blood/server/schema.blood", said)
         mark = rng.choice([b"", b"", b"operalibre-blood-server/1.2.3;", b"operalibre-blood-server/1.2.2;", b"operalibre-blood-server/", b"operalibre-blood-server/;operalibre-blood-server/1.2.3;", b"operalibre-blood-server/1.2\0.3;", b"operalibre-blood-server/" + b"9" * 80 + b";",
                            b"operalibre-blood-server/" + b"9" * 81 + b";", b"operalibre-blood-server/\xe9;", b"operalibre-blood-server/1.2.3"])
         binary = put(here / "in/server", os.urandom(rng.choice([0, 100, 70000])) + mark + os.urandom(rng.choice([0, 100])), rng.choice([0o755, 0o644, 0o600, 0o555])); launcher = put(here / "in/launcher", "launcher", 0o700)

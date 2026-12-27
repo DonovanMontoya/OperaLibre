@@ -367,57 +367,11 @@ pub fn models_exist(root: str) -> Vec<str> needs { std.sys.Fs } {
 }
 pub fn is_file(p: str) -> bool needs { std.sys.Fs } { let r: Option<std.sys.Stat> = try std.sys.Fs.stat(std.sys.Fs.resolve(p) ?? p); if r is .Some(s) { s.kind == std.sys.FileKind.File } else { false } }
 
-@derive(std.Json, Copy)
-priv struct Promised { @std.Json(rename: "databaseSchema") schema: u64, @std.Json(rename: "storageVersion") storage: u64 }
-
-/// What the two servers promise each other, so that an owner can change from one to the other and back.
-pub fn one_contract(root: str) -> Vec<str> needs { std.sys.Fs } {
-    let folder = "apps/server-blood/server"
-    let .Some(version) = file_in(root, "$folder/version.blood") else { return [] }
-    let out: Vec<str> = []
-    let said: Vec<str> = []
-    let i: u64 = 0
-    while i < version.len() {
-        let own = quoted(version, i, "VERSION: str = \"", "\"", "\"")
-        let mark = if own is .None { quoted(version, i, "operalibre-blood-server/", ";\"", ";") } else { own }
-        if mark is .Some((v, end)) { said.push(v.clone()); i = end } else { i += 1 }
-    }
-    let count = said.len()
-    let manifest: Option<Toml> = try read_toml(file_in(root, "apps/server/Cargo.toml") ?? "")
-    said.push(if manifest is .Some(t) { t.text(["package", "version"]) ?? "" } else { "" })
-    let named: Vec<str> = []
-    for v in said { if !named.contains(v) { named.push(v.clone()) } }
-    named.sort()
-    if count != 2 || named.len() != 1 { out.push("$folder/version.blood: its versions and apps/server/Cargo.toml differ: [${std.text.join([in_quotes(n) for n in named], ", ")}]") }
-    let schema = file_in(root, "$folder/schema.blood") ?? ""
-    let promised: Option<Promised> = try std.json.decode<Promised>(file_in(root, "release/data-compatibility.json") ?? "")
-    let .Some(p) = promised else { out.push("release/data-compatibility.json: cannot be read"); return out }
-    for (name, wanted) in [("SCHEMA_VERSION", p.schema), ("STORAGE_VERSION", p.storage)] {
-        if constant_in(schema, name) != Option<u64>.Some(wanted) { out.push("$folder/schema.blood: $name must be $wanted, as release/data-compatibility.json says") }
-    }
-    out
-}
-priv fn in_quotes(s: str) -> str { let mark = if s.contains("'") && !s.contains("\"") { "\"" } else { "'" }; "$mark${s.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")}$mark" }
-priv fn constant_in(s: str, name: str) -> Option<u64> {
-    let i: u64 = 0
-    while find(s, "const $name: ", i) is .Some(j) {
-        i = j + 1
-        let k = j + name.len() + 8
-        while k < s.len() && is_word(s.byte(k)) { k += 1 }
-        if !at(s, k, " = ") { continue }
-        let to = k + 3
-        while to < s.len() && is_digit(s.byte(to)) { to += 1 }
-        let n: Option<u64> = try std.num.parse_u64(s[k + 3..to])
-        if n is .Some(_) { return n }
-    }
-    .None
-}
-
 pub fn all_rules(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
     let tracked = tracked_files(root)?
     let all: Vec<Vec<str>> = [
         pinned_actions(root), never_tracked(tracked), names_apart(tracked), sources_within_crates(root, tracked), no_bare_allow(root, tracked), known_settings(root), plain_revision(root),
-        same_speeds(root), files_only_media(root), no_sleeping_tests(root), no_import_cycles(root), documented_routes(root), models_exist(root), one_contract(root),
+        same_speeds(root), files_only_media(root), no_sleeping_tests(root), no_import_cycles(root), documented_routes(root), models_exist(root),
     ]
     let out: Vec<str> = []
     for some in all { for one in some { out.push(one.clone()) } }
