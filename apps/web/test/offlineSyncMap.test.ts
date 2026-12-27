@@ -85,6 +85,11 @@ test("native sync-map persistence", async (t) => {
     assert.deepEqual(JSON.parse(Buffer.from(writes[0].data, "base64").toString("utf8")), map);
   });
 
+  await t.test("a map opened without its words never replaces the complete copy", async () => {
+    await saveOfflineSyncMap(book, { ...map, wordsOmitted: true });
+    assert.deepEqual(writes, []);
+  });
+
   for (const boundary of ["stat", "mkdir"] as const) {
     for (const change of ["cancel", "server"] as const) {
       await t.test(`${change} during ${boundary} prevents a stale write`, async () => {

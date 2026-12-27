@@ -1,4 +1,5 @@
 import type { EpubBook, EpubContents as Contents, EpubSection as Section } from "./epub/index.ts";
+import { pause, RETRY_WAITS_MS } from "./chapterRetry.ts";
 import { normalizeReadalongText, normalizeSyncNeedle, parseReadalongLabel, readalongMatchScore, LABEL_MATCH_THRESHOLD } from "./readalong.ts";
 import type { Chapter, SyncFragment } from "./types";
 
@@ -164,8 +165,6 @@ function overlayGap(gaps: IllustrationGap[], named: IllustrationGap) {
   ];
 }
 
-/** When to look again for chapters that could not be read, about a minute in all. */
-const RETRY_WAITS_MS = [1000, 2000, 4000, 8000, 16_000, 30_000];
 /** Characters of illustrated chapters kept per open book, so a huge one cannot fill a phone's memory. */
 const MAX_KEPT_MARKUP = 8 * 1024 * 1024;
 /** Errs towards a match (an entity can expand to an image); the parsed document decides. */
@@ -209,19 +208,6 @@ async function readChapter(book: EpubBook, section: Section, signal?: AbortSigna
     read.chapters.set(section, markup);
   }
   return markup;
-}
-
-function pause(milliseconds: number, signal: AbortSignal) {
-  return new Promise<void>((resolve) => {
-    const finish = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", finish);
-      resolve();
-    };
-    const timer = setTimeout(finish, milliseconds);
-    signal.addEventListener("abort", finish);
-    if (signal.aborted) finish();
-  });
 }
 
 /**
