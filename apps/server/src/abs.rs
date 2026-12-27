@@ -920,6 +920,18 @@ pub(crate) async fn abs_author(
     .map_err(|_| ApiError::internal("Catalogue generation was interrupted."))?
 }
 
+fn abs_read_book<'a>(library: &'a LibraryState, item_id: &str) -> Result<&'a Book, ApiError> {
+    // Avoid hashing the ID for short shelves and the first book.
+    match library.books.as_slice() {
+        books if books.len() <= 32 => books.iter().find(|book| book.id == item_id),
+        [book, ..] if book.id == item_id => Some(book),
+        books => library
+            .book_index(item_id)
+            .and_then(|index| books.get(index)),
+    }
+    .ok_or_else(|| ApiError::not_found("Library item not found."))
+}
+
 pub(crate) async fn abs_library_item(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthUser>,
@@ -929,12 +941,7 @@ pub(crate) async fn abs_library_item(
     require_book_access(&auth, &item_id)?;
     let book = {
         let library = state.library.read().await;
-        library
-            .books
-            .iter()
-            .find(|book| book.id == item_id)
-            .cloned()
-            .ok_or(ApiError::not_found("Library item not found."))?
+        abs_read_book(&library, &item_id).cloned()?
     };
     let reader = ReaderProgress::load(&state, &auth, &[&book]).await?;
     Ok(Json(library_item(
@@ -954,11 +961,7 @@ pub(crate) async fn abs_play(
     require_book_access(&auth, &item_id)?;
     let saved = state.progress.get(&auth.id, &item_id).await?;
     let library = state.library.read().await;
-    let book = library
-        .books
-        .iter()
-        .find(|book| book.id == item_id)
-        .ok_or(ApiError::not_found("Library item not found."))?;
+    let book = abs_read_book(&library, &item_id)?;
 
     let current_time = saved
         .as_ref()
@@ -1153,11 +1156,7 @@ pub(crate) async fn abs_get_progress(
     require_book_access(&auth, &item_id)?;
     let saved = state.progress.get(&auth.id, &item_id).await?;
     let library = state.library.read().await;
-    let book = library
-        .books
-        .iter()
-        .find(|book| book.id == item_id)
-        .ok_or(ApiError::not_found("Library item not found."))?;
+    let book = abs_read_book(&library, &item_id)?;
     let progress = saved.ok_or(ApiError::not_found("Media progress not found."))?;
     Ok(Json(serde_json::to_value(media_progress(book, &progress))?))
 }

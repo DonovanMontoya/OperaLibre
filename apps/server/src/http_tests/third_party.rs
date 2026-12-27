@@ -306,6 +306,7 @@ async fn a_position_synced_by_an_audiobookshelf_client_is_the_same_position() {
         .get(&format!("/abs/api/me/progress/{book}"), &token)
         .await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.text());
+    assert_eq!(missing.json()["message"], "Media progress not found.");
 
     let patched = server
         .send(
@@ -801,7 +802,7 @@ async fn restoring_a_backup_replaces_progress_accounts_and_reading_history() {
 
 #[tokio::test]
 async fn the_compatibility_layer_honours_book_access() {
-    let server = TestServer::start(3).await;
+    let server = TestServer::start(40).await;
     let owner = server.setup_owner().await;
     let reader = server.add_reader(&owner, "abs-reader").await;
     let reader_id = server.get("/api/auth/me", &reader).await.json()["id"]
@@ -811,8 +812,8 @@ async fn the_compatibility_layer_honours_book_access() {
 
     let books = server.get("/api/books", &owner).await.json();
     let books = books.as_array().unwrap();
-    let allowed = books[0]["id"].as_str().unwrap().to_string();
-    let denied = books[1]["id"].as_str().unwrap().to_string();
+    let allowed = books.last().unwrap()["id"].as_str().unwrap();
+    let denied = books[1]["id"].as_str().unwrap();
     let grant = server
         .send_json(
             "PUT",
@@ -839,16 +840,25 @@ async fn the_compatibility_layer_honours_book_access() {
         .json();
     assert_eq!(items["total"], 1);
 
-    for uri in [
-        format!("/abs/api/items/{denied}"),
-        format!("/abs/api/me/progress/{denied}"),
+    let detail = server
+        .get(&format!("/abs/api/items/{allowed}"), &reader)
+        .await;
+    assert_eq!(detail.status, StatusCode::OK);
+    assert_eq!(detail.json()["id"], allowed);
+
+    for (token, id, message) in [
+        (&reader, denied, "Book not found"),
+        (&owner, "missing", "Library item not found."),
     ] {
-        let response = server.get(&uri, &reader).await;
-        assert!(
-            response.status == StatusCode::FORBIDDEN || response.status == StatusCode::NOT_FOUND,
-            "{uri} leaked to a reader without access: {}",
-            response.status
-        );
+        for uri in [
+            format!("/abs/api/items/{id}"),
+            format!("/abs/api/items/{id}/play"),
+            format!("/abs/api/me/progress/{id}"),
+        ] {
+            let response = server.get(&uri, token).await;
+            assert_eq!(response.status, StatusCode::NOT_FOUND, "{uri}");
+            assert_eq!(response.json()["message"], message, "{uri}");
+        }
     }
 }
 
