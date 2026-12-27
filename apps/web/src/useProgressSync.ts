@@ -132,7 +132,7 @@ export function useProgressSync({
   showMediaClock: () => boolean;
   wantsAutoplayRef: RefObject<boolean>;
 }) {
-  const journaledSeekGenerationRef = useRef(new Map<string, number>());
+  const journaledSeekRef = useRef(new Map<string, { generation: number; editId: string }>());
   // What the last save this hook sent for each book told the server besides
   // the position, once the server acknowledged it.
   const acknowledgedPlaybackRef = useRef(new Map<string, { isPaused: boolean; speed: number | undefined }>());
@@ -237,7 +237,7 @@ export function useProgressSync({
         : Math.max(0, position);
     const newIntentionalSeek = (intentionalSeekGenerationRef.current.get(playbackBook.id) ?? 0)
       > Math.max(acknowledgedSeekGenerationRef.current.get(playbackBook.id) ?? 0,
-        journaledSeekGenerationRef.current.get(playbackBook.id) ?? 0);
+        journaledSeekRef.current.get(playbackBook.id)?.generation ?? 0);
     const journal = previousCheckpoint(playbackBook.id);
     const seekIntent = readProgressSeekIntent(progressSeekStorage(), getServerStorageKey(), currentUser.id, playbackBook.id);
     const baseline = playbackBaselineRef.current;
@@ -283,7 +283,10 @@ export function useProgressSync({
     playbackBaselineRef.current = localProgress;
     if (!reconciling) progressMutationVersion.current += 1;
     if (newIntentionalSeek) {
-      journaledSeekGenerationRef.current.set(playbackBook.id, intentionalSeekGenerationRef.current.get(playbackBook.id)!);
+      journaledSeekRef.current.set(playbackBook.id, {
+        generation: intentionalSeekGenerationRef.current.get(playbackBook.id)!,
+        editId: localProgress.unansweredSeek!.editId
+      });
       overruledSaveRef.current.delete(playbackBook.id);
     }
     writeCheckpoint(localProgress);
@@ -438,13 +441,16 @@ export function useProgressSync({
 
   function updatePlaybackBaseline(attempted: Progress, saved: Progress) {
     const baseline = playbackBaselineRef.current;
-    if (baseline?.bookId !== attempted.bookId || baseline.syncStatus !== "pending") return;
-    if (progressAfterSave(baseline, attempted, saved) === saved) {
-      // Restore can answer a seek outside the queue. A newer gesture that
-      // has yet to produce a checkpoint still needs its own response.
-      if (attempted.unansweredSeek) {
-        acknowledgeSeekGeneration(attempted.bookId, journaledSeekGenerationRef.current.get(attempted.bookId) ?? 0);
-      }
+    const pending = baseline?.bookId === attempted.bookId && baseline.syncStatus === "pending";
+    const answered = pending && progressAfterSave(baseline, attempted, saved) === saved;
+    // A retry can answer a seek after the player closes. Restore can also
+    // answer a CarPlay seek that replaced it. Leave newer gestures pending.
+    const seek = journaledSeekRef.current.get(attempted.bookId);
+    if (seek && attempted.unansweredSeek && (answered || seek.editId === attempted.unansweredSeek.editId)) {
+      acknowledgeSeekGeneration(attempted.bookId, seek.generation);
+    }
+    if (!pending) return;
+    if (answered) {
       // A refusal acknowledges the other position without moving this player,
       // and settles its seek, which must not mark the saves that follow.
       playbackBaselineRef.current = saved.accepted === false
