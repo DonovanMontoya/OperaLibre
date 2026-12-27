@@ -40,14 +40,20 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      # The Python contracts read Rust sources. The add-on and browser tests use fixtures.
       - run: python3 -m unittest discover -s script/follow-along -p 'test_*.py'
       - run: npm ci
+        if: needs.changes.outputs.server_rust_only_pr != 'true'
       - run: ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm ci --prefix addons/readalong-sync
+        if: needs.changes.outputs.server_rust_only_pr != 'true'
       - run: npm test --prefix addons/readalong-sync
+        if: needs.changes.outputs.server_rust_only_pr != 'true'
       - run: npx playwright install --with-deps --only-shell chromium webkit
+        if: needs.changes.outputs.server_rust_only_pr != 'true'
       - run: npm run test:follow -w @operalibre/web
+        if: needs.changes.outputs.server_rust_only_pr != 'true'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always()
+        if: always() && needs.changes.outputs.server_rust_only_pr != 'true'
         with:
           name: follow-along-browser
           path: output/follow-along
