@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { ChapterNotesSchedulePanel } from '../src/ChapterNotesExperiment';
 import { ChapterNotesPanel } from '../src/ChapterNotesPanel';
 import { library } from './performance/fixtures';
 
@@ -14,4 +15,6 @@ function Fixture() {
   </>;
 }
 
-createRoot(document.getElementById('root')!).render(<Fixture />);
+createRoot(document.getElementById('root')!).render(
+  location.search === '?schedule' ? <ChapterNotesSchedulePanel hasModel /> : <Fixture />
+);
