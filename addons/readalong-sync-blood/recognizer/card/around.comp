@@ -1,0 +1,21 @@
+// Every channel of every row looks at the same channel of the rows around it. The rows come twice as wide: the second half says how much
+// of the first passes. One group for 64 fours of a row.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer A { uvec2 xs[]; };
+layout(std430, binding = 1) readonly buffer B { vec4 taps[]; };
+layout(std430, binding = 3) writeonly buffer D { uvec2 answer[]; };
+layout(push_constant) uniform Say { uint rows, width, span; };
+
+void main() {
+    uint fours = width / 4u, c = gl_GlobalInvocationID.x, row = gl_WorkGroupID.y;
+    if (c >= fours) return;
+    // Behind the taps lie the offsets.
+    vec4 sum = taps[span * fours + c];
+    for (uint i = 0u; i < span; i++) {
+        uint r = row + i;
+        if (r < span / 2u || r - span / 2u >= rows) continue;
+        uint at = (r - span / 2u) * fours * 2u + c;
+        sum += taps[i * fours + c] * opened(xs[at]) / (1.0 + exp(-opened(xs[at + fours])));
+    }
+    answer[row * fours + c] = closed(smoothed(sum));
+}
