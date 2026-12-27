@@ -36,7 +36,8 @@ async function both(path, body, { owner, method = "POST", origin = "https://loca
   for (const [i, w] of two.entries()) {
     const said = typeof body === "function" ? body(i) : body;
     const r = await fetch(`${w.at}/${path}`, { method, headers: { origin, ...(owner ? { authorization: "Bearer owner" } : {}) }, body: method === "POST" ? typeof said === "string" ? said : JSON.stringify(said ?? {}) : undefined });
-    const headers = [...r.headers].filter(([name]) => name !== "date" && name !== "content-length" && name !== "transfer-encoding"), text = await r.text();
+    // Whether the connection is closed after a body that was too long depends on how much of it had arrived.
+    const headers = [...r.headers].filter(([name]) => !["date", "content-length", "transfer-encoding", "connection"].includes(name)), text = await r.text();
     answers.push({ status: r.status, headers, text });
   }
   count++;

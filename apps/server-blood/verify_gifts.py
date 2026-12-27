@@ -154,8 +154,9 @@ def said(x, words=True):
     return (404 if c == 405 else c, None if c in (404, 405) and not words or c in (405, 422) or (c == 400 and (not isinstance(b, dict) or "does not fit this route" in str(b))) or not b else {k: v for k, v in b.items() if k != "checkedAt"} if isinstance(b, dict) else b)
 def drawn(v):
     """Each server encodes a cover's PNG in its own way, so its size and tag differ. Ids of chapters that start on a whole second
-    differ too ("0" and "0.0" are hashed); no gift holds them, so that is not tested here."""
-    if isinstance(v, dict): return {k: "a chapter" if k == "id" and "trackIndex" in v else "a cover" if (k == "sizeBytes" and v.get("kind") == "cover" and x) or (k == "coverArtUrl" and x) else drawn(x) for k, x in v.items()}
+    differ too ("0" and "0.0" are hashed); no gift holds them, so that is not tested here. How loud a book is gets measured beside all
+    this, by one server sooner than by the other."""
+    if isinstance(v, dict): return {k: "a chapter" if k == "id" and "trackIndex" in v else "a cover" if (k == "sizeBytes" and v.get("kind") == "cover" and x) or (k == "coverArtUrl" and x) else drawn(x) for k, x in v.items() if k not in ("volumeGain", "volumeGainSource", "audioAnalysis")}
     return type(v)(drawn(x) for x in v) if isinstance(v, (list, tuple)) else v
 def apart(a, b, at="answer"):
     if isinstance(a, dict) and isinstance(b, dict): return [x for k in {**a, **b} for x in apart(a.get(k), b.get(k), f"{at}.{k}")]
