@@ -11,6 +11,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -35,8 +36,9 @@ import { type BookVolumeState, createKeyedQueue, withAutoVolume } from "./autoVo
 import { PlaybackGainChain, streamCanBeBoosted, webAudioBoostSupported } from "./playbackGain";
 import { STREAM_LOAD_FAILED, streamFailureMessage } from "./streamFailure";
 import {
-  browserPlaysFragmentedStreams, fragmentedStreamPath, lostListeningPlace, placeAskedFor, trackSuitsFragmentedStream, trustedMediaClock
+  browserPlaysFragmentedStreams, fragmentedStreamPath, isFragmentedStream, lostListeningPlace, placeAskedFor, trackSuitsFragmentedStream, trustedMediaClock
 } from "./fragmentedStream";
+import { useQuickStartAllowed } from "./quickStart";
 import { displayBookDescription, enrichBooksFromLibation } from "./bookMetadata";
 import { buildChapterSegments, chapterAtBookPosition } from "./chapters";
 import {
@@ -48,7 +50,8 @@ import {
   isLocalMode,
   mediaUrl,
   setBookAutoVolume,
-  setBookVolume
+  setBookVolume,
+  getAuthStatus
 } from "./api";
 import { readingQueueKey } from "./readingQueue";
 import { useReadingQueue } from "./useReadingQueue";
@@ -411,6 +414,7 @@ export function MainApp({
   // Tracks whose fragmented stream failed play the stored file from then on.
   const [plainStreamTrackIds, setPlainStreamTrackIds] = useState<ReadonlySet<string>>(new Set());
   const fragmentedStreamChoices = useRef(new Map<string, boolean>());
+  const quickStartAllowed = useQuickStartAllowed();
   /** The failed source an element still reports events for until the stored file replaces it. */
   const abandonedSourceRef = useRef<string | null>(null);
   const preparingAudio = useRef<HTMLAudioElement | null>(null);
@@ -951,7 +955,7 @@ export function MainApp({
     const decided = fragmentedStreamChoices.current.get(track.id);
     if (decided !== undefined) return decided;
     const boosted = !!book && (bookGains[book.id] ?? BOOK_GAIN_DEFAULT) > BOOK_GAIN_DEFAULT;
-    const suits = !boosted && trackSuitsFragmentedStream(track) && browserPlaysFragmentedStreams();
+    const suits = quickStartAllowed && !boosted && trackSuitsFragmentedStream(track) && browserPlaysFragmentedStreams();
     fragmentedStreamChoices.current.set(track.id, suits);
     return suits;
   };
@@ -1290,6 +1294,21 @@ export function MainApp({
     placeAskedFor(audio, audio.currentTime);
     return false;
   }
+  // Off reaches a book that is loaded but not playing at once, and a playing
+  // one when it next pauses, so nothing is interrupted.
+  const leaveQuickStart = useEffectEvent(() => {
+    const audio = audioRef.current;
+    if (audio && isFragmentedStream(audio.src)) fallBackToPlainStream(audio, !audio.paused);
+  });
+  useEffect(() => {
+    if (!quickStartAllowed && !isPlaying) leaveQuickStart();
+  }, [quickStartAllowed, isPlaying]);
+  // The choice holds while its track is loaded; the next start asks again.
+  const preparingTrackKey = preparingTrack?.id;
+  useEffect(() => {
+    const choices = fragmentedStreamChoices.current;
+    for (const id of choices.keys()) if (id !== currentTrackKey && id !== preparingTrackKey) choices.delete(id);
+  }, [currentTrackKey, preparingTrackKey]);
   // Wrapped's soundtrack pauses the audiobook rather than playing over it.
   const pauseBookForOverlayRef = useRef(() => {});
   pauseBookForOverlayRef.current = () => {
@@ -2263,7 +2282,11 @@ export function MainApp({
         onLoadedMetadata={(event) => { if (!recoverLostPlace(event.currentTarget)) onLoadedMetadata(); }}
         onError={() => {
           const broken = audioRef.current;
-          if (broken && fallBackToPlainStream(broken, !broken.paused)) return;
+          if (broken && fallBackToPlainStream(broken, !broken.paused)) {
+            // The owner may have turned quick start off since this page asked.
+            void getAuthStatus().catch(() => undefined);
+            return;
+          }
           const code = audioRef.current?.error?.code;
           const rejected = code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED;
           const message = code === MediaError.MEDIA_ERR_DECODE

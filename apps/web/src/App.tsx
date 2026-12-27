@@ -297,6 +297,8 @@ function AuthenticatedApp() {
           setAuthState({ phase: "ready", user: response.user });
           // Typing a password here is the user vouching for this address.
           void pinActiveServerId(true).catch(() => undefined);
+          // A sign-in answers without the server's switches; the player reads one.
+          if (!Capacitor.isNativePlatform()) void getAuthStatus().catch(() => undefined);
         }}
         onChangeServer={async () => {
           await clearCarLibrary();

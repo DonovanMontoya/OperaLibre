@@ -8,7 +8,7 @@ import { test, expect, type AppServer } from './server';
 const PART_MINUTES = 121;
 
 /** A two-hour AAC part followed by a short WAV one, never opened unless it resumes somewhere. */
-async function openLongBook(page: Page, server: AppServer, resumeAt: number | null, volumeGain = 1) {
+async function openLongBook(page: Page, server: AppServer, resumeAt: number | null, { volumeGain = 1, quickStart = true } = {}) {
   await recordPlaces(page);
   await server.stop();
   const library = join(server.directory, 'library');
@@ -33,15 +33,21 @@ async function openLongBook(page: Page, server: AppServer, resumeAt: number | nu
     });
   }
   if (volumeGain !== 1) await server.json(`/api/books/${book.id}/volume`, 'PUT', { volumeGain });
+  if (quickStart) await switchQuickStart(server, true);
   await page.goto(server.url);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
   await page.getByLabel('Username', { exact: true }).fill('owner');
   await page.getByLabel('Password', { exact: true }).fill('fixture-password-123');
+  // Signing in is followed by the read that carries the owner's switch.
+  const switches = page.waitForResponse(/\/api\/auth\/status/);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await switches;
   await page.locator('.book-row').filter({ hasText: 'Long Book' }).click();
   return book;
 }
 
+const switchQuickStart = (server: AppServer, enabled: boolean) =>
+  server.json('/api/experimental-features/quick-start/enabled', 'PUT', { enabled });
 const partSeconds = (book: { tracks: Array<{ durationSeconds?: number | null }> }) => book.tracks[0].durationSeconds!;
 const start = (page: Page) => page.getByRole('button', { name: /^Play( Long Book)?$/ }).first().click();
 const position = (page: Page) => page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.currentTime);
@@ -337,7 +343,7 @@ test('Play starts the track over while a slow move to its very end is still on i
 test('a book with raised volume only ever plays the stored file', async ({ page, server }) => {
   const streams: string[] = [];
   page.on('request', request => { if (request.url().includes('/stream')) streams.push(request.url()); });
-  const book = await openLongBook(page, server, 600, 2);
+  const book = await openLongBook(page, server, 600, { volumeGain: 2 });
   await start(page);
   await expect.poll(() => position(page)).toBeGreaterThan(601);
   expect(streams.filter(url => url.includes(book.tracks[0].id)).some(isFragmented)).toBe(false);
@@ -384,6 +390,110 @@ test('a server restart during a pause keeps the place for the next Play', async 
   await pause(page);
   await expect.poll(async () => (await server.progress(book.id))?.positionSeconds).toBeGreaterThan(2000);
   await expectPlacesWithin(page, 2000, 2015);
+});
+
+/** Every stream the page asks for, in order. */
+function watchStreams(page: Page) {
+  const streams: string[] = [];
+  page.on('request', request => { if (new URL(request.url()).pathname.endsWith('/stream')) streams.push(request.url()); });
+  return streams;
+}
+
+test('quick start is off by default, and then nothing ever asks for the fragmented stream', async ({ page, server }) => {
+  const streams = watchStreams(page);
+  const book = await openLongBook(page, server, 600, { quickStart: false });
+  expect(await server.json('/api/experimental-features/quick-start')).toEqual({ enabled: false });
+  await start(page);
+  await expect.poll(() => position(page)).toBeGreaterThan(601);
+  await seekTo(page, 2000);
+  await expect.poll(() => position(page)).toBeGreaterThan(2000.5);
+  await pause(page);
+  await start(page);
+  await expect.poll(() => position(page)).toBeGreaterThan(2001);
+  await page.getByRole('button', { name: 'Restart chapter', exact: true }).first().click();
+  await expect.poll(async () => await position(page) > 0.5 && await position(page) < 15).toBe(true);
+  await page.locator('audio').evaluate((audio: HTMLAudioElement) => { audio.currentTime = audio.duration - 1; });
+  await expect.poll(() => source(page), { timeout: 15_000 }).toContain(book.tracks[1].id);
+  // Another book asked for while this one plays, then this one again after a reload.
+  await page.locator('.book-row').filter({ hasText: 'First Book' }).click();
+  await page.getByRole('button', { name: /First Book$/ }).and(page.getByRole('button', { name: /^(Play|Begin|Start)/ })).first().click();
+  await expect.poll(() => source(page)).not.toContain(book.id);
+  await server.json(`/api/books/${book.id}/progress`, 'PUT', {
+    trackId: book.tracks[0].id, positionSeconds: 900, bookPositionSeconds: 900,
+    durationSeconds: partSeconds(book), intentionalSeek: true
+  });
+  await page.reload();
+  await page.locator('.book-row').filter({ hasText: 'Long Book' }).click();
+  await start(page);
+  await expect.poll(async () => (await source(page)).includes(book.tracks[0].id) && await position(page) > 900.5).toBe(true);
+  expect(streams.filter(url => url.includes(book.tracks[0].id)).length).toBeGreaterThan(3);
+  expect(streams.filter(url => url.includes('fragmented'))).toEqual([]);
+});
+
+/** Administration, opened over the player as an owner would. */
+async function openQuickStart(page: Page) {
+  await page.getByRole('button', { name: 'Account menu', exact: true }).first().click();
+  await page.getByRole('menuitem', { name: /^Administration/ }).click();
+  await page.getByRole('navigation', { name: 'Admin sections' }).getByRole('button', { name: /Experiments/ }).click();
+  await page.getByRole('button', { name: /^Quick start for long books/ }).filter({ visible: true }).click();
+  return page.getByRole('switch', { name: 'Quick start for long books', exact: true });
+}
+
+for (const state of ['playing', 'paused'] as const) {
+  test(`turning quick start off while ${state} keeps the place and holds from the next start`, async ({ page, server }) => {
+    const streams = watchStreams(page);
+    const book = await openLongBook(page, server, 600);
+    await start(page);
+    await expect.poll(() => position(page)).toBeGreaterThan(601);
+    expect(isFragmented(await source(page))).toBe(true);
+    if (state === 'paused') await pause(page);
+    const before = await position(page);
+    await forgetPlaces(page);
+    const toggle = await openQuickStart(page);
+    await expect(toggle).toBeChecked();
+    streams.length = 0;
+    await toggle.click();
+    await expect(toggle).not.toBeChecked();
+    if (state === 'playing') {
+      // Not interrupted: the same source plays on.
+      const at = await position(page);
+      await expect.poll(() => position(page)).toBeGreaterThan(at + 1);
+      expect(isFragmented(await source(page))).toBe(true);
+      await page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.pause());
+    }
+    await expect.poll(async () => isFragmented(await source(page))).toBe(false);
+    await expect.poll(() => position(page)).toBeGreaterThanOrEqual(before);
+    expect(await playing(page)).toBe(false);
+    await page.reload();
+    await page.locator('.book-row').filter({ hasText: 'Long Book' }).click();
+    await start(page);
+    await expect.poll(() => position(page)).toBeGreaterThan(before + 0.5);
+    expect(await source(page)).toContain(book.tracks[0].id);
+    expect(streams.filter(isFragmented)).toEqual([]);
+    expect((await places(page)).filter(([where, place]) => where !== 'screen' && place < before - 1)).toEqual([]);
+  });
+}
+
+test('quick start turned off elsewhere reaches a playing page without moving its place', async ({ page, server }) => {
+  const streams = watchStreams(page);
+  const book = await openLongBook(page, server, 600);
+  await start(page);
+  await expect.poll(() => position(page)).toBeGreaterThan(601);
+  await switchQuickStart(server, false);
+  await forgetPlaces(page);
+  await seekTo(page, 2000);
+  await expect.poll(async () => isFragmented(await source(page)), { timeout: 40_000 }).toBe(false);
+  await expect.poll(() => position(page)).toBeGreaterThan(2001);
+  expect(await playing(page)).toBe(true);
+  // Another book and back, without a reload.
+  streams.length = 0;
+  await page.locator('.book-row').filter({ hasText: 'First Book' }).click();
+  await page.getByRole('button', { name: /First Book$/ }).and(page.getByRole('button', { name: /^(Play|Begin|Start)/ })).first().click();
+  await expect.poll(() => source(page)).not.toContain(book.id);
+  await page.locator('.book-row').filter({ hasText: 'Long Book' }).click();
+  await start(page);
+  await expect.poll(async () => (await source(page)).includes(book.tracks[0].id) && await position(page) > 2001).toBe(true);
+  expect(streams.filter(isFragmented)).toEqual([]);
 });
 
 test('losing the server mid-book keeps the place for the next visit', async ({ page, server }) => {

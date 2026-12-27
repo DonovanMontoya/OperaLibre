@@ -106,6 +106,7 @@ mod migrate;
 mod opds;
 mod progress;
 mod provider_response;
+mod quick_start;
 mod readalong_export;
 mod reading;
 mod reading_log;

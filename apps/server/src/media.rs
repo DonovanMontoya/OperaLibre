@@ -631,15 +631,22 @@ pub(crate) async fn stream_track(
             .ok_or(ApiError::not_found("Track path not found"))?
     };
 
+    let fragmented = query
+        .as_deref()
+        .is_some_and(|query| query.split('&').any(|part| part == "fragmented=1"));
+    // Refused rather than answered with the stored bytes: a player partway
+    // through the fragmented view would take them for more of it.
+    if fragmented && !crate::quick_start::enabled(&state).await {
+        return Err(ApiError::not_found(crate::quick_start::EXPERIMENT_OFF));
+    }
+
     serve_file_response(
         &file_path,
         &[&state.library_root],
         headers,
         None,
         match query.as_deref() {
-            Some(query) if query.split('&').any(|part| part == "fragmented=1") => {
-                FileCaching::FragmentedAudio
-            }
+            _ if fragmented => FileCaching::FragmentedAudio,
             Some(query) if query.split('&').any(|part| part == "compact=1") => {
                 FileCaching::CompactAudio
             }

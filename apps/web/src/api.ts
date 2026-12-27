@@ -1,3 +1,4 @@
+import { setQuickStartAllowed } from "./quickStart";
 import type { ListeningEvent } from "./listeningEventsModel";
 import { createPlaybackReporter } from "./playbackReporting";
 import type { ServerBackend, ProgressWrite, ProgressWriteOptions } from "./serverBackend";
@@ -1145,7 +1146,9 @@ export async function getAuthStatus() {
       throw error;
     }
   }
-  return request<AuthStatus>("/api/auth/status", undefined, STARTUP_TIMEOUT_MS);
+  const status = await request<AuthStatus>("/api/auth/status", undefined, STARTUP_TIMEOUT_MS);
+  setQuickStartAllowed(status.quickStart === true);
+  return status;
 }
 
 export async function setupAdmin(username: string, password: string, setupToken?: string) {
@@ -1465,6 +1468,21 @@ export async function setAgentAccessEnabled(enabled: boolean) {
     "/api/experimental-features/agent-access/enabled",
     { method: "PUT", body: JSON.stringify({ enabled }) }
   );
+}
+
+export type QuickStartStatus = { enabled: boolean };
+
+export async function getQuickStartStatus() {
+  return request<QuickStartStatus>("/api/experimental-features/quick-start");
+}
+
+export async function setQuickStartEnabled(enabled: boolean) {
+  const status = await request<QuickStartStatus>(
+    "/api/experimental-features/quick-start/enabled",
+    { method: "PUT", body: JSON.stringify({ enabled }) }
+  );
+  setQuickStartAllowed(status.enabled);
+  return status;
 }
 
 /** Where an AI agent connects: this server's MCP endpoint, as this device reaches it. */

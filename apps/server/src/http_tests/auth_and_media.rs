@@ -462,6 +462,76 @@ async fn fragmented_audio_stream_is_an_ordinary_byte_range_resource() {
     };
     let plain = server.get(&route, &token).await;
     assert_eq!(plain.body, original);
+    // Off by default: no part of the view is served, even to a player that
+    // had it before, and sign-in says nothing about it.
+    let owner = async |method: &str, uri: &str, body: serde_json::Value| {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = server.send(request).await;
+        assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+        serde_json::from_slice::<serde_json::Value>(&response.body).unwrap()
+    };
+    let switch = "/api/experimental-features/quick-start";
+    let reader = server.add_reader(&token, "reader").await;
+    for (method, uri) in [
+        ("GET", switch.to_string()),
+        ("PUT", format!("{switch}/enabled")),
+    ] {
+        let refused = server
+            .send(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header(header::AUTHORIZATION, format!("Bearer {reader}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"enabled":true}"#))
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    }
+    for enabled in [false, true, false, true] {
+        if enabled || server.get(switch, &token).await.text().contains("true") {
+            let saved = owner(
+                "PUT",
+                &format!("{switch}/enabled"),
+                serde_json::json!({ "enabled": enabled }),
+            )
+            .await;
+            assert_eq!(saved, serde_json::json!({ "enabled": enabled }));
+        }
+        let read = owner("GET", switch, serde_json::Value::Null).await;
+        assert_eq!(read["enabled"], enabled);
+        let status = owner("GET", "/api/auth/status", serde_json::Value::Null).await;
+        assert_eq!(
+            status.get("quickStart"),
+            enabled.then_some(&serde_json::Value::Bool(true))
+        );
+        let signed_out = server
+            .send(
+                Request::builder()
+                    .uri("/api/auth/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert!(!signed_out.text().contains("quickStart"));
+        for range in ["bytes=0-", "bytes=400000-400009"] {
+            let expected = if enabled {
+                StatusCode::PARTIAL_CONTENT
+            } else {
+                StatusCode::NOT_FOUND
+            };
+            let part = request("GET", &[(header::RANGE, range.into())]).await;
+            assert_eq!(part.status, expected);
+        }
+        assert_eq!(server.get(&route, &token).await.body, original);
+    }
     assert_eq!(
         server
             .get(&format!("{route}?fragmented=0"), &token)

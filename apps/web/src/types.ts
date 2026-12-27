@@ -652,6 +652,8 @@ export type AuthStatus = {
   user: AuthUser | null;
   /** Absent when connected to a server released before media tokens. */
   mediaToken?: string | null;
+  /** True only while the owner's quick start experiment is on. */
+  quickStart?: boolean;
 };
 
 export type LoginResponse = {

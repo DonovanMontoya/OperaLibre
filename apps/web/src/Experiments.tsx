@@ -5,13 +5,16 @@ import {
   getAgentAccessStatus,
   getBookGiftsStatus,
   getChapterNotesStatus,
+  getQuickStartStatus,
   isGiftBrokerTransportSecure,
   setAgentAccessEnabled,
   setBookGiftsEnabled,
   setChapterNotesEnabled,
+  setQuickStartEnabled,
   type AgentAccessStatus,
   type BookGiftsStatus,
-  type ChapterNotesStatus
+  type ChapterNotesStatus,
+  type QuickStartStatus
 } from "./api";
 import { ChapterNotesProviderForm, ChapterNotesSchedulePanel } from "./ChapterNotesExperiment";
 import { CloudRecognition } from "./CloudRecognition";
@@ -24,7 +27,7 @@ import type { Book, SyncAddonStatus } from "./types";
 
 const GIFT_GUIDE = "https://donovanmontoya.github.io/OperaLibre/book-gifts.html";
 
-type ExperimentId = "follow" | "assistants" | "gifts" | "notes";
+type ExperimentId = "follow" | "assistants" | "gifts" | "notes" | "quickStart";
 type Tone = "on" | "attention" | "off";
 type State = { label: string; tone: Tone };
 type Fact = [label: string, detail: ReactNode];
@@ -33,7 +36,8 @@ const NAMES: Record<ExperimentId, string> = {
   follow: "Follow along",
   assistants: "AI assistants",
   gifts: "Book gifts",
-  notes: "Chapter notes"
+  notes: "Chapter notes",
+  quickStart: "Quick start for long books"
 };
 
 const CHECKING: State = { label: "Checking…", tone: "off" };
@@ -103,6 +107,7 @@ export function Experiments({ isOwner, books, onOpenBook, follow, listSlot }: {
   const assistants = useExperimentSwitch<AgentAccessStatus>(getAgentAccessStatus, setAgentAccessEnabled, "Could not change AI assistants.", true);
   const gifts = useExperimentSwitch<BookGiftsStatus>(getBookGiftsStatus, setBookGiftsEnabled, "Could not change book gifts.", showGifts);
   const notes = useExperimentSwitch<ChapterNotesStatus>(getChapterNotesStatus, setChapterNotesEnabled, "Could not change chapter notes.", showNotes);
+  const quickStart = useExperimentSwitch<QuickStartStatus>(getQuickStartStatus, setQuickStartEnabled, "Could not change quick start.", !demo);
   const [cloudRecognition, setCloudRecognition] = useState(false);
   const [picked, setPicked] = useState<ExperimentId | null>(null);
 
@@ -111,9 +116,10 @@ export function Experiments({ isOwner, books, onOpenBook, follow, listSlot }: {
     follow: !addon ? CHECKING : !addon.installed ? { label: "Not installed", tone: "off" } : onOff(addon.enabled),
     assistants: assistants.status ? onOff(assistants.status.enabled) : assistants.error ? { label: "Unavailable", tone: "off" } : CHECKING,
     gifts: !gifts.status ? CHECKING : gifts.status.enabled && !gifts.status.configured ? { label: "Needs setup", tone: "attention" } : onOff(gifts.status.enabled),
-    notes: notes.status ? onOff(notes.status.enabled) : CHECKING
+    notes: notes.status ? onOff(notes.status.enabled) : CHECKING,
+    quickStart: quickStart.status ? onOff(quickStart.status.enabled) : quickStart.error ? { label: "Unavailable", tone: "off" } : CHECKING
   };
-  const ids: ExperimentId[] = ["follow", "assistants", ...(showGifts ? ["gifts" as const] : []), ...(showNotes ? ["notes" as const] : [])];
+  const ids: ExperimentId[] = ["follow", "assistants", ...(showGifts ? ["gifts" as const] : []), ...(showNotes ? ["notes" as const] : []), ...(demo ? [] : ["quickStart" as const])];
   const shown = picked ?? ids[0];
 
   // Beside the open experiment the list marks which one that is; as a page of its own it marks none.
@@ -253,6 +259,29 @@ export function Experiments({ isOwner, books, onOpenBook, follow, listSlot }: {
               {isOwner ? <ChapterNotesSchedulePanel hasModel={Boolean(notes.status.provider)} /> : null}
             </>
           ) : null}
+        </ExperimentPanel>
+      ) : null}
+
+      {shown === "quickStart" ? (
+        <ExperimentPanel
+          back={back}
+          name={NAMES.quickStart}
+          state={states.quickStart}
+          control={switchFor(quickStart, "quickStart")}
+          isOwner={isOwner}
+          summary="Starts long M4B books sooner in some browsers. Without it, the browser first downloads a list of every piece of audio in the file, which can take half a minute on a slow connection."
+          facts={[
+            ["Which browsers", "Chrome, Edge and other Chromium browsers on a computer. Firefox, Safari, phones and the apps play as before."],
+            ["Which books", "M4B, M4A and MP4 files of two hours or more, unless the book's volume is raised. The sound is the same."],
+            ["It is new", "It has not been tried on many computers yet. If a book stops or jumps, turn this off. Your listeners' places are kept either way."]
+          ]}
+          error={quickStart.error}
+        >
+          <p className="admin-experiment-detail">
+            {quickStart.status?.enabled
+              ? "Other open browser tabs start using it after a reload. Turning it off applies everywhere from the next book. A book that is playing changes over at the same place."
+              : "Every browser plays the stored file, as it always has."}
+          </p>
         </ExperimentPanel>
       ) : null}
     </div>

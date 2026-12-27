@@ -373,6 +373,9 @@ pub(crate) struct AuthStatus {
     pub(crate) setup_local_only: bool,
     pub(crate) user: Option<UserPublic>,
     pub(crate) media_token: Option<String>,
+    /// Sent only to a signed-in client, and only while the owner has it on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) quick_start: bool,
 }
 
 pub(crate) fn migrate_users_permissions(store: &mut UsersStore) -> bool {
@@ -871,6 +874,7 @@ pub(crate) async fn auth_status(
     } else {
         (None, None)
     };
+    let quick_start = user.is_some() && crate::quick_start::enabled(&state).await;
 
     (
         [(CACHE_CONTROL, HeaderValue::from_static("no-store"))],
@@ -882,6 +886,7 @@ pub(crate) async fn auth_status(
                 && !state.deployment_mode.allows_remote_setup(),
             user,
             media_token,
+            quick_start,
         }),
     )
 }

@@ -33,6 +33,12 @@ The setting is a boost, not a re-recording: past the point where a book’s loud
 
 Safari and other WebKit web players currently allow reductions only because routing audio through their boost engine can distort playback. This also applies to downloaded and imported books. Saved boosts remain available in supported players; Safari plays them at Original. To use boost, use the native iOS app or desktop Chrome or Firefox with a frontend served by OperaLibre.
 
+### Start long books sooner in a browser
+
+A long M4B can take a while to start in a browser, because the browser first downloads a list of every piece of audio in the file. **Quick start for long books** lets it begin with a small part of that list. It is new and off by default. An owner can turn it on under **Administration → Experiments**.
+
+It applies to M4B, M4A and MP4 files of two hours or more, in Chrome, Edge and other Chromium browsers on a computer. Books with raised volume, other browsers, phones and the apps play as before. If a book stops or jumps, turn it off. Playback continues from the ordinary file at the same place.
+
 ### Keep the player in its own window
 
 In a desktop browser, the pop-out button in the player's top right corner (or the window button in the mini player) moves the controls for the book that is playing into a small window of their own, so you can pause, skip, scrub, and change speed while you work in other windows. Resize it to suit: tall shows the cover above the controls, wide puts them side by side, and short leaves a single strip. Space plays and pauses, and the left and right arrow keys skip back 15 and forward 30 seconds. In Chrome and Edge the window stays above your other windows; other browsers, and addresses that use plain `http://` instead of HTTPS or `localhost`, open an ordinary popup, which your browser may ask you to allow. Playback stays in the original tab, so closing that tab closes the window too. **Back to tab**, or the same button again, closes it.

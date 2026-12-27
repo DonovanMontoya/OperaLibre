@@ -256,6 +256,14 @@ pub(crate) fn build_router(
             "/api/experimental-features/agent-access/enabled",
             put(set_agent_access_enabled),
         )
+        .route(
+            "/api/experimental-features/quick-start",
+            get(crate::quick_start::quick_start_experiment),
+        )
+        .route(
+            "/api/experimental-features/quick-start/enabled",
+            put(crate::quick_start::set_quick_start_enabled),
+        )
         .route("/api/users", get(list_users).post(create_user))
         .route("/api/users/{user_id}", delete(delete_user))
         .route("/api/users/{user_id}/password", post(change_password))
