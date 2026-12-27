@@ -1,7 +1,7 @@
 import { readingStatus, readingStatusLabel } from "./bookProgress";
 import { SHELF_VIEW_MODE_OPTIONS, type ShelfViewMode } from "./shelfView";
 import { tagForShelfSort } from "./shelfFilters";
-import type { Book } from "./types";
+import type { BookInfo, BookProgress } from "./types";
 import { readStoredValue } from "./appStorage";
 
 export type SortMode = "title" | "author" | "series" | "tag" | "genre" | "progress" | "duration" | "account" | "added";
@@ -89,7 +89,7 @@ export function readStoredSortMode(source: LibrarySource): SortMode {
 export { compareShelfLabels, shelfLetterIndex, titleInitial } from "./shelfLabels";
 export const SHELF_TEXT_COLLATOR = new Intl.Collator();
 
-export function bookSortGroupLabel(book: Book, sortMode: SortMode, selectedTags: string[]) {
+export function bookSortGroupLabel(book: BookInfo & { progress: Pick<BookProgress, "status"> | null }, sortMode: SortMode, selectedTags: string[]) {
   if (sortMode === "series") return book.metadata.series?.trim() || "Standalone";
   if (sortMode === "tag") return tagForShelfSort(book, selectedTags)?.name.trim() || "Untagged";
   if (sortMode === "genre") return book.genres[0]?.trim() || "Uncategorized";
