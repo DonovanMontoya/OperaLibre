@@ -32,9 +32,15 @@ test('a queued book starts its own audio without marking another book started', 
   await expect(page.getByRole('heading', { name: 'Second Book', exact: true })).toBeVisible();
   expect(await server.progress(second.id)).toBeNull();
   await page.getByRole('button', { name: 'Open library', exact: true }).click();
+  await page.locator('.book-row').filter({ hasText: 'First Book' }).click();
+  await expect(page.getByRole('heading', { name: 'First Book', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Open library', exact: true }).click();
   await expect(page.locator('.library-pane')).toHaveClass(/\bopen\b/);
   await page.getByRole('button', { name: 'Start Second Book', exact: true }).click();
-  await expect.poll(() => page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.currentTime)).toBeGreaterThan(2);
+  const audio = page.locator('audio');
+  await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => el.currentTime)).toBeGreaterThan(2);
+  expect(await audio.evaluate((el: HTMLAudioElement) => new URL(el.currentSrc).pathname))
+    .toBe(new URL(second.tracks[0].streamUrl, server.url).pathname);
   await expect(page.getByRole('button', { name: 'Continue reading Second Book', exact: true })).toHaveCount(1);
   await expect(page.locator('.queue-row')).toHaveCount(0);
   await page.getByRole('button', { name: 'Open library', exact: true }).click();
