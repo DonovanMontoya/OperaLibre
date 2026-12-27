@@ -155,6 +155,14 @@ impl NormalizedCovers {
         })
     }
 
+    /// What a picture met by an earlier scan normalizes to, without its bytes.
+    pub(crate) fn known(&mut self, key: &str) -> Option<NormalizedCover> {
+        Some(NormalizedCover {
+            picture: key.to_string(),
+            ..self.recall(key)??
+        })
+    }
+
     fn recall(&mut self, key: &str) -> Option<Option<NormalizedCover>> {
         if let Some(cover) = self.current.get(key) {
             return Some(cover.clone());
