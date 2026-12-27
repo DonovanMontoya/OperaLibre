@@ -563,6 +563,7 @@ fn share_archive_limit(
         return Err(ApiError {
             status: StatusCode::INSUFFICIENT_STORAGE,
             message: "Not enough space to prepare this share.".into(),
+            retry_after_seconds: RETRY_AFTER_SECONDS,
         });
     }
     Ok(limit)
