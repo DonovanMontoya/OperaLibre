@@ -14,6 +14,8 @@ export type FakeTocEntry = { href: string; label: string; subitems?: FakeTocEntr
 export type FakeBook = {
   spine: { get(key: string | number): FakeSection | null | undefined };
   load(url: string): Promise<unknown>;
+  readSectionHtml?(section: FakeSection): Promise<string>;
+  parseSectionHtml?(section: FakeSection, html: string): { body: object };
   loaded?: { navigation: Promise<{ toc: FakeTocEntry[] }> };
 };
 
