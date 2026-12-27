@@ -178,8 +178,14 @@ export function ProfilePage({
     };
   }, [deviceOnly, refreshRequest, serverScope, user.id]);
 
-  const deviceStats = useMemo(() => deriveDeviceProfileStats(books), [books]);
-  const displayedStats = offlineSource === "device" ? deviceStats : stats;
+  const deviceProfile = useMemo(() => {
+    if (offlineSource !== "device") return null;
+    return {
+      stats: deriveDeviceProfileStats(books),
+      inProgress: books.filter((book) => readingStatus(book) === "inProgress").length
+    };
+  }, [books, offlineSource]);
+  const displayedStats = deviceProfile?.stats ?? stats;
 
   const weeks = useMemo<StreakDay[][]>(() => {
     if (!displayedStats) return [];
@@ -199,7 +205,6 @@ export function ProfilePage({
   const measuringSince = displayedStats
     ? measuringSinceLabel(displayedStats.measuringSince)
     : null;
-  const deviceInProgress = books.filter((book) => readingStatus(book) === "inProgress").length;
   const iosLedger = document.documentElement.classList.contains("platform-ios");
   const localLedger = iosLedger && deviceOnly;
 
@@ -275,11 +280,11 @@ export function ProfilePage({
                 <dt>Books finished</dt>
                 <dd>{displayedStats.booksFinished}</dd>
               </div>
-              {offlineSource === "device" ? (
+              {deviceProfile ? (
                 <>
                   <div>
                     <dt>In progress</dt>
-                    <dd>{deviceInProgress}</dd>
+                    <dd>{deviceProfile.inProgress}</dd>
                   </div>
                   <div>
                     <dt>Books on shelf</dt>
