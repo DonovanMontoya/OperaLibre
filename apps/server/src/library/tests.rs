@@ -159,9 +159,9 @@ mod scan_boundary_tests {
             root.path(),
             std::slice::from_ref(&path),
             BTreeMap::new(),
-            |_, mut file| {
+            |mut scanned| {
                 let mut bytes = Vec::new();
-                file.read_to_end(&mut bytes)?;
+                scanned.file.read_to_end(&mut bytes)?;
                 assert_eq!(bytes, b"inside");
                 Ok(())
             },
@@ -178,7 +178,7 @@ mod scan_boundary_tests {
                 root.path(),
                 std::slice::from_ref(&path),
                 cache,
-                |_, _| panic!("symlink reached metadata parser")
+                |_| panic!("symlink reached metadata parser")
             )
             .is_err()
         );
