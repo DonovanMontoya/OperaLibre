@@ -31,6 +31,7 @@ Coverage:
 - First-run owner creation, real audio playback, seek, pause and reload.
 - Abrupt termination of the fixture server: saved progress, account sessions and book/track identities survive restart.
 - Network loss during buffered playback: an offline pause survives closing the tab and synchronizes after reconnection.
+- A pause made while the network or the server is down reaches the server once it answers, with the app left alone, in a hidden tab, or reopened later. A newer place from another device wins, and a waiting place is never sent under the next account.
 - Signing out stops playback; another account starts with its own listening position.
 - Six signed-in listeners play real audio concurrently and save independent positions, without throughput or hardware saturation targets.
 - Every web screen at nine window sizes, from a phone in either orientation to an ultrawide desktop: no text or control is drawn over another, cut off by its own box, or pushes the page wider than the window. A failing size leaves a screenshot of each failing screen and an `issues.txt` listing what collided.

@@ -27,3 +27,7 @@ export type QueuedProgressSave = {
   /** Runs when the server answers this save or one that replaced it. */
   onServerResponse?: (saved: Progress) => void;
 };
+
+/** Hands a save that got no answer to the retry in useProgressSync. */
+export type RetryProgress = (progress: Progress, scope: string, error: unknown,
+  seek?: { intentionalSeek: boolean; intentionalRegression: boolean } | null, seekIntentId?: string) => void;

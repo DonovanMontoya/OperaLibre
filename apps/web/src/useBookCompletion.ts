@@ -8,6 +8,7 @@ import { Capacitor } from "@capacitor/core";
 import { haptic } from "./native";
 import type { DeviceNotice } from "./ConfirmDialogs";
 import type { QueuedProgressSave } from "./playbackTypes";
+import type { ProgressRetry } from "./progressRetry";
 import { useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { acknowledgeProgressSeekIntent, progressSeekStorage, readProgressSeekIntent } from "./progressSeekIntent";
 
@@ -24,6 +25,8 @@ export function useBookCompletion({
   playbackReportRef,
   playbackTouchedRef,
   progressMutationVersion,
+  progressRetry,
+  progressScope,
   progressSaveAbortController,
   progressSaveDrainPromiseRef,
   queuedProgressSaves,
@@ -45,6 +48,8 @@ export function useBookCompletion({
   playbackReportRef: RefObject<{ stop: () => Promise<unknown>; } | null>;
   playbackTouchedRef: RefObject<boolean>;
   progressMutationVersion: RefObject<number>;
+  progressRetry?: ProgressRetry;
+  progressScope: () => string;
   progressSaveAbortController: RefObject<AbortController | null>;
   progressSaveDrainPromiseRef: RefObject<Promise<void> | null>;
   queuedProgressSaves: RefObject<Map<string, QueuedProgressSave>>;
@@ -84,6 +89,9 @@ export function useBookCompletion({
     setCompletionPendingBookId(book.id);
     setCompletionError(null);
     const seekIntent = readProgressSeekIntent(progressSeekStorage(), getServerStorageKey(), currentUser.id, book.id);
+    const scope = progressScope();
+    let releaseHeldRetry: (() => void) | undefined;
+    let unsent: QueuedProgressSave | undefined;
     try {
       const closingActiveBook = playbackBookId === book.id && (finished || resetToUnplayed);
       const reporting = closingActiveBook ? playbackReportRef.current : null;
@@ -96,6 +104,7 @@ export function useBookCompletion({
           pausePlayback(audioRef.current);
           setIsPlaying(false);
         }
+        unsent = queuedProgressSaves.current.get(book.id);
         queuedProgressSaves.current.delete(book.id);
         progressSaveAbortController.current?.abort();
         await progressSaveDrainPromiseRef.current;
@@ -104,6 +113,8 @@ export function useBookCompletion({
         // left to report and cannot restore an old media clock after a reset.
         await reporting?.stop();
       }
+      // An unanswered save from before must not follow the finish or reset.
+      if (finished || resetToUnplayed) releaseHeldRetry = progressRetry?.hold(book.id);
       const completedProgress: Progress | null = finalProgress
         ? {
             bookId: book.id,
@@ -177,6 +188,9 @@ export function useBookCompletion({
       if (finished) onBookFinished({ ...book, progress: summary }, finalProgress !== undefined);
       return true;
     } catch (completionFailure) {
+      // The book keeps the place it had, which the server may not have yet.
+      releaseHeldRetry?.();
+      if (unsent) progressRetry?.keep(unsent, scope, null);
       setCompletionError({
         bookId: book.id,
         message: errorMessage(completionFailure, resetToUnplayed
