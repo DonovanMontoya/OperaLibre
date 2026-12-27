@@ -79,6 +79,7 @@ public class OfflineDownloadWorker extends Worker {
             if (!BackgroundDownloadStore.saveIfPresent(getApplicationContext(), jobId, job)) {
                 throw new DownloadCancelledException();
             }
+            createNotificationChannel();
             setForegroundAsync(
                 foregroundInfo(job.optString("title", "Audiobook"), job.optDouble("fraction", 0.0))
             ).get();
@@ -442,7 +443,6 @@ public class OfflineDownloadWorker extends Worker {
     }
 
     private ForegroundInfo foregroundInfo(String title, double fraction) {
-        createNotificationChannel();
         Intent launchIntent = getApplicationContext().getPackageManager().getLaunchIntentForPackage(getApplicationContext().getPackageName());
         PendingIntent openApp = launchIntent == null ? null : PendingIntent.getActivity(
             getApplicationContext(),
