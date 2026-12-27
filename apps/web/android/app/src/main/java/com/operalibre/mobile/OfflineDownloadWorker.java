@@ -73,7 +73,7 @@ public class OfflineDownloadWorker extends Worker {
         JSONArray files = job.optJSONArray("files");
         try {
             if (files == null) throw new IllegalStateException("The download is missing its file list.");
-            if ("libro".equals(job.optString("provider"))) retainedLibroBytes(job);
+            if ("libro".equals(job.optString("provider"))) retainedLibroBytes(files, -1);
             job.put("state", "running");
             job.remove("error");
             if (!BackgroundDownloadStore.saveIfPresent(getApplicationContext(), jobId, job)) {
@@ -99,33 +99,32 @@ public class OfflineDownloadWorker extends Worker {
 
             for (int index = completedFiles; index < files.length(); index++) {
                 if (isStopped()) return requeueForLater(jobId, job);
-                if (!BackgroundDownloadStore.isCurrent(getApplicationContext(), jobId, job)) {
-                    throw new DownloadCancelledException();
-                }
                 JSONObject item = files.getJSONObject(index);
                 boolean required = item.optBoolean("required", true);
                 File destination = validatedDestination(item.getString("path"));
                 File parent = destination.getParentFile();
-                if (parent == null || (!parent.exists() && !parent.mkdirs())) {
-                    throw new IllegalStateException("Could not create the download folder.");
-                }
                 partial = DownloadAttemptPolicy.partialFile(destination, job.optString("attemptId", ""));
                 try {
-                    boolean prepared = job.optInt("preparedFileIndex", -1) == index;
-                    if (!prepared || !DownloadAttemptPolicy.usableFile(destination, item.optLong("downloadedBytes", -1))) {
-                        if (!prepared) {
-                            synchronized (BackgroundDownloadStore.class) {
-                                if (!BackgroundDownloadStore.isCurrent(getApplicationContext(), jobId, job)) {
-                                    throw new DownloadCancelledException();
-                                }
-                                if (destination.exists() && !destination.delete()) {
-                                    throw new IllegalStateException("Could not replace an earlier download.");
-                                }
-                                job.put("preparedFileIndex", index);
-                                BackgroundDownloadStore.saveIfPresent(getApplicationContext(), jobId, job);
+                    DownloadAttemptPolicy.FileAction action;
+                    synchronized (BackgroundDownloadStore.class) {
+                        if (!BackgroundDownloadStore.isCurrent(getApplicationContext(), jobId, job)) {
+                            throw new DownloadCancelledException();
+                        }
+                        if (parent == null || (!parent.exists() && !parent.mkdirs())) {
+                            throw new IllegalStateException("Could not create the download folder.");
+                        }
+                        action = DownloadAttemptPolicy.prepareDestination(
+                            destination, item.optLong("downloadedBytes", -1), job.optInt("preparedFileIndex", -1) == index
+                        );
+                        if (action == DownloadAttemptPolicy.FileAction.PREPARE_AND_DOWNLOAD) {
+                            job.put("preparedFileIndex", index);
+                            if (!BackgroundDownloadStore.saveIfPresent(getApplicationContext(), jobId, job)) {
+                                throw new DownloadCancelledException();
                             }
                         }
-                        download(jobId, job, item.getString("url"), partial, completedRequired, requiredTotal);
+                    }
+                    if (action != DownloadAttemptPolicy.FileAction.REUSE) {
+                        download(jobId, job, index, partial, completedRequired, requiredTotal);
                         synchronized (BackgroundDownloadStore.class) {
                             if (!BackgroundDownloadStore.isCurrent(getApplicationContext(), jobId, job)) {
                                 throw new DownloadCancelledException();
@@ -227,11 +226,11 @@ public class OfflineDownloadWorker extends Worker {
         return null;
     }
 
-    private long retainedLibroBytes(JSONObject job) throws Exception {
-        JSONArray files = job.getJSONArray("files");
+    private long retainedLibroBytes(JSONArray files, int replacingIndex) throws Exception {
         java.util.ArrayList<File> retained = new java.util.ArrayList<>();
         for (int i = 0; i < files.length(); i++) {
-            retained.add(validatedDestination(files.getJSONObject(i).getString("path")));
+            // The incoming size already counts the part that will replace this file.
+            if (i != replacingIndex) retained.add(validatedDestination(files.getJSONObject(i).getString("path")));
         }
         return BookDownloadBudget.retained(retained, BookDownloadBudget.LIMIT);
     }
@@ -239,14 +238,15 @@ public class OfflineDownloadWorker extends Worker {
     private void download(
         String jobId,
         JSONObject job,
-        String source,
+        int fileIndex,
         File destination,
         int completedRequired,
         int requiredTotal
     ) throws Exception {
         boolean libro = "libro".equals(job.optString("provider"));
-        long retained = libro ? retainedLibroBytes(job) : 0;
-        URL url = new URL(source);
+        JSONArray files = job.getJSONArray("files");
+        long retained = libro ? retainedLibroBytes(files, fileIndex) : 0;
+        URL url = new URL(files.getJSONObject(fileIndex).getString("url"));
         DownloadSourcePolicy server = libro ? null : serverPolicy(job, url);
         long existingBytes = destination.isFile() ? Math.max(0L, destination.length()) : 0L;
         String storedValidator = existingBytes > 0 ? DownloadAttemptPolicy.readValidator(destination) : null;
@@ -263,8 +263,12 @@ public class OfflineDownloadWorker extends Worker {
         );
         try {
             int status = connection.getResponseCode();
-            boolean resuming = existingBytes > 0 && status == 206
-                && DownloadAttemptPolicy.contentRangeStartsAt(connection.getHeaderField("Content-Range"), existingBytes);
+            long resumedSize = existingBytes > 0 && status == 206
+                ? DownloadAttemptPolicy.resumedFileSize(
+                    connection.getHeaderField("Content-Range"), existingBytes, connection.getContentLengthLong()
+                )
+                : -1L;
+            boolean resuming = resumedSize > 0;
             if (existingBytes > 0 && !resuming && status != 200) {
                 // A 416, or a 206 that does not continue the partial: drop the
                 // partial and fetch the whole file again.
@@ -288,10 +292,7 @@ public class OfflineDownloadWorker extends Worker {
                     DownloadAttemptPolicy.writeValidator(destination, validator);
                 }
             }
-            long contentLength = connection.getContentLengthLong();
-            long expected = contentLength >= 0
-                ? (resuming ? existingBytes + contentLength : contentLength)
-                : -1L;
+            long expected = resuming ? resumedSize : connection.getContentLengthLong();
             if (libro && expected >= 0) BookDownloadBudget.check(retained, expected, BookDownloadBudget.LIMIT);
             long received = resuming ? existingBytes : 0L;
             long lastUpdate = 0;
@@ -322,10 +323,7 @@ public class OfflineDownloadWorker extends Worker {
                     }
                 }
             }
-            if (expected >= 0 && expected != received) {
-                throw new IllegalStateException("The download was incomplete. Retry it.");
-            }
-            if (received == 0) {
+            if (received == 0 || (expected >= 0 && expected != received)) {
                 throw new IllegalStateException("The download was incomplete. Retry it.");
             }
         } finally {
