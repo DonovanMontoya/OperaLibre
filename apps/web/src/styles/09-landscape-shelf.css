@@ -981,6 +981,11 @@ html.native-app.platform-ios.dark-mode .admin-sync-monitor {
   border-bottom: 1px solid rgba(var(--spine-gold-rgb), 0.14);
 }
 
+/* A long list comes in pages, and only the last page ends the list. */
+.purchase-pages > .shelf-page:not(:last-child) > .purchase-book-list > .purchase-book-row:last-child {
+  border-bottom: 0;
+}
+
 .purchase-book-list :is(.libro-purchase-cover, .audible-cover) {
   width: 56px;
   aspect-ratio: 1;

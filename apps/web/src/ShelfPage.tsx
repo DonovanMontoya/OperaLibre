@@ -1,4 +1,40 @@
-import { useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
+
+/** What the keyboard can land on in a page: a book on the shelf, or a purchase's title and action. */
+const STOPS = ".book-row, .purchase-book-row button:not(:disabled)";
+
+export const canPageLists = typeof IntersectionObserver !== "undefined" && typeof ResizeObserver !== "undefined";
+
+/** Keeps the end of a long list in reach while its pages change height. */
+export function useListEnd(long: boolean, rowCount: number) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!long) return;
+    const element = ref.current!;
+    const pane = element.closest<HTMLElement>(".library-pane");
+    if (!pane) return;
+    // Pages can grow as rows load or their padding animates after a view
+    // change. Follow the bottom only while the reader is still there.
+    let end = 0;
+    const size = new ResizeObserver(() => {
+      const next = pane.scrollHeight - pane.clientHeight;
+      if (next > end && end > 0 && pane.scrollTop >= end - 1) pane.scrollTop = next;
+      end = next;
+    });
+    size.observe(element);
+    size.observe(pane);
+    return () => size.disconnect();
+  }, [long, rowCount]);
+  const onKeyDown = long ? (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "End" || event.defaultPrevented || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return;
+    const pane = event.currentTarget.closest<HTMLElement>(".library-pane");
+    if (!pane) return;
+    // An animated jump can outlive its target as row heights change.
+    event.preventDefault();
+    pane.scrollTop = pane.scrollHeight;
+  } : undefined;
+  return { ref, onKeyDown };
+}
 
 /**
  * Only the first page and pages near the viewport need their book buttons.
@@ -45,7 +81,7 @@ export function ShelfPage({ start, count, render, placed, ref }: {
     }
     const observer = new IntersectionObserver((entries) => {
       const entry = entries[entries.length - 1];
-      if (!entry.isIntersecting && entry.boundingClientRect.height > 0 && element.querySelector(".book-row")) {
+      if (!entry.isIntersecting && entry.boundingClientRect.height > 0 && element.querySelector(STOPS)) {
         setHeight(entry.boundingClientRect.height);
       }
       setNearby(entry.isIntersecting);
@@ -58,7 +94,7 @@ export function ShelfPage({ start, count, render, placed, ref }: {
   // including when the user starts from a control below the shelf.
   useLayoutEffect(() => {
     if (!visible || !enterFrom.current) return;
-    const rows = page.current!.querySelectorAll<HTMLButtonElement>(".book-row");
+    const rows = page.current!.querySelectorAll<HTMLButtonElement>(STOPS);
     rows[enterFrom.current === "start" ? 0 : rows.length - 1]?.focus();
     enterFrom.current = null;
   }, [visible]);

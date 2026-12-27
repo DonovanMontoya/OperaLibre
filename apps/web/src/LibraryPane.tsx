@@ -1,6 +1,7 @@
 import { lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { useCarPlay } from "./useCarPlay";
 import type { useFinishFeed } from "./useFinishFeed";
+import { PurchaseRows } from "./PurchaseRows";
 import type { useOfflineDownloads } from "./useOfflineDownloads";
 import type { usePurchases } from "./usePurchases";
 import type { useReaderPreferences } from "./useReaderPreferences";
@@ -1117,6 +1118,7 @@ export function LibraryPane({
             sortMode={sortMode}
             reversed={sortReversed}
             viewMode={purchaseViewMode}
+            paged={!native}
             onBooksChanged={libroOnDevice
               ? () => setBooks(current => mergeDeviceAndServerBooks(current.filter(book => book.source !== "device"), getDeviceBooks()))
               : applyAdminLibraryChange}
@@ -1267,8 +1269,8 @@ export function LibraryPane({
             <div className="empty-state">No Libation books loaded yet.</div>
           ) : null}
 
-          <div className={`audible-list purchase-book-list purchase-book-list--${purchaseViewMode} audible-list--${purchaseViewMode}${librarySource === "audible" ? " single-store" : ""}`}>
-            {visibleLibationBooks.map((book) => {
+          <PurchaseRows rows={visibleLibationBooks} total={audibleBookCount} paged={!native && purchaseViewMode !== "grid"} view={purchaseViewMode} list={rows => <div className={`audible-list purchase-book-list purchase-book-list--${purchaseViewMode} audible-list--${purchaseViewMode}${librarySource === "audible" ? " single-store" : ""}`}>
+            {rows.map((book) => {
               const isLocal = !!book.localBookId;
               const metaParts = [
                 book.authors,
@@ -1289,7 +1291,7 @@ export function LibraryPane({
                 </div>
               );
             })}
-          </div>
+          </div>} />
           {audibleDetailsBook ? <DeferredView><StoreBookDetails
             facts={audibleBookFacts(audibleDetailsBook, id => audibleAccountLabels.get(id))}
             cover={<LibationCoverArt book={audibleDetailsBook} />}

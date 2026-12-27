@@ -10,6 +10,7 @@ import { libroDeviceBackend, cancelLibroDevice } from "./libroDevice";
 import { libroCoverURL } from "./libroDevicePolicy";
 import { getDeviceBooks } from "./localLibrary";
 import { getOfflineCoverUrl } from "./offline";
+import { PurchaseRows } from "./PurchaseRows";
 import { StoreBookDetails } from "./StoreBookDetails";
 import { libroBookFacts, type LibroPurchase } from "./storeBookFacts";
 
@@ -59,7 +60,7 @@ export type LibroPurchaseCounts = {
   search: string;
 };
 
-export function LibroCatalog({ filterEmail, hidden = false, mode = "full", polling = true, onAccountsChanged, onBooksChanged, onOpenBook, onOpenSettings, searchQuery, sortMode = "title", reversed = false, refreshKey = 0, device = false, viewMode, iosShelf = false, onPurchaseCountsChanged }: {
+export function LibroCatalog({ filterEmail, hidden = false, mode = "full", polling = true, onAccountsChanged, onBooksChanged, onOpenBook, onOpenSettings, searchQuery, sortMode = "title", reversed = false, refreshKey = 0, device = false, viewMode, iosShelf = false, paged = false, onPurchaseCountsChanged }: {
   filterEmail?: string | null;
   hidden?: boolean;
   mode?: "full" | "catalog" | "management";
@@ -75,6 +76,8 @@ export function LibroCatalog({ filterEmail, hidden = false, mode = "full", polli
   reversed?: boolean;
   viewMode?: "grid" | "list" | "compact";
   iosShelf?: boolean;
+  /** Draw a long list a page at a time. Only where `.library-pane` scrolls it. */
+  paged?: boolean;
   onPurchaseCountsChanged?: (counts: LibroPurchaseCounts) => void;
 }) {
   const backend = device ? libroDeviceBackend : serverBackend;
@@ -261,7 +264,7 @@ export function LibroCatalog({ filterEmail, hidden = false, mode = "full", polli
         </div> : null}
       </div> : null}
       {!books.length && !loadingLibrary ? <p className="libro-catalog-empty">{needle ? "No purchases match your search." : account.syncedAt ? "No audiobooks found in this account." : "Refresh your library to load your purchases."}</p> : null}
-      <ul className={`libro-purchases purchase-book-list purchase-book-list--${activeView} libro-purchases--${activeView}`}>{books.map(book => {
+      <PurchaseRows rows={books} total={account.books.length} paged={paged && activeView !== "grid"} view={activeView} list={rows => <ul className={`libro-purchases purchase-book-list purchase-book-list--${activeView} libro-purchases--${activeView}`}>{rows.map(book => {
         const { job, importing, action } = purchaseState(book);
         const authors = book.authors.join(", ");
         const narrators = book.audiobook_info.narrators;
@@ -276,7 +279,7 @@ export function LibroCatalog({ filterEmail, hidden = false, mode = "full", polli
           </div>
           {action}
         </li>;
-      })}</ul>
+      })}</ul>} />
       {detailsBook ? (() => {
         const { job, importing, action } = purchaseState(detailsBook);
         return <StoreBookDetails facts={libroBookFacts(detailsBook, accountLabel(detailsBook))} cover={<LibroCover book={detailsBook} device={device} />} action={action}

@@ -1,8 +1,8 @@
 import { CoverPages } from "./CoverPages";
-import { ShelfPage } from "./ShelfPage";
+import { ShelfPage, useListEnd } from "./ShelfPage";
 import { BookHeadphones, BookOpen, Check, ChevronDown, Cloud, Images, Search, Smartphone, Timer, TriangleAlert, Users } from "lucide-react";
 import { hasExtras } from "./readalong";
-import { memo, type PointerEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
 import { compactProgressLabel } from "./bookProgress";
 import type { ShelfViewMode } from "./shelfView";
 import { bookReadingAvailability, SHELF_FACET_PREVIEW_COUNT, type ShelfFacetOption, type ShelfFilters, tagForShelfSort } from "./shelfFilters";
@@ -266,24 +266,7 @@ export const ShelfBookList = memo(function ShelfBookList({
   // The expanded shelf lays out individual books in a CSS grid even when
   // the data has a single column. A page wrapper would occupy one cell.
   const windowed = longFlatList && !shelfExpanded && typeof IntersectionObserver !== "undefined";
-  const list = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (!longFlatList) return;
-    const element = list.current!;
-    const pane = element.closest<HTMLElement>(".library-pane");
-    if (!pane) return;
-    // Pages can grow as rows load or their padding animates after a view
-    // change. Follow the bottom only while the reader is still there.
-    let end = 0;
-    const size = new ResizeObserver(() => {
-      const next = pane.scrollHeight - pane.clientHeight;
-      if (next > end && end > 0 && pane.scrollTop >= end - 1) pane.scrollTop = next;
-      end = next;
-    });
-    size.observe(element);
-    size.observe(pane);
-    return () => size.disconnect();
-  }, [longFlatList, rowCount]);
+  const listEnd = useListEnd(longFlatList, rowCount);
   const staged = !windowed && !whole && rowCount >= SHELF_STAGING_MIN_ROWS;
   const shownColumns = useMemo(() => staged ? firstShelfRows(columns) : columns, [columns, staged]);
   useEffect(() => {
@@ -471,16 +454,7 @@ export const ShelfBookList = memo(function ShelfBookList({
   );
   const pageSize = SHELF_FIRST_ROWS_PER_LEAF;
   return (
-    <div ref={list} className={`book-list ${viewMode === "grid" ? "is-grid" : viewMode === "compact" ? "is-list is-compact" : "is-list"} ${lettered ? "is-lettered" : ""}`}
-      onKeyDown={longFlatList ? (event) => {
-        if (event.key !== "End" || event.defaultPrevented || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return;
-        const pane = event.currentTarget.closest<HTMLElement>(".library-pane");
-        if (!pane) return;
-        // An animated jump can outlive its target as row heights change.
-        event.preventDefault();
-        pane.scrollTop = pane.scrollHeight;
-      } : undefined}
-    >
+    <div {...listEnd} className={`book-list ${viewMode === "grid" ? "is-grid" : viewMode === "compact" ? "is-list is-compact" : "is-list"} ${lettered ? "is-lettered" : ""}`}>
       {shownColumns.map((column, columnIndex) => (
         <div className="book-leaf" key={`leaf-${columnIndex}`}>
           {windowed && isGridView ? <CoverPages runs={column} render={renderRun} /> : windowed ? Array.from({ length: Math.ceil(column.length / pageSize) }, (_, index) => {
