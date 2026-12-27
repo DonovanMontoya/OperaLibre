@@ -88,6 +88,22 @@ test('changing to covers partway down a long shelf keeps the scroll position and
   expect(result.onScreen).toBeGreaterThan(6);
 });
 
+test('looking at the covers and going back to the list keeps the place near the end', async ({ page }) => {
+  await openShelf(page, 'list', 390);
+  const pane = page.locator('.library-pane');
+  const row = () => page.locator('.book-leaf').evaluate((leaf: HTMLElement) => parseFloat(leaf.style.getPropertyValue('--shelf-page-row')));
+  await expect.poll(row).toBeGreaterThan(105);
+  await pane.evaluate(element => { element.scrollTop = element.scrollHeight - element.clientHeight - 1500; });
+  await expect(page.locator('[data-book-id="book-580"]')).toBeAttached();
+  const before = await pane.evaluate(element => element.scrollTop);
+  await page.locator('button[aria-label="Grid view"]').evaluate((button: HTMLButtonElement) => button.click());
+  await expect(page.locator('.book-list.is-grid .book-row').first()).toBeAttached();
+  await page.locator('button[aria-label="List view"]').evaluate((button: HTMLButtonElement) => button.click());
+  await expect(page.locator('.book-list.is-list .book-row').first()).toBeAttached();
+  await expect(page.locator('[data-book-id="book-580"]')).toBeAttached();
+  expect(Math.abs(await pane.evaluate(element => element.scrollTop) - before)).toBeLessThan(200);
+});
+
 test('pages of covers fill whole rows at every width, and a resize keeps the focused book', async ({ page }) => {
   await openShelf(page, 'grid', 620);
   await page.locator('.library-pane').evaluate(element => { element.scrollTop = 8000; });

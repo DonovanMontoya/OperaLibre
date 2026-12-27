@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { flushSync } from "react-dom";
 import { ShelfPage } from "./ShelfPage";
 import { coversPerPage } from "./shelfStaging";
@@ -16,32 +16,36 @@ type View = {
   last: number;
 };
 
-const CoverPage = memo(function CoverPage<Run>({ runs, start, count, near, height, render }: {
+const CoverPage = memo(function CoverPage<Run>({ runs, start, count, near, height, render, page }: {
   runs: Run[];
   start: number;
   count: number;
   near: boolean;
   height: number;
   render: (run: Run) => ReactNode;
+  page?: Ref<HTMLDivElement>;
 }) {
-  return <ShelfPage start={start} count={count} placed={{ near, height }}
+  return <ShelfPage ref={page} start={start} count={count} placed={{ near, height }}
     render={() => runs.slice(start, start + count).map(render)} />;
-}) as <Run>(props: { runs: Run[]; start: number; count: number; near: boolean; height: number; render: (run: Run) => ReactNode }) => ReactNode;
+}) as <Run>(props: { runs: Run[]; start: number; count: number; near: boolean; height: number; render: (run: Run) => ReactNode; page?: Ref<HTMLDivElement> }) => ReactNode;
 
 /**
  * A long shelf of covers, one book to a run, drawing only the pages near the
  * reader. Every row of covers is as tall as the next, so where a page lies
  * follows from the rows above it, whether or not it has been drawn.
+ *
+ * The leaf around the pages belongs to the shelf. It outlives a change of view,
+ * and with it the height of a list row that `ShelfPage` keeps there.
  */
 export function CoverPages<Run>({ runs, render }: { runs: Run[]; render: (run: Run) => ReactNode }) {
-  const leaf = useRef<HTMLDivElement>(null);
+  const firstPage = useRef<HTMLDivElement>(null);
   // Until a row has been measured the undrawn pages stand far too tall. Too
   // short, and the browser would pull a reader partway down back up the shelf.
   const [view, setView] = useState<View>({ columns: 1, pitch: 1000, gap: 0, first: 0, last: 0 });
   const total = runs.length;
 
   useLayoutEffect(() => {
-    const element = leaf.current!;
+    const element = firstPage.current!.parentElement!;
     const list = element.parentElement!;
     const pane = element.closest<HTMLElement>(".library-pane");
     if (!pane) {
@@ -108,15 +112,12 @@ export function CoverPages<Run>({ runs, render }: { runs: Run[]; render: (run: R
   }, [total]);
 
   const size = coversPerPage(view.columns);
-  return (
-    <div className="book-leaf" ref={leaf}>
-      {Array.from({ length: Math.ceil(total / size) }, (_, index) => {
-        const start = index * size;
-        const count = Math.min(size, total - start);
-        return <CoverPage key={start} runs={runs} start={start} count={count} render={render}
-          near={index >= view.first && index <= view.last}
-          height={Math.ceil(count / view.columns) * view.pitch - view.gap} />;
-      })}
-    </div>
-  );
+  return Array.from({ length: Math.ceil(total / size) }, (_, index) => {
+    const start = index * size;
+    const count = Math.min(size, total - start);
+    return <CoverPage key={start} runs={runs} start={start} count={count} render={render}
+      page={index === 0 ? firstPage : undefined}
+      near={index >= view.first && index <= view.last}
+      height={Math.ceil(count / view.columns) * view.pitch - view.gap} />;
+  });
 }

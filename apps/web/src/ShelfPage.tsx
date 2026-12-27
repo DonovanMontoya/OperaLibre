@@ -1,16 +1,17 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 
 /**
  * Only the first page and pages near the viewport need their book buttons.
  * Keep the actual height of each page we leave. Until a page is visited,
  * estimate its height from the first page at the current text size.
  */
-export function ShelfPage({ start, count, render, placed }: {
+export function ShelfPage({ start, count, render, placed, ref }: {
   start: number;
   count: number;
   render: () => ReactNode;
   /** Set by the cover grid, which works out what is near and how tall a page is. */
   placed?: { near: boolean; height: number };
+  ref?: Ref<HTMLDivElement>;
 }) {
   const page = useRef<HTMLDivElement>(null);
   const [nearby, setNearby] = useState(false);
@@ -19,6 +20,7 @@ export function ShelfPage({ start, count, render, placed }: {
   const enterFrom = useRef<"start" | "end" | null>(null);
   const visible = start === 0 || (placed ? placed.near : nearby) || focused;
   const observes = !placed;
+  useImperativeHandle(ref, () => page.current!, []);
 
   useLayoutEffect(() => {
     if (!observes) return;

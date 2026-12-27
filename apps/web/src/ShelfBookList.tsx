@@ -481,9 +481,9 @@ export const ShelfBookList = memo(function ShelfBookList({
         pane.scrollTop = pane.scrollHeight;
       } : undefined}
     >
-      {windowed && isGridView ? <CoverPages runs={columns[0]} render={renderRun} /> : shownColumns.map((column, columnIndex) => (
+      {shownColumns.map((column, columnIndex) => (
         <div className="book-leaf" key={`leaf-${columnIndex}`}>
-          {windowed ? Array.from({ length: Math.ceil(column.length / pageSize) }, (_, index) => {
+          {windowed && isGridView ? <CoverPages runs={column} render={renderRun} /> : windowed ? Array.from({ length: Math.ceil(column.length / pageSize) }, (_, index) => {
             const start = index * pageSize;
             const count = Math.min(pageSize, column.length - start);
             return <ShelfPage key={`${viewMode}-${start}-${count}`} start={start} count={count}
