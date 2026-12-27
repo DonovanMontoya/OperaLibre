@@ -2992,6 +2992,122 @@ for (const phoneListensAfter of [false, true]) {
   });
 }
 
+function openOfflinePlayer(c: ReturnType<typeof carCheckpointFixture>) {
+  const { f } = c;
+  const online = f.dependencies["./api"].saveProgress;
+  f.dependencies["./api"].saveProgress = async (...args) => {
+    if (c.down.server) throw new TypeError("Failed to fetch");
+    return online(...args);
+  };
+  // Run the restore effect before any CarPlay listener can retry the session.
+  const { useEffect } = f.dependencies.react;
+  f.dependencies.react.useEffect = () => 0;
+  const { car, sync } = c.open();
+  f.dependencies.react.useEffect = useEffect;
+  f.options.previousCheckpoint = sync.previousCheckpoint;
+  f.options.storeCanonicalServerProgress = sync.storeCanonicalServerProgress;
+  Object.assign(c.down, { localStorageWrites: true, indexedDB: true, server: true });
+  return { car, sync };
+}
+
+test("a phone seek answered during restore cannot authorize a later backward clock", async () => {
+  const c = carCheckpointFixture(carSession, { journaled: false });
+  const { f } = c;
+  const server = revisionServer(f);
+  const { sync } = openOfflinePlayer(c);
+  f.options.restoredProgressBookId.current = "book";
+  f.options.playbackTouchedRef.current = true;
+  f.options.intentionalSeekGenerationRef.current.set("book", 1);
+  f.options.intentionalSeekTargetRef.current.set("book", 500);
+  f.options.audioRef.current.currentTime = 500;
+  await sync.persistProgress();
+  sync.clearPlaybackSession();
+
+  Object.assign(c.down, { localStorageWrites: false, indexedDB: false, server: false });
+  server.set({ ...f.server, positionSeconds: 1400, bookPositionSeconds: 1400, updatedAt: "1790769650000" });
+  await f.restore();
+  assert.equal(f.seeks.at(-1)?.positionSeconds, 1400);
+  f.options.playbackTouchedRef.current = true;
+  f.options.audioRef.current.currentTime = 300;
+  await sync.persistProgress();
+  assert.deepEqual(f.writes.map(write => [write.progress.positionSeconds, write.options.intentionalSeek]),
+    [[500, true], [300, false]]);
+  assert.equal(server.get().bookPositionSeconds, 1400);
+});
+
+async function adoptRewindWhileOffline(c: ReturnType<typeof carCheckpointFixture>, stillFull = false) {
+  const { f } = c;
+  const { car, sync } = openOfflinePlayer(c);
+  await car.adoptCarPlaybackState();
+  assert.deepEqual(c.acknowledged, []);
+  const rewind = sync.previousCheckpoint(f.book.id);
+  assert.ok(rewind?.unansweredSeek);
+
+  Object.assign(c.down, { localStorageWrites: stillFull, indexedDB: stillFull, server: false });
+  return { car, sync, rewind };
+}
+
+for (const baseUpdatedAt of [undefined, ""]) {
+  test(`restoring a CarPlay rewind with ${baseUpdatedAt === undefined ? "no recorded revision" : "an unplayed shelf"}`, async () => {
+    const c = carCheckpointFixture({ bookPositionSeconds: 800, updatedAt: carSession.updatedAt,
+      intentionalRegression: true, baseUpdatedAt }, { unplayed: true });
+    await adoptRewindWhileOffline(c);
+    const stored = unplayedServer(c);
+    Object.assign(c.f.dependencies["./api"], { getProgress: async () => stored() });
+    await c.f.restore();
+    assert.equal(c.f.seeks.at(-1)?.positionSeconds, 800);
+    assert.equal(c.f.writes.length, baseUpdatedAt === undefined ? 0 : 1);
+    assert.equal(stored()?.bookPositionSeconds, baseUpdatedAt === undefined ? undefined : 800);
+  });
+}
+
+for (const [source, resumed, stillFull = false] of [
+  ["no other copy", 800], ["matching native recovery", 800], ["later native listening", 820],
+  ["later cached listening", 1200], ["a newer server revision", 1400],
+  ["older journal", 800, true], ["later native listening", 820, true]
+] as const) {
+  test(`the phone resumes before CarPlay retries an offline rewind (${source}${stillFull ? ", storage still full" : ""})`, async t => {
+    const { updatedAt } = carSession;
+    t.mock.timers.enable({ apis: ["Date"], now: updatedAt + 20_000 });
+    const c = carCheckpointFixture({ bookPositionSeconds: 800, updatedAt, intentionalRegression: true }, { journaled: stillFull });
+    const { f } = c;
+    const server = revisionServer(f);
+    const { car, sync, rewind } = await adoptRewindWhileOffline(c, stillFull);
+    f.options.nativeAudio = true;
+    if (source === "matching native recovery" || source === "later native listening") {
+      f.dependencies["./nativeAudio"].getNativeAudioRecovery = async () => ({
+        trackId: "track", positionSeconds: resumed, bookPositionSeconds: resumed,
+        updatedAt: source === "matching native recovery" ? updatedAt : updatedAt + 1000
+      });
+    } else if (source === "later cached listening") {
+      c.indexedDB.set(f.book.id, reliability.pendingProgress({ ...f.server, positionSeconds: resumed,
+        bookPositionSeconds: resumed, updatedAt: new Date(updatedAt + 1000).toISOString() }, null, f.server.updatedAt));
+    } else if (source === "a newer server revision") {
+      server.set({ ...f.server, positionSeconds: resumed, bookPositionSeconds: resumed,
+        updatedAt: String(Number(f.server.updatedAt) + 1) });
+    }
+    await f.restore();
+    assert.equal(f.seeks.at(-1)?.positionSeconds, resumed);
+    if (stillFull) {
+      const receipt = sync.previousCheckpoint(f.book.id);
+      assert.equal(receipt?.syncStatus, "synced");
+      assert.equal(receipt?.unansweredSeek, undefined);
+      Object.assign(c.down, { localStorageWrites: false, indexedDB: false });
+    }
+    f.options.playbackTouchedRef.current = true;
+    f.options.audioRef.current.currentTime = resumed + 10;
+    await sync.persistProgress();
+    await car.adoptCarPlaybackState();
+    assert.equal(server.get().bookPositionSeconds, resumed + 10);
+    assert.equal(f.writes.length, 2);
+    const [replay, listening] = f.writes;
+    assert.equal(replay.options.intentionalSeek, source !== "later cached listening");
+    assert.equal(replay.progress.baseUpdatedAt, f.server.updatedAt);
+    if (source !== "later cached listening") assert.equal(replay.progress.recording?.id, rewind.recording.id);
+    assert.equal(listening.options.intentionalSeek, false);
+  });
+}
+
 /** A phone or CarPlay rewind made offline while localStorage refuses writes, then an app restart. */
 async function offlineRewindWithStorageFull(device: "phone" | "car", to: number, then?: "phone" | "car") {
   const c = carCheckpointFixture({ bookPositionSeconds: to, updatedAt: Date.now() + 1000, intentionalRegression: true });
