@@ -1250,6 +1250,8 @@ pub(crate) async fn delete_downloaded_book(
 }
 
 #[cfg(test)]
+mod packet_view_tests;
+#[cfg(test)]
 mod property_tests;
 
 #[derive(Deserialize)]
