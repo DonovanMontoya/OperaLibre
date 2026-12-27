@@ -105,6 +105,8 @@ export function ChapterNotesProviderForm({ status, onSaved }: { status: ChapterN
   );
 }
 
+const SCHEDULE_POLL_MS = 15_000;
+
 export function ChapterNotesSchedulePanel({ hasModel }: { hasModel: boolean }) {
   const form = useRef<HTMLFormElement>(null);
   const [schedule, setSchedule] = useState<ChapterNotesSchedule | null>(null);
@@ -118,13 +120,29 @@ export function ChapterNotesSchedulePanel({ hasModel }: { hasModel: boolean }) {
 
   useEffect(() => {
     if (busy) return;
-    let active = true;
+    let polling = new AbortController();
     let timer: number | undefined;
+    // Timers can be suspended while hidden. Keep the deadline for a brief
+    // switch, or refresh immediately after a missed or interrupted read.
+    let nextPollAt = 0;
 
-    async function refresh() {
+    function scheduleRefresh(delay = SCHEDULE_POLL_MS) {
+      const { signal } = polling;
+      nextPollAt = Date.now() + delay;
+      timer = window.setTimeout(() => refresh(signal), delay);
+    }
+
+    function pause() {
+      window.clearTimeout(timer);
+      polling.abort();
+    }
+
+    async function refresh(signal: AbortSignal) {
+      if (signal.aborted || document.hidden) return;
+      nextPollAt = 0;
       try {
-        const next = await getChapterNotesSchedule();
-        if (!active) return;
+        const next = await getChapterNotesSchedule(signal);
+        if (signal.aborted) return;
         setSchedule(next);
         setLoadError(null);
         if (!adopted.current) {
@@ -133,16 +151,27 @@ export function ChapterNotesSchedulePanel({ hasModel }: { hasModel: boolean }) {
           setBooksPerRun(String(next.booksPerRun));
         }
       } catch (failure) {
-        if (active) setLoadError(errorMessage(failure, "Could not load the schedule."));
-      } finally {
-        if (active) timer = window.setTimeout(() => void refresh(), 15000);
+        if (!signal.aborted) setLoadError(errorMessage(failure, "Could not load the schedule."));
+      }
+      if (!signal.aborted) scheduleRefresh();
+    }
+
+    function visibilityChanged() {
+      if (document.hidden) pause();
+      else if (polling.signal.aborted) {
+        polling = new AbortController();
+        const remaining = nextPollAt - Date.now();
+        if (remaining > 0) scheduleRefresh(Math.min(remaining, SCHEDULE_POLL_MS));
+        else void refresh(polling.signal);
       }
     }
 
-    void refresh();
+    if (document.hidden) pause();
+    else void refresh(polling.signal);
+    document.addEventListener("visibilitychange", visibilityChanged);
     return () => {
-      active = false;
-      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", visibilityChanged);
+      pause();
     };
   }, [busy]);
 
