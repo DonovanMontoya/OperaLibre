@@ -1,0 +1,38 @@
+The LibriVox chapters the table in recognizer/english.blood was learned from, each with the number of its book at Project Gutenberg.
+
+Adventures of Sherlock Holmes (version 5) (1661), A Scandal In Bohemia Part 3: https://www.archive.org/download/the_adventures_of_sherlock_holmes_v5_1904_librivox/adventuresofsherlockhomes_03_conandoyle_64kb.mp3
+Adventures of Tom Sawyer (74), Chapters 11 to 12: https://www.archive.org/download/tom_sawyer_librivox/TSawyer_11-12_twain_64kb.mp3
+Age of Innocence (541), Chapter 03: https://www.archive.org/download/age_of_innocence_librivox/theageofinnocence_wharton_chapter03_64kb.mp3
+Anne of Green Gables (45), Marilla Cuthbert Is Surprised: https://www.archive.org/download/anne_of_green_gables_librivox/anne_of_green_gables_03_montgomery_64kb.mp3
+Around the World in Eighty Days (version 3) (103), 03 - Chapters 07-09: https://www.archive.org/download/around_the_world_in_eighty_days_0908_librivox/80days_03_verne_64kb.mp3
+Autobiography of Benjamin Franklin (20203), Chapter  2 Beginning Life as a Printer: https://www.archive.org/download/franklin_autobio_gg_librivox/franklin_02_pine_64kb.mp3
+Awakening (160), Chapters XI-XV: https://www.archive.org/download/awakening_librivox/awakening_03_chopin_64kb.mp3
+Dracula (345), Chapter 05: https://www.archive.org/download/dracula_librivox/dracula_05_stoker_64kb.mp3
+Emma (158), Vol. 1 Ch. 03: https://www.archive.org/download/emma_solo_librivox/emma_01_03_austen_64kb.mp3
+Frankenstein, or The Modern Prometheus (84), 02 - Chapter 2: https://www.archive.org/download/frankenstein_shelley/frankenstein_02_shelley_64kb.mp3
+Great Expectations (1400), Chapter 3: https://www.archive.org/download/great_expectations_mfs_0812_librivox/greatexpectations_03_dickens_64kb.mp3
+Hound of the Baskervilles (2852), The Problem: https://www.archive.org/download/hound_baskervilles_librivox/houndofbaskervilles_03_doyle_64kb.mp3
+Invisible Man (Version 2) (5230), 03 - Chapters V, VI, and VII.: https://www.archive.org/download/invisibleman_1209_librivox_cb/invisibleman_03_wells_64kb.mp3
+Jane Eyre (1260), Chapter 02: https://www.archive.org/download/jane_eyre_librivox/jane_eyre_02_bronte_64kb.mp3
+Jungle Book (236), Kaa's Hunting (part 1): https://www.archive.org/download/jungle_book_mh_0808_librivox/junglebook_kipling_03_64kb.mp3
+Little Women (514), 03 - The Laurence Boy: https://www.archive.org/download/little_women_0711_librivox/littlewomen_03_alcott_64kb.mp3
+Moby Dick, or the Whale (2701), Chapter 010-012: https://www.archive.org/download/moby_dick_librivox/mobydick_010_012_melville_64kb.mp3
+Persuasion (105), Chapter 3: https://www.archive.org/download/persuasion_0708_librivox/persuasion_03_austen_64kb.mp3
+Peter Pan (version 2) (16), COME AWAY, COME AWAY!: https://www.archive.org/download/peterpan_0801_librivox/peterpan_03_barrie_64kb.mp3
+Picture of Dorian Gray (174), Chapter 03: https://www.archive.org/download/dorian_gray_librivox/picture_of_dorian_grey_03_wilde_64kb.mp3
+Princess of Mars (62), Chapter 03: https://www.archive.org/download/princess_of_mars_librivox/princess_of_mars_03_burroughs_64kb.mp3
+Room with a View (version 2) (2641), Music, Violets, and the Letter S: https://www.archive.org/download/roomwithaview_etk_librivox/roomwithaview_03_forster_64kb.mp3
+Scarlet Letter (25344), The Market-Place: https://www.archive.org/download/scarlet_letter_0710/scarletletter_02_hawthorne_64kb.mp3
+Secret Garden (version 2) (113), Across The Moor: https://www.archive.org/download/secret_garden_version2_librivox/secretgarden_03_burnett_64kb.mp3
+Sense and Sensibility (161), Chapter 09: https://www.archive.org/download/0_sense_and_sensibility_librivox/senseandsensibility_09_austen_64kb.mp3
+Tale of Two Cities (98), I.III: The Night Shadows: https://www.archive.org/download/tale_two_cities_librivox/tale_of_two_cities_03_dickens_64kb.mp3
+Thirty-nine Steps (558), Chapter 3: https://www.archive.org/download/39_steps_0807_librivox/thirtyninesteps_03_buchan_64kb.mp3
+Three Men in a Boat (To Say Nothing of the Dog) (308), Chapter 04: https://www.archive.org/download/three_men_boat_librivox/3meninaboat_04_jerome_64kb.mp3
+Time Machine (35), Chapter 2: https://www.archive.org/download/time_machine_0805_librivox/timemachinewells_02_64kb.mp3
+Treasure Island (120), Chapter 13: https://www.archive.org/download/treasureisland_librivox/treasure_island_13_stevenson_64kb.mp3
+Up from Slavery: An Autobiography (2376), Boyhood Days: https://www.archive.org/download/upfromslavery_0908_librivox/upfromslavery_02_washington_64kb.mp3
+Walden (205), Chapter 8: https://www.archive.org/download/walden_librivox/walden_c08_64kb.mp3
+War of the Worlds (36), The War of the Worlds - Book 1 - Chapter 03: https://www.archive.org/download/war_of_the_worlds_librivox/war_of_the_worlds_03_wells_64kb.mp3
+Wind in the Willows (289), Mr. Badger: https://www.archive.org/download/wind_in_the_willows_collab_librivox/wind_in_the_willows_04_grahame_64kb.mp3
+Wonderful Wizard of Oz (55), The Council with the Munchkins: https://www.archive.org/download/wizard_of_oz/wizardofoz_02_baum_64kb.mp3
+Wuthering Heights (768), Chapter 03: https://www.archive.org/download/wuthering_heights_0801_librivox/wutheringheights_03_bronte_64kb.mp3

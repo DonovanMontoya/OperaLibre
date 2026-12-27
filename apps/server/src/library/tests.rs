@@ -142,7 +142,7 @@ mod scan_boundary_tests {
         std::fs::write(&replacement, b"ID3\x04\0\0\x7f\x7f\x7f\x7f").unwrap();
         std::fs::remove_file(&path).unwrap();
         std::os::unix::fs::symlink(&replacement, &path).unwrap();
-        let metadata = read_track_metadata_file(opened, &path);
+        let metadata = read_track_metadata_file(opened, &path, &mut NormalizedCovers::default());
         assert_eq!(metadata.duration_seconds, Some(1.0));
         assert!(read_track_metadata_in(&scan, &path).is_err());
         assert!(read_track_cover_art_in(&scan, &path).is_none());

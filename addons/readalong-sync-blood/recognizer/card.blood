@@ -1,0 +1,98 @@
+/// A graphics card, when the machine has one: rooms for numbers in its memory, and the programs of the folder `card` that run
+/// over them. The drivers are talked to in `card.c`.
+///
+/// Nothing here is needed. Whatever the card is asked for may fail, and then the caller does the same on the processor.
+namespace recognizer
+
+pub shareable extern service Driver {
+    fn open(software: i32, mut name: [u8]) -> i32 = "opl_card_open"
+    fn close() -> i32 = "opl_card_close"
+    fn why(mut out: [u8]) -> i32 = "opl_card_why"
+    fn go(milliseconds: u32) -> i32 = "opl_card_go"
+    fn room(bytes: u64, here: i32) -> i32 = "opl_card_room"
+    fn copy(from: i32, from_at: u64, to: i32, to_at: u64, bytes: u64) -> i32 = "opl_card_copy"
+    fn put(each: u32, to: i32, at: u64, from: [f32]) -> i32 = "opl_card_put"
+    fn put_bytes(each: u32, to: i32, at: u64, from: [u8]) -> i32 = "opl_card_put"
+    fn get(each: u32, from: i32, at: u64, mut to: [f32]) -> i32 = "opl_card_get"
+    fn run(which: i32, apart: i32, rooms: [i32], words: [u32], across: u32, down: u32, heads: u32) -> i32 = "opl_card_do"
+}
+
+/// The card stopped serving, or never did.
+pub struct Gone { pub why: str }
+
+priv fn done(answer: i32) -> i32 needs { Driver } fails { Gone } {
+    if answer < 0 {
+        let bytes: [u8; 100] = [0; 100]
+        let n = Driver.why(mut bytes[..])
+        fail Gone { why: std.text.from_utf8_lossy(bytes[..std.num.max(n, 0i32).to_u64()]) }
+    }
+    answer
+}
+
+/// Opens the best card. The answer is its name, maker and driver.
+pub fn open_card(software: bool) -> str needs { Driver } fails { Gone } {
+    let name: [u8; 320] = [0; 320]
+    let n = done(Driver.open(if software { 1i32 } else { 0i32 }, mut name[..]))?
+    std.text.from_utf8_lossy(name[..n.to_u64()])
+}
+
+/// Waits for all that was asked for. A step that takes longer than this counts as one that never ends.
+priv fn finish() needs { Driver } fails { Gone } { let _ = done(Driver.go(20000u32))? }
+priv fn room(bytes: u64) -> i32 needs { Driver } fails { Gone } { done(Driver.room(bytes, 0i32))? }
+/// Where this program can write and read, too.
+priv fn room_here(bytes: u64) -> i32 needs { Driver } fails { Gone } { done(Driver.room(bytes, 1i32))? }
+priv fn floats_there(xs: [f32]) -> i32 needs { Driver } fails { Gone } {
+    let r = room(xs.len() * 4)?
+    let _ = done(Driver.put(4u32, r, 0, xs))?
+    r
+}
+priv fn copy(from: i32, from_at: u64, to: i32, to_at: u64, bytes: u64) needs { Driver } fails { Gone } { let _ = done(Driver.copy(from, from_at, to, to_at, bytes))? }
+
+/// The programs, as `tools/card_programs.py` orders them, and how they write an answer (`card/start.glsl`).
+/// The products come in four kinds: PRODUCT, one more for a turned table, and two more for one of bytes.
+priv const PRODUCT: i32 = 0
+priv const ONE: i32 = 4
+priv const EVEN: i32 = 6
+priv const SHARES: i32 = 7
+priv const ATTEND: i32 = 8
+priv const WINDOWS: i32 = 9
+priv const SHRINK: i32 = 10
+priv const AROUND: i32 = 11
+priv const TURNED: u32 = 1
+priv const WIDE: u32 = 2
+priv const ADDED: u32 = 4
+priv const BENT: u32 = 8
+priv const SHIFTED: u32 = 16
+priv const SMOOTH: u32 = 32
+priv const CUT: u32 = 64
+priv const BYTES: u32 = 128
+
+/// A table and its offsets on the card. No offsets are -1.
+@derive(Copy)
+pub struct CardTurn { by: i32, offsets: i32, inputs: u64, outputs: u64 }
+@derive(Copy)
+pub struct CardEven { gain: i32, offsets: i32 }
+pub struct CardLook { norm: CardEven, query: CardTurn, key: CardTurn, value: CardTurn, join: CardTurn }
+
+/// Where a table lies in a room, and how far its rows and its heads are apart, in numbers.
+@derive(Copy)
+pub struct Lie { room: i32, at: u64, stride: u64, head: u64 }
+priv fn rows_of(room: i32, stride: u64) -> Lie { Lie { room, at: 0, stride, head: 0 } }
+
+/// `out = a times b`, as `how` says. For a few rows there is a program of its own. `zero`: what bytes stand for nothing.
+priv fn multiply_there(a: Lie, b: Lie, offsets: i32, out: Lie, rows: u64, inputs: u64, outputs: u64, heads: u64, how: u32, by: f32, zero: f32, apart: bool) needs { Driver } fails { Gone } {
+    let turned = how & TURNED != 0u32
+    let bytes = how & BYTES != 0u32
+    let few = rows <= 2 && !turned
+    let words: [u32; 15] = [rows.to_u32(), inputs.to_u32(), outputs.to_u32(), how, std.f32.to_bits(by), a.at.to_u32(), a.stride.to_u32(), a.head.to_u32(), b.at.to_u32(), b.stride.to_u32(), b.head.to_u32(), out.at.to_u32(), out.stride.to_u32(), out.head.to_u32(), std.f32.to_bits(zero)]
+    let program = if few { ONE + (if bytes { 1i32 } else { 0i32 }) } else { PRODUCT + (if turned { 1i32 } else { 0i32 }) + (if bytes { 2i32 } else { 0i32 }) }
+    let across = if few { (outputs + 7) / 8 } else { (outputs + 63) / 64 }
+    let _ = done(Driver.run(program, if apart { 1i32 } else { 0i32 }, [a.room, b.room, offsets, out.room, out.room], words, across.to_u32(), (if few { rows } else { (rows + 31) / 32 }).to_u32(), heads.to_u32()))?
+}
+pub fn CardTurn.go(t: CardTurn, from: i32, out: Lie, rows: u64, how: u32, by: f32, apart: bool) needs { Driver } fails { Gone } {
+    multiply_there(rows_of(from, t.inputs), rows_of(t.by, t.inputs), t.offsets, out, rows, t.inputs, t.outputs, 1, if t.offsets >= 0i32 { how | SHIFTED } else { how }, by, 0.0f32, apart)?
+}
+/// The rows of `from` made even, as 16-bit floats, or in full when they go back to where they came from.
+pub fn CardEven.go(e: CardEven, from: i32, to: i32, width: u64, rows: u64) needs { Driver } fails { Gone } {
+    let _ = done(Driver.run(EVEN, 0i32, [from, e.gain, e.offsets, to, to], [width.to_u32(), if from == to { WIDE } else { 0u32 }, 0u32, 0u32], rows.to_u32(), 1u32, 1u32))?
+}
