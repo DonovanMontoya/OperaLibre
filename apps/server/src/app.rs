@@ -99,8 +99,8 @@ pub(crate) struct AppState {
     pub(crate) download_task_slots: Arc<Semaphore>,
     /// Waiting gift recipients must not occupy ordinary archive download slots.
     pub(crate) gift_sender_slots: Arc<Semaphore>,
-    pub(crate) catalogue_slots: Arc<Semaphore>,
-    pub(crate) catalogue_account_slots: Arc<Mutex<HashMap<String, Arc<Semaphore>>>>,
+    pub(crate) catalogue_slots: CatalogueSlots,
+    pub(crate) catalogue_account_slots: Arc<Mutex<HashMap<String, CatalogueSlots>>>,
     pub(crate) epub_entry_slots: Arc<Semaphore>,
     pub(crate) epub_entry_account_slots: Arc<Mutex<HashMap<String, Arc<Semaphore>>>>,
     pub(crate) upload_lock: Arc<Mutex<()>>,
