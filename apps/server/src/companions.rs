@@ -799,6 +799,7 @@ mod tests {
             mime_type: "image/jpeg".into(),
             etag: bytes_etag(art),
             len: art.len() as u64,
+            picture: String::new(),
             source: folder.join("Audio Name.m4b"),
         };
         for name in [

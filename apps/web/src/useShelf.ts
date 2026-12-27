@@ -45,7 +45,7 @@ import {
 } from "./shelfFilters";
 import { LANDSCAPE_QUERY, readLandscape, readShortLandscape, SHORT_LANDSCAPE_QUERY } from "./useOrientation";
 import type { DeviceFoldState } from "./deviceFold";
-import type { Book } from "./types";
+import type { ShelfBook } from "./shelfBooks";
 import { compareReadingStatus, readingStatus, readingStatusLabel } from "./bookProgress";
 
 // The window size at which an iPad opens into the two-page spread.
@@ -66,7 +66,7 @@ export function useShelf({
   sentenceFollowAvailableForBook,
   shelfExpanded
 }: {
-  books: Book[];
+  books: ShelfBook[];
   demoMode: boolean;
   downloadedBookIds: Set<string>;
   ipad: boolean;
@@ -75,7 +75,7 @@ export function useShelf({
   native: boolean;
   playbackFold: DeviceFoldState;
   sentenceFollowAvailable: boolean;
-  sentenceFollowAvailableForBook?: (book: Book) => boolean;
+  sentenceFollowAvailableForBook?: (book: ShelfBook) => boolean;
   shelfExpanded: boolean;
 }) {
   const [sortMode, setSortMode] = useState<SortMode>(() => readStoredSortMode("local"));
@@ -270,8 +270,8 @@ export function useShelf({
   }, [books, demoMode, downloadedBookIds, localMode, searchQuery, sentenceFollowAvailable, sentenceFollowAvailableForBook, shelfFilters]);
 
   const shelfFacets = useMemo(() => {
-    const forGenres: Book[] = [];
-    const forTags: Book[] = [];
+    const forGenres: ShelfBook[] = [];
+    const forTags: ShelfBook[] = [];
     const statusCounts: Record<ShelfStatusFilter, number> = {
       all: 0,
       inProgress: 0,
