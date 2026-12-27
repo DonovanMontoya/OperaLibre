@@ -10,10 +10,12 @@ import {
 
 const MEBIBYTE = 1024 * 1024;
 // Sizes large enough that a few dozen covers reach the byte budget, and
-// counts that reach the file budget with small ones.
+// counts that reach the file budget with small ones, spread by a drawn step
+// because drawing thousands of files one by one takes minutes.
 const cachedCovers = fc.oneof(
   fc.array(fc.tuple(fc.integer({ min: 0, max: 16 * MEBIBYTE }), fc.nat(1_000)), { maxLength: 40 }),
-  fc.array(fc.tuple(fc.integer({ min: 0, max: 4_096 }), fc.nat(1_000)), { minLength: 500, maxLength: 530 })
+  fc.tuple(fc.integer({ min: SHELF_COVER_MAX_FILES - 12, max: SHELF_COVER_MAX_FILES + 18 }), fc.integer({ min: 1, max: 4_096 }))
+    .map(([count, step]) => Array.from({ length: count }, (_, i): [number, number] => [(i * step) % 4_097, (i * step) % 1_001]))
 ).map((files) => files.map(([size, mtime], index) => ({ path: `covers/${index}`, size, mtime })));
 
 // 33b2c943
@@ -30,7 +32,7 @@ test("after its evictions the cover cache has room for the incoming cover and lo
     for (const file of kept) assert.ok(file.mtime >= newestGone);
     // Nothing is evicted beyond what the budget needs.
     if (gone.length) {
-      const last = gone.find((file) => file.mtime === newestGone)!;
+      const last = gone.filter((file) => file.mtime === newestGone).at(-1)!;
       const withLast = kept.reduce((total, file) => total + file.size, incoming + last.size);
       assert.ok(withLast > SHELF_COVER_MAX_BYTES || kept.length + 2 > SHELF_COVER_MAX_FILES || last.size === 0);
     }

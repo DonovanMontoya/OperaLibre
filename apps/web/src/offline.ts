@@ -249,6 +249,9 @@ async function ensureMediaDirectory(path: string) {
   }
 }
 
+const isMissingFileError = (error: unknown) =>
+  (error as { code?: string } | null)?.code === "OS-PLUG-FILE-0008";
+
 async function nonemptyNativeFile(path: string) {
   try {
     const info = await Filesystem.stat({ path, directory: MEDIA_DIRECTORY });
@@ -578,24 +581,29 @@ export async function downloadCandidates(books: Book[], scope: string): Promise<
 
 // A downloaded book sits in a folder named after it, under its server or, from
 // older versions, directly under the media root. A book with neither folder
-// cannot be downloaded; every other book still gets the normal check. The
-// listings may only rule a book out when they are beyond doubt.
-async function nativeDownloadCandidates(books: Book[], scope: string): Promise<Book[]> {
-  if (!books.length) return books;
-  // A transfer the OS is still running may create its folder after the listings.
-  const downloading = new Set((await getActiveBookBackgroundDownloads(books)).map(({ book }) => book.id));
+// has nothing downloaded; any other still needs the normal check. Null when
+// the listings are in any doubt, since they may only rule a book out.
+async function downloadFolderNames(scope: string): Promise<Set<string> | null> {
   // List the root first. Migration moves folders from there to the server's
   // folder, so a book moved in between still shows up in the second listing.
   const root = await queueFiles(MEDIA_ROOT);
   const scoped = await queueFiles(`${MEDIA_ROOT}/${safePathSegment(scope)}`);
   // Android reports a folder it could not read as empty. The server's folder
   // holds at least the saved library, so an empty listing proves nothing.
-  if (!root.size || !scoped.size || scope !== getServerStorageKey()) return books;
+  if (!root.size || !scoped.size || scope !== getServerStorageKey()) return null;
   const names = [...root.keys(), ...scoped.keys()];
   // The app only writes names made by safePathSegment.
-  if (!names.every((name) => /^[A-Za-z0-9._-]+$/.test(name))) return books;
+  if (!names.every((name) => /^[A-Za-z0-9._-]+$/.test(name))) return null;
   const present = new Set(names.map((name) => name.toLowerCase()));
-  if (!present.has(safePathSegment(scope).toLowerCase())) return books;
+  return present.has(safePathSegment(scope).toLowerCase()) ? present : null;
+}
+
+async function nativeDownloadCandidates(books: Book[], scope: string): Promise<Book[]> {
+  if (!books.length) return books;
+  // A transfer the OS is still running may create its folder after the listings.
+  const downloading = new Set((await getActiveBookBackgroundDownloads(books)).map(({ book }) => book.id));
+  const present = await downloadFolderNames(scope);
+  if (!present) return books;
   // Every per-book check used to start this cleanup; now there may be none.
   void clearLegacyMediaBlobs();
   return books.filter((book) => downloading.has(book.id)
@@ -742,6 +750,7 @@ export async function downloadBookForOffline(
       const completed = Math.min(total, Math.floor(trackProgress));
       onProgress(completed, total, completed < total ? (trackProgress - completed) * 100 : undefined, state);
     }, signal);
+    downloadFolders = null;
     return;
   }
 
@@ -789,7 +798,7 @@ async function queueFiles(path: string) {
     return new Map(files.map((file) => [file.name, file]));
   } catch (error) {
     // Only the plugin's explicit "does not exist" proves absence.
-    if ((error as { code?: string } | null)?.code === "OS-PLUG-FILE-0008") return new Map<string, FileInfo>();
+    if (isMissingFileError(error)) return new Map<string, FileInfo>();
     throw error;
   }
 }
@@ -889,6 +898,22 @@ async function webCoverRecord(book: BookInfo, allowLegacy: boolean) {
   return null;
 }
 
+// A shelf draws many covers at once, mostly for books that are not downloaded.
+// They share one look at the download folders, taken again after a few seconds
+// because a transfer can add a folder at any time.
+const DOWNLOAD_FOLDERS_FRESH_MS = 5_000;
+let downloadFolders: { scope: string; listedAt: number; names: Promise<Set<string> | null> } | null = null;
+async function mayHaveDownloadedCover(book: BookInfo) {
+  if (book.localCoverPath) return true;
+  const scope = getServerStorageKey();
+  const now = performance.now();
+  if (downloadFolders?.scope !== scope || now - downloadFolders.listedAt > DOWNLOAD_FOLDERS_FRESH_MS) {
+    downloadFolders = { scope, listedAt: now, names: downloadFolderNames(scope).catch(() => null) };
+  }
+  const names = await downloadFolders.names;
+  return !names || names.has(safePathSegment(book.id).toLowerCase());
+}
+
 export type ShelfCoverVariant = "display" | "thumb";
 
 // Shelf covers for books that are not downloaded. The web view's HTTP cache
@@ -905,15 +930,69 @@ function shelfCoverPath(book: BookInfo, variant: ShelfCoverVariant = "display") 
 
 const queueShelfCover = createShelfCoverQueue();
 
+// Every saved cover on every server, listed by the first save and kept in step
+// by the saves after it, which run one at a time. Null until a listing can be
+// relied on, and again after any write or delete that failed.
+let shelfCovers: Map<string, CachedShelfCover> | null = null;
+// When this launch last showed each cover; before that its file time counts.
+const shelfCoverUses = new Map<string, number>();
+// Covers the disk has said it does not have. Only a save can add one.
+const absentShelfCovers = new Set<string>();
+let shelfCoverWrites = 0;
+
+async function listShelfCovers() {
+  const covers = new Map<string, CachedShelfCover>();
+  const scopes = await Filesystem.readdir({ path: COVER_CACHE_ROOT, directory: MEDIA_DIRECTORY });
+  // Android reports a folder it could not read as empty. Use such a listing
+  // for this save, but do not keep it.
+  let reliable = scopes.files.length > 0;
+  for (const scope of scopes.files) {
+    const scopePath = `${COVER_CACHE_ROOT}/${scope.name}`;
+    if (scope.type !== "directory") {
+      reliable &&= scope.type === "file";
+      continue;
+    }
+    const entries = await Filesystem.readdir({ path: scopePath, directory: MEDIA_DIRECTORY });
+    reliable &&= entries.files.length > 0;
+    for (const file of entries.files) {
+      if (file.type !== "file") {
+        reliable &&= file.type === "directory";
+        continue;
+      }
+      reliable &&= Number.isSafeInteger(file.size);
+      const path = `${scopePath}/${file.name}`;
+      covers.set(path, { path, size: file.size, mtime: file.mtime ?? 0 });
+    }
+  }
+  return { covers, reliable };
+}
+
+async function shelfCoverUrl(path: string) {
+  if (absentShelfCovers.has(path)) return null;
+  const writes = shelfCoverWrites;
+  let info: FileInfo;
+  try {
+    info = await Filesystem.stat({ path, directory: MEDIA_DIRECTORY });
+  } catch (error) {
+    // Only an explicit "does not exist" is remembered, and not when a save
+    // finished while the disk was answering.
+    if (isMissingFileError(error) && writes === shelfCoverWrites) absentShelfCovers.add(path);
+    return null;
+  }
+  shelfCoverUses.set(path, Date.now());
+  const uri = info.uri ?? (await Filesystem.getUri({ path, directory: MEDIA_DIRECTORY })).uri;
+  return Capacitor.convertFileSrc(uri);
+}
+
 /** Keeps a cover the shelf just showed, so it appears at once next time. */
 export async function cacheShelfCover(book: BookInfo, url: string, variant: ShelfCoverVariant = "display") {
   if (!Capacitor.isNativePlatform() || isDemoMode()) return;
   const path = shelfCoverPath(book, variant);
-  if (!path) return;
   const revision = coverRevision(book);
+  if (!path || !revision) return;
   return queueShelfCover(path, async () => {
     try {
-      if (await nonemptyNativeFile(path)) return;
+      if (!absentShelfCovers.has(path) && await nonemptyNativeFile(path)) return;
       const signal = AbortSignal.timeout(15_000);
       const response = await fetch(url, { signal });
       const type = response.headers.get("content-type") ?? "";
@@ -924,37 +1003,41 @@ export async function cacheShelfCover(book: BookInfo, url: string, variant: Shel
       // while fetching. The budget covers every server, including orphaned covers.
       const directory = path.slice(0, path.lastIndexOf("/"));
       await ensureMediaDirectory(directory);
-      const cached: CachedShelfCover[] = [];
-      const scopes = await Filesystem.readdir({ path: COVER_CACHE_ROOT, directory: MEDIA_DIRECTORY });
-      for (const scope of scopes.files) {
-        const scopePath = `${COVER_CACHE_ROOT}/${scope.name}`;
-        if (scope.type !== "directory") continue;
-        const entries = await Filesystem.readdir({ path: scopePath, directory: MEDIA_DIRECTORY });
-        for (const file of entries.files) {
-          if (file.type !== "file") continue;
-          cached.push({ path: `${scopePath}/${file.name}`, size: file.size, mtime: file.mtime ?? 0 });
-        }
-      }
-      for (const oldPath of shelfCoverEvictions(cached, data.byteLength)) {
-        // If eviction fails, leave the cache alone rather than exceed its budget.
-        await Filesystem.deleteFile({ path: oldPath, directory: MEDIA_DIRECTORY });
-      }
-      await Filesystem.writeFile({ path, directory: MEDIA_DIRECTORY, data: toBase64(data.buffer as ArrayBuffer) });
+      const { covers, reliable } = shelfCovers ? { covers: shelfCovers, reliable: true } : await listShelfCovers();
+      if (reliable) shelfCovers = covers;
       // A replaced cover leaves its earlier revision behind; keep only the newest
       // revision's variants (display and thumb may coexist for the same revision).
-      const prefix = `${safePathSegment(book.id)}-`;
-      const currentRevisionStem = revision ? `${prefix}${safePathSegment(revision)}` : null;
-      const name = path.slice(directory.length + 1);
-      const files = await Filesystem.readdir({ path: directory, directory: MEDIA_DIRECTORY }).catch(() => null);
-      await Promise.all((files?.files ?? [])
-        .filter((file) => {
-          if (!file.name.startsWith(prefix) || file.name === name) return false;
-          if (currentRevisionStem && (file.name.startsWith(`${currentRevisionStem}.`) || file.name.startsWith(`${currentRevisionStem}-`))) {
-            return false;
-          }
-          return true;
-        })
-        .map(file => Filesystem.deleteFile({ path: `${directory}/${file.name}`, directory: MEDIA_DIRECTORY }).catch(() => undefined)));
+      const prefix = `${directory}/${safePathSegment(book.id)}-`;
+      const currentRevisionStem = `${prefix}${safePathSegment(revision)}`;
+      const isReplaced = (saved: string) => saved.startsWith(prefix) && saved !== path
+        && !saved.startsWith(`${currentRevisionStem}.`) && !saved.startsWith(`${currentRevisionStem}-`);
+      const evictions = shelfCoverEvictions([...covers.values()].map((cover) => ({
+        ...cover,
+        // Replaced covers are the first to go.
+        mtime: isReplaced(cover.path) ? 0 : Math.max(cover.mtime, shelfCoverUses.get(cover.path) ?? 0)
+      })), data.byteLength);
+      const remove = async (oldPath: string) => {
+        await Filesystem.deleteFile({ path: oldPath, directory: MEDIA_DIRECTORY });
+        covers.delete(oldPath);
+        shelfCoverUses.delete(oldPath);
+      };
+      try {
+        // If eviction fails, leave the cache alone rather than exceed its budget.
+        for (const oldPath of evictions) await remove(oldPath);
+        await Filesystem.writeFile({ path, directory: MEDIA_DIRECTORY, data: toBase64(data.buffer as ArrayBuffer) });
+        covers.set(path, { path, size: data.byteLength, mtime: Date.now() });
+        const saved = reliable ? [...covers.keys()]
+          : (await Filesystem.readdir({ path: directory, directory: MEDIA_DIRECTORY }).catch(() => null))
+            ?.files.map((file) => `${directory}/${file.name}`) ?? [];
+        const removals = await Promise.allSettled(saved.filter(isReplaced).map(remove));
+        if (removals.some(({ status }) => status === "rejected")) shelfCovers = null;
+      } catch {
+        // The disk may not match what was asked for; the next save lists it again.
+        shelfCovers = null;
+      } finally {
+        shelfCoverWrites += 1;
+        absentShelfCovers.delete(path);
+      }
     } catch {
       // A cover that cannot be kept is fetched again next time.
     }
@@ -975,16 +1058,16 @@ export async function getOfflineCoverUrl(
       ? [shelfCoverPath(book, "thumb"), shelfCoverPath(book, "display")]
       : [shelfCoverPath(book, "display")];
     for (const shelfPath of candidates) {
-      const shelfUrl = shelfPath ? await nativeFileUrl(shelfPath) : null;
+      const shelfUrl = shelfPath ? await shelfCoverUrl(shelfPath) : null;
       if (shelfUrl) return shelfUrl;
     }
-    const path = await nativeCoverPath(book, allowLegacy);
+    const path = await mayHaveDownloadedCover(book) ? await nativeCoverPath(book, allowLegacy) : null;
     if (path) return nativeFileUrl(path);
     // A book only ever seen on the shelf has just the thumbnail. Offline, a
     // soft cover beats a placeholder; online the larger image is fetched instead.
     if (variant === "display" && allowLegacy) {
       const thumbPath = shelfCoverPath(book, "thumb");
-      if (thumbPath) return nativeFileUrl(thumbPath);
+      if (thumbPath) return shelfCoverUrl(thumbPath);
     }
     return null;
   }
