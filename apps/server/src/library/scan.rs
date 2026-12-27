@@ -316,6 +316,7 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
         sync_probes,
         extracted_covers,
         pending_companions,
+        mut normalized_covers,
     ) = tokio::task::spawn_blocking(move || {
         let mut listings = DirectoryFiles::default();
         let sync_root = ScanRoot::new(&sync_dir).ok();
@@ -472,6 +473,7 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
                 &grouped_files,
                 &book.title,
                 embedded_cover.as_ref(),
+                &mut normalized_covers,
                 &mut listings,
             );
             if let Some(name) = metadata_overrides
@@ -516,6 +518,7 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
             sync_probes,
             extracted_covers,
             pending_companions,
+            normalized_covers,
         )
     })
     .await?;

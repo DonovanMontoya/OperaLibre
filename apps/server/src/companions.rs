@@ -147,6 +147,7 @@ pub(crate) fn discover_candidates(
     grouped_files: &[PathBuf],
     book_title: &str,
     embedded_cover: Option<&ScannedCover>,
+    covers: &mut NormalizedCovers,
     listings: &mut DirectoryFiles,
 ) -> Vec<PathBuf> {
     let is_folder_book = group_key.is_dir();
@@ -195,7 +196,7 @@ pub(crate) fn discover_candidates(
             }
             // Exporters commonly name the loose cover after the audio or book.
             // Keep identically named documents: those are reading companions.
-            if is_image(path) && (matches_book || duplicates_cover(path, embedded_cover)) {
+            if is_image(path) && (matches_book || duplicates_cover(path, embedded_cover, covers)) {
                 return false;
             }
             true
@@ -208,33 +209,31 @@ pub(crate) fn discover_candidates(
 
 /// Recognize an arbitrarily named, byte-identical export of the embedded art.
 /// Bound reads and retain uncertain images as extras instead of hiding them.
-fn duplicates_cover(path: &FsPath, cover: Option<&ScannedCover>) -> bool {
+fn duplicates_cover(
+    path: &FsPath,
+    cover: Option<&ScannedCover>,
+    covers: &mut NormalizedCovers,
+) -> bool {
     let Some(cover) = cover else { return false };
-    let Ok((file, _)) = cover.root.open(path) else {
+    let Ok((file, metadata)) = cover.root.open(path) else {
         return false;
     };
-    if !file
-        .metadata()
-        .is_ok_and(|metadata| metadata.len() <= MAX_COVER_UPLOAD_BYTES as u64)
-    {
+    if metadata.len() > MAX_COVER_UPLOAD_BYTES as u64 {
         return false;
     }
-    let mut bytes = Vec::new();
-    if file
-        .take(MAX_COVER_UPLOAD_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .is_err()
-        || bytes.len() > MAX_COVER_UPLOAD_BYTES
-    {
-        return false;
-    }
-    if bytes_etag(&bytes) == cover.etag {
-        return true;
-    }
-    let _guard = METADATA_PARSE_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    normalize_cover(&bytes).is_ok_and(|png| bytes_etag(&png) == cover.etag)
+    covers.file_is_cover(
+        path,
+        &metadata,
+        std::time::SystemTime::now(),
+        &cover.etag,
+        || {
+            let mut bytes = Vec::new();
+            file.take(MAX_COVER_UPLOAD_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            (bytes.len() <= MAX_COVER_UPLOAD_BYTES).then_some(bytes)
+        },
+    )
 }
 
 /// Reads a document to find out how much text and how many pictures it
@@ -822,6 +821,7 @@ mod tests {
             &audio,
             "Book Title",
             Some(&cover),
+            &mut NormalizedCovers::default(),
             &mut DirectoryFiles::default(),
         )
         .into_iter()
@@ -842,6 +842,7 @@ mod tests {
                 &audio,
                 "Book Title",
                 None,
+                &mut NormalizedCovers::default(),
                 &mut DirectoryFiles::default(),
             )
             .contains(&folder.join("exported-art.jpeg"))
@@ -853,6 +854,7 @@ mod tests {
             &audio,
             "Book Title",
             None,
+            &mut NormalizedCovers::default(),
             &mut DirectoryFiles::default(),
         )
         .into_iter()
