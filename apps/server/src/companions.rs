@@ -89,6 +89,10 @@ pub(crate) struct CompanionFile {
     pub(crate) unreadable: bool,
 }
 
+/// Raise this whenever the same document could be analyzed differently, so
+/// analyses saved by an earlier build are worked out again.
+pub(crate) const ANALYSIS_REVISION: u32 = 1;
+
 /// What a document looks like inside, independent of any audiobook.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub(crate) struct DocumentAnalysis {
@@ -100,10 +104,12 @@ pub(crate) struct DocumentAnalysis {
 
 /// An analysis keyed by the file it described, so a rescan re-reads only
 /// documents that changed.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct CachedAnalysis {
     pub(crate) len: u64,
-    pub(crate) modified_unix: u64,
+    pub(crate) version: Option<FileVersion>,
+    /// Just before the document was opened to read it.
+    pub(crate) read_at: std::time::SystemTime,
     pub(crate) analysis: DocumentAnalysis,
 }
 
@@ -430,8 +436,8 @@ pub(crate) fn classify(
 }
 
 /// Looks up or computes analyses for every path, reading only files the
-/// cache has not seen at this size and modification time. Documents are
-/// independent, so they fan out across the pool.
+/// cache has not seen in this exact version. Documents are independent, so
+/// they fan out across the pool.
 #[cfg(test)]
 pub(crate) fn analyze_all(paths: &[PathBuf], cache: &AnalysisCache) -> AnalysisCache {
     let Some(root) = paths
@@ -488,29 +494,26 @@ fn analyze_all_with_metadata(
         .filter(|path| is_document(path) || is_image(path))
         .collect();
     parallel_map_slice(&candidates, |&path| {
+        let mut read_at = std::time::SystemTime::now();
         let metadata = metadata(path)?;
         let len = metadata.len();
-        let modified_unix = metadata
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|duration| duration.as_secs())
-            .unwrap_or(0);
+        let version = FileVersion::from_metadata(&metadata);
         let analysis = if is_image(path) {
             Some(DocumentAnalysis::default())
         } else if let Some(cached) = cache.get(path)
-            && cached.len == len
-            && cached.modified_unix == modified_unix
+            && version.is_some()
+            && cached.version == version
         {
+            read_at = cached.read_at;
             Some(cached.analysis.clone())
         } else {
             analyze(path, shared_document_bytes)
         };
-        Some((path, len, modified_unix, analysis))
+        Some((path, len, version, read_at, analysis))
     })
     .into_iter()
     .flatten()
-    .map(|(path, len, modified_unix, analysis)| {
+    .map(|(path, len, version, read_at, analysis)| {
         let analysis = analysis
             .or_else(|| analyze(path, MAX_ANALYZED_DOCUMENT_BYTES))
             .unwrap_or(DocumentAnalysis {
@@ -521,7 +524,8 @@ fn analyze_all_with_metadata(
             path.clone(),
             CachedAnalysis {
                 len,
-                modified_unix,
+                version,
+                read_at,
                 analysis,
             },
         )
@@ -1040,6 +1044,18 @@ mod tests {
         assert!(analyses[&oversized].analysis.unreadable);
         assert!(!analyses[&book].analysis.unreadable);
         assert_eq!(analyses[&book].analysis.text_characters, 15);
+    }
+
+    /// These limits decide what a long or large document yields, and analyses
+    /// outlive the build that made them. Raise `ANALYSIS_REVISION` along with
+    /// any of them.
+    #[test]
+    fn analysis_limits_are_pinned() {
+        assert_eq!(ANALYSIS_REVISION, 1);
+        assert_eq!(PDF_SAMPLE_PAGES, 24);
+        assert_eq!(PDF_TEXT_DECOMPRESSION_LIMIT, 8 * 1024 * 1024);
+        assert_eq!(PDF_LOAD_DECOMPRESSION_LIMIT, 32 * 1024 * 1024);
+        assert_eq!(MAX_ANALYZED_DOCUMENT_BYTES, 256 * 1024 * 1024);
     }
 
     /// A small archive can expand into far more text than its size on disk,

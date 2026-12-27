@@ -306,7 +306,19 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
     let library_root = state.library_root.clone();
     let companion_root = input_root.clone();
     let sync_dir = state.sync_dir.clone();
-    let previous_sync_probes = state.library.read().await.sync_probes.clone();
+    let (previous_sync_probes, previous_analyses) = {
+        let library = state.library.read().await;
+        (
+            library.sync_probes.clone(),
+            library.companion_analyses.clone(),
+        )
+    };
+    let scan_cache_file = scan_cache_file(state);
+    let (scan_cache, previous_sync_probes, previous_analyses) =
+        tokio::task::spawn_blocking(move || {
+            ScanCache::load(scan_cache_file, previous_sync_probes, previous_analyses)
+        })
+        .await?;
     let (
         metadata_overrides,
         mut books,
@@ -520,7 +532,6 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
     })
     .await?;
 
-    let previous_analyses = state.library.read().await.companion_analyses.clone();
     let candidate_paths = pending_companions
         .iter()
         .flat_map(|(_, paths)| paths.iter().cloned())
@@ -625,6 +636,7 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
         .await
         .map_err(|error| anyhow::anyhow!("cover extraction failed: {error}"))??;
 
+    let scan_cache = scan_cache.contents(&sync_probes, &companion_analyses);
     {
         let mut library = state.library.write().await;
         let current_overrides = state.metadata_overrides.read().await;
@@ -656,6 +668,7 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
     }
     remove_stale_covers(&stale_covers);
     normalized_covers.save(&state.covers_dir).await;
+    scan_cache.save().await;
     sync_report::schedule_backfill(state);
     schedule_analysis(state);
     crate::covers::schedule_thumb_warming(state);
@@ -833,36 +846,19 @@ pub(crate) fn is_plain_file_token(id: &str) -> bool {
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct ProbedSyncMap {
     pub(crate) outdated: bool,
     pub(crate) identity: sync_report::MapIdentity,
 }
 
-// Include inode and change time where available, so an atomic replacement
-// with preserved modification time and size still invalidates both caches.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct SyncFileVersion {
-    size: u64,
-    modified: std::time::SystemTime,
-    revision: Option<u64>,
-}
-
-impl SyncFileVersion {
-    pub(crate) fn from_metadata(metadata: &std::fs::Metadata) -> Option<Self> {
-        Some(Self {
-            size: metadata.len(),
-            modified: metadata.modified().ok()?,
-            revision: crate::packet_audio::file_revision(metadata),
-        })
-    }
-}
-
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct CachedSyncProbe {
-    version: SyncFileVersion,
-    generated: bool,
-    probe: ProbedSyncMap,
+    pub(super) version: FileVersion,
+    /// Just before the map was opened to read it.
+    pub(super) read_at: std::time::SystemTime,
+    pub(super) generated: bool,
+    pub(super) probe: ProbedSyncMap,
 }
 
 pub(crate) type SyncProbeCache = HashMap<PathBuf, CachedSyncProbe>;
@@ -966,20 +962,22 @@ fn probe_sync_map_cached(
     previous: &SyncProbeCache,
     next: &mut SyncProbeCache,
 ) -> Option<ProbedSyncMap> {
+    let now = std::time::SystemTime::now();
     let (file, metadata) = root.open(path).ok()?;
-    let Some(version) = SyncFileVersion::from_metadata(&metadata) else {
+    let Some(version) = FileVersion::from_metadata(&metadata) else {
         return probe_sync_map_file(file, generated);
     };
-    let probe = match previous.get(path) {
+    let (probe, read_at) = match previous.get(path) {
         Some(cached) if cached.version == version && cached.generated == generated => {
-            cached.probe.clone()
+            (cached.probe.clone(), cached.read_at)
         }
-        _ => probe_sync_map_file(file, generated)?,
+        _ => (probe_sync_map_file(file, generated)?, now),
     };
     next.insert(
         path.to_path_buf(),
         CachedSyncProbe {
             version,
+            read_at,
             generated,
             probe: probe.clone(),
         },

@@ -10,6 +10,7 @@ mod cue;
 mod identity;
 mod metadata;
 mod scan;
+mod scan_cache;
 #[cfg(test)]
 mod tests;
 
@@ -19,6 +20,7 @@ pub(crate) use cue::{MAX_CUE_BYTES, is_cue_sheet, prepare_uploaded_cues};
 pub(crate) use identity::*;
 pub(crate) use metadata::*;
 pub(crate) use scan::*;
+pub(crate) use scan_cache::*;
 
 pub(crate) const AUDIO_EXTENSIONS: &[&str] = &[
     "aac", "aiff", "flac", "m4a", "m4b", "mp3", "mp4", "ogg", "opus", "wav",
