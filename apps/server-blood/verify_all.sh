@@ -39,6 +39,7 @@ run zones python3 verify_zones.py "$O/probe"
 run https python3 verify_https.py "$O/webprobe" "$O/https"
 run names unshare -rm python3 verify_names.py "$O/server" "$O/names"
 run kept python3 verify_kept.py "$O/server" "$O/kept"
+run pictures python3 verify_pictures.py "$1" "$O/server" "$O/pictures"
 run installer python3 verify_install.py "$O/installer" "$O/install" 120
 run streaming python3 verify_streaming.py "$O/streaming" "$O/stream"
 run container python3 verify_container.py "$O/container"

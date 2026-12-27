@@ -50,7 +50,7 @@ pub fn map_json(book: str, map: Option<FoundMap>) -> str {
 /// An atomic replacement keeps neither the inode nor the change time, whatever it does to the rest.
 priv fn version_of(s: std.sys.Stat) -> str { "${s.len} ${s.modified.ns} ${s.changed.ns} ${s.inode}" }
 
-priv fn is_map(name: str) -> bool { name.len() > MAP_SUFFIX.len() && std.text.ascii_lower_str(name).ends_with(MAP_SUFFIX) }
+pub fn is_map(name: str) -> bool { name.len() > MAP_SUFFIX.len() && std.text.ascii_lower_str(name).ends_with(MAP_SUFFIX) }
 
 pub fn is_plain_name(id: str) -> bool {
     for i in 0..id.len() { let c = id.byte(i); if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') { return false } }

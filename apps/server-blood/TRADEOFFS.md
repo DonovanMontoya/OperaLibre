@@ -42,7 +42,7 @@ One client on the same machine; differences under about 20% are noise.
 | The same, one listener | 9.6 | 17.8 | Rust |
 | Processor, nobody there; one listener | 0.02 %; 0.13 % | 0.03 %; 0.23 % | Rust, slightly |
 
-"Listing, 8 at once" is not a fair race: Rust answers most of those with 429, Blood answers them all.
+"Listing, 8 at once" was measured before #764. Rust answered most of those with 429, Blood answered them all.
 
 About 70 % of a restore is bsqlite deleting and writing rows: 5 µs for each row deleted and 6 for each written, where SQLite needs
 less than 0.1 and 1. Preparing the statement once, dropping the table and writing over the rows were tried on 2026-12-26; the best of them
@@ -66,6 +66,8 @@ gained an eighth. Leaving out rows that did not change would, but a restore shou
 - **A Blood server only takes packages listed as `server-blood`.** The release
   scripts make such packages (`package_release.mjs --kind blood`) and refuse one listed as `server`, which a Rust
   server would install. No release has one yet, and the release workflow does not build one. See `UPDATES.md`.
+- **After a change of servers each makes its covers anew,** once. Their PNGs differ in their bytes, and a loose picture is
+  only known as a copy of the cover by the bytes of the PNG made of it.
 - **Updates are fetched without the proxy settings Rust honours.**
 - **Streams still playing are cut about 2 seconds after an update begins.** Rust gives them up to 30.
 - **A read-along sync that is running starts its current chapter again after an update.**
@@ -79,8 +81,10 @@ gained an eighth. Leaving out rows that did not change would, but a restore shou
 - **Freed memory goes back to the system every 20 seconds.** Without that, 32 worker threads kept 2.2 GB.
 - **gzip only, and text files over 4 MB are sent as they are.** Rust also offers Brotli and zstd. Packed listings are kept, so they are packed better than other
   answers.
-- **Two listings are built at a time; more wait their turn,** up to 30 seconds, and then get 503. Rust answers 429 at
-  once. Each one that waits holds a handler thread.
+- **Two listings are built at a time; more wait their turn,** up to 30 seconds, and then get 503. A turn is over
+  as soon as the listing is made (28 ms for 1,500 books), so nobody waits for another's slow download. Rust keeps a turn until the last
+  byte is sent; since #764 more wait there for up to 3 seconds, at most 4 for one account, and then get 429. Each one that waits here
+  holds a handler thread.
 - **Sign-ins are remembered until something is written.** A change another program makes to the database is only
   noticed after the server's own next write.
 - **The scan's crash note is not synced to disk.** It survives a crash, not a power cut. A power cut only
@@ -209,7 +213,8 @@ gained an eighth. Leaving out rows that did not change would, but a restore shou
 - **Changing servers loses nothing.** `script/test_release_upgrade.py` passes with real packages in all 24 scenarios:
   Blood to Blood, Rust to Blood and Blood to Rust, each also going back, with failed starts, with and without the web
   app. Places, settings, clips, edits, accounts and files are kept.
-- Starts on an IPv6 `host`. Rust stops with "invalid socket address syntax".
+- Starts on an IPv6 `host`. Rust stops with "invalid socket address syntax", so with such a `host` an owner cannot change back to it: its
+  trial start fails and this server returns. (Read in the code, not tried.)
 - A listing that was rebuilt but came out the same still answers 304. Rust sends it again.
 - Tells caches that packed and plain answers differ (`Vary: Accept-Encoding`). Rust does not.
 - Reads some damaged MP4 files that Rust rejects.
@@ -224,7 +229,8 @@ gained an eighth. Leaving out rows that did not change would, but a restore shou
 - The same EPUB has the right characters. Rust has 444 HTML names wrong (`&oelig;` vanishes, `&Omega;` becomes `:`),
   damages pages that start with a byte order mark and a document type, and refuses EPUBs packed by the `zip` program.
 - **Long e-book pages travel packed**, as they lie in the EPUB: an 11 MB page as 1.1 MB. Rust unpacks them first.
-- A crash while reading a file is remembered, and the file is skipped after two.
+- A crash while reading a file is remembered, and the file is skipped after two, or after three when it was the picture in it: several
+  pictures are read at once until the first crash.
 - With a 22 MB map: later chapters 2 to 3 ms (Rust 6), its index 0.7 ms (12), without word times 23 ms (44),
   packed 141 ms (789, though Rust's is 13% smaller), graded after 0.95 s (1.48).
 - A map is checked in pieces during a scan and only its few details are kept. (Rust does the same.) One that
@@ -340,6 +346,12 @@ What is better, worse and not tested about them is in their own files: `installe
 
 | Found | What it was | Fixed |
 |---|---|---|
+| 2026-12-27 | **Every start made every cover again:** each picture inside a book was decoded and packed as PNG only to learn its tag. 120 books with pictures of 1,400 pixels took 18 s. Rust had the same until #769 | What each picture became is remembered in `covers/normalized.json`, by the picture's own bytes; the file is checked before it is used again. New ones are made four at a time. `verify_pictures.py` |
+| 2026-12-27 | **Loose books read each other's Libation records:** each of them read and parsed the records of all before it. With 300 such books a start took 4.7 s, with 1,500 it was not done after three minutes. Rust had the same until #767 | The records of such a folder are read once, with an index by ASIN and file name. Up to 16 MB of their text is kept, `verify_libation.py` |
+| 2026-12-27 | A place could be refused with "database is locked" when another program had the database nearly all the time, as on a slow disk: it lets go for a moment only, and this server looked every 5 ms. Found on a busy computer | It looks every millisecond, for 5 seconds as before, `verify_kept.py` |
+| 2026-12-27 | Ctrl-C while the installer unpacked could leave its hidden folder behind in the installation. The files went while others were still being written. The old version stayed whole | Unpacking stops when its folder is gone, the clearing is repeated until nothing is left, and nothing is moved into place once the end has begun, `verify_install.py` |
+| 2026-12-27 | The cover of a book that was removed stayed in the data folder for good | It goes with the scan that finds the book gone, as in Rust |
+| 2026-12-27 | To measure the loudness late in a long MP3, `ffmpeg` read the file from its beginning. Rust did the same until #773 | It goes there directly, and looks again in the exact place when it hears nothing, `verify_audio.py` |
 | 2026-12-26 | The programs for Windows needed Microsoft's Visual C++ runtime, which a new Windows does not have. Every machine they were tried on had it, so no test noticed. It was found on the read-along add-on | They hold what they need of it, and `script/ci/link_blood.py` makes no program that asks for it |
 | 2026-12-26 | **A book in two works, as a restored backup can have it, was finished in the list and not on its own page.** One book asked for alone looked only at the first of them | Every work with the book counts, `verify_backup.py` |
 | 2026-12-26 | `HEAD /api/users` got 404. It was the only one of 148 addresses, with six methods each, that Rust has and Blood lacked | Answered. `verify_routes.py` asks both servers for every address the Rust source names |

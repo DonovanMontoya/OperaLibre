@@ -224,29 +224,91 @@ pub fn chosen_cover(root: str, book: library.Book, name: Option<str>) -> Option<
     .Some(Cover { tag: covers.tag_of(bytes), path, len: bytes.len() })
 }
 
-/// The cover inside a book's files, extracted to the data folder.
-pub fn embedded_cover(folder: str, root: str, book: library.Book) -> Option<Cover> needs { library.Whereabouts, std.os.Libc, library.Caution, std.sys.Fs } {
-    for i in book.art {
-        let png: Option<Vec<u8>> = try {
-            let fd = library.open_inside(root, book.paths[i])?
+/// What is left to do for a book's cover: nothing, or to make it from this picture, which is in the file at `art`.
+priv enum NextCover { Found(Option<Cover>), Make { art: u64, key: str, picture: Vec<u8> } }
+
+/// Looks for the cover inside a book's files, from the file at `from` in the list of those with pictures.
+priv fn next_cover(mut pictures: Pictures, root: str, book: library.Book, from: u64) -> NextCover needs { library.Whereabouts, std.os.Libc, library.Caution, std.sys.Fs } {
+    for art in from..book.art.len() {
+        let path = book.paths[book.art[art]].clone()
+        let picture: Option<Vec<u8>> = try {
+            let fd = library.open_inside(root, path)?
             defer std.sys.close_quiet(move fd)
             let stat = std.sys.Fs.stat_fd(fd)?
-            if !library.Caution.allows(book.paths[i], stat.len, if stat.modified.ns > 0 { (stat.modified.ns / 1000000).to_u64() } else { 0 }) { return .None }
-            let .Some(found) = tags.read(fd, stat.len) else { return .None }
-            let front = for n in 0..found.pictures.len() { if found.pictures[n].front { break n } } else { 0u64 }
-            if front < found.pictures.len() { .Some(covers.normalize(found.pictures[front].data)?) } else { .None }
+            let ms = if stat.modified.ns > 0 { (stat.modified.ns / 1000000).to_u64() } else { 0 }
+            // A note names one file, so there is none while several are read at once.
+            let safe = if library.Caution.calm() { !library.Caution.bars(path, stat.len, ms) } else { library.Caution.allows(path, stat.len, ms) }
+            if !safe { return .Found(.None) }
+            let .Some(read) = tags.read(fd, stat.len) else { return .Found(.None) }
+            let front = for n in 0..read.pictures.len() { if read.pictures[n].front { break n } } else { 0u64 }
+            if front < read.pictures.len() { .Some(read.pictures[front].data.clone()) } else { .None }
         } catch { _ => .None }
-        if png is .Some(bytes) {
-            let path = "$folder/${book.id}.cover"
-            let wrote: Option<bool> = try {
-                std.sys.Fs.make_dir_all(folder)?
-                std.sys.Fs.write_atomic(path, bytes)?
-                .Some(true)
-            } catch { std.sys.IoError { .. } => if (try std.sys.Fs.read(path)) is .Ok(old) { if std.bytes.eq(old, bytes) { Option<bool>.Some(true) } else { .None } } else { .None } }
-            return if wrote is .Some(_) { .Some(Cover { tag: covers.tag_of(bytes), path, len: bytes.len() }) } else { .None }
+        let .Some(d) = picture else { continue }
+        let key = Pictures.key(d)
+        match pictures.cover_of(book.id, key) {
+            .Known(c) => return .Found(.Some(c.clone())),
+            .Unreadable => (),
+            .Unknown => return .Make { art, key, picture: d },
+        }
+    }
+    .Found(.None)
+}
+
+/// The cover inside a book's files, extracted to the data folder.
+priv fn embedded_cover(mut pictures: Pictures, root: str, book: library.Book, from: u64) -> Option<Cover> needs { library.Whereabouts, std.os.Libc, library.Caution, std.sys.Fs } {
+    let at = from
+    while true {
+        match next_cover(mut pictures, root, book, at) {
+            .Found(c) => return c.clone(),
+            .Make { art, key, picture } => {
+                if pictures.store(book.id, key, stored_form(picture)) is .Some(c) { return .Some(c) }
+                at = art + 1
+            },
         }
     }
     .None
+}
+
+priv fn stored_form(d: [u8]) -> Option<Vec<u8>> { try covers.normalize(d) }
+
+/// More would need too much memory for large pictures.
+priv const COVERS_AT_ONCE: u64 = 4
+priv struct Unmade { at: u64, art: u64, key: str, picture: Vec<u8> }
+
+/// The covers inside those of the books that `which` names, in its order. Making one takes a tenth of a second, so several are
+/// made at once.
+pub fn covers_inside(mut pictures: Pictures, root: str, books: Vec<library.Book>, which: Vec<u64>) -> Vec<Option<Cover>> needs { library.Whereabouts, std.os.Libc, library.Caution, std.sys.Fs, std.tasks.Tasks } {
+    if !library.Caution.calm() { return [embedded_cover(mut pictures, root, books[b], 0) for b in which] }
+    let out: Vec<Option<Cover>> = []
+    let some: Vec<Unmade> = []
+    let most = std.num.min(std.os.cpu_count(), COVERS_AT_ONCE)
+    for i in 0..which.len() {
+        match next_cover(mut pictures, root, books[which[i]], 0) {
+            .Found(c) => out.push(c.clone()),
+            .Make { art, key, picture } => { out.push(.None); some.push(Unmade { at: i, art, key, picture }) },
+        }
+        if some.len() < most && i + 1 < which.len() { continue }
+        let made = stored_forms(some)
+        for n in 0..some.len() {
+            let u = some[n]
+            let found = pictures.store(books[which[u.at]].id, u.key, made[n])
+            // Its next file may have one that can be read.
+            out[u.at] = if found is .Some(_) { found } else { embedded_cover(mut pictures, root, books[which[u.at]], u.art + 1) }
+        }
+        some = []
+    }
+    out
+}
+
+priv fn stored_forms(some: Vec<Unmade>) -> Vec<Option<Vec<u8>>> needs { std.tasks.Tasks } {
+    if some.len() < 2 { return [stored_form(u.picture) for u in some] }
+    let out: Vec<Option<Vec<u8>>> = []
+    scope {
+        let hands = Vec.new_linear<std.tasks.Task<Option<Vec<u8>>, std.tasks.NoError>>()
+        for h in 0..some.len() { hands.push_linear(fork { stored_form(some[h].picture) }) }
+        Vec.drain_with(move hands) { move task => out.push(std.tasks.Task.join_ok(move task)) }
+    }
+    out
 }
 
 /// A smaller copy, made on first use and kept until the cover changes.

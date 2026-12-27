@@ -215,6 +215,11 @@ recs = work / "records"; recs.mkdir(); tone = (work / "tone.mp3").read_bytes()
 for i in range(150):
     keys = r.sample(list(bits), r.randrange(1, 9)); v = {k: r.choice(bits[k]) for k in keys}; body = json.dumps(r.choice([v, v, v, [v], {"item": v}])) if r.random() > .05 else r.choice(["", "{", "[]", "5"]); name = r.choice(["Book", "Book [B0AAAAAAAA]", "b00k"]); d = recs / f"{i:03} {r.choice(['Book', 'Folder'])}" if r.random() < .8 else recs; d.mkdir(exist_ok=True); stem = name if d != recs else f"{i:03} {name}"
     (d / f"{stem}.mp3").write_bytes(tone); (d / r.choice([f"{stem}.metadata.json", f"{stem}.METADATA.JSON", f"other {i}.metadata.json", "book.metadata.json"])).write_text(body)
+# Many books beside each other, whose records name them by file or by ASIN, some by both and some wrongly, in more text than either server keeps.
+q = random.Random(4)
+for i in range(70):
+    code = f"B0{q.randrange(20):08}"; stem = f"Shared {i:02}{q.choice(['', f' [{code}]'])}"; (recs / f"{stem}.mp3").write_bytes(tone)
+    if q.random() < .8 or i % 12 == 3: (recs / f"{q.choice([stem, stem.replace(' ', '_'), f'aa {i}', stem.upper()])}.metadata.json").write_text(json.dumps({"title": f"Record {i}", "asin": q.choice([code, f"B0{q.randrange(20):08}", None]), "summary": "w" * (3 << 20 if i % 12 == 3 else 9)}))
 Q = []
 for k in ("rust", "blood"): s = Server(k, "-records", shared=False); s.stop(); shutil.rmtree(s.lib); shutil.copytree(recs, s.lib); s.start(); Q.append(s)
 o = [sorted([(x["tracks"][0]["fileName"], len(x["tracks"]), x["title"], x["author"], x["narrator"], x["asin"], x["metadata"]) for x in (s.ask("GET", f"/api/books/{q['id']}")[1] for q in s.ask("GET", "/api/books")[1])], key=str) for s in Q]; diff = [(a, b) for a, b in zip(*o) if a != b]; check(f"{len(o[0])} books with records read the same", not diff and len(o[0]) == len(o[1]) > 100, (len(diff), [gap(list(a), list(b)) for a, b in diff[:4]])); [s.stop() for s in Q]

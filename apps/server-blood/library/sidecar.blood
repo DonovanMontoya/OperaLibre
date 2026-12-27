@@ -136,35 +136,120 @@ priv fn records_of(names: Vec<str>) -> Vec<str> {
     n
 }
 
+/// How much text of one folder's records stays in memory. Those past it are read again by the book they belong to.
+priv const MOST_RECORDS_KEPT: u64 = 16777216
+
+priv struct KnownRecord { name: str, asin: Option<str>, kept: Option<Record> }
+
+/// A folder's records in the order of their names, with the first one for each ASIN and file.
+priv struct Records { all: Vec<KnownRecord>, by_asin: Map<str, u64>, by_file: Map<str, u64> }
+
+/// What lies beside the books of one scan: the names of the records in each folder, and what they say where many loose
+/// books share a folder.
+pub struct Beside { names: Map<str, Vec<str>>, read: Map<str, Records> }
+
 /// The records in each folder, from the names in it.
-priv fn records_among(beside: Map<str, Vec<str>>) -> Map<str, Vec<str>> {
+priv fn records_among(beside: Map<str, Vec<str>>) -> Beside {
     let out: Map<str, Vec<str>> = Map.new()
     for dir in beside.keys_view() { if beside.get_view(dir) is .Some(names) { out.insert(dir.clone(), records_of(names)) } }
+    Beside { names: out, read: Map.new() }
+}
+
+priv fn record_at(root: str, dir: str, name: str) -> Option<Record> needs { Whereabouts, std.os.Libc, std.sys.Fs } {
+    let .Some(text) = text_inside(root, operalibre.below(dir, name), MOST_RECORD) else { return .None }
+    read_record(text)
+}
+
+/// The key a record's own name gives it, to compare with a book's files.
+priv fn record_key(name: str) -> str { match_key(name[..name.len() - RECORD_SUFFIX.len()].clone()) }
+
+priv fn text_len(s: Option<str>) -> u64 { if s is .Some(t) { t.len() } else { 0 } }
+
+priv fn Record.text_len(r: Record) -> u64 {
+    let n = text_len(r.title) + text_len(r.author) + text_len(r.narrator) + text_len(r.summary.album) + text_len(r.summary.subtitle) + text_len(r.summary.publisher)
+    n += text_len(r.summary.published_date) + text_len(r.summary.description) + text_len(r.summary.language) + text_len(r.summary.series) + text_len(r.summary.series_position)
+    for g in r.summary.genres { n += g.len() }
+    n
+}
+
+/// So many are read before the next, each hand taking a part of them, so that those not kept do not pile up.
+priv const RECORDS_AT_ONCE: u64 = 64
+
+priv fn read_records(root: str, dir: str, names: Vec<str>, most: u64) -> Records needs { Whereabouts, std.os.Libc, std.sys.Fs, std.tasks.Tasks } {
+    let out = Records { all: [], by_asin: Map.new(), by_file: Map.new() }
+    let room = most
+    let from: u64 = 0
+    while from < names.len() {
+        let some = [names[i].clone() for i in from..std.num.min(from + RECORDS_AT_ONCE, names.len())]
+        from += some.len()
+        let read = records_at(root, dir, some)
+        for i in 0..some.len() {
+            let .Some(r) = read[i] else { continue }
+            let at = out.all.len()
+            if r.asin is .Some(id) { if !out.by_asin.contains(id) { out.by_asin.insert(id.clone(), at) } }
+            let key = record_key(some[i])
+            if !out.by_file.contains(key) { out.by_file.insert(key, at) }
+            let size = r.text_len()
+            let kept: Option<Record> = if size <= room { room -= size; .Some(r.clone()) } else { .None }
+            out.all.push(KnownRecord { name: some[i].clone(), asin: r.asin.clone(), kept })
+        }
+    }
     out
+}
+
+/// The records with these names, in their order.
+priv fn records_at(root: str, dir: str, names: Vec<str>) -> Vec<Option<Record>> needs { Whereabouts, std.os.Libc, std.sys.Fs, std.tasks.Tasks } {
+    if names.len() < 2 * HANDS { return [record_at(root, dir, n) for n in names] }
+    let out: Vec<Option<Record>> = [Option<Record>.None for _ in names]
+    scope {
+        let hands = Vec.new_linear<std.tasks.Task<Vec<(u64, Option<Record>)>, std.tasks.NoError>>()
+        for h in 0..HANDS { hands.push_linear(fork { every_fourth_record(root, dir, names, h) }) }
+        Vec.drain_with(move hands) { move task => for (i, r) in std.tasks.Task.join_ok(move task) { out[i] = r.clone() } }
+    }
+    out
+}
+priv fn every_fourth_record(root: str, dir: str, names: Vec<str>, first: u64) -> Vec<(u64, Option<Record>)> needs { Whereabouts, std.os.Libc, std.sys.Fs } {
+    let out: Vec<(u64, Option<Record>)> = []
+    let i = first
+    while i < names.len() { out.push((i, record_at(root, dir, names[i]))); i += HANDS }
+    out
+}
+
+/// The first record that names one of these ASINs or files.
+priv fn Records.claimed(r: Records, root: str, dir: str, ids: Vec<str>, own: Vec<str>) -> Option<Record> needs { Whereabouts, std.os.Libc, std.sys.Fs } {
+    let first = r.all.len()
+    for id in ids { if r.by_asin.get_cloned(id) is .Some(at) { first = std.num.min(first, at) } }
+    for key in own { if r.by_file.get_cloned(key) is .Some(at) { first = std.num.min(first, at) } }
+    if first == r.all.len() { return .None }
+    let found = r.all[first]
+    if found.kept is .Some(k) { return .Some(k.clone()) }
+    let .Some(again) = record_at(root, dir, found.name) else { return .None }
+    if again.asin == found.asin { .Some(again) } else { .None }
 }
 
 /// The record that belongs to a book. `key` is its folder, or the file itself for a loose one. Loose files
 /// share their folder with other books, so there only a record naming the book or its file counts.
-pub fn record_for(root: str, key: str, files: Vec<str>, mut folders: Map<str, Vec<str>>) -> Option<Record> needs { Whereabouts, std.os.Libc, std.sys.Fs } {
+pub fn record_for(root: str, key: str, files: Vec<str>, mut beside: Beside) -> Option<Record> needs { Whereabouts, std.os.Libc, std.sys.Fs, std.tasks.Tasks } {
     let dir = operalibre.folder_of(files[0]) ?? root
-    let there = if folders.get_cloned(dir) is .Some(n) { n } else {
-        let n = records_of(others_in(dir))
-        folders.insert(dir.clone(), n.clone())
-        n
-    }
-    if there.len() == 0 || !dir.starts_with(root) { return .None }
+    if !beside.names.contains(dir) { beside.names.insert(dir.clone(), records_of(others_in(dir))) }
+    if (if beside.names.get_view(dir) is .Some(n) { n.len() } else { 0 }) == 0 || !dir.starts_with(root) { return .None }
     let ids: Vec<str> = []
     let own: Vec<str> = [match_key(stem(file_name(key)))]
     for f in files {
         if asin_in_name(file_name(f)) is .Some(id) { ids.push(id.clone()) }
         own.push(match_key(stem(file_name(f))))
     }
+    // Every loose book asks about the same folder, so its records are read once. A book with a folder of its own is the
+    // only one to ask, and can stop at the first that fits.
+    if key == files[0] {
+        if !beside.read.contains(dir) { beside.read.insert(dir.clone(), read_records(root, dir, beside.names.get_cloned(dir) ?? [], MOST_RECORDS_KEPT)) }
+        return if beside.read.get_view(dir) is .Some(r) { r.claimed(root, dir, ids, own) } else { .None }
+    }
     let first: Option<Record> = .None
-    for name in there {
-        let .Some(text) = text_inside(root, operalibre.below(dir, name), MOST_RECORD) else { continue }
-        let .Some(r) = read_record(text) else { continue }
+    for name in beside.names.get_cloned(dir) ?? [] {
+        let .Some(r) = record_at(root, dir, name) else { continue }
         if r.asin is .Some(id) { if ids.contains(id) { return .Some(r) } }
-        if own.contains(match_key(name[..name.len() - RECORD_SUFFIX.len()].clone())) { return .Some(r) }
+        if own.contains(record_key(name)) { return .Some(r) }
         if first is .None { first = .Some(r) }
     }
     if key == dir && ids.len() == 0 { first } else { .None }

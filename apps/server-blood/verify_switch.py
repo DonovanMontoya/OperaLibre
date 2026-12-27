@@ -75,7 +75,7 @@ def gap(a, b, at=""):
     if isinstance(a, list) and isinstance(b, list) and len(a) == len(b): return [x for i, y in enumerate(zip(a, b)) for x in gap(*y, f"{at}[{i}]")]
     return [] if a == b else [f"{at}: {str(a)[:160]} -> {str(b)[:160]}"]
 # The backup has what is in library-identities.json. The rest here are notes a running server keeps for itself, and small covers it can make again.
-OWN = r"operalibre\.db|covers/(thumb|display)|updates|update-|update\.lock|scan-reading|sync-jobs\.json|library-identities\.json|operalibre-server\.pid|.*\.log$"
+OWN = r"operalibre\.db|covers/(thumb|display|normalized\.json$)|updates|update-|update\.lock|scan-reading|sync-jobs\.json|library-identities\.json|operalibre-server\.pid|.*\.log$"
 def files(): return {str(p.relative_to(s.data)): hashlib.sha256(p.read_bytes()).hexdigest()[:12] for p in s.data.rglob("*") if p.is_file() and not re.match(OWN, str(p.relative_to(s.data)))}
 def config(): return (s.root / "server.config").read_text()
 

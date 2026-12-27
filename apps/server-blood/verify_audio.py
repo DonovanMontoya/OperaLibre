@@ -15,6 +15,8 @@ def book(name, *tracks):
 M4 = ["-c:a", "aac", "-b:a", "48k", "-movflags", "+faststart"]; left = ["-af", "pan=stereo|c0=c0|c1=0.3*c0"]; only = ["-af", "pan=stereo|c0=0*c0|c1=c0"]; both = ["-ac", "2"]
 book("Even", (90, .5, "mp3", [])); book("Quiet", (400, .02, "mp3", [])); book("Uneven", (70, .5, "mp3", []), (80, .05, "mp3", []), (20, .01, "mp3", [])); book("Leaning", (50, .3, "mp3", left)); book("One side", (50, .3, "flac", only)); book("Loud", (45, 1, "wav", ["-af", "volume=18dB,alimiter=limit=1"]))
 book("Silent", (40, 0, "mp3", [])); book("Many", *[(8, r.uniform(.05, .6), "mp3", both) for _ in range(27)]); book("Index first", (200, .1, "m4b", M4)); book("Index last", (100, .4, "m4b", ["-c:a", "aac", "-b:a", "48k"])); book("Opus", (45, .2, "opus", ["-c:a", "libopus"]))
+# Two MP3s in which a place far in cannot be found from a header: one has none, and one counts its frames but not its bytes, which sends ffmpeg's quick search past the end.
+book("No header", (300, .2, "mp3", ["-q:a", "5", "-write_xing", "0"])); book("Half a header", (300, .3, "mp3", ["-b:a", "64k"])); p = lib / "Half a header" / "Half a header.1.mp3"; x = p.read_bytes(); i = x.index(b"Info"); p.write_bytes(x[:i + 4] + b"\0\0\0\1" + x[i + 8:])
 (lib / "Broken").mkdir(); (lib / "Broken" / "Broken.mp3").write_bytes(r.randbytes(9000)); ff("-f", "lavfi", "-i", "color=red:s=300x300:d=1", "-frames:v", 1, work / "c.jpg")
 d = lib / "Pictured"; d.mkdir(); ff("-i", lib / "Index first" / "Index first.1.m4b", "-i", work / "c.jpg", "-map", 0, "-map", 1, "-c", "copy", "-disposition:v", "attached_pic", "-movflags", "+faststart", "-metadata", "album=Pictured", d / "Pictured.m4a")
 # Copies of that file with single boxes changed, so refusals are compared too.

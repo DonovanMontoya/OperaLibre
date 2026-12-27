@@ -270,6 +270,9 @@ priv fn scan_library(root: str, data: str, known: Map<str, Inside>, mut learned:
         let beside: Map<str, Vec<str>> = Map.new()
         let odd: Vec<str> = []
         let books = library.scan(base, mut ids, unix_now(), mut beside, mut odd)?
+        // Only these can belong to a book. Of many loose books in one folder, each looks through all there is beside them.
+        let near: Map<str, Vec<str>> = Map.new()
+        for dir in beside.keys_view() { if beside.get_view(dir) is .Some(names) { near.insert(dir.clone(), that_may_belong(names)) } }
         // Said once, not at every scan.
         for line in odd { if !learned.odd.contains(line) { std.sys.Stdio.eprintln("operalibre: $line") } }
         // A full disk does not close the library, as long as there is nothing new to remember.
@@ -280,20 +283,31 @@ priv fn scan_library(root: str, data: str, known: Map<str, Inside>, mut learned:
         let out: Vec<Shelved> = []
         let fresh = nothing_learned()
         fresh.odd = odd
+        let pictures = Pictures.new("$data/covers", known.len() == 0)
+        // Unchanged files keep the cover already taken from them.
+        let insides: Vec<Option<Cover>> = []
+        let unseen: Vec<u64> = []
         for b in found {
-            let inside: Option<Cover> = .None
-            // Unchanged files keep the cover already taken from them.
-            let same = if known.get_view(b.id) is .Some(old) { if old.print == b.print { inside = old.cover.clone(); true } else { false } } else { false }
-            if !same { inside = embedded_cover("$data/covers", base, b) }
+            let before: Option<Cover> = .None
+            let same = if known.get_view(b.id) is .Some(old) { if old.print == b.print { before = old.cover.clone(); true } else { false } } else { false }
+            if !same { unseen.push(insides.len()) }
+            insides.push(before)
+        }
+        let looked = covers_inside(mut pictures, base, found, unseen)
+        for i in 0..unseen.len() { insides[unseen[i]] = looked[i].clone() }
+        for i in 0..found.len() {
+            let b = found[i]
+            let inside = insides[i].clone()
             let e = edits.get_cloned(b.id) ?? Edits.none()
-            let extras = extras_of(b, e, base, inside, learned, mut fresh, mut beside)
-            extras.map = map_of(b, base, data, beside.get_cloned(folder_of(b.paths[0]) ?? base) ?? [], learned.maps, mut fresh.maps)
+            let extras = extras_of(b, e, base, inside, learned, mut fresh, mut near, mut pictures)
+            extras.map = map_of(b, base, data, near.get_cloned(folder_of(b.paths[0]) ?? base) ?? [], learned.maps, mut fresh.maps)
             let one = shelve(b, e, inside, chosen_cover(base, b, e.cover_file_name), extras)
             if heard.get_cloned(b.id) is .Some(a) { if a.print == b.print { one.heard(a) } }
             out.push(one)
         }
         learned = fresh
         History.resolve([edition_of(b) for b in out], unix_millis())?
+        pictures.keep(out)
         .Some(out)
     } catch {
         std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" },
@@ -461,20 +475,23 @@ priv fn reading_json(book: str, x: Extras) -> str {
     std.json.encode(ReadingFile { id: c.id, file_name: c.file_name, extension: c.extension, content_type: c.content_type, url: "/api/books/$book/readalong" })
 }
 
+/// The names of files that can be anything of a book beside them: a document, a picture or a map.
+priv fn that_may_belong(names: Vec<str>) -> Vec<str> { [n.clone() for n in names if library.is_picture(n) || library.is_document(n) || is_map(n)] }
+
 /// Finds what sits beside a book and says what each file is.
-priv fn extras_of(b: library.Book, e: Edits, root: str, cover: Option<Cover>, before: Learned, mut now: Learned, mut beside: Map<str, Vec<str>>) -> Extras needs { library.Whereabouts, std.os.Libc, library.Caution, std.sys.Fs } {
+priv fn extras_of(b: library.Book, e: Edits, root: str, cover: Option<Cover>, before: Learned, mut now: Learned, mut near: Map<str, Vec<str>>, mut pictures: Pictures) -> Extras needs { library.Whereabouts, std.os.Libc, library.Caution, std.sys.Fs } {
     let out = Extras { files: [], paths: [] }
     let dir = folder_of(b.paths[0]) ?? root
-    let names = if beside.get_cloned(dir) is .Some(n) { n } else {
-        let n = library.others_in(dir)
-        beside.insert(dir.clone(), n.clone())
+    let names = if near.get_cloned(dir) is .Some(n) { n } else {
+        let n = that_may_belong(library.others_in(dir))
+        near.insert(dir.clone(), n.clone())
         n
     }
     if names.len() == 0 { return out }
     let title = apply_edits(b, e).title
     let paired = if e.ebook_file_name is .Some(n) { if safe_name(n) == n { Option<str>.Some(n.clone()) } else { Option<str>.None } } else { Option<str>.None }
     for path in library.companions_of(b, title, root, names, paired) {
-        if cover is .Some(c) { if library.is_picture(library.file_name(path)) && copies_cover(path, c, before, mut now) { continue } }
+        if cover is .Some(c) { if library.is_picture(library.file_name(path)) && copies_cover(path, c, before, mut now, mut pictures) { continue } }
         let c = library.companion(b.id, path, library.look_at(root, path, before.documents, mut now.documents), b.seconds)
         // The one an administrator paired comes first and is the book, whatever it looks like.
         if c.extension == "epub" && (e.ebook_file_name ?? "") == c.file_name {
@@ -490,7 +507,7 @@ priv fn extras_of(b: library.Book, e: Edits, root: str, cover: Option<Cover>, be
 }
 
 /// Whether a loose picture is the book's cover again under another name.
-priv fn copies_cover(path: str, cover: Cover, before: Learned, mut now: Learned) -> bool needs { library.Caution, std.sys.Fs } {
+priv fn copies_cover(path: str, cover: Cover, before: Learned, mut now: Learned, mut pictures: Pictures) -> bool needs { library.Caution, std.sys.Fs } {
     let .Ok(s) = (try std.sys.Fs.lstat(path)) else { return false }
     if s.len > MAX_COVER { return false }
     let ms = if s.modified.ns > 0 { (s.modified.ns / 1000000).to_u64() } else { 0 }
@@ -498,7 +515,7 @@ priv fn copies_cover(path: str, cover: Cover, before: Learned, mut now: Learned)
     let tag = before.pictures.get_cloned(key) ?? ""
     if tag.len() == 0 {
         tag = "none"
-        if library.Caution.allows(path, s.len, ms) { tag = try { covers.tag_of(covers.normalize(std.sys.Fs.read(path)?)?) } catch { _ => "none" } }
+        if library.Caution.allows(path, s.len, ms) { if (try std.sys.Fs.read(path)) is .Ok(bytes) { tag = pictures.tag_of(bytes) ?? "none" } }
     }
     now.pictures.insert(key, tag.clone())
     tag == cover.tag

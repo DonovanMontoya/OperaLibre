@@ -60,12 +60,22 @@ priv fn seconds_text(n: f64) -> str { std.text.fmt_f64_fixed_ties_even(n, 3) }
 /// ffmpeg could not be started at all.
 priv struct NoTool { why: str }
 
-/// Decodes one stretch to nowhere and reads the levels from the log. `.None` when ffmpeg cannot read it.
+/// The levels of one stretch. `.None` when ffmpeg cannot read it.
 priv fn measure(t: Tools, path: str, s: sound.Stretch) -> Option<sound.Report> needs { std.sys.Process } fails { NoTool } {
+    let found = measure_at(t, path, s, true)?
+    // An odd header can send a fast seek past the end of an MP3, which looks like silence. Only an exact one can tell.
+    if found is .Some(r) { if !r.audible() { return measure_at(t, path, s, false)? } }
+    found
+}
+
+/// Decodes one stretch to nowhere and reads the levels from the log. An MP3 has no exact index, so without `fast` ffmpeg
+/// reads it from its beginning to reach the stretch. With it the stretch starts near the place asked for, which will do
+/// for a sample but not for a clip.
+priv fn measure_at(t: Tools, path: str, s: sound.Stretch, fast: bool) -> Option<sound.Report> needs { std.sys.Process } fails { NoTool } {
     // Playback and scans come first.
     let c = std.sys.command(t.nice ?? t.ffmpeg)
     if t.nice is .Some(_) { for a in ["-n", "19", t.ffmpeg.clone()] { std.sys.arg(mut c, a) } }
-    for a in ["-nostdin", "-hide_banner", "-nostats", "-threads", "1", "-ss", seconds_text(s.from), "-t", seconds_text(s.seconds)] { std.sys.arg(mut c, a) }
+    for a in ["-nostdin", "-hide_banner", "-nostats", "-threads", "1", "-ss", seconds_text(s.from), "-t", seconds_text(s.seconds), "-fflags", if fast { "+fastseek" } else { "-fastseek" }] { std.sys.arg(mut c, a) }
     for a in TRACK_INPUT { std.sys.arg(mut c, a) }
     for a in ["-i", path.clone(), "-map", "0:a:0", "-vn", "-sn", "-dn", "-af", "ebur128=peak=true:framelog=verbose,astats", "-f", "null", "-"] { std.sys.arg(mut c, a) }
     c.stdout = std.sys.Stream.Null

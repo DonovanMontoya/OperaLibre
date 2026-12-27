@@ -89,6 +89,9 @@ pub fn gain_for(lufs: f64, peak: Option<f64>) -> f64 {
 /// What one ffmpeg run over one window said.
 pub struct Report { pub lufs: f64, pub peak: Option<f64>, pub sides: Vec<Option<f64>> }
 
+/// Whether anything was heard.
+pub fn Report.audible(r: Report) -> bool { r.lufs > SILENT + 0.5 }
+
 priv fn decibels(s: str) -> Option<f64> {
     let word = s.trim().clone().split(" ")[0].clone()
     if word == "-inf" { return .None }
@@ -163,7 +166,7 @@ priv fn mean(rows: Vec<Heard>) -> Option<f64> {
 
 /// One set of measurements for the book, or `.None` when every window was silent.
 pub fn summarize(all: Vec<Heard>, tracks: Vec<Option<f64>>) -> Option<Measured> {
-    let audible: Vec<Heard> = [h.clone() for h in all if h.report.lufs > SILENT + 0.5]
+    let audible: Vec<Heard> = [h.clone() for h in all if h.report.audible()]
     let .Some(lufs) = mean(audible) else { return .None }
     let peak: Option<f64> = .None
     for h in all { if h.report.peak is .Some(p) { peak = .Some(if peak is .Some(q) { std.num.max(p, q) } else { p }) } }
