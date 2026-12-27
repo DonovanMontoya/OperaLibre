@@ -72,6 +72,7 @@ use walkdir::WalkDir;
 mod abs;
 mod activity;
 mod agent;
+mod allocator;
 mod app;
 mod auth;
 mod backup;
@@ -183,8 +184,15 @@ use util::*;
 use works::*;
 use wrapped::*;
 
+fn main() -> anyhow::Result<()> {
+    // Before the runtime exists: `#[tokio::main]` starts its worker threads
+    // ahead of the first line of the function it wraps.
+    allocator::return_large_frees();
+    run_server()
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn run_server() -> anyhow::Result<()> {
     init_tracing();
 
     let destination = library_migration::destination_arg()?;
@@ -751,7 +759,7 @@ fn build_app_state(
         password_task_slots: Arc::new(Semaphore::new(PASSWORD_TASK_CONCURRENCY)),
         download_task_slots: Arc::new(Semaphore::new(config.max_concurrent_book_downloads)),
         gift_sender_slots: Arc::new(Semaphore::new(config.max_concurrent_book_downloads)),
-        catalogue_slots: Arc::new(Semaphore::new(CATALOGUE_CONCURRENCY)),
+        catalogue_slots: CatalogueSlots::server(),
         catalogue_account_slots: Arc::new(Mutex::new(HashMap::new())),
         epub_entry_slots: Arc::new(Semaphore::new(EPUB_ENTRY_CONCURRENCY)),
         epub_entry_account_slots: Arc::new(Mutex::new(HashMap::new())),

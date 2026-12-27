@@ -1,10 +1,9 @@
-import type { Book } from "./types.ts";
-import { progressTimestamp } from "./reliability.ts";
+import type { ShelfBook } from "./shelfBooks.ts";
 
-export function booksInProgress(books: readonly Book[], playbackBookId: string | null = null): Book[] {
+export function booksInProgress(books: readonly ShelfBook[], playbackBookId: string | null = null): ShelfBook[] {
   return books.filter(book => book.progress?.status === "inProgress")
     .sort((a, b) => Number(b.id === playbackBookId) - Number(a.id === playbackBookId)
-      || progressTimestamp(b.progress!.updatedAt) - progressTimestamp(a.progress!.updatedAt));
+      || a.progress!.recency! - b.progress!.recency!);
 }
 
 export function readingQueueKey(server: string, user: string) {
@@ -20,7 +19,7 @@ export function parseReadingQueue(value: string | null): string[] {
   }
 }
 
-export function queuedBooks(ids: readonly string[], books: readonly Book[]): Book[] {
+export function queuedBooks<T extends { id: string }>(ids: readonly string[], books: readonly T[]): T[] {
   if (!ids.length) return [];
   const available = new Map(books.map(book => [book.id, book]));
   return ids.flatMap(id => available.get(id) ?? []);

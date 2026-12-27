@@ -1,7 +1,7 @@
 import { Capacitor } from "@capacitor/core";
 import { useEffect, useRef, useState } from "react";
 import { getOfflineCoverUrl, releaseOfflineMediaUrl, type ShelfCoverVariant } from "./offline";
-import type { Book } from "./types";
+import type { BookInfo } from "./types";
 
 type CoverLookup = { current: string | null; fallback: string | null };
 
@@ -25,7 +25,7 @@ export function knownOfflineCover(key: string): string | null {
 }
 
 /** Finish the disk lookup before starting a network image in the native app. */
-export function useOfflineCover(book: Book, key: string, variant: ShelfCoverVariant = "display") {
+export function useOfflineCover(book: BookInfo, key: string, variant: ShelfCoverVariant = "display") {
   const native = Capacitor.isNativePlatform();
   const latestBook = useRef(book);
   latestBook.current = book;
