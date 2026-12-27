@@ -45,7 +45,7 @@ async fn read_libation_catalog(
     // behind a liberate job that holds the lock for hours.
     let mut libation_guard = None;
     let mut profiles = all_libation_profiles(state).await;
-    if !all_libation_exports_fresh(&profiles).await {
+    if !all_libation_exports_current(&profiles).await {
         libation_guard = libation_lock_for_listing(state).await;
         // An account may have been removed during the wait.
         profiles = all_libation_profiles(state).await;
@@ -54,7 +54,7 @@ async fn read_libation_catalog(
         // Another listing may have filled this profile's cache while this
         // request waited for the CLI lock. Use that result instead of
         // serializing the same expensive export again.
-        let (labels, exported) = if let Some(cached) = cached_libation_export(profile).await {
+        let (labels, exported) = if let Some(cached) = current_libation_export(profile).await {
             (cached.labels, Ok(cached.books))
         } else if libation_guard.is_some() {
             export_and_remember_libation_books(profile).await
@@ -212,6 +212,18 @@ impl CachedLibationExport {
         !self.outdated
             && self.fetched_at.elapsed() < Duration::from_secs(LIBATION_EXPORT_CACHE_SECONDS)
     }
+
+    /// Whether exporting `profile` again could list anything else. Only this
+    /// server writes a linked account's Libation folder, and every job that
+    /// does marks its export outdated. The shared profile also belongs to the
+    /// Libation app, which can change it at any time.
+    fn is_current(&self, profile: &LibationProfile) -> bool {
+        self.is_fresh()
+            || (profile.managed
+                && !self.outdated
+                && self.fetched_at.elapsed()
+                    < Duration::from_secs(LIBATION_LINKED_EXPORT_CACHE_SECONDS))
+    }
 }
 
 static LIBATION_EXPORT_CACHE: LazyLock<Mutex<HashMap<String, CachedLibationExport>>> =
@@ -268,12 +280,31 @@ pub(crate) async fn last_libation_export(
         .cloned()
 }
 
-async fn all_libation_exports_fresh(profiles: &[LibationProfile]) -> bool {
+/// The export a listing may show as up to date. Granting access to a book
+/// asks for a recent one instead ([`cached_libation_export`]).
+async fn current_libation_export(profile: &LibationProfile) -> Option<CachedLibationExport> {
+    LIBATION_EXPORT_CACHE
+        .lock()
+        .await
+        .get(&libation_export_cache_key(profile))
+        .filter(|cached| cached.is_current(profile))
+        .cloned()
+}
+
+/// Makes every export of `profile` look `age` older.
+#[cfg(test)]
+pub(crate) async fn age_libation_export(profile: &LibationProfile, age: Duration) {
+    let mut cache = LIBATION_EXPORT_CACHE.lock().await;
+    let export = cache.get_mut(&libation_export_cache_key(profile)).unwrap();
+    export.fetched_at = export.fetched_at.checked_sub(age).unwrap();
+}
+
+async fn all_libation_exports_current(profiles: &[LibationProfile]) -> bool {
     let cache = LIBATION_EXPORT_CACHE.lock().await;
     profiles.iter().all(|profile| {
         cache
             .get(&libation_export_cache_key(profile))
-            .is_some_and(CachedLibationExport::is_fresh)
+            .is_some_and(|export| export.is_current(profile))
     })
 }
 

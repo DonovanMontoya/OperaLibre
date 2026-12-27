@@ -46,6 +46,10 @@ pub(crate) const LIBATION_LOGIN_LOCK_WAIT_SECONDS: u64 = 2;
 /// again. A finished liberate or refresh job ends that early.
 pub(crate) const LIBATION_EXPORT_CACHE_SECONDS: u64 = 60;
 
+/// The same for a linked account, whose export only this server's own jobs can
+/// put out of date. The limit is for a job that broke off before saying so.
+pub(crate) const LIBATION_LINKED_EXPORT_CACHE_SECONDS: u64 = 12 * 60 * 60;
+
 /// How long a listing waits for a job to export an account that has no export
 /// yet, before answering without it.
 pub(crate) const LIBATION_LISTING_JOB_WAIT_SECONDS: u64 = 10;

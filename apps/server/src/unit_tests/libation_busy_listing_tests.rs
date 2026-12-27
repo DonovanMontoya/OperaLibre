@@ -435,3 +435,62 @@ async fn a_cli_that_hangs_holds_up_only_the_listing_that_started_it() {
         assert!(!list(&state, admin_user()).await.unwrap().stale);
     }
 }
+
+#[tokio::test]
+async fn a_linked_accounts_list_is_reused_until_a_job_changes_it() {
+    let root = tempfile::tempdir().unwrap();
+    let state = shared_profile(root.path(), &["B000LINK01"]);
+    add_managed_account(&state, "profile-a", "Ann", "ann@example.com").await;
+    let profile = super::all_libation_profiles(&state).await.remove(0);
+    assert!(profile.managed);
+    list(&state, admin_user()).await.unwrap();
+    assert_eq!(export_runs(root.path()), 1);
+
+    super::age_libation_export(&profile, Duration::from_secs(120)).await;
+    let listing = list(&state, admin_user()).await.unwrap();
+    assert!(!listing.stale);
+    assert_eq!(listing.asins(), ["B000LINK01"]);
+    assert_eq!(export_runs(root.path()), 1);
+
+    // Granting a reader access still asks Libation again.
+    assert!(
+        super::profile_owns_asin(&state, &profile, "B000LINK01")
+            .await
+            .unwrap()
+    );
+    assert_eq!(export_runs(root.path()), 2);
+
+    write_export(root.path(), &["B000LINK01", "B000LINK02"]);
+    let created =
+        super::sync_libation_library(super::State(state.clone()), super::Extension(admin_user()))
+            .await
+            .unwrap()
+            .0;
+    wait_for_finished_job(&state, &created.job_id).await;
+    let listing = list(&state, admin_user()).await.unwrap();
+    assert!(!listing.stale);
+    assert_eq!(listing.asins(), ["B000LINK01", "B000LINK02"]);
+}
+
+#[tokio::test]
+async fn the_shared_profiles_list_is_still_exported_again_after_a_minute() {
+    let root = tempfile::tempdir().unwrap();
+    let state = shared_profile(root.path(), &["B000SHRD01"]);
+    let profile = super::all_libation_profiles(&state).await.remove(0);
+    list(&state, admin_user()).await.unwrap();
+    super::age_libation_export(&profile, Duration::from_secs(120)).await;
+
+    // Nothing is known to have changed, so a status check using the CLI is
+    // not worth waiting for.
+    let lock = state.libation_job_lock.lock().await;
+    let listing = list_now(&state, admin_user()).await;
+    assert!(listing.stale);
+    assert_eq!(listing.asins(), ["B000SHRD01"]);
+    drop(lock);
+
+    // The Libation app removed the account's books in the meantime.
+    write_export(root.path(), &[]);
+    let listing = list(&state, admin_user()).await.unwrap();
+    assert!(!listing.stale);
+    assert!(listing.asins().is_empty());
+}
