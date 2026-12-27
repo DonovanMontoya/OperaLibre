@@ -23,9 +23,19 @@ const fragments: SyncFragment[] = texts.map((text, i) => ({
     match.index!, match[0].length
   ])
 }));
+// A slow start, so an estimate turns the page before the words would.
+if (params.has('uneven')) fragments[0].words = fragments[0].words!.map(([start, end, ...at]) => [Math.sqrt(start * 30), Math.sqrt(end * 30), ...at]);
 if (inline) fragments.splice(1, 0, { startSeconds: 20, endSeconds: 30, href: 'c1.xhtml', text: lastInlineSentence });
 export const map: SyncMap = { version: 2, precision: 'sentence', fragments,
   ...(params.has('recovery') ? { recoveryGaps: [{ startSeconds: 30, endSeconds: 60 }, { startSeconds: 80, endSeconds: 90 }] } : {}) };
+// `wordless` opens as the app does: sentences first, words when the test answers.
+const wordless = params.has('wordless');
+const wordRequests: { href: string; answer(fragments?: SyncFragment[]): void }[] = [];
+const loadSyncWords = (href: string) => new Promise<SyncFragment[]>((resolve, reject) => {
+  wordRequests.push({ href, answer: given => given ? resolve(given) : reject(new TypeError('offline')) });
+});
+const openedMap: SyncMap = wordless
+  ? { ...map, fragments: fragments.map(({ words: _words, ...fragment }) => fragment) } : map;
 export const chapters: Chapter[] = [
   ['Chapter 1', 0, 30], ['Illustration: River map', 30, 45], ['Illustration: Observatory plan', 45, 60],
   ['Chapter 2', 60, 80], ['Interruption', 80, 90], ['Chapter 3', 90, 120]
@@ -75,6 +85,7 @@ localStorage.setItem('operalibre.readerFollow', '1');
 
 export type FixtureControls = {
   position: number; setPosition(value: number): void; setLead(value: number): void;
+  complete: SyncMap; wordRequests: typeof wordRequests;
   replaceMap(value: SyncMap): void; remount(): void; map: SyncMap;
   play(start: number, end: number, speed: number): Promise<void>; audio: HTMLAudioElement | null;
 };
@@ -92,8 +103,8 @@ function silentAudio() {
 let audio: HTMLAudioElement | null = null;
 function Fixture() {
   const [position, setPosition] = useState(privateFixture?.position ?? 1), [lead, setLead] = useState(0);
-  const [currentMap, replaceMap] = useState(privateFixture?.map ?? map), [epoch, setEpoch] = useState(0);
-  window.followFixture = { position, setPosition, setLead, replaceMap, map: currentMap,
+  const [currentMap, replaceMap] = useState(privateFixture?.map ?? openedMap), [epoch, setEpoch] = useState(0);
+  window.followFixture = { position, setPosition, setLead, replaceMap, map: currentMap, complete: map, wordRequests,
     remount: () => setEpoch(value => value + 1), audio,
     play: async (start, end, speed) => {
       audio?.pause(); audio = silentAudio(); audio.muted = true; audio.playbackRate = speed;
@@ -113,7 +124,7 @@ function Fixture() {
   </div>{/* A containing block, so the full-screen reader fills the space under the controls instead of sliding beneath them. */}
   <div style={{ height: 'calc(100dvh - 80px)', transform: 'translateZ(0)' }}><EpubReadalong key={epoch} bookId={privatePath ?? "follow-regression"} storageScope="follow-regression"
     title={privateFixture?.title ?? 'River Observatory'} url="/generated.epub" loadSource={loadSource} listeningChapter={null}
-    syncFragments={currentMap.fragments} syncRecoveryGaps={currentMap.recoveryGaps} audioChapters={privateFixture?.chapters ?? chapters}
+    syncFragments={currentMap.fragments} loadSyncWords={wordless ? loadSyncWords : undefined} syncRecoveryGaps={currentMap.recoveryGaps} audioChapters={privateFixture?.chapters ?? chapters}
     positionSeconds={position} followLeadSeconds={lead} onSeekTo={setPosition} /></div></>;
 }
 createRoot(document.getElementById('root')!).render(<Fixture />);
