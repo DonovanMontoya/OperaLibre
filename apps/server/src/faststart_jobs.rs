@@ -213,6 +213,7 @@ pub(crate) async fn survey_faststart(
     .map_err(|error| ApiError {
         status: StatusCode::INTERNAL_SERVER_ERROR,
         message: error.to_string(),
+        retry_after_seconds: RETRY_AFTER_SECONDS,
     })
 }
 
