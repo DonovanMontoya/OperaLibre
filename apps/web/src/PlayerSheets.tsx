@@ -13,11 +13,10 @@ import {
   X,
   Scissors
 } from "lucide-react";
-import { useEffect, useLayoutEffect, type Dispatch, type FormEvent, type SetStateAction } from "react";
+import { useEffect, useLayoutEffect, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from "react";
 import { useModalFocus } from "./useModalFocus";
 import type { ChapterSegment } from "./chapters";
 import { displayPublishedDate } from "./bookMetadata";
-import { ChapterNotesPanel } from "./ChapterNotesPanel";
 import { CoverArt } from "./CoverArt";
 import { bookSubtitle, durationFromTracks, formatDurationLabel, formatTime } from "./formatting";
 import { haptic } from "./native";
@@ -29,6 +28,7 @@ export type NativePlayerSheet = "speed" | "sleep" | "chapters" | "details" | "cl
 
 export function BookDetailsSheet({
   activeChapter,
+  renderChapterNotes,
   bookCompletionPercent,
   requestBookCompletion,
   closeNativePlayerSheet,
@@ -43,6 +43,7 @@ export function BookDetailsSheet({
   setNativePlayerSheet
 }: {
   activeChapter: ChapterSegment | null;
+  renderChapterNotes: (book: Book) => ReactNode;
   bookCompletionPercent: number | null;
   requestBookCompletion: (book: Book, finished: boolean) => void;
   closeNativePlayerSheet: () => void;
@@ -138,7 +139,7 @@ export function BookDetailsSheet({
 
         {playbackDescription ? <p className="details-sheet-description">{playbackDescription}</p> : null}
 
-        <ChapterNotesPanel book={playbackBook} />
+        {renderChapterNotes(playbackBook)}
 
         <div className="details-sheet-actions">
           {playbackBook.progress && playbackBook.progress.status !== "notStarted" ? (
