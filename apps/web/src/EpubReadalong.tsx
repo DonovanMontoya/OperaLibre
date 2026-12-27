@@ -8,6 +8,7 @@ import { Capacitor } from "@capacitor/core";
 import { holdNativeReveal } from "./useNativeTabs";
 import { readerPageDrawn, readerPageReset } from "./readerHandoff";
 import { classifyPageGesture, narrationTextOffset, pageTurnAtEdge } from "./readerPagination";
+import { chaptersNeedingWords, loadChapterWords, sentenceWithWords, type LoadChapterWords } from "./syncWords";
 import { beginPageTurnDrag, cancelPageTurn, pageTurnAnimates, runPageTurn, type PageTurnDirection, type PageTurnDrag } from "./readerPageTurn";
 import { LocateFixed } from "lucide-react";
 import type { EpubBook, EpubCFI, EpubContents as Contents, EpubLocation as Location, EpubRendition as Rendition } from "./epub/index.ts";
@@ -86,6 +87,7 @@ export function EpubReadalong({
   loadWholeFile,
   listeningChapter,
   syncFragments,
+  loadSyncWords,
   syncRecoveryGaps,
   audioChapters,
   positionSeconds,
@@ -112,6 +114,8 @@ export function EpubReadalong({
   loadWholeFile?: (url: string, signal: AbortSignal) => Promise<ArrayBuffer>;
   listeningChapter: string | null;
   syncFragments: SyncFragment[] | null;
+  /** Fetches a chapter's word timings, when the sentences came without them. */
+  loadSyncWords?: LoadChapterWords;
   syncRecoveryGaps?: SyncRecoveryGap[];
   audioChapters?: Chapter[];
   positionSeconds: number;
@@ -149,6 +153,7 @@ export function EpubReadalong({
   const narratedRangeRef = useRef<{ index: DocumentSearchIndex; start: number; length: number; contents: Contents } | null>(null);
   const highlightStyleRef = useRef("");
   const highlightedFragmentRef = useRef(-1);
+  const narratedFragmentRef = useRef<SyncFragment | null>(null);
   const autoNavHrefRef = useRef<string | null>(null);
   const followFailuresRef = useRef(0);
   const lastLocationRef = useRef<Location | null>(null);
@@ -1346,6 +1351,15 @@ export function EpubReadalong({
     [followLeadSeconds, syncFragments, syncRecoveryGaps, illustrationGap, illustrationGapsReady, positionSeconds]
   );
 
+  const chaptersForWords = loadSyncWords && syncFragments
+    ? JSON.stringify(chaptersNeedingWords(syncFragments, positionSeconds)) : null;
+  useEffect(() => {
+    if (!chaptersForWords || !loadSyncWords || !syncFragments) return;
+    const controller = new AbortController();
+    void loadChapterWords(syncFragments, JSON.parse(chaptersForWords) as string[], loadSyncWords, controller.signal);
+    return () => controller.abort();
+  }, [chaptersForWords, loadSyncWords, syncFragments]);
+
   const removeAnnotation = useCallback((cfi: string | null) => {
     const rendition = renditionRef.current;
     if (!rendition || !cfi) {
@@ -1430,7 +1444,7 @@ export function EpubReadalong({
     const spokenCfi = () => {
       const target = narratedRangeRef.current;
       if (!target) return highlightCfiRef.current;
-      const rawOffset = narrationTextOffset(fragment, positionSeconds, followLeadSeconds);
+      const rawOffset = narrationTextOffset(narratedFragmentRef.current ?? fragment, positionSeconds, followLeadSeconds);
       const offset = normalizeSyncNeedle(fragment.text.slice(0, rawOffset) + "x").length - 1;
       const point = target.index.map[target.start + Math.min(offset, target.length - 1)];
       if (!point) return highlightCfiRef.current;
@@ -1503,6 +1517,9 @@ export function EpubReadalong({
     // on every relocation.
     highlightedFragmentRef.current = fragmentIndex;
     narratedRangeRef.current = null;
+    // Words arriving halfway through a sentence wait for the next one, so the
+    // page never turns back.
+    narratedFragmentRef.current = sentenceWithWords(fragment);
 
     const needle = normalizeSyncNeedle(fragment.text);
     const found = findRangeInSearchIndex(index, needle, searchCursorRef.current);
