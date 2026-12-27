@@ -175,7 +175,7 @@ export function usePurchases({
 
   const loadLibationStatus = useCallback(async () => {
     const generation = libationAccountGenerationRef.current;
-    if (!isOperaLibre || (!currentUser.isAdmin && !native)) {
+    if (!capabilities.imports || (!currentUser.isAdmin && !native)) {
       setLibationStatus(null);
       setLibationStatusError(null);
       return false;
@@ -207,7 +207,7 @@ export function usePurchases({
       setLibationStatusError(errorMessage(error, "The Audible connection status could not be checked."));
       return false;
     }
-  }, [currentUser.isAdmin, isOperaLibre, native]);
+  }, [capabilities.imports, currentUser.isAdmin, native]);
 
   const loadLibationBooks = useCallback(async (clearError = true) => {
     const generation = ++libationCatalogGenerationRef.current;
@@ -338,6 +338,7 @@ export function usePurchases({
 
   useEffect(() => {
     if (
+      !capabilities.imports ||
       (librarySource !== "audible" && librarySource !== "all") ||
       currentUser.libationAccess !== "approval"
     ) {
@@ -406,7 +407,7 @@ export function usePurchases({
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [currentUser.id, currentUser.libationAccess, librarySource]);
+  }, [capabilities.imports, currentUser.id, currentUser.libationAccess, librarySource]);
 
   // Keyed on whether anything is pending, not on the job list itself: each
   // poll replaces the list, which would otherwise rebuild the timer on every

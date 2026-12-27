@@ -1,0 +1,280 @@
+/// When the graphics card is used: when a trial has shown that it gives the same answers as the processor, and sooner.
+///
+/// The trial runs in a program of its own, so a driver that crashes or never answers takes nothing along. What it finds is kept
+/// for each model where the larger models are, and is good for as long as the card and its driver stay the same.
+namespace recognizer
+
+/// What a trial found. Times are in seconds: getting ready, and thirty seconds of speech there and on the processor. `why`: why the
+/// card does not serve, or nothing. `begun`: how often it was used since without coming to an end.
+@derive(std.Json)
+pub struct Trial { program: str, card: str, ready: f64, there: f64, here: f64, why: str, at: f64, begun: u64 }
+
+/// Changes when the programs for the card do, or the trial.
+priv const TRIAL: str = "blood-card-1"
+/// "off" uses no card. For tests, "on" uses one without a trial, and "software" what the processor plays as one.
+priv const CARD_SETTING: str = "OPERALIBRE_RECOGNIZER_CARD"
+/// A card that failed or was slower is tried again after this many seconds, and one that was not there looked for.
+priv const AGAIN_AFTER: f64 = 86400.0f64
+priv const LOOK_AFTER: f64 = 3600.0f64
+/// The longest a trial may take. It is mostly the processor's share.
+priv const TRIAL_SECONDS: f64 = 90.0f64
+/// The longest a driver may take to say that it is there.
+priv const OPEN_SECONDS: f64 = 15.0f64
+/// A driver may pass the trial and still take this program down with it later, and then nobody is left to note it. So it is noted
+/// before, and after so many times without an end the card has failed. A few are no harm: whoever listens may just have stopped.
+priv const MOST_BEGUN: u64 = 5
+/// After so many the trial is done once more: the driver may have been updated since the last.
+priv const DOUBTFUL: u64 = 2
+/// Word pieces in thirty seconds of speech.
+priv const USUAL_PIECES: f64 = 110.0f64
+/// Sounds shorter than this are not worth asking for the card.
+priv const TOO_SHORT: f64 = 20.0f64
+
+priv fn clock() -> f64 needs { std.sys.Clock } { std.time.wall_ns().to_f64() / 1000000000.0f64 }
+priv fn since(start: u64) -> f64 { (std.perf.now_ns() - start).to_f64() / 1000000000.0f64 }
+priv fn trial_file(id: str) -> str needs { std.sys.Env } { "${cache_folder()}/card-$id.json" }
+priv fn plays_card() -> bool needs { std.sys.Env } { setting(CARD_SETTING) == .Some("software") }
+priv fn untried() -> bool needs { std.sys.Env } { plays_card() || setting(CARD_SETTING) == .Some("on") }
+priv fn no_card(why: str, at: f64) -> Trial { Trial { program: TRIAL.clone(), card: "", ready: 0.0f64, there: 0.0f64, here: 0.0f64, why: why.clone(), at, begun: 0 } }
+
+/// Whether the card is the sooner one for a sound of so many seconds.
+pub fn Trial.serves(t: Trial, seconds: f64) -> bool { let parts = seconds / 30.0f64; t.why == "" && t.ready + t.there * parts < t.here * parts }
+
+priv fn keep_trial(id: str, t: Trial) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } {
+    // Without somewhere to keep it, the next one tries again.
+    let _kept = try { std.sys.Fs.make_dir_all(cache_folder())?; std.sys.Fs.write_atomic(trial_file(id), "${std.json.encode(t)}\n")?; true } catch { _ => false }
+}
+
+/// Runs the trial for a model in a program of its own and keeps what it finds.
+priv fn try_apart(id: str) -> Trial needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let t = hear_trial(id)
+    keep_trial(id, t)
+    t
+}
+priv fn hear_trial(id: str) -> Trial needs { std.sys.Process, std.sys.Clock } {
+    let at = clock()
+    let .Ok(me) = (try std.sys.Process.self_path()) else { return no_card("could not start the trial", at) }
+    let c = std.sys.command(me)
+    for a in ["probe", id.clone(), "--provider=card"] { std.sys.arg(mut c, a) }
+    let .Ok(child) = move (try std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true })) else { return no_card("could not start the trial", at) }
+    let said = std.bytes.Bytes.new()
+    let start = std.perf.now_ns()
+    loop {
+        let more = try { std.sys.IoChild.read_stdout_within(mut child, mut said, 200000000)? } catch { _ => 0u64 }
+        if said.view_of().find_byte(0, said.len(), '\n') < said.len() { break }
+        let ended = try { std.sys.IoChild.try_wait(mut child)? is .Some(_) } catch { _ => true }
+        if (ended && more == 0) || since(start) > (if said.len() == 0 { OPEN_SECONDS } else { TRIAL_SECONDS }) { break }
+    }
+    // It has said all it had to, or never will.
+    std.sys.IoChild.abort(move child)
+    try { std.json.decode<Trial>(std.text.from_utf8_lossy(said.view_of()).trim())? } catch { _ => no_card("the driver did not survive the trial", at) }
+}
+
+priv fn kept_trial(id: str) -> Option<Trial> needs { std.sys.Fs, std.sys.Env } { try { .Some(std.json.decode<Trial>(std.sys.Fs.read_text(trial_file(id))?)?) } catch { _ => .None } }
+
+/// What is known of the card for a model, from an earlier trial or from one now.
+priv fn trial_of(id: str) -> Trial needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    if kept_trial(id) is .Some(t) {
+        if t.program == TRIAL && t.begun >= MOST_BEGUN { return card_failed(id, "the driver did not survive the last $MOST_BEGUN sounds") }
+        let age = clock() - t.at
+        let good_for = if t.there < t.here && t.why == "" { age + 1.0f64 } else if t.card == "" { LOOK_AFTER } else { AGAIN_AFTER }
+        if t.program == TRIAL && age >= 0.0f64 && age < good_for { return t }
+    }
+    try_apart(id)
+}
+
+/// How many times faster than real time the card hears a book with this model, or 0 and why it does not.
+pub fn card_speed(id: str) -> (f64, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    if setting(CARD_SETTING) == .Some("off") { return (0.0f64, "$CARD_SETTING is off") }
+    if std.os.macos() { return (0.0f64, "a Mac's graphics are not used yet") }
+    let t = trial_of(id)
+    if t.why != "" {
+        // What a system says that lets nobody at the card.
+        let refused = std.os.target() is .Linux && (t.why.starts_with("vkEnumeratePhysicalDevices") || t.why == "no card")
+        return (0.0f64, if refused { "no card answered (${t.why}). For one from AMD or Intel the server's user may have to be in the group \"render\"" } else { t.why })
+    }
+    if t.there >= t.here { return (0.0f64, "the processor is faster than ${t.card.split("|")[0]}") }
+    (30.0f64 / t.there, "")
+}
+
+/// Opens the card for `id` and a sound of so many seconds, when it is the sooner one, and notes that it is used. Whoever opens it closes it.
+priv fn card_opens(id: str, seconds: f64) -> bool needs { Driver, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    if untried() { return try { let _ = open_card(plays_card())?; true } catch { Gone { .. } => false } }
+    if std.os.macos() || setting(CARD_SETTING) == .Some("off") || seconds < TOO_SHORT { return false }
+    let t = trial_of(id)
+    if !t.serves(seconds) { return false }
+    let begun = t.begun
+    if begun >= DOUBTFUL { t = try_apart(id); if !t.serves(seconds) { return false } }
+    // Before it is opened: the driver may be newer than the trial, and take this program down or never answer.
+    t.begun = begun + 1
+    keep_trial(id, t)
+    let name = try { open_card(false)? } catch { Gone { why } => { let _ = card_failed(id, why); return false } }
+    if name == t.card { return true }
+    // Another card or driver than the one that was tried.
+    let _ = Driver.close()
+    t = try_apart(id)
+    if !t.serves(seconds) { return false }
+    t.begun = 1
+    keep_trial(id, t)
+    let same = try { open_card(false)? == t.card } catch { Gone { .. } => false }
+    if !same { let _ = Driver.close(); t.begun = 0; keep_trial(id, t) }
+    same
+}
+
+/// Notes that the card stopped serving, so that the next sound does not meet the same.
+priv fn card_failed(id: str, why: str) -> Trial needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let t = no_card(why, clock())
+    t.card = "failed"
+    if !untried() { keep_trial(id, t) }
+    t
+}
+
+/// Notes that an open card is used for one more sound.
+pub fn card_begins(id: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } {
+    if untried() { return }
+    if kept_trial(id) is .Some(t) { t.begun = t.begun + 1; keep_trial(id, t) }
+}
+
+/// Notes that the card served.
+pub fn card_served(id: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } {
+    if untried() { return }
+    if kept_trial(id) is .Some(t) { if t.begun > 0 { t.begun = 0; keep_trial(id, t) } }
+}
+
+/// Whisper on the card, for a sound of so many seconds.
+pub fn Whisper.card_for(w: Whisper, d: [u8], id: str, seconds: f64, heads: Vec<u64>) -> Option<WhisperCard> needs { Driver, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    if !card_opens(id, seconds) { return .None }
+    try { .Some(w.to_card(d, heads)?) } catch { Gone { why } => { let _ = Driver.close(); let _ = card_failed(id, why); .None } }
+}
+
+/// Gives the card back. `there`: whether it served to the end.
+pub fn done_with_card(id: str, there: bool) needs { Driver, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    if there { card_served(id) } else {
+        let bytes: [u8; 100] = [0; 100]
+        let n = Driver.why(mut bytes[..])
+        let _ = card_failed(id, std.text.from_utf8_lossy(bytes[..std.num.max(n, 0i32).to_u64()]))
+    }
+    let _ = Driver.close()
+}
+
+/// The English encoder on the card, for a sound of so many seconds.
+pub fn Model.card_for(m: Model, file: [u8], id: str, seconds: f64) -> Option<EncoderCard> needs { Driver, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    if !card_opens(id, seconds) { return .None }
+    try { .Some(m.encoder.to_card(file)?) } catch { Gone { why } => { let _ = Driver.close(); let _ = card_failed(id, why); .None } }
+}
+
+/// Begins a trial: opens the card, before anything else is read. `why` says so when there is none.
+pub fn begin_trial() -> Trial needs { Driver, std.sys.Clock, std.sys.Env } {
+    let t = no_card("", clock())
+    let start = std.perf.now_ns()
+    try { t.card = open_card(plays_card())? } catch { Gone { why } => { t.why = why } }
+    t.ready = since(start)
+    t
+}
+
+/// The trial for the English encoder: the same thirty seconds on the card and here.
+pub fn Model.try_card(m: Model, file: [u8], mut t: Trial) needs { Driver, Crew, std.tasks.Tasks } {
+    let sound = trial_sound()
+    let start = std.perf.now_ns()
+    let picture = m.ears.hear(sound.view_of())
+    let around = since(start)
+    let frames = picture.len() / m.ears.bands
+    let theirs: Vec<f32> = []
+    start = std.perf.now_ns()
+    try {
+        let card = m.encoder.to_card(file)?
+        // The first round makes the programs ready, the second is what counts.
+        for round in 0u64..2 {
+            let begun = std.perf.now_ns()
+            theirs = card.run(m.encoder, picture.view_of(), frames)?
+            t.there = since(begun)
+            if round == 0 { t.ready = t.ready + since(start) }
+        }
+    } catch { Gone { why } => { t.why = why } }
+    let _ = Driver.close()
+    if t.why != "" { return }
+    // A short sound first brings the model in from the disk.
+    let kept = Kept.none()
+    m.encoder.ready_places(file, encoded_rows(frames), mut kept)
+    let _ = m.encoder.run(file, picture[0..m.ears.bands * 100], 100, kept)
+    start = std.perf.now_ns()
+    let ours = m.encoder.run(file, picture.view_of(), frames, kept)
+    t.here = since(start)
+    start = std.perf.now_ns()
+    let _ = m.decoder.write(ours.view_of())
+    around = around + since(start)
+    t.there = t.there + around
+    t.here = t.here + around
+    let gap = gap_of(ours.view_of(), theirs.view_of())
+    if !(gap <= MOST_GAP_BYTES) { t.why = "the card's answers are off by $gap" }
+}
+
+/// The trial for Whisper: the same thirty seconds and the same pieces on the card and here.
+pub fn Whisper.try_card(w: Whisper, d: [u8], mut t: Trial) needs { Driver, Crew, std.tasks.Tasks } fails { Wrong } {
+    let picture = w.picture(trial_sound().view_of())
+    let heads = w.looking()?
+    let pieces: Vec<u64> = [START, START + 1, WRITE_DOWN, 50364u64]
+    for i in 0u64..12 { pieces.push(1000 + i * 700) }
+    let start = std.perf.now_ns()
+    let theirs: Vec<Vec<f32>> = []
+    try {
+        let card = Option.Some(w.to_card(d, heads)?)
+        // The first round makes the programs ready, the second is what counts.
+        for round in 0u64..2 {
+            let begun = std.perf.now_ns()
+            let paper = w.hear(d, card, picture)?
+            let heard = since(begun)
+            theirs = []
+            begun = std.perf.now_ns()
+            for i in 0..pieces.len() { let s = w.next(d, card, mut paper, pieces[i], i, heads, true)?; theirs.push(std.mem.take(mut s.scores)) }
+            t.there = heard + since(begun) / pieces.len().to_f64() * USUAL_PIECES
+            if round == 0 { t.ready = t.ready + since(start) }
+        }
+    } catch { Gone { why } => { t.why = why }, Wrong { .. } => { t.why = "the card answers with what is no number" } }
+    let _ = Driver.close()
+    if t.why != "" { return }
+    let none: Option<WhisperCard> = .None
+    let begun = std.perf.now_ns()
+    let paper = try { w.hear(d, none, picture)? } catch { Gone { .. } => fail broken() }
+    let heard = since(begun)
+    let writing: f64 = 0.0f64
+    let gap = 0.0f64
+    for i in 0..pieces.len() {
+        begun = std.perf.now_ns()
+        let s = try { w.next(d, none, mut paper, pieces[i], i, heads, true)? } catch { Gone { .. } => fail broken(), _ => ? }
+        writing = writing + since(begun)
+        let off = gap_of(s.scores.view_of(), theirs[i].view_of())
+        gap = gap + off * off
+    }
+    t.here = heard + writing / pieces.len().to_f64() * USUAL_PIECES
+    gap = (gap / pieces.len().to_f64()).sqrt()
+    if !(gap <= MOST_GAP) { t.why = "the card's answers are off by $gap" }
+}
+/// How far apart two rows of scores are: the usual distance, as a part of how much the scores themselves differ.
+priv fn gap_of(a: [f32], b: [f32]) -> f64 {
+    let n = a.len().to_f64()
+    let (sum, squares, off) = (0.0f64, 0.0f64, 0.0f64)
+    for i in 0..a.len() { let (x, y) = (a[i].to_f64(), b[i].to_f64()); sum = sum + x; squares = squares + x * x; off = off + (x - y) * (x - y) }
+    let spread = squares / n - (sum / n) * (sum / n)
+    (off / n / std.num.max(spread, 1.0e-12f64)).sqrt()
+}
+/// Two processors that round differently are apart by about a hundredth.
+priv const MOST_GAP: f64 = 0.05f64
+/// The English encoder makes bytes of every step on the processor and not on the card.
+priv const MOST_GAP_BYTES: f64 = 0.25f64
+
+/// Thirty seconds that are like speech to a listener: a buzz whose pitch and loudness change, with noise in it.
+priv fn trial_sound() -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(480000)
+    let seed: u64 = 1
+    let turn = 0.0f64
+    for i in 0..480000 {
+        let t = i.to_f64() / 16000.0f64
+        seed = (seed * 1103515245 + 12345) & 0x7fff_ffff
+        turn = turn + (120.0f64 + 40.0f64 * std.f64.sin(t * 2.1f64)) / 16000.0f64
+        let buzz = (turn - turn.floor()) * 2.0f64 - 1.0f64
+        let loud = std.num.max(0.0f64, std.f64.sin(t * 19.0f64)) * (0.6f64 + 0.4f64 * std.f64.sin(t * 1.3f64))
+        out.push(((buzz * 0.25f64 + (seed.to_f64() / 2147483647.0f64 - 0.5f64) * 0.2f64) * loud).to_f32())
+    }
+    out
+}

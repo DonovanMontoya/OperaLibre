@@ -5,7 +5,8 @@ import { dirnamePosix, resolvePosix, type ManifestItem } from "./package.ts";
 import { EpubAssetLimitError, ZipReader } from "./zip.ts";
 
 export interface EpubArchive {
-  getText(path: string): Promise<string>;
+  /** The signal gives up on this read alone; an archive may finish it anyway. */
+  getText(path: string, signal?: AbortSignal): Promise<string>;
   createUrl(path: string, mimeType?: string): Promise<string>;
   createCssUrl(text: string): string;
   revokeUrl(url: string): void;
