@@ -744,6 +744,10 @@ test("two windows reading the same journal create distinct edits and preserve th
   assert.equal(queued.recording!.branchId, second.recording!.branchId);
   assert.deepEqual(queued.recording!.priorBranches, { [originalBranch]: previous.recording!.sequence });
   assert.equal(rebasePendingProgress(queued, first, receipt), queued);
+  // A missing parent and a missing edit ID do not establish a link.
+  const unlinked = { ...queued, recording: { ...queued.recording!, parentEditId: undefined } };
+  const legacy = { ...receipt, recording: { ...first.recording!, editId: undefined } };
+  assert.equal(rebasePendingProgress(unlinked, first, legacy), unlinked);
 
   const restarted = await import(new URL("../src/reliability.ts?restarted-window", import.meta.url).href);
   const resumed = restarted.pendingProgress(progress({ positionSeconds: 13 }), queued);
