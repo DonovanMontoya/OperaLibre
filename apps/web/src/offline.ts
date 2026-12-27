@@ -1137,7 +1137,7 @@ function recordOfflineSyncMapEtag(book: Book, etag: string | null | undefined, k
  * must not fail the reader, which already has the map in hand.
  */
 export async function saveOfflineSyncMap(book: Book, map: SyncMap, signal?: AbortSignal, etag?: string | null): Promise<void> {
-  if (book.source === "device") return;
+  if (book.source === "device" || map.wordsOmitted) return;
   // Freeze the destination before yielding: changing servers must never move
   // an in-flight write into the new server's cache.
   const scope = getServerStorageKey();

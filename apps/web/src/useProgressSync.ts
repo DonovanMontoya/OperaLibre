@@ -132,14 +132,13 @@ export function useProgressSync({
   showMediaClock: () => boolean;
   wantsAutoplayRef: RefObject<boolean>;
 }) {
-  const journaledSeekGenerationRef = useRef(new Map<string, number>());
+  const journaledSeekRef = useRef(new Map<string, { generation: number; editId: string }>());
   // What the last save this hook sent for each book told the server besides
   // the position, once the server acknowledged it.
   const acknowledgedPlaybackRef = useRef(new Map<string, { isPaused: boolean; speed: number | undefined }>());
   // The checkpoint localStorage last refused, with what storage held when it
-  // was made, so the chain of saves does not break. Nothing here is durable:
-  // the shelf and the start of a restore read storage itself, and CarPlay
-  // follows and adds to it but never counts it as a saved copy.
+  // was made, so the chain of saves does not break. Restore can follow an
+  // unanswered seek here, but CarPlay still needs a durable copy to release it.
   const unwrittenCheckpointsRef = useRef(new Map<string, { progress: Progress; stored: string }>());
   const readJournalRef = useRef(new Map<string, string>());
   const foregroundProgressActionsRef = useRef({
@@ -238,7 +237,7 @@ export function useProgressSync({
         : Math.max(0, position);
     const newIntentionalSeek = (intentionalSeekGenerationRef.current.get(playbackBook.id) ?? 0)
       > Math.max(acknowledgedSeekGenerationRef.current.get(playbackBook.id) ?? 0,
-        journaledSeekGenerationRef.current.get(playbackBook.id) ?? 0);
+        journaledSeekRef.current.get(playbackBook.id)?.generation ?? 0);
     const journal = previousCheckpoint(playbackBook.id);
     const seekIntent = readProgressSeekIntent(progressSeekStorage(), getServerStorageKey(), currentUser.id, playbackBook.id);
     const baseline = playbackBaselineRef.current;
@@ -284,7 +283,10 @@ export function useProgressSync({
     playbackBaselineRef.current = localProgress;
     if (!reconciling) progressMutationVersion.current += 1;
     if (newIntentionalSeek) {
-      journaledSeekGenerationRef.current.set(playbackBook.id, intentionalSeekGenerationRef.current.get(playbackBook.id)!);
+      journaledSeekRef.current.set(playbackBook.id, {
+        generation: intentionalSeekGenerationRef.current.get(playbackBook.id)!,
+        editId: localProgress.unansweredSeek!.editId
+      });
       overruledSaveRef.current.delete(playbackBook.id);
     }
     writeCheckpoint(localProgress);
@@ -378,13 +380,7 @@ export function useProgressSync({
           entry.onServerResponse?.(saved);
           acknowledgeProgressSeekIntent(progressSeekStorage(), getServerStorageKey(), currentUser.id, entry.bookId, entry.seekIntentId);
           acknowledgedServerPositionRef.current.set(entry.bookId, saved.bookPositionSeconds);
-          acknowledgedSeekGenerationRef.current.set(
-            entry.bookId,
-            Math.max(
-              acknowledgedSeekGenerationRef.current.get(entry.bookId) ?? 0,
-              entry.intentionalSeekGeneration
-            )
-          );
+          acknowledgeSeekGeneration(entry.bookId, entry.intentionalSeekGeneration);
           const local = checkpointForReply(entry);
           const reconciled = progressAfterSave(local, entry.progress, saved);
           if (reconciled !== saved) {
@@ -438,10 +434,23 @@ export function useProgressSync({
     );
   }
 
+  function acknowledgeSeekGeneration(bookId: string, generation: number) {
+    const acknowledged = acknowledgedSeekGenerationRef.current;
+    if (generation > (acknowledged.get(bookId) ?? 0)) acknowledged.set(bookId, generation);
+  }
+
   function updatePlaybackBaseline(attempted: Progress, saved: Progress) {
     const baseline = playbackBaselineRef.current;
-    if (baseline?.bookId !== attempted.bookId || baseline.syncStatus !== "pending") return;
-    if (progressAfterSave(baseline, attempted, saved) === saved) {
+    const pending = baseline?.bookId === attempted.bookId && baseline.syncStatus === "pending";
+    const answered = pending && progressAfterSave(baseline, attempted, saved) === saved;
+    // A retry can answer a seek after the player closes. Restore can also
+    // answer a CarPlay seek that replaced it. Leave newer gestures pending.
+    const seek = journaledSeekRef.current.get(attempted.bookId);
+    if (seek && attempted.unansweredSeek && (answered || seek.editId === attempted.unansweredSeek.editId)) {
+      acknowledgeSeekGeneration(attempted.bookId, seek.generation);
+    }
+    if (!pending) return;
+    if (answered) {
       // A refusal acknowledges the other position without moving this player,
       // and settles its seek, which must not mark the saves that follow.
       playbackBaselineRef.current = saved.accepted === false
