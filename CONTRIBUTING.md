@@ -49,6 +49,9 @@ Native app builds use rustup to compile the gift archive validator for each targ
 | Book gift broker (Cloudflare Worker) | `share-broker/` |
 | Website (operalibre.com) | `com-operalibre-site/` |
 
+Folders ending in `-blood` hold a second version of most of these in the [Blood](https://github.com/anomalyco/blood) language. It is an
+experiment that no release contains, and a change to the original does not have to be made there too.
+
 ### Test environment
 
 For trying a change without your own library, `npm run testenv` runs your

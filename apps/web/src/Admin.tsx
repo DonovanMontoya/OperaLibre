@@ -635,7 +635,7 @@ export function AdminPanel({
     const { channel, otherServer: other } = updateStatus;
     const trying = other.engine === "blood";
     if (!window.confirm(
-      `${trying ? "Change to the Blood server" : "Go back to the standard server"}?\n\nOperaLibre restarts, and this page reconnects by itself. Books, accounts and listening places stay as they are now.${trying ? " You can go back here at any time. If you want to be able to undo everything, export a backup under Overview first." : ""}`
+      `${trying ? "Change to the Blood server" : "Go back to the standard server"} ${other.version}?\n\nOperaLibre restarts, and this page reconnects by itself. Books, accounts and listening places stay as they are now.${trying ? " You can go back here at any time, and keep what was changed meanwhile. To be able to undo that too, stop OperaLibre and copy its data folder first." : ""}`
     )) return;
     setUpdateInstalling(true);
     setError(null);
@@ -649,9 +649,14 @@ export function AdminPanel({
         window.location.reload();
         return;
       }
+      const status = await getUpdateStatus(10_000).catch(() => null);
+      if (!status) {
+        // Nothing answers, so it may still be on its way.
+        setNotice("The server has not confirmed the change. Check the last update result and update.log before trying again.");
+        return;
+      }
       setNotice(null);
-      const result = await getUpdateStatus(10_000).then((status) => status.lastUpdateResult, () => null);
-      setError(`The server did not change over.${result ? ` ${result}` : " Look in update.log for the reason."}`);
+      setError(`The server did not change over.${status.lastUpdateResult ? ` ${status.lastUpdateResult}` : " Look in update.log for the reason."}`);
     } catch (err) {
       setError(errorMessage(err, "Could not change the server."));
       setNotice(null);
@@ -1058,6 +1063,7 @@ export function AdminPanel({
             other: updateStatus?.otherServer ?? null,
             checking: updateChecking,
             busy: updateInstalling,
+            held: updateChecking || channelSaving || frontendUpdateInstalling,
             onSwitch: () => void handleSwitchServer()
           }}
           follow={{

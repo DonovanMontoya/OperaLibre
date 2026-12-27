@@ -57,6 +57,8 @@ export type ServerControls = {
   other: OtherServer | null;
   checking: boolean;
   busy: boolean;
+  /** Something else about updates is under way, so this has to wait. */
+  held: boolean;
   onSwitch: () => void;
 };
 
@@ -279,15 +281,15 @@ export function Experiments({ isOwner, books, onOpenBook, follow, server, listSl
             <ExperimentSwitch
               label={NAMES.server}
               checked={server.engine === "blood"}
-              disabled={server.busy || !server.other?.canSwitch}
+              disabled={server.busy || server.held || !server.other?.canSwitch}
               onChange={server.onSwitch}
             />
           )}
           isOwner={isOwner}
-          summary="Runs OperaLibre on a server written anew in the Blood language. It does the same as the standard one, and is smaller and lighter on memory."
+          summary="Runs OperaLibre on a server written anew in the Blood language. It does the same as the standard one, on the same data."
           facts={[
             ["What stays", "Books, accounts, listening places and settings. Both servers use the same data, so what you listen to while trying it is still there when you go back."],
-            ["How it changes over", "OperaLibre restarts with the other server, on the data as it is. If that one does not start, the one you have now comes back by itself. A backup from Overview is wise before a first try."],
+            ["How it changes over", "OperaLibre restarts with the other server, on the data as it is. If that one does not start, the one you have now comes back by itself. To be able to undo everything, stop OperaLibre and copy its data folder before a first try."],
             ["How finished it is", "It is new, and few people have used it so far. Turn this off at any time to go back to the standard server."]
           ]}
         >

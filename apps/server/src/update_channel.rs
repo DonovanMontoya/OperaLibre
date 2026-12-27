@@ -416,4 +416,53 @@ mod tests {
             .storage_version += 1;
         assert!(validate_target(&stable, &nightly, UpdateChannel::Nightly, &manifest).is_err());
     }
+
+    #[test]
+    fn the_other_server_raises_the_data_format_only_with_a_newer_release() {
+        let mine = DataCompatibility::current();
+        let raised = DataCompatibility {
+            database_schema: mine.database_schema + 1,
+            storage_version: mine.storage_version + 1,
+        };
+        let lowered = DataCompatibility {
+            database_schema: mine.database_schema - 1,
+            storage_version: raised.storage_version,
+        };
+        let allowed = |current: &str, target: &str, data: Option<DataCompatibility>| {
+            let target = Version::parse(target).unwrap();
+            let channel = UpdateChannel::for_version(&target);
+            let mut manifest = crate::update_manifest::unsigned_manifest(
+                r#"{"type":"manifest","schema":1,"version":"1.0.0","releaseUrl":"https://example.com","packages":[]}"#,
+            );
+            manifest.version = target.to_string();
+            manifest.stable_version = Some("1.0.0".into());
+            manifest.data_compatibility = data;
+            validate_switch(
+                &Version::parse(current).unwrap(),
+                &target,
+                channel,
+                &manifest,
+            )
+            .is_ok()
+        };
+        let nightly = "1.0.1-nightly.20260927.1";
+        for (current, target, data, expected) in [
+            ("1.0.0", "1.0.0", Some(mine), true),
+            ("1.0.0", "1.0.0", Some(raised), false),
+            ("1.0.0", "1.0.1", Some(raised), true),
+            ("1.0.0", "1.0.1", Some(lowered), false),
+            ("1.0.0", "1.0.1", None, false),
+            ("1.0.1", "1.0.0", Some(mine), true),
+            ("1.0.1", "1.0.0", Some(raised), false),
+            ("1.0.0", nightly, Some(mine), true),
+            // A nightly has to leave the way back to stable open.
+            ("1.0.0", nightly, Some(raised), false),
+        ] {
+            assert_eq!(
+                allowed(current, target, data),
+                expected,
+                "{current} to {target} with {data:?}"
+            );
+        }
+    }
 }

@@ -10,6 +10,8 @@ type Fake = {
   other: { engine: Engine; version: string; canSwitch: boolean; message: string | null } | null;
   /** The release server cannot be reached. */
   offline: boolean;
+  /** No server answers any more once the change was asked for. */
+  gone?: boolean;
   channelOffline?: boolean;
   owner: boolean;
   /** Older Rust servers omit the engine when they answer. */
@@ -31,6 +33,7 @@ async function openExperiments(page: Page, more: Partial<Fake> = {}) {
     const currentVersion = fake.asked.length ? fake.arrivalVersion ?? '0.6.0' : '0.6.0';
     // The server is gone for a moment while the other one takes its place.
     if (away > 0 && path === '/api/update/channel') { away -= 1; return route.abort(); }
+    if (fake.gone && fake.asked.length) return route.abort();
     let body: unknown = [];
     if (path === '/api/auth/status') body = { setupRequired: false, user: user(), mediaToken: 'fixture' };
     else if (path === '/api/auth/me') body = user();
@@ -83,7 +86,7 @@ for (const from of ['rust', 'blood'] as const) {
     expect(fake.asked).toEqual([]);
 
     page.once('dialog', dialog => {
-      expect(dialog.message()).toContain(from === 'rust' ? 'Change to the Blood server?' : 'Go back to the standard server?');
+      expect(dialog.message()).toContain(from === 'rust' ? 'Change to the Blood server 0.6.0?' : 'Go back to the standard server 0.6.0?');
       void dialog.accept();
     });
     fake.other = offer(from);
@@ -133,6 +136,26 @@ test('the release status identifies Blood when the channel check fails', async (
   await expect(page.getByText('The standard server is ready to install', { exact: false })).toBeVisible();
 });
 
+/** Two minutes without the other server. The page then asks how it went, and that request has a timeout of its own: moving the
+ * clock on while it is under way would end it. */
+async function waitInVain(page: Page) {
+  let givenUp = false;
+  page.on('request', request => { givenUp ||= new URL(request.url()).pathname === '/api/update'; });
+  while (!givenUp) await page.clock.runFor(1_000);
+}
+
+test('a server that never answers again is not called unchanged', async ({ page }) => {
+  await page.clock.install();
+  await openExperiments(page, { gone: true });
+  await entry(page).click();
+  page.once('dialog', dialog => void dialog.accept());
+  await toggle(page).click();
+  await expect(page.getByText('The server is restarting', { exact: false })).toBeVisible();
+  await waitInVain(page);
+  await expect(page.getByText('The server has not confirmed the change.', { exact: false })).toBeVisible();
+  await expect(page.getByText('did not change over', { exact: false })).toHaveCount(0);
+});
+
 for (const [reason, from, arrives, arrivalVersion] of [
   ['the previous server was restored', 'rust', 'rust', '0.6.0'],
   ['the previous server omits its engine', 'rust', undefined, '0.6.0'],
@@ -148,11 +171,7 @@ for (const [reason, from, arrives, arrivalVersion] of [
     fake.lastResult = 'Failed: The update failed and OperaLibre restored the previous version';
     await toggle(page).click();
     await expect(page.getByText('The server is restarting', { exact: false })).toBeVisible();
-    // Two minutes without the other server. The page then asks for the reason, and that request has a timeout of its own:
-    // moving the clock on while it is under way would end it.
-    let givenUp = false;
-    page.on('request', request => { givenUp ||= new URL(request.url()).pathname === '/api/update'; });
-    while (!givenUp) await page.clock.runFor(1_000);
+    await waitInVain(page);
     await expect(page.getByText('The server did not change over. Failed: The update failed', { exact: false })).toBeVisible();
     await expect(toggle(page)).toHaveAttribute('aria-checked', String(from === 'blood'));
     await expect(toggle(page)).toBeEnabled();
