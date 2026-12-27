@@ -1,11 +1,12 @@
 # The read-along add-on in Blood
 
-One program in the place of Node, `recognize.mjs`, sherpa-onnx, ONNX Runtime, echogarden and whisper.cpp, on the processor:
+One program in the place of Node, `recognize.mjs`, sherpa-onnx, ONNX Runtime, echogarden and whisper.cpp, on the processor or, where that is sooner, on a graphics card:
 - the recogniser's commands (`plan`, `serve`, `transcribe --model=`, `fetch`, `probe`, `check`) with the same replies and files;
 - echogarden's `align`, `detect-speech-language` and `transcribe --engine=whisper`, as far as the servers use them.
 
 `ADDON.json` shows how the add-on is described when this is all of it: `cli` and `recognizer` are both this program, and the
 servers need no change. `addon-shim.mjs` is for an add-on that keeps Node: shipped as `recognize.mjs`, it becomes this program.
+Not on Windows, where no program can take the place of another.
 
 | File | What it does |
 |---|---|
@@ -16,6 +17,7 @@ servers need no change. `addon-shim.mjs` is for an add-on that keeps Node: shipp
 | `ggml.blood`, `whisper.blood` | reads whisper.cpp's model files; Whisper's encoder and decoder |
 | `listener.blood` | what echogarden does around Whisper: silence, choosing pieces, times, words |
 | `kernel.blood` | the matrix products, 8-bit and 32-bit |
+| `fours.blood` | the 8-bit product for ARM, which has an instruction for bytes |
 | `vector.blood` | rounding, normalising, softmax and the curved functions |
 | `words.blood`, `wave.blood` | cutting, words, timeline JSON; WAV and resampling |
 | `script.blood`, `language.blood` | the text: words, sentences, numbers as they are read, its language |
@@ -25,6 +27,7 @@ servers need no change. `addon-shim.mjs` is for an add-on that keeps Node: shipp
 | `models.blood`, `plan.blood`, `main.blood` | finding models, choosing them, the commands |
 | `fetch.blood` | fetching models |
 | `lately.blood` | the words `serve` leaves for `align` |
+| `card*`, `whisper_card.blood`, `encoder_card.blood` | the graphics card, see below |
 
 ## What the servers ask of the add-on
 The server runs these command lines (`apps/server/src/sync/{aligner,runtime,planning}.rs`, `chapter_notes.rs`), and so does the
@@ -135,6 +138,8 @@ only when every whole tenth is the same; anything else is heard as before. For t
 
 - Files are only left where the answer goes to the folder the sound is in, as servers do it. They go when `serve` ends, or with
   the server's scratch folder when it was killed.
+- They are only looked for under the same condition. A server gives a whole track from the library itself and has the answer elsewhere, and
+  files with these names there are not ours. No more than 8 MB of them are read.
 - Only the small model's words are kept, because those are the ones `align` would hear.
 - A sound that was cut at another place by a resampler has other samples and is heard again.
 
@@ -149,11 +154,17 @@ add-on does. Addresses, sizes and SHA-256 are the ones in `recognize.mjs`, in `m
 - The small model comes as an archive, pinned like the files in it, so only the right one is ever unpacked. `tar` and `bzip2` do that. An installed add-on has the files.
 - Whisper comes from whisper.cpp's own authors (`huggingface.co/ggerganov/whisper.cpp`, one fixed revision, MIT), when a server first asks for a size.
   Sizes and SHA-256 are those that page publishes. echogarden fetches archives of the same files without checking them.
-- The model for graphics cards is refused, because this program cannot use it.
+- `parakeet-tdt-0.6b-v2-gpu` is refused. It is today's add-on's copy of the larger model for NVIDIA's own library, and here the card runs the usual files.
 
 ## The package
 `tools/package_addon.py` makes it, without Node: the program, ffmpeg with its licence, the small model, notices, `ADDON.json`. It fails when the packaged
-program cannot start or cannot hear. The same files give the same archive, byte for byte. The program needs glibc 2.34 (Debian 12, Ubuntu 22.04).
+program cannot start or cannot hear. The same files give the same archive, byte for byte. The program needs glibc 2.34 (Debian 12, Ubuntu 22.04), Windows 10 or macOS 15, and nothing
+that has to be installed first.
+
+For Linux and Windows the package holds two builds: `recognizer`, made with `BLOOD_CPU=generic`, runs everywhere and starts `recognizer-quick`
+beside it where the processor has AVX2 or, on ARM, the dot product of bytes. Every Mac has them and needs that one only. Everything but
+`recognizer-quick` for Linux on x64 is translated there (`blood build recognizer --release --emit ir --target ...`) and linked on the system itself by
+`script/ci/link_blood.py FOLDER OUT --two-steps`. Without that option the build for older PCs works, but needs longer than the speech lasts.
 
 ## Whisper
 echogarden 3.4.0 runs Whisper with whisper.cpp and its GGML files, not with ONNX. Those files are read where echogarden put them
@@ -177,6 +188,10 @@ the reference does, down to the order of its sums. What that took, none of it do
 One difference is kept. The reference's text network multiplies with an instruction that clips sums at 16 bits on
 processors without VNNI. This program gives the exact sum. `tools/lstm_overflow.py` shows it.
 
+Without AVX2 there is no instruction that multiplies and adds in one step, and asking C's library for it, number by number, took
+three times as long, on a truly old processor surely more. `script/ci/link_blood.py` lets that build take two steps, so it rounds in its own way. Of
+4,765 words 18 are others and 374 have another time, and it hears as many of the 4,632 known ones rightly (4,419).
+
 ## Speed
 - Pieces of 30 s are heard side by side, a thread for each. Sharing out every step of one piece cost a seventh of the time in waiting.
   So more threads need more memory, about 50 MB each.
@@ -185,6 +200,8 @@ processors without VNNI. This program gives the exact sum. `tools/lstm_overflow.
 - Weights stay in the mapped file and are unpacked one matrix at a time into a buffer all threads share.
 - LLVM 19 takes `sum + madd(a, b)` apart and loses the one instruction for it. The small arrays in `six` and `line`
   prevent that. After any change there: `objdump -d` must show 12 `vpmaddwd` in `six` and no `vpmovsxwd`.
+- ARM multiplies bytes in fours instead (`fours.blood`). There every sum of `six_fours` needs a name of its own: with small
+  arrays its loop has 73 instructions, with names 41, 24 of them `udot`.
 - In a hot loop, cut out what one round reads and index into that. A check on every load made the program half as fast.
 - `blood check` accepts code that the build refuses (a struct holding a slice, kept in a `Vec`): build before trusting it.
 
@@ -212,19 +229,42 @@ needs 0.08 s of processor time for 40 s of speech instead of 4 s. A chapter of 3
 | Rust server, today's add-on | 61.1 s | 213 s |
 
 ## The graphics card
-Not used. `tools/gpu_trial` is what was tried on a GTX 1060 (2026-12-23): the 8-bit product, nine tenths of the encoder's arithmetic, in PTX of our own.
-It works without CUDA's libraries, through the driver alone, and every sum is exact.
+Used where there is one, without a setting, for the encoder of the English models and for all of Whisper but its picture of the sound. It goes
+through Vulkan 1.0, which the drivers of NVIDIA, AMD and Intel bring on Windows and Linux: nothing is installed or fetched, and a system
+without it only finds no library. Macs have no Vulkan, so there the processor does everything.
 
-| 73 s of speech, 0.6B model, 4 threads | |
+**Whether it is used is tried, not assumed.** The first time a model could need the card, the program starts itself once more (`probe MODEL --provider=card`) and
+lets both hear the same thirty seconds. The card is taken only when its answers are as good and the whole sound is done sooner with it,
+getting ready included. That goes into `card-MODEL.json` in the cache of models and holds for that card and that driver. A failed or slower card is
+tried again after a day. One that is missing, or whose driver never answered, is looked for after an hour. Sounds below 20 s stay on the processor.
+
+On Linux whoever runs the server needs access to `/dev/dri/renderD*` for cards from AMD and Intel, on most systems by being in the group
+`render`: `sudo usermod -aG render USER`, and a new login. `plan --gpu` says so when a card is refused.
+
+What can go wrong with a driver, and what then happens (`tools/fake_vulkan.c` does each of these on purpose):
+- It crashes or hangs when it is opened: that was the other program. It gets 15 s to say it is there and 90 s in all.
+- It waits for the desktop: NVIDIA's asks it first when `DISPLAY` names one, and on a laptop whose desktop did not answer it never came back. Nothing is
+  shown here, so the program takes `DISPLAY` and `WAYLAND_DISPLAY` out of its environment before it opens Vulkan.
+- It runs out of memory, loses the device, or answers with what is no number, in the middle of a sound: the processor hears the pieces that were lost and
+  all after them, and the card is left alone for a day.
+- It takes the program down later: every sound is noted before the card hears it and crossed off when it ends, also in `serve`. After two without an end the trial is done
+  again, as the driver may have been updated since, or somebody only stopped listening. After five the card is left alone for a day.
+
+| File | What it does |
 |---|---|
-| all of it on the processor | 4.8 s, of which the products 3.4 s |
-| the products on the card: 579 billion at 240 to 300 billion a second, with transfers | about 2.2 s |
-| so all of it with the card, reckoned | about 3.5 s |
-| the small model on the processor | 1.2 s |
+| `card/*.comp`, `card/*.glsl` | the programs for the card |
+| `card_programs.c` | the same, translated by `tools/card_programs.py` with `glslangValidator`; `--check` says whether they still belong together |
+| `card.c` | Vulkan, opened at run time, because Blood cannot call a function it found with `dlopen` |
+| `card.blood` | the steps of a model, as the programs above |
+| `whisper_card.blood`, `encoder_card.blood` | Whisper and the English encoder out of these steps |
+| `card_use.blood` | the trial, and when the card is used |
 
-The rest would have to move to the card too, rounding by rounding, for at best 2 s. The card did 366 billion products a second alone, a sixth of
-what its arithmetic allows, so a better kernel may exist. Blood cannot call a function it found with `dlopen`, so the card would need a program of its own
-that is linked with `libcuda`.
+`OPERALIBRE_RECOGNIZER_CARD=off` keeps it to the processor. For tests, `software` takes Mesa's Vulkan for processors and `on` a card without a trial.
+
+The card's words are not the processor's to the bit. The processor rounds the English encoder's numbers to 8 bits at every step because it is faster so. The card
+has no need to, and keeps 16-bit floats. That moves its answers by a tenth of their spread, all of it the processor's rounding: with
+eight times finer steps there it is a fiftieth. Weights and sums are half floats, and the programs round them themselves:
+Vulkan leaves the direction to the driver, NVIDIA's cuts off, and Whisper heard other words because of it.
 
 ## Tests
 `blood test --release`, then with the scripts in `tools/`:
@@ -238,14 +278,16 @@ that is linked with `libcuda`.
 - `bench.py`: time and memory beside echogarden, in turns.
 - `verify_align.py`: the form of the answers, and everything that can be wrong with sound, text and arguments.
 - `compare_whisper.py`: Whisper and the language beside echogarden's own answers (`ref_echogarden.sh`), word by word.
-- `verify_server.py SERVER ADDON_FOLDER [PACKAGES]`: a book synced by a real server, Blood or Rust, with an installed add-on.
+- `verify_server.py SERVER ADDON_FOLDER [PACKAGES]`: a book synced by a real server, Blood or Rust, with an installed add-on. `BOOK=` takes a real one,
+  and `compare_maps.py` compares two of its maps, with Whisper as the judge where they are apart. `MADE=` keeps the book for a system whose ffmpeg cannot speak.
+- `verify_elsewhere.py`: the program on another system beside its answers on Linux x64, and how it behaves for a server. CI runs it on all five.
 - `verify_whisper.py`: damaged models, sound without speech, being stopped.
+- `verify_card.py RECOGNIZER MODELS SPEECH.wav [layout] [answers] [faults] [lasting]`: the card's programs, its words beside the processor's, and drivers that misbehave
+  (`fake_vulkan.c`). It needs Mesa's Vulkan for processors (`mesa-vulkan-drivers`) and no card.
+- `card_programs.py [--check]` translates the programs for the card.
 - `whisper_tap.mjs` and `judge whisper`: scores and attention, number by number, beside whisper.cpp's.
 - `verify_fetch.py`: fetching from a made-up github.com and huggingface.co, and everything a server, a disk or a signal can do to it.
 - `verify_package.py`: a Blood or Rust server installs the package from a made-up release.
 - `verify_lately.py`: `align` after `serve`: when it may take the words, and whether they are as good.
 - `damage_encoder.py` changes the encoder file's description.
 - `ort_tap.c` and `judge` compare every graph number by number; `tap_model.py` adds inner numbers to what a model answers.
-
-## Not here
-The graphics card.

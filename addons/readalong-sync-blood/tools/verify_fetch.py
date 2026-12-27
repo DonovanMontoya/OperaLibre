@@ -209,11 +209,13 @@ def whisper():
     try: p = transcribe(wav)
     finally: s.close()
     check('wrong bytes are refused', p.returncode == 1 and 'SHA-256' in p.stderr and not list(root.glob('whisper*/*.bin')), p.stderr)
+    # A copy that was broken off, and a folder of that name, in places that are looked into first.
+    (root / 'ggml-tiny.bin').write_bytes(f.read_bytes()[:size // 2]); (root / 'models/ggml-tiny.bin').mkdir(parents=True)
     s = Server(act)
     try:
         p = transcribe(wav)
         at = root / 'whisper.cpp-tiny/ggml-tiny.bin'
-        check('fetched, and used at once', p.returncode == 0 and at.stat().st_size == size and 'harbo' in o.read_text(), p.stderr)
+        check('fetched past what is no whole model, and used at once', p.returncode == 0 and at.stat().st_size == size and 'harbo' in o.read_text(), p.stderr)
         check('from the pinned address', [path_of(q) for q in s.seen] == [pinned + 'ggml-tiny.bin'], s.seen)
         p = transcribe(wav)
         check('and only once', p.returncode == 0 and len(s.seen) == 1)

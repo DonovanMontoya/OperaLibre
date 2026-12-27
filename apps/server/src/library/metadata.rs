@@ -12,9 +12,14 @@ pub(super) fn read_track_metadata_in(
     file_path: &FsPath,
 ) -> anyhow::Result<TrackMetadata> {
     let (file, _) = root.open(file_path)?;
-    Ok(read_track_metadata_file(file, file_path))
+    let mut covers = NormalizedCovers::default();
+    Ok(read_track_metadata_file(file, file_path, &mut covers))
 }
-pub(super) fn read_track_metadata_file(file: std::fs::File, file_path: &FsPath) -> TrackMetadata {
+pub(super) fn read_track_metadata_file(
+    file: std::fs::File,
+    file_path: &FsPath,
+    covers: &mut NormalizedCovers,
+) -> TrackMetadata {
     let _parse_guard = METADATA_PARSE_LOCK
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -64,7 +69,9 @@ pub(super) fn read_track_metadata_file(file: std::fs::File, file_path: &FsPath) 
             .and_then(extract_asin)
             .or_else(|| extract_asin_from_path(file_path)),
         chapters,
-        cover_art: tag.and_then(extract_cover_art),
+        cover_art: tag
+            .and_then(cover_picture)
+            .and_then(|picture| covers.normalize(picture)),
         summary,
     }
 }
@@ -351,14 +358,15 @@ pub(crate) fn find_raw_text_by_name(tag: &Tag, names: &[&str]) -> Option<String>
     })
 }
 
-pub(crate) fn extract_cover_art(tag: &Tag) -> Option<EmbeddedImage> {
+fn cover_picture(tag: &Tag) -> Option<&[u8]> {
     let picture = tag
         .get_picture_type(PictureType::CoverFront)
         .or_else(|| tag.pictures().first())?;
-    if picture.data().len() as u64 > TAG_BYTES {
-        return None;
-    }
-    let data = normalize_cover(picture.data()).ok()?;
+    (picture.data().len() as u64 <= TAG_BYTES).then(|| picture.data())
+}
+
+pub(crate) fn extract_cover_art(tag: &Tag) -> Option<EmbeddedImage> {
+    let data = normalize_cover(cover_picture(tag)?).ok()?;
     Some(EmbeddedImage {
         mime_type: "image/png".into(),
         etag: bytes_etag(&data),
@@ -389,7 +397,7 @@ pub(crate) fn cover_art_content_type(declared: Option<&str>) -> String {
     .to_string()
 }
 
-pub(super) fn read_track_cover_art_in(
+pub(crate) fn read_track_cover_art_in(
     root: &ScanRoot,
     file_path: &FsPath,
 ) -> Option<EmbeddedImage> {
@@ -583,17 +591,20 @@ pub(crate) struct ScannedCover {
     pub(crate) mime_type: String,
     pub(crate) etag: String,
     pub(crate) len: u64,
+    /// Identifies the embedded picture in `NormalizedCovers`.
+    pub(crate) picture: String,
     pub(crate) source: PathBuf,
     pub(crate) root: ScanRoot,
 }
 
 impl ScannedCover {
-    pub(super) fn from_image_in(root: ScanRoot, source: &FsPath, image: &EmbeddedImage) -> Self {
+    pub(super) fn new(root: ScanRoot, source: &FsPath, cover: NormalizedCover) -> Self {
         Self {
             root,
-            mime_type: image.mime_type.clone(),
-            etag: image.etag.clone(),
-            len: image.data.len() as u64,
+            mime_type: "image/png".into(),
+            etag: cover.etag,
+            len: cover.len,
+            picture: cover.picture,
             source: source.to_path_buf(),
         }
     }

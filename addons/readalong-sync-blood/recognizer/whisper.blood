@@ -4,11 +4,11 @@
 namespace recognizer
 
 /// A step that multiplies by a table and adds an offset, which may be missing.
-priv struct Turn { by: Table, bias: Vec<f32> }
-priv struct Even { gain: Vec<f32>, offset: Vec<f32> }
+pub struct Turn { by: Table, bias: Vec<f32> }
+pub struct Even { gain: Vec<f32>, offset: Vec<f32> }
 /// Looking: at the other rows, or from the text at the sound.
-priv struct Look { norm: Even, query: Turn, key: Turn, value: Turn, join: Turn }
-priv struct Block { own: Look, sound: Option<Look>, norm: Even, wide: Turn, narrow: Turn }
+pub struct Look { norm: Even, query: Turn, key: Turn, value: Turn, join: Turn }
+pub struct Block { own: Look, sound: Option<Look>, norm: Even, wide: Turn, narrow: Turn }
 
 pub struct Whisper {
     pub sizes: Ggml

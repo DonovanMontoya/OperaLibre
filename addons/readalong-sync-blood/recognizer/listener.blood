@@ -84,7 +84,7 @@ pub fn loud_enough(xs: [f32]) -> Vec<f32> {
     if peak > 0.0001f32 && peak < QUIET_PEAK { let by = 0.5f32 / peak; for i in 0..out.len() { out[i] = out[i] * by } }
     out
 }
-priv const QUIET_PEAK: f32 = 0.1f32
+priv const QUIET_PEAK: f32 = 0.2f32
 
 /// Makes the highest peak 3 dB below the top, by no more than 30 dB, and leaves out what is silent at the end.
 pub fn level_out(mut xs: Vec<f32>) {
@@ -116,7 +116,7 @@ priv fn put_back(start: f64, end0: f64, parts: Vec<Active>) -> (f64, f64) {
 }
 
 /// How likely each language of `LANGUAGES` is, the likeliest first.
-pub fn Whisper.languages(w: Whisper, d: [u8], sound: [f32]) -> Vec<(u64, f64)> needs { Crew, std.tasks.Tasks } fails { Wrong } {
+pub fn Whisper.languages(w: Whisper, d: [u8], mut card: Option<WhisperCard>, sound: [f32]) -> Vec<(u64, f64)> needs { Driver, Crew, std.tasks.Tasks } fails { Wrong } {
     let xs = sound.to_vec()
     level_out(mut xs)
     xs = only_active(xs.view_of(), active_parts(xs.view_of()))
@@ -127,12 +127,10 @@ pub fn Whisper.languages(w: Whisper, d: [u8], sound: [f32]) -> Vec<(u64, f64)> n
     let at: u64 = 0
     while at < xs.len() {
         let end = std.num.min(at + 480000, xs.len())
-        let heard = w.listen(d, w.picture(xs[at..end]).view_of())
-        let so_far = w.blank()
-        let view = w.no_view()
-        let row = w.write_piece(d, heard, mut so_far, START, 0, mut view.view_of_mut())
-        let scores = w.scores(d, row.view_of())
-        sane(scores.view_of())?
+        let picture = w.picture(xs[at..end])
+        let scores: Vec<f32> = []
+        if card is .Some(_) { try { scores = w.first_scores(d, card, picture)? } catch { _ => { card = .None } } }
+        if card is .None { scores = try { w.first_scores(d, card, picture)? } catch { Gone { .. } => fail broken(), _ => ? } }
         let some = scores[START + 1..START + 1 + LANGUAGES.len()].to_vec()
         softmax(mut some.view_of_mut())
         for i in 0..some.len() { sums[i] = sums[i] + some[i].to_f64() }
@@ -143,6 +141,43 @@ pub fn Whisper.languages(w: Whisper, d: [u8], sound: [f32]) -> Vec<(u64, f64)> n
     for i in 0..sums.len() { out.push((i, sums[i] / count)) }
     out.sort_by { a, b => if a.1 > b.1 { .Less } else if a.1 < b.1 { .Greater } else { .Equal } }
     out
+}
+
+/// How likely each piece is to come first.
+priv fn Whisper.first_scores(w: Whisper, d: [u8], card: Option<WhisperCard>, picture: Vec<f32>) -> Vec<f32> needs { Driver, Crew, std.tasks.Tasks } fails { Wrong, Gone } {
+    let paper = w.hear(d, card, picture)?
+    let none: Vec<u64> = []
+    let sight = w.next(d, card, mut paper, START, 0, none, true)?
+    std.mem.take(mut sight.scores)
+}
+
+/// What the decoder has before it: the sound it heard and what it wrote. With a card both are there, and only the count is here.
+pub struct Paper { heard: Heard, so_far: Written, view: Vec<f32> }
+/// What it makes of the last piece: how likely each is to be next, and for each head that looks the weight of each row.
+pub struct Sight { scores: Vec<f32>, seen: Vec<f32> }
+
+/// Listens to thirty seconds, on the card if there is one.
+pub fn Whisper.hear(w: Whisper, d: [u8], card: Option<WhisperCard>, picture: Vec<f32>) -> Paper needs { Driver, Crew, std.tasks.Tasks } fails { Gone } {
+    if card is .Some(c) { c.listen(w, picture.view_of())?; return Paper { heard: Heard { keys: [], values: [] }, so_far: Written { keys: [], values: [], count: 0 }, view: [] } }
+    Paper { heard: w.listen(d, picture.view_of()), so_far: w.blank(), view: w.no_view() }
+}
+
+/// Writes one piece behind the others, as if at place `at`. `wanted`: whether it matters what comes next.
+pub fn Whisper.next(w: Whisper, d: [u8], card: Option<WhisperCard>, mut paper: Paper, piece: u64, at: u64, heads: Vec<u64>, wanted: bool) -> Sight needs { Driver, Crew, std.tasks.Tasks } fails { Wrong, Gone } {
+    let frames = w.sizes.frames
+    if card is .Some(c) {
+        let out = Sight { scores: Vec.filled<f32>(w.sizes.vocab, 0.0f32), seen: Vec.filled<f32>(heads.len() * frames, 0.0f32) }
+        c.write(w, d, [piece], paper.so_far.count, at, mut out.scores.view_of_mut(), mut out.seen.view_of_mut())?
+        paper.so_far.count = paper.so_far.count + 1
+        sane(out.scores.view_of())?
+        return out
+    }
+    let row = w.write_piece(d, paper.heard, mut paper.so_far, piece, at, mut paper.view.view_of_mut())
+    let seen = Vec.with_capacity<f32>(heads.len() * frames)
+    for h in heads { for x in paper.view[h * frames..(h + 1) * frames] { seen.push(x) } }
+    let scores: Vec<f32> = if wanted { w.scores(d, row.view_of()) } else { [] }
+    sane(scores.view_of())?
+    Sight { scores: move scores, seen: move seen }
 }
 
 /// Room for what a decoder step saw.
@@ -246,14 +281,17 @@ priv fn back(piece: u64, texts: Vec<u64>, i: u64) -> u64 { if i == 0 { piece } e
 /// Fails when a sum over the numbers is none: then a weight was no number, and everything after it is nonsense.
 priv fn sane(xs: [f32]) fails { Wrong } { let sum = 0.0f32; for x in xs { sum = sum + x * 0.0f32 }; if sum != 0.0f32 { fail broken() } }
 
-/// Writes down what was heard in one part. `final`: nothing follows.
-priv fn Whisper.write_part(w: Whisper, d: [u8], heard: Heard, prompt: Vec<u64>, final: bool, unwanted: Vec<u64>, heads: Vec<u64>, mut dice: Dice) -> Vec<Choice> needs { Crew, std.tasks.Tasks } fails { Wrong } {
+/// Writes down what is heard in one part, given its picture. `final`: nothing follows.
+priv fn Whisper.write_part(w: Whisper, d: [u8], card: Option<WhisperCard>, picture: Vec<f32>, prompt: Vec<u64>, final: bool, unwanted: Vec<u64>, heads: Vec<u64>, mut dice: Dice) -> Vec<Choice> needs { Driver, Crew, std.tasks.Tasks } fails { Wrong, Gone } {
     let m = w.marks()
-    let so_far = w.blank()
-    let view = w.no_view()
+    let paper = w.hear(d, card, picture)?
     let first = prompt.len() - 1
-    w.write_pieces(d, heard, mut so_far, prompt[0..first])
-    let row = w.write_piece(d, heard, mut so_far, prompt[first], first, mut view.view_of_mut())
+    if card is .Some(c) {
+        let (none, nothing): (Vec<f32>, Vec<f32>) = ([], [])
+        c.write(w, d, prompt[0..first], 0, 0, mut none.view_of_mut(), mut nothing.view_of_mut())?
+        paper.so_far.count = first
+    } else { w.write_pieces(d, paper.heard, mut paper.so_far, prompt[0..first]) }
+    let sight = w.next(d, card, mut paper, prompt[first], first, heads, false)?
     let out: Vec<Choice> = []
     let texts: Vec<u64> = []
     let pairs_end: u64 = 0
@@ -261,14 +299,12 @@ priv fn Whisper.write_part(w: Whisper, d: [u8], heard: Heard, prompt: Vec<u64>, 
     for step in 0..MOST_PIECES {
         if step > 0 {
             // The reference counts one place too many here, and what Whisper writes depends on it a little.
-            row = w.write_piece(d, heard, mut so_far, out[step - 1].piece, prompt.len() + step, mut view.view_of_mut())
+            sight = w.next(d, card, mut paper, out[step - 1].piece, prompt.len() + step, heads, true)?
         }
-        let seen = Vec.with_capacity<f32>(heads.len() * w.sizes.frames)
-        for h in heads { for x in view[h * w.sizes.frames..(h + 1) * w.sizes.frames] { seen.push(x) } }
+        let seen = std.mem.take(mut sight.seen)
         // The first piece says that the part begins at its beginning.
         if step == 0 { out.push(Choice { piece: m.time, seen: move seen }); continue }
-        let scores = w.scores(d, row.view_of())
-        sane(scores.view_of())?
+        let scores = std.mem.take(mut sight.scores)
         if m.english { for i in m.start..m.time { scores[i] = NEVER } } else { scores[50256] = NEVER; for i in m.start..m.time { scores[i] = NEVER } }
         if texts.len() == 0 { scores[m.end] = NEVER }
         let last_time = out[step - 1].piece >= m.time
@@ -295,14 +331,17 @@ priv fn Whisper.write_part(w: Whisper, d: [u8], heard: Heard, prompt: Vec<u64>, 
         }
         for i in unwanted { scores[i] = NEVER }
         let top: Vec<u64> = []
+        let values: Vec<f64> = []
         for _ in 0u64..5 {
             let best = best_of(scores[0..m.time])
             top.push(best)
+            values.push(scores[best].to_f64())
             scores[best] = NEVER * 2.0f32
         }
         let kept: Vec<u64> = []
-        for t in top { if !repeats(t, texts) { kept.push(t) } }
-        let piece = if kept.len() == 0 { m.end } else { w.choose(d, kept, row.view_of(), mut dice, m.english) }
+        let shares: Vec<f64> = []
+        for i in 0..top.len() { if !repeats(top[i], texts) { kept.push(top[i]); shares.push(values[i]) } }
+        let piece = if kept.len() == 0 { m.end } else { w.choose(d, kept, move shares, mut dice, m.english) }
         out.push(Choice { piece, seen: move seen })
         if piece == m.end { break }
         if piece < m.end { texts.push(piece) }
@@ -311,12 +350,9 @@ priv fn Whisper.write_part(w: Whisper, d: [u8], heard: Heard, prompt: Vec<u64>, 
     out
 }
 
-/// One of a few pieces: a likely sign of punctuation before anything but a space, or else by chance.
-priv fn Whisper.choose(w: Whisper, d: [u8], top: Vec<u64>, row: [f32], mut dice: Dice, english: bool) -> u64 {
-    let mine = row.to_vec()
-    roughen(mut mine.view_of_mut())
-    let shares: Vec<f64> = []
-    for t in top { shares.push(dot_half(d, w.names.at + t * w.names.inputs * 2, mine.view_of()).to_f64()) }
+/// One of a few pieces, given how likely each is: a likely sign of punctuation before anything but a space, or else by chance.
+priv fn Whisper.choose(w: Whisper, d: [u8], top: Vec<u64>, move likely: Vec<f64>, mut dice: Dice, english: bool) -> u64 {
+    let shares = move likely
     let best = shares[0]
     let sum = 0.0f64
     for i in 0..shares.len() { shares[i] = std.f64.exp((shares[i] - best) * 10.0f64); sum = sum + shares[i] }
@@ -338,7 +374,7 @@ priv const BASE_EN: [u64; 5] = [27, 39, 41, 45, 47]
 priv const BASE: [u64; 8] = [25, 34, 35, 39, 41, 42, 44, 46]
 priv const SMALL_EN: [u64; 19] = [78, 84, 87, 92, 98, 101, 103, 108, 112, 116, 118, 120, 121, 122, 123, 126, 131, 134, 136]
 priv const SMALL: [u64; 10] = [63, 69, 96, 100, 103, 104, 108, 115, 117, 125]
-priv fn Whisper.looking(w: Whisper) -> Vec<u64> fails { Wrong } {
+pub fn Whisper.looking(w: Whisper) -> Vec<u64> fails { Wrong } {
     let english = w.marks().english
     let heads: [u64] = match w.sizes.hands { 4 => if english { TINY_EN } else { TINY }, 6 => if english { BASE_EN } else { BASE }, 12 => if english { SMALL_EN } else { SMALL }, _ => fail wrong("This Whisper model has a size the recognizer does not know.") }
     for h in heads { if h >= w.sizes.hands * w.sizes.heads { fail broken() } }
@@ -414,7 +450,8 @@ priv struct Timed { piece: u64, text: str, start: f64, end: f64 }
 /// What Whisper makes of a recording at 16 kHz: the text, and its words with their times. `language` is a number of
 /// `LANGUAGES`. `read`: the text that is read, when it is known. Then what is written without spaces
 /// is given in as short pieces as were heard, not as one word.
-pub fn Whisper.write_down(w: Whisper, d: [u8], sound: [f32], language: u64, read: Option<str>) -> (str, Vec<Word>) needs { Crew, std.tasks.Tasks } fails { Wrong } {
+/// `card`: the model on a card, or none, and none afterwards when that stopped serving.
+pub fn Whisper.write_down(w: Whisper, d: [u8], mut card: Option<WhisperCard>, sound: [f32], language: u64, read: Option<str>) -> (str, Vec<Word>) needs { Driver, Crew, std.tasks.Tasks } fails { Wrong } {
     let parts = active_parts(sound)
     let xs = only_active(sound, parts)
     level_out(mut xs)
@@ -429,12 +466,18 @@ pub fn Whisper.write_down(w: Whisper, d: [u8], sound: [f32], language: u64, read
     let at: u64 = 0
     while at < xs.len() {
         let final = at + 480000 >= xs.len()
-        let heard = w.listen(d, w.picture(xs[at..std.num.min(at + 480000, xs.len())]).view_of())
+        let picture = w.picture(xs[at..std.num.min(at + 480000, xs.len())])
         let prompt: Vec<u64> = []
         if before.len() > 0 { prompt.push(m.before); for p in before { prompt.push(p) } }
         prompt.push(m.start)
         if !m.english { prompt.push(m.start + 1 + language); prompt.push(WRITE_DOWN) }
-        let choices = w.write_part(d, heard, prompt, final, unwanted, heads, mut dice)?
+        let choices: Vec<Choice> = []
+        if card is .Some(_) {
+            // Whatever goes wrong there, this part is heard once more here, from the same throw of the dice on.
+            let before = dice.state
+            try { choices = w.write_part(d, card, picture, prompt, final, unwanted, heads, mut dice)? } catch { _ => { card = .None; dice.state = before } }
+        }
+        if card is .None { choices = try { w.write_part(d, card, picture, prompt, final, unwanted, heads, mut dice)? } catch { Gone { .. } => fail broken(), _ => ? } }
         let last = if choices.len() > 0 { choices[choices.len() - 1].piece } else { 0 }
         let end = std.num.min(at + 480000, xs.len())
         // A part that ends with a time is heard again from there on, but never from less than a second on: the reference can

@@ -4,6 +4,7 @@ import type { useFinishFeed } from "./useFinishFeed";
 import type { useOfflineDownloads } from "./useOfflineDownloads";
 import type { usePurchases } from "./usePurchases";
 import type { useReaderPreferences } from "./useReaderPreferences";
+import type { ShelfBook } from "./shelfBooks";
 import type { useShelf } from "./useShelf";
 import type { useUploads } from "./useUploads";
 import { PULL_REFRESH_THRESHOLD } from "./usePullToRefresh";
@@ -79,6 +80,7 @@ export function LibraryPane({
   audibleManagement,
   audioRef,
   books,
+  shelfBooks,
   capabilities,
   carPlay,
   connectPromptDismissed,
@@ -138,10 +140,12 @@ export function LibraryPane({
   audibleManagement: ReactNode;
   audioRef: RefObject<HTMLAudioElement | null>;
   books: Book[];
+  /** `books` as the shelf draws them, without a listening position. */
+  shelfBooks: ShelfBook[];
   capabilities: ServerCapabilities;
   carPlay: ReturnType<typeof useCarPlay>;
   connectPromptDismissed: boolean;
-  continueReadingBook: (book: Book, play?: boolean) => void;
+  continueReadingBook: (bookId: string, play?: boolean) => void;
   currentUser: AuthUser;
   demoMode: boolean;
   deviceImport: { completed: number; total: number; } | null;
@@ -175,7 +179,7 @@ export function LibraryPane({
   refreshShelf: () => Promise<void>;
   resumeSelectedBook: (book: Book) => void;
   selectBook: (book: Book) => void;
-  selectFromShelf: (book: Book) => void;
+  selectFromShelf: (bookId: string) => void;
   selectedBook: Book;
   setBooks: Dispatch<SetStateAction<Book[]>>;
   setConnectPromptDismissed: Dispatch<SetStateAction<boolean>>;
@@ -338,8 +342,8 @@ export function LibraryPane({
   // Up Next is the reader's plan, so searching or filtering the shelf below
   // leaves it alone.
   const queueBooks = useMemo(() => isOffline
-    ? books.filter(book => book.source === "device" || !!book.deviceBookId || downloadedBookIds.has(book.id))
-    : books, [isOffline, books, downloadedBookIds]);
+    ? shelfBooks.filter(book => book.source === "device" || !!book.deviceBookId || downloadedBookIds.has(book.id))
+    : shelfBooks, [isOffline, shelfBooks, downloadedBookIds]);
 
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const addButtonRef = useRef<HTMLButtonElement>(null);

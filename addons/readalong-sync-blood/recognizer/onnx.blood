@@ -27,6 +27,8 @@ pub struct Graph {
     /// The first outputs of the LSTM nodes, first to last.
     pub recurrent: Vec<str>
     pub notes: Map<str, str>
+    /// How its weights will be multiplied, see `Weights`.
+    pub fours: bool
 }
 
 priv fn damaged() -> Wrong { wrong("The speech model file is damaged.") }
@@ -94,11 +96,12 @@ priv fn read_tensor(d: [u8], m: Field) -> (str, Tensor) fails { Wrong } {
 pub fn Tensor.count(t: Tensor) -> u64 fails { Wrong } {
     let n: u64 = 1
     for d in t.dims {
-        if d > 1u64 << 32 || n > 1u64 << 32 { fail damaged() }
+        if d > MOST_NUMBERS || (d > 0 && n > MOST_NUMBERS / d) { fail damaged() }
         n = n * d
     }
     n
 }
+priv const MOST_NUMBERS: u64 = 0x1_0000_0000
 
 /// The numbers of a tensor of floats, copied so that they lie on even addresses.
 pub fn Tensor.floats(t: Tensor, file: [u8]) -> Vec<f32> fails { Wrong } {
@@ -136,8 +139,8 @@ priv fn read_node(mut g: Graph, d: [u8], m: Field) fails { Wrong } {
 }
 
 /// Reads a whole model file.
-pub fn read_graph(d: [u8]) -> Graph fails { Wrong } {
-    let g = Graph { tensors: [], names: Map.new(), sources: Map.new(), recurrent: [], notes: Map.new() }
+pub fn read_graph(d: [u8], fours: bool) -> Graph fails { Wrong } {
+    let g = Graph { tensors: [], names: Map.new(), sources: Map.new(), recurrent: [], notes: Map.new(), fours }
     let at: u64 = 0
     while next_field(d, mut at, d.len())? is .Some(f) {
         let i = f.from
@@ -184,8 +187,7 @@ pub fn Graph.is_signed(g: Graph, name: str) -> bool {
     let .Some(inputs) = g.sources.get_view("${name}_output_0_output_quantized") else { return false }
     if inputs.len() < 2 { return false }
     let i: Option<u64> = try g.find(inputs[1])
-    let t = g.tensors[i ?? 0]
-    t.kind == Kind.Signed
+    if i is .Some(at) { g.tensors[at].kind == Kind.Signed } else { false }
 }
 
 /// The weights of the node whose output is `name`: a matrix product or a convolution of 8-bit numbers.
@@ -203,6 +205,17 @@ pub fn Graph.step_of(g: Graph, name: str, kind: Kind) -> Weights fails { Wrong }
     if t.kind != kind || t.size != n || t.dims.len() < 2 || zero < 0 || zero > 255 || n == 0 || !(scale > 0.0f32) { fail damaged() }
     // A matrix is inputs by outputs. A convolution is outputs by inputs, and by the places of its window.
     let turned = t.dims.len() > 2
-    if turned { Weights { at: t.at, rows: n / t.dims[0], cols: t.dims[0], zero: zero.to_i32(), scale, turned } }
-    else { Weights { at: t.at, rows: t.dims[0], cols: t.dims[1], zero: zero.to_i32(), scale, turned } }
+    if turned { Weights { at: t.at, rows: n / t.dims[0], cols: t.dims[0], zero: zero.to_i32(), scale, turned, fours: g.fours } }
+    else { Weights { at: t.at, rows: t.dims[0], cols: t.dims[1], zero: zero.to_i32(), scale, turned, fours: g.fours } }
+}
+
+priv fn count_of(dims: Vec<u64>) -> Option<u64> { let n: Option<u64> = try Tensor { kind: .Byte, dims: dims.clone(), at: 0, size: 0, number: 0.0f32, whole: 0 }.count(); n }
+
+test "a shape that no memory holds is refused, and a step without weights has no sign" {
+    let huge: Vec<Vec<u64>> = [[4294967296, 4294967296], [18446744073709551615], [65536, 65536, 65536, 65536], [3, 1431655766]]
+    for dims in huge { assert count_of(dims) is .None }
+    assert count_of([0, 7]) == .Some(0) && count_of([512, 1024]) == .Some(524288)
+    let sources: Map<str, Vec<str>> = Map.new()
+    let _ = sources.insert("a_output_0_output_quantized", ["x", "nowhere"])
+    assert !Graph { tensors: [], names: Map.new(), sources: move sources, recurrent: [], notes: Map.new(), fours: false }.is_signed("a")
 }

@@ -948,6 +948,23 @@ fn book_summary(book: &Book, caller: &AgentCaller) -> serde_json::Value {
     summary
 }
 
+/// Tools use only the listener's progress. Skip the app's volume settings,
+/// audio analysis and other listeners' progress and ratings.
+async fn attach_listener_progress(
+    state: &AppState,
+    user: &AuthUser,
+    books: &mut [Book],
+) -> Result<(), String> {
+    let refs: Vec<_> = books.iter().collect();
+    let reader = ReaderProgress::load(state, user, &refs)
+        .await
+        .map_err(tool_failure)?;
+    for book in books {
+        book.progress = reader.for_book(book);
+    }
+    Ok(())
+}
+
 /// The listener's books, with their own progress when the token may see it.
 async fn caller_books(state: &AppState, caller: &AgentCaller) -> Result<Vec<Book>, String> {
     caller_books_where(state, caller, |_| true).await
@@ -963,14 +980,11 @@ async fn caller_books_where(
     ensure_startup_scan_finished(state)
         .await
         .map_err(tool_failure)?;
-    let books = visible_books_where(state, &caller.user, keep).await;
+    let mut books = visible_books_where(state, &caller.user, keep).await;
     if caller.allows(AgentScope::Progress) {
-        enrich_books_with_progress(state, &caller.user, books)
-            .await
-            .map_err(tool_failure)
-    } else {
-        Ok(books)
+        attach_listener_progress(state, &caller.user, &mut books).await?;
     }
+    Ok(books)
 }
 
 async fn caller_book(
@@ -984,7 +998,7 @@ async fn caller_book(
     if !can_access_book(&caller.user, book_id) {
         return Err(missing());
     }
-    let book = state
+    let mut book = state
         .library
         .read()
         .await
@@ -992,12 +1006,9 @@ async fn caller_book(
         .cloned()
         .map_err(|_| missing())?;
     if with_progress {
-        book_with_progress(state, &caller.user, book)
-            .await
-            .map_err(tool_failure)
-    } else {
-        Ok(book)
+        attach_listener_progress(state, &caller.user, std::slice::from_mut(&mut book)).await?;
     }
+    Ok(book)
 }
 
 fn contains_folded(haystack: Option<&str>, needle: &str) -> bool {
@@ -1293,12 +1304,26 @@ async fn get_finished_books(
     }))
 }
 
+fn stats_query(arguments: &serde_json::Value) -> ProfileStatsQuery {
+    let tz_offset_minutes = arguments
+        .get("tzOffsetMinutes")
+        .and_then(|value| value.as_i64())
+        .and_then(|value| i32::try_from(value).ok());
+    ProfileStatsQuery { tz_offset_minutes }
+}
+
 async fn get_listening_stats(
     state: &AppState,
     caller: &AgentCaller,
     arguments: &serde_json::Value,
 ) -> ToolOutcome {
-    let stats = caller_stats(state, caller, arguments).await?;
+    let Json(stats) = profile_stats(
+        State(state.clone()),
+        Extension(caller.user.clone()),
+        Query(stats_query(arguments)),
+    )
+    .await
+    .map_err(tool_failure)?;
     let mut stats = serde_json::to_value(stats).map_err(|error| tool_failure(error.into()))?;
     // Cover links carry a media path; an agent has no use for one.
     if let Some(recent) = stats["recentBooks"].as_array_mut() {
@@ -1311,25 +1336,6 @@ async fn get_listening_stats(
     Ok(stats)
 }
 
-async fn caller_stats(
-    state: &AppState,
-    caller: &AgentCaller,
-    arguments: &serde_json::Value,
-) -> Result<ProfileStats, String> {
-    let tz_offset_minutes = arguments
-        .get("tzOffsetMinutes")
-        .and_then(|value| value.as_i64())
-        .and_then(|value| i32::try_from(value).ok());
-    let Json(stats) = profile_stats(
-        State(state.clone()),
-        Extension(caller.user.clone()),
-        Query(ProfileStatsQuery { tz_offset_minutes }),
-    )
-    .await
-    .map_err(tool_failure)?;
-    Ok(stats)
-}
-
 async fn get_achievements(
     state: &AppState,
     caller: &AgentCaller,
@@ -1338,11 +1344,23 @@ async fn get_achievements(
     ensure_startup_scan_finished(state)
         .await
         .map_err(tool_failure)?;
-    let books = books_with_progress(state, &caller.user)
-        .await
-        .map_err(tool_failure)?;
-    let stats = caller_stats(state, caller, arguments).await?;
-    let achievements = reading_achievements(&books, &stats);
+    // History-only agents still need finishes to count achievements.
+    let mut books = visible_books(state, &caller.user).await;
+    attach_listener_progress(state, &caller.user, &mut books).await?;
+    // The remaining milestones need only the daily log. Building the full
+    // profile here would read the listener's progress a second time.
+    let today = stats_query(arguments).today();
+    let (hours, longest_streak) = {
+        let activity = state.activity.read().await;
+        activity
+            .by_user
+            .get(&caller.user.id)
+            .map_or((0.0, 0), |days| {
+                let (_, longest) = compute_streaks(days, today);
+                (listening_hours(days), longest)
+            })
+    };
+    let achievements = reading_achievements(&books, hours, longest_streak);
     Ok(serde_json::json!({
         "earned": achievements.iter().filter(|achievement| achievement["earned"] == true).count(),
         "total": achievements.len(),
@@ -1354,7 +1372,11 @@ async fn get_achievements(
 /// `readingAchievements` in apps/web/src/readingAchievements.ts, which the
 /// app keeps for itself because it also runs offline and on the device;
 /// change the two together.
-fn reading_achievements(books: &[Book], stats: &ProfileStats) -> Vec<serde_json::Value> {
+fn reading_achievements(
+    books: &[Book],
+    total_hours_read: f64,
+    longest_streak_days: u32,
+) -> Vec<serde_json::Value> {
     let finished: Vec<&Book> = books
         .iter()
         .filter(|book| book_status(book) == BookProgressStatus::Finished)
@@ -1514,7 +1536,7 @@ fn reading_achievements(books: &[Book], stats: &ProfileStats) -> Vec<serde_json:
             title,
             format!("Listen on {target} consecutive days. Uses your longest recorded streak."),
             "Rituals",
-            f64::from(stats.longest_streak_days),
+            f64::from(longest_streak_days),
             target,
             "days",
             None,
@@ -1530,7 +1552,7 @@ fn reading_achievements(books: &[Book], stats: &ProfileStats) -> Vec<serde_json:
             title,
             format!("Log {target} hours of measured listening."),
             "Rituals",
-            stats.total_hours_read,
+            total_hours_read,
             target,
             "hours",
             None,
