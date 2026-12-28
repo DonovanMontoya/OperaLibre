@@ -407,15 +407,36 @@ pub(crate) async fn profile_wrapped(
 }
 
 /// Each work in the pull ranking needs metadata and a sitting this year.
-/// Either count can rule out a ranking before we load the scoring signals.
+/// Repeated sittings on one book can only contribute one work.
 fn could_rank_books(book_count: usize, sessions: &[ReadingSession], year: i32) -> bool {
-    book_count >= MIN_PULL_BOOKS
-        && sessions
-            .iter()
-            .filter(|row| in_year(&row.started_on, year) && row.listened_seconds > 0.0)
-            .take(MIN_PULL_BOOKS)
-            .count()
-            == MIN_PULL_BOOKS
+    if book_count < MIN_PULL_BOOKS {
+        return false;
+    }
+    let sittings = sessions
+        .iter()
+        .filter(|row| in_year(&row.started_on, year) && row.listened_seconds > 0.0);
+
+    // On long histories, finding a third distinct book can cost more than
+    // reading the signals. Keep the cheaper count of sittings in that case.
+    const MAX_DISTINCT_SCAN: usize = 128;
+    if sessions.len() > MAX_DISTINCT_SCAN {
+        return sittings.take(MIN_PULL_BOOKS).count() == MIN_PULL_BOOKS;
+    }
+
+    let mut ids = [""; MIN_PULL_BOOKS];
+    let mut distinct = 0;
+    for row in sittings {
+        let id = row.book_id.as_str();
+        if ids[..distinct].contains(&id) {
+            continue;
+        }
+        ids[distinct] = id;
+        distinct += 1;
+        if distinct == MIN_PULL_BOOKS {
+            return true;
+        }
+    }
+    false
 }
 
 /// Only the finish must fall in the selected year. A sequel request or
@@ -2011,8 +2032,23 @@ mod tests {
             session("4", "c", MARCH_2_MS - 365 * 24 * HOUR_MS, 60.0, None),
         ];
         assert!(!could_rank_books(3, &sessions, 2026));
-        sessions.push(session("5", "c", MARCH_2_MS, 60.0, None));
+        sessions.push(session("5", "a", MARCH_2_MS, 60.0, None));
+        assert!(!could_rank_books(3, &sessions, 2026));
+        sessions.push(session("6", "c", MARCH_2_MS, 60.0, None));
         assert!(!could_rank_books(2, &sessions, 2026));
+        assert!(could_rank_books(3, &sessions, 2026));
+    }
+
+    #[test]
+    fn a_long_history_still_needs_three_sittings_in_the_selected_year() {
+        let earlier = MARCH_2_MS - 365 * 24 * HOUR_MS;
+        let mut sessions: Vec<_> = (0..200)
+            .map(|i| session(&i.to_string(), "a", earlier, 10.0, None))
+            .collect();
+        sessions.push(session("b", "b", MARCH_2_MS, 10.0, None));
+        sessions.push(session("c", "c", MARCH_2_MS, 10.0, None));
+        assert!(!could_rank_books(3, &sessions, 2026));
+        sessions.push(session("d", "a", MARCH_2_MS, 10.0, None));
         assert!(could_rank_books(3, &sessions, 2026));
     }
 
