@@ -907,12 +907,14 @@ export async function deleteBookChapterNotes(bookId: string) {
 }
 
 const conditionalCaches = new ConditionalCaches();
+let conditionalCacheGeneration = 0;
 
 function conditionalScope(base: string, token: string | null): string {
   return `${base}\n${token ?? ""}`;
 }
 
 export function clearConditionalCache() {
+  conditionalCacheGeneration += 1;
   conditionalCaches.clear();
   ratingsSeen.clear();
   // Signing out may also have cleared the kept answers, so look at storage again.
@@ -998,16 +1000,19 @@ async function requestConditional<T>(
   const token = getStoredToken();
   const scope = conditionalScope(base, token);
   const conditionalCache = conditionalCaches.for(path);
+  const generation = conditionalCacheGeneration;
   let cached = conditionalCache.get<T>(scope, path);
   const snapshots = responseSnapshots;
   const snapshotKey = snapshots?.keyFor(path) ?? null;
   if (!cached && snapshots && snapshotKey && !snapshotsRead.has(snapshotKey)) {
     snapshotsRead.add(snapshotKey);
     const kept = await loadSnapshot(snapshots, snapshotKey);
-    if (kept !== undefined) keptSnapshotEtags.set(snapshotKey, kept?.etag ?? null);
-    if (kept) {
-      conditionalCache.seed(scope, path, kept.etag, kept.value);
-      cached = conditionalCache.get<T>(scope, path);
+    if (generation === conditionalCacheGeneration) {
+      if (kept !== undefined) keptSnapshotEtags.set(snapshotKey, kept?.etag ?? null);
+      if (kept) {
+        conditionalCache.seed(scope, path, kept.etag, kept.value);
+        cached = conditionalCache.get<T>(scope, path);
+      }
     }
   }
   const { ignoreUnauthorized = false, ...init } = options ?? {};
@@ -1025,7 +1030,7 @@ async function requestConditional<T>(
     cache: init?.cache ?? "no-store",
     credentials: usesNativeCredentialStorage() ? "omit" : "include"
   }, async (response) => {
-    if (response.status === 401) {
+    if (response.status === 401 && generation === conditionalCacheGeneration) {
       clearConditionalCache();
       if (unauthorizedHandler && !ignoreUnauthorized) {
         unauthorizedHandler();
@@ -1050,19 +1055,21 @@ async function requestConditional<T>(
     }
 
     if (response.status === 204) {
-      conditionalCache.delete(scope, path);
+      if (generation === conditionalCacheGeneration) conditionalCache.delete(scope, path);
       return undefined as T;
     }
 
     const data = await response.json() as T;
+    if (generation !== conditionalCacheGeneration) return data;
     const etag = response.headers.get("ETag");
     if (etag) {
       conditionalCache.set(scope, path, etag, copies ? copyJson(data) : data);
     } else {
       conditionalCache.delete(scope, path);
     }
-    if (snapshots && snapshotKey) {
+    if (snapshots && snapshotKey && snapshots.keyFor(path) === snapshotKey) {
       void keepSnapshot(snapshots, snapshotKey, etag, data, keptSnapshotEtags.get(snapshotKey)).then((kept) => {
+        if (generation !== conditionalCacheGeneration) return;
         if (kept === undefined) keptSnapshotEtags.delete(snapshotKey);
         else keptSnapshotEtags.set(snapshotKey, kept);
       });

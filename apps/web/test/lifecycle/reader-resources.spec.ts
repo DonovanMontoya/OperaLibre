@@ -6,7 +6,59 @@ import type { Chapter, SyncMap } from '../../src/types';
 
 type InspectionFixture = { createInspectionBook(): Promise<Book>; chapters: Chapter[]; map: SyncMap };
 
+declare global {
+  interface Window {
+    forgetReaderResourceAccount(): Promise<void>;
+  }
+}
+
 const site = useViteServer();
+
+for (const otherTab of [false, true]) {
+  test(`a sync map arriving after sign-out in ${otherTab ? "another tab" : "this tab"} is not kept`, async ({ page, context }) => {
+    const url = `${site.url}test/reader-catch-up.html`;
+    const accountKey = 'reader-resource-test-account';
+    if (otherTab) {
+      const secondPage = await context.newPage();
+      await secondPage.goto(url);
+      await page.exposeFunction('forgetReaderResourceAccount', () =>
+        secondPage.evaluate(key => localStorage.removeItem(key), accountKey));
+    }
+    await page.goto(url);
+    const written = await page.evaluate(async ({ accountKey, otherTab }) => {
+      const modulePath = '/src/api.ts';
+      const api: typeof import('../../src/api') = await import(modulePath);
+      const writes: string[] = [];
+      localStorage.setItem(accountKey, 'owner');
+      api.setResponseSnapshotStore({
+        keyFor: path => localStorage.getItem(accountKey) ? path : null,
+        load: async () => null,
+        save: async key => { writes.push(key); },
+        remove: async () => {},
+        forget: async () => {}
+      });
+      let send!: (response: Response) => void;
+      const reply = new Promise<Response>(resolve => { send = resolve; });
+      let started!: () => void;
+      const fetching = new Promise<void>(resolve => { started = resolve; });
+      window.fetch = () => {
+        started();
+        return reply;
+      };
+      const map = api.getSyncMapToRead('first-book');
+      await fetching;
+      if (otherTab) {
+        await window.forgetReaderResourceAccount();
+      } else {
+        api.forgetAllSignIns();
+      }
+      send(Response.json({ fragments: [] }, { headers: { ETag: '"map"' } }));
+      await map;
+      return writes;
+    }, { accountKey, otherTab });
+    expect(written).toEqual([]);
+  });
+}
 
 for (const inline of [false, true]) {
   test(`illustration inspection leaves the real EPUB cache untouched and preserves CFIs (inline: ${inline})`, async ({ page }) => {
@@ -202,7 +254,7 @@ test('a chapter is only called picture-free when its parsed document holds no pi
   expect(result.free).toBeGreaterThan(1000);
 });
 
-test('stored chapters are reused after one check, and a replaced EPUB never shows an old one', async ({ page }) => {
+test('stored EPUB chapters are each revalidated, and a replacement EPUB never shows an old chapter', async ({ page }) => {
   // A real server on another origin, so the browser's own cache answers as it does for the phone apps.
   let archive = 'a1-b1';
   let asked: string[] = [];
@@ -245,7 +297,7 @@ test('stored chapters are reused after one check, and a replaced EPUB never show
     expect(asked.length).toBe(3);
     await page.reload();
     expect(await read()).toEqual(['one.xhtml of a1-b1', 'two.xhtml of a1-b1']);
-    expect(asked).toEqual(['304 META-INF/container.xml']);
+    expect(asked.sort()).toEqual(['304 META-INF/container.xml', '304 one.xhtml', '304 two.xhtml']);
     archive = 'a1-b2';
     await page.reload();
     expect(await read()).toEqual(['one.xhtml of a1-b2', 'two.xhtml of a1-b2']);

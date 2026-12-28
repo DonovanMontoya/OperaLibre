@@ -1469,13 +1469,27 @@ async fn a_track_that_changes_during_a_download_ends_it_with_an_error() {
         file.set_len(length.checked_add_signed(by).unwrap())
             .unwrap();
     }
+    fn replace(path: &std::path::Path) {
+        let next = path.with_extension("new");
+        let modified = std::fs::metadata(path).unwrap().modified().unwrap();
+        std::fs::copy(path, &next).unwrap();
+        alter(&next);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&next)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        replace_file_blocking(&next, path).unwrap();
+    }
     type Change = fn(&std::path::Path);
-    let changes: [(&str, Change); 5] = [
+    let changes: [(&str, Change); 6] = [
         ("01.wav", alter),
         ("01.wav", |path| resize(path, 1)),
         ("01.wav", |path| resize(path, -1)),
         ("02.wav", |path| resize(path, 1)),
         ("02.wav", |path| std::fs::remove_file(path).unwrap()),
+        ("02.wav", replace),
     ];
     for (index, (track, change)) in changes.into_iter().enumerate() {
         let server = TestServer::start(0).await;
@@ -1494,6 +1508,41 @@ async fn a_track_that_changes_during_a_download_ends_it_with_an_error() {
         // The slot is free again for the next download.
         drop(server.state.download_task_slots.acquire().await.unwrap());
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_book_download_releases_its_slot_before_the_last_bytes_arrive() {
+    use axum::body::HttpBody;
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let (book, _) = server.first_book_and_track(&token).await;
+    let uri = format!("/api/books/{book}/download");
+    let slots = &server.state.download_task_slots;
+    let free = slots.available_permits();
+    let response = server
+        .router
+        .clone()
+        .oneshot(download_request(&uri, &token))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let size: usize = response.headers()[header::CONTENT_LENGTH]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut body = response.into_body();
+    let mut read = 0;
+    while read < size {
+        let frame =
+            std::future::poll_fn(|context| std::pin::Pin::new(&mut body).poll_frame(context))
+                .await
+                .expect("the download ended short")
+                .unwrap();
+        read += frame.into_data().unwrap().len();
+    }
+    assert_eq!(read, size);
+    assert_eq!(slots.available_permits(), free);
 }
 
 #[tokio::test]
