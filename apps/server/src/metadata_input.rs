@@ -121,9 +121,7 @@ impl MetadataInput {
         } else if h.get(4..8) == Some(b"ftyp") {
             let mut at = offset;
             let mut count = 0;
-            let mut tracks = Vec::new();
-            let mut chapter_ids = Vec::new();
-            let mut atom_count = AtomBudget::default();
+            let mut movies = Vec::new();
             while at < len {
                 count += 1;
                 if count > MAX_ITEMS {
@@ -138,19 +136,25 @@ impl MetadataInput {
                     }
                     let block = input.freeze(at, size)?;
                     if kind == b"moov" {
-                        validate_atoms(
-                            &block[header..],
-                            0,
-                            &mut tracks,
-                            &mut chapter_ids,
-                            None,
-                            false,
-                            false,
-                            &mut atom_count,
-                        )?;
+                        movies.push((block, header));
                     }
                 }
                 at += size;
+            }
+            let mut tracks = Vec::new();
+            let mut chapter_ids = Vec::new();
+            let mut atom_count = AtomBudget::default();
+            for (block, header) in &movies {
+                validate_atoms(
+                    &block[*header..],
+                    0,
+                    &mut tracks,
+                    &mut chapter_ids,
+                    None,
+                    false,
+                    false,
+                    &mut atom_count,
+                )?;
             }
             for track in &tracks {
                 if chapter_ids.contains(&track.id)
@@ -169,7 +173,7 @@ impl MetadataInput {
                 input.chapter_track = read_track_chapters(&mut input, track)?;
             }
             if input.chapter_track.is_empty()
-                && let Some(chpl) = atom_count.chpl.as_deref()
+                && let Some(chpl) = atom_count.chpl
                 && let Some(entries) = m4b_chapters::chapter_list(chpl, MAX_ITEMS)
             {
                 input.chapter_list = entries;
@@ -216,7 +220,7 @@ impl MetadataInput {
                 let size: u64 = lacing.iter().map(|v| u64::from(*v)).sum();
                 let page = input.freeze(at + 27 + lacing.len() as u64, size)?;
                 let mut p = 0;
-                for n in lacing {
+                for &n in lacing.iter() {
                     if packet.len() + n as usize > TAG_BYTES as usize {
                         return Err(invalid());
                     }
@@ -243,7 +247,7 @@ impl MetadataInput {
         input.freeze(offset, (len - offset).min(16 * 1024))?;
         input.freeze(len.saturating_sub(16 * 1024), len.min(16 * 1024))?;
         let mut ends = vec![len];
-        if len >= 128 && input.freeze(len - 128, 3)? == b"TAG" {
+        if len >= 128 && input.freeze(len - 128, 3)?.as_slice() == b"TAG" {
             ends.push(len - 128);
         }
         for end in ends {
@@ -277,7 +281,9 @@ impl MetadataInput {
         self.note_failure(read)?;
         Ok(bytes)
     }
-    fn freeze(&mut self, start: u64, len: u64) -> io::Result<Vec<u8>> {
+    /// The returned bytes are the snapshot itself. A long book's `moov` is
+    /// several megabytes, so a second copy costs more than checking it.
+    fn freeze(&mut self, start: u64, len: u64) -> io::Result<Arc<Vec<u8>>> {
         if self.snapshots.len() >= 4096 {
             return Err(invalid());
         }
@@ -305,9 +311,10 @@ impl MetadataInput {
             }
         }
         self.stored += len;
+        let bytes = Arc::new(bytes);
         self.snapshots.push(Snapshot {
             start,
-            bytes: Arc::new(bytes.clone()),
+            bytes: bytes.clone(),
         });
         Ok(bytes)
     }
@@ -414,11 +421,14 @@ fn validate_comments(bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 fn deunsynchronise(bytes: &[u8]) -> Vec<u8> {
-    bytes
-        .iter()
-        .enumerate()
-        .filter_map(|(i, b)| (!(i > 0 && *b == 0 && bytes[i - 1] == 255)).then_some(*b))
-        .collect()
+    let mut plain = Vec::with_capacity(bytes.len());
+    plain.extend(
+        bytes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| (!(i > 0 && *b == 0 && bytes[i - 1] == 255)).then_some(*b)),
+    );
+    plain
 }
 fn decode_id3_text(body: &[u8]) -> Option<String> {
     let (&encoding, data) = body.split_first()?;
@@ -479,21 +489,18 @@ fn validate_id3(bytes: &[u8], chapters: Option<&mut Vec<ParsedChapter>>) -> io::
     if bytes[3] == 2 && bytes[5] & 0x40 != 0 {
         return Err(invalid());
     }
-    let mut payload = bytes[10..].to_vec();
+    let mut payload = &bytes[10..];
+    let unsynced;
     if bytes[3] < 4 && bytes[5] & 128 != 0 {
-        let mut i = 0;
-        payload.retain(|b| {
-            let keep = !(i > 0 && *b == 0 && bytes.get(i + 9) == Some(&255));
-            i += 1;
-            keep
-        });
+        unsynced = deunsynchronise(payload);
+        payload = &unsynced;
     }
     let tag_unsync = bytes[3] == 4 && bytes[5] & 128 != 0;
     let skip = if bytes[5] & 0x40 != 0 && bytes[3] >= 3 {
         let n = if bytes[3] == 4 {
-            synchsafe(&payload)?
+            synchsafe(payload)?
         } else {
-            be32(&payload)?.checked_add(4).ok_or_else(invalid)?
+            be32(payload)?.checked_add(4).ok_or_else(invalid)?
         };
         n as usize
     } else {
@@ -651,35 +658,37 @@ fn atom_size(bytes: &[u8], remaining: u64) -> io::Result<(u64, usize)> {
     }
     Ok((size, header))
 }
+/// Tables borrow from the frozen `moov`: the audio track's sample sizes alone
+/// are most of it, and only a chapter track's tables are ever read.
 #[derive(Default)]
-struct Track {
+struct Track<'a> {
     id: u32,
     samples: u64,
     timed_samples: u64,
     samples_per_chunk: u64,
     timescale: u32,
     chapter_ids: Vec<u32>,
-    tables: HashMap<[u8; 4], Vec<u8>>,
+    tables: HashMap<[u8; 4], &'a [u8]>,
 }
 #[derive(Default)]
-struct AtomBudget {
+struct AtomBudget<'a> {
     count: usize,
     tag_bytes: usize,
-    chpl: Option<Vec<u8>>,
+    chpl: Option<&'a [u8]>,
 }
 #[expect(
     clippy::too_many_arguments,
     reason = "recursive MP4 atom walk carries validation state without heap-allocating a wrapper"
 )]
-fn validate_atoms(
-    mut bytes: &[u8],
+fn validate_atoms<'a>(
+    mut bytes: &'a [u8],
     depth: usize,
-    tracks: &mut Vec<Track>,
+    tracks: &mut Vec<Track<'a>>,
     chapters: &mut Vec<u32>,
     track: Option<usize>,
     items: bool,
     in_udta: bool,
-    count: &mut AtomBudget,
+    count: &mut AtomBudget<'a>,
 ) -> io::Result<()> {
     if depth > 32 {
         return Err(invalid());
@@ -740,7 +749,7 @@ fn validate_atoms(
             )?;
         } else if depth == 1 && kind == b"chpl" && track.is_none() && in_udta && !items {
             if count.chpl.is_none() && data.len() as u64 <= TAG_BYTES {
-                count.chpl = Some(data.to_vec());
+                count.chpl = Some(data);
             }
         } else if kind == b"chap" {
             if !data.len().is_multiple_of(4) || chapters.len() + data.len() / 4 > MAX_ITEMS {
@@ -750,7 +759,7 @@ fn validate_atoms(
                 chapters.push(be32(id)?);
             }
             if let Some(i) = track {
-                if tracks[i].tables.insert(*b"chap", data.to_vec()).is_some() {
+                if tracks[i].tables.insert(*b"chap", data).is_some() {
                     return Err(invalid());
                 }
                 tracks[i].chapter_ids.extend(
@@ -766,7 +775,7 @@ fn validate_atoms(
                 b"tkhd" | b"mdhd" | b"stsz" | b"stco" | b"co64" | b"stsc" | b"stts"
             ) {
                 let key: [u8; 4] = kind.try_into().unwrap();
-                if tracks[i].tables.insert(key, data.to_vec()).is_some() {
+                if tracks[i].tables.insert(key, data).is_some() {
                     return Err(invalid());
                 }
             }
@@ -961,7 +970,10 @@ mod tests {
 }
 
 // Decode checked QuickTime chapter tables directly via `m4b-chapters`.
-fn read_track_chapters(input: &mut MetadataInput, track: &Track) -> io::Result<Vec<ParsedChapter>> {
+fn read_track_chapters(
+    input: &mut MetadataInput,
+    track: &Track<'_>,
+) -> io::Result<Vec<ParsedChapter>> {
     if track.timescale == 0
         || track.samples > MAX_ITEMS as u64
         || track.timed_samples > MAX_ITEMS as u64
@@ -969,7 +981,7 @@ fn read_track_chapters(input: &mut MetadataInput, track: &Track) -> io::Result<V
     {
         return Err(invalid());
     }
-    let table = |key: &[u8; 4]| track.tables.get(key).map(Vec::as_slice).ok_or_else(invalid);
+    let table = |key: &[u8; 4]| track.tables.get(key).copied().ok_or_else(invalid);
     let wide = track.tables.contains_key(b"co64");
     let samples = m4b_chapters::samples(
         table(b"stsz")?,
@@ -1092,6 +1104,67 @@ mod chapter_tests {
         assert_eq!(chapters[1].title, "Two");
         assert_eq!(chapters[0].end_seconds, Some(1.0));
         assert_eq!(chapters[1].start_seconds, 1.0);
+    }
+    #[test]
+    fn metadata_large_tables_are_checked_in_place() {
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&atom(b"ftyp", b"M4B ")).unwrap();
+        let mut input = MetadataInput::new(file).unwrap();
+        let bytes = input.freeze(0, 8).unwrap();
+        assert!(Arc::ptr_eq(&bytes, &input.snapshots.last().unwrap().bytes));
+
+        let headers = moov(0, 5, 2);
+        let mut tracks = Vec::new();
+        let mut budget = AtomBudget::default();
+        validate_atoms(
+            &headers[8..],
+            0,
+            &mut tracks,
+            &mut Vec::new(),
+            None,
+            false,
+            false,
+            &mut budget,
+        )
+        .unwrap();
+        let tables: Vec<_> = tracks.iter().flat_map(|t| t.tables.values()).collect();
+        assert_eq!(tables.len(), 8);
+        assert!(
+            tables
+                .iter()
+                .all(|table| headers.as_ptr_range().contains(&table.as_ptr()))
+        );
+    }
+    #[test]
+    fn metadata_checks_every_movie_header() {
+        let read = |parts: &[Vec<u8>]| {
+            let mut file = tempfile::tempfile().unwrap();
+            file.write_all(&parts.concat()).unwrap();
+            MetadataInput::new(file)
+        };
+        let ftyp = atom(b"ftyp", b"M4B ");
+        let empty = atom(b"moov", &[]);
+        let broken = atom(b"moov", &atom(b"trak", &atom(b"cmov", &[])));
+        assert!(read(&[ftyp.clone(), empty.clone(), empty.clone()]).is_ok());
+        assert!(read(&[ftyp.clone(), broken.clone(), empty.clone()]).is_err());
+        assert!(read(&[ftyp.clone(), empty, broken]).is_err());
+
+        // The chapter track may sit in a later header than the reference to it.
+        let payload = b"\0\x03One\0\x03Two";
+        let split = |offset| {
+            let whole = moov(offset, 5, 2);
+            let audio = be32(&whole[8..]).unwrap() as usize;
+            let (audio, chapter) = whole[8..].split_at(audio);
+            [atom(b"moov", audio), atom(b"moov", chapter)].concat()
+        };
+        let offset = ftyp.len() + split(0).len() + 8;
+        let mut input = read(&[ftyp, split(offset as u32), atom(b"mdat", payload)]).unwrap();
+        let titles: Vec<_> = input
+            .take_chapter_track()
+            .into_iter()
+            .map(|chapter| chapter.title)
+            .collect();
+        assert_eq!(titles, ["One", "Two"]);
     }
     #[test]
     fn metadata_chapter_tracks_accept_the_documented_count_without_snapshot_growth() {
@@ -1339,6 +1412,25 @@ mod chapter_tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn metadata_id3_v23_tag_unsync_restores_frames_before_checking_them() {
+        // Frame sizes count the restored bytes, so reading the stored ones
+        // would misplace every frame after the first FF 00 pair.
+        let title = id3_frame(3, b"TIT2", [0, 0], &[1, 0xff, 0xfe, 0xff, 0, b'A', 0]);
+        let chapter = id3_frame(3, b"CHAP", [0, 0], &id3_chap_body("one", 0, 1000, &title));
+        let wire = unsynchronise(&[chapter.clone(), chapter].concat());
+        let mut mp3 = b"ID3\x03\x00\x80".to_vec();
+        mp3.extend_from_slice(&encode_synchsafe(wire.len() as u32));
+        mp3.extend_from_slice(&wire);
+        mp3.extend_from_slice(&[0xff, 0xfb, 0x90, 0]);
+
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&mp3).unwrap();
+        let chapters = MetadataInput::new(file).unwrap().take_id3_chapters();
+        assert_eq!(chapters.len(), 2);
+        assert!(chapters.iter().all(|c| c.title == "\u{ff}A"));
     }
 
     #[test]
