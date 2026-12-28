@@ -260,6 +260,29 @@ export function isOrrerySettled(state: OrreryState): boolean {
   return state.orbs.every((orb) => Math.hypot(orb.vx, orb.vy) < 10 && Math.abs(orb.omega) < 0.2 && orb.age > 0.45);
 }
 
+const REST_SECONDS = 0.5;
+
+/**
+ * Watches for the moment the vessel is completely still, so its picture need
+ * not be drawn again until a hand moves something. A crowded vessel may never
+ * get there: its spheres can keep turning in place, and that motion stays.
+ */
+export function createOrreryRestWatch(): (state: OrreryState, dt: number) => boolean {
+  let pose: number[] = [];
+  let still = 0;
+  return (state, dt) => {
+    const next = state.orbs.flatMap((orb) => [orb.id, orb.x, orb.y, orb.angle, orb.pop]);
+    // Exactly equal, not close: a slow roll can still end in a merge.
+    const same = next.length === pose.length && next.every((value, index) => value === pose[index]);
+    pose = next;
+    still = same ? still + dt : 0;
+    return still >= REST_SECONDS
+      && state.comboTimer === 0
+      && state.overflowTimer === 0
+      && state.orbs.every((orb) => orb.age > GRACE_AGE);
+  };
+}
+
 function solveWalls(orb: OrreryOrb, applyVelocity: boolean) {
   const r = ORRERY_TIERS[orb.tier].radius;
   const mass = r * r;
