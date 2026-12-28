@@ -2,14 +2,19 @@ import { test, expect } from '@playwright/test';
 
 test('landing assets, navigation and download destinations', async ({ page, baseURL }) => {
   const failures = [];
+  const fonts = [];
   page.on('requestfailed', request => {
     if (request.url().startsWith(baseURL)) failures.push(`${request.failure()?.errorText} ${request.url()}`);
   });
   page.on('response', response => {
+    const path = new URL(response.url()).pathname;
+    if (path.startsWith('/assets/fraunces.')) fonts.push([path, response.headers()['content-type']]);
     if (response.url().startsWith(baseURL) && response.status() >= 400) failures.push(`${response.status()} ${response.url()}`);
   });
   page.on('pageerror', error => failures.push(error.message));
   await page.goto('/');
+  expect(await page.evaluate(async () => (await document.fonts.load('24px Fraunces')).length)).toBe(1);
+  expect(fonts).toEqual([['/assets/fraunces.woff2', 'font/woff2']]);
   for (const image of await page.locator('img').all()) {
     await image.scrollIntoViewIfNeeded();
     await expect(image).toHaveJSProperty('complete', true);
