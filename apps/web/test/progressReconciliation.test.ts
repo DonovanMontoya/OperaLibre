@@ -3306,11 +3306,13 @@ function retryFixture() {
   f.options.playbackTouchedRef.current = true;
   let serverKey = "server";
   f.dependencies["./api"].getServerStorageKey = () => serverKey;
-  const { sync } = c.open();
+  const { sync, car } = c.open();
   const actions = sync.foregroundProgressActionsRef;
-  retry.start((waiting: WaitingProgressSave) => actions.current.resendProgress(waiting));
+  let live = sync;
+  const start = () => retry.start((waiting: WaitingProgressSave) => live.foregroundProgressActionsRef.current.resendProgress(waiting));
+  let stop = start();
   const settle = async () => { for (let turn = 0; turn < 8; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
-  return { ...c, f, server, sync, actions, retry, resent, settle,
+  return { ...c, f, server, sync, car, actions, retry, resent, settle,
     /** The server cannot be reached, or answers every save with `error`. */
     fail(error: unknown = new TypeError("Failed to fetch")) { failure = error; },
     olderServer(value = true) { old = value; },
@@ -3324,7 +3326,17 @@ function retryFixture() {
     },
     async pauseAt(seconds: number) {
       f.options.audioRef.current.currentTime = seconds;
-      await sync.persistProgress();
+      await live.persistProgress();
+    },
+    /** The app starts again with only what its stores kept. */
+    reload() {
+      stop();
+      for (const name of ["intentionalSeekGenerationRef", "intentionalSeekTargetRef", "acknowledgedSeekGenerationRef"] as const) {
+        f.options[name].current = new Map();
+      }
+      f.options.playbackBaselineRef.current = null;
+      live = c.open().sync;
+      stop = start();
     },
     waiting: () => timer !== null,
     wait: () => wait,
@@ -3404,6 +3416,51 @@ for (const [name, to] of [["a rewind to the start", 5], ["a rewind", 500], ["a s
     assert.equal(r.server.get().bookPositionSeconds, to + 20);
   });
 }
+
+for (const kept of ["the place", "only the seek's own record"] as const) {
+  test(`a rewind made before a reload is not sent by itself when ${kept} says it was one`, async () => {
+    const r = retryFixture();
+    r.fail();
+    r.seek(500);
+    await r.pauseAt(500);
+    // Older apps wrote no note of the seek on the place itself.
+    if (kept !== "the place") r.f.write({ ...r.f.checkpoint(), unansweredSeek: undefined });
+    if (kept !== "the place") r.indexedDB.clear();
+    r.reload();
+    await r.pauseAt(510);
+    assert.equal(r.waiting(), true);
+    await r.recover();
+    assert.deepEqual(r.resent, []);
+    assert.equal(r.server.get().bookPositionSeconds, 1000);
+  });
+}
+
+// `npm run test:tear` found this: seed 3355061752.
+test("a pause is sent again after a CarPlay seek replaced one the phone made offline", async () => {
+  const r = retryFixture();
+  r.fail();
+  r.seek(500);
+  await r.pauseAt(500);
+  r.sync.clearPlaybackSession();
+  r.native().splice(0, 1, { bookId: "book", trackId: "track", positionSeconds: 800, bookPositionSeconds: 800,
+    durationSeconds: 7200, finished: false, intentionalRegression: true, baseUpdatedAt: r.f.server.updatedAt,
+    updatedAt: Date.now() + 1000 });
+  await r.car.adoptCarPlaybackState();
+  await r.settle();
+  r.fail(null);
+  r.f.options.storeCanonicalServerProgress = r.sync.storeCanonicalServerProgress;
+  await loadHook("useLibrary", r.f.dependencies)(r.f.options).loadBooks();
+  await r.settle();
+  assert.equal(r.server.get().bookPositionSeconds, 800);
+  // The phone's player opens again there and listens on, offline.
+  r.f.options.playbackBaselineRef.current = r.f.checkpoint();
+  r.f.options.restoredProgressBookId.current = "book";
+  r.f.options.playbackTouchedRef.current = true;
+  r.fail();
+  await r.pauseAt(810);
+  await r.recover();
+  assert.equal(r.server.get().bookPositionSeconds, 810);
+});
 
 test("listening on from a rewind the server took is sent again like any other pause", async () => {
   const r = retryFixture();

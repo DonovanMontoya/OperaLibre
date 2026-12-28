@@ -425,11 +425,7 @@ export function useProgressSync({
             }
           }
         } catch (error) {
-          // Only an ordinary place goes again by itself. A late seek could undo
-          // what another device did since, so it waits for the next save.
-          if (!answered && !intentionalSeek && entry.progress.baseUpdatedAt !== undefined) {
-            progressRetry?.keep(entry, scope, error);
-          }
+          if (!answered && entry.progress.baseUpdatedAt !== undefined) progressRetry?.keep(entry, scope, error);
         } finally {
           if (progressSaveAbortController.current === abortController) {
             progressSaveAbortController.current = null;
@@ -456,7 +452,9 @@ export function useProgressSync({
   /**
    * Send a save the server never answered again. The local copies may have
    * changed since, so the newest one goes, and none if the server already
-   * answered it or it follows a seek. Resolves to whether to ask again later.
+   * answered it. A place that follows an unanswered seek waits for the next
+   * save instead: sent late, the seek could undo what another device did since.
+   * Resolves to whether to ask again later.
    */
   async function resendProgress({ entry, scope }: WaitingProgressSave): Promise<boolean> {
     const { bookId } = entry;
