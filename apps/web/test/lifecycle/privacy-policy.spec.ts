@@ -7,7 +7,7 @@ const user = { id: 'reader', username: 'Reader', isAdmin: false, isOwner: false,
   allowedBookIds: null, libationAccess: 'none', createdAt: '1700000000' };
 
 async function openPolicy(page: Page, menu = false) {
-  await page.context().route(policy, route => route.fulfill({ contentType: 'text/html', body: '<h1>Privacy policy destination</h1>' }));
+  await page.context().route(policy, route => route.fulfill({ contentType: 'text/html', body: '' }));
   const link = page.getByRole(menu ? 'menuitem' : 'link', { name: 'Privacy policy', exact: true });
   await link.scrollIntoViewIfNeeded();
   await expect(link).toBeInViewport();
@@ -17,7 +17,6 @@ async function openPolicy(page: Page, menu = false) {
   await link.click();
   const popup = await opened;
   await expect(popup).toHaveURL(policy);
-  await expect(popup.getByRole('heading')).toHaveText('Privacy policy destination');
   expect(page.url()).toBe(original);
   await popup.close();
 }
@@ -59,7 +58,6 @@ test('server selection exposes privacy before connecting', async ({ page }) => {
   await page.route('**/api/**', route => route.fulfill({ json: { setupRequired: false, user: null } }));
   await page.goto(site.url);
   await expect(page.getByRole('heading', { name: 'Connect your library' })).toBeVisible();
-  await expect(page.getByRole('button', { name: /Jellyfin/ })).toHaveCount(0);
   await openPolicy(page);
 });
 

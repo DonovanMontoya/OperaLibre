@@ -21,7 +21,9 @@ export default defineConfig({
   use: {
     browserName: 'chromium',
     viewport: { width: 1440, height: 900 },
-    trace: 'retain-on-failure',
+    // Keep DOM snapshots and network history for failures. Recording a
+    // screencast of every frame also costs time on every passing test.
+    trace: { mode: 'retain-on-failure', screenshots: false },
     screenshot: 'only-on-failure'
   },
   projects: [

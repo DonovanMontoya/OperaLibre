@@ -1,5 +1,6 @@
-import { Capacitor, registerPlugin } from "@capacitor/core";
+import { Capacitor } from "@capacitor/core";
 import type { GiftChunkSink } from "./giftChunkReceiver";
+import { nativeGift as verifier } from "./giftNativePlugin.ts";
 import { toBase64 } from "./base64.ts";
 
 export type GiftStagedPrefix = { offset: number; prefixSha256: string };
@@ -13,7 +14,6 @@ export type NativeGiftStagingBackend = {
   releaseArchive(input: { giftId: string; lease: string }): Promise<void>;
   cleanupArchive(input: { giftId: string }): Promise<void>;
 };
-const verifier = registerPlugin<NativeGiftStagingBackend>("GiftImport");
 const MAX_ARCHIVE = 25 * 1024 ** 3;
 const MAX_CHUNK = 64 * 1024;
 const EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";

@@ -1,6 +1,6 @@
 use crate::*;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct BookProgress {
     pub(crate) status: BookProgressStatus,
@@ -13,7 +13,7 @@ pub(crate) struct BookProgress {
     pub(crate) updated_at: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SharedProgress {
     pub(crate) user_id: String,
@@ -843,7 +843,9 @@ impl ReaderProgress {
         auth: &AuthUser,
         books: &[&Book],
     ) -> Result<Self, ApiError> {
-        Self::load_for(state, auth, &[], books.iter().map(|book| book.id.as_str())).await
+        Self::load_for(state, auth, &[], books.iter().map(|book| book.id.as_str()))
+            .await
+            .map(|(reader, _)| reader)
     }
 
     async fn load_for<'a>(
@@ -851,9 +853,9 @@ impl ReaderProgress {
         auth: &AuthUser,
         sharers: &[(String, String)],
         book_ids: impl ExactSizeIterator<Item = &'a str> + Clone,
-    ) -> Result<Self, ApiError> {
+    ) -> Result<(Self, Vec<ProgressLookup>), ApiError> {
         if book_ids.len() == 0 {
-            return Ok(Self::default());
+            return Ok(Default::default());
         }
         let user_ids: HashSet<String> = sharers
             .iter()
@@ -879,7 +881,7 @@ impl ReaderProgress {
         }
         // Never hold the works lock across SQL. A link or restore during the
         // narrow read can introduce a sibling, so retry once without a filter.
-        let (saved_progress, works) = loop {
+        let ((saved_progress, lookups), works) = loop {
             let saved = state
                 .progress
                 .summaries_for_users(&user_ids, single.map(|(id, _)| id))
@@ -902,11 +904,12 @@ impl ReaderProgress {
                 &user_ids,
             )
         };
-        Ok(Self {
+        let reader = Self {
             user_id: auth.id.clone(),
             saved_progress,
             finished_works,
-        })
+        };
+        Ok((reader, lookups))
     }
 
     // Ratings only appear alongside shared progress. A finish can come from
@@ -915,14 +918,26 @@ impl ReaderProgress {
         &self,
         sharers: &[(String, String)],
         books: &[(&str, &str)],
+        lookups: Vec<ProgressLookup>,
     ) -> HashSet<String> {
-        if self.saved_progress.is_empty() && self.finished_works.finished_at.is_empty() {
+        if sharers.is_empty()
+            || (self.saved_progress.is_empty() && self.finished_works.finished_at.is_empty())
+        {
             return HashSet::new();
         }
         let ids = sharers.iter().map(|(id, _)| id);
         let [(book_id, _)] = books else {
-            // Avoid a second pass over every book for every listener.
-            return ids.cloned().collect();
+            // A completion can supply a finish without a saved position. Restored
+            // IDs containing ':' can make two readers share a progress_key.
+            let include_idle = !self.finished_works.finished_at.is_empty()
+                || lookups.iter().any(|lookup| lookup.user_id.contains(':'));
+            let mut selected = HashSet::with_capacity(sharers.len());
+            for lookup in lookups {
+                if (include_idle || lookup.has_rows) && *lookup.user_id != self.user_id {
+                    selected.insert(lookup.user_id.into_string());
+                }
+            }
+            return selected;
         };
         ids.filter(|id| {
             self.saved_progress.contains_key(&progress_key(id, book_id))
@@ -992,19 +1007,23 @@ impl ProgressEnrichment {
             .current_for(books.iter().copied())
             .await;
         let sharers = progress_sharers(state, auth).await;
-        let reader = ReaderProgress::load_for(
+        let (reader, lookups) = ReaderProgress::load_for(
             state,
             auth,
             &sharers,
             books.iter().map(|(book_id, _)| *book_id),
         )
         .await?;
-        let sharer_ids = reader.rating_sharer_ids(&sharers, books);
+        let sharer_ids = reader.rating_sharer_ids(&sharers, books, lookups);
         let shared_ratings = if sharer_ids.is_empty() {
             SharedRatings::default()
         } else {
             let work_by_book = state.works.read().await.book_to_work();
-            load_shared_ratings(state, sharer_ids, work_by_book).await?
+            let rows = load_shared_rating_rows(state, sharer_ids).await?;
+            match books {
+                [(id, _)] => SharedRatings::for_book(rows, work_by_book, id),
+                _ => SharedRatings::new(rows, work_by_book),
+            }
         };
         Ok(Self {
             reader,
@@ -1288,9 +1307,11 @@ impl FinishedWorks {
             if !user_ids.contains(&completion.user_id) {
                 continue;
             }
-            if saved_progress
-                .get(&progress_key(&completion.user_id, &completion.book_id))
-                .is_some_and(|saved| saved.finished_override == Some(false))
+            // A single-book query can return no positions even with a long history.
+            if !saved_progress.is_empty()
+                && saved_progress
+                    .get(&progress_key(&completion.user_id, &completion.book_id))
+                    .is_some_and(|saved| saved.finished_override == Some(false))
             {
                 continue;
             }
@@ -1659,10 +1680,22 @@ mod catalogue_preparation_tests {
 
     #[test]
     fn shared_ratings_need_progress_but_a_finish_alone_counts() {
-        let mut reader = ReaderProgress::default();
+        let mut reader = ReaderProgress {
+            user_id: "me".into(),
+            ..Default::default()
+        };
+        let lookups = |me: &str, other: &str, saved: bool| {
+            [me, "a", other]
+                .map(|id| ProgressLookup {
+                    user_id: id.into(),
+                    has_rows: saved && id == "a",
+                })
+                .into()
+        };
         let sharers = [("a".into(), "Ana".into()), ("b".into(), "Ben".into())];
         let books = [("book", ""), ("other", "")];
-        assert!(reader.rating_sharer_ids(&sharers, &books).is_empty());
+        let ids = || lookups("me", "b", false);
+        assert!(reader.rating_sharer_ids(&sharers, &books, ids()).is_empty());
 
         reader
             .finished_works
@@ -1670,11 +1703,43 @@ mod catalogue_preparation_tests {
             .insert("book".into(), "work".into());
         reader.finished_works.record("a", "work", "1");
         assert_eq!(
-            reader.rating_sharer_ids(&sharers, &books[..1]),
+            reader.rating_sharer_ids(&sharers, &books[..1], ids()),
             HashSet::from(["a".to_owned()])
         );
-        assert!(reader.rating_sharer_ids(&sharers, &books[1..]).is_empty());
-        assert_eq!(reader.rating_sharer_ids(&sharers, &books).len(), 2);
+        assert!(
+            reader
+                .rating_sharer_ids(&sharers, &books[1..], ids())
+                .is_empty()
+        );
+        assert_eq!(reader.rating_sharer_ids(&sharers, &books, ids()).len(), 2);
+
+        reader.finished_works = FinishedWorks::default();
+        reader.saved_progress.insert(
+            progress_key("a", "book"),
+            Progress {
+                book_id: "book".into(),
+                track_id: "track".into(),
+                position_seconds: 1.0,
+                book_position_seconds: 1.0,
+                duration_seconds: Some(20.0),
+                updated_at: "1".into(),
+                finished_override: Some(false),
+                recording: None,
+            },
+        );
+        assert_eq!(
+            reader.rating_sharer_ids(&sharers, &books, lookups("me", "b", true)),
+            HashSet::from(["a".to_owned()])
+        );
+        let unusual = lookups("me", "b:c", true);
+        let restored = [("a".into(), "Ana".into()), ("b:c".into(), "Ben".into())];
+        assert_eq!(
+            reader.rating_sharer_ids(&restored, &books, unusual).len(),
+            2
+        );
+        reader.user_id = "m:e".into();
+        let unusual = lookups("m:e", "b", true);
+        assert_eq!(reader.rating_sharer_ids(&sharers, &books, unusual).len(), 2);
     }
 
     #[test]

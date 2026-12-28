@@ -1141,8 +1141,15 @@ async fn backfill_reports(state: &AppState) {
     }
 }
 
-/// Hold both locks through publication: a scan cannot change the served path,
-/// and a sync cannot start after the final check and overwrite its own report.
+/// The grade on disk for a map, and the scan it was checked against.
+pub(crate) struct SavedGrade {
+    quality: Option<SyncQuality>,
+    scan_generation: u64,
+}
+
+/// Holds the jobs lock through publication, so a sync cannot start after the
+/// check and have its own report overwritten. The library stays available
+/// while the map is read and the report is written.
 pub(crate) async fn publish_backfill(
     state: &AppState,
     book_id: &str,
@@ -1157,37 +1164,74 @@ pub(crate) async fn publish_backfill(
     }) {
         return Ok(());
     }
-    let mut library = state.library.write().await;
-    if library.sync_paths.get(book_id).map(PathBuf::as_path) != Some(map_path) {
-        return Ok(());
+    // A scan can publish a different map at the same path while the report is
+    // written, so a new scan means checking the map again.
+    while let Some(saved) = save_backfill(state, book_id, map_path, report).await? {
+        if show_saved_grade(state, book_id, &saved).await {
+            break;
+        }
     }
+    Ok(())
+}
+
+/// Writes the report unless the map already has one. `None` when the book no
+/// longer serves the map that was graded.
+pub(crate) async fn save_backfill(
+    state: &AppState,
+    book_id: &str,
+    map_path: &FsPath,
+    report: &SyncReport,
+) -> Result<Option<SavedGrade>, ApiError> {
+    let scan_generation = {
+        let library = state.library.read().await;
+        if library.sync_paths.get(book_id).map(PathBuf::as_path) != Some(map_path) {
+            return Ok(None);
+        }
+        library.sync_scan_generation
+    };
     let path = map_path.to_path_buf();
     let sync_dir = state.sync_dir.clone();
     let book = book_id.to_string();
     let expected = report.map.clone();
     let allowed_roots = vec![state.library_root.clone(), state.sync_dir.clone()];
-    let still_missing = tokio::task::spawn_blocking(move || {
-        probe_sync_map_in(&path, false, &allowed_roots).is_some_and(|probe| {
-            probe.identity == expected && read_current_report(&sync_dir, &book, &expected).is_none()
-        })
+    let checked = tokio::task::spawn_blocking(move || {
+        probe_sync_map_in(&path, false, &allowed_roots)
+            .filter(|probe| probe.identity == expected)
+            .map(|_| read_current_report(&sync_dir, &book, &expected))
     })
     .await
     .map_err(|error| ApiError::internal(error.to_string()))?;
-    if !still_missing {
-        return Ok(());
+    let quality = match checked {
+        None => return Ok(None),
+        Some(Some(existing)) => existing.quality(),
+        Some(None) => {
+            write_report(&state.sync_dir, book_id, report).await?;
+            report.quality()
+        }
+    };
+    Ok(Some(SavedGrade {
+        quality,
+        scan_generation,
+    }))
+}
+
+/// Shows the grade in the listing now rather than after the next scan.
+/// `false` when the library was scanned again since the map was checked.
+pub(crate) async fn show_saved_grade(state: &AppState, book_id: &str, saved: &SavedGrade) -> bool {
+    let mut library = state.library.write().await;
+    if library.sync_scan_generation != saved.scan_generation {
+        return false;
     }
-    write_report(&state.sync_dir, book_id, report).await?;
-    // The listing shows the grade now rather than after the next scan.
     if let Some(file) = library
         .books
         .iter_mut()
         .find(|book| book.id == book_id)
         .and_then(|book| book.sync_file.as_mut())
     {
-        file.quality = report.quality();
+        file.quality = saved.quality.clone();
         file.report_current = true;
     }
-    Ok(())
+    true
 }
 
 /// The report as an administrator reads it, with the book's language setting
