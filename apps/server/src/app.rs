@@ -99,8 +99,8 @@ pub(crate) struct AppState {
     pub(crate) download_task_slots: Arc<Semaphore>,
     /// Waiting gift recipients must not occupy ordinary archive download slots.
     pub(crate) gift_sender_slots: Arc<Semaphore>,
-    pub(crate) catalogue_slots: Arc<Semaphore>,
-    pub(crate) catalogue_account_slots: Arc<Mutex<HashMap<String, Arc<Semaphore>>>>,
+    pub(crate) catalogue_slots: CatalogueSlots,
+    pub(crate) catalogue_account_slots: Arc<Mutex<HashMap<String, CatalogueSlots>>>,
     pub(crate) epub_entry_slots: Arc<Semaphore>,
     pub(crate) epub_entry_account_slots: Arc<Mutex<HashMap<String, Arc<Semaphore>>>>,
     pub(crate) upload_lock: Arc<Mutex<()>>,
@@ -241,6 +241,10 @@ pub(crate) fn build_router(
         .route(
             "/api/experimental-features/readalong-sync/gpu",
             get(readalong_recognition_gpu_status).put(set_readalong_recognition_gpu),
+        )
+        .route(
+            "/api/experimental-features/readalong-sync/quick",
+            get(readalong_quick_alignment_status).put(set_readalong_quick_alignment),
         )
         .route(
             "/api/experimental-features/readalong-sync/cloud-recognition",
@@ -1116,6 +1120,31 @@ pub(crate) async fn set_readalong_recognition_gpu(
     state
         .update_manager
         .set_recognition_gpu(input.enabled, &state.alignment_config)
+        .await
+        .map(Json)
+        .map_err(|error| ApiError::bad_request(error.to_string()))
+}
+
+pub(crate) async fn readalong_quick_alignment_status(
+    State(state): State<AppState>,
+    _: AdminUser,
+) -> Json<updates::QuickAlignmentStatus> {
+    Json(
+        state
+            .update_manager
+            .quick_alignment_status(&state.alignment_config)
+            .await,
+    )
+}
+
+pub(crate) async fn set_readalong_quick_alignment(
+    State(state): State<AppState>,
+    _: OwnerUser,
+    Json(input): Json<ExperimentalFeatureEnabled>,
+) -> Result<Json<updates::QuickAlignmentStatus>, ApiError> {
+    state
+        .update_manager
+        .set_quick_alignment(input.enabled, &state.alignment_config)
         .await
         .map(Json)
         .map_err(|error| ApiError::bad_request(error.to_string()))

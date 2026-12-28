@@ -1,7 +1,7 @@
 import type { Book, BookTag, LibationBook } from "./types";
 
 /** Native offline caches written by an older frontend do not have this field. */
-export function tagsForBook(book: Book): BookTag[] {
+export function tagsForBook(book: Pick<Book, "tags">): BookTag[] {
   return book.tags ?? [];
 }
 

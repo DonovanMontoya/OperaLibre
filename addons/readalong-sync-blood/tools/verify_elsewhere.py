@@ -33,6 +33,10 @@ for p in wavs:
 print(f"     {long / spent:.0f} times as fast as speech, starting anew for each recording", flush=True)
 for w in ("one_slt", "two_rms", "three_kal", "long"):
     text = sounds / f"{w.split('_')[0]}.txt" if w != "long" else sounds / "two.txt"; heard[f"align {w}"], _ = answer("align", sounds / f"{w}.wav", text, None, "--language=en", "--overwrite")
+# The quick way, of a WAV file and of a part of a book that ffmpeg opens. --no-fallback: its own times also where it would rather hear everything.
+heard["sparse long"], _ = answer("sparse", sounds / "long.wav", sounds / "long.txt", None, "--no-fallback"); heard["sparse book.m4a"], _ = answer("sparse", sounds / "book.m4a", sounds / "one.txt", None, "--from=0", "--to=15", "--no-fallback")
+r, _ = answer("sparse", sounds / "long.wav", sounds / "three.txt", None, "--or-say-why"); check("the quick way turns away another text", isinstance(r, dict) and r.get("refused") and r["timeline"] == [], r)
+r, _ = answer("sparse", sounds / "silence.wav", sounds / "one.txt", None, "--or-say-why"); check("and silence", isinstance(r, dict) and r.get("refused") and r["timeline"] == [], r)
 # Every other language is heard by Whisper and spelled from its letters, with numbers as they stand. No voice here speaks one, but the way is the same.
 heard["align as German"], _ = answer("align", sounds / "three_rms.wav", sounds / "three.txt", None, "--language=de", "--overwrite")
 heard["language"], _ = answer("detect-speech-language", sounds / "one_slt.wav", None, "--overwrite")
