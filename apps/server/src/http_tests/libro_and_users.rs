@@ -1,6 +1,61 @@
 use super::*;
 
 #[tokio::test]
+async fn libro_status_only_needs_the_library_when_an_account_has_books() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let me = server.get("/api/auth/me", &owner).await.json();
+    let id = me["id"].as_str().unwrap();
+    let path = account_path(&server.state, id);
+    let (job_id, _) = create_queued_job(
+        &server.state,
+        "libro-refresh",
+        Some(format!("libro:{id}:refresh")),
+    )
+    .await;
+    let empty = serde_json::json!({
+        "email": "empty@example.test", "token": "fixture", "books": [],
+        "nickname": "First", "synced_at": "123"
+    });
+
+    let mut writer = server.state.library.write().await;
+    for connected in [false, true] {
+        if connected {
+            write_json_atomic(&path, &empty).await.unwrap();
+        }
+        let status =
+            tokio::time::timeout(Duration::from_secs(5), server.get("/api/me/libro", &owner))
+                .await
+                .expect("an empty purchase list waited for the library")
+                .json();
+        assert_eq!(status["connected"], connected);
+        assert_eq!(status["books"], serde_json::json!([]));
+        assert_eq!(status["jobs"][0]["id"], job_id);
+        if connected {
+            assert_eq!(status["accounts"][0]["nickname"], "First");
+            assert_eq!(status["syncedAt"], "123");
+        }
+    }
+
+    // A later account can still have a purchase matching a local book.
+    let local_id = writer.books[0].id.clone();
+    writer.book_paths.insert(
+        local_id.clone(),
+        server.library_root.join("Libro.fm [9780000000001]"),
+    );
+    drop(writer);
+    let other = serde_json::json!({
+        "email": "second@example.test", "token": "fixture",
+        "books": [{"isbn":"9780000000001","title":"Fixture"}]
+    });
+    write_json_atomic(&path, &serde_json::json!([empty, other]))
+        .await
+        .unwrap();
+    let status = server.get("/api/me/libro", &owner).await.json();
+    assert_eq!(status["books"][0]["localBookId"], local_id);
+}
+
+#[tokio::test]
 async fn libro_nicknames_are_private_persistent_and_do_not_change_purchase_identity() {
     let server = TestServer::start(0).await;
     let owner = server.setup_owner().await;
