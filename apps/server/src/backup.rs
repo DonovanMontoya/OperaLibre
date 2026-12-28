@@ -513,7 +513,7 @@ fn restore_database(
                 row.progress.book_position_seconds,
                 row.progress.duration_seconds,
                 row.progress.updated_at,
-                row.progress.finished_override.map(i64::from),
+                row.progress.finished_override_column(),
                 recording,
             ],
         )?;

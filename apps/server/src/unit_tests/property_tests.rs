@@ -121,6 +121,7 @@ fn stored_progress(
         duration_seconds: track.duration_seconds,
         updated_at,
         finished_override,
+        finished_marked_at: None,
     }
 }
 
@@ -370,13 +371,17 @@ proptest! {
     }
 
     // 2875d26e, d2bb4979: changing only the finished mark leaves the
-    // position and its revision alone and keeps no copy, so the device's
-    // next checkpoint still builds on the revision it knows.
+    // position, its revision and its recording alone and keeps no copy, so
+    // the device's next checkpoint still builds on the revision it knows, or
+    // follows the save it never heard back about.
     #[test]
     fn a_status_only_completion_changes_nothing_but_the_mark(
         case in write_case(),
         finished in any::<bool>(),
+        recording in prop::option::of((recording_id(), 1u64..1000)),
     ) {
+        let mut previous = case.previous.clone();
+        previous.recording = recording.map(|(id, sequence)| legacy_recording(id, sequence));
         let update = CompletionUpdate {
             finished,
             track_id: None,
@@ -388,7 +393,7 @@ proptest! {
         let decision = decide_completion_write(
             &case.book,
             &case.book.tracks[0],
-            Some(&case.previous),
+            Some(&previous),
             &update,
             None,
             case.now,
@@ -401,6 +406,8 @@ proptest! {
         prop_assert_eq!(saved.position_seconds, case.previous.position_seconds);
         prop_assert_eq!(saved.book_position_seconds, case.previous.book_position_seconds);
         prop_assert_eq!(&saved.updated_at, &case.previous.updated_at);
+        prop_assert_eq!(&saved.recording, &previous.recording);
+        prop_assert_eq!(saved.finished_marked_at, finished.then_some(case.now));
         prop_assert!(!backup_previous);
     }
 

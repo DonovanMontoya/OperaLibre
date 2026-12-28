@@ -239,6 +239,7 @@ pub(crate) fn progress_from_row(
     row: &rusqlite::Row<'_>,
     book_id: String,
 ) -> rusqlite::Result<Progress> {
+    let finished_override = row.get::<_, Option<i64>>("finished_override")?;
     Ok(Progress {
         book_id,
         track_id: row.get("track_id")?,
@@ -246,9 +247,11 @@ pub(crate) fn progress_from_row(
         book_position_seconds: row.get("book_position_seconds")?,
         duration_seconds: row.get("duration_seconds")?,
         updated_at: row.get("updated_at")?,
-        finished_override: row
-            .get::<_, Option<i64>>("finished_override")?
-            .map(|value| value != 0),
+        finished_override: finished_override.map(|value| value != 0),
+        // See Progress::finished_override_column.
+        finished_marked_at: finished_override
+            .filter(|value| *value > 1)
+            .map(i64::cast_unsigned),
         recording: row
             .get::<_, Option<String>>("recording")?
             .map(|value| {
@@ -292,7 +295,7 @@ fn upsert_progress(
         progress.book_position_seconds,
         progress.duration_seconds,
         progress.updated_at,
-        progress.finished_override.map(i64::from),
+        progress.finished_override_column(),
         progress
             .recording
             .as_ref()

@@ -46,8 +46,35 @@ pub(crate) struct Progress {
     pub(crate) updated_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) finished_override: Option<bool>,
+    /// Server clock, in milliseconds, when the book was last marked finished.
+    /// Marking alone keeps `updated_at`, so this is what orders a late seek
+    /// against the mark. `None` for marks made before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) finished_marked_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) recording: Option<Box<ProgressRecording>>,
+}
+
+impl Progress {
+    /// The `finished_override` column: 0 for unfinished, otherwise when the
+    /// book was marked finished, or 1 if that is not known. Older builds read
+    /// any other value than 0 as finished, and write 1.
+    pub(crate) fn finished_override_column(&self) -> Option<i64> {
+        self.finished_override.map(|finished| {
+            if finished {
+                self.finished_marked_at
+                    .and_then(|marked_at| i64::try_from(marked_at).ok())
+                    .map_or(1, |marked_at| marked_at.max(1))
+            } else {
+                0
+            }
+        })
+    }
+
+    pub(crate) fn set_finished(&mut self, finished: bool, now_millis: u64) {
+        self.finished_override = Some(finished);
+        self.finished_marked_at = finished.then_some(now_millis);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,6 +348,20 @@ pub(crate) fn decide_progress_checkpoint(
         });
     let intentional =
         checkpoint.update.intentional_seek || checkpoint.update.intentional_regression;
+    // A seek held back while the server was away can match the revision and
+    // still be older than a finished mark, which does not change the revision.
+    let precedes_finish =
+        previous
+            .and_then(|row| row.finished_marked_at)
+            .is_some_and(|marked_at| {
+                checkpoint.sent_at_ms.is_some()
+                    && server_domain_timestamp_ms(
+                        checkpoint.update.updated_at_ms,
+                        checkpoint.sent_at_ms,
+                        now_millis,
+                    )
+                    .is_some_and(|recorded_at| recorded_at < marked_at)
+            });
     let forward_fork = !intentional
         && !descendant
         && prior_recording.is_some_and(|(stored, incoming)| {
@@ -380,6 +421,10 @@ pub(crate) fn decide_progress_checkpoint(
                 })
             {
                 return ProgressDecision::Keep;
+            }
+            if let Some(previous) = previous.filter(|_| precedes_finish) {
+                saved.finished_override = previous.finished_override;
+                saved.finished_marked_at = previous.finished_marked_at;
             }
             saved.recording = checkpoint.recording.clone().map(|mut recording| {
                 // Branch history proves this request; the committed receipt only needs its own branch.
@@ -444,6 +489,8 @@ pub(crate) fn decide_progress_write(
         incoming_track_position,
         update.book_position_seconds,
     );
+    let finished_override =
+        carried_finished_override(previous, incoming_book_position, update.intentional_seek);
     let mut saved = Progress {
         recording: None,
         book_id: book.id.clone(),
@@ -452,11 +499,10 @@ pub(crate) fn decide_progress_write(
         book_position_seconds: incoming_book_position,
         duration_seconds: update.duration_seconds.or(track.duration_seconds),
         updated_at: next_progress_timestamp(previous, now_millis),
-        finished_override: carried_finished_override(
-            previous,
-            incoming_book_position,
-            update.intentional_seek,
-        ),
+        finished_override,
+        finished_marked_at: previous
+            .filter(|_| finished_override == Some(true))
+            .and_then(|previous| previous.finished_marked_at),
     };
 
     let mut backup_previous = false;
@@ -564,7 +610,7 @@ pub(crate) async fn update_progress(
         &saved,
         previous.as_ref(),
         ProgressBookkeeping {
-            intentional_seek: update.intentional_seek,
+            intentional_seek: update.intentional_seek || update.intentional_regression,
             tz_offset_minutes: update.tz_offset_minutes,
             speed: update.speed,
             client: update.client.as_deref(),
@@ -745,9 +791,11 @@ pub(crate) fn decide_completion_write(
         );
         saved.duration_seconds = update.duration_seconds.or(track.duration_seconds);
         saved.updated_at = next_progress_timestamp(previous, now_millis);
+        saved.recording = None;
     }
-    saved.finished_override = Some(update.finished);
-    saved.recording = None;
+    // A mark alone keeps the recording with the revision. A device that never
+    // heard back about its last save needs it for the next one to follow.
+    saved.set_finished(update.finished, now_millis);
     let backup_previous = previous.is_some_and(|previous| {
         enrich_progress(book, previous).book_position_seconds
             - enrich_progress(book, &saved).book_position_seconds
@@ -1620,6 +1668,7 @@ pub(crate) fn fresh_progress(
         duration_seconds: first_track.duration_seconds,
         updated_at: next_progress_timestamp(previous, now_millis),
         finished_override: None,
+        finished_marked_at: None,
     }
 }
 
@@ -1724,6 +1773,7 @@ mod catalogue_preparation_tests {
                 duration_seconds: Some(20.0),
                 updated_at: "1".into(),
                 finished_override: Some(false),
+                finished_marked_at: None,
                 recording: None,
             },
         );
