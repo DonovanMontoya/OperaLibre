@@ -57,10 +57,9 @@ test("periodic playback checkpoints save locally immediately while throttling ne
       currentUser: { id: "reader" },
       intentionalSeekGenerationRef: ref(new Map()),
       intentionalSeekTargetRef: ref(new Map()),
-      journaledSeekGenerationRef: ref(new Map()),
       nativeAudio: false,
       nativePlaybackPlayingRef: ref(false),
-      overruledSaveRef: ref(new Set()),
+      overruledSaveRef: ref(new Map()),
       pendingSeekRef: ref(null),
       playbackBaselineRef: ref(null),
       playbackBook: book,
@@ -71,13 +70,9 @@ test("periodic playback checkpoints save locally immediately while throttling ne
       progressSaveAbortController: ref(null),
       progressSaveDrainPromiseRef: ref(null),
       queuedProgressSaves: ref(new Map()),
-      readJournalRef: ref(new Map()),
       restoredProgressBookId: ref("book-1"),
       resumeReconciliationBookIdRef: ref(null),
       setBooks: () => {},
-      storeCanonicalServerProgress: () => {},
-      unwrittenCheckpointsRef: ref(new Map()),
-      updateBookProgress: () => {}
     });
 
     // First periodic tick syncs immediately (no prior network save).

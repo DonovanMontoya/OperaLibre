@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as nativeTabs from "../src/nativeTabs.ts";
+import type { NativeTab } from "../src/nativeTabs.ts";
 import * as shelfOnScreen from "../src/shelfOnScreen.ts";
+import type { ShelfLayout } from "../src/shelfSort.ts";
 import { loadHook } from "./hookHarness.ts";
 
+type PlayerView = "now" | "details" | "chapters";
 const { computedHexColor, nativeTabItems, fullShelfMustYield, longHexColor, nativeTabSelection, opaqueRgbHex, spreadTab } = nativeTabs;
 
 test("minified screen tones still reach UIKit as six-digit hex", () => {
@@ -71,7 +74,7 @@ test("the full shelf gives way to anything shown on the player page", () => {
 });
 
 test("tapping Shelf scrolls the library pane to the top only when its list is already showing", () => {
-  const cases = [
+  const cases: Array<{ name: string; tapped: NativeTab; tab: NativeTab; spread: boolean; layout: ShelfLayout; view: PlayerView; scrolls: boolean }> = [
     { name: "list showing", tapped: "shelf", tab: "shelf", spread: false, layout: "split", view: "now", scrolls: true },
     // The first tap closes an open book; arriving from another tab keeps the place.
     { name: "book open", tapped: "shelf", tab: "shelf", spread: false, layout: "split", view: "details", scrolls: false },
@@ -141,8 +144,8 @@ test("Back from a book page restores the list only after the details trip that l
   });
   const shelf = { scrollTop: 0, scrollTo: () => {} };
   const libraryPaneRef = { current: shelf };
-  let tab = "shelf";
-  let view = "now";
+  let tab: NativeTab = "shelf";
+  let view: PlayerView = "now";
   const render = () => {
     slot = 0;
     return usePlayerNavigation({
@@ -157,8 +160,8 @@ test("Back from a book page restores the list only after the details trip that l
       playbackBook: null,
       playerPaneRef: { current: null },
       setChaptersOpen: () => {},
-      setNativePlayerView: (next: string) => { view = next; },
-      setNativeTab: (next: string) => { tab = next; },
+      setNativePlayerView: (next: PlayerView) => { view = next; },
+      setNativeTab: (next: NativeTab) => { tab = next; },
       setSelectedBookId: () => {},
       setShowChapterJumpTop: () => {},
       shelfLayout: "split",
@@ -215,8 +218,8 @@ test("Back to Library on the iPad spread gives back the whole Shelf, not the bro
     "./shelfTransition": { revealDuoBookPage: (update: () => void) => update(), revealIpadBookPage: () => false, revealPhoneBookPage: () => false, slideDuoBookPageAway: () => false, slideIpadBookPage: () => false, slidePhoneBookPage: () => false }
   });
   let layout = "split";
-  let tab = "shelf";
-  let view = "details";
+  let tab: NativeTab = "shelf";
+  let view: PlayerView = "details";
   usePlayerNavigation({
     books: [],
     changeShelfLayout: (next: string, _animate: boolean, update?: () => void) => { layout = next; update?.(); },
@@ -229,8 +232,8 @@ test("Back to Library on the iPad spread gives back the whole Shelf, not the bro
     playbackBook: null,
     playerPaneRef: { current: null },
     setChaptersOpen: () => {},
-    setNativePlayerView: (next: string) => { view = next; },
-    setNativeTab: (next: string) => { tab = next; },
+    setNativePlayerView: (next: PlayerView) => { view = next; },
+    setNativeTab: (next: NativeTab) => { tab = next; },
     setSelectedBookId: () => {},
     setShowChapterJumpTop: () => {},
     shelfLayout: "split",

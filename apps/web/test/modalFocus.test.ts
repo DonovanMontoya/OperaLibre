@@ -5,13 +5,15 @@ import { containModalFocus } from '../src/modalFocus.ts';
 // A minimal DOM boundary lets the production controller's keyboard and nesting
 // state machine run in the Node suite. Browser geometry is covered separately.
 function fixture() {
-  const listeners = new Map<string, Set<(event: any) => void>>();
+  // What the controller reads from the focusin and keydown events it is sent.
+  type EventStub = { target?: ElementStub; key?: string; shiftKey?: boolean; preventDefault?(): void; stopImmediatePropagation?(): void };
+  const listeners = new Map<string, Set<(event: EventStub) => void>>();
   const doc = {
     activeElement: null as ElementStub | null,
-    addEventListener(name: string, fn: (event: any) => void) {
+    addEventListener(name: string, fn: (event: EventStub) => void) {
       const entries = listeners.get(name) ?? new Set(); entries.add(fn); listeners.set(name, entries);
     },
-    removeEventListener(name: string, fn: (event: any) => void) { listeners.get(name)?.delete(fn); }
+    removeEventListener(name: string, fn: (event: EventStub) => void) { listeners.get(name)?.delete(fn); }
   };
   class ElementStub {
     children: ElementStub[] = [];

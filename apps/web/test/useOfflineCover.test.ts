@@ -63,7 +63,7 @@ test("native covers wait for disk and reuse the current image across progress up
   assert.equal(f.requests.length, 1);
   f.requests[0].result.resolve("file://saved-cover.png");
   await settle();
-  assert.equal(f.render(book, "one").local.current, "file://saved-cover.png");
+  assert.equal(f.render(book, "one").local?.current, "file://saved-cover.png");
   assert.equal(f.render({ ...book, progress: {
     status: "inProgress", bookPositionSeconds: 180, durationSeconds: 240,
     remainingSeconds: 60, percentComplete: 75, updatedAt: "2026-11-14T13:00:00Z"
@@ -79,11 +79,11 @@ test("a cache miss allows the remote cover before the legacy fallback finishes",
   f.requests[0].result.resolve(null);
   await settle();
   assert.equal(f.render(book, "one").pending, false);
-  assert.equal(f.render(book, "one").local.current, null);
+  assert.equal(f.render(book, "one").local?.current, null);
   assert.equal(f.requests[1].legacy, true);
   f.requests[1].result.resolve("file://older.png");
   await settle();
-  assert.equal(f.render(book, "one").local.fallback, "file://older.png");
+  assert.equal(f.render(book, "one").local?.fallback, "file://older.png");
   f.unmount();
 });
 
@@ -98,7 +98,7 @@ test("a replacement never exposes the previous lookup's result", async () => {
   assert.deepEqual(f.released, ["file://stale.png"]);
   f.requests[1].result.resolve("file://replacement.png");
   await settle();
-  assert.equal(f.render(replacement, "two").local.current, "file://replacement.png");
+  assert.equal(f.render(replacement, "two").local?.current, "file://replacement.png");
   f.unmount();
 });
 
@@ -111,7 +111,7 @@ test("a cover handed a book whose art was already found shows it without waiting
   f.render(book, "one");
   f.requests[1].result.resolve("file://one.png");
   await settle();
-  assert.equal(f.render(other, "two").local.current, "file://two.png");
+  assert.equal(f.render(other, "two").local?.current, "file://two.png");
   f.unmount();
 });
 

@@ -7,20 +7,21 @@ import * as carLibrary from "../src/carLibrary.ts";
 import type { Book } from "../src/types.ts";
 
 test("paused artwork replacement and removal publish new CarPlay snapshots without per-second progress writes", async () => {
-  const slots: any[] = [];
+  const slots: unknown[] = [];
+  const effectSlots = new Map<number, { deps: unknown[]; cleanup: (() => void) | void }>();
   const effects: Array<() => void> = [];
   let index = 0;
-  const useState = (initial: any) => {
+  const useState = (initial: unknown) => {
     const slot = index++;
     if (!(slot in slots)) slots[slot] = initial;
     return [slots[slot], () => {}];
   };
-  const useMemo = (compute: () => any) => { index++; return compute(); };
+  const useMemo = (compute: () => unknown) => { index++; return compute(); };
   const useEffect = (effect: () => (() => void) | void, deps: unknown[]) => {
     const slot = index++;
-    const previous = slots[slot];
+    const previous = effectSlots.get(slot);
     if (!previous || deps.some((dep, i) => dep !== previous.deps[i])) {
-      effects.push(() => { previous?.cleanup?.(); slots[slot] = {deps, cleanup:effect()}; });
+      effects.push(() => { previous?.cleanup?.(); effectSlots.set(slot, {deps, cleanup:effect()}); });
     }
   };
   const timers = new Map<number, () => void>();

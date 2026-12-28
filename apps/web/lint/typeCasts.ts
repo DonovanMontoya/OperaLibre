@@ -1,4 +1,4 @@
-// Ratchet on casts that skip type checking, run by `npm run lint`.
+// Ratchet on casts and `any` types that skip type checking, run by `npm run lint`.
 //
 // A double cast through unknown (`x as unknown as T`, or `<T><unknown>x`)
 // tells the compiler to stop checking, so a wrong shape reaches playback or
@@ -12,7 +12,8 @@
 // shrinks. `typescript/no-explicit-any` in .oxlintrc.json covers `any` in src.
 //
 // Tests under test/ are not linted by oxlint yet, so this covers them itself.
-// A cast to any in a test fails outright. Casts through unknown are counted
+// A cast to any in a test fails outright, and so does `any` written anywhere else
+// in a type (`: any`, `any[]`, `Record<string, any>`). Casts through unknown are counted
 // per file against a cap. A count above the cap fails, and so does a count
 // below it: lower the cap in the same change, so it can only go down.
 
@@ -28,7 +29,7 @@ export type AllowEntry = { file: string; line: string; reason: string };
 export type Caps = Record<string, number>;
 export type Allowlist = { entries: AllowEntry[]; testUnknownCasts: Caps; testAnyCasts?: Caps };
 export type Source = { file: string; text: string };
-export type FindingKind = "not-allowlisted" | "stale" | "missing-reason" | "over-cap" | "under-cap" | "test-any" | "config" | "parse";
+export type FindingKind = "not-allowlisted" | "stale" | "missing-reason" | "over-cap" | "under-cap" | "test-any" | "test-any-type" | "config" | "parse";
 export type Finding = { kind: FindingKind; file: string; line: number; text?: string; message: string };
 export type Cast = { file: string; line: number; text: string };
 
@@ -39,9 +40,13 @@ export const TEST_ANY_FIX = "Give the value its real type instead: a typed fake 
   + "`Partial<T>` or a full fixture for data, a `declare global` augmentation for a global the test registers, "
   + "or stubGlobal from test/globalStub.ts to stand in for `document` or `window`";
 
+export const TEST_ANY_TYPE_FIX = "Name the real type instead: the src type, a `Pick` or `Partial` of it, or an interface for the parts the test reads; "
+  + "`Fixture<T>` or `ProgressHookOptions` from test/hookHarness.ts for what a hook is handed; "
+  + "or `unknown` for a value the test only passes along";
+
 const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
 
-type Parsed = { unknown: Cast[]; any: Cast[]; error?: string };
+type Parsed = { unknown: Cast[]; any: Cast[]; anyTypes: Cast[]; error?: string };
 type Assertion = ESTree.TSAsExpression | ESTree.TSTypeAssertion;
 const parsed = new WeakMap<Source, Parsed>();
 
@@ -51,7 +56,8 @@ const parsed = new WeakMap<Source, Parsed>();
  * assertion whose operand, parentheses aside, is an assertion to `unknown`:
  * `x as unknown as T`, `(x as unknown) as T`, `<T><unknown>x`. Each cast is
  * reported on the line of its `unknown` (or of the outer `<` in the angle
- * form), and a cast to any on the line of its `any` (or of its `<`).
+ * form), and a cast to any on the line of its `any` (or of its `<`). Every other
+ * `any` in a type is an any type, reported on its own line; `x as any[]` is one too.
  */
 function parse(source: Source): Parsed {
   const cached = parsed.get(source);
@@ -63,16 +69,23 @@ function parse(source: Source): Parsed {
     return { file, line, text: normalize(lines[line - 1]) };
   };
   const { program, errors } = parseSync(file, text);
-  const result: Parsed = { unknown: [], any: [], error: errors[0]?.message };
+  const result: Parsed = { unknown: [], any: [], anyTypes: [], error: errors[0]?.message };
+  const castTargets = new Set<number>();
+  const anyStarts: number[] = [];
   const visit = (node: Assertion) => {
-    if (node.typeAnnotation.type === "TSAnyKeyword") result.any.push(at(node.type === "TSAsExpression" ? node.typeAnnotation.start : node.start));
+    if (node.typeAnnotation.type === "TSAnyKeyword") {
+      castTargets.add(node.typeAnnotation.start);
+      result.any.push(at(node.type === "TSAsExpression" ? node.typeAnnotation.start : node.start));
+    }
     let inner: ESTree.Expression = node.expression;
     while (inner.type === "ParenthesizedExpression") inner = inner.expression;
     if ((inner.type === "TSAsExpression" || inner.type === "TSTypeAssertion") && inner.typeAnnotation.type === "TSUnknownKeyword") {
       result.unknown.push(at(node.type === "TSAsExpression" ? inner.typeAnnotation.start : node.start));
     }
   };
-  new Visitor({ TSAsExpression: visit, TSTypeAssertion: visit }).visit(program);
+  new Visitor({ TSAsExpression: visit, TSTypeAssertion: visit,
+    TSAnyKeyword: (node) => { anyStarts.push(node.start); } }).visit(program);
+  result.anyTypes = anyStarts.filter((start) => !castTargets.has(start)).sort((a, b) => a - b).map(at);
   result.unknown.sort((a, b) => a.line - b.line);
   result.any.sort((a, b) => a.line - b.line);
   parsed.set(source, result);
@@ -81,6 +94,7 @@ function parse(source: Source): Parsed {
 
 export const unknownCasts = (source: Source) => parse(source).unknown;
 export const anyCasts = (source: Source) => parse(source).any;
+export const anyTypes = (source: Source) => parse(source).anyTypes;
 
 /** A file that does not parse cannot be checked, so it fails rather than passing with no casts found. */
 export const checkParses = (sources: Source[]): Finding[] => sources.flatMap((source) => {
@@ -147,6 +161,12 @@ export function checkTestAny(sources: Source[], caps: Caps | undefined): Finding
   return findings;
 }
 
+/** No `any` in a test's types either, so a wrong fixture is a type error instead of a passing test. */
+export const checkTestAnyTypes = (sources: Source[]): Finding[] => sources.flatMap(anyTypes).map((found) => ({
+  kind: "test-any-type" as const, file: found.file, line: found.line, text: found.text,
+  message: `"${found.text}" uses the type any, which tests may not do. ${TEST_ANY_TYPE_FIX}.`,
+}));
+
 /** The any rule's severity, so the ratchet cannot be stepped around in config. */
 export function checkConfig(config: string): Finding[] {
   const parsed = JSON.parse(config) as { plugins?: string[]; rules?: Record<string, unknown>; overrides?: { files?: unknown; rules?: Record<string, unknown> }[] };
@@ -170,6 +190,7 @@ export function check(app: Source[], tests: Source[], allowlist: Allowlist, conf
     ...checkAppCasts(app, allowlist.entries ?? []),
     ...checkTestCaps(tests, allowlist.testUnknownCasts ?? {}, unknownCasts, "Casts through unknown", "testUnknownCasts"),
     ...checkTestAny(tests, allowlist.testAnyCasts),
+    ...checkTestAnyTypes(tests),
   ];
 }
 
@@ -224,7 +245,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.error(`${where}  ${finding.kind}  ${finding.message}`);
   }
   if (findings.length) {
-    console.error(`\n${findings.length} type cast ${findings.length === 1 ? "problem" : "problems"}. See the top of lint/typeCasts.ts for the rules.`);
+    console.error(`\n${findings.length} type ${findings.length === 1 ? "problem" : "problems"}. See the top of lint/typeCasts.ts for the rules.`);
     process.exit(1);
   }
 }
