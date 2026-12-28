@@ -306,5 +306,27 @@ struct BackgroundDownloadManagerTests {
         precondition(tidyStatus(earlier) == "completed")
         precondition(earlierDefaults.jobWrites == writes + 1, "unchanged status rewrote the job store")
         print("PASS repeated status reads skip an unchanged job store")
+
+        // Known-length callbacks keep reserving the same size. A sibling
+        // appearing on disk can still increase the budget or exceed the limit.
+        let (reservations, reservationDefaults) = makeManager()
+        let part = info(root.appendingPathComponent("part"))
+        let sibling = root.appendingPathComponent("sibling")
+        reservations.mutateJobs { jobs in
+            jobs["book"] = StoredBackgroundJob(title: "fixture", state: "running", total: 2, requiredTotal: 2,
+                completed: 0, completedRequired: 0, handledTaskIds: [], errors: [], files: [part, info(sibling)])
+        }
+        let initialWrites = reservationDefaults.jobWrites
+        precondition(reservations.reserveLibroBytes(part, bytes: 7))
+        precondition(reservationDefaults.jobWrites == initialWrites + 1)
+        precondition(reservations.reserveLibroBytes(part, bytes: 7))
+        precondition(reservationDefaults.jobWrites == initialWrites + 1, "unchanged Libro reservation rewrote the job store")
+        try Data(repeating: 1, count: 4).write(to: sibling)
+        precondition(reservations.reserveLibroBytes(part, bytes: 7))
+        precondition(reservationDefaults.jobWrites == initialWrites + 2)
+        try Data(repeating: 1, count: 6).write(to: sibling)
+        precondition(!reservations.reserveLibroBytes(part, bytes: 7))
+        precondition(reservationDefaults.jobWrites == initialWrites + 3)
+        print("PASS repeated Libro reservations still account for other parts on disk")
     }
 }

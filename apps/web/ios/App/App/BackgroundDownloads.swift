@@ -540,12 +540,20 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     }
 
     func reserveLibroBytes(_ info: StoredBackgroundTask, bytes: Int64) -> Bool {
-        mutateJobs { jobs in
+        withJobs { jobs, writeBack in
             guard var job = jobs[info.jobId], job.attemptId == info.attemptId,
                   job.files?.contains(where: { $0.destination == info.destination && $0.source == info.source }) == true,
                   job.state == "running" || job.state == "queued" else { return false }
             var budget = job.byteBudget ?? BackgroundBookByteBudget()
-            let accepted = budget.reserve(destination: info.destination, bytes: bytes, retained: retainedLibroBytes(job.files ?? []), limit: byteLimit)
+            let retained = retainedLibroBytes(job.files ?? [])
+            let accepted = budget.reserve(destination: info.destination, bytes: bytes, retained: retained, limit: byteLimit)
+            // Known-length callbacks often leave every reservation unchanged.
+            // An unvalidated destination may have been dropped and reinserted
+            // with a different spelling that compares equal in Swift.
+            if accepted, retained[info.destination] != nil, job.byteBudget == budget {
+                writeBack = false
+                return true
+            }
             job.byteBudget = budget
             if !accepted { job.byteBudgetExceeded = true; job.state = "failed"; job.errors = ["The book exceeds the 25 GiB download limit."] }
             jobs[info.jobId] = job
