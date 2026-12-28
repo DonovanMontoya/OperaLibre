@@ -60,7 +60,9 @@ else:
         if ALIKE or k == "hear stereo44.wav" and not same:
             # ffmpeg made 16 kHz of that one, and rounds in its own way on each processor.
             alike = difflib.SequenceMatcher(None, [w[0] for w in x], [w[0] for w in y] if isinstance(y, list) else []).ratio(); right += alike * len(x); every += len(x); check(f"{k}: {alike:.0%} the same words", alike > .9 or len(x) < 3, y); continue
-        total += len(x); moved += sum(v != w for v, w in zip(x, y)) if same else len(x); worst = max(worst, off); check(f"{k}: the same {len(x)} words at the same times", same and off <= .081, (off, [(v, w) for v, w in zip(x, y) if v != w][:5]) if same else ([w[0] for w in x][:40], y if not isinstance(y, list) else [w[0] for w in y][:40]))
+        # A step of the recogniser is 0.08 s. The one ffmpeg made may be two off, for the same reason.
+        near = .161 if k == "hear stereo44.wav" else .081
+        total += len(x); moved += sum(v != w for v, w in zip(x, y)) if same else len(x); worst = max(worst, off); check(f"{k}: the same {len(x)} words at the same times", same and off <= near, (off, [(v, w) for v, w in zip(x, y) if v != w][:5]) if same else ([w[0] for w in x][:40], y if not isinstance(y, list) else [w[0] for w in y][:40]))
     if ALIKE: check(f"{right / every:.1%} of {every} words are the same", right / every > .97)
     else: print(f"     {moved} of {total} words differ at all, by {worst:.3f} s at most")
 
