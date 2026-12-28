@@ -15,6 +15,7 @@ import { getWrapped, mediaUrl } from "./api";
 import { containModalFocus } from "./modalFocus";
 import { pauseBookForOverlay, useImmersiveOverlay } from "./immersiveOverlay";
 import { ApiError } from "./apiError";
+import { displayCoverPath, thumbCoverPath } from "./bookCover";
 import { makeCoverPicture } from "./coverPicture";
 import { getDemoBooks, isDemoMode } from "./demo";
 import { countLabel, errorMessage } from "./formatting";
@@ -111,7 +112,9 @@ function Cover({ url, title, className = "" }: { url?: string; title: string; cl
       </span>
     );
   }
-  return <img className={`wrapped-cover ${className}`} src={url.startsWith("data:") ? url : mediaUrl(url)} alt="" onError={() => setFailed(true)} />;
+  // Only the small rows and tiles pass a class; the bare cover is the hero.
+  const source = className ? thumbCoverPath(url) : displayCoverPath(url);
+  return <img className={`wrapped-cover ${className}`} src={url.startsWith("data:") ? url : mediaUrl(source)} alt="" onError={() => setFailed(true)} />;
 }
 
 function Line({ children, delay = 0, className = "" }: { children: ReactNode; delay?: number; className?: string }) {

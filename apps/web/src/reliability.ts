@@ -345,6 +345,17 @@ function withoutAnsweredSeek(local: Progress, attempted: Progress): Progress {
     ? { ...local, unansweredSeek: undefined } : local;
 }
 
+/** A recording can fork after seeing another branch, even in the same tab. */
+export function recordingIncludesBranch(
+  recording: NonNullable<Progress["recording"]>, prior: NonNullable<Progress["recording"]>
+): boolean {
+  return !!prior.branchId && recording.id === prior.id && (
+    recording.branchId === prior.branchId
+    || (!!prior.editId && recording.parentEditId === prior.editId)
+    || (recording.priorBranches?.[prior.branchId] ?? 0) >= prior.sequence
+  );
+}
+
 /**
  * A successful earlier save advances the baseline of edits queued behind it,
  * not their position. The server's explicit `accepted` flag is the signal: it
@@ -359,12 +370,8 @@ export function rebasePendingProgress(current: Progress, attempted: Progress, sa
   const previousRecording = ownedProgressRecording(local);
   const receipt = saved.recording;
   if (previousRecording?.branchId && receipt?.branchId) {
-    const descendsFromReceipt = previousRecording.id === receipt.id && (
-      previousRecording.branchId === receipt.branchId
-      || previousRecording.parentEditId === receipt.editId
-      || (previousRecording.priorBranches?.[receipt.branchId] ?? 0) >= receipt.sequence
-    );
-    if (!descendsFromReceipt && (receipt.deliberate || local.localWriterId !== attempted.localWriterId)) return local;
+    if (!recordingIncludesBranch(previousRecording, receipt)
+      && (receipt.deliberate || local.localWriterId !== attempted.localWriterId)) return local;
   }
   // Recovery can read an older journal when cache reads or journal writes
   // fail. An actual accepted receipt orders its newer edit after that save.
@@ -578,6 +585,13 @@ export function resolveBookPosition(
   return { trackId: tracks[0].id, positionSeconds: 0 };
 }
 
+// A partial sum can falsely finish a book mid-playback.
+function knownTrackDuration(tracks: Array<{ durationSeconds: number | null }>) {
+  const allKnown = tracks.length > 0
+    && tracks.every((track) => track.durationSeconds !== null && track.durationSeconds > 0);
+  return allKnown ? tracks.reduce((total, track) => total + track.durationSeconds!, 0) : null;
+}
+
 export function summarizeBookProgress(
   book: {
     durationSeconds: number | null;
@@ -586,18 +600,9 @@ export function summarizeBookProgress(
   progress: Progress | null
 ): BookProgress | null {
   if (!progress) return null;
-  const allTrackDurationsKnown = book.tracks.length > 0
-    && book.tracks.every(
-      (track) => track.durationSeconds !== null && track.durationSeconds > 0
-    );
-  const trackDuration = allTrackDurationsKnown
-    ? book.tracks.reduce((total, track) => total + track.durationSeconds!, 0)
-    : null;
-  // A partial sum is not a book duration. If even one track is unknown,
-  // clamping to the known tracks can falsely finish a book mid-playback.
   const duration = book.durationSeconds !== null && book.durationSeconds > 0
     ? book.durationSeconds
-    : trackDuration;
+    : knownTrackDuration(book.tracks);
   const position = duration !== null
     ? Math.min(duration, Math.max(0, progress.bookPositionSeconds))
     : Math.max(0, progress.bookPositionSeconds);

@@ -386,9 +386,14 @@ pub(crate) async fn profile_wrapped(
             });
     }
 
-    let signals = wrapped_signals(&state, &auth).await?;
     let available_years = history_years(&days, &sessions, &completions);
     let year = pick_year(requested, current_year, &available_years);
+    let signals = if could_rank_books(books.len(), &sessions, year) {
+        let check_sequels = could_score_sequel(&books, &completions, year);
+        wrapped_signals(&state, &auth, check_sequels).await?
+    } else {
+        WrappedSignals::default()
+    };
     Ok(Json(build_wrapped(WrappedInput {
         year,
         available_years,
@@ -401,15 +406,52 @@ pub(crate) async fn profile_wrapped(
     })))
 }
 
-/// This listener's ratings, clip counts and requests, and the library's
-/// series, for scoring pull.
-async fn wrapped_signals(state: &AppState, auth: &AuthUser) -> Result<WrappedSignals, ApiError> {
+/// Each work in the pull ranking needs metadata and a sitting this year.
+/// Either count can rule out a ranking before we load the scoring signals.
+fn could_rank_books(book_count: usize, sessions: &[ReadingSession], year: i32) -> bool {
+    book_count >= MIN_PULL_BOOKS
+        && sessions
+            .iter()
+            .filter(|row| in_year(&row.started_on, year) && row.listened_seconds > 0.0)
+            .take(MIN_PULL_BOOKS)
+            .count()
+            == MIN_PULL_BOOKS
+}
+
+/// Only the finish must fall in the selected year. A sequel request or
+/// sitting can follow in January. Check every edition, including snapshots,
+/// since the edition representing a work can differ from the one finished.
+fn could_score_sequel(
+    books: &HashMap<String, WrappedBookMeta>,
+    completions: &[CompletionEvent],
+    year: i32,
+) -> bool {
+    completions
+        .iter()
+        .rev()
+        .any(|row| in_year(&row.finished_on, year))
+        && books
+            .values()
+            .any(|book| book.series.is_some() && book.series_position.is_some())
+}
+
+/// Ratings and clip counts for scoring pull, plus requests and series
+/// when a sequel could count.
+async fn wrapped_signals(
+    state: &AppState,
+    auth: &AuthUser,
+    check_sequels: bool,
+) -> Result<WrappedSignals, ApiError> {
     let user_id = auth.id.clone();
     let (ratings, requests, clips) = state
         .database
         .read(move |connection| {
             let ratings = read_ratings(connection, Some(&user_id))?;
-            let requests = read_events(connection, Some((&user_id, "bookRequested")))?;
+            let requests = if check_sequels {
+                read_events(connection, Some((&user_id, "bookRequested")))?
+            } else {
+                Vec::new()
+            };
             let mut statement = connection.prepare(
                 "SELECT book_id, COUNT(*) FROM clips WHERE user_id = ?1 GROUP BY book_id",
             )?;
@@ -422,7 +464,7 @@ async fn wrapped_signals(state: &AppState, auth: &AuthUser) -> Result<WrappedSig
             Ok((ratings, requests, clips))
         })
         .await?;
-    let series = {
+    let series = if check_sequels {
         let library = state.library.read().await;
         library
             .books
@@ -437,6 +479,8 @@ async fn wrapped_signals(state: &AppState, auth: &AuthUser) -> Result<WrappedSig
                 })
             })
             .collect()
+    } else {
+        Vec::new()
     };
     Ok(WrappedSignals {
         ratings: ratings
@@ -1956,6 +2000,39 @@ mod tests {
         assert_eq!(fastest.book_id, "long");
         assert_eq!(fastest.days, 10);
         assert_eq!(fastest.duration_seconds, 40.0 * 3600.0);
+    }
+
+    #[test]
+    fn pull_needs_enough_books_and_positive_sittings_in_the_selected_year() {
+        let mut sessions = vec![
+            session("1", "a", MARCH_2_MS, 60.0, None),
+            session("2", "b", MARCH_2_MS, 60.0, None),
+            session("3", "c", MARCH_2_MS, 0.0, None),
+            session("4", "c", MARCH_2_MS - 365 * 24 * HOUR_MS, 60.0, None),
+        ];
+        assert!(!could_rank_books(3, &sessions, 2026));
+        sessions.push(session("5", "c", MARCH_2_MS, 60.0, None));
+        assert!(!could_rank_books(2, &sessions, 2026));
+        assert!(could_rank_books(3, &sessions, 2026));
+    }
+
+    #[test]
+    fn a_sequel_needs_a_local_finish_and_an_edition_with_both_series_fields() {
+        // Midnight UTC on January 1 was still December 31 for this listener.
+        let mut finish = completion("1", "a", "2025-12-31", 1_767_225_600_000, "Alpha");
+        finish.tz_offset_minutes = -60;
+        finish.source = CompletionSource::Marked;
+        let completions = [finish];
+        let mut books = library();
+        books.get_mut("a").unwrap().series = Some("Saga".into());
+        books.get_mut("a2").unwrap().series_position = Some("1".into());
+        assert!(!could_score_sequel(&books, &completions, 2025));
+
+        // The other edition can represent the work in the ranking.
+        books.get_mut("a2").unwrap().series = Some("Saga".into());
+        assert!(!could_score_sequel(&books, &[], 2025));
+        assert!(!could_score_sequel(&books, &completions, 2026));
+        assert!(could_score_sequel(&books, &completions, 2025));
     }
 
     #[test]
