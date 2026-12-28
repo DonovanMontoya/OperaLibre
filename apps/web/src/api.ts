@@ -1845,7 +1845,7 @@ async function saveOperaLibreProgress(bookId: string, progress: ProgressWrite, o
   // intentionalRegression marks a deliberate restart or rewind, allowing
   // near-zero writes that would otherwise erase substantial progress.
   const { updatedAt, trackId, positionSeconds, bookPositionSeconds, durationSeconds, baseUpdatedAt, recording } = progress;
-  return request<Progress>(`/api/books/${encodeURIComponent(bookId)}/progress`, {
+  return request<Progress>(`/api/books/${encodeURIComponent(bookId)}/progress${options?.resend ? "/resend" : ""}`, {
     method: "PUT",
     keepalive: !!options?.keepalive && apiIsSameOrigin(),
     signal: options?.signal,
