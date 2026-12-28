@@ -46,6 +46,7 @@ Native app builds use rustup to compile the gift archive validator for each targ
 | Documentation site | `docs/` |
 | Shared Rust crates (M4B chapter reader, gift archive validator, PDF inspector) | `crates/` |
 | Follow-along sync add-on | `addons/readalong-sync` |
+| Follow-along sync add-on in Blood (tested in CI, not released) | `addons/readalong-sync-blood` |
 | Book gift broker (Cloudflare Worker) | `share-broker/` |
 | Website (operalibre.com) | `com-operalibre-site/` |
 
@@ -92,12 +93,15 @@ Listening position is the data users care about most. If you touch playback,
 progress, or sync, make sure that opening and closing a book never resets
 another device's position or saves 0:00, and test what happens when the network
 or server fails mid-session. [Lifecycle testing](docs/lifecycle-testing.md)
-covers the automated browser checks for this.
+covers the automated browser checks for this. After changing how progress is
+saved or restored, also run `npm run test:tear -w @operalibre/web`. It needs Bun
+and does not run in CI.
 
 ## Checks
 
-CI runs the jobs in [`.github/workflows/ci.yml`](.github/workflows/ci.yml). Run
-the ones for the parts you changed before opening a PR:
+CI runs the jobs in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) that
+your change affects, and all of them once a week. Run the ones for the parts you
+changed before opening a PR:
 
 ```bash
 # Server (repeat with apps/launcher/Cargo.toml for launcher changes)
@@ -107,6 +111,7 @@ cargo test --locked --manifest-path apps/server/Cargo.toml
 
 # Web
 npm run lint -w @operalibre/web
+npm run typecheck -w @operalibre/web
 npm test -w @operalibre/web
 npm run build -w @operalibre/web
 

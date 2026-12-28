@@ -19,8 +19,6 @@ tolerance is 0.75 seconds for synthetic speech; this is not a claim about natura
 audiobook word accuracy. A clean scope or eligible shared passage must reach 97%;
 unmatched material must not receive a forced highlight.
 
-The weekly schedule starts once this workflow reaches the default branch.
-
 ## Run locally
 
 ```sh
