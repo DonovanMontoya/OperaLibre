@@ -535,7 +535,7 @@ async fn recovered_sync_starts_work_once_under_its_original_id() {
     );
 }
 
-fn cover_fixture(color: [u8; 3]) -> Vec<u8> {
+pub(super) fn cover_fixture(color: [u8; 3]) -> Vec<u8> {
     let mut bytes = io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(30, 40, image::Rgb(color)))
         .write_to(&mut bytes, image::ImageFormat::Png)
@@ -551,7 +551,13 @@ fn cover_multipart(name: &str, bytes: &[u8]) -> Vec<u8> {
 }
 
 impl TestServer {
-    async fn upload_cover(&self, id: &str, token: &str, name: &str, bytes: &[u8]) -> TestResponse {
+    pub(super) async fn upload_cover(
+        &self,
+        id: &str,
+        token: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> TestResponse {
         self.send(
             Request::builder()
                 .method("POST")
