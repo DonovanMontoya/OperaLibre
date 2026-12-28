@@ -59,7 +59,7 @@ A signature covers the bytes `operalibre-signed-v1\n<type>\n<payload>`, where th
 | --- | --- | --- |
 | `server` | `linux-x64`, `linux-arm64`, `macos-x64`, `macos-arm64`, `windows-x64` | The combined package. It carries `operalibre-updater` and `UPDATE.json`, so it is also the update. A server-only installation applies everything except `web/`. |
 | `frontend` | `any` | The standalone web app. |
-| `readalong-sync` | the five above | The optional sync add-on, from its own `readalong-sync-v<version>` release. `protocol` is its ADDON.json `protocolVersion`. |
+| `readalong-sync` | the five above | The optional sync add-on, from its own `readalong-sync-v<version>` release. Stable manifests list the Node add-on (`addons/readalong-sync`, 1.x), nightly manifests the Blood one (`addons/readalong-sync-blood`, 2.x). `protocol` is its ADDON.json `protocolVersion`. |
 
 `root` is the single folder the archive extracts to. `format` is `zip` or `tar.gz`.
 

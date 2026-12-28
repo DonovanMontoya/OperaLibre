@@ -37,7 +37,7 @@ BOOKPLAYER_INPUTS = {
 # the security audits and CodeQL.
 STANDALONE_WORKFLOWS = {
     f'.github/workflows/{name}.yml' for name in (
-        'blood-readalong', 'docs', 'nightly', 'performance', 'retry-lost-runners',
+        'docs', 'nightly', 'performance', 'retry-lost-runners',
         'security', 'website',
     )
 }
