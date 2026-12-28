@@ -2,7 +2,7 @@
 //!
 //! Parsing reads a long book's whole packet table, several megabytes, to learn
 //! what the previous scan already knew. A file is only taken as unchanged when
-//! its inode, size and nanosecond modification and change times all match;
+//! its device, inode, size and nanosecond modification and change times all match;
 //! any doubt means parsing it again. This is derived data, kept apart from the
 //! identities: a missing, damaged or foreign file costs one full read.
 
@@ -29,6 +29,7 @@ type Timestamp = (i64, i64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct FileStamp {
+    device: u64,
     inode: u64,
     size: u64,
     modified: Timestamp,
@@ -41,6 +42,7 @@ impl FileStamp {
     fn of(metadata: &std::fs::Metadata) -> Option<Self> {
         use std::os::unix::fs::MetadataExt;
         Some(Self {
+            device: metadata.dev(),
             inode: metadata.ino(),
             size: metadata.len(),
             modified: (metadata.mtime(), metadata.mtime_nsec()),
@@ -57,23 +59,45 @@ impl FileStamp {
 
 /// Whether the file's filesystem keeps change times, if that is known.
 #[cfg(target_os = "linux")]
-fn keeps_change_times(file: &std::fs::File) -> Option<bool> {
+pub(super) fn keeps_change_times(file: &std::fs::File) -> Option<bool> {
     use std::os::fd::AsRawFd;
     let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
     if unsafe { libc::fstatfs(file.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
         return None;
     }
     match unsafe { stat.assume_init() }.f_type as u64 & 0xffff_ffff {
-        // ext, XFS, Btrfs, ZFS, F2FS, bcachefs, tmpfs, overlayfs, NFS
+        // ext, XFS, Btrfs, ZFS, F2FS, bcachefs, tmpfs, overlayfs
         0xef53 | 0x5846_5342 | 0x9123_683e | 0x2fc1_2fc1 | 0xf2f5_2010 | 0xca45_1a4e
-        | 0x0102_1994 | 0x794c_7630 | 0x6969 => Some(true),
-        // FAT, which reports the creation time on some kernels
-        0x4d44 => Some(false),
+        | 0x0102_1994 | 0x794c_7630 => Some(true),
+        // FAT and exFAT may synthesize change time. NFS and SMB can cache it.
+        0x4d44 | 0x2011_bab0 | 0x6969 | 0xff53_4d42 | 0xfe53_4d42 => Some(false),
         _ => None,
     }
 }
-#[cfg(not(target_os = "linux"))]
-fn keeps_change_times(_: &std::fs::File) -> Option<bool> {
+
+#[cfg(target_os = "macos")]
+pub(super) fn keeps_change_times(file: &std::fs::File) -> Option<bool> {
+    use std::os::fd::AsRawFd;
+    let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    if unsafe { libc::fstatfs(file.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    let stat = unsafe { stat.assume_init() };
+    let kind: Vec<u8> = stat
+        .f_fstypename
+        .into_iter()
+        .take_while(|&byte| byte != 0)
+        .map(|byte| byte as u8)
+        .collect();
+    match kind.as_slice() {
+        b"apfs" | b"hfs" => Some(true),
+        b"msdos" | b"exfat" | b"nfs" | b"smbfs" => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(super) fn keeps_change_times(_: &std::fs::File) -> Option<bool> {
     None
 }
 
@@ -148,7 +172,10 @@ impl ParsedTracks {
         scanned: ScannedFile<'_>,
         covers: &mut NormalizedCovers,
     ) -> TrackMetadata {
-        let stamp = FileStamp::of(scanned.metadata);
+        let stamp = FileStamp::of(scanned.metadata).filter(|stamp| {
+            stamp.modified.max(stamp.changed) < self.settled_before
+                && change_time_counts(keeps_change_times(&scanned.file), stamp)
+        });
         if scanned.fingerprint_known
             && !self.read_every_file
             && let Some(stamp) = stamp
@@ -158,13 +185,11 @@ impl ParsedTracks {
             return metadata;
         }
         self.parsed += 1;
-        let after = scanned.file.try_clone();
+        let after = stamp.and_then(|_| scanned.file.try_clone().ok());
         let metadata = read_track_metadata_file(scanned.file, scanned.path, covers);
         if metadata.complete
             && let Some(stamp) = stamp
-            && stamp.modified.max(stamp.changed) < self.settled_before
-            && let Ok(after) = after
-            && change_time_counts(keeps_change_times(&after), &stamp)
+            && let Some(after) = after
             && after.metadata().ok().as_ref().and_then(FileStamp::of) == Some(stamp)
         {
             self.remember(scanned.alias, stamp, &metadata);
@@ -547,6 +572,7 @@ mod tests {
     #[test]
     fn change_times_only_count_where_the_filesystem_keeps_them() {
         let stamp = |modified, changed| FileStamp {
+            device: 1,
             inode: 1,
             size: 1,
             modified,
@@ -557,6 +583,23 @@ mod tests {
         assert!(!change_time_counts(Some(false), &apart));
         assert!(!change_time_counts(None, &same));
         assert!(change_time_counts(None, &apart));
+    }
+
+    #[tokio::test]
+    async fn a_prior_parse_is_not_reused_inside_the_current_settle_window() {
+        let mut library = Library::new();
+        let path = library.audio("book.wav");
+        write_audio(&path, "Book", None);
+        let changed = FileStamp::of(&std::fs::metadata(&path).unwrap())
+            .unwrap()
+            .changed;
+        library
+            .scan_as(false, Some((changed.0 + 60, changed.1)))
+            .await;
+        assert_eq!(library.scan().await.reused, 1);
+
+        let scan = library.scan_as(false, Some(changed)).await;
+        assert_eq!((scan.reused, scan.parsed), (0, 1));
     }
 
     #[tokio::test]
