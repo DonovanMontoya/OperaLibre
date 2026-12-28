@@ -126,26 +126,72 @@ test("listening on while saves fail does not speed the retry up or put it off", 
   assert.equal(f.delay(), 1000, "a new outage starts over");
 });
 
-test("Retry-After is the least the retry waits, however it is woken", async t => {
-  t.mock.timers.enable({ apis: ["Date"], now: 1_790_769_600_000 });
+const HOUR_MS = 3_600_000;
+const NOON = 1_790_769_600_000;
+
+for (const [name, seconds, wait] of [["a short", 120, 120_000], ["a long", 7200, 300_000],
+  ["a huge", 1e15, 300_000]] as const) {
+  test(`${name} Retry-After is waited out up to five minutes, however the retry is woken`, async t => {
+    t.mock.timers.enable({ apis: ["Date"], now: NOON });
+    const f = fixture();
+    f.start();
+    const busy = new ApiError("", 503, seconds);
+    f.failure.book = busy;
+    f.retry.keep(save("book"), "scope", busy);
+    assert.equal(f.delay(), wait + 1000);
+    t.mock.timers.tick(20_000);
+    f.online();
+    assert.equal(f.delay(), wait + 1000, "the timer already set stays");
+    f.retry.keep(save("book"), "scope", unreachable);
+    assert.equal(f.delay(), wait + 1000);
+    await f.tick();
+    assert.deepEqual(f.sent, ["book"]);
+  });
+}
+
+test("a failure without Retry-After does not inherit an earlier one", async () => {
   const f = fixture();
   f.start();
-  const busy = new ApiError("", 503, 120);
-  f.failure.book = busy;
-  f.retry.keep(save("book"), "scope", busy);
-  assert.equal(f.delay(), 121_000);
-  t.mock.timers.tick(20_000);
-  f.online();
-  assert.equal(f.delay(), 101_000);
-  // A save made meanwhile is told to wait longer than the timer already set.
-  f.retry.keep(save("book"), "scope", busy);
-  t.mock.timers.tick(101_000);
+  f.failure.book = unreachable;
+  f.retry.keep(save("book"), "scope", new ApiError("", 503, 120));
   await f.tick();
-  assert.deepEqual(f.sent, []);
-  assert.equal(f.delay(), 20_000);
-  t.mock.timers.tick(20_000);
-  await f.tick();
-  assert.deepEqual(f.sent, ["book"]);
+  assert.equal(f.delay(), 2000);
+});
+
+test("a save the server answers ends the wait it asked for", () => {
+  const f = fixture();
+  f.start();
+  f.retry.keep(save("book"), "scope", new ApiError("", 503, 120));
+  f.retry.answered();
+  assert.equal(f.delay(), 1000);
+});
+
+for (const [name, error, wait] of [["a plain failure", unreachable, 1000],
+  ["a Retry-After", new ApiError("", 503, 120), 121_000]] as const) {
+  test(`setting the device clock back does not lengthen the wait after ${name}`, async t => {
+    t.mock.timers.enable({ apis: ["Date"], now: NOON });
+    const f = fixture();
+    f.start();
+    f.failure.book = error;
+    f.retry.keep(save("book"), "scope", error);
+    t.mock.timers.setTime(NOON - 3 * HOUR_MS);
+    f.online();
+    assert.equal(f.delay(), wait);
+    await f.tick();
+    assert.deepEqual(f.sent, ["book"]);
+    assert.ok(f.delay()! <= wait + 1000);
+  });
+}
+
+test("a phone that slept through the wait asks within a second of waking", t => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOON });
+  const f = fixture();
+  f.start();
+  f.retry.keep(save("book"), "scope", new ApiError("", 503, 120));
+  // Its timers stood still, so all of the wait is still ahead of them.
+  t.mock.timers.setTime(NOON + 8 * HOUR_MS);
+  f.visibility("visible");
+  assert.equal(f.delay(), 1000);
 });
 
 test("a dead server costs one request per try however many books wait, and one bad book does not block the rest", async () => {

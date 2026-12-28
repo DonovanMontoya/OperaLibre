@@ -397,6 +397,7 @@ export function useProgressSync({
           // The app moved to another server or account meanwhile, and this
           // place is not theirs.
           if (scope !== foregroundProgressActionsRef.current.progressScope()) continue;
+          progressRetry?.answered();
           updatePlaybackBaseline(entry.progress, saved);
           acknowledgedPlaybackRef.current.set(entry.bookId, { isPaused: entry.isPaused, speed: entry.speed });
           entry.onServerResponse?.(saved);

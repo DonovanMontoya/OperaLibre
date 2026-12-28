@@ -3296,8 +3296,9 @@ function retryFixture() {
     return saved;
   };
   let timer: (() => void) | null = null;
+  let wait = 0;
   const retry = createProgressRetry({ addEventListener() {}, removeEventListener() {},
-    setTimeout(handler: TimerHandler) { timer = handler as () => void; return 1; }, clearTimeout() { timer = null; }
+    setTimeout(handler: TimerHandler, delay = 0) { timer = handler as () => void; wait = delay; return 1; }, clearTimeout() { timer = null; }
   }, { visibilityState: "visible", addEventListener() {}, removeEventListener() {} });
   Object.assign(f.options, { progressRetry: retry, playerOnScreen: () => true });
   f.options.nativeForegroundSyncGateRef.current.shouldDeferServerAdoption = () => false;
@@ -3326,6 +3327,7 @@ function retryFixture() {
       await sync.persistProgress();
     },
     waiting: () => timer !== null,
+    wait: () => wait,
     async recover() { failure = null; const run = timer; timer = null; run?.(); await settle(); },
     otherDevice(seconds: number) {
       server.set({ ...server.get(), positionSeconds: seconds, bookPositionSeconds: seconds,
@@ -3412,6 +3414,18 @@ test("listening on from a rewind the server took is sent again like any other pa
   await r.pauseAt(520);
   await r.recover();
   assert.equal(r.server.get().bookPositionSeconds, 520);
+});
+
+test("a save the server answers lets a waiting pause out before its Retry-After", async () => {
+  const r = retryFixture();
+  r.fail(new ApiError("", 503, 120));
+  await r.pauseAt(1100);
+  assert.ok(r.wait() > 120_000);
+  r.fail(null);
+  r.f.options.queuedProgressSaves.current.set("other", { bookId: "other", isPaused: true,
+    progress: { ...r.f.server, bookId: "other" }, intentionalSeekGeneration: 0, intentionalRegression: false });
+  await r.sync.flushProgressSaveQueue();
+  assert.ok(r.wait() <= 1_000);
 });
 
 test("a waiting pause is dropped for a newer one already queued behind another save", async () => {
