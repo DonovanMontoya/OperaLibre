@@ -1,3 +1,5 @@
+use super::companions_and_sync::build_test_sync_sidecar;
+use super::updates_and_covers::cover_fixture;
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -335,6 +337,133 @@ async fn library_listing_tag_moves_with_every_input_it_is_built_from() {
     assert_eq!(restricted.status, StatusCode::OK, "{}", restricted.text());
     let (status, _) = revalidate(&server, &reader, "/api/books", &reader_tag).await;
     assert_eq!(status, StatusCode::OK, "a tag survived an access change");
+}
+
+#[tokio::test]
+async fn rescans_move_the_listing_tag_only_when_they_find_a_change() {
+    let server = TestServer::start(2).await;
+    let owner = server.setup_owner().await;
+    let folder = server.library_root.join("Book 00");
+    let mut tag = server.get("/api/books", &owner).await.header(header::ETAG);
+
+    async fn rescan(server: &TestServer, owner: &str) {
+        let scanned = server
+            .send_json("POST", "/api/library/rescan", owner, serde_json::json!({}))
+            .await;
+        assert_eq!(scanned.status, StatusCode::OK, "{}", scanned.text());
+        // A new map is graded in the background just after the scan, which
+        // moves the tag once more.
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while server.state.library.read().await.books.iter().any(|book| {
+                book.sync_file
+                    .as_ref()
+                    .is_some_and(|file| !file.report_current)
+            }) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the map was never graded");
+    }
+    /// Scans after a change on disk or in the saved edits, then once more
+    /// with nothing new. Returns the tag of the changed listing.
+    async fn scan_change(server: &TestServer, owner: &str, tag: &str, what: &str) -> String {
+        let before = server.get("/api/books", owner).await.body;
+        rescan(server, owner).await;
+        let after = server.get("/api/books", owner).await.body;
+        assert!(before != after, "{what} is not in the listing");
+        let moved = assert_listing_moved(server, owner, "/api/books", tag, what).await;
+        rescan(server, owner).await;
+        let (status, _) = revalidate(server, owner, "/api/books", &moved).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED, "a second scan: {what}");
+        moved
+    }
+
+    rescan(&server, &owner).await;
+    let (status, same) = revalidate(&server, &owner, "/api/books", &tag).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED, "nothing had changed");
+    assert_eq!(same, tag);
+
+    let write = |name: &str, bytes: Vec<u8>| std::fs::write(folder.join(name), bytes).unwrap();
+    let epub = alignment::build_test_epub_with_text(&long_chapter_text(), "<p>End.</p>");
+    write("Book 00.epub", epub);
+    tag = scan_change(&server, &owner, &tag, "a new ebook").await;
+    write(
+        "Book 00.sync.json",
+        build_test_sync_sidecar(8, alignment::PRECISION_SENTENCE),
+    );
+    tag = scan_change(&server, &owner, &tag, "a new sync map").await;
+    write("Map.png", cover_fixture([200, 10, 10]));
+    tag = scan_change(&server, &owner, &tag, "a new picture").await;
+    std::fs::remove_file(folder.join("Book 00.sync.json")).unwrap();
+    tag = scan_change(&server, &owner, &tag, "a removed sync map").await;
+    write("02 Track.wav", silent_wav(3));
+    tag = scan_change(&server, &owner, &tag, "a longer track").await;
+    let added = server.library_root.join("Book 02");
+    std::fs::create_dir(&added).unwrap();
+    std::fs::write(added.join("01 Track.wav"), silent_wav(2)).unwrap();
+    tag = scan_change(&server, &owner, &tag, "a new book").await;
+
+    // A moved book keeps its ids, so the listing is the same while the paths
+    // behind it are not. Files beside it would get new ids from their path,
+    // and a book with the same audio as another could not be told apart.
+    let listed = server.get("/api/books", &owner).await;
+    let books = listed.json();
+    let moving = books
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|book| book["trackCount"] == 1)
+        .unwrap();
+    let stream = format!(
+        "/api/books/{}/tracks/{}/stream",
+        moving["id"].as_str().unwrap(),
+        moving["tracks"][0]["id"].as_str().unwrap()
+    );
+    let moved = server.library_root.join("Shelf/Book 02");
+    std::fs::create_dir(moved.parent().unwrap()).unwrap();
+    std::fs::rename(&added, &moved).unwrap();
+    rescan(&server, &owner).await;
+    let after = server.get("/api/books", &owner).await;
+    assert_eq!(after.text(), listed.text());
+    assert_eq!(after.header(header::ETAG), tag, "a moved book");
+    let played = server.get(&stream, &owner).await;
+    assert_eq!(played.status, StatusCode::OK, "{}", played.text());
+
+    std::fs::remove_dir_all(&moved).unwrap();
+    tag = scan_change(&server, &owner, &tag, "a removed book").await;
+
+    // Read here because the new audio above gave the book a new id.
+    let (book, _) = server.first_book_and_track(&owner).await;
+    // Saved edits replaced behind the catalogue, as a restore does.
+    server
+        .state
+        .metadata_overrides
+        .mutate(|overrides| {
+            let edit = overrides.books.entry(book.clone()).or_default();
+            edit.title = Some("Renamed".into());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    tag = scan_change(&server, &owner, &tag, "an edited title").await;
+    let cover = cover_fixture([10, 10, 200]);
+    let uploaded = server
+        .upload_cover(&book, &owner, "cover.png", &cover)
+        .await;
+    assert_eq!(uploaded.status, StatusCode::OK, "{}", uploaded.text());
+    tag = assert_listing_moved(&server, &owner, "/api/books", &tag, "a cover upload").await;
+    server
+        .state
+        .metadata_overrides
+        .mutate(|overrides| {
+            let edit = overrides.books.get_mut(&book).unwrap();
+            edit.cover_file_name = None;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    scan_change(&server, &owner, &tag, "a cover taken back").await;
 }
 
 #[tokio::test]
@@ -1303,7 +1432,7 @@ fn download_request(uri: &str, token: &str) -> Request<Body> {
 
 /// Start a download at `uri`, take its first chunk and nothing more. The
 /// download must then end on its own: the slot it holds is the only one by
-/// default, and its archive is as large as the book.
+/// default, and an archive built on disk is as large as the book.
 pub(super) async fn a_stalled_download_lets_go(server: &TestServer, uri: &str, token: &str) {
     use axum::body::HttpBody;
     let slots = server.state.download_task_slots.clone();
@@ -1416,6 +1545,174 @@ async fn a_slow_book_download_that_keeps_reading_is_not_cut_off() {
         server.state.download_task_slots.available_permits(),
         DEFAULT_MAX_CONCURRENT_BOOK_DOWNLOADS
     );
+}
+
+async fn start_download(server: &TestServer, book: &str, token: &str) -> Body {
+    let uri = format!("/api/books/{book}/download");
+    let request = download_request(&uri, token);
+    let response = server.router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    response.into_body()
+}
+
+/// A download needs no room for a second copy of the book, so one works on a
+/// server whose disk is full.
+#[tokio::test]
+async fn a_book_download_writes_nothing_and_needs_no_free_space() {
+    use axum::body::HttpBody;
+    let server = TestServer::start_with_download_reserve(0, u64::MAX / 2).await;
+    let token = server.setup_owner().await;
+    let book = large_book(&server, &token).await;
+    let mut body = start_download(&server, &book, &token).await;
+    std::future::poll_fn(|context| std::pin::Pin::new(&mut body).poll_frame(context))
+        .await
+        .expect("the download has begun")
+        .unwrap();
+    let staged = std::fs::read_dir(&server.state.download_temp_dir)
+        .unwrap()
+        .count();
+    assert_eq!(staged, 0, "the download was copied to disk first");
+    axum::body::to_bytes(body, usize::MAX).await.unwrap();
+}
+
+/// The checksum goes out ahead of the audio, so a track that changes in
+/// between must break the download off rather than complete a bad archive.
+#[tokio::test]
+async fn a_track_that_changes_during_a_download_ends_it_with_an_error() {
+    use axum::body::HttpBody;
+    use std::io::{Seek, Write};
+
+    /// Change one byte near the end, keeping the size and the modified time.
+    fn alter(path: &std::path::Path) {
+        let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        let metadata = file.metadata().unwrap();
+        file.seek(std::io::SeekFrom::Start(metadata.len() - 1))
+            .unwrap();
+        file.write_all(&[0x55]).unwrap();
+        file.set_modified(metadata.modified().unwrap()).unwrap();
+    }
+    fn resize(path: &std::path::Path, by: i64) {
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        let length = file.metadata().unwrap().len();
+        file.set_len(length.checked_add_signed(by).unwrap())
+            .unwrap();
+    }
+    fn replace(path: &std::path::Path) {
+        let next = path.with_extension("new");
+        let modified = std::fs::metadata(path).unwrap().modified().unwrap();
+        std::fs::copy(path, &next).unwrap();
+        alter(&next);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&next)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        replace_file_blocking(&next, path).unwrap();
+    }
+    type Change = fn(&std::path::Path);
+    let changes: [(&str, Change); 6] = [
+        ("01.wav", alter),
+        ("01.wav", |path| resize(path, 1)),
+        ("01.wav", |path| resize(path, -1)),
+        ("02.wav", |path| resize(path, 1)),
+        ("02.wav", |path| std::fs::remove_file(path).unwrap()),
+        ("02.wav", replace),
+    ];
+    for (index, (track, change)) in changes.into_iter().enumerate() {
+        let server = TestServer::start(0).await;
+        let token = server.setup_owner().await;
+        let book = large_book(&server, &token).await;
+        let mut body = start_download(&server, &book, &token).await;
+        std::future::poll_fn(|context| std::pin::Pin::new(&mut body).poll_frame(context))
+            .await
+            .expect("the download has begun")
+            .unwrap();
+        change(&server.library_root.join("Long book").join(track));
+        assert!(
+            axum::body::to_bytes(body, usize::MAX).await.is_err(),
+            "change {index} to {track} went unnoticed"
+        );
+        // The slot is free again for the next download.
+        drop(server.state.download_task_slots.acquire().await.unwrap());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_book_download_releases_its_slot_before_the_last_bytes_arrive() {
+    use axum::body::HttpBody;
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let (book, _) = server.first_book_and_track(&token).await;
+    let uri = format!("/api/books/{book}/download");
+    let slots = &server.state.download_task_slots;
+    let free = slots.available_permits();
+    let response = server
+        .router
+        .clone()
+        .oneshot(download_request(&uri, &token))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let size: usize = response.headers()[header::CONTENT_LENGTH]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut body = response.into_body();
+    let mut read = 0;
+    while read < size {
+        let frame =
+            std::future::poll_fn(|context| std::pin::Pin::new(&mut body).poll_frame(context))
+                .await
+                .expect("the download ended short")
+                .unwrap();
+        read += frame.into_data().unwrap().len();
+    }
+    assert_eq!(read, size);
+    assert_eq!(slots.available_permits(), free);
+}
+
+#[tokio::test]
+async fn a_head_request_for_a_book_download_gives_its_size_and_keeps_no_slot() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let (book, _) = server.first_book_and_track(&token).await;
+    let uri = format!("/api/books/{book}/download");
+    let mut request = download_request(&uri, &token);
+    *request.method_mut() = axum::http::Method::HEAD;
+    let head = server.send(request).await;
+    assert_eq!(head.status, StatusCode::OK);
+    assert!(head.body.is_empty());
+    assert_eq!(
+        server.state.download_task_slots.available_permits(),
+        DEFAULT_MAX_CONCURRENT_BOOK_DOWNLOADS
+    );
+    let whole = server.get(&uri, &token).await;
+    for name in [
+        header::CONTENT_LENGTH,
+        header::CONTENT_TYPE,
+        header::CONTENT_DISPOSITION,
+    ] {
+        assert_eq!(head.header(name.clone()), whole.header(name));
+    }
+    assert_eq!(
+        whole.header(header::CONTENT_LENGTH),
+        whole.body.len().to_string()
+    );
+}
+
+#[tokio::test]
+async fn a_book_over_the_download_limit_is_refused() {
+    let mut server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let (book, _) = server.first_book_and_track(&token).await;
+    server.state.max_book_download_bytes = Some(1);
+    server.router = build_router(server.state.clone(), None, &[]).unwrap();
+    let response = server
+        .get(&format!("/api/books/{book}/download"), &token)
+        .await;
+    assert_eq!(response.status, StatusCode::PAYLOAD_TOO_LARGE);
 }
 
 #[tokio::test]

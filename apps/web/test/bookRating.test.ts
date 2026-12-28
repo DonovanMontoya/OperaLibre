@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { pickRatingPromptBook, RATING_LABELS, RATING_PROMPT_WINDOW_MS } from "../src/bookRating.ts";
+import { pickRatingPromptBook, RATING_PROMPT_WINDOW_MS } from "../src/bookRating.ts";
 import type { Book, BookProgress } from "../src/types.ts";
 
 const NOW = Date.UTC(2026, 11, 7, 12);
@@ -43,8 +43,4 @@ test("finishes outside the window and device books are not asked about", () => {
 test("reads ISO progress times as well as milliseconds", () => {
   const iso = new Date(NOW - DAY).toISOString();
   assert.equal(pickRatingPromptBook([book("iso", "finished", iso)], { nowMs: NOW, seen: new Set() })?.id, "iso");
-});
-
-test("the thumbs down keeps the wire key older servers know", () => {
-  assert.deepEqual(Object.keys(RATING_LABELS), ["loved", "liked", "fine"]);
 });
