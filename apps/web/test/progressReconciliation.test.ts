@@ -3414,6 +3414,26 @@ test("listening on from a rewind the server took is sent again like any other pa
   assert.equal(r.server.get().bookPositionSeconds, 520);
 });
 
+test("a waiting pause is dropped for a newer one already queued behind another save", async () => {
+  const r = retryFixture();
+  r.fail();
+  await r.pauseAt(1100);
+  r.fail(null);
+  let reply!: () => void;
+  r.holdReplies(new Promise<void>(resolve => { reply = resolve; }));
+  const recovering = r.recover();
+  // Another book's save goes out while the retry is still reading its copies.
+  r.f.options.queuedProgressSaves.current.set("other", { bookId: "other", isPaused: true,
+    progress: { ...r.f.server, bookId: "other" }, intentionalSeekGeneration: 0, intentionalRegression: false });
+  const saving = r.sync.flushProgressSaveQueue();
+  void r.pauseAt(1200);
+  await recovering;
+  assert.equal(r.waiting(), false);
+  reply();
+  await saving;
+  assert.deepEqual(r.resent, []);
+});
+
 test("a place without a server revision is never sent by itself", async () => {
   // Restoring a native checkpoint with no versioned copy leaves one like this.
   const r = retryFixture();

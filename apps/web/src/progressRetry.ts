@@ -33,6 +33,8 @@ export function createProgressRetry(
   let timer: number | null = null;
   let failures = 0;
   let longestWait = LONGEST_WAIT_MS;
+  /** When the server's last Retry-After has passed. */
+  let notBefore = 0;
   let running = false;
 
   const disarm = () => {
@@ -42,10 +44,12 @@ export function createProgressRetry(
   const arm = () => {
     if (!resend || running || timer !== null || waiting.size === 0) return;
     const wait = Math.min(longestWait, 1_000 * 2 ** Math.max(0, failures - 1));
-    timer = windowRef.setTimeout(() => void attempt(), wait * (0.5 + random() / 2));
+    timer = windowRef.setTimeout(() => void attempt(), Math.max(0, notBefore - Date.now()) + wait * (0.5 + random() / 2));
   };
   async function attempt() {
     timer = null;
+    // The server asked for more time after this was set.
+    if (Date.now() < notBefore) return arm();
     running = true;
     try {
       for (const [bookId, save] of [...waiting]) {
@@ -74,12 +78,18 @@ export function createProgressRetry(
     keep(entry: QueuedProgressSave, scope: string, error: unknown) {
       const status = error instanceof ApiError ? error.status : 0;
       if (!resend || isFinalAnswer(status)) return;
-      failures = entry.resend ? failures + 1 : 1;
-      longestWait = status === 404 ? LONGEST_NOT_FOUND_WAIT_MS : LONGEST_WAIT_MS;
+      const longest = status === 404 ? LONGEST_NOT_FOUND_WAIT_MS : LONGEST_WAIT_MS;
+      // Listening on fails every few seconds, which must not speed the retry up.
+      const starts = !entry.resend && (longest !== longestWait || (waiting.size === 0 && !running));
+      if (entry.resend) failures += 1;
+      else if (starts) failures = 1;
+      longestWait = longest;
+      const seconds = error instanceof ApiError ? error.retryAfterSeconds ?? 0 : 0;
+      notBefore = Math.max(notBefore, Date.now() + seconds * 1_000);
       // Last in line, so a book the server keeps failing on cannot block the rest.
       waiting.delete(entry.bookId);
       waiting.set(entry.bookId, { entry, scope });
-      if (!entry.resend) disarm();
+      if (starts) disarm();
       arm();
     },
     /** `send` says whether to ask again later. Stopping, as at sign-out, forgets everything still waiting. */
@@ -91,6 +101,7 @@ export function createProgressRetry(
         resend = null;
         disarm();
         waiting.clear();
+        notBefore = 0;
         windowRef.removeEventListener("online", wake);
         documentRef.removeEventListener("visibilitychange", visibilityChanged);
       };
