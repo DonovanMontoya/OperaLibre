@@ -398,6 +398,84 @@ async fn progress_route_enforces_forward_stale_regression_seek_and_clock_skew_ru
 }
 
 #[tokio::test]
+async fn a_rewind_sent_late_does_not_undo_a_finish_from_another_device() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let (book, track) = server.first_book_and_track(&token).await;
+    let place = save_position(&server, &token, &book, &track, 6.0, serde_json::json!({})).await;
+    let rewound_at = unix_now_millis();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let marked = server
+        .send_json(
+            "PUT",
+            &format!("/api/books/{book}/completion"),
+            &token,
+            serde_json::json!({ "finished": true }),
+        )
+        .await;
+    assert_eq!(marked.status, StatusCode::OK, "{}", marked.text());
+    assert_eq!(
+        marked.json()["updatedAt"],
+        place["updatedAt"],
+        "marking a book finished keeps the revision a listening device follows"
+    );
+
+    // What an app without a view on the finish sends once it is back online.
+    let seek = |recorded_at: u64, base: &serde_json::Value| {
+        serde_json::json!({
+            "baseUpdatedAt": base,
+            "updatedAtMs": recorded_at,
+            "sentAtMs": unix_now_millis(),
+            "intentionalSeek": true,
+            "intentionalRegression": true
+        })
+    };
+    let late = seek(rewound_at, &place["updatedAt"]);
+    let rewound = save_position(&server, &token, &book, &track, 1.0, late).await;
+    assert_eq!(rewound["accepted"], true);
+    assert_eq!(rewound["positionSeconds"], 1.0);
+    assert_eq!(rewound["finishedOverride"], true);
+
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let restart = seek(unix_now_millis(), &rewound["updatedAt"]);
+    let restarted = save_position(&server, &token, &book, &track, 0.0, restart).await;
+    assert!(
+        restarted.get("finishedOverride").is_none(),
+        "starting over after the finish still begins a new reading"
+    );
+}
+
+#[tokio::test]
+async fn a_finish_from_another_device_does_not_strand_a_save_whose_reply_was_lost() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let (book, track) = server.first_book_and_track(&token).await;
+    let start = save_position(&server, &token, &book, &track, 1.0, serde_json::json!({})).await;
+    let recorded = |sequence: u64| {
+        serde_json::json!({
+            "baseUpdatedAt": start["updatedAt"],
+            "recording": {"id": "a".repeat(32), "sequence": sequence}
+        })
+    };
+    // The device never hears that this one arrived, so its next save still
+    // follows the first revision.
+    save_position(&server, &token, &book, &track, 3.0, recorded(1)).await;
+    let marked = server
+        .send_json(
+            "PUT",
+            &format!("/api/books/{book}/completion"),
+            &token,
+            serde_json::json!({ "finished": true }),
+        )
+        .await;
+    assert_eq!(marked.status, StatusCode::OK, "{}", marked.text());
+    let paused = save_position(&server, &token, &book, &track, 6.0, recorded(2)).await;
+    assert_eq!(paused["accepted"], true);
+    assert_eq!(paused["positionSeconds"], 6.0);
+    assert_eq!(paused["finishedOverride"], true);
+}
+
+#[tokio::test]
 async fn read_saved_progress_only_needs_the_catalogue_for_track_offsets() {
     let server = TestServer::start(1).await;
     let token = server.setup_owner().await;

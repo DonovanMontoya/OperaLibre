@@ -201,6 +201,7 @@ async fn library_listing_tag_moves_with_every_input_it_is_built_from() {
         duration_seconds: None,
         updated_at: unix_now_millis().to_string(),
         finished_override: None,
+        finished_marked_at: None,
         recording: None,
     };
     server

@@ -927,6 +927,7 @@ fn saved_position(book_id: &str, track_id: &str, age_ms: u64) -> super::Progress
         duration_seconds: Some(3.0),
         updated_at: super::unix_now_millis().saturating_sub(age_ms).to_string(),
         finished_override: None,
+        finished_marked_at: None,
     }
 }
 

@@ -323,6 +323,7 @@ async fn a_second_start_does_not_import_again() {
                 duration_seconds: Some(600.0),
                 updated_at: super::unix_now_millis().to_string(),
                 finished_override: None,
+                finished_marked_at: None,
             },
         )
         .await
@@ -352,6 +353,44 @@ async fn a_second_start_does_not_import_again() {
         (saved.position_seconds - 400.0).abs() < 1e-9,
         "a second import reverted a position saved after the first"
     );
+}
+
+#[tokio::test]
+async fn a_finished_mark_keeps_its_time_and_reads_as_finished_to_older_builds() {
+    let root = tempfile::tempdir().unwrap();
+    let database_path = root.path().join("operalibre.db");
+    let store = super::ProgressStore::new(super::Database::open(&database_path).unwrap());
+    let connection = super::db::open(&database_path).unwrap();
+    let marked_at = 1_750_000_000_000;
+    for (finished, marked, column) in [
+        (Some(true), Some(marked_at), Some(1_750_000_000_000_i64)),
+        (Some(true), None, Some(1)),
+        (Some(false), None, Some(0)),
+        (None, None, None),
+    ] {
+        let progress = super::Progress {
+            recording: None,
+            book_id: "one".to_string(),
+            track_id: "t1".to_string(),
+            position_seconds: 400.0,
+            book_position_seconds: 400.0,
+            duration_seconds: Some(600.0),
+            updated_at: "1".to_string(),
+            finished_override: finished,
+            finished_marked_at: marked,
+        };
+        store.set("alice", "one", progress).await.unwrap();
+        // Builds before the time was kept read any value but 0 as finished.
+        let stored: Option<i64> = connection
+            .query_row("SELECT finished_override FROM progress", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(stored, column);
+        let saved = store.get("alice", "one").await.unwrap().unwrap();
+        assert_eq!(saved.finished_override, finished);
+        assert_eq!(saved.finished_marked_at, marked);
+    }
 }
 
 #[test]

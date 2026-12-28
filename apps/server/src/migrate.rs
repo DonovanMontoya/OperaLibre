@@ -160,7 +160,7 @@ fn import(connection: &mut rusqlite::Connection, layout: &JsonLayout) -> anyhow:
                 entry.book_position_seconds,
                 entry.duration_seconds,
                 entry.updated_at,
-                entry.finished_override.map(i64::from),
+                entry.finished_override_column(),
                 entry
                     .recording
                     .as_ref()

@@ -76,6 +76,8 @@ CREATE TABLE IF NOT EXISTS progress (
     book_position_seconds REAL NOT NULL,
     duration_seconds      REAL,
     updated_at            TEXT NOT NULL,
+    -- 0 is unfinished; anything else is finished, as Unix milliseconds when it
+    -- was marked, or 1 when that is not known.
     finished_override     INTEGER,
     recording             TEXT,
     PRIMARY KEY (user_id, book_id)
