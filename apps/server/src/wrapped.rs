@@ -389,7 +389,8 @@ pub(crate) async fn profile_wrapped(
     let available_years = history_years(&days, &sessions, &completions);
     let year = pick_year(requested, current_year, &available_years);
     let signals = if could_rank_books(books.len(), &sessions, year) {
-        wrapped_signals(&state, &auth).await?
+        let check_sequels = could_score_sequel(&books, &completions, year);
+        wrapped_signals(&state, &auth, check_sequels).await?
     } else {
         WrappedSignals::default()
     };
@@ -417,15 +418,40 @@ fn could_rank_books(book_count: usize, sessions: &[ReadingSession], year: i32) -
             == MIN_PULL_BOOKS
 }
 
-/// This listener's ratings, clip counts and requests, and the library's
-/// series, for scoring pull.
-async fn wrapped_signals(state: &AppState, auth: &AuthUser) -> Result<WrappedSignals, ApiError> {
+/// Only the finish must fall in the selected year. A sequel request or
+/// sitting can follow in January. Check every edition, including snapshots,
+/// since the edition representing a work can differ from the one finished.
+fn could_score_sequel(
+    books: &HashMap<String, WrappedBookMeta>,
+    completions: &[CompletionEvent],
+    year: i32,
+) -> bool {
+    completions
+        .iter()
+        .rev()
+        .any(|row| in_year(&row.finished_on, year))
+        && books
+            .values()
+            .any(|book| book.series.is_some() && book.series_position.is_some())
+}
+
+/// Ratings and clip counts for scoring pull, plus requests and series
+/// when a sequel could count.
+async fn wrapped_signals(
+    state: &AppState,
+    auth: &AuthUser,
+    check_sequels: bool,
+) -> Result<WrappedSignals, ApiError> {
     let user_id = auth.id.clone();
     let (ratings, requests, clips) = state
         .database
         .read(move |connection| {
             let ratings = read_ratings(connection, Some(&user_id))?;
-            let requests = read_events(connection, Some((&user_id, "bookRequested")))?;
+            let requests = if check_sequels {
+                read_events(connection, Some((&user_id, "bookRequested")))?
+            } else {
+                Vec::new()
+            };
             let mut statement = connection.prepare(
                 "SELECT book_id, COUNT(*) FROM clips WHERE user_id = ?1 GROUP BY book_id",
             )?;
@@ -438,7 +464,7 @@ async fn wrapped_signals(state: &AppState, auth: &AuthUser) -> Result<WrappedSig
             Ok((ratings, requests, clips))
         })
         .await?;
-    let series = {
+    let series = if check_sequels {
         let library = state.library.read().await;
         library
             .books
@@ -453,6 +479,8 @@ async fn wrapped_signals(state: &AppState, auth: &AuthUser) -> Result<WrappedSig
                 })
             })
             .collect()
+    } else {
+        Vec::new()
     };
     Ok(WrappedSignals {
         ratings: ratings
@@ -1986,6 +2014,25 @@ mod tests {
         sessions.push(session("5", "c", MARCH_2_MS, 60.0, None));
         assert!(!could_rank_books(2, &sessions, 2026));
         assert!(could_rank_books(3, &sessions, 2026));
+    }
+
+    #[test]
+    fn a_sequel_needs_a_local_finish_and_an_edition_with_both_series_fields() {
+        // Midnight UTC on January 1 was still December 31 for this listener.
+        let mut finish = completion("1", "a", "2025-12-31", 1_767_225_600_000, "Alpha");
+        finish.tz_offset_minutes = -60;
+        finish.source = CompletionSource::Marked;
+        let completions = [finish];
+        let mut books = library();
+        books.get_mut("a").unwrap().series = Some("Saga".into());
+        books.get_mut("a2").unwrap().series_position = Some("1".into());
+        assert!(!could_score_sequel(&books, &completions, 2025));
+
+        // The other edition can represent the work in the ranking.
+        books.get_mut("a2").unwrap().series = Some("Saga".into());
+        assert!(!could_score_sequel(&books, &[], 2025));
+        assert!(!could_score_sequel(&books, &completions, 2026));
+        assert!(could_score_sequel(&books, &completions, 2025));
     }
 
     #[test]
