@@ -570,12 +570,11 @@ impl BookSettingsStore {
             .db
             .read(move |connection| {
                 connection
-                    .query_row(
+                    .prepare_cached(
                         "SELECT volume_gain, manual, auto_volume FROM book_settings
                          WHERE user_id = ?1 AND book_id = ?2",
-                        params![user_id, book_id],
-                        volume_setting_from_row,
-                    )
+                    )?
+                    .query_row(params![user_id, book_id], volume_setting_from_row)
                     .optional()
             })
             .await?

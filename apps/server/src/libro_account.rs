@@ -180,14 +180,18 @@ pub(crate) async fn get_libro_account(
 ) -> Result<Json<AccountStatus>, ApiError> {
     let account = read_account(&state, &auth.id).await?;
     let mut books = Vec::new();
-    let paths: HashMap<PathBuf, String> = state
-        .library
-        .read()
-        .await
-        .book_paths
-        .iter()
-        .map(|(id, path)| (path.clone(), id.clone()))
-        .collect();
+    let paths: HashMap<PathBuf, String> = if account.iter().all(|a| a.books.is_empty()) {
+        HashMap::new()
+    } else {
+        state
+            .library
+            .read()
+            .await
+            .book_paths
+            .iter()
+            .map(|(id, path)| (path.clone(), id.clone()))
+            .collect()
+    };
     for account in &account {
         for book in &account.books {
             let id = paths

@@ -159,7 +159,7 @@ The archive includes accounts, permissions, progress, per-book settings, saved c
 | `GET` | `/api/books/{book_id}/gift-inventory` | The files of a book the caller may gift, with sizes and the default selection. Returns 404 while book gifts are off, as do the other gift routes. |
 | `POST` | `/api/shares/selected` | Create a gift from `{ bookId, selectedAssetIds, personalMessage?, expiresInSeconds? }`. Lifetime defaults to 900 seconds and is bounded to 60–86400 seconds (24 hours). Returns `{ giftUrl, expiresAt, managementToken }`. The owner, or a reader when the owner allows it. |
 | `DELETE` | `/api/shares/{managementToken}` | Revoke a gift that has not been received. |
-| `GET` | `/api/books/{book_id}/download` | Zip download of all the book's files. Subject to `max_book_download_gib` and `max_concurrent_book_downloads`. |
+| `GET` | `/api/books/{book_id}/download` | Zip download of all the book's audio files, sent as it is read. `Content-Length` is exact; ranges are not supported. If a file changes during the download, the connection closes before the declared length. Subject to `max_book_download_gib` and `max_concurrent_book_downloads`. |
 | `GET` | `/api/books/{book_id}/readalong.epub` | Download the paired EPUB with embedded audio and EPUB 3 SMIL sentence timings. Uses the same book access, media-token authentication, and archive limits as the ZIP download. Requires a paired EPUB, a compatible sync map, and known track durations. The sync file advertises the endpoint as `readalongExportUrl`. |
 | `DELETE` | `/api/books/{book_id}/download` | Delete the server's local copy. Admin only; Libation catalog state, progress, metadata overrides, and access grants are retained for later redownload. |
 | `GET` | `/api/books/{book_id}/progress` | Playback progress for the current user and book. |
@@ -445,7 +445,7 @@ semantics. Job kind is `libro-import` and uses the standard jobs endpoints.
 | `DELETE` | `/api/libation/accounts/login/{session_id}` | Cancel a pending account sign-in. Only the administrator who started it, or an owner. |
 | `PUT` | `/api/libation/accounts/{profile_id}` | Rename a managed Audible account. Admin only. |
 | `DELETE` | `/api/libation/accounts/{profile_id}` | Remove a managed account and its isolated Libation profile. Owner only. |
-| `GET` | `/api/libation/books` | Audible library known to Libation. |
+| `GET` | `/api/libation/books` | Audible library known to Libation. While a download, refresh, or sign-in is using Libation, this is the last list it exported and the response has `x-operalibre-stale: true`; ownership and access are still current. Returns `503` with `Retry-After` when there is no list yet. |
 | `GET` | `/api/libation/covers/{picture_id}` | Audible cover-art proxy. Accepts the media token. `size=thumb` prefers Libation's 300-pixel copy. |
 | `POST` | `/api/libation/sync` | Refresh Libation's library scan. Authenticated readers may call it; non-administrators are subject to the configured per-account hourly limit. |
 | `POST` | `/api/libation/books/{asin}/liberate` | Download one title. Admin or directly permitted reader. Returns `429` at 100 unfinished downloads per user or 1,000 saved downloads overall. |
