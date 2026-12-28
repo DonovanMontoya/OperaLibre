@@ -32,7 +32,7 @@ async function openOwnerAdministration(page: Page, server: AppServer) {
   await page.getByRole('menuitem', { name: /^Administration/ }).click();
 }
 
-test('the owner moves the library from Administration and resumes from the new folder', async ({ page, server }, testInfo) => {
+test('the owner moves the library from Administration and resumes from the new folder', async ({ page, server }) => {
   await openOwnerAdministration(page, server);
   const [book] = await server.books();
   const track = book.tracks[0];
@@ -45,7 +45,6 @@ test('the owner moves the library from Administration and resumes from the new f
   await page.getByRole('button', { name: 'Move library', exact: true }).click();
   await expect(page.getByRole('alert').filter({ hasText: 'Unexpected entry' })).toBeVisible();
   await expect(folder).toHaveAttribute('aria-invalid', 'true');
-  await page.locator('.admin-library-location').screenshot({ path: testInfo.outputPath('validation.png') });
   expect(await readFile(join(conflict, 'keep.txt'), 'utf8')).toBe('existing content');
   await expect(page.getByText('Current server folder', { exact: false })).toContainText(join(server.directory, 'library'));
 
@@ -68,8 +67,6 @@ test('the owner moves the library from Administration and resumes from the new f
   await expect(folder).toHaveAttribute('aria-invalid', 'false');
   await expect(page.getByText('Cannot use this folder')).toHaveCount(0);
   await page.getByRole('button', { name: 'Move library', exact: true }).click();
-  const card = page.locator('.admin-library-location');
-  await card.screenshot({ path: testInfo.outputPath('confirmation.png') });
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(folder).toBeEnabled();
   expect((await server.json<{state: string}>('/api/library/migration')).state).toBe('failed');
@@ -113,7 +110,6 @@ test('the owner moves the library from Administration and resumes from the new f
   if (process.platform === 'win32') await rename(audioPath, join(server.directory, 'original.wav'));
   else await rename(join(server.directory, 'library'), join(server.directory, 'original'));
   await expectAudio(pending, large);
-  await card.screenshot({ path: testInfo.outputPath('complete.png') });
   expect((await server.progress(book.id))?.positionSeconds).toBe(42);
   const stream = await openStream();
   expect(stream.statusCode).toBe(200);
