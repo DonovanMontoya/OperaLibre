@@ -606,19 +606,26 @@ impl BookSettingsStore {
         book_id: &str,
         gain: f64,
     ) -> Result<(), ApiError> {
-        let listener = user_id.to_string();
+        let listeners = self.db.listeners.clone();
         let (user_id, book_id) = (user_id.to_string(), book_id.to_string());
         self.db
-            .call_for_listener(&listener, move |connection| {
-                connection.execute(
+            .call(move |connection| {
+                let result = connection.execute(
                     "INSERT INTO book_settings (user_id, book_id, volume_gain, manual)
                      VALUES (?1, ?2, ?3, 1)
                      ON CONFLICT (user_id, book_id) DO UPDATE SET
                          volume_gain = excluded.volume_gain,
                          manual = 1",
                     params![user_id, book_id, gain],
-                )?;
-                Ok(())
+                );
+                // Stamp on the worker even if the request was cancelled.
+                // Keep invalidating both listings on errors.
+                if result.is_ok() {
+                    listeners.touch_gain(user_id);
+                } else {
+                    listeners.touch(&user_id);
+                }
+                result.map(|_| ())
             })
             .await
     }

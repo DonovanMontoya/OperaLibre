@@ -41,8 +41,8 @@ pub(crate) async fn list_books(
 ///   what is visible, and the query's page size and cursor;
 /// - the listeners whose progress is shared with the requester, by id and
 ///   name, as the body names them;
-/// - SQLite rows of the requester and of each of those listeners: saved
-///   progress, volume settings and ratings, plus the restore epoch;
+/// - saved progress and ratings of the requester and each of those listeners,
+///   the requester's volume settings and the restore epoch;
 /// - works (which editions share a finish or a rating), completion events,
 ///   and loudness analyses.
 ///
@@ -72,7 +72,7 @@ pub(crate) async fn catalogue_etag(
     for (user_id, username) in &sharers {
         text(&mut digest, user_id);
         text(&mut digest, username);
-        number(&mut digest, listeners.of(user_id));
+        number(&mut digest, listeners.shared_of(user_id));
     }
     number(&mut digest, state.works.stamp());
     number(
