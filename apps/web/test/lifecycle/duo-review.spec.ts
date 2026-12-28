@@ -739,6 +739,28 @@ test('web readers can connect Libro.fm without native Settings', async ({ page }
   expect(writes).toContain('/api/me/libro');
 });
 
+test('a shared Audible purchase opens the server book matched by its second account', async ({ page }) => {
+  const { books, writes } = await openShell(page, false, true);
+  const shared = { asin: 'B000SHAR00', title: 'Shared purchase', profileId: 'personal', profileName: 'Personal',
+    catalogId: 'personal:B000SHAR00', localBookId: null, lengthMinutes: 320 };
+  await page.route('**/api/libation/books', route => route.fulfill({ json: [
+    shared,
+    { ...shared, catalogId: 'family:B000SHAR00', profileId: 'family', profileName: 'Family', localBookId: books[2].id },
+    { ...shared, catalogId: 'personal:B000OTHER0', asin: 'B000OTHER0', title: 'Other purchase', localBookId: '' }
+  ] }));
+  await page.getByRole('button', { name: 'Get books', exact: true }).press('Enter');
+  await page.getByRole('tab', { name: 'Audible', exact: true }).click();
+  const open = { name: 'Open Shared purchase from your server library', exact: true };
+  await expect(page.getByRole('button', open)).toHaveText('On server');
+  await expect(page.getByRole('button', { name: 'Add to server Other purchase' })).toBeVisible();
+  await page.getByRole('button', { name: 'Shared purchase', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Shared purchase', exact: true });
+  await dialog.getByRole('button', open).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: books[2].title, exact: true })).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
 test('web Audible management can request a purchase refresh', async ({ page }) => {
   const { writes } = await openShell(page, false, true);
   await page.getByRole('button', { name: 'Get books', exact: true }).press('Enter');

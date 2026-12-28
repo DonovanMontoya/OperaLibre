@@ -1,10 +1,11 @@
 /**
  * Answers kept across launches so the first request of a launch can be
  * conditional. The conditional cache (etagCache.ts) lives in memory, so
- * without these a cold launch downloads the finish feed and the whole Audible
- * catalogue again even when neither has changed. Each record holds the
- * server's ETag together with the body it describes, scoped to one server and
- * one account, and is dropped when the app signs out of that server.
+ * without these a cold launch downloads the finish feed, the whole Audible
+ * catalogue and the open book's sync map again even when none has changed.
+ * Each record holds the server's ETag together with the body it describes,
+ * scoped to one server and one account, and is dropped when the app signs out
+ * of that server.
  */
 
 /** The answers worth keeping: fetched on every launch, rarely changed, and large. */
@@ -12,6 +13,17 @@ const PERSISTED_RESPONSE_PATHS: ReadonlySet<string> = new Set([
   "/api/activity/finishes",
   "/api/libation/books"
 ]);
+
+/** The map the reader opens with. Kept for the last few books, not for every one. */
+const SYNC_MAP_PATH = /\/api\/books\/[^/]+\/sync\?words=0$/;
+/** A map's place is picked by its path, so storage holds at most this many per account. */
+export const SYNC_MAP_PLACES = 8;
+
+function syncMapPlace(path: string): number {
+  let hash = 0;
+  for (let index = 0; index < path.length; index += 1) hash = (hash * 31 + path.charCodeAt(index)) >>> 0;
+  return hash % SYNC_MAP_PLACES;
+}
 
 /** A larger answer is fetched whole next launch rather than filling storage. */
 const MAX_PERSISTED_RESPONSE_CHARS = 4 * 1024 * 1024;
@@ -23,7 +35,7 @@ export type ResponseSnapshot = { etag: string; value: unknown };
 
 export type SnapshotBackend = {
   read(key: string): Promise<unknown>;
-  write(key: string, snapshot: ResponseSnapshot): Promise<void>;
+  write(key: string, record: unknown): Promise<void>;
   remove(key: string): Promise<void>;
   removePrefix(prefix: string): Promise<void>;
 };
@@ -48,20 +60,31 @@ export function createResponseSnapshots(
   userId: () => string | null
 ): ResponseSnapshotStore {
   const prefix = () => `${serverScope()}:response:`;
+  // Books that share a place replace each other, so a map's record says whose it is.
+  const syncMapPath = (key: string) => SYNC_MAP_PATH.exec(key)?.[0] ?? null;
+  const recordKey = (key: string) => {
+    const path = syncMapPath(key);
+    return path ? `${key.slice(0, -path.length)}sync-map-${syncMapPlace(path)}` : key;
+  };
   return {
     keyFor(path) {
-      if (!PERSISTED_RESPONSE_PATHS.has(path)) return null;
+      if (!PERSISTED_RESPONSE_PATHS.has(path) && !SYNC_MAP_PATH.test(path)) return null;
       const user = userId();
       return user ? `${prefix()}${user}:${path}` : null;
     },
     async load(key) {
-      const stored = await backend.read(key);
+      const stored = await backend.read(recordKey(key));
       if (!stored || typeof stored !== "object") return null;
-      const { etag, value } = stored as Partial<ResponseSnapshot>;
+      const { etag, value, path } = stored as Partial<ResponseSnapshot & { path: string }>;
+      const mapPath = syncMapPath(key);
+      if (mapPath && path !== mapPath) return null;
       return typeof etag === "string" && etag.trim() && value !== undefined ? { etag: etag.trim(), value } : null;
     },
-    save: (key, snapshot) => backend.write(key, snapshot),
-    remove: (key) => backend.remove(key),
+    save: (key, snapshot) => {
+      const path = syncMapPath(key);
+      return backend.write(recordKey(key), path ? { ...snapshot, path } : snapshot);
+    },
+    remove: (key) => backend.remove(recordKey(key)),
     forget: () => backend.removePrefix(prefix())
   };
 }
