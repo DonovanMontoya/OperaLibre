@@ -1839,6 +1839,16 @@ export async function postListeningEvent(bookId: string, event: ListeningEvent, 
   }, 10_000);
 }
 
+/**
+ * Whether this server can tell a late save from a newer one. Servers from
+ * before it can let one replace a place or a finished mark another device
+ * made since. Rejects when nothing answers.
+ */
+export async function serverOrdersProgress(): Promise<boolean> {
+  const health = await request<{ ordersProgress?: unknown } | null>("/api/health", { ignoreUnauthorized: true }, STARTUP_TIMEOUT_MS);
+  return health?.ordersProgress === true;
+}
+
 async function saveOperaLibreProgress(bookId: string, progress: ProgressWrite, options?: ProgressWriteOptions) {
   // The server uses the observed revision to reject obsolete checkpoints;
   // legacy writes without a revision retain timestamp ordering.
@@ -1860,7 +1870,7 @@ async function saveOperaLibreProgress(bookId: string, progress: ProgressWrite, o
       // correct the skew.
       sentAtMs: Date.now(),
       ...(seek.intentionalRegression ? { intentionalRegression: true } : {}),
-      ...(seek.intentionalSeek ? { intentionalSeek: true } : {}),
+      ...(seek.intentionalSeek ? { intentionalSeek: true, seenFinishedMark: seek.seenFinishedMark } : {}),
       ...(options?.speed !== undefined && Number.isFinite(options.speed) ? { speed: options.speed } : {}),
       client: listeningClientName(),
       // Listening is filed under the reader's calendar day. Without this an

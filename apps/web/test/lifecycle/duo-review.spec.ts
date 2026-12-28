@@ -673,7 +673,8 @@ for (const native of [false, true]) {
   });
 }
 
-test('an offline CarPlay restart survives native acknowledgement and reload', async ({ page }) => {
+// The driver restarts a book, which may have been marked finished then.
+for (const seenFinishedMark of [undefined, 1_790_769_500_000]) test(`an offline CarPlay restart of ${seenFinishedMark ? 'a finished' : 'an unfinished'} book survives native acknowledgement and reload`, async ({ page }) => {
   await page.addInitScript(() => {
     const bridge = window as unknown as {
       carSessions: unknown[];
@@ -714,13 +715,16 @@ test('an offline CarPlay restart survives native acknowledgement and reload', as
   }, { bookId: book.id, trackId: book.tracks[0].id, positionSeconds: 0, bookPositionSeconds: 0,
     durationSeconds: 240, updatedAt: Date.now() - 1_000, intentionalRegression: true,
     // Native stamps the revision its library snapshot carried.
-    baseUpdatedAt: book.progress!.updatedAt });
+    baseUpdatedAt: book.progress!.updatedAt, seenFinishedMark });
   await expect.poll(() => page.evaluate(() => (window as unknown as { carAcknowledgements: number }).carAcknowledgements)).toBeGreaterThan(0);
   await expect.poll(() => page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('operalibre.progressSeekIntent.v1.')).length)).toBe(1);
   disconnected = false;
   await page.reload();
   await expect.poll(() => writes.length).toBeGreaterThan(0);
-  expect(writes[0]).toMatchObject({ bookPositionSeconds: 0, intentionalSeek: true, intentionalRegression: true });
+  expect(writes[0]).toMatchObject({ bookPositionSeconds: 0, intentionalRegression: true });
+  // Only a restart that names the mark it saw may clear it.
+  expect(writes[0].seenFinishedMark).toBe(seenFinishedMark);
+  expect(writes[0].intentionalSeek).toBe(seenFinishedMark ? true : undefined);
   await expect.poll(() => page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('operalibre.progressSeekIntent.v1.')).length)).toBe(0);
 });
 

@@ -47,12 +47,12 @@ test("a later seek does not authorize an older checkpoint or get cleared by an e
 
 test("a seek made in a finished book is still known to restart it after the app restarts", () => {
   const disk = storage();
-  for (const markedFinished of [true, false]) {
-    recordProgressSeekIntent(disk, "server", "reader", "book", 0, undefined, markedFinished);
+  for (const mark of [1790769500000, 1, 0]) {
+    recordProgressSeekIntent(disk, "server", "reader", "book", 0, undefined, mark);
     const seek = progressSeekOptions(readProgressSeekIntent(disk, "server", "reader", "book"), checkpoint(0), 400);
-    assert.equal(seek.restartsFinished === true, markedFinished);
-    assert.equal(progressSeekFlags(0, seek).intentionalSeek, markedFinished);
-    assert.equal(progressSeekFlags(0, seek).intentionalRegression, true);
+    assert.deepEqual(progressSeekFlags(0, seek), mark
+      ? { intentionalSeek: true, intentionalRegression: true, seenFinishedMark: mark }
+      : { intentionalSeek: false, intentionalRegression: true });
   }
 });
 

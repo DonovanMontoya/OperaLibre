@@ -305,6 +305,8 @@ export type BookProgress = {
   status: "notStarted" | "inProgress" | "finished";
   /** Explicit reader choice; null/undefined means infer completion from position. */
   finishedOverride?: boolean | null;
+  /** See Progress.finishedMarkedAt. */
+  finishedMarkedAt?: number;
   bookPositionSeconds: number;
   durationSeconds: number | null;
   remainingSeconds: number | null;
@@ -370,10 +372,12 @@ export type Progress = {
    * the seek's own record while IndexedDB still takes the checkpoint.
    */
   unansweredSeek?: { editId: string; targetBookPosition: number | null;
-    /** The book was marked finished when the listener sought, so going back to its start begins it again. */
-    restartsFinished?: boolean };
+    /** The finished mark on the book when the listener sought, as in finishedMark. Absent for none. */
+    seenFinishedMark?: number };
   /** Explicit reader choice; null/undefined means infer completion from position. */
   finishedOverride?: boolean | null;
+  /** Which finished mark the server holds. Absent from servers and marks that predate it. */
+  finishedMarkedAt?: number;
 };
 
 export type LibationAccount = {

@@ -243,6 +243,11 @@ test("snapshot books carry the server revision native stamps on car sessions", a
   const unsynced = await buildCarLibrarySnapshot({ ...defaults, books: [book({ progress: {
     ...progress, updatedAt: "2026-09-30T12:05:00.000Z", serverUpdatedAt: null } })] });
   assert.equal(unsynced.books[0].serverRevision, undefined, "a phone summary leaves the server unknown");
+  // A seek in the car names the finished mark the phone knew of then.
+  assert.equal("finishedMark" in fromServer.books[0], false);
+  const finished = await buildCarLibrarySnapshot({ ...defaults, books: [book({ progress: {
+    ...progress, status: "finished", finishedOverride: true, finishedMarkedAt: 1790769500000 } })] });
+  assert.equal(finished.books[0].finishedMark, 1790769500000);
   // A server listing with no progress for the book knows there is no copy yet.
   const unplayed = await buildCarLibrarySnapshot({ ...defaults, books: [book({ progress: undefined })] });
   assert.equal(unplayed.books[0].serverRevision, "");

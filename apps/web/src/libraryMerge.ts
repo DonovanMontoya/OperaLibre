@@ -57,7 +57,7 @@ export function mergeLibraryBooks(serverBooks: Book[], deviceBooks: Book[]): Boo
       // Displaying the device position must not discard the server revision
       // just observed by the shelf, or turn its local clock into that revision.
       progress: deviceProgressIsNewer
-        ? { ...deviceBook.progress!, serverUpdatedAt: latestServerRevision ?? null }
+        ? { ...deviceBook.progress!, serverUpdatedAt: latestServerRevision ?? null, finishedMarkedAt: serverBook.progress?.finishedMarkedAt }
         : serverBook.progress,
       tracks: serverBook.tracks.map((track, index) => ({ ...track, localFilePath: deviceBook.tracks[index]?.localFilePath }))
     };

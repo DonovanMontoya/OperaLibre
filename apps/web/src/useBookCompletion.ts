@@ -159,7 +159,8 @@ export function useBookCompletion({
       }
       if (completedProgress) {
         if (book.source !== "device") {
-          Object.assign(completedProgress, syncedProgress({ ...completedProgress, updatedAt: summary.updatedAt }));
+          Object.assign(completedProgress, syncedProgress({ ...completedProgress,
+            updatedAt: summary.updatedAt, finishedMarkedAt: summary.finishedMarkedAt }));
         }
         progressMutationVersion.current += 1;
         writeProgressCheckpoint(

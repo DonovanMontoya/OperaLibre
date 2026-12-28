@@ -75,6 +75,8 @@ struct CarLibraryBook: Codable {
     var chapters: [CarLibraryChapter]
     /// The server revision the web player last knew for this book.
     var serverRevision: String? = nil
+    /// The finished mark the web player last knew for this book, if any.
+    var finishedMark: Double? = nil
 
     var isFinished: Bool { status == "finished" }
     var isInProgress: Bool { status == "inProgress" }
@@ -147,6 +149,9 @@ struct CarPlaybackSession: Codable {
     /// The server revision this listening continued from, so a session kept
     /// across a restart is not saved on top of a later revision.
     var baseUpdatedAt: String? = nil
+    /// The book's finished mark when the driver last sought. The phone can
+    /// learn of a newer one before it saves this session.
+    var seenFinishedMark: Double? = nil
 
     mutating func order(after previous: Double) {
         updatedAt = max(updatedAt, previous + 1, previous.nextUp)
@@ -163,6 +168,7 @@ struct CarPlaybackSession: Codable {
             var remaining = session
             if session.bookId == clearRegressionForBookId {
                 remaining.intentionalRegression = false
+                remaining.seenFinishedMark = nil
             }
             return remaining
         }

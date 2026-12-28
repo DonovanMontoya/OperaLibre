@@ -12,6 +12,7 @@ import { hasPlaybackSource } from "./nativeAudioStartup";
 import {
   adoptedProgressBaseline,
   endedShortOfTrack,
+  finishedMark,
   freshestProgress,
   progressNeedsSync,
   resolveProgressLocation,
@@ -73,7 +74,7 @@ export function usePlaybackControls({
   storeCanonicalServerProgress,
   intentionalSeekGenerationRef,
   intentionalSeekTargetRef,
-  finishedSeekBooksRef,
+  seenFinishedMarkRef,
   isOffline,
   localMode,
   native,
@@ -150,7 +151,7 @@ export function usePlaybackControls({
   storeCanonicalServerProgress: (book: Book, saved: Progress) => void;
   intentionalSeekGenerationRef: RefObject<Map<string, number>>;
   intentionalSeekTargetRef: RefObject<Map<string, number>>;
-  finishedSeekBooksRef: RefObject<Set<string>>;
+  seenFinishedMarkRef: RefObject<Map<string, number>>;
   isOffline: boolean;
   localMode: boolean;
   native: boolean;
@@ -277,11 +278,10 @@ export function usePlaybackControls({
     }
     if (deliberateSeek && book && bookId) {
       if (clipPreviewBookIdRef.current === bookId) clipPreviewBookIdRef.current = null;
-      const markedFinished = book.progress?.finishedOverride === true;
+      const seenFinishedMark = finishedMark(book.progress);
       recordProgressSeekIntent(progressSeekStorage(), getServerStorageKey(), currentUser.id, bookId, seekTargetBookPosition,
-        undefined, markedFinished);
-      if (markedFinished) finishedSeekBooksRef.current.add(bookId);
-      else finishedSeekBooksRef.current.delete(bookId);
+        undefined, seenFinishedMark);
+      seenFinishedMarkRef.current.set(bookId, seenFinishedMark);
       intentionalSeekGenerationRef.current.set(
         bookId,
         (intentionalSeekGenerationRef.current.get(bookId) ?? 0) + 1
