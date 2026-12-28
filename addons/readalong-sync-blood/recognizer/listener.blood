@@ -7,8 +7,8 @@ namespace recognizer
 pub struct Active { pub start: f64, pub end: f64 }
 
 /// A filter that lets high or low tones pass.
-priv struct Filter { b0: f64, b1: f64, b2: f64, a1: f64, a2: f64, x1: f64, x2: f64, y1: f64, y2: f64 }
-priv fn Filter.at(hz: f64, high: bool) -> Filter {
+pub struct Filter { b0: f64, b1: f64, b2: f64, a1: f64, a2: f64, x1: f64, x2: f64, y1: f64, y2: f64 }
+pub fn Filter.at(hz: f64, high: bool) -> Filter {
     let theta = 3.141592653589793f64 * (hz / 8000.0f64)
     // The reference takes its q of 0.7071 for decibels.
     let alpha = std.f64.sin(theta) / (2.0f64 * std.f64.pow(10.0f64, 0.7071f64 / 20.0f64))
@@ -18,7 +18,7 @@ priv fn Filter.at(hz: f64, high: bool) -> Filter {
     Filter { b0: beta * by, b1: (if high { -2.0f64 } else { 2.0f64 }) * beta * by, b2: beta * by, a1: -2.0f64 * c * by, a2: (1.0f64 - alpha) * by, x1: 0.0f64, x2: 0.0f64, y1: 0.0f64, y2: 0.0f64 }
 }
 @inline
-priv fn Filter.next(mut f: Filter, x: f64) -> f64 {
+pub fn Filter.next(mut f: Filter, x: f64) -> f64 {
     let y = f.b0 * x + f.b1 * f.x1 + f.b2 * f.x2 - f.a1 * f.y1 - f.a2 * f.y2
     f.x2 = f.x1; f.x1 = x; f.y2 = f.y1; f.y1 = y
     y
