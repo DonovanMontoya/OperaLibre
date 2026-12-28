@@ -925,15 +925,7 @@ pub(crate) async fn download_book(
             let chunks = chunks;
             let permit = download_permit;
             match book_zip::send_stored_zip(zip, paths, library_root, &chunks).await {
-                Ok(Some(last)) => {
-                    if let Ok(Ok(send)) =
-                        tokio::time::timeout(DOWNLOAD_STALL, chunks.reserve()).await
-                    {
-                        // A Content-Length client can start another download as soon as it gets this chunk.
-                        drop(permit);
-                        send.send(last);
-                    }
-                }
+                Ok(Some(last)) => send_last_chunk(&chunks, permit, last).await,
                 Ok(None) => {}
                 Err(error) => tracing::warn!("book download ended early: {error:#}"),
             }
@@ -1048,10 +1040,11 @@ pub(crate) const DOWNLOAD_STALL: Duration = Duration::from_secs(5 * 60);
 pub(crate) fn stall_limited_download(archive: RemoveOnDropFile, size: u64) -> Body {
     let (chunks, receiver) = tokio::sync::mpsc::channel(1);
     tokio::spawn(async move {
-        // Declared in this order so the archive, and with it the slot, is
-        // let go before the client is told the transfer is over.
+        // Declared in this order so a transfer that ends early lets go of the
+        // archive, and with it the slot, before the client is told it is over.
         let chunks = chunks;
         let mut archive = archive;
+        let mut remaining = size;
         loop {
             // A whole book is hundreds of megabytes; small reads would cost
             // far more syscalls and wakeups than the audio streams' chunk.
@@ -1062,13 +1055,16 @@ pub(crate) fn stall_limited_download(archive: RemoveOnDropFile, size: u64) -> Bo
                 .await
             {
                 Ok(0) => return,
-                Ok(_) => {}
+                Ok(read) => remaining = remaining.saturating_sub(read as u64),
                 // The response then ends short of its declared size, and its
                 // reader turns that into an error.
                 Err(error) => {
                     tracing::warn!("could not read download archive: {error}");
                     return;
                 }
+            }
+            if remaining == 0 {
+                return send_last_chunk(&chunks, archive, chunk.into()).await;
             }
             // Gone or stalled: returning drops the archive, which removes
             // the file and frees the slot.
@@ -1082,6 +1078,16 @@ pub(crate) fn stall_limited_download(archive: RemoveOnDropFile, size: u64) -> Bo
         }
     });
     download_body(receiver, size)
+}
+
+/// Send the last chunk of a download, letting go of what it `held` first: a
+/// client that knows the size can start another download as soon as it has this
+/// chunk, and must not be turned away for the one it just finished.
+async fn send_last_chunk<T>(chunks: &tokio::sync::mpsc::Sender<Bytes>, held: T, chunk: Bytes) {
+    if let Ok(Ok(send)) = tokio::time::timeout(DOWNLOAD_STALL, chunks.reserve()).await {
+        drop(held);
+        send.send(chunk);
+    }
 }
 
 /// The client's side of a download of `size` bytes that a task is sending.
