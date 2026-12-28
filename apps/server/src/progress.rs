@@ -1019,7 +1019,11 @@ impl ProgressEnrichment {
             SharedRatings::default()
         } else {
             let work_by_book = state.works.read().await.book_to_work();
-            load_shared_ratings(state, sharer_ids, work_by_book).await?
+            let rows = load_shared_rating_rows(state, sharer_ids).await?;
+            match books {
+                [(id, _)] => SharedRatings::for_book(rows, work_by_book, id),
+                _ => SharedRatings::new(rows, work_by_book),
+            }
         };
         Ok(Self {
             reader,
