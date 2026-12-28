@@ -349,6 +349,12 @@ async fn a_clip_across_two_tracks_exports_as_one_audio_file() {
     let mut server = TestServer::start(1).await;
     let owner = server.setup_owner().await;
     let (book, _) = server.first_book_and_track(&owner).await;
+    {
+        let mut library = server.state.library.write().await;
+        let item = library.book_mut(&book).unwrap();
+        item.title = "A Long Voyage".into();
+        item.author = Some("M. Lake".into());
+    }
     let saved = save_clip(
         &server,
         &owner,
@@ -378,8 +384,8 @@ async fn a_clip_across_two_tracks_exports_as_one_audio_file() {
     assert!(
         exported
             .header(header::CONTENT_DISPOSITION)
-            .contains(".m4a"),
-        "the export has no file name to save under"
+            .contains("A Long Voyage - 0m06s.m4a"),
+        "an untitled clip should use the book title and timestamp"
     );
 
     let scratch = tempfile::tempdir().unwrap();
@@ -390,15 +396,22 @@ async fn a_clip_across_two_tracks_exports_as_one_audio_file() {
             "-v",
             "error",
             "-show_entries",
-            "format=duration",
+            "format=duration:format_tags=title,album,artist",
             "-of",
-            "csv=p=0",
+            "json",
         ])
         .arg(&file)
         .output()
         .expect("ffprobe should run");
-    let duration: f64 = String::from_utf8_lossy(&probed.stdout)
-        .trim()
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&probed.stdout).expect("ffprobe should return JSON");
+    let tags = &metadata["format"]["tags"];
+    assert_eq!(tags["title"], "A Long Voyage at 0m06s");
+    assert_eq!(tags["album"], "A Long Voyage");
+    assert_eq!(tags["artist"], "M. Lake");
+    let duration: f64 = metadata["format"]["duration"]
+        .as_str()
+        .unwrap()
         .parse()
         .expect("the export is not readable audio");
     assert!(
