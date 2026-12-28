@@ -206,14 +206,24 @@ test('stored chapters are reused after one check, and a replaced EPUB never show
   // A real server on another origin, so the browser's own cache answers as it does for the phone apps.
   let archive = 'a1-b1';
   let asked: string[] = [];
+  const allowedOrigin = new URL(site.url).origin;
   const books = createServer((request, response) => {
-    const entry = (request.url ?? '').split('/entries/')[1];
+    let entry: string;
+    switch ((request.url ?? '').split('/entries/')[1]) {
+      case 'META-INF/container.xml': entry = 'META-INF/container.xml'; break;
+      case 'one.xhtml': entry = 'one.xhtml'; break;
+      case 'two.xhtml': entry = 'two.xhtml'; break;
+      default:
+        response.writeHead(404);
+        response.end();
+        return;
+    }
     const etag = `"${archive}-c0de-20"`;
     const unchanged = request.headers['if-none-match'] === etag;
     asked.push(`${unchanged ? 304 : 200} ${entry}`);
     response.writeHead(unchanged ? 304 : 200, {
       ETag: etag, 'Cache-Control': 'private, no-cache', 'Content-Type': 'application/xhtml+xml',
-      'Access-Control-Allow-Origin': request.headers.origin ?? '*', 'Access-Control-Allow-Credentials': 'true',
+      'Access-Control-Allow-Origin': allowedOrigin, 'Access-Control-Allow-Credentials': 'true',
       'Access-Control-Expose-Headers': 'ETag', Vary: 'Origin'
     });
     response.end(unchanged ? undefined : `${entry} of ${archive}`);
