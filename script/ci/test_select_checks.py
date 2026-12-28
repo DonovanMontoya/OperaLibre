@@ -66,7 +66,7 @@ class SelectionTests(unittest.TestCase):
 
     def test_core_workflows_and_scripts_run_everything(self):
         names = ['ci', 'select-checks', 'codeql', 'follow-along', 'build-release', 'release', 'docker-image',
-                 'upgrade-tests', 'some-new-workflow']
+                 'blood-readalong', 'upgrade-tests', 'some-new-workflow']
         for path in [*(f'.github/workflows/{name}.yml' for name in names), 'script/ci/select_checks.py',
                      'script/ci/reuse_mac_checks.py', 'script/ci/retry_lost_runners.py', '.github/dependabot.yml']:
             with self.subTest(path=path):
