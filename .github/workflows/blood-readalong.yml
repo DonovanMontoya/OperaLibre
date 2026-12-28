@@ -1,7 +1,13 @@
 name: Blood read-along add-on on other systems
 
-# A test only: nothing built here is released.
+# Nightly releases call this too and publish the packages it has tested.
 on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to build and test
+        type: string
+        required: true
   pull_request:
     paths:
       - "addons/readalong-sync-blood/**"
@@ -23,6 +29,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - name: Fetch Blood 0.0.19
         run: |
@@ -88,6 +95,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -96,23 +104,31 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.13"
+      - name: Get the compiler
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang lld
       - name: Get ffmpeg
+        # The one that is packaged. It needs nothing of the system, unlike a distribution's own.
         working-directory: ${{ runner.temp }}
         run: |
+          gpl=8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903
           case "${{ matrix.platform }}" in
-            macos-arm64) kind=darwin-arm64 sum=8923876afa8db5585022d7860ec7e589af192f441c56793971276d450ed3bbfa ;;
-            macos-x64) kind=darwin-x64 sum=929b375c1182d956c51f7ac25e0b2b0411fb01f6f407aa15c9758efeb4242106 ;;
-            windows-x64) kind=win32-x64 sum=8883a3dffbd0a16cf4ef95206ea05283f78908dbfb118f73c83f4951dcc06d77 ;;
-            *) kind='' ;;
+            linux-x64) kind=linux-x64 program=bfe8a8fc511530457b528c48d77b5737527b504a3797a9bc4866aeca69c2dffa license=$gpl readme=72f4b1b06d419d22ace6e7cc75f06826f90737345aa0b1736158929f4aacc537 ;;
+            linux-arm64) kind=linux-arm64 program=754a678672298bc68156adff58aa7385a592c2b30b1d0ae8750c45c915c4bac0 license=$gpl readme=d6777d2fd276b23f0ac6666fa619e88ffe4826521881c7ff83836e30cb4acec2 ;;
+            macos-arm64) kind=darwin-arm64 program=8923876afa8db5585022d7860ec7e589af192f441c56793971276d450ed3bbfa license=cb48bf09a11f5fb576cddb0431c8f5ed0a60157a9ec942adffc13907cbe083f2 readme=05ba4b92c96605434b1aaae3eedf5a2c280c9607bf78ffca9a5b536d9af2dc6a ;;
+            macos-x64) kind=darwin-x64 program=929b375c1182d956c51f7ac25e0b2b0411fb01f6f407aa15c9758efeb4242106 license=2e1d16c72fd74e12063776371da757322f8b77589386532f4fd8634bde7de1af readme=e88a0325f8e5b75210355e37341824f074d3cd82def2125be54c914b62848a36 ;;
+            windows-x64) kind=win32-x64 program=8883a3dffbd0a16cf4ef95206ea05283f78908dbfb118f73c83f4951dcc06d77 license=$gpl readme=a636a7183c58006351acbaf35303c0ed85c6e1320fd4e80de453ba6157de6311 ;;
           esac
+          get() {
+            curl -fsSL --retry 3 -o "$2" "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/$1"
+            [ "$(openssl dgst -sha256 -r "$2" | cut -d' ' -f1)" = "$3" ] || { echo "$1 is not the pinned file." >&2; exit 1; }
+          }
           mkdir tools
-          if [ -z "$kind" ]; then sudo apt-get update && sudo apt-get install -y ffmpeg clang lld && cp "$(command -v ffmpeg)" tools/; else
-            curl -fsSL --retry 3 -o ffmpeg.gz "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-$kind.gz"
-            [ "$(openssl dgst -sha256 -r ffmpeg.gz | cut -d' ' -f1)" = "$sum" ]
-            gzip -dc ffmpeg.gz > "tools/ffmpeg${{ matrix.ending }}"
-            chmod +x "tools/ffmpeg${{ matrix.ending }}"
-          fi
-          echo "none" > tools/ffmpeg.LICENSE && echo "none" > tools/ffmpeg.README
+          get "ffmpeg-$kind.gz" ffmpeg.gz "$program"
+          get "$kind.LICENSE" tools/ffmpeg.LICENSE "$license"
+          get "$kind.README" tools/ffmpeg.README "$readme"
+          gzip -dc ffmpeg.gz > "tools/ffmpeg${{ matrix.ending }}"
+          chmod +x "tools/ffmpeg${{ matrix.ending }}"
           python -c "import os; print(os.path.abspath('tools'))" >> "$GITHUB_PATH"
       - name: Link
         # Each in a folder of its own: the one for any processor starts the quick one when that is beside it.
@@ -135,7 +151,13 @@ jobs:
           quick=()
           program="$RUNNER_TEMP/any/recognizer${{ matrix.ending }}"
           case "${{ matrix.builds }}" in "any quick") quick=(--quick "$RUNNER_TEMP/quick/recognizer${{ matrix.ending }}") ;; quick) program="$RUNNER_TEMP/quick/recognizer${{ matrix.ending }}" ;; esac
-          python addons/readalong-sync-blood/tools/package_addon.py --program "$program" "${quick[@]}" --ffmpeg "$RUNNER_TEMP/tools" --license LICENSE.md --version 2.1.0 --platform ${{ matrix.platform }} --output "$RUNNER_TEMP/Zoë's add-on" --models "$RUNNER_TEMP/models" --archive "$RUNNER_TEMP/package.zip"
+          version="$(python -c "import json; print(json.load(open('addons/readalong-sync-blood/ADDON.json'))['version'], end='')")"
+          # Servers look for a folder of the archive's own name in it.
+          name="operalibre-readalong-sync-$version-${{ matrix.platform }}"
+          python addons/readalong-sync-blood/tools/package_addon.py --program "$program" "${quick[@]}" --ffmpeg "$RUNNER_TEMP/tools" --license LICENSE.md --version "$version" --platform ${{ matrix.platform }} --output "$RUNNER_TEMP/staging/$name" --models "$RUNNER_TEMP/models" --archive "$RUNNER_TEMP/dist/$name.zip"
+          # From here on what came out of the archive is tested.
+          unzip -q "$RUNNER_TEMP/dist/$name.zip" -d "$RUNNER_TEMP/unpacked"
+          mv "$RUNNER_TEMP/unpacked/$name" "$RUNNER_TEMP/Zoë's add-on"
           cat "$RUNNER_TEMP/Zoë's add-on/ADDON.json"
           # As it is installed: the first program finds the quick one, the model and the ffmpeg beside itself.
           python -u addons/readalong-sync-blood/tools/verify_elsewhere.py "$RUNNER_TEMP/Zoë's add-on/recognizer${{ matrix.ending }}" "$RUNNER_TEMP/parts/sounds" "$RUNNER_TEMP/models" "$RUNNER_TEMP/parts/sounds/answers-quick.json" | grep "times as fast\|differ\|FAIL\|failed"
@@ -147,11 +169,19 @@ jobs:
         run: |
           cargo build --locked --manifest-path apps/server/Cargo.toml
           MADE="$RUNNER_TEMP/parts/sounds/book" python -u addons/readalong-sync-blood/tools/verify_server.py "apps/server/target/debug/operalibre-server${{ matrix.ending }}" "$RUNNER_TEMP/Zoë's add-on"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: blood-sync-${{ matrix.platform }}
+          path: ${{ runner.temp }}/dist/*.zip
+          if-no-files-found: error
+          retention-days: 3
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        if: github.event_name == 'pull_request'
         with:
           node-version: 22
       - name: Race with today's add-on
         # For the numbers only; what they say depends on the machine that day.
+        if: github.event_name == 'pull_request'
         continue-on-error: true
         run: |
           npm ci --prefix addons/readalong-sync

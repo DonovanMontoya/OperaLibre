@@ -46,7 +46,7 @@ Native app builds use rustup to compile the gift archive validator for each targ
 | Documentation site | `docs/` |
 | Shared Rust crates (M4B chapter reader, gift archive validator, PDF inspector) | `crates/` |
 | Follow-along sync add-on | `addons/readalong-sync` |
-| Follow-along sync add-on in Blood (tested in CI, not released) | `addons/readalong-sync-blood` |
+| Follow-along sync add-on in Blood (nightly releases) | `addons/readalong-sync-blood` |
 | Book gift broker (Cloudflare Worker) | `share-broker/` |
 | Website (operalibre.com) | `com-operalibre-site/` |
 
