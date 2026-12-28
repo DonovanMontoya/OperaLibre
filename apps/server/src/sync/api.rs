@@ -66,7 +66,7 @@ async fn resolve_sync_file_path(
         .ok_or_else(|| ApiError::not_found("Sync map not found"))
 }
 
-type MapKey = (PathBuf, SyncFileVersion);
+type MapKey = (PathBuf, FileVersion);
 pub(crate) type ParsedMaps = Vec<(MapKey, Arc<alignment::SyncMap>)>;
 
 async fn load_parsed_sync_map(
@@ -85,7 +85,7 @@ async fn load_parsed_sync_map(
             ));
         }
         // Always repeat containment and access checks before consulting the cache.
-        let key = SyncFileVersion::from_metadata(&metadata).map(|version| (path, version));
+        let key = FileVersion::from_file(&file, &metadata).map(|version| (path, version));
         if let Some(key) = &key {
             let mut recent = cache.lock().unwrap();
             if let Some(index) = recent.iter().position(|(cached, _)| cached == key) {

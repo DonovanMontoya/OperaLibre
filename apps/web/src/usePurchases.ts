@@ -11,7 +11,7 @@ import type {
 } from "./types";
 import { errorMessage, formatLibationMessage } from "./formatting";
 import { isPendingJob, jobSummary, reconcileLibationJobs } from "./jobLabels";
-import { canCheckAudible } from "./libationState";
+import { canCheckAudible, localLibationCatalogIds } from "./libationState";
 import {
   getJob,
   getLibationAccess,
@@ -492,16 +492,15 @@ export function usePurchases({
   }, [currentUser.isAdmin, libationJobsPending, loadBooks, loadLibationBooks]);
 
   useEffect(() => {
-    if (libationJobs.some(isPendingJob)) {
+    if (libationJobs.some(isPendingJob) || libationFinalizingAsins.size === 0) {
       return;
     }
     const remainingAsins = new Set(
-      [...libationFinalizingAsins].filter(
-        (asin) =>
-          !libationFinalizationFailures.has(asin) &&
-          !libationBooks.some((book) => book.catalogId === asin && !!book.localBookId)
-      )
+      [...libationFinalizingAsins].filter((asin) => !libationFinalizationFailures.has(asin))
     );
+    for (const asin of localLibationCatalogIds(libationBooks, remainingAsins)) {
+      remainingAsins.delete(asin);
+    }
     if (remainingAsins.size === 0) {
       return;
     }
@@ -537,18 +536,11 @@ export function usePurchases({
 
         const now = Date.now();
         const failedAsins: string[] = [];
-        let confirmedDownload = false;
+        const confirmedIds = localLibationCatalogIds(nextBooks, remainingAsins);
         for (const asin of remainingAsins) {
-          const localBook = nextBooks.find((book) => book.catalogId === asin && !!book.localBookId);
-          if (localBook) {
-            confirmedDownload = true;
+          if (confirmedIds.has(asin)) {
             remainingAsins.delete(asin);
             libationFinalizationStartedRef.current.delete(asin);
-            setLibationFinalizingAsins((current) => {
-              const next = new Set(current);
-              next.delete(asin);
-              return next;
-            });
             continue;
           }
           const startedAt = libationFinalizationStartedRef.current.get(asin) ?? now;
@@ -562,18 +554,21 @@ export function usePurchases({
           }
         }
 
-        if (confirmedDownload) {
+        if (confirmedIds.size > 0 || failedAsins.length > 0) {
+          // Copy once per response and keep any downloads queued during the fetch.
+          setLibationFinalizingAsins((current) => {
+            const next = new Set(current);
+            for (const asin of confirmedIds) next.delete(asin);
+            for (const asin of failedAsins) next.delete(asin);
+            return next;
+          });
+        }
+
+        if (confirmedIds.size > 0) {
           window.setTimeout(() => void loadBooks(), 250);
         }
 
         if (failedAsins.length > 0) {
-          setLibationFinalizingAsins((current) => {
-            const next = new Set(current);
-            for (const asin of failedAsins) {
-              next.delete(asin);
-            }
-            return next;
-          });
           setLibationFinalizationFailures((current) => new Set([...current, ...failedAsins]));
           const failedTitle = libationBooks.find((book) => book.asin === failedAsins[0])?.title;
           setLibationError(

@@ -28,7 +28,7 @@ let status: LibationStatus = {
 };
 const calls: { path: string; method: string; body: unknown; }[] = [];
 const failures = new Set<string>();
-let holdCatalog = false;
+let holdCatalog = params.has("hold-catalog");
 let holdJobs = false;
 let holdStatus = false;
 let jobs: JobStatus[] = [];
@@ -44,7 +44,7 @@ function catalog(): LibationBook[] {
     catalogId: `${item.id}:fixture`, profileId: item.id, profileName: item.name || item.accountId, accountId: item.accountId,
     asin: "fixture", title: "Family Purchase", subtitle: null, authors: "Fixture Author", narrators: null, lengthMinutes: 60,
     description: null, publisher: null, bookStatus: null, pdfStatus: null, contentType: "Product", locale: item.locale,
-    lastDownloaded: null, isAudiblePlus: false, coverArtUrl: null, localBookId: null
+    lastDownloaded: null, isAudiblePlus: false, coverArtUrl: null, localBookId: params.has("local-copy") ? "local-fixture" : null
   }));
 }
 const loadBooks = async () => undefined;
@@ -139,7 +139,9 @@ function Fixture() {
   return <main className={native ? "settings-card purchase-provider-settings" : "library-pane open"} style={native ? { maxWidth: 700, margin: "24px auto", padding: 24 } : { width: "min(380px, 100%)", minHeight: "100dvh", padding: 24 }}>
     <h1>Audible</h1>
     {management}
-    {params.has("catalog") ? <section aria-label="Cached Audible purchases">
+    {params.has("catalog") ? <section aria-label="Cached Audible purchases"
+      data-pending={[...purchases.libationFinalizingAsins].join(",")}
+      data-failed={[...purchases.libationFinalizationFailures].join(",")}>
       <label>Account filter<select aria-label="Account filter" value={purchases.audibleAccountFilter} onChange={event => purchases.setAudibleAccountFilter(event.currentTarget.value)}><option value="all">All accounts</option>{purchases.allAudibleAccounts.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
       <label>Combined account filter<select aria-label="Combined account filter" value={purchases.purchaseAccountFilter} onChange={event => purchases.setPurchaseAccountFilter(event.currentTarget.value)}><option value="all">All accounts</option>{purchases.allAudibleAccounts.map(item => <option key={item.id} value={`audible:${item.id}`}>{item.name}</option>)}</select></label>
       <ul>{purchases.visibleLibationBooks.map(book => <li key={book.catalogId}>{book.title} — {book.profileName}</li>)}</ul>

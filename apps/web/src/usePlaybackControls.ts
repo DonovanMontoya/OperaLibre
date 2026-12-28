@@ -12,7 +12,6 @@ import { hasPlaybackSource } from "./nativeAudioStartup";
 import {
   adoptedProgressBaseline,
   endedShortOfTrack,
-  finishedMark,
   freshestProgress,
   progressNeedsSync,
   resolveProgressLocation,
@@ -74,7 +73,6 @@ export function usePlaybackControls({
   storeCanonicalServerProgress,
   intentionalSeekGenerationRef,
   intentionalSeekTargetRef,
-  seenFinishedMarkRef,
   isOffline,
   localMode,
   native,
@@ -151,7 +149,6 @@ export function usePlaybackControls({
   storeCanonicalServerProgress: (book: Book, saved: Progress) => void;
   intentionalSeekGenerationRef: RefObject<Map<string, number>>;
   intentionalSeekTargetRef: RefObject<Map<string, number>>;
-  seenFinishedMarkRef: RefObject<Map<string, number>>;
   isOffline: boolean;
   localMode: boolean;
   native: boolean;
@@ -252,13 +249,12 @@ export function usePlaybackControls({
   // is what decides whether its saves may lift the server's reset guard.
   function markPlaybackTouched(
     deliberateSeek = false,
-    seekBook?: Book,
+    seekBookId?: string,
     interruptRestore = true,
     seekTargetBookPosition?: number
   ) {
     playbackTouchedRef.current = true;
-    const book = seekBook ?? playbackBook;
-    const bookId = book?.id ?? null;
+    const bookId = seekBookId ?? playbackBook?.id ?? null;
     if (interruptRestore) {
       playbackActionVersionRef.current += 1;
       resumeAutoplayPendingRef.current = false;
@@ -276,12 +272,9 @@ export function usePlaybackControls({
       restoredProgressBookId.current = resolvedBookId;
       setRestoredPlaybackBookId(resolvedBookId);
     }
-    if (deliberateSeek && book && bookId) {
+    if (deliberateSeek && bookId) {
       if (clipPreviewBookIdRef.current === bookId) clipPreviewBookIdRef.current = null;
-      const seenFinishedMark = finishedMark(book.progress);
-      recordProgressSeekIntent(progressSeekStorage(), getServerStorageKey(), currentUser.id, bookId, seekTargetBookPosition,
-        undefined, seenFinishedMark);
-      seenFinishedMarkRef.current.set(bookId, seenFinishedMark);
+      recordProgressSeekIntent(progressSeekStorage(), getServerStorageKey(), currentUser.id, bookId, seekTargetBookPosition);
       intentionalSeekGenerationRef.current.set(
         bookId,
         (intentionalSeekGenerationRef.current.get(bookId) ?? 0) + 1
@@ -544,7 +537,7 @@ export function usePlaybackControls({
     if (!location) return;
     const targetTrack = book.tracks.find((track) => track.id === location.trackId)!;
     const trackPosition = location.positionSeconds;
-    markPlaybackTouched(deliberateSeek, book, true, clampedValue);
+    markPlaybackTouched(deliberateSeek, book.id, true, clampedValue);
     if (playbackBook?.id !== book.id) explicitSessionStartBookIdRef.current = book.id;
     setPlaybackBookId(book.id);
 
@@ -638,7 +631,7 @@ export function usePlaybackControls({
     if (!track) return false;
     void persistProgress();
     // Up Next can request a book before the shelf selection has rendered.
-    markPlaybackTouched(true, book, true, 0);
+    markPlaybackTouched(true, book.id, true, 0);
     if (playbackBook?.id !== book.id) {
       explicitSessionStartBookIdRef.current = book.id;
     }

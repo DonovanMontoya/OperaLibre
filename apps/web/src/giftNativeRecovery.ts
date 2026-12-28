@@ -1,5 +1,6 @@
-import { Capacitor, registerPlugin } from "@capacitor/core";
+import { Capacitor } from "@capacitor/core";
 import { giftBrokerOrigin } from "./giftBrokerOrigin.ts";
+import { nativeGift as native } from "./giftNativePlugin.ts";
 import type { RecipientRecoveryState, RecoveryCapability } from "./giftRecipientRecovery";
 
 export type NativeGiftRecoveryBackend = {
@@ -7,7 +8,6 @@ export type NativeGiftRecoveryBackend = {
   compareAndSwapRecoveryState(input: { giftId: string; previous: string | null; next: string }): Promise<{ swapped: boolean }>;
 };
 
-const native = registerPlugin<NativeGiftRecoveryBackend>("GiftImport");
 const encoder = new TextEncoder();
 const MAX_STATE_BYTES = 16 * 1024;
 const unavailable = () => new Error("Native gift recovery storage unavailable.");

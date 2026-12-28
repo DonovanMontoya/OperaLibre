@@ -366,6 +366,28 @@ export function LibraryPane({
   // The list row and the details page share one action, so either shows the same download state.
   function audibleAction(book: AudibleBook) {
     const isLocal = !!book.localBookId;
+    if (isLocal) {
+      return (
+        <button
+          type="button"
+          className="local-marker"
+          aria-label={`Open ${book.title} from your server library`}
+          onClick={() => {
+            if (!book.localBookId) {
+              return;
+            }
+            setAudibleDetailsId(null);
+            openBookDetails(book.localBookId);
+            setLibrarySource("local");
+            setLibraryOpen(false);
+          }}
+        >
+          <CircleCheck size={14} />
+          <span>On server</span>
+        </button>
+      );
+    }
+
     const catalogIds = new Set(book.accounts.map(account => account.catalogId));
     const downloadRequest = libationDownloadRequests.find(
       (request) => (request.catalogId ? catalogIds.has(request.catalogId) : request.profileId ? catalogIds.has(`${request.profileId}:${request.asin}`) : request.asin === book.asin) && request.status !== "rejected"
@@ -389,25 +411,7 @@ export function LibraryPane({
       confirmationFailed: finalizationFailed
     });
     const didFail = downloadRequest?.status === "failed" || latestBookJob?.status === "failed" || finalizationFailed;
-    return isLocal ? (
-      <button
-        type="button"
-        className="local-marker"
-        aria-label={`Open ${book.title} from your server library`}
-        onClick={() => {
-          if (!book.localBookId) {
-            return;
-          }
-          setAudibleDetailsId(null);
-          openBookDetails(book.localBookId);
-          setLibrarySource("local");
-          setLibraryOpen(false);
-        }}
-      >
-        <CircleCheck size={14} />
-        <span>On server</span>
-      </button>
-    ) : isAwaitingApproval ? (
+    return isAwaitingApproval ? (
       <span className="audible-download-status queued" role="status" aria-label={`Requested ${book.title}`}>
         <List size={14} />
         <span>Requested</span>

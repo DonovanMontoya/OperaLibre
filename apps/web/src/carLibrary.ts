@@ -1,5 +1,4 @@
 import { buildChapterSegments } from "./chapters.ts";
-import { finishedMark } from "./reliability.ts";
 import type { Book, Track } from "./types.ts";
 
 export class CarLibraryAccess {
@@ -43,8 +42,6 @@ type CarLibraryBook = {
   tracks: CarLibraryTrack[];
   chapters: CarLibraryChapter[];
   serverRevision?: string;
-  /** The finished mark the phone knows of, for a seek in the car to name. */
-  finishedMark?: number;
 };
 
 export type CarLibrarySnapshot = {
@@ -65,8 +62,6 @@ export type CarPlaybackSession = {
   intentionalRegression: boolean;
   /** The server revision native recorded the session against. */
   baseUpdatedAt?: string;
-  /** The book's finished mark when the driver last sought. Absent for none. */
-  seenFinishedMark?: number;
 };
 
 export function parseCarSessions(raw: unknown): CarPlaybackSession[] {
@@ -120,17 +115,20 @@ async function carBook(
   }
 ): Promise<CarLibraryBook | null> {
   const downloaded = options.downloadedBookIds.has(book.id) || book.source === "device";
+  let trackTotalSeconds = 0;
   const tracks = await Promise.all(
-    book.tracks.map(async (track, index) => {
+    book.tracks.map(async (track) => {
+      // Capture offsets in track order before the file lookups can finish out of order.
+      const bookOffsetSeconds = trackTotalSeconds;
+      const durationSeconds = track.durationSeconds;
+      trackTotalSeconds += durationSeconds ?? 0;
       const url = await options.resolveTrackUrl(book, track).catch(() => null);
       return {
         id: track.id,
         title: track.title,
         url: url ?? "",
-        ...(Number.isFinite(track.durationSeconds ?? NaN)
-          ? { durationSeconds: track.durationSeconds as number }
-          : {}),
-        bookOffsetSeconds: trackOffsetSeconds(book, index)
+        ...(durationSeconds !== null && Number.isFinite(durationSeconds) ? { durationSeconds } : {}),
+        bookOffsetSeconds
       } satisfies CarLibraryTrack;
     })
   );
@@ -138,7 +136,7 @@ async function carBook(
 
   const durationSeconds = book.durationSeconds
     ?? book.progress?.durationSeconds
-    ?? durationFromTracks(book);
+    ?? (trackTotalSeconds > 0 ? trackTotalSeconds : null);
   const chapters = buildChapterSegments(book.chapters, durationSeconds ?? 0).map((chapter) => ({
     title: chapter.title,
     startSeconds: chapter.startSeconds,
@@ -155,7 +153,6 @@ async function carBook(
   const serverRevision = book.source === "device" ? undefined
     : !summary ? ""
     : "serverUpdatedAt" in summary ? summary.serverUpdatedAt ?? undefined : summary.updatedAt;
-  const mark = finishedMark(book.progress);
   const artworkUrl = await options.coverUrl(book).catch(() => null);
   const nowPlayingArtworkUrl = await options.nowPlayingCoverUrl?.(book).catch(() => null) ?? null;
   return {
@@ -173,20 +170,8 @@ async function carBook(
       : {}),
     tracks,
     chapters,
-    ...(serverRevision !== undefined ? { serverRevision } : {}),
-    ...(mark ? { finishedMark: mark } : {})
+    ...(serverRevision !== undefined ? { serverRevision } : {})
   };
-}
-
-function trackOffsetSeconds(book: Book, trackIndex: number) {
-  return book.tracks
-    .slice(0, Math.max(0, trackIndex))
-    .reduce((sum, track) => sum + (track.durationSeconds ?? 0), 0);
-}
-
-function durationFromTracks(book: Book) {
-  const total = book.tracks.reduce((sum, track) => sum + (track.durationSeconds ?? 0), 0);
-  return total > 0 ? total : null;
 }
 
 export function carSessionIsWorthSaving(

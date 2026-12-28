@@ -4,6 +4,9 @@ import { library, wav } from '../performance/fixtures';
 import type { DeviceFoldState } from '../../src/deviceFold';
 import type { WrappedSummary } from '../../src/wrappedModel';
 
+// The stand-in CarPlay bridge keeps its state on window for the test to drive.
+declare global { interface Window { carSessions: unknown[]; carAcknowledgements: number; Capacitor: unknown } }
+
 const site = useViteServer();
 
 async function openShell(page: Page, native: boolean, admin = false, inProgress = false, books = library(6),
@@ -673,24 +676,18 @@ for (const native of [false, true]) {
   });
 }
 
-// The driver restarts a book, which may have been marked finished then.
-for (const seenFinishedMark of [undefined, 1_790_769_500_000]) test(`an offline CarPlay restart of ${seenFinishedMark ? 'a finished' : 'an unfinished'} book survives native acknowledgement and reload`, async ({ page }) => {
+test('an offline CarPlay restart survives native acknowledgement and reload', async ({ page }) => {
   await page.addInitScript(() => {
-    const bridge = window as unknown as {
-      carSessions: unknown[];
-      carAcknowledgements: number;
-      Capacitor: unknown;
-    };
-    bridge.carSessions = [];
-    bridge.carAcknowledgements = 0;
-    bridge.Capacitor = {
+    window.carSessions = [];
+    window.carAcknowledgements = 0;
+    window.Capacitor = {
       PluginHeaders: [{ name: 'CarPlayBridge', methods: ['getState', 'acknowledgeSessions', 'setLibrary', 'addListener', 'removeListener']
         .map(name => ({ name, rtype: 'promise' })) }],
       nativePromise: async (_plugin: string, method: string) => {
-        if (method === 'getState') return { connected: false, sessions: JSON.stringify(bridge.carSessions) };
+        if (method === 'getState') return { connected: false, sessions: JSON.stringify(window.carSessions) };
         if (method === 'acknowledgeSessions') {
-          bridge.carSessions = [];
-          bridge.carAcknowledgements += 1;
+          window.carSessions = [];
+          window.carAcknowledgements += 1;
         }
         return {};
       }
@@ -710,21 +707,18 @@ for (const seenFinishedMark of [undefined, 1_790_769_500_000]) test(`an offline 
     await route.fulfill({ json: { ...initial, ...saved, updatedAt: new Date().toISOString() } });
   });
   await page.evaluate(session => {
-    (window as unknown as { carSessions: unknown[] }).carSessions = [session];
+    window.carSessions = [session];
     document.dispatchEvent(new Event('visibilitychange'));
   }, { bookId: book.id, trackId: book.tracks[0].id, positionSeconds: 0, bookPositionSeconds: 0,
     durationSeconds: 240, updatedAt: Date.now() - 1_000, intentionalRegression: true,
     // Native stamps the revision its library snapshot carried.
-    baseUpdatedAt: book.progress!.updatedAt, seenFinishedMark });
-  await expect.poll(() => page.evaluate(() => (window as unknown as { carAcknowledgements: number }).carAcknowledgements)).toBeGreaterThan(0);
+    baseUpdatedAt: book.progress!.updatedAt });
+  await expect.poll(() => page.evaluate(() => window.carAcknowledgements)).toBeGreaterThan(0);
   await expect.poll(() => page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('operalibre.progressSeekIntent.v1.')).length)).toBe(1);
   disconnected = false;
   await page.reload();
   await expect.poll(() => writes.length).toBeGreaterThan(0);
-  expect(writes[0]).toMatchObject({ bookPositionSeconds: 0, intentionalRegression: true });
-  // Only a restart that names the mark it saw may clear it.
-  expect(writes[0].seenFinishedMark).toBe(seenFinishedMark);
-  expect(writes[0].intentionalSeek).toBe(seenFinishedMark ? true : undefined);
+  expect(writes[0]).toMatchObject({ bookPositionSeconds: 0, intentionalSeek: true, intentionalRegression: true });
   await expect.poll(() => page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('operalibre.progressSeekIntent.v1.')).length)).toBe(0);
 });
 
@@ -741,6 +735,28 @@ test('web readers can connect Libro.fm without native Settings', async ({ page }
   await expect(page.getByRole('button', { name: 'Manage Libro.fm', exact: true })).toBeVisible();
   await expect(page.getByText('0 of 0 purchases', { exact: true })).toBeVisible();
   expect(writes).toContain('/api/me/libro');
+});
+
+test('a shared Audible purchase opens the server book matched by its second account', async ({ page }) => {
+  const { books, writes } = await openShell(page, false, true);
+  const shared = { asin: 'B000SHAR00', title: 'Shared purchase', profileId: 'personal', profileName: 'Personal',
+    catalogId: 'personal:B000SHAR00', localBookId: null, lengthMinutes: 320 };
+  await page.route('**/api/libation/books', route => route.fulfill({ json: [
+    shared,
+    { ...shared, catalogId: 'family:B000SHAR00', profileId: 'family', profileName: 'Family', localBookId: books[2].id },
+    { ...shared, catalogId: 'personal:B000OTHER0', asin: 'B000OTHER0', title: 'Other purchase', localBookId: '' }
+  ] }));
+  await page.getByRole('button', { name: 'Get books', exact: true }).press('Enter');
+  await page.getByRole('tab', { name: 'Audible', exact: true }).click();
+  const open = { name: 'Open Shared purchase from your server library', exact: true };
+  await expect(page.getByRole('button', open)).toHaveText('On server');
+  await expect(page.getByRole('button', { name: 'Add to server Other purchase' })).toBeVisible();
+  await page.getByRole('button', { name: 'Shared purchase', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Shared purchase', exact: true });
+  await dialog.getByRole('button', open).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: books[2].title, exact: true })).toBeVisible();
+  expect(writes).toEqual([]);
 });
 
 test('web Audible management can request a purchase refresh', async ({ page }) => {

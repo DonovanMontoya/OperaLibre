@@ -55,6 +55,54 @@ test("Release archive checks consume long listings and reject invalid packages",
   }
 });
 
+test("Release packages for servers carry compressed web files, the Android app does not", () => {
+  const job = (name) => {
+    const found = releaseWorkflow.match(new RegExp(`^  ${name}:\\n(?:(?:    .*)?\\n)+`, "m"))?.[0];
+    assert.ok(found, `Missing release job ${name}`);
+    return found;
+  };
+  const steps = job("frontend").split(/^      - name: /m).slice(1);
+  const step = (pattern) => {
+    const index = steps.findIndex((text) => pattern.test(text));
+    assert.notEqual(index, -1, `Missing frontend step ${pattern}`);
+    return index;
+  };
+  const compress = step(/npm run compress:dist -w @operalibre\/web/);
+  assert.ok(step(/name: \$\{\{ inputs\.channel \}\}-android-web-dist/) < compress);
+  assert.ok(compress < step(/package_release\.mjs/));
+  assert.ok(compress < step(/name: \$\{\{ inputs\.channel \}\}-web-dist/));
+  assert.match(job("android"), /name: \$\{\{ inputs\.channel \}\}-android-web-dist/);
+  assert.match(job("native"), /name: \$\{\{ inputs\.channel \}\}-web-dist/);
+});
+
+test("Release precompression leaves fixed-name files safe for an overlay update", async () => {
+  const command = releaseWorkflow.match(/- name: Compress frontend for servers\n(?:        shell: bash\n)?        run: (?:\|\n((?:          .+\n)+)|(.+))/)?.slice(1).find(Boolean);
+  assert.ok(command, "Missing release compression step");
+  const fixture = await mkdtemp(path.join(os.tmpdir(), "operalibre-release-compress-"));
+  try {
+    const dist = path.join(fixture, "apps/web/dist");
+    await mkdir(path.join(dist, "assets"), { recursive: true });
+    const fixedNames = ["index.html", "appearance-boot.js", "assets/native-app-styles.css"];
+    const hashedName = "assets/main-ABCD_1-2.js";
+    for (const name of [...fixedNames, hashedName]) {
+      await writeFile(path.join(dist, name), "source");
+      await writeFile(path.join(dist, `${name}.br`), "brotli");
+      await writeFile(path.join(dist, `${name}.gz`), "gzip");
+    }
+    // The fixture already has the compressor's output.
+    execFileSync("bash", ["-e", "-c", `npm() { :; }\n${command}`], { cwd: fixture });
+    for (const name of fixedNames) {
+      assert.equal(await readFile(path.join(dist, name), "utf8"), "source");
+      await assert.rejects(readFile(path.join(dist, `${name}.br`)), { code: "ENOENT" });
+      await assert.rejects(readFile(path.join(dist, `${name}.gz`)), { code: "ENOENT" });
+    }
+    assert.equal(await readFile(path.join(dist, `${hashedName}.br`), "utf8"), "brotli");
+    assert.equal(await readFile(path.join(dist, `${hashedName}.gz`), "utf8"), "gzip");
+  } finally {
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
+
 const libationFunctions = ["config_value", "set_config", "configured_port", "configured_data_dir",
   "configured_libation_path", "configured_libation_files_dir", "ensure_libation_files_dir"].map((name) => {
   const definition = installer.match(new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?^\\}`, "m"));

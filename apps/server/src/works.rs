@@ -376,7 +376,7 @@ impl WorkStore {
     }
 
     pub(crate) fn book_to_work(&self) -> HashMap<String, String> {
-        let mut map = HashMap::new();
+        let mut map = HashMap::with_capacity(self.book_to_work_index.len());
         for work in self.works.iter() {
             for book_id in work.book_ids.iter() {
                 map.insert(book_id.clone(), work.id.clone());

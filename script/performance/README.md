@@ -54,7 +54,7 @@ It compares common scenarios; negative changes mean lower timing or memory value
 Repeat each baseline/candidate at least three times with other builds, simulators, and apps idle.
 Do not compare local timing to shared CI runners or treat a single small percentage change as proof.
 The manually dispatched `Performance baseline` workflow runs the portable suite and retains artifacts;
-iOS is a local Mac check. The workflow has not been dispatched as part of setup.
+iOS is a local Mac check.
 
 ## What the suite proves
 

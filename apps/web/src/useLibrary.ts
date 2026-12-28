@@ -19,7 +19,6 @@ import {
   resolveActivePlaybackBookId,
   resolveBookId,
   resolveProgressLocation,
-  serverRevisionFromSummary,
   rebasePendingProgress
 } from "./reliability";
 import { readStoredBookId, withoutCachedBookGains } from "./appStorage";
@@ -36,7 +35,7 @@ import {
   seedBooksEtagCache
 } from "./api";
 import { cacheLibrary, getCachedLibrary, getCachedLibrarySnapshot, getCachedProgress, hasCachedLibraryEtag } from "./offline";
-import type { LibraryProgressReplay, RetryProgress } from "./playbackTypes";
+import type { LibraryProgressReplay } from "./playbackTypes";
 import type { NativeTab } from "./nativeTabs";
 import { recoverNativeGiftImport } from "./giftDeviceImport";
 import { acknowledgeProgressSeekIntent, progressSeekStorage, progressSeekOptions, readProgressSeekIntent } from "./progressSeekIntent";
@@ -60,8 +59,6 @@ export function useLibrary({
   nativeAudioRef,
   nativePlaybackPlayingRef,
   onServerReachable,
-  progressScope,
-  retryProgress,
   reconcileServerBookGains,
   resumeReconciliationBookIdRef,
   setBooks,
@@ -94,8 +91,6 @@ export function useLibrary({
   nativeAudioRef: RefObject<boolean>;
   nativePlaybackPlayingRef: RefObject<boolean>;
   onServerReachable: () => void;
-  progressScope?: () => string;
-  retryProgress?: RetryProgress;
   reconcileServerBookGains: (payload: readonly Book[]) => void;
   resumeReconciliationBookIdRef: RefObject<string | null>;
   setBooks: Dispatch<SetStateAction<Book[]>>;
@@ -333,15 +328,11 @@ export function useLibrary({
           if (journalProgressAttempt(window.localStorage, scope, currentUser.id, attempted, checkpoint)) {
             checkpoint = attempted;
           }
-          const saveScope = progressScope?.() ?? "";
           const saved = await saveProgress(
             book.id,
             attempted,
             { isPaused: true, ...seekOptions }
-          ).catch((error: unknown) => {
-            retryProgress?.(attempted, saveScope, error, serverRevisionFromSummary(serverBook.progress), seekOptions, seekIntent?.id);
-            return null;
-          });
+          ).catch(() => null);
           if (!saved) return previousResult;
           // A superseding shelf fetch may not have registered a successor yet.
           // Persist the receipt while this replay still owns the book's slot.
@@ -462,10 +453,9 @@ export function useLibrary({
     } finally {
       if (isCurrentRequest() && !keepLoading) setIsLoading(false);
     }
-    // storeCanonicalServerProgress, reconcileServerBookGains, progressScope
-    // and retryProgress read only currentUser.id (listed), refs and state
-    // setters, so the render that created this callback cannot hand them
-    // anything stale.
+    // storeCanonicalServerProgress and reconcileServerBookGains read only
+    // currentUser.id (listed), refs and state setters, so the render that
+    // created this callback cannot hand them anything stale.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the helpers it leaves out read only currentUser.id (listed), refs and state setters
   }, [currentUser.id, enrichWithLibation, isOperaLibre, localMode, native, onServerReachable]);
 

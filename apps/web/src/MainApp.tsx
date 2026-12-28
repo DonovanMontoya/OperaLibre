@@ -44,7 +44,6 @@ import {
   getStoredMediaToken,
   isLocalMode,
   mediaUrl,
-  serverOrdersProgress,
   setBookAutoVolume,
   setBookVolume
 } from "./api";
@@ -67,7 +66,6 @@ import {
 } from "./nativeAudio";
 import { NativeForegroundSyncGate } from "./nativeAudioState";
 import { createForegroundProgressSync } from "./foregroundProgressSync";
-import { createProgressRetry } from "./progressRetry";
 import {
   watchWidgetResume,
   setCarPlaybackOwner
@@ -299,7 +297,6 @@ export function MainApp({
   const libraryProgressReplaysRef = useRef(new Map<string, Promise<LibraryProgressReplay>>());
   const progressSaveAbortController = useRef<AbortController | null>(null);
   const queuedProgressSaves = useRef<Map<string, QueuedProgressSave>>(new Map());
-  const progressRetry = useMemo(() => createProgressRetry(), []);
   const progressMutationVersion = useRef(0);
   // Unlike playbackTouchedRef, this advances only for an actual listener
   // action. Shelf Resume starts playback optimistically while reconciliation
@@ -329,9 +326,6 @@ export function MainApp({
   // whether a seek needs the server's reset guard lifted — a forward tap must
   // not hand that authority to whatever stale clock gets persisted next.
   const intentionalSeekTargetRef = useRef<Map<string, number>>(new Map());
-  // The finished mark each book had when its latest deliberate seek was made.
-  // The shelf can learn of a finish later, from another device.
-  const seenFinishedMarkRef = useRef<Map<string, number>>(new Map());
   const acknowledgedServerPositionRef = useRef<Map<string, number>>(new Map());
   // Set by startPlayback for an automatic Shelf-Resume start, consumed by the
   // element's `play` event. That event cannot tell an automatic start from a
@@ -729,8 +723,6 @@ export function MainApp({
     foregroundProgressActionsRef,
     persistProgress,
     previousCheckpoint,
-    progressScope,
-    retryProgress,
     storeCanonicalServerProgress,
     updateBookProgress,
     writeCheckpoint
@@ -748,7 +740,6 @@ export function MainApp({
     foregroundAdoptInFlightRef,
     intentionalSeekGenerationRef,
     intentionalSeekTargetRef,
-    seenFinishedMarkRef,
     native,
     nativeAudio,
     nativeForegroundSyncGateRef,
@@ -763,7 +754,6 @@ export function MainApp({
     playbackTouchedRef,
     position,
     progressMutationVersion,
-    progressRetry: isOperaLibre ? progressRetry : undefined,
     progressSaveAbortController,
     playerOnScreen,
     progressSaveDrainPromiseRef,
@@ -1099,8 +1089,6 @@ export function MainApp({
     playbackReportRef,
     playbackTouchedRef,
     progressMutationVersion,
-    progressRetry: isOperaLibre ? progressRetry : undefined,
-    progressScope,
     progressSaveAbortController,
     progressSaveDrainPromiseRef,
     queuedProgressSaves,
@@ -1170,7 +1158,6 @@ export function MainApp({
     storeCanonicalServerProgress,
     intentionalSeekGenerationRef,
     intentionalSeekTargetRef,
-    seenFinishedMarkRef,
     isOffline,
     localMode,
     native,
@@ -1346,8 +1333,6 @@ export function MainApp({
     isOperaLibre,
     libraryRequestGenerationRef,
     onServerReachable,
-    progressScope,
-    retryProgress,
     libraryProgressReplaysRef,
     libraryRetryTimerRef,
     loadBooksRef,
@@ -1619,8 +1604,6 @@ export function MainApp({
     startupProgressAppliedRef,
     startupViewReadyRef,
     previousCheckpoint,
-    progressScope,
-    retryProgress,
     storeCanonicalServerProgress,
     updateBookProgress
   });
@@ -1844,12 +1827,6 @@ export function MainApp({
       foregroundProgressSyncRef.current = null;
     };
   }, [foregroundProgressActionsRef]);
-  useEffect(
-    () => progressRetry.start(
-      (save, ordered) => foregroundProgressActionsRef.current.resendProgress(save, ordered), serverOrdersProgress
-    ),
-    [foregroundProgressActionsRef, progressRetry]
-  );
 
   const offlineDownloads = useOfflineDownloads({
     stopCarPlaybackForRemoval,

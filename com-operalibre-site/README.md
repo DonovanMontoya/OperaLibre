@@ -64,7 +64,17 @@ The deployed assets are static: a 64 kbps MP3, EPUB and version 2 sentence map. 
 
 The landing page's product images are unretouched captures in `public/assets/screens/`. The phone screens come from the native iPhone app (1.3.0) in the iOS Simulator; the desktop library and player screens come from the web app in WebKit. Those captures used one scratch OperaLibre server holding the Alice excerpt and the opening chapters of five other public-domain LibriVox recordings. The desktop reader is captured from the bundled 0.4.13 web demo in its full-page layout, with the paper theme and sentence following active. The device bezel and Dynamic Island are drawn in CSS; simulator captures do not include them. The six covers are original artwork. `demo-source/README.md` lists the recordings and the capture steps. There are no Android captures yet.
 
-The cover is original SVG artwork; the icon uses existing OperaLibre assets. Fraunces is self-hosted under its SIL Open Font License; see `public/assets/FONT-LICENSE.txt`.
+The cover is original SVG artwork and the icon uses existing OperaLibre assets. The site and embedded demo share a self-hosted Fraunces WOFF2 font with the original TrueType file as a fallback. Both use the [SIL Open Font License](public/assets/FONT-LICENSE.txt).
+
+The static build copies both files. To regenerate the WOFF2 from this directory, use fontTools 4.57.0 with Brotli 1.1.0.
+
+```python
+from fontTools.ttLib import TTFont
+
+font = TTFont('public/assets/fraunces.ttf', recalcTimestamp=False)
+font.flavor = 'woff2'
+font.save('public/assets/fraunces.woff2')
+```
 
 ## Content verification and maintenance
 

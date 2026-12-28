@@ -121,7 +121,6 @@ fn stored_progress(
         duration_seconds: track.duration_seconds,
         updated_at,
         finished_override,
-        finished_marked_at: None,
     }
 }
 
@@ -371,17 +370,13 @@ proptest! {
     }
 
     // 2875d26e, d2bb4979: changing only the finished mark leaves the
-    // position, its revision and its recording alone and keeps no copy, so
-    // the device's next checkpoint still builds on the revision it knows, or
-    // follows the save it never heard back about.
+    // position and its revision alone and keeps no copy, so the device's
+    // next checkpoint still builds on the revision it knows.
     #[test]
     fn a_status_only_completion_changes_nothing_but_the_mark(
         case in write_case(),
         finished in any::<bool>(),
-        recording in prop::option::of((recording_id(), 1u64..1000)),
     ) {
-        let mut previous = case.previous.clone();
-        previous.recording = recording.map(|(id, sequence)| legacy_recording(id, sequence));
         let update = CompletionUpdate {
             finished,
             track_id: None,
@@ -393,7 +388,7 @@ proptest! {
         let decision = decide_completion_write(
             &case.book,
             &case.book.tracks[0],
-            Some(&previous),
+            Some(&case.previous),
             &update,
             None,
             case.now,
@@ -406,9 +401,6 @@ proptest! {
         prop_assert_eq!(saved.position_seconds, case.previous.position_seconds);
         prop_assert_eq!(saved.book_position_seconds, case.previous.book_position_seconds);
         prop_assert_eq!(&saved.updated_at, &case.previous.updated_at);
-        prop_assert_eq!(&saved.recording, &previous.recording);
-        prop_assert_eq!(saved.finished_marked_at.is_some(), finished);
-        prop_assert!(saved.finished_marked_at.is_none_or(|mark| mark > revision_millis(&saved)));
         prop_assert!(!backup_previous);
     }
 
@@ -460,7 +452,6 @@ proptest! {
         let mut previous = case.previous.clone();
         previous.recording = Some(legacy_recording(id.clone(), stored_sequence));
         let checkpoint = ProgressCheckpoint {
-            seen_finished_mark: None,
             update: case.update.clone(),
             sent_at_ms,
             base_updated_at: base,
@@ -495,7 +486,6 @@ proptest! {
         let mut update = case.update.clone();
         update.updated_at_ms = updated_at_ms;
         let checkpoint = ProgressCheckpoint {
-            seen_finished_mark: None,
             update,
             sent_at_ms,
             base_updated_at: base,
@@ -525,7 +515,6 @@ proptest! {
         let mut update = case.update.clone();
         update.updated_at_ms = updated_at_ms;
         let checkpoint = ProgressCheckpoint {
-            seen_finished_mark: None,
             update,
             sent_at_ms,
             base_updated_at: Some(case.previous.updated_at.clone()),
@@ -552,7 +541,6 @@ proptest! {
     ) {
         prop_assume!(base != case.previous.updated_at);
         let checkpoint = ProgressCheckpoint {
-            seen_finished_mark: None,
             update: case.update.clone(),
             sent_at_ms,
             base_updated_at: Some(base),

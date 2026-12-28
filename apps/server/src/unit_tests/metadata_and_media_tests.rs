@@ -185,7 +185,6 @@ fn an_unmeasurable_book_does_not_report_its_position_as_zero() {
         duration_seconds: None,
         updated_at: "1785801600".to_string(),
         finished_override: None,
-        finished_marked_at: None,
     };
 
     let summary = super::summarize_book_progress(&book, &stored);
@@ -215,7 +214,6 @@ fn a_partial_duration_cannot_falsely_finish_a_book() {
         duration_seconds: None,
         updated_at: "1785801600000".to_string(),
         finished_override: None,
-        finished_marked_at: None,
     };
 
     let summary = super::summarize_book_progress(&book, &stored);
@@ -263,7 +261,6 @@ fn fuzz_accepted_progress_revisions_are_strictly_monotonic() {
         duration_seconds: None,
         updated_at: "1785801600".to_string(),
         finished_override: None,
-        finished_marked_at: None,
     };
     previous.updated_at = "9007199254740993".into();
     assert_eq!(
@@ -441,7 +438,6 @@ fn shared_progress_skips_untouched_books_and_leads_with_finishers() {
         duration_seconds: Some(1000.0),
         updated_at: "1".to_string(),
         finished_override: None,
-        finished_marked_at: None,
     };
 
     let mut saved = std::collections::HashMap::new();
@@ -495,7 +491,6 @@ fn a_new_edition_inherits_the_finished_label_without_inheriting_a_position() {
         duration_seconds: Some(1000.0),
         updated_at: "1000".to_string(),
         finished_override: Some(true),
-        finished_marked_at: None,
     };
     let mut saved = std::collections::HashMap::from([(
         super::progress_key("reader", "old-edition"),
@@ -546,7 +541,6 @@ fn a_new_edition_inherits_the_finished_label_without_inheriting_a_position() {
             duration_seconds: Some(1000.0),
             updated_at: "2000".to_string(),
             finished_override: Some(false),
-            finished_marked_at: None,
         },
     );
     let unfinished = super::progress_for_reader(&book, "reader", &saved, &finished).unwrap();
@@ -1476,7 +1470,6 @@ fn activity_delta_ignores_seeks_and_caps_impossible_movement() {
         duration_seconds: Some(1000.0),
         updated_at: "1000".to_string(),
         finished_override: None,
-        finished_marked_at: None,
     };
     let saved = super::Progress {
         position_seconds: 700.0,
@@ -1507,7 +1500,6 @@ fn restarting_a_finished_book_clears_the_completion_override() {
         duration_seconds: Some(3_600.0),
         updated_at: "1000".to_string(),
         finished_override: Some(true),
-        finished_marked_at: None,
     };
 
     // A deliberate jump back to the opening is a re-listen.
@@ -1528,7 +1520,6 @@ fn restarting_a_finished_book_clears_the_completion_override() {
     // An explicit "unfinished" is never turned back into "no choice".
     let unfinished = super::Progress {
         finished_override: Some(false),
-        finished_marked_at: None,
         ..finished
     };
     assert_eq!(
@@ -1604,7 +1595,6 @@ fn reached_position_never_exceeds_the_books_real_length() {
         duration_seconds: Some(3_600.0),
         updated_at: "1000".to_string(),
         finished_override: None,
-        finished_marked_at: None,
     };
     assert_eq!(super::reached_position_seconds(&book, &progress), 3_600.0);
 
