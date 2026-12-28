@@ -280,6 +280,7 @@ jobs:
       # Before the next step: the phone app would only carry the compressed
       # copies as extra weight.
       - name: Upload built frontend for the Android app
+        if: needs.prepare.outputs.channel == 'stable'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ inputs.channel }}-android-web-dist

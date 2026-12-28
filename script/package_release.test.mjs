@@ -68,9 +68,12 @@ test("Release packages for servers carry compressed web files, the Android app d
     return index;
   };
   const compress = step(/npm run compress:dist -w @operalibre\/web/);
-  assert.ok(step(/name: \$\{\{ inputs\.channel \}\}-android-web-dist/) < compress);
+  const androidUpload = step(/name: \$\{\{ inputs\.channel \}\}-android-web-dist/);
+  assert.ok(androidUpload < compress);
+  assert.match(steps[androidUpload], /^        if: needs\.prepare\.outputs\.channel == 'stable'$/m);
   assert.ok(compress < step(/package_release\.mjs/));
   assert.ok(compress < step(/name: \$\{\{ inputs\.channel \}\}-web-dist/));
+  assert.match(job("android"), /^    if: needs\.prepare\.outputs\.channel == 'stable'$/m);
   assert.match(job("android"), /name: \$\{\{ inputs\.channel \}\}-android-web-dist/);
   assert.match(job("native"), /name: \$\{\{ inputs\.channel \}\}-web-dist/);
 });
