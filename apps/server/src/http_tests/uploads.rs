@@ -216,14 +216,27 @@ async fn ebook_upload_pairs_root_file_without_touching_neighbor() {
     std::fs::write(server.library_root.join("Second.wav"), second).unwrap();
     rescan_library(&server.state).await.unwrap();
     let (id, _) = server.first_book_and_track(&owner).await;
+    let short = alignment::build_test_epub_with_text("<p>Hi.</p>", "<p>Bye.</p>");
     let response = server
-        .upload_ebook(&id, &owner, "arbitrary.EPUB", alignment::build_test_epub())
+        .upload_ebook(&id, &owner, "arbitrary.EPUB", short)
         .await;
     assert_eq!(response.status, StatusCode::OK, "{}", response.text());
     let books = response.json();
     let books = books.as_array().unwrap();
     assert_eq!(books[0]["readingFile"]["fileName"], "First.epub");
+    assert_eq!(books[0]["companions"].as_array().unwrap().len(), 1);
     assert!(books[1]["readingFile"].is_null());
+    assert!(books[1]["companions"].as_array().unwrap().is_empty());
+
+    // After a rename, discovery finds the text file but misses the saved EPUB.
+    let root = &server.library_root;
+    std::fs::rename(root.join("First.wav"), root.join("Edited.wav")).unwrap();
+    std::fs::write(root.join("Edited.txt"), vec![b'a'; 20_000]).unwrap();
+    rescan_library(&server.state).await.unwrap();
+    let book = server.get(&format!("/api/books/{id}"), &owner).await.json();
+    assert_eq!(book["readingFile"], books[0]["readingFile"]);
+    assert_eq!(book["companions"][0]["fileName"], "First.epub");
+    assert_eq!(book["companions"][1]["fileName"], "Edited.txt");
 }
 
 #[tokio::test]
