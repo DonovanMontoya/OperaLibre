@@ -3,6 +3,21 @@ import { useViteServer } from './viteServer';
 
 const site = useViteServer();
 
+test('the demo opens a book and its player details without loading chapter notes', async ({ page }) => {
+  const requests: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith('/ChapterNotesPanel.tsx') || path.endsWith('/chapter-notes')) requests.push(path);
+  });
+  await page.addInitScript(() => localStorage.setItem('operalibre.demoMode', 'true'));
+  await page.goto(site.url);
+  await page.locator('.book-row').first().click();
+  await page.locator('.player-pane').getByRole('button', { name: /^Play / }).first().click();
+  await page.getByRole('button', { name: 'View details', exact: true }).click();
+  await expect(page.locator('.details-sheet')).toBeVisible();
+  expect(requests).toEqual([]);
+});
+
 declare global {
   interface Window {
     notesCalls: number;
