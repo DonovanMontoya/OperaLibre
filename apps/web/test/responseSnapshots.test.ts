@@ -5,6 +5,7 @@ import {
   createResponseSnapshots,
   keepSnapshot,
   loadSnapshot,
+  SYNC_MAP_PLACES,
   type ResponseSnapshot
 } from "../src/responseSnapshots.ts";
 
@@ -113,4 +114,32 @@ test("signing out drops every kept answer for that server only", async () => {
   context.server = "server-a";
   await store.forget();
   assert.deepEqual([...records.keys()].sort(), ["server-a:library:reader", "server-b:response:other:/api/libation/books"]);
+});
+
+test("sync maps are kept for a few books, never one in place of another", async () => {
+  const { records, context, store } = fixture();
+  context.server = "https://host/api/books/proxy";
+  const keys = Array.from({ length: 50 }, (_, book) => store.keyFor(`/api/books/book-${book}/sync?words=0`)!);
+  assert.equal(new Set(keys).size, 50);
+  let kept = 0;
+  for (const [book, key] of keys.entries()) {
+    await store.save(key, { etag: `"${book}"`, value: { book } });
+    assert.deepEqual(await store.load(key), { etag: `"${book}"`, value: { book } });
+  }
+  for (const [book, key] of keys.entries()) {
+    const found = await store.load(key);
+    if (found) { kept += 1; assert.deepEqual(found.value, { book }); }
+  }
+  assert.equal(kept, records.size);
+  assert.ok(kept > 1 && kept <= SYNC_MAP_PLACES);
+
+  // The whole map belongs to downloaded books, and a chapter's words to the reader.
+  assert.equal(store.keyFor("/api/books/book-1/sync"), null);
+  assert.equal(store.keyFor("/api/books/book-1/sync?href=c1.xhtml"), null);
+  context.user = "other";
+  for (let book = 0; book < 50; book += 1) {
+    assert.equal(await store.load(store.keyFor(`/api/books/book-${book}/sync?words=0`)!), null);
+  }
+  await store.forget();
+  assert.equal(records.size, 0);
 });
