@@ -203,9 +203,11 @@ pub(crate) async fn create_clip(
     Json(payload): Json<ClipWrite>,
 ) -> Result<Json<Clip>, ApiError> {
     require_book_access(&auth, &book_id)?;
-    let book = state.library.read().await.book(&book_id)?.clone();
-    let (start_seconds, end_seconds) =
-        clip_range(&book, payload.start_seconds, payload.end_seconds)?;
+    let (start_seconds, end_seconds) = clip_range(
+        state.library.read().await.book(&book_id)?,
+        payload.start_seconds,
+        payload.end_seconds,
+    )?;
     let id = match payload.id {
         Some(id) if valid_clip_id(&id) => id,
         Some(_) => return Err(ApiError::bad_request("The clip id is not valid.")),
@@ -280,9 +282,11 @@ pub(crate) async fn update_clip(
     Json(payload): Json<ClipWrite>,
 ) -> Result<Json<Clip>, ApiError> {
     require_book_access(&auth, &book_id)?;
-    let book = state.library.read().await.book(&book_id)?.clone();
-    let (start_seconds, end_seconds) =
-        clip_range(&book, payload.start_seconds, payload.end_seconds)?;
+    let (start_seconds, end_seconds) = clip_range(
+        state.library.read().await.book(&book_id)?,
+        payload.start_seconds,
+        payload.end_seconds,
+    )?;
     let title = clip_text(payload.title, CLIP_TITLE_MAX_CHARS, "title")?;
     let note = clip_text(payload.note, CLIP_NOTE_MAX_CHARS, "note")?;
     let now = rfc3339_utc(unix_now_seconds());
@@ -502,10 +506,10 @@ pub(crate) async fn clip_audio(
         .filter(|clip| clip.book_id == book_id)
         .ok_or(ApiError::not_found("Clip not found"))?;
 
-    let (book, inputs) = {
+    let (book_title, author, inputs) = {
         let library = state.library.read().await;
-        let book = library.book(&book_id)?.clone();
-        let inputs = clip_segments(&book, clip.start_seconds, clip.end_seconds)
+        let book = library.book(&book_id)?;
+        let inputs = clip_segments(book, clip.start_seconds, clip.end_seconds)
             .into_iter()
             .map(|segment| {
                 library
@@ -516,7 +520,7 @@ pub(crate) async fn clip_audio(
                     .ok_or(ApiError::not_found("Track path not found"))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        (book, inputs)
+        (book.title.clone(), book.author.clone(), inputs)
     };
     if inputs.is_empty() {
         return Err(ApiError::not_found(
@@ -524,18 +528,15 @@ pub(crate) async fn clip_audio(
         ));
     }
     let moment = clip_timestamp(clip.start_seconds);
+    let suffix = clip.title.as_deref().unwrap_or(&moment);
+    let download_name = format!("{book_title} - {suffix}");
     let title = clip
         .title
-        .clone()
-        .unwrap_or_else(|| format!("{} at {moment}", book.title));
-    let mut tags = vec![("title", title), ("album", book.title.clone())];
-    if let Some(author) = &book.author {
-        tags.push(("artist", author.clone()));
+        .unwrap_or_else(|| format!("{book_title} at {moment}"));
+    let mut tags = vec![("title", title), ("album", book_title)];
+    if let Some(author) = author {
+        tags.push(("artist", author));
     }
-    let download_name = match &clip.title {
-        Some(title) => format!("{} - {title}", book.title),
-        None => format!("{} - {moment}", book.title),
-    };
 
     // Waiting behind another export could outlast the request timeout and
     // leave the encode running for nobody, so a busy server says so instead.

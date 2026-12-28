@@ -666,6 +666,8 @@ export function createWrappedRenderer(
     size?: { width: number; height: number };
     /** Draw only when asked, through renderAt; there is no animation loop. */
     manual?: boolean;
+    /** With `manual`: the last picture is out of date, because a cover or the context arrived. */
+    onStale?: () => void;
   }
 ): WrappedRenderer | null {
   const gl = canvas.getContext("webgl2", {
@@ -835,6 +837,7 @@ export function createWrappedRenderer(
     try {
       programs = build(gl);
       start();
+      options.onStale?.();
     } catch (error) {
       console.warn("Wrapped backdrop could not recover", error);
     }
@@ -855,7 +858,9 @@ export function createWrappedRenderer(
       if (coverUrl && !images.has(coverUrl)) {
         void loadImage(coverUrl)
           .then((image) => {
-            if (!disposed) images.set(coverUrl, image);
+            if (disposed) return;
+            images.set(coverUrl, image);
+            options.onStale?.();
           })
           .catch(() => undefined);
       }

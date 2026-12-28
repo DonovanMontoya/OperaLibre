@@ -315,6 +315,12 @@ pub(crate) struct ProgressStore {
     db: Database,
 }
 
+/// One reader's progress query, scoped to its optional book filter.
+pub(crate) struct ProgressLookup {
+    pub(crate) user_id: Box<str>,
+    pub(crate) has_rows: bool,
+}
+
 impl ProgressStore {
     pub(crate) fn new(db: Database) -> Self {
         Self { db }
@@ -359,11 +365,17 @@ impl ProgressStore {
         &self,
         user_ids: &HashSet<String>,
         book_id: Option<&str>,
-    ) -> Result<HashMap<String, Progress>, ApiError> {
+    ) -> Result<(HashMap<String, Progress>, Vec<ProgressLookup>), ApiError> {
         if user_ids.is_empty() {
-            return Ok(HashMap::new());
+            return Ok(Default::default());
         }
-        let user_ids: Vec<String> = user_ids.iter().cloned().collect();
+        let mut lookups: Vec<_> = user_ids
+            .iter()
+            .map(|id| ProgressLookup {
+                user_id: id.as_str().into(),
+                has_rows: false,
+            })
+            .collect();
         let book_id = book_id.map(str::to_owned);
         self.db
             .read(move |connection| {
@@ -373,17 +385,18 @@ impl ProgressStore {
                 } else {
                     connection.prepare_cached(PROGRESS_SUMMARIES)?
                 };
-                for user_id in user_ids {
-                    let keys = std::iter::once(user_id.as_str()).chain(book_id.as_deref());
+                for lookup in &mut lookups {
+                    let keys = std::iter::once(lookup.user_id.as_ref()).chain(book_id.as_deref());
                     let rows = statement.query_map(rusqlite::params_from_iter(keys), |row| {
                         progress_from_row(row, row.get("book_id")?)
                     })?;
                     for row in rows {
                         let progress = row?;
-                        found.insert(progress_key(&user_id, &progress.book_id), progress);
+                        lookup.has_rows = true;
+                        found.insert(progress_key(&lookup.user_id, &progress.book_id), progress);
                     }
                 }
-                Ok(found)
+                Ok((found, lookups))
             })
             .await
     }
@@ -557,12 +570,11 @@ impl BookSettingsStore {
             .db
             .read(move |connection| {
                 connection
-                    .query_row(
+                    .prepare_cached(
                         "SELECT volume_gain, manual, auto_volume FROM book_settings
                          WHERE user_id = ?1 AND book_id = ?2",
-                        params![user_id, book_id],
-                        volume_setting_from_row,
-                    )
+                    )?
+                    .query_row(params![user_id, book_id], volume_setting_from_row)
                     .optional()
             })
             .await?
