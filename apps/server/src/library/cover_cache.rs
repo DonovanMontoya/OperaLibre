@@ -14,8 +14,7 @@ const MAX_CACHED_PICTURES: usize = 50_000;
 const MAX_CACHED_PATH_BYTES: usize = 512;
 /// A file touched this recently is read again next time: a second change could
 /// land within the same timestamp step and leave its stamp as it was.
-#[cfg(unix)]
-const SETTLED_SECONDS: i64 = 10;
+const SETTLE_TIME: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct NormalizedCover {
@@ -29,43 +28,11 @@ pub(crate) struct NormalizedCover {
 /// `None` is a picture that could not be decoded.
 type Pictures = BTreeMap<String, Option<NormalizedCover>>;
 
-/// What shows that a file still holds the bytes last read from it. Any write
-/// moves the change time, which programs cannot set back as they can the
-/// modification time.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct FileStamp {
-    len: u64,
-    inode: u64,
-    modified: (i64, i64),
-    changed: (i64, i64),
-}
-
-impl FileStamp {
-    #[cfg(unix)]
-    fn new(metadata: &std::fs::Metadata, now: SystemTime) -> Option<Self> {
-        use std::os::unix::fs::MetadataExt;
-        let now = now.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-        let settled_before = i64::try_from(now).ok()? - SETTLED_SECONDS;
-        (metadata.mtime().max(metadata.ctime()) < settled_before).then(|| Self {
-            len: metadata.len(),
-            inode: metadata.ino(),
-            modified: (metadata.mtime(), metadata.mtime_nsec()),
-            changed: (metadata.ctime(), metadata.ctime_nsec()),
-        })
-    }
-
-    /// Without a change time nothing proves a file unchanged, so it is read.
-    #[cfg(not(unix))]
-    fn new(_: &std::fs::Metadata, _: SystemTime) -> Option<Self> {
-        None
-    }
-}
-
 /// A loose picture beside a book, compared with the book's cover each scan.
 #[derive(Debug, Serialize, Deserialize)]
 struct SidePicture {
-    stamp: FileStamp,
-    picture: String,
+    stamp: FileVersion,
+    picture: Option<String>,
     /// The tag of the file's own bytes, for an exact copy of a stored cover.
     etag: String,
 }
@@ -211,42 +178,50 @@ impl NormalizedCovers {
     pub(crate) fn file_is_cover(
         &mut self,
         path: &FsPath,
-        metadata: &std::fs::Metadata,
+        version: Option<FileVersion>,
         now: SystemTime,
         cover_etag: &str,
         read: impl FnOnce() -> Option<Vec<u8>>,
     ) -> bool {
         let path = path.to_string_lossy().into_owned();
-        let stamp = FileStamp::new(metadata, now);
+        let stamp = version.filter(|stamp| stamp.settled_before(now, SETTLE_TIME));
         let previous = self
             .previous_side
             .remove(&path)
             .or_else(|| self.current_side.remove(&path));
         if let Some(side) = previous {
-            if stamp.as_ref() == Some(&side.stamp)
-                && let Some(cover) = self.recall(&side.picture)
-            {
-                let same =
-                    side.etag == cover_etag || cover.is_some_and(|cover| cover.etag == cover_etag);
-                self.current_side.insert(path, side);
-                return same;
+            if stamp.as_ref() == Some(&side.stamp) {
+                let same = if side.etag == cover_etag {
+                    Some(true)
+                } else {
+                    side.picture
+                        .as_deref()
+                        .and_then(|picture| self.recall(picture))
+                        .map(|cover| cover.is_some_and(|cover| cover.etag == cover_etag))
+                };
+                if let Some(same) = same {
+                    self.current_side.insert(path, side);
+                    return same;
+                }
             }
             self.changed = true;
         }
         let Some(bytes) = read() else { return false };
         let etag = bytes_etag(&bytes);
-        let cover = {
+        let (same, picture) = if etag == cover_etag {
+            (true, None)
+        } else {
             let _guard = METADATA_PARSE_LOCK
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            self.normalize(&bytes)
+            let cover = self.normalize(&bytes);
+            let same = cover.is_some_and(|cover| cover.etag == cover_etag);
+            (same, Some(hex_digest(Sha256::digest(&bytes))))
         };
-        let same = etag == cover_etag || cover.is_some_and(|cover| cover.etag == cover_etag);
         if let Some(stamp) = stamp
             && path.len() <= MAX_CACHED_PATH_BYTES
             && self.current_side.len() < MAX_CACHED_PICTURES
         {
-            let picture = hex_digest(Sha256::digest(&bytes));
             self.current_side.insert(
                 path,
                 SidePicture {
@@ -345,9 +320,10 @@ mod tests {
         ];
         let later = SystemTime::now() + Duration::from_secs(3600);
         let check = |covers: &mut NormalizedCovers, path: &FsPath, now, read: bool| {
-            let metadata = std::fs::metadata(path).unwrap();
+            let file = std::fs::File::open(path).unwrap();
+            let version = FileVersion::from_file(&file, &file.metadata().unwrap());
             let mut was_read = false;
-            let same = covers.file_is_cover(path, &metadata, now, &cover, || {
+            let same = covers.file_is_cover(path, version, now, &cover, || {
                 was_read = true;
                 std::fs::read(path).ok()
             });
@@ -392,6 +368,30 @@ mod tests {
         saved.as_object_mut().unwrap().remove("side_pictures");
         std::fs::write(&file, saved.to_string()).unwrap();
         assert_eq!(NormalizedCovers::load(dir.path()).previous.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_exact_side_cover_copy_needs_no_decoding_across_scans() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = png([1, 2, 3]);
+        let path = dir.path().join("cover.png");
+        std::fs::write(&path, &bytes).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        let version = FileVersion::from_file(&file, &file.metadata().unwrap());
+        let now = SystemTime::now() + Duration::from_secs(3600);
+        let etag = bytes_etag(&bytes);
+        let mut covers = NormalizedCovers::load(dir.path());
+        assert!(covers.file_is_cover(&path, version.clone(), now, &etag, || Some(bytes)));
+        assert!(
+            covers.current.is_empty(),
+            "an exact copy needed no normalization"
+        );
+        covers.save(dir.path()).await;
+        let mut covers = NormalizedCovers::load(dir.path());
+        assert!(covers.file_is_cover(&path, version, now, &etag, || {
+            panic!("an unchanged exact copy needed no second read")
+        }));
     }
 
     #[tokio::test]

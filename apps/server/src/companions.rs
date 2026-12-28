@@ -229,7 +229,7 @@ fn duplicates_cover(
     }
     covers.file_is_cover(
         path,
-        &metadata,
+        FileVersion::from_file(&file, &metadata),
         std::time::SystemTime::now(),
         &cover.etag,
         || {
