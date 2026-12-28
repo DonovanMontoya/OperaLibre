@@ -6,10 +6,15 @@
 //! It is derived data: anything unreadable is dropped and worked out again.
 
 use super::*;
+use std::time::SystemTime;
 
 const CACHE_FILE: &str = "normalized.json";
-const MAX_CACHE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_CACHE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_CACHED_PICTURES: usize = 50_000;
+const MAX_CACHED_PATH_BYTES: usize = 512;
+/// A file touched this recently is read again next time: a second change could
+/// land within the same timestamp step and leave its stamp as it was.
+const SETTLE_TIME: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct NormalizedCover {
@@ -23,6 +28,17 @@ pub(crate) struct NormalizedCover {
 /// `None` is a picture that could not be decoded.
 type Pictures = BTreeMap<String, Option<NormalizedCover>>;
 
+/// A loose picture beside a book, compared with the book's cover each scan.
+#[derive(Debug, Serialize, Deserialize)]
+struct SidePicture {
+    stamp: FileVersion,
+    picture: Option<String>,
+    /// The tag of the file's own bytes, for an exact copy of a stored cover.
+    etag: String,
+}
+
+type SidePictures = BTreeMap<String, SidePicture>;
+
 #[derive(Serialize, Deserialize)]
 struct SavedCache {
     normalizer: u32,
@@ -30,6 +46,8 @@ struct SavedCache {
     /// this one could not, so failures are not carried across versions.
     server: String,
     pictures: Pictures,
+    #[serde(default)]
+    side_pictures: SidePictures,
 }
 
 #[derive(Default)]
@@ -37,6 +55,8 @@ pub(crate) struct NormalizedCovers {
     previous: Pictures,
     /// Pictures met by this scan. Only these are saved, which prunes the rest.
     current: Pictures,
+    previous_side: SidePictures,
+    current_side: SidePictures,
     changed: bool,
 }
 
@@ -71,6 +91,7 @@ impl NormalizedCovers {
         }
         Self {
             previous: saved.pictures,
+            previous_side: saved.side_pictures,
             ..Self::default()
         }
     }
@@ -85,26 +106,43 @@ impl NormalizedCovers {
         normalize: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
     ) -> Option<NormalizedCover> {
         let key = hex_digest(Sha256::digest(picture));
-        let cover = if let Some(cover) = self.current.get(&key) {
-            cover.clone()
-        } else {
-            let cover = self.previous.remove(&key).unwrap_or_else(|| {
-                self.changed = true;
-                normalize(picture).map(|data| NormalizedCover {
-                    picture: String::new(),
-                    etag: bytes_etag(&data),
-                    len: data.len() as u64,
-                })
+        let cover = self.recall(&key).unwrap_or_else(|| {
+            self.changed = true;
+            let cover = normalize(picture).map(|data| NormalizedCover {
+                picture: String::new(),
+                etag: bytes_etag(&data),
+                len: data.len() as u64,
             });
-            if self.current.len() < MAX_CACHED_PICTURES {
-                self.current.insert(key.clone(), cover.clone());
-            }
+            self.keep(&key, &cover);
             cover
-        };
+        });
         cover.map(|cover| NormalizedCover {
             picture: key,
             ..cover
         })
+    }
+
+    /// What a picture met by an earlier scan normalizes to, without its bytes.
+    pub(crate) fn known(&mut self, key: &str) -> Option<NormalizedCover> {
+        Some(NormalizedCover {
+            picture: key.to_string(),
+            ..self.recall(key)??
+        })
+    }
+
+    fn recall(&mut self, key: &str) -> Option<Option<NormalizedCover>> {
+        if let Some(cover) = self.current.get(key) {
+            return Some(cover.clone());
+        }
+        let cover = self.previous.remove(key)?;
+        self.keep(key, &cover);
+        Some(cover)
+    }
+
+    fn keep(&mut self, key: &str, cover: &Option<NormalizedCover>) {
+        if self.current.len() < MAX_CACHED_PICTURES {
+            self.current.insert(key.to_string(), cover.clone());
+        }
     }
 
     /// Drop a picture whose stored cover turned out different, so the next
@@ -115,13 +153,14 @@ impl NormalizedCovers {
 
     /// Failing to save costs the next scan its shortcut, never this scan.
     pub(crate) async fn save(self, covers_dir: &FsPath) {
-        if !self.changed && self.previous.is_empty() {
+        if !self.changed && self.previous.is_empty() && self.previous_side.is_empty() {
             return;
         }
         let saved = SavedCache {
             normalizer: COVER_NORMALIZER_VERSION,
             server: updates::current_version(),
             pictures: self.current,
+            side_pictures: self.current_side,
         };
         let path = covers_dir.join(CACHE_FILE);
         let written = match serde_json::to_vec(&saved) {
@@ -131,6 +170,69 @@ impl NormalizedCovers {
         if let Err(error) = written {
             tracing::warn!("could not save {}: {}", path.display(), error.message);
         }
+    }
+
+    /// Whether the picture file at `path` is a copy of the cover with this
+    /// tag, as stored or before it was normalized. `read` is called only when
+    /// the file may have changed since the last scan.
+    pub(crate) fn file_is_cover(
+        &mut self,
+        path: &FsPath,
+        version: Option<FileVersion>,
+        now: SystemTime,
+        cover_etag: &str,
+        read: impl FnOnce() -> Option<Vec<u8>>,
+    ) -> bool {
+        let path = path.to_string_lossy().into_owned();
+        let stamp = version.filter(|stamp| stamp.settled_before(now, SETTLE_TIME));
+        let previous = self
+            .previous_side
+            .remove(&path)
+            .or_else(|| self.current_side.remove(&path));
+        if let Some(side) = previous {
+            if stamp.as_ref() == Some(&side.stamp) {
+                let same = if side.etag == cover_etag {
+                    Some(true)
+                } else {
+                    side.picture
+                        .as_deref()
+                        .and_then(|picture| self.recall(picture))
+                        .map(|cover| cover.is_some_and(|cover| cover.etag == cover_etag))
+                };
+                if let Some(same) = same {
+                    self.current_side.insert(path, side);
+                    return same;
+                }
+            }
+            self.changed = true;
+        }
+        let Some(bytes) = read() else { return false };
+        let etag = bytes_etag(&bytes);
+        let (same, picture) = if etag == cover_etag {
+            (true, None)
+        } else {
+            let _guard = METADATA_PARSE_LOCK
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let cover = self.normalize(&bytes);
+            let same = cover.is_some_and(|cover| cover.etag == cover_etag);
+            (same, Some(hex_digest(Sha256::digest(&bytes))))
+        };
+        if let Some(stamp) = stamp
+            && path.len() <= MAX_CACHED_PATH_BYTES
+            && self.current_side.len() < MAX_CACHED_PICTURES
+        {
+            self.current_side.insert(
+                path,
+                SidePicture {
+                    stamp,
+                    picture,
+                    etag,
+                },
+            );
+            self.changed = true;
+        }
+        same
     }
 }
 
@@ -196,6 +298,100 @@ mod tests {
         covers.normalize(&kept);
         covers.forget(&picture);
         assert!(covers.current.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unchanged_side_pictures_are_not_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let picture = png([1, 2, 3]);
+        let stored = normalize_cover(&picture).unwrap();
+        let cover = bytes_etag(&stored);
+        let write = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let files = [
+            (write("copy.png", &picture), true),
+            (write("stored.png", &stored), true),
+            (write("map.png", &png([9, 9, 9])), false),
+            (write("broken.png", b"not a picture"), false),
+        ];
+        let later = SystemTime::now() + Duration::from_secs(3600);
+        let check = |covers: &mut NormalizedCovers, path: &FsPath, now, read: bool| {
+            let file = std::fs::File::open(path).unwrap();
+            let version = FileVersion::from_file(&file, &file.metadata().unwrap());
+            let mut was_read = false;
+            let same = covers.file_is_cover(path, version, now, &cover, || {
+                was_read = true;
+                std::fs::read(path).ok()
+            });
+            assert_eq!(was_read, read, "{}", path.display());
+            same
+        };
+        // A file changed moments ago is read each time.
+        let mut covers = NormalizedCovers::default();
+        for _ in 0..2 {
+            for (path, same) in &files {
+                assert_eq!(check(&mut covers, path, SystemTime::now(), true), *same);
+            }
+        }
+        for read in [true, false] {
+            for (path, same) in &files {
+                assert_eq!(check(&mut covers, path, later, read), *same);
+            }
+            covers.save(dir.path()).await;
+            covers = NormalizedCovers::load(dir.path());
+        }
+        assert_eq!(covers.previous_side.len(), 4);
+
+        // The same size and modification time do not hide a change.
+        let (path, _) = &files[2];
+        let modified = std::fs::metadata(path).unwrap().modified().unwrap();
+        let mut bytes = std::fs::read(path).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        std::thread::sleep(Duration::from_millis(50));
+        write("map.png", &bytes);
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(modified).unwrap();
+        assert!(!check(&mut covers, path, later, true));
+
+        // Files that are gone are forgotten.
+        covers.save(dir.path()).await;
+        assert_eq!(NormalizedCovers::load(dir.path()).previous_side.len(), 1);
+
+        // A record written before side pictures were kept still loads.
+        let file = dir.path().join(CACHE_FILE);
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        saved.as_object_mut().unwrap().remove("side_pictures");
+        std::fs::write(&file, saved.to_string()).unwrap();
+        assert_eq!(NormalizedCovers::load(dir.path()).previous.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_exact_side_cover_copy_needs_no_decoding_across_scans() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = png([1, 2, 3]);
+        let path = dir.path().join("cover.png");
+        std::fs::write(&path, &bytes).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        let version = FileVersion::from_file(&file, &file.metadata().unwrap());
+        let now = SystemTime::now() + Duration::from_secs(3600);
+        let etag = bytes_etag(&bytes);
+        let mut covers = NormalizedCovers::load(dir.path());
+        assert!(covers.file_is_cover(&path, version.clone(), now, &etag, || Some(bytes)));
+        assert!(
+            covers.current.is_empty(),
+            "an exact copy needed no normalization"
+        );
+        covers.save(dir.path()).await;
+        let mut covers = NormalizedCovers::load(dir.path());
+        assert!(covers.file_is_cover(&path, version, now, &etag, || {
+            panic!("an unchanged exact copy needed no second read")
+        }));
     }
 
     #[tokio::test]
