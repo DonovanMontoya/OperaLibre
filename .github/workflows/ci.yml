@@ -22,6 +22,41 @@ jobs:
     with:
       select-push: true
 
+  # A merge can push exactly the files its pull request already tested. Don't
+  # queue for Macs again then. If this fails or finds no proof, they all run.
+  reuse:
+    needs: changes
+    if: >-
+      github.event_name == 'push' && (needs.changes.outputs.apple == 'true' ||
+      needs.changes.outputs.carplay == 'true' || needs.changes.outputs.bookplayer == 'true')
+    name: Find Mac checks the pull request passed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      apple: ${{ steps.reuse.outputs.apple }}
+      carplay: ${{ steps.reuse.outputs.carplay }}
+      bookplayer: ${{ steps.reuse.outputs.bookplayer }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: /script/ci/reuse_mac_checks.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Compare with the pull request's run
+        id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_BASE: ${{ github.event.before }}
+          MAC_HOST: ${{ needs.changes.outputs.mac_host }}
+        run: python3 script/ci/reuse_mac_checks.py
+
   server:
     needs: changes
     if: needs.changes.outputs.server == 'true'
@@ -449,8 +484,8 @@ jobs:
           if-no-files-found: error
 
   apple:
-    needs: changes
-    if: needs.changes.outputs.apple == 'true'
+    needs: [changes, reuse]
+    if: ${{ !cancelled() && needs.changes.outputs.apple == 'true' && needs.reuse.outputs.apple != 'true' }}
     name: Apple build and policies
     runs-on: macos-15
     steps:
@@ -531,8 +566,8 @@ jobs:
             build
 
   carplay:
-    needs: changes
-    if: needs.changes.outputs.carplay == 'true'
+    needs: [changes, reuse]
+    if: ${{ !cancelled() && needs.changes.outputs.carplay == 'true' && needs.reuse.outputs.carplay != 'true' }}
     name: iOS simulator tests
     runs-on: macos-15
     steps:
@@ -564,8 +599,8 @@ jobs:
           if-no-files-found: warn
 
   bookplayer:
-    needs: changes
-    if: needs.changes.outputs.bookplayer == 'true'
+    needs: [changes, reuse]
+    if: ${{ !cancelled() && needs.changes.outputs.bookplayer == 'true' && needs.reuse.outputs.bookplayer != 'true' }}
     name: BookPlayer compatibility
     runs-on: macos-15
     steps:
@@ -623,7 +658,7 @@ jobs:
   macos:
     name: macOS app (Swift)
     if: always()
-    needs: [changes, server, server-windows, launcher, web, web-lifecycle, playback, android, apple, carplay, bookplayer, formal]
+    needs: [changes, reuse, server, server-windows, launcher, web, web-lifecycle, playback, android, apple, carplay, bookplayer, formal]
     runs-on: ubuntu-latest
     steps:
       - name: Require successful selected checks
@@ -634,9 +669,10 @@ jobs:
           import json, os
           results = json.loads(os.environ['RESULTS'])
           assert results['changes']['result'] == 'success', 'Change selection failed'
+          reused = results.pop('reuse')['outputs']
           for name, job in results.items():
               output_key = name.replace('-', '_')
-              selected = results['changes']['outputs'].get(output_key) == 'true'
+              selected = results['changes']['outputs'].get(output_key) == 'true' and reused.get(output_key) != 'true'
               allowed = ('success',) if selected or name == 'changes' else ('success', 'skipped')
               assert job['result'] in allowed, f'{name}: {job["result"]}'
           PYTHON

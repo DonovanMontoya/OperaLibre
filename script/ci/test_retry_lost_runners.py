@@ -1,5 +1,6 @@
-import unittest
 from datetime import datetime, timezone
+from pathlib import Path
+import unittest
 
 from retry_lost_runners import runs_to_retry
 
@@ -95,6 +96,19 @@ class RetryLostRunnersTests(unittest.TestCase):
     def test_reads_every_page_of_failures(self):
         self.newer_failures = [{"run_attempt": 3}] * 100
         self.assertEqual(self.retried(), [1])
+
+    def test_scans_when_ci_fails(self):
+        workflows = Path(__file__).resolve().parents[2] / '.github/workflows'
+        source = (workflows / 'retry-lost-runners.yml').read_text(encoding='utf-8')
+        self.assertIn('  workflow_run:\n    workflows: ["CI"]\n    types: [completed]\n', source)
+        self.assertTrue((workflows / 'ci.yml').read_text(encoding='utf-8').startswith('name: CI\n'))
+        self.assertIn('  schedule:\n', source)
+        self.assertIn('  workflow_dispatch:\n', source)
+        self.assertIn("    if: github.event_name != 'workflow_run' || "
+                      "github.event.workflow_run.conclusion == 'failure'\n", source)
+        # workflow_run has a write token, so it must never check out the pull request.
+        self.assertNotIn('head_sha', source)
+        self.assertNotIn('ref:', source)
 
 
 if __name__ == "__main__":
