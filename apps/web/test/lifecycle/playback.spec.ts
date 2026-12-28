@@ -198,6 +198,7 @@ for (const outcome of ['start', 'cancel', 'data saver', 'resume on first track',
 }
 
 test('a chapter chosen during the progress check wins over the earlier Play', async ({ page, server }) => {
+  await page.clock.install();
   const book = await setup(page, server);
   await page.locator('.book-row').filter({ hasText: 'First Book' }).click();
   const contents = page.locator('.track-list-section');
@@ -208,14 +209,17 @@ test('a chapter chosen during the progress check wins over the earlier Play', as
     if (!held && route.request().method() === 'GET') held = route;
     else return route.continue();
   });
+  // Keep the 2.5 s startup deadline from aborting the held request on a
+  // slow worker. This test needs a late response while track two plays.
+  await page.clock.pauseAt(new Date(Date.now() + 1000));
   await page.getByRole('button', { name: 'Play First Book', exact: true }).first().click();
   await expect.poll(() => !!held).toBe(true);
   await contents.getByRole('button', { name: /02 Track/ }).click();
   const second = page.locator(`audio[src*="${new URL(book.tracks[1].streamUrl, server.url).pathname}"]`);
   await expect.poll(() => second.evaluate((audio: HTMLAudioElement) => audio.paused)).toBe(false);
-  const read = page.waitForResponse(response => response.request() === held.request());
   await held.fulfill({ json: null });
-  await read;
+  expect(await held.request().response()).not.toBeNull();
+  await page.clock.resume();
   await expect(page.locator('audio')).toHaveCount(1);
   await expect.poll(() => position(page)).toBeGreaterThan(0.5);
   await expect(second).toHaveCount(1);
@@ -434,9 +438,18 @@ test('a paused player returning to the foreground adopts a rewind from another d
 test('offline pause survives tab closure and synchronizes after reconnect', async ({ page, context, server }) => {
   const book = await setup(page, server);
   await play(page);
-  // Wait for the tiny audio fixture to be buffered before disconnecting.
-  await expect.poll(() => page.locator('audio').evaluate((audio: HTMLAudioElement) =>
-    audio.buffered.length ? audio.buffered.end(audio.buffered.length - 1) : 0)).toBeGreaterThan(60);
+  // Visit where the 30-second skip below will land while still connected.
+  // Chromium can suspend the download partway through even this small file,
+  // so waiting for a longer buffer at the start may never finish.
+  const seek = page.getByRole('slider', { name: /^Playback position/ }).first();
+  await seek.fill('30');
+  await seek.press('Tab');
+  await expect.poll(() => position(page)).toBeGreaterThanOrEqual(29);
+  await expectBufferedSeek(page, 45);
+  await seek.fill('5');
+  await seek.press('Tab');
+  await expect.poll(() => position(page)).toBeLessThan(10);
+  await expect.poll(async () => (await server.progress(book.id))?.positionSeconds ?? 0).toBeLessThan(15);
   await context.setOffline(true);
   const saved = await seekAndPause(page);
   await page.close();
