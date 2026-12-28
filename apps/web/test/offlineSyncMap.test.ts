@@ -3,6 +3,7 @@ import { mockSourceImports } from "./sourceMocks.mjs";
 import { test } from "node:test";
 import { getDemoBooks } from "../src/demo.ts";
 import { canPublishNativeQueue, nativeQueueIdentityAfterRestore, nativeQueueIsReady, resolveLocalFirstSources } from "../src/offlinePlayback.ts";
+import { testBook } from "./bookFixture.ts";
 import type { Book, SyncMap } from "../src/types.ts";
 
 // Load the real persistence code with native I/O replaced at the module boundary.
@@ -245,7 +246,7 @@ test("removing a partially migrated download clears scoped and legacy folders", 
   };
   state.rmdir = async ({ path }) => { removed.push(path); };
 
-  await removeBookDownload({ id: "legacy-book", tracks: [] } as unknown as Book);
+  await removeBookDownload(testBook({ id: "legacy-book" }));
 
   assert.deepEqual(removed.sort(), [
     "offline-media/legacy-book",

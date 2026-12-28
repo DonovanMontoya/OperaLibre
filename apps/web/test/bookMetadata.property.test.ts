@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { check, fc } from "./propertyCheck.ts";
 import { cleanCatalogDescription, displayBookDescription, displayPublishedDate } from "../src/bookMetadata.ts";
+import { testBook } from "./bookFixture.ts";
 import type { Book } from "../src/types.ts";
 
 function book(description: string | null): Book {
-  return { title: "Title", description, tracks: [], chapters: [] } as unknown as Book;
+  return testBook({ title: "Title", description });
 }
 
 // Pieces that markup, escaped markup and doubly escaped markup are made of.
