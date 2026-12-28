@@ -100,10 +100,10 @@ ffprobe_path =
 | Key | Default | Description |
 | --- | --- | --- |
 | `max_upload_gib` | `20` | Maximum total size of one web-uploaded audiobook or Libation title (including its temporary files). Set to `0` only to delegate storage-exhaustion control to another trusted layer. |
-| `max_book_download_gib` | `25` | Maximum source size that may be assembled into a temporary ZIP download. Set to `0` only when disk usage is constrained externally. |
-| `max_concurrent_book_downloads` | `1` | Simultaneous ZIP preparations/downloads. Gift senders have a separate pool of the same size, so a waiting recipient does not block normal downloads. Accepted range: `1`–`32`. Each active archive can consume temporary disk space up to its book size. |
-| `download_temp_dir` | `data/download-temp` | Private staging directory for ZIP downloads. Put this on a data volume rather than a small operating-system temporary filesystem. Incomplete and completed archives are removed when their response ends. |
-| `min_download_free_gib` | `2` | Free space that must remain on the staging volume after a new archive is prepared; also protects the library volume during Libation imports. Set to `0` only when the volume is constrained and monitored elsewhere. |
+| `max_book_download_gib` | `25` | Maximum source size of one book ZIP or read-along EPUB download. Set to `0` for no limit, only when disk usage is constrained externally. |
+| `max_concurrent_book_downloads` | `1` | Simultaneous book ZIP and read-along EPUB downloads. Gift senders have a separate pool of the same size, so a waiting recipient does not block normal downloads. Accepted range: `1`–`32`. A book ZIP is sent as it is read and takes no disk space. Each active read-along EPUB or gift can use temporary disk space up to its book size. |
+| `download_temp_dir` | `data/download-temp` | Private staging directory for read-along EPUB downloads, gifts, and clip exports. Put this on a data volume rather than a small operating-system temporary filesystem. Incomplete and completed archives are removed when their response ends. |
+| `min_download_free_gib` | `2` | Free space that must remain on the staging volume after a read-along EPUB or gift is prepared; also protects the library volume during Libation imports. Set to `0` only when the volume is constrained and monitored elsewhere. |
 
 When nginx is used, its `client_max_body_size` is an additional upload ceiling. Increase both that directive and `max_upload_gib` when deliberately supporting larger uploads.
 
@@ -144,7 +144,7 @@ If the copy fails, the original library stays active. You can retry with the sam
 
 ### Data directory
 
-The server keeps its state — accounts, sessions, listening progress, the reading log, completions, the work index, metadata overrides, and Libation requests — in one SQLite database, `operalibre.db`, inside `data_dir`. The directory also holds generated sync maps (`sync/`), the durable sync queue and schedules (`sync-jobs.json`, `sync-schedules.json`, and `sync-sweep.json`; a queue the server cannot read at startup is renamed to `sync-jobs.json.unreadable` (or `.unreadable.1`, `.unreadable.2`, and so on if that name is taken) and the server starts with an empty one), cached cover art (`covers/`), chapter-note transcripts (`chapter-transcripts/`) and the chapter-notes schedule (`chapter-notes-schedule.json`), optional import-account credentials, the server log and PID file written by the launcher, and `update-backups/` from in-app updates. The release launchers and the installer read `data_dir` from `server.config` too, so moving it relocates all of those files together. On Unix, everything in it is kept readable only by the account running the server.
+The server keeps its state — accounts, sessions, listening progress, the reading log, completions, the work index, metadata overrides, and Libation requests — in one SQLite database, `operalibre.db`, inside `data_dir`. The directory also holds generated sync maps (`sync/`), the durable sync queue and schedules (`sync-jobs.json`, `sync-schedules.json`, and `sync-sweep.json`; a queue the server cannot read at startup is renamed to `sync-jobs.json.unreadable` (or `.unreadable.1`, `.unreadable.2`, and so on if that name is taken) and the server starts with an empty one), cached cover art (`covers/`), remembered audio tags (`parsed-tracks.cache`, safe to delete), remembered sync map and ebook checks (`scan-cache.json`, safe to delete), chapter-note transcripts (`chapter-transcripts/`) and the chapter-notes schedule (`chapter-notes-schedule.json`), optional import-account credentials, the server log and PID file written by the launcher, and `update-backups/` from in-app updates. The release launchers and the installer read `data_dir` from `server.config` too, so moving it relocates all of those files together. On Unix, everything in it is kept readable only by the account running the server.
 
 | Key | Default | Description |
 | --- | --- | --- |
@@ -154,7 +154,9 @@ The server keeps its state — accounts, sessions, listening progress, the readi
 | `activity_file` | `data/activity.json` | Legacy JSON path for daily listening totals, used once to import an older installation. |
 | `metadata_overrides_file` | `data/metadata-overrides.json` | Legacy JSON path for saved metadata edits, used once to import an older installation. |
 
-The four legacy `*_file` keys matter only when upgrading an installation that predates the database: on first start the server copies the JSON files into `backup-pre-sqlite/` inside `data_dir`, imports them into `operalibre.db` in a single transaction, and never reads them again. The originals are left in place as the rollback path. Running the binary with `--export-json` writes the database contents back out in the original JSON layout and exits. For recovery through edited JSON, stop the server and follow [the recovery procedure](users.md#resetting-a-forgotten-admin-password), keeping the original database and its journal files until recovery is verified.
+The four legacy `*_file` keys matter only when upgrading an installation that predates the database. On first start the server copies the JSON files into `backup-pre-sqlite/` inside `data_dir`, imports them into `operalibre.db` in a single transaction, and never reads them again. The originals are left in place as the rollback path.
+
+Running the binary with `--export-json` writes the original JSON layout for older releases and exits. It omits saved clips, book ratings, and listening events. For account recovery, see [Resetting a forgotten admin password](users.md#resetting-a-forgotten-admin-password).
 
 Back up `data_dir` to preserve progress, reading history, and accounts; see [Backups](deployment.md#backups) for a safe copy and the portable export option. The completion records in the database are the only history of a book that has since been deleted from the library.
 

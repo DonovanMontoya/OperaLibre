@@ -3,6 +3,8 @@
 use crate::*;
 
 mod database_and_migration_tests;
+#[cfg(unix)]
+mod libation_busy_listing_tests;
 mod libation_imports_tests;
 mod libation_workflows_tests;
 mod library_identity_tests;
@@ -124,6 +126,10 @@ if [ "${{DOTNET_SYSTEM_GLOBALIZATION_INVARIANT-}}" != "0" ]; then
 fi
 command="$1"
 shift
+if [ -f '{hold}'"$command" ]; then
+  : > '{held}'"$command"
+  while [ -f '{hold}'"$command" ]; do sleep 0.02; done
+fi
 if [ "$command" = "export" ]; then
   export_path=""
   while [ "$#" -gt 0 ]; do
@@ -206,7 +212,9 @@ exit 0
         accounts = root.join("libation-accounts.tsv").display(),
         scans = root.join("libation-scans.log").display(),
         broken = root.join("libation-broken-account").display(),
-        shared = root.join("libation-shared-asin").display()
+        shared = root.join("libation-shared-asin").display(),
+        hold = root.join("libation-hold-").display(),
+        held = root.join("libation-held-").display()
     );
     write_fake_libation_cli(&cli_path, &script);
 

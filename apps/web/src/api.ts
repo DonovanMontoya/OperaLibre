@@ -839,8 +839,8 @@ export type ChapterNotesSchedule = ChapterNotesScheduleRule & {
 
 const CHAPTER_NOTES_SCHEDULE = "/api/experimental-features/chapter-notes/schedule";
 
-export function getChapterNotesSchedule() {
-  return request<ChapterNotesSchedule>(CHAPTER_NOTES_SCHEDULE);
+export function getChapterNotesSchedule(signal?: AbortSignal) {
+  return request<ChapterNotesSchedule>(CHAPTER_NOTES_SCHEDULE, { signal });
 }
 
 export function setChapterNotesSchedule(rule: ChapterNotesScheduleRule) {
@@ -893,8 +893,8 @@ export type BookChapterNotes = {
 
 const chapterNotesRoute = (bookId: string) => `/api/books/${encodeURIComponent(bookId)}/chapter-notes`;
 
-export async function getBookChapterNotes(bookId: string) {
-  return requestConditional<BookChapterNotes>(chapterNotesRoute(bookId), undefined, undefined, true);
+export async function getBookChapterNotes(bookId: string, signal?: AbortSignal) {
+  return requestConditional<BookChapterNotes>(chapterNotesRoute(bookId), { signal }, undefined, true);
 }
 
 export async function generateBookChapterNotes(bookId: string, mode: "missing" | "regenerate") {
@@ -906,12 +906,14 @@ export async function deleteBookChapterNotes(bookId: string) {
 }
 
 const conditionalCaches = new ConditionalCaches();
+let conditionalCacheGeneration = 0;
 
 function conditionalScope(base: string, token: string | null): string {
   return `${base}\n${token ?? ""}`;
 }
 
 export function clearConditionalCache() {
+  conditionalCacheGeneration += 1;
   conditionalCaches.clear();
   ratingsSeen.clear();
   // Signing out may also have cleared the kept answers, so look at storage again.
@@ -997,16 +999,19 @@ async function requestConditional<T>(
   const token = getStoredToken();
   const scope = conditionalScope(base, token);
   const conditionalCache = conditionalCaches.for(path);
+  const generation = conditionalCacheGeneration;
   let cached = conditionalCache.get<T>(scope, path);
   const snapshots = responseSnapshots;
   const snapshotKey = snapshots?.keyFor(path) ?? null;
   if (!cached && snapshots && snapshotKey && !snapshotsRead.has(snapshotKey)) {
     snapshotsRead.add(snapshotKey);
     const kept = await loadSnapshot(snapshots, snapshotKey);
-    if (kept !== undefined) keptSnapshotEtags.set(snapshotKey, kept?.etag ?? null);
-    if (kept) {
-      conditionalCache.seed(scope, path, kept.etag, kept.value);
-      cached = conditionalCache.get<T>(scope, path);
+    if (generation === conditionalCacheGeneration) {
+      if (kept !== undefined) keptSnapshotEtags.set(snapshotKey, kept?.etag ?? null);
+      if (kept) {
+        conditionalCache.seed(scope, path, kept.etag, kept.value);
+        cached = conditionalCache.get<T>(scope, path);
+      }
     }
   }
   const { ignoreUnauthorized = false, ...init } = options ?? {};
@@ -1024,7 +1029,7 @@ async function requestConditional<T>(
     cache: init?.cache ?? "no-store",
     credentials: usesNativeCredentialStorage() ? "omit" : "include"
   }, async (response) => {
-    if (response.status === 401) {
+    if (response.status === 401 && generation === conditionalCacheGeneration) {
       clearConditionalCache();
       if (unauthorizedHandler && !ignoreUnauthorized) {
         unauthorizedHandler();
@@ -1049,19 +1054,21 @@ async function requestConditional<T>(
     }
 
     if (response.status === 204) {
-      conditionalCache.delete(scope, path);
+      if (generation === conditionalCacheGeneration) conditionalCache.delete(scope, path);
       return undefined as T;
     }
 
     const data = await response.json() as T;
+    if (generation !== conditionalCacheGeneration) return data;
     const etag = response.headers.get("ETag");
     if (etag) {
       conditionalCache.set(scope, path, etag, copies ? copyJson(data) : data);
     } else {
       conditionalCache.delete(scope, path);
     }
-    if (snapshots && snapshotKey) {
+    if (snapshots && snapshotKey && snapshots.keyFor(path) === snapshotKey) {
       void keepSnapshot(snapshots, snapshotKey, etag, data, keptSnapshotEtags.get(snapshotKey)).then((kept) => {
+        if (generation !== conditionalCacheGeneration) return;
         if (kept === undefined) keptSnapshotEtags.delete(snapshotKey);
         else keptSnapshotEtags.set(snapshotKey, kept);
       });
@@ -1285,6 +1292,22 @@ export async function getRecognitionGpuStatus() {
 
 export async function setRecognitionGpu(enabled: boolean) {
   return request<RecognitionGpuStatus>(RECOGNITION_GPU, { method: "PUT", body: JSON.stringify({ enabled }) });
+}
+
+export type QuickAlignmentStatus = {
+  /** Whether the installed add-on can do it. */
+  supported: boolean;
+  enabled: boolean;
+};
+
+const QUICK_ALIGNMENT = "/api/experimental-features/readalong-sync/quick";
+
+export async function getQuickAlignmentStatus() {
+  return request<QuickAlignmentStatus>(QUICK_ALIGNMENT);
+}
+
+export async function setQuickAlignment(enabled: boolean) {
+  return request<QuickAlignmentStatus>(QUICK_ALIGNMENT, { method: "PUT", body: JSON.stringify({ enabled }) });
 }
 
 export async function removeSyncAddon() {
@@ -1974,6 +1997,29 @@ export async function getSyncMap(bookId: string, signal?: AbortSignal) {
     return await response.json() as SyncMap;
   }
   return requestConditional<SyncMap>(syncMapRoute(bookId), { signal }, undefined, false, "idle");
+}
+
+/**
+ * The map without its word timings, about a fifth of the download, for a reader
+ * that asks for words chapter by chapter. A server too old to leave them out
+ * answers with the whole map, and one that cannot leave them out of this map is
+ * asked for the whole one.
+ */
+export async function getSyncMapToRead(bookId: string, signal?: AbortSignal): Promise<SyncMap> {
+  if (isDemoMode()) return getSyncMap(bookId, signal);
+  let map: SyncMap;
+  try {
+    map = await requestConditional<SyncMap>(`${syncMapRoute(bookId)}?words=0`, { signal }, undefined, false, "idle");
+  } catch (error) {
+    if (signal?.aborted || !(error instanceof ApiError) || (error.status !== 413 && error.status < 500)) throw error;
+    return getSyncMap(bookId, signal);
+  }
+  return map.fragments.some((fragment) => fragment.words?.length) ? map : { ...map, wordsOmitted: true };
+}
+
+/** One chapter's sentences with their word timings. */
+export async function getSyncChapter(bookId: string, href: string, signal?: AbortSignal) {
+  return (await request<SyncMap>(`${syncMapRoute(bookId)}?href=${encodeURIComponent(href)}`, { signal }, 120_000)).fragments;
 }
 
 /** Syncs the whole book, or with `chapters` (report indices), re-runs just those. */
