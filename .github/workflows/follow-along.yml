@@ -37,6 +37,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        if: needs.changes.outputs.server_rust_only_pr != 'true'
         with:
           node-version: 22
           cache: npm

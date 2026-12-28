@@ -17,6 +17,17 @@ class SelectionTests(unittest.TestCase):
     def test_server_contract_and_playback(self):
         self.assertTrue({'server', 'server_windows', 'bookplayer', 'playback', 'web'} <= select(['apps/server/src/http.rs']))
 
+    def test_follow_along_setup_node_runs_only_when_installing(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / '.github/workflows/follow-along.yml').read_text(encoding='utf-8')
+        portable = workflow.split('\n  portable:\n')[1].split('\n  audio:\n')[0]
+        steps = re.split(r'^      - ', portable, flags=re.MULTILINE)
+        setup = next(step for step in steps if step.startswith('uses: actions/setup-node@'))
+        install = next(step for step in steps if step.startswith('run: npm ci\n'))
+        condition = "        if: needs.changes.outputs.server_rust_only_pr != 'true'"
+        self.assertIn(condition, install)
+        self.assertIn(condition, setup)
+
     def test_browser_shards_only_need_browser_inputs(self):
         for path in ['apps/server/src/http.rs', 'apps/launcher/src/main.rs',
                      'apps/web/ios/App/App/CarLibrary.swift', 'apps/web/android/build.gradle',
