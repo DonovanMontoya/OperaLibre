@@ -453,7 +453,7 @@ impl ProgressStore {
         let listener = user_id.to_string();
         let (user_id, book_id) = (user_id.to_string(), book_id.to_string());
         self.db
-            .transaction_for_listener(&listener, move |transaction| {
+            .transaction_for_listener_if_changed(&listener, move |transaction| {
                 let previous = transaction
                     .prepare_cached("SELECT * FROM progress WHERE user_id = ?1 AND book_id = ?2")?
                     .query_row(params![user_id, book_id],
@@ -467,7 +467,7 @@ impl ProgressStore {
                                 "progress was kept without a stored position".to_string(),
                             )
                         })?;
-                        Ok((kept, previous))
+                        Ok(((kept, previous), false))
                     }
                     ProgressDecision::Store {
                         saved,
@@ -502,7 +502,7 @@ impl ProgressStore {
                             )?;
                         }
                         upsert_progress(transaction, &user_id, &book_id, &saved)?;
-                        Ok((saved, previous))
+                        Ok(((saved, previous), true))
                     }
                 }
             })
