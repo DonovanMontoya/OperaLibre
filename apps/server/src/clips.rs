@@ -506,10 +506,10 @@ pub(crate) async fn clip_audio(
         .filter(|clip| clip.book_id == book_id)
         .ok_or(ApiError::not_found("Clip not found"))?;
 
-    let (book, inputs) = {
+    let (book_title, author, inputs) = {
         let library = state.library.read().await;
-        let book = library.book(&book_id)?.clone();
-        let inputs = clip_segments(&book, clip.start_seconds, clip.end_seconds)
+        let book = library.book(&book_id)?;
+        let inputs = clip_segments(book, clip.start_seconds, clip.end_seconds)
             .into_iter()
             .map(|segment| {
                 library
@@ -520,7 +520,7 @@ pub(crate) async fn clip_audio(
                     .ok_or(ApiError::not_found("Track path not found"))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        (book, inputs)
+        (book.title.clone(), book.author.clone(), inputs)
     };
     if inputs.is_empty() {
         return Err(ApiError::not_found(
@@ -528,18 +528,15 @@ pub(crate) async fn clip_audio(
         ));
     }
     let moment = clip_timestamp(clip.start_seconds);
+    let suffix = clip.title.as_deref().unwrap_or(&moment);
+    let download_name = format!("{book_title} - {suffix}");
     let title = clip
         .title
-        .clone()
-        .unwrap_or_else(|| format!("{} at {moment}", book.title));
-    let mut tags = vec![("title", title), ("album", book.title.clone())];
-    if let Some(author) = &book.author {
-        tags.push(("artist", author.clone()));
+        .unwrap_or_else(|| format!("{book_title} at {moment}"));
+    let mut tags = vec![("title", title), ("album", book_title)];
+    if let Some(author) = author {
+        tags.push(("artist", author));
     }
-    let download_name = match &clip.title {
-        Some(title) => format!("{} - {title}", book.title),
-        None => format!("{} - {moment}", book.title),
-    };
 
     // Waiting behind another export could outlast the request timeout and
     // leave the encode running for nobody, so a busy server says so instead.
