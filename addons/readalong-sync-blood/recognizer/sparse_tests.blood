@@ -1,0 +1,157 @@
+namespace recognizer
+
+priv fn some_tokens(text: str) -> Vec<Token> { let out: Vec<Token> = []; for w in text.split(" ") { out.push(Token { text: w.clone(), of: out.len() }) }; out }
+
+test "a window of credits is not believed, one of the text is, and one that is half title too" {
+    let written = some_tokens("chapter one down the rabbit hole alice was beginning to get very tired of sitting by her sister on the bank and of having nothing to do")
+    let heard = some_tokens("this recording belongs to everybody and may be shared freely now please visit our home page chapter one down the rabbit hole alice was tired of sitting by her sister on the bank")
+    let good: Vec<bool> = []
+    let near: Vec<bool> = []
+    let found = believed(written, heard, [0u64, 13, 24, heard.len()], [false, false, false], mut good, mut near)
+    assert good.len() == 3
+    assert !good[0] && good[1] && good[2]
+    for p in found { assert p.heard >= 13; assert written[p.written].text == heard[p.heard].text }
+}
+
+test "what was not heard lies between what was" {
+    let written = some_tokens("a b c d e f")
+    let times: Vec<Time> = [Time { start: 1.0, end: 2.0, sure: true }, Time { start: 8.0, end: 9.0, sure: true }]
+    let joined: Vec<Pair> = [Pair { written: 1, heard: 0 }, Pair { written: 4, heard: 1 }]
+    let gaps = gaps_of(written, times, joined, 10.0)
+    assert gaps.len() == 3
+    assert gaps[0].w0 == 0 && gaps[0].w1 == 1 && gaps[0].to == 1.0
+    assert gaps[1].w0 == 2 && gaps[1].w1 == 4 && gaps[1].from == 2.0 && gaps[1].to == 8.0
+    assert gaps[2].w0 == 5 && gaps[2].w1 == 6 && gaps[2].to == 10.0
+}
+
+test "what nobody read is left out, a short sentence that came out too short is not" {
+    let text = "One goes for a walk.\n\nNo.\n\nTwo goes for a walk.\n\nThis is a long note that is only printed and never read aloud to anybody at all.\n\nThree goes home."
+    let script = read_script(text)
+    let times: Vec<Time> = []
+    let at = 0.0f64
+    for i in 0..script.words.len() {
+        // The note starts after "One goes for a walk. No. Two goes for a walk." and has seventeen words.
+        let long = if i == 5 || (i >= 11 && i < 28) { 0.001f64 } else { 0.4f64 }
+        times.push(Time { start: at, end: at + long, sure: true })
+        at = at + long
+    }
+    let kept = without_unread(text, script, times)
+    assert script.sentences.len() == 5
+    assert kept.sentences.len() == 4
+    for s in kept.sentences { assert !text[s.place.from..s.place.to].starts_with("This") }
+}
+
+test "a stretch of which nothing was read is all silence" {
+    let sounds = Sounds.new(true)
+    let says: Vec<Say> = [Say { text: "contents", start: 5.0, end: 5.0, from: 5.0, to: 9.0, loose: true, maybe: true, said: false, written: 0 }]
+    let steps = steps_of(says, spell(says, mut sounds), 0, 500, 400, false)
+    assert steps.len() == 1 && steps[0].part == QUIET && steps[0].from == 0 && steps[0].to == 400
+}
+
+test "a sound has three parts, and two in the rough rounds" {
+    let sounds = Sounds.new(true)
+    let says: Vec<Say> = []
+    for t in ["unread", "cat", "to"] { says.push(Say { text: t.clone(), start: 1.0, end: 2.0, from: 0.0, to: 4.0, loose: true, maybe: false, said: says.len() > 0, written: says.len() }) }
+    let spelling = spell(says, mut sounds)
+    assert spelling.at.len() == 4 && spelling.at[2] - spelling.at[1] == 3 && spelling.at[3] - spelling.at[2] == 2
+    // From the second word on: quiet, five sounds, and quiet between and after the words.
+    let some: Vec<Say> = [says[1].clone(), says[2].clone()]
+    let (fine, rough) = (steps_of(some, spelling, 1, 0, 400, false), steps_of(some, spelling, 1, 0, 400, true))
+    assert fine.len() == 5 * 3 + 3 && rough.len() == 5 * 2 + 3
+    assert fine[1].opens && fine[9].closes && fine[9].last && fine[3].part == fine[1].part + 2
+    assert rough[1].opens && rough[6].closes && rough[2].last && rough[2].part == rough[1].part + 2
+}
+
+test "words that fit badly together are doubted, one alone is not" {
+    let times: Vec<Time> = []
+    let odd: Vec<f64> = []
+    for i in 0u64..200 { times.push(Time { start: i.to_f64(), end: i.to_f64() + 0.5f64, sure: true }); odd.push(if i == 40 || (i > 119 && i < 160) { 9.0f64 } else { 2.0f64 }) }
+    let places = doubtful(times, odd)
+    assert places.len() > 0
+    for at in places { assert at > 105.0f64 && at < 175.0f64 }
+}
+
+test "in a stretch heard from beginning to end what stands beside another match is believed" {
+    let written = some_tokens("he opened the old door and went slowly down into the dark cellar")
+    let heard = some_tokens("he opened the old door zebra quartz violin umbrella and went slowly down")
+    let good: Vec<bool> = []
+    let near: Vec<bool> = []
+    let found = believed(written, heard, [0u64, heard.len()], [true], mut good, mut near)
+    assert good[0]
+    assert found.len() == 9
+    assert found[5].written == 5 && found[5].heard == 9
+}
+
+test "many words that are not in the text are foreign, a few are not" {
+    let times: Vec<Time> = []
+    for i in 0u64..20 { times.push(Time { start: i.to_f64(), end: i.to_f64() + 0.5f64, sure: true }) }
+    let near = Vec.filled<bool>(20, false)
+    let long = foreign_of([Pair { written: 0, heard: 2 }, Pair { written: 1, heard: 12 }], times, near)
+    // Two before the first pair are too few, nine between and seven after are not.
+    assert long.len() == 2
+    assert long[0].start < 3.0f64 && long[0].end > 11.0f64 && long[1].start > 12.0f64
+    // Between these lies text of about the same length: it was only heard wrong.
+    let wrong = foreign_of([Pair { written: 0, heard: 2 }, Pair { written: 11, heard: 12 }], times, near)
+    assert wrong.len() == 1
+    let left = without([Active { start: 0.0f64, end: 10.0f64 }], [Active { start: 4.0f64, end: 6.0f64 }])
+    assert left.len() == 2 && left[0].end == 4.0f64 && left[1].start == 6.0f64
+}
+
+test "a Roman number is read as a number" {
+    assert roman("XIV") == "14" && roman("III") == "3" && roman("XLII") == "42"
+    assert roman("Ivy") == "" && roman("") == ""
+}
+
+test "text that was passed over is looked for where nobody listened yet" {
+    let times: Vec<Time> = []
+    for i in 0u64..40 { let at = if i < 20 { i.to_f64() } else if i < 30 { 20.0f64 } else { i.to_f64() }; times.push(Time { start: at, end: if i >= 20 && i < 30 { at } else { at + 0.5f64 }, sure: true }) }
+    let p = Pinned { written: [], firsts: [], speech: [], parts: [], foreign: [], windows: [], clocks: [], bounds: [], good: [], joined: [], total: 40.0f64, most: 0.0f64, apart: 0.0f64, pauses: [], fresh: [] }
+    assert p.skipped(times) == [25.0f64]
+    p.windows.push(Window { from: 18.0f64, to: 26.0f64, words: [], full: true })
+    assert p.skipped(times) == [28.0f64]
+    p.windows.push(Window { from: 26.0f64, to: 31.0f64, words: [], full: true })
+    assert p.skipped(times).len() == 0
+}
+
+test "of a window heard again in the middle, only what sticks out keeps its words" {
+    let words: Vec<Word> = []
+    for i in 0u64..10 { words.push(Word { text: "w$i", start: 10.0f64 + i.to_f64(), end: 10.5f64 + i.to_f64() }) }
+    // The first word lies within `EDGE` of the beginning, where it may be cut in half.
+    let again: Vec<Word> = [Word { text: "new", start: 14.0f64, end: 14.5f64 }]
+    let p = Pinned { written: [], firsts: [], speech: [], parts: [], foreign: [], windows: [], clocks: [], bounds: [], good: [], joined: [], total: 40.0f64, most: 0.0f64, apart: 0.0f64, pauses: [], fresh: [] }
+    p.put(Window { from: 10.0f64, to: 20.0f64, words: move words, full: false })
+    p.put(Window { from: 13.0f64, to: 16.0f64, words: move again, full: true })
+    let all: Vec<str> = []
+    let at = 0.0f64
+    for w in p.windows { assert w.from >= at; at = w.to; for x in w.words { all.push(x.text.clone()) } }
+    assert all == ["w1", "w2", "new", "w6", "w7", "w8", "w9"]
+}
+
+test "the pieces of a long stretch answer for every word once and reach into each other" {
+    let says: Vec<Say> = []
+    for i in 0u64..200 { let at = i.to_f64() * 0.5f64; says.push(Say { text: "a", start: at, end: at + 0.4f64, from: std.num.max(at - 3.0f64, 0.0f64), to: at + 3.0f64, loose: true, maybe: false, said: true, written: i }) }
+    let s = Stretch { from: 0, to: 200, begin: 0, end: 10000, first: 0, last: 200, says: [], steps: [], ends: [] }
+    let out: Vec<Stretch> = []
+    s.in_pieces(says, 10000, true, mut out)
+    assert out.len() >= 4
+    let next: u64 = 0
+    for q in out {
+        assert q.first == next && q.last > q.first && q.from <= q.first && q.to >= q.last
+        next = q.last
+        if q.first > 0 { assert says[q.first].start - q.begin.to_f64() / 100.0f64 >= LEAD - 0.1f64 }
+        if q.last < 200 { assert q.end.to_f64() / 100.0f64 - says[q.last].start >= LEAD - 0.7f64 }
+    }
+    assert next == 200 && out[0].begin == 0 && out[out.len() - 1].end == 10000
+    // Not cut where a word may be anywhere, nor in the first round.
+    for y in mut says { y.to = y.from + 60.0f64 }
+    out.clear()
+    s.in_pieces(says, 10000, true, mut out)
+    assert out.len() == 1
+}
+
+test "an option that is no length or share is turned away" {
+    for said in ["-6", "0", "nan", "inf", "-inf", "1e300", "six", ""] {
+        assert try { amount(said, 1.0f64, 30.0f64, "why")? } catch { Wrong { .. } => -1.0f64 } == -1.0f64
+    }
+    assert try { amount("6", 1.0f64, 30.0f64, "why")? } catch { Wrong { .. } => -1.0f64 } == 6.0f64
+}
