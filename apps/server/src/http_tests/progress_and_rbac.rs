@@ -28,15 +28,15 @@ async fn linked_redownload_shows_finished_without_reusing_the_old_playback_posit
         .as_str()
         .unwrap();
 
-    let marked = server
-        .send_json(
-            "PUT",
-            &format!("/api/books/{first}/completion"),
-            &owner,
-            serde_json::json!({"finished": true}),
-        )
-        .await;
-    assert_eq!(marked.status, StatusCode::OK, "{}", marked.text());
+    for (path, body) in [
+        ("completion", serde_json::json!({"finished": true})),
+        ("rating", serde_json::json!({"rating": "liked"})),
+    ] {
+        let response = server
+            .send_json("PUT", &format!("/api/books/{first}/{path}"), &owner, body)
+            .await;
+        assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+    }
     let linked = server
         .send_json(
             "POST",
@@ -77,6 +77,43 @@ async fn linked_redownload_shows_finished_without_reusing_the_old_playback_posit
         .json();
     assert!(other_view["progress"].is_null());
     assert_eq!(other_view["sharedProgress"][0]["status"], "finished");
+    assert_eq!(other_view["sharedProgress"][0]["rating"], "liked");
+    let page = server
+        .get(&format!("/api/books?limit=1&cursor={first}"), &reader)
+        .await
+        .json();
+    assert_eq!(page[0]["id"], replacement);
+    assert_eq!(page[0]["sharedProgress"], other_view["sharedProgress"]);
+
+    // The original edition is outside this Audiobookshelf page. Its finish
+    // still belongs to the owner and must not become the other reader's.
+    let page = server
+        .get("/abs/api/libraries/operalibre/items?limit=1&page=1", &owner)
+        .await
+        .json();
+    let detail = format!("/abs/api/items/{replacement}");
+    let item = server.get(&detail, &owner).await.json();
+    for edition in [&page["results"][0], &item] {
+        assert_eq!(edition["id"], replacement);
+        assert_eq!(edition["isFinished"], true);
+        assert_eq!(edition["userMediaProgress"]["currentTime"], 0.0);
+    }
+    let other_item = server.get(&detail, &reader).await.json();
+    assert_eq!(other_item["id"], replacement);
+    assert!(other_item["userMediaProgress"].is_null());
+
+    for (listener, status) in [(&owner, "finished"), (&reader, "notStarted")] {
+        let agent = create_agent(&server, listener, &["library", "progress"]).await;
+        let (failed, detail) = call_agent_tool(
+            &server,
+            &agent,
+            "get_book",
+            serde_json::json!({"bookId": replacement}),
+        )
+        .await;
+        assert!(!failed, "{detail}");
+        assert_eq!(detail["status"], status);
+    }
 
     let unmarked = server
         .send_json(
@@ -94,6 +131,57 @@ async fn linked_redownload_shows_finished_without_reusing_the_old_playback_posit
             .json()["progress"]["status"],
         "notStarted"
     );
+    assert_eq!(
+        server.get(&detail, &owner).await.json()["isFinished"],
+        false
+    );
+}
+
+#[tokio::test]
+async fn a_single_book_read_rechecks_edition_links_after_a_restore() {
+    let server = TestServer::start(2).await;
+    let owner = server.setup_owner().await;
+    let state = &server.state;
+    let auth = AuthUser::from(&state.users.read().await.users[0]);
+    let mut restored = state.works.read().await.clone();
+    let requested = restored.works[0].book_ids[0].clone();
+    let original = &restored.works[1].book_ids[0];
+    let marked = server
+        .send_json(
+            "PUT",
+            &format!("/api/books/{original}/completion"),
+            &owner,
+            serde_json::json!({"finished": true}),
+        )
+        .await;
+    assert_eq!(marked.status, StatusCode::OK);
+    let book = state.library.read().await.book(&requested).unwrap().clone();
+    let selected = [&book];
+    let load = || ReaderProgress::load(state, &auth, &selected);
+    assert!(load().await.unwrap().for_book(&book).is_none());
+
+    // Pause a lookup at the database gate, then publish a second matching
+    // work without removing the first mapping, as can happen on restore.
+    let gate = state.database.quiesce_state().await;
+    let pending = load();
+    tokio::pin!(pending);
+    tokio::select! {
+        biased;
+        _ = &mut pending => panic!("lookup passed the restore gate"),
+        _ = std::future::ready(()) => {}
+    }
+    restored.works[1].book_ids.push(requested);
+    tokio::time::timeout(Duration::from_secs(5), state.works.adopt_restored(restored))
+        .await
+        .expect("the pending read must have released the works lock");
+    drop(gate);
+
+    // Both the interrupted read and a fresh lookup see the other finish.
+    for result in [pending.await, load().await] {
+        let progress = result.unwrap().for_book(&book).unwrap();
+        assert_eq!(progress.status, BookProgressStatus::Finished);
+        assert_eq!(progress.book_position_seconds, 0.0);
+    }
 }
 
 #[tokio::test]
@@ -175,6 +263,75 @@ async fn marking_finished_changes_status_without_inventing_a_read_date() {
 }
 
 #[tokio::test]
+async fn solo_finish_feed_does_not_wait_for_reading_history() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let me = server.get("/api/auth/me", &owner).await.json();
+    assert_eq!(me["shareProgress"], true);
+    assert_eq!(me["notifyFinishes"], true);
+
+    // Queue a writer behind an existing reader. Tokio makes new readers
+    // wait for that writer, so the feed can only finish if it skips history.
+    let history = &server.state.reading_history;
+    let snapshot = history.read().await;
+    let get = server.get("/api/activity/finishes", &owner);
+    let response = tokio::select! {
+        biased;
+        () = history.adopt_restored(snapshot.clone()) => panic!("writer passed a held read lock"),
+        result = tokio::time::timeout(Duration::from_secs(5), get) => {
+            result.expect("the only listener cannot receive anyone else's finishes")
+        }
+    };
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(
+        response.json(),
+        serde_json::json!({"entries": [], "unseenCount": 0, "latestId": null})
+    );
+}
+
+#[tokio::test]
+async fn finish_feed_only_writes_history_when_the_seen_marker_advances() {
+    let server = TestServer::start(3).await;
+    let owner = server.setup_owner().await;
+    let reader = server.add_reader(&owner, "feed-reader").await;
+    let me = server.get("/api/auth/me", &owner).await.json();
+    let owner_id = me["id"].as_str().unwrap();
+    let books = server.state.library.read().await.books.clone();
+    for book in &books {
+        record_completion(&server.state, owner_id, book, CompletionSource::Reached, 0).await;
+    }
+
+    let feed = server.get("/api/activity/finishes", &reader).await.json();
+    assert_eq!(feed["unseenCount"], 3);
+    let entries = &feed["entries"];
+    let newest = entries[0]["id"].as_str().unwrap();
+    let middle = entries[1]["id"].as_str().unwrap();
+    let oldest = entries[2]["id"].as_str().unwrap();
+    for (id, unseen, changed) in [
+        ("unknown", 3, false),
+        (oldest, 2, true),
+        (middle, 1, true),
+        (middle, 1, false),
+        (oldest, 1, false),
+        ("unknown", 1, false),
+        (newest, 0, true),
+    ] {
+        let before = server.state.reading_history.stamp();
+        let response = server
+            .send_json(
+                "POST",
+                "/api/activity/finishes/seen",
+                &reader,
+                serde_json::json!({"eventId": id}),
+            )
+            .await;
+        assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+        assert_eq!(response.json()["unseenCount"], unseen);
+        assert_eq!(server.state.reading_history.stamp() != before, changed);
+    }
+}
+
+#[tokio::test]
 async fn progress_route_enforces_forward_stale_regression_seek_and_clock_skew_rules() {
     let server = TestServer::start(1).await;
     let token = server.setup_owner().await;
@@ -238,6 +395,45 @@ async fn progress_route_enforces_forward_stale_regression_seek_and_clock_skew_ru
         (later["bookPositionSeconds"].as_f64().unwrap() - 6.5).abs() < 0.001,
         "a future-skewed clock locked out a healthy device"
     );
+}
+
+#[tokio::test]
+async fn read_saved_progress_only_needs_the_catalogue_for_track_offsets() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let user_id = server.state.users.read().await.users[0].id.clone();
+    let book = server.state.library.read().await.books[0].clone();
+    let uri = format!("/api/books/{}/progress", book.id);
+    let mut expected = save_position(
+        &server,
+        &token,
+        &book.id,
+        &book.tracks[1].id,
+        3.0,
+        serde_json::json!({
+            "bookPositionSeconds": 13.0,
+            "recording": {"id": "a".repeat(32), "sequence": 1}
+        }),
+    )
+    .await;
+    expected.as_object_mut().unwrap().remove("accepted");
+    let guard = server.state.library.write().await;
+    let response = tokio::time::timeout(Duration::from_secs(5), server.get(&uri, &token))
+        .await
+        .expect("a saved position must not wait for a catalogue writer");
+    drop(guard);
+    assert_eq!(response.json(), expected);
+
+    // A legacy checkpoint needs the first track's ten seconds added back.
+    let mut legacy: Progress = serde_json::from_value(expected.clone()).unwrap();
+    legacy.book_position_seconds = 0.0;
+    server
+        .state
+        .progress
+        .set(&user_id, &book.id, legacy)
+        .await
+        .unwrap();
+    assert_eq!(server.get(&uri, &token).await.json(), expected);
 }
 
 #[tokio::test]
@@ -1029,9 +1225,16 @@ async fn wrapped_shows_only_the_signed_in_readers_year() {
         .await
         .unwrap();
 
-    let mine = server
-        .get("/api/profile/wrapped?year=2026&tzOffsetMinutes=0", &owner)
-        .await;
+    // One sitting cannot produce a pull ranking. The rest of the story
+    // should be available even while the database readers are busy.
+    let guard = server.state.database.quiesce_state().await;
+    let mine = tokio::time::timeout(
+        Duration::from_secs(5),
+        server.get("/api/profile/wrapped?year=2026&tzOffsetMinutes=0", &owner),
+    )
+    .await
+    .expect("one sitting needs no ratings, clips or requests");
+    drop(guard);
     assert_eq!(mine.status, StatusCode::OK, "{}", mine.text());
     let mine = mine.json();
     assert_eq!(mine["totalSeconds"], 5_400.0);

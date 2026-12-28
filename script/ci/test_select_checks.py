@@ -16,15 +16,31 @@ class SelectionTests(unittest.TestCase):
     def test_server_contract_and_playback(self):
         self.assertTrue({'server', 'server_windows', 'bookplayer', 'playback', 'web'} <= select(['apps/server/src/http.rs']))
 
+    def test_browser_shards_only_need_browser_inputs(self):
+        for path in ['apps/server/src/http.rs', 'apps/launcher/src/main.rs',
+                     'apps/web/ios/App/App/CarLibrary.swift', 'apps/web/android/build.gradle',
+                     'share-broker/src/index.ts']:
+            with self.subTest(path=path):
+                self.assertIn('web', select([path]))
+                self.assertNotIn('web_lifecycle', select([path]))
+        for path in ['apps/web/test/lifecycle/player.spec.ts', 'apps/web/playwright.lifecycle.config.ts',
+                     'apps/web/vite.config.ts', 'package-lock.json', 'new-area/file']:
+            with self.subTest(path=path):
+                self.assertIn('web_lifecycle', select([path]))
+
     def test_web_reaches_packaged_android(self):
-        self.assertEqual(select(['apps/web/src/App.tsx']), {'web', 'playback', 'android'})
+        self.assertEqual(select(['apps/web/src/App.tsx']), {'web', 'web_lifecycle', 'playback', 'android'})
 
     def test_native_checks_remain_separate(self):
         self.assertEqual(select(['apps/web/ios/App/App/CarLibrary.swift']), {'apple', 'carplay', 'web'})
-        self.assertEqual(select(['apps/macos/Sources/App.swift']), {'apple'})
+        for path in ['apps/macos/Sources/App.swift', 'Package.swift', 'Package.resolved']:
+            with self.subTest(path=path):
+                self.assertEqual(select([path]), {'apple', 'mac_host'})
+                self.assertEqual(select([path, 'apps/web/ios/App/App/CarLibrary.swift']),
+                                 {'apple', 'mac_host', 'carplay', 'web'})
 
     def test_mixed_changes_union_coverage(self):
-        self.assertEqual(select(['docs/api.md', 'apps/launcher/src/main.rs', 'apps/web/src/App.tsx']), {'launcher', 'web', 'playback', 'android'})
+        self.assertEqual(select(['docs/api.md', 'apps/launcher/src/main.rs', 'apps/web/src/App.tsx']), {'launcher', 'web', 'web_lifecycle', 'playback', 'android'})
 
     def test_formal_inputs_match_the_model_coverage_record(self):
         model = (Path(__file__).resolve().parents[2] / 'verification/progress-replay/ProgressReplay.tla').read_text()
@@ -36,11 +52,43 @@ class SelectionTests(unittest.TestCase):
         for path in FORMAL_INPUTS:
             with self.subTest(path=path):
                 self.assertIn('formal', select([path]))
-        self.assertEqual(select(['apps/web/src/usePlaybackRestore.ts']), {'web', 'playback', 'android', 'formal'})
+        self.assertEqual(select(['apps/web/src/usePlaybackRestore.ts']), {'web', 'web_lifecycle', 'playback', 'android', 'formal'})
         self.assertNotIn('formal', select(['apps/server/src/http.rs']))
 
+    def test_gift_contract_inputs_run_the_server_job(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / '.github/workflows/ci.yml').read_text(encoding='utf-8')
+        server = workflow.split('\n  server:\n')[1].split('\n  server-windows:\n')[0]
+        pending = [root / path for path in re.findall(r'apps/web/test/\S+\.test\.ts', server)]
+        self.assertTrue(pending)
+        archive = (root / 'script/test_gift_server_archive.mjs').read_text(encoding='utf-8')
+        native = re.findall(r'apps/web/android/[\w/.-]+\.java', archive)
+        self.assertTrue(native)
+        # Follow runtime imports so a new shared dependency cannot be missed.
+        inputs = set(native) | {'apps/web/test/giftLocalReader.browser.mjs',
+                                'apps/web/test/gift-local-reader.tsx'}
+        while pending:
+            source = pending.pop().resolve()
+            path = source.relative_to(root).as_posix()
+            if path in inputs:
+                continue
+            inputs.add(path)
+            for name in re.findall(r'^(?:import|export)\s+(?!type\b)(?:[^;"\']*?\sfrom\s+)?["\'](\.{1,2}/[^"\']+)["\']',
+                                   source.read_text(encoding='utf-8'), re.MULTILINE):
+                target = source.parent / name
+                pending.append(target if target.suffix else target.with_suffix('.ts'))
+        self.assertIn('apps/web/src/giftSelectionModel.ts', inputs)
+        for path in inputs:
+            with self.subTest(path=path):
+                self.assertIn('server', select([path]))
+        self.assertEqual(select(['apps/web/src/giftSelectionModel.ts']),
+                         {'server', 'web', 'web_lifecycle', 'playback', 'android'})
+        for path in ['apps/web/src/App.tsx', 'apps/web/android/build.gradle']:
+            with self.subTest(path=path):
+                self.assertNotIn('server', select([path]))
+
     def test_changelog_does_not_hide_code_changes(self):
-        self.assertEqual(select(['CHANGELOG.md', 'apps/web/src/App.tsx']), {'web', 'playback', 'android'})
+        self.assertEqual(select(['CHANGELOG.md', 'apps/web/src/App.tsx']), {'web', 'web_lifecycle', 'playback', 'android'})
 
     def test_independent_subprojects_do_not_trigger_unrelated_jobs(self):
         self.assertEqual(select(['com-operalibre-site/public/app.js']), set())

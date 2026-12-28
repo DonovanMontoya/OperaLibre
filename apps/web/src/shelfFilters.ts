@@ -2,7 +2,7 @@ import { readingStatus, readingStatusLabel } from "./bookProgress.ts";
 import type { ReadingStatus } from "./bookProgress.ts";
 import { tagsForBook } from "./bookMetadata.ts";
 import { hasPreciseSync } from "./syncGeneration.ts";
-import type { Book } from "./types.ts";
+import type { Book, BookInfo, BookProgress } from "./types.ts";
 
 /**
  * The shelf's filter model.
@@ -79,7 +79,7 @@ function shelfFacetValues(values: (string | null | undefined)[]): ShelfFacetValu
   return [...seen.values()];
 }
 
-export function bookFacetValues(book: Book, group: ShelfFacetGroupKey): ShelfFacetValue[] {
+export function bookFacetValues(book: BookInfo, group: ShelfFacetGroupKey): ShelfFacetValue[] {
   return group === "genres"
     ? shelfFacetValues(book.genres)
     : shelfFacetValues(tagsForBook(book).map((tag) => tag.name));
@@ -90,13 +90,13 @@ export function bookFacetValues(book: Book, group: ShelfFacetGroupKey): ShelfFac
  * shelf. The groups themselves AND together, which is what makes stacking them
  * useful. An empty group is not a filter at all.
  */
-export function bookMatchesFacet(book: Book, group: ShelfFacetGroupKey, selected: string[]) {
+export function bookMatchesFacet(book: BookInfo, group: ShelfFacetGroupKey, selected: string[]) {
   if (selected.length === 0) return true;
   const keys = bookFacetValues(book, group).map((value) => value.key);
   return selected.some((key) => keys.includes(key));
 }
 
-export function bookMatchesShelfStatus(book: Book, status: ShelfStatusFilter) {
+export function bookMatchesShelfStatus(book: { progress: Pick<BookProgress, "status"> | null }, status: ShelfStatusFilter) {
   return status === "all" || readingStatus(book) === status;
 }
 
@@ -123,7 +123,7 @@ export function shelfSearchWords(query: string): string[] {
 }
 
 /** Every word must appear somewhere on this book; empty matches all. */
-export function bookMatchesShelfSearch(book: Book, query: string | readonly string[]) {
+export function bookMatchesShelfSearch(book: BookInfo, query: string | readonly string[]) {
   const words = typeof query === "string" ? shelfSearchWords(query) : query;
   if (words.length === 0) return true;
   const fields = [
@@ -149,7 +149,7 @@ export function bookMatchesShelfSearch(book: Book, query: string | readonly stri
  * you shouldn't have to hunt for — with alphabetical breaking ties so the order
  * stays put between renders.
  */
-export function countShelfFacet(books: Book[], group: ShelfFacetGroupKey): ShelfFacetOption[] {
+export function countShelfFacet(books: readonly BookInfo[], group: ShelfFacetGroupKey): ShelfFacetOption[] {
   const options = new Map<string, ShelfFacetOption>();
   for (const book of books) {
     for (const { key, label } of bookFacetValues(book, group)) {
@@ -164,7 +164,7 @@ export function countShelfFacet(books: Book[], group: ShelfFacetGroupKey): Shelf
 /** Keep choices in their library order while other filters change their counts. */
 export function updateShelfFacetCounts(
   options: ShelfFacetOption[],
-  books: Book[],
+  books: readonly BookInfo[],
   group: ShelfFacetGroupKey
 ): ShelfFacetOption[] {
   const counts = new Map(countShelfFacet(books, group).map((option) => [option.key, option.count]));
@@ -172,7 +172,7 @@ export function updateShelfFacetCounts(
 }
 
 /** A selected reading order can be any of a book's tags, not just its first. */
-export function tagForShelfSort(book: Book, selected: string[]) {
+export function tagForShelfSort(book: BookInfo, selected: string[]) {
   const tags = tagsForBook(book);
   for (const key of selected) {
     const tag = tags.find((candidate) => shelfFacetKey(candidate.name) === key);

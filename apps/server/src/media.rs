@@ -850,12 +850,12 @@ fn unique_download_entry_name(file_name: &str, used: &mut HashSet<String>) -> St
 
 pub(crate) async fn download_book(
     State(state): State<AppState>,
+    method: Method,
     Extension(auth): Extension<AuthUser>,
     Path(book_id): Path<String>,
 ) -> Result<Response, ApiError> {
     require_book_access(&auth, &book_id)?;
     let download_permit = download_slot(&state)?;
-    let download_temp_dir = state.download_temp_dir.clone();
     let (book_title, tracks) = {
         let library = state.library.read().await;
         let book = library.book(&book_id)?;
@@ -881,66 +881,55 @@ pub(crate) async fn download_book(
     let sizing_root = library_root.clone();
     let (tracks, source_bytes) = tokio::task::spawn_blocking(move || {
         let mut source_bytes = 0_u64;
-        for (_, path) in &tracks {
+        let mut sized = Vec::with_capacity(tracks.len());
+        for (file_name, path) in tracks {
             // Size the archive without keeping a handle per track: a book with
             // hundreds of chapter files would otherwise exhaust the process
-            // descriptor limit before the ZIP is written.
-            let (_, metadata) = open_contained_file(path, std::slice::from_ref(&sizing_root))?;
+            // descriptor limit. Each is opened and checked again when its turn
+            // to be sent comes.
+            let (_, metadata) = open_contained_file(&path, std::slice::from_ref(&sizing_root))?;
             source_bytes = source_bytes
                 .checked_add(metadata.len())
                 .ok_or_else(|| anyhow::anyhow!("The book is too large to archive."))?;
+            sized.push((file_name, path, metadata.len()));
         }
-        Ok::<_, anyhow::Error>((tracks, source_bytes))
+        Ok::<_, anyhow::Error>((sized, source_bytes))
     })
     .await
     .map_err(|error| ApiError::internal(error.to_string()))??;
-    check_download_capacity(&state, source_bytes)?;
+    check_download_size(&state, source_bytes)?;
 
-    // The archive stays under its `TempPath` guard until the response owns it,
-    // so the file is removed on every path that does not end in a download:
-    // an error while writing drops the guard inside the closure, and a caller
-    // that goes away mid-build drops this `JoinHandle` without cancelling the
-    // blocking task — tokio lets it run to completion and then drops its
-    // output, guard included, because no handle is left to receive it.
-    let (zip_path, download_permit) = tokio::task::spawn_blocking(
-        move || -> anyhow::Result<(tempfile::TempPath, OwnedSemaphorePermit)> {
-            let temp = tempfile::Builder::new()
-                .prefix(DOWNLOAD_TEMP_PREFIX)
-                .suffix(DOWNLOAD_TEMP_SUFFIX)
-                .tempfile_in(download_temp_dir)?;
-            let (file, path) = temp.into_parts();
-            let mut writer = zip::ZipWriter::new(file);
-            let options: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored)
-                .large_file(true);
-            let mut entry_names = HashSet::new();
-            for (file_name, path) in tracks {
-                // Re-open per entry so only one track handle is live at a time;
-                // the containment check runs again against the same roots.
-                let (mut source, _) =
-                    open_contained_file(&path, std::slice::from_ref(&library_root))?;
-                // Distinct source names can become identical after sanitizing.
-                writer.start_file(
-                    unique_download_entry_name(&file_name, &mut entry_names),
-                    options,
-                )?;
-                std::io::copy(&mut source, &mut writer)?;
+    let safe_filename = sanitize_filename(&book_title);
+    let mut entry_names = HashSet::new();
+    let mut paths = Vec::with_capacity(tracks.len());
+    let mut files = Vec::with_capacity(tracks.len());
+    for (file_name, path, size) in tracks {
+        // Distinct source names can become identical after sanitizing.
+        files.push((
+            unique_download_entry_name(&file_name, &mut entry_names),
+            size,
+        ));
+        paths.push(path);
+    }
+    let zip = book_zip::StoredZip::new(files)?;
+    let size = zip.size();
+    // Nobody will read a body, so read no audio and keep no slot for one.
+    let body = if method == Method::HEAD {
+        Body::empty()
+    } else {
+        let (chunks, receiver) = tokio::sync::mpsc::channel(1);
+        tokio::spawn(async move {
+            // Declared in this order so the slot is let go before the client
+            // is told the transfer is over.
+            let chunks = chunks;
+            let _permit = download_permit;
+            if let Err(error) = book_zip::send_stored_zip(zip, paths, library_root, &chunks).await {
+                tracing::warn!("book download ended early: {error:#}");
             }
-            writer.finish()?;
-            Ok((path, download_permit))
-        },
-    )
-    .await
-    .map_err(|error| ApiError::internal(error.to_string()))??;
-
-    archive_response(
-        zip_path,
-        download_permit,
-        &book_title,
-        "zip",
-        "application/zip",
-    )
-    .await
+        });
+        download_body(receiver, size)
+    };
+    attachment_response(body, size, &safe_filename, "zip", "application/zip")
 }
 
 pub(crate) fn download_slot(state: &AppState) -> Result<OwnedSemaphorePermit, ApiError> {
@@ -955,7 +944,8 @@ pub(crate) fn download_slot(state: &AppState) -> Result<OwnedSemaphorePermit, Ap
         })
 }
 
-pub(crate) fn check_download_capacity(state: &AppState, source_bytes: u64) -> Result<(), ApiError> {
+/// Whether the owner's limit allows a download of `source_bytes`.
+fn check_download_size(state: &AppState, source_bytes: u64) -> Result<(), ApiError> {
     if let Some(limit) = state.max_book_download_bytes
         && source_bytes > limit
     {
@@ -965,8 +955,15 @@ pub(crate) fn check_download_capacity(state: &AppState, source_bytes: u64) -> Re
                 "Book downloads are limited to {} GiB.",
                 limit / GIBIBYTE_BYTES
             ),
+            retry_after_seconds: RETRY_AFTER_SECONDS,
         });
     }
+    Ok(())
+}
+
+/// Whether a download that is built on disk first is allowed and has room.
+pub(crate) fn check_download_capacity(state: &AppState, source_bytes: u64) -> Result<(), ApiError> {
+    check_download_size(state, source_bytes)?;
     let available_bytes = available_space(&state.download_temp_dir)?;
     if !download_volume_has_capacity(available_bytes, source_bytes, state.min_download_free_bytes) {
         return Err(ApiError {
@@ -976,6 +973,7 @@ pub(crate) fn check_download_capacity(state: &AppState, source_bytes: u64) -> Re
                 source_bytes.div_ceil(GIBIBYTE_BYTES),
                 state.min_download_free_bytes / GIBIBYTE_BYTES
             ),
+            retry_after_seconds: RETRY_AFTER_SECONDS,
         });
     }
 
@@ -998,15 +996,24 @@ pub(crate) async fn archive_response(
         RemoveOnDropFile::guarded(file, zip_path, download_permit),
         file_size,
     );
+    attachment_response(body, file_size, &safe_filename, extension, content_type)
+}
 
+fn attachment_response(
+    body: Body,
+    size: u64,
+    safe_filename: &str,
+    extension: &str,
+    content_type: &str,
+) -> Result<Response, ApiError> {
     Ok(Response::builder()
         .status(StatusCode::OK)
         .header(CONTENT_TYPE, content_type)
-        .header(CONTENT_LENGTH, file_size.to_string())
+        .header(CONTENT_LENGTH, size.to_string())
         .header(CACHE_CONTROL, MEDIA_CACHE_CONTROL)
         .header(
             axum::http::header::CONTENT_DISPOSITION,
-            download_content_disposition(&safe_filename, extension),
+            download_content_disposition(safe_filename, extension),
         )
         .body(body)?)
 }
@@ -1063,6 +1070,11 @@ pub(crate) fn stall_limited_download(archive: RemoveOnDropFile, size: u64) -> Bo
             }
         }
     });
+    download_body(receiver, size)
+}
+
+/// The client's side of a download of `size` bytes that a task is sending.
+fn download_body(receiver: tokio::sync::mpsc::Receiver<Bytes>, size: u64) -> Body {
     Body::from_stream(ReaderStream::with_capacity(
         ChunkReader {
             chunks: receiver,
@@ -1249,6 +1261,8 @@ pub(crate) async fn delete_downloaded_book(
     Ok(Json(books_with_progress(&state, &auth).await?))
 }
 
+#[cfg(test)]
+mod packet_view_tests;
 #[cfg(test)]
 mod property_tests;
 

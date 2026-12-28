@@ -81,7 +81,7 @@ async function setup(page: Page, progressAvailable = true, enableClips = true) {
 }
 
 for (const width of [390, 1280]) {
-  test(`book details opens its clips without starting playback at ${width}px`, async ({ page }, testInfo) => {
+  test(`book details opens its clips without starting playback at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
     const fixture = await setup(page);
     await page.locator('.book-row').nth(1).click();
@@ -90,10 +90,8 @@ for (const width of [390, 1280]) {
     expect(Math.round((await entry.boundingBox())!.height)).toBeGreaterThanOrEqual(44);
     await entry.scrollIntoViewIfNeeded();
     await expect(entry).toBeInViewport();
-    await page.screenshot({ path: testInfo.outputPath(`details-${width}.png`), animations: 'disabled' });
     await entry.click();
     await expect(page.locator('.book-clip-detail')).toBeVisible();
-    await page.screenshot({ path: testInfo.outputPath(`clips-${width}.png`), animations: 'disabled' });
     await page.locator('.book-clip-detail').filter({ hasText: 'Passage from book 2' }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByRole('heading', { name: 'Edit clip' })).toBeVisible();
@@ -117,7 +115,7 @@ for (const width of [390, 1280]) {
 }
 
 for (const progressAvailable of [true, false]) {
-  test(`browsing leaves playback alone; preview restores the book’s place with progress ${progressAvailable ? 'available' : 'unavailable'}`, async ({ page }, testInfo) => {
+  test(`browsing leaves playback alone; preview restores the book’s place with progress ${progressAvailable ? 'available' : 'unavailable'}`, async ({ page }) => {
     const fixture = await setup(page, progressAvailable);
     await page.getByRole('button', { name: `Play ${fixture.books[0].title}`, exact: true }).click();
     const audio = page.locator('audio');
@@ -131,7 +129,6 @@ for (const progressAvailable of [true, false]) {
     expect(ribbon.x).toBeGreaterThanOrEqual(cover.x);
     expect(ribbon.x + ribbon.width).toBeLessThanOrEqual(cover.x + cover.width);
     expect(Math.abs(ribbon.y - cover.y)).toBeLessThanOrEqual(3);
-    await page.screenshot({ path: testInfo.outputPath('cover-ribbon.png'), animations: 'disabled' });
     await page.getByRole('button', { name: 'Details', exact: true }).click();
     await page.getByRole('dialog').getByRole('button', { name: /Saved clips/ }).click();
     await expect(page.getByRole('dialog').getByRole('button', { name: /Passage from book 1/ })).toBeVisible();

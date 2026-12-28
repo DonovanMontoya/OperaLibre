@@ -848,6 +848,28 @@ async fn a_failed_identity_write_leaves_nothing_downstream_referring_to_the_lost
     assert_eq!(works.works[0].book_ids, vec![book_id]);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn faststart_status_without_pending_files_does_not_wait_for_progress() {
+    let root = tempfile::tempdir().unwrap();
+    let (state, _) = fake_libation_state(root.path());
+    let job_id = super::create_job(&state, super::FASTSTART_JOB_KIND).await;
+
+    // Block SQLite reads. No pending book needs an active-listener check.
+    let _guard = state.database.quiesce_state().await;
+    let status = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        super::faststart_status(super::State(state), super::AdminUser(admin_user())),
+    )
+    .await
+    .expect("an empty survey should not consult saved positions")
+    .unwrap()
+    .0;
+    assert!(status.books.is_empty());
+    assert_eq!(status.pending_files, 0);
+    assert_eq!(status.active_job_id, Some(job_id));
+}
+
 /// Builds a library holding one real, trailing-`moov` M4B. Returns `None`
 /// where ffmpeg is not installed, which is also where the feature is off.
 #[cfg(unix)]
@@ -974,6 +996,14 @@ async fn faststart_conversion_leaves_a_book_somebody_is_listening_to() {
         )
         .await
         .unwrap();
+
+    let status =
+        super::faststart_status(super::State(state.clone()), super::AdminUser(admin_user()))
+            .await
+            .unwrap()
+            .0;
+    assert_eq!(status.books.len(), 1);
+    assert!(status.books[0].in_use);
 
     let job_id = super::create_job(&state, super::FASTSTART_JOB_KIND).await;
     let report = super::run_faststart_job(&state, &job_id, &super::FaststartRequest::default())

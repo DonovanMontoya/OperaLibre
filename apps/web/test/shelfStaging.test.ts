@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { firstShelfRows, shelfRowCount } from "../src/shelfStaging.ts";
+import { coversPerPage, firstShelfRows, shelfRowCount } from "../src/shelfStaging.ts";
 
 /** A shelf run; firstShelfRows sets `total` on a run it shortens. */
 type TestRun = { label: string; collapsed: boolean; items: string[]; total?: number };
@@ -41,4 +41,13 @@ test("a collapsed run takes none of the room", () => {
   const [leaf] = firstShelfRows([[closed, open]], 3);
   assert.equal(leaf[0], closed);
   assert.equal(leaf[1], open);
+});
+
+test("a page of covers ends on a full row at any width, and is one size at the usual ones", () => {
+  for (let columns = 1; columns <= 40; columns++) {
+    const size = coversPerPage(columns);
+    assert.equal(size % columns, 0, `${columns} across`);
+    assert.ok(size >= 36 && size < 36 + columns, `${columns} across holds ${size}`);
+  }
+  assert.deepEqual([1, 2, 3, 4].map(coversPerPage), [36, 36, 36, 36]);
 });

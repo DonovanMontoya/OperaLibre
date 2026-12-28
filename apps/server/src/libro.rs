@@ -387,7 +387,6 @@ async fn import_scan(state: &AppState, job: &str) -> anyhow::Result<()> {
         discover(&folder)
     })
     .await??;
-    let mut items = Vec::new();
     let mut seen = HashSet::new();
     let total = candidates.len();
     let mut published = false;
@@ -461,11 +460,17 @@ async fn import_scan(state: &AppState, job: &str) -> anyhow::Result<()> {
                 }
             }
         }
-        items.push(item);
-        state.libro.status.write().await.items = items.clone();
+        // The import gate serializes scans and folder changes. Replace the
+        // previous scan on the first result, then publish just the new item.
+        let mut status = state.libro.status.write().await;
+        if index == 0 {
+            status.items.clear();
+        }
+        status.items.push(item);
     }
     observations.retain(|key, _| seen.contains(key));
-    // Keep receipt visibility even if the user removes their original download.
+    // Show receipts for removed downloads only once the scan succeeds.
+    let mut receipt_items = Vec::new();
     for (source, receipt) in &settings.imported {
         if seen.contains(source) {
             continue;
@@ -481,7 +486,46 @@ async fn import_scan(state: &AppState, job: &str) -> anyhow::Result<()> {
             },
         );
         item.imported_at = Some(receipt.imported_at.clone());
-        items.push(item);
+        receipt_items.push(item);
+    }
+    if published || has_unindexed_import(state, &settings).await {
+        update_job_progress(
+            state,
+            job,
+            JobProgress::new("Adding imported books to your library"),
+        )
+        .await;
+        rescan_library(state).await?;
+    }
+    let mut status = state.libro.status.write().await;
+    if total == 0 {
+        status.items.clear();
+    }
+    status.items.extend(receipt_items);
+    status.last_checked = Some(unix_now_millis().to_string());
+    status.error = None;
+    Ok(())
+}
+
+// A previous scan may have saved a receipt before it could rescan the library.
+async fn has_unindexed_import(state: &AppState, settings: &Settings) -> bool {
+    if settings.imported.is_empty() {
+        return false;
+    }
+    // One destination needs no set of cloned paths. Release the library
+    // read guard before checking the directory on a miss.
+    if settings.imported.len() == 1
+        && let Some(receipt) = settings.imported.values().next()
+    {
+        let path = state.library_root.join(&receipt.destination);
+        let indexed = state
+            .library
+            .read()
+            .await
+            .book_paths
+            .values()
+            .any(|book| book == &path);
+        return !indexed && path.is_dir();
     }
     let indexed: HashSet<PathBuf> = state
         .library
@@ -491,25 +535,10 @@ async fn import_scan(state: &AppState, job: &str) -> anyhow::Result<()> {
         .values()
         .cloned()
         .collect();
-    let needs_index = settings.imported.values().any(|receipt| {
+    settings.imported.values().any(|receipt| {
         let path = state.library_root.join(&receipt.destination);
-        path.is_dir() && !indexed.contains(&path)
-    });
-    if published || needs_index {
-        update_job_progress(
-            state,
-            job,
-            JobProgress::new("Adding imported books to your library"),
-        )
-        .await;
-        rescan_library(state).await?;
-    }
-    *state.libro.status.write().await = ScanStatus {
-        items,
-        last_checked: Some(unix_now_millis().to_string()),
-        error: None,
-    };
-    Ok(())
+        !indexed.contains(&path) && path.is_dir()
+    })
 }
 
 fn publish(
@@ -739,6 +768,71 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn scan_publishes_only_the_current_prefix_until_it_succeeds() {
+        let root = tempfile::tempdir().unwrap();
+        let (state, _) = crate::unit_tests::fake_libation_state(root.path());
+        let folder = root.path().join("downloads");
+        std::fs::create_dir(&folder).unwrap();
+        for name in ["A.zip", "B.zip", "C.mp3"] {
+            std::fs::write(folder.join(name), "download").unwrap();
+        }
+        let mut settings = Settings {
+            folder: Some(folder),
+            ..Default::default()
+        };
+        let path = settings_path(&state);
+        write_json_atomic(&path, &settings).await.unwrap();
+        let job = create_job(&state, "libro-import").await;
+        import_scan(&state, &job).await.unwrap();
+        let previous = state.libro.status.read().await.clone();
+        assert_eq!(previous.items.len(), 3);
+
+        // Only C can settle. A full receipt history stops the next scan at C.
+        for observation in state.libro.gate.lock().await.values_mut() {
+            observation.1 = Instant::now() - SETTLE_TIME;
+        }
+        for i in 0..MAX_ITEMS {
+            settings.imported.insert(
+                i.to_string(),
+                Receipt {
+                    destination: format!("Previous {i}"),
+                    signature: String::new(),
+                    imported_at: "1".into(),
+                },
+            );
+        }
+        write_json_atomic(&path, &settings).await.unwrap();
+        let error = import_scan(&state, &job).await.unwrap_err();
+        assert!(error.to_string().contains("Import history is full"));
+        {
+            let status = state.libro.status.read().await;
+            assert_eq!(status.last_checked, previous.last_checked);
+            assert_eq!(
+                status
+                    .items
+                    .iter()
+                    .map(|item| item.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["A", "B"]
+            );
+        }
+
+        // An empty successful scan replaces the partial list with receipts.
+        let empty = tempfile::tempdir().unwrap();
+        settings.folder = Some(empty.path().to_owned());
+        settings.imported.retain(|key, _| key == "0");
+        write_json_atomic(&path, &settings).await.unwrap();
+        state.libro.status.write().await.error = Some(error.to_string());
+        import_scan(&state, &job).await.unwrap();
+        let status = state.libro.status.read().await;
+        assert_eq!(status.items.len(), 1);
+        assert_eq!(status.items[0].name, "Previous 0");
+        assert_eq!(status.items[0].status, "missing");
+        assert!(status.error.is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn scan_waits_then_imports_once_and_remembers_deleted_library_copies() {
         let root = tempfile::tempdir().unwrap();
         let (mut state, _) = crate::unit_tests::fake_libation_state(root.path());
@@ -774,7 +868,15 @@ mod tests {
                 .any(|b| b.title == "A book")
         );
         import_scan(&state, &job).await.unwrap();
-        assert_eq!(load_settings(&state).await.unwrap().imported.len(), 1);
+        let mut settings = load_settings(&state).await.unwrap();
+        assert_eq!(settings.imported.len(), 1);
+        // An equivalent path in the receipt must not trigger another scan.
+        settings.imported.values_mut().next().unwrap().destination = "./A book/".into();
+        assert!(!has_unindexed_import(&state, &settings).await);
+        // Simulate an interrupted scan with a durable receipt but no index.
+        *state.library.write().await = LibraryState::default();
+        import_scan(&state, &job).await.unwrap();
+        assert_eq!(state.library.read().await.book_paths.len(), 1);
         // A fresh runtime reads durable receipts, including while paused.
         state.libro = Arc::new(LibroImports::default());
         let mut settings = load_settings(&state).await.unwrap();
