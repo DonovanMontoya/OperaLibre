@@ -268,16 +268,25 @@ pub(crate) fn fingerprint_tracks(
         library_root,
         files,
         previous,
-        |_, _| Ok(()),
+        |_| Ok(()),
     )
     .unwrap()
+}
+/// An opened audio file, on its way from the fingerprint to the tag parser.
+pub(super) struct ScannedFile<'a> {
+    pub(super) path: &'a FsPath,
+    pub(super) alias: &'a str,
+    pub(super) file: std::fs::File,
+    pub(super) metadata: &'a std::fs::Metadata,
+    /// The previous scan's fingerprint still stands.
+    pub(super) fingerprint_known: bool,
 }
 pub(super) fn fingerprint_tracks_in(
     root: &ScanRoot,
     library_root: &FsPath,
     files: &[PathBuf],
     previous: BTreeMap<String, CachedFingerprint>,
-    read_metadata: impl FnMut(&FsPath, std::fs::File) -> anyhow::Result<()> + Send,
+    read_metadata: impl FnMut(ScannedFile<'_>) -> anyhow::Result<()> + Send,
 ) -> anyhow::Result<(
     HashMap<PathBuf, String>,
     BTreeMap<String, CachedFingerprint>,
@@ -312,7 +321,13 @@ pub(super) fn fingerprint_tracks_in(
         };
         read_metadata
             .lock()
-            .unwrap_or_else(|error| error.into_inner())(path, file)?;
+            .unwrap_or_else(|error| error.into_inner())(ScannedFile {
+            path,
+            alias: &alias,
+            file,
+            metadata: &metadata,
+            fingerprint_known: cached.is_some(),
+        })?;
         Ok((path.clone(), alias, fingerprint, size, modified_ms))
     })
     .into_iter()
