@@ -1,66 +1,88 @@
 use super::*;
 
 pub(crate) async fn list_libation_books_response(
-    state: State<AppState>,
-    auth: Extension<AuthUser>,
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let Json(books) = list_libation_books(state, auth).await?;
-    json_with_etag(&headers, &books)
+    let (books, stale) = read_libation_catalog(&state, &auth).await?;
+    let mut response = json_with_etag(&headers, &books)?;
+    if stale {
+        response
+            .headers_mut()
+            .insert(LIBATION_STALE_HEADER, HeaderValue::from_static("true"));
+    }
+    Ok(response)
 }
 
 pub(crate) async fn list_libation_books(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthUser>,
 ) -> Result<Json<Vec<LibationBook>>, ApiError> {
+    let (books, _) = read_libation_catalog(&state, &auth).await?;
+    Ok(Json(books))
+}
+
+/// The Audible listing as `auth` may see it, and whether any account in it
+/// comes from an export that could not be brought up to date just now. Only
+/// the rows Libation exported can be old: the accounts, what is on the shelf
+/// and what this reader may see are read on every call.
+async fn read_libation_catalog(
+    state: &AppState,
+    auth: &AuthUser,
+) -> Result<(Vec<LibationBook>, bool), ApiError> {
     if !state.libation_config.enabled() {
         return Err(ApiError::bad_request(
             "Libation CLI was not found. Set libation_cli_path in server.config or put libationcli on PATH.",
         ));
     }
-    let profiles = all_libation_profiles(&state).await;
     let mut books = Vec::new();
     let mut profile_labels = HashMap::<String, String>::new();
     let mut first_error = None;
+    let mut stale = false;
     // Every reader's library view runs through here. Serve a recent export
     // from memory, so repeated loads neither spawn the CLI again nor queue
     // behind a liberate job that holds the lock for hours.
-    let mut uncached = Vec::new();
-    for profile in profiles {
-        match cached_libation_export(&profile).await {
-            Some(cached) => {
-                profile_labels.extend(cached.labels);
-                books.extend(cached.books);
+    let mut libation_guard = None;
+    let mut profiles = all_libation_profiles(state).await;
+    if !all_libation_exports_fresh(&profiles).await {
+        libation_guard = libation_lock_for_listing(state).await;
+        // An account may have been removed during the wait.
+        profiles = all_libation_profiles(state).await;
+    }
+    for profile in &profiles {
+        // Another listing may have filled this profile's cache while this
+        // request waited for the CLI lock. Use that result instead of
+        // serializing the same expensive export again.
+        let (labels, exported) = if let Some(cached) = cached_libation_export(profile).await {
+            (cached.labels, Ok(cached.books))
+        } else if libation_guard.is_some() {
+            export_and_remember_libation_books(profile).await
+        } else {
+            stale = true;
+            match last_libation_export(profile).await {
+                Some(last) => (last.labels, Ok(last.books)),
+                None => (
+                    HashMap::new(),
+                    Err(ApiError::service_unavailable(
+                        "Libation is busy and has not listed this library since the server started. Try again shortly.",
+                    )),
+                ),
             }
-            None => uncached.push(profile),
+        };
+        profile_labels.extend(labels);
+        if profile.managed {
+            // A rename shows at once, whatever the export's age.
+            profile_labels.insert(profile.id.clone(), profile.name.clone());
+        }
+        match exported {
+            Ok(profile_books) => books.extend(profile_books),
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
         }
     }
-    if !uncached.is_empty() {
-        let _libation_guard = acquire_libation_job_lock(&state).await;
-        for profile in uncached {
-            // Another listing may have filled this profile's cache while this
-            // request waited for the CLI lock. Use that result instead of
-            // serializing the same expensive export again.
-            if let Some(cached) = cached_libation_export(&profile).await {
-                profile_labels.extend(cached.labels);
-                books.extend(cached.books);
-                continue;
-            }
-            let (labels, exported) = export_and_remember_libation_books(&profile).await;
-            match exported {
-                Ok(profile_books) => {
-                    profile_labels.extend(labels);
-                    books.extend(profile_books);
-                }
-                Err(error) => {
-                    profile_labels.extend(labels);
-                    if first_error.is_none() {
-                        first_error = Some(error);
-                    }
-                }
-            }
-        }
-    }
+    drop(libation_guard);
     if books.is_empty()
         && let Some(error) = first_error
     {
@@ -96,7 +118,7 @@ pub(crate) async fn list_libation_books(
             && book
                 .local_book_id
                 .as_deref()
-                .is_some_and(|book_id| !can_access_book(&auth, book_id))
+                .is_some_and(|book_id| !can_access_book(auth, book_id))
         {
             book.local_book_id = None;
         }
@@ -106,7 +128,7 @@ pub(crate) async fn list_libation_books(
             book.cover_art_url = Some(format!("/api/books/{local_book_id}/cover"));
         }
     }
-    Ok(Json(books))
+    Ok((books, stale))
 }
 
 /// Rebuild account-specific catalogue rows from the last successful scan of
@@ -174,37 +196,54 @@ pub(crate) fn restore_legacy_ownership_books(
     }
 }
 
-/// One profile's library export, kept briefly so readers reloading the
-/// Libation page do not each spawn the CLI.
+/// One profile's library export, kept so readers reloading the Libation page
+/// do not each spawn the CLI, and have a list while a job holds its lock.
 #[derive(Clone)]
 pub(crate) struct CachedLibationExport {
     pub(crate) fetched_at: std::time::Instant,
+    /// A job has since changed what Libation would report.
+    pub(crate) outdated: bool,
     pub(crate) labels: HashMap<String, String>,
     pub(crate) books: Vec<LibationBook>,
+}
+
+impl CachedLibationExport {
+    fn is_fresh(&self) -> bool {
+        !self.outdated
+            && self.fetched_at.elapsed() < Duration::from_secs(LIBATION_EXPORT_CACHE_SECONDS)
+    }
 }
 
 static LIBATION_EXPORT_CACHE: LazyLock<Mutex<HashMap<String, CachedLibationExport>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// The cache key names the CLI and files directory as well as the profile,
-/// so two servers in one process (tests) never see each other's exports.
+/// so two servers in one process (tests) never see each other's exports. It
+/// ends with the Audible login, so a profile reconnected as somebody else
+/// never lists the previous login's purchases.
 pub(super) fn libation_export_cache_key(profile: &LibationProfile) -> String {
     format!(
-        "{}|{}|{}",
-        profile
-            .config
-            .cli_path
-            .as_deref()
-            .map(|path| path.to_string_lossy().to_string())
-            .unwrap_or_default(),
-        profile
-            .config
-            .libation_files_dir
-            .as_deref()
-            .map(|path| path.to_string_lossy().to_string())
-            .unwrap_or_default(),
-        profile.id
+        "{}{}",
+        libation_export_key_prefix(&profile.config, &profile.id),
+        profile.account_id.as_deref().unwrap_or_default()
     )
+}
+
+fn libation_export_key_prefix(config: &LibationConfig, profile_id: &str) -> String {
+    format!(
+        "{}{}|{profile_id}|",
+        libation_export_key_cli(config),
+        path_text(config.libation_files_dir.as_deref()),
+    )
+}
+
+fn libation_export_key_cli(config: &LibationConfig) -> String {
+    format!("{}|", path_text(config.cli_path.as_deref()))
+}
+
+fn path_text(path: Option<&FsPath>) -> String {
+    path.map(|path| path.to_string_lossy().to_string())
+        .unwrap_or_default()
 }
 
 pub(crate) async fn cached_libation_export(
@@ -213,9 +252,7 @@ pub(crate) async fn cached_libation_export(
     let cache = LIBATION_EXPORT_CACHE.lock().await;
     cache
         .get(&libation_export_cache_key(profile))
-        .filter(|cached| {
-            cached.fetched_at.elapsed() < Duration::from_secs(LIBATION_EXPORT_CACHE_SECONDS)
-        })
+        .filter(|cached| cached.is_fresh())
         .cloned()
 }
 
@@ -229,6 +266,88 @@ pub(crate) async fn last_libation_export(
         .await
         .get(&libation_export_cache_key(profile))
         .cloned()
+}
+
+async fn all_libation_exports_fresh(profiles: &[LibationProfile]) -> bool {
+    let cache = LIBATION_EXPORT_CACHE.lock().await;
+    profiles.iter().all(|profile| {
+        cache
+            .get(&libation_export_cache_key(profile))
+            .is_some_and(CachedLibationExport::is_fresh)
+    })
+}
+
+/// The Libation job lock for a listing that wants a new export, or `None`
+/// when the listing should answer with the exports there are. A download or a
+/// sign-in can hold the lock for hours, so a listing only waits when that is
+/// likely to get it a better answer soon.
+async fn libation_lock_for_listing(state: &AppState) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+    prune_expired_libation_login_sessions(state).await;
+    let started = tokio::time::Instant::now();
+    loop {
+        if let Ok(guard) = state.libation_job_lock.try_lock() {
+            return Some(guard);
+        }
+        let working = libation_is_working(state).await;
+        let profiles = all_libation_profiles(state).await;
+        let (missing, outdated) = {
+            let cache = LIBATION_EXPORT_CACHE.lock().await;
+            let exports = profiles
+                .iter()
+                .map(|profile| cache.get(&libation_export_cache_key(profile)))
+                .collect::<Vec<_>>();
+            (
+                exports.iter().any(Option::is_none),
+                exports.iter().flatten().any(|export| export.outdated),
+            )
+        };
+        let patience = match (working, missing, outdated) {
+            // Jobs export what is missing before their long work.
+            (true, true, _) => LIBATION_LISTING_JOB_WAIT_SECONDS,
+            (true, false, _) | (false, false, false) => 0,
+            // Another listing or a status check has the lock for a moment. A
+            // job that just finished changed something, so wait to show it.
+            (false, _, _) => LIBATION_LISTING_LOCK_WAIT_SECONDS,
+        };
+        if started.elapsed() >= Duration::from_secs(patience) {
+            return None;
+        }
+        // Look again now and then: a job can fill in the exports while it
+        // keeps the lock.
+        if let Ok(guard) =
+            tokio::time::timeout(Duration::from_millis(100), state.libation_job_lock.lock()).await
+        {
+            return Some(guard);
+        }
+    }
+}
+
+/// Whether a job or a sign-in, either of which can take hours or minutes, is
+/// what keeps the Libation job lock.
+async fn libation_is_working(state: &AppState) -> bool {
+    if !state.libation_login_sessions.lock().await.is_empty() {
+        return true;
+    }
+    state
+        .jobs
+        .read()
+        .await
+        .values()
+        .any(|job| job.status == "running" && job.kind.starts_with("libation-"))
+}
+
+/// Exports every profile that has no usable export yet, so listings have
+/// something to show for as long as the calling job holds the lock. A failure
+/// is left for the job's own work to report.
+pub(crate) async fn fill_libation_exports(state: &AppState) {
+    for profile in all_libation_profiles(state).await {
+        if last_libation_export(&profile)
+            .await
+            .is_none_or(|export| export.outdated)
+        {
+            let _ = export_and_remember_libation_books(&profile).await;
+        }
+    }
 }
 
 /// Exports one profile's library and caches it with the account labels the
@@ -290,6 +409,7 @@ pub(crate) async fn libation_catalog_title(
                         let (labels, books) = export_and_remember_libation_books(&source).await;
                         CachedLibationExport {
                             fetched_at: std::time::Instant::now(),
+                            outdated: false,
                             labels,
                             books: books?,
                         }
@@ -328,16 +448,36 @@ pub(crate) async fn remember_libation_export(
         libation_export_cache_key(profile),
         CachedLibationExport {
             fetched_at: std::time::Instant::now(),
+            outdated: false,
             labels,
             books,
         },
     );
 }
 
-/// Forgets every cached export. Called once a job has changed what Libation
-/// would report, so the next listing reflects it.
-pub(crate) async fn invalidate_libation_export_cache() {
-    LIBATION_EXPORT_CACHE.lock().await.clear();
+/// Marks every cached export as outdated. Called once a job has changed what
+/// Libation would report, so the next listing that can run the CLI does. Until
+/// then a listing behind a job may still show the last export.
+pub(crate) async fn invalidate_libation_export_cache(state: &AppState) {
+    let prefix = libation_export_key_cli(&state.libation_config);
+    for (key, export) in LIBATION_EXPORT_CACHE.lock().await.iter_mut() {
+        if key.starts_with(&prefix) {
+            export.outdated = true;
+        }
+    }
+}
+
+/// Drops a linked account's exports altogether, for one that was removed or
+/// signed in again: its old rows must not be shown even for a moment.
+pub(super) async fn forget_libation_export(state: &AppState, profile_id: &str) {
+    let config = state
+        .libation_config
+        .with_files_dir(state.libation_accounts_root.join(profile_id));
+    let prefix = libation_export_key_prefix(&config, profile_id);
+    LIBATION_EXPORT_CACHE
+        .lock()
+        .await
+        .retain(|key, _| !key.starts_with(&prefix));
 }
 
 pub(crate) fn valid_libation_picture_id(picture_id: &str) -> bool {
@@ -871,7 +1011,7 @@ pub(super) async fn record_selected_legacy_ownership(
     record_legacy_ownership(state, ownership)
         .await
         .map_err(|error| anyhow::anyhow!(error.message))?;
-    invalidate_libation_export_cache().await;
+    invalidate_libation_export_cache(state).await;
     Ok(())
 }
 
@@ -881,6 +1021,7 @@ pub(crate) fn spawn_libation_sync_job(state: AppState, job_id: String) {
         let _libation_guard = acquire_libation_job_lock(&state).await;
         update_job_running(&state, &job_id).await;
         update_job_output(&state, &job_id, "Starting Libation library scan.\n").await;
+        fill_libation_exports(&state).await;
         let profiles = all_libation_profiles(&state).await;
         let mut failures = Vec::new();
         let mut successful_profiles = HashSet::new();
@@ -958,7 +1099,7 @@ pub(crate) fn spawn_libation_sync_job(state: AppState, job_id: String) {
         {
             failures.push(format!("Automatic imports: {}", error.message));
         }
-        invalidate_libation_export_cache().await;
+        invalidate_libation_export_cache(&state).await;
         if failures.is_empty() {
             record_successful_libation_scan(&state).await;
             update_job_finished(&state, &job_id, "completed", exit_code, None).await;
