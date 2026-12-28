@@ -203,9 +203,11 @@ pub(crate) async fn create_clip(
     Json(payload): Json<ClipWrite>,
 ) -> Result<Json<Clip>, ApiError> {
     require_book_access(&auth, &book_id)?;
-    let book = state.library.read().await.book(&book_id)?.clone();
-    let (start_seconds, end_seconds) =
-        clip_range(&book, payload.start_seconds, payload.end_seconds)?;
+    let (start_seconds, end_seconds) = clip_range(
+        state.library.read().await.book(&book_id)?,
+        payload.start_seconds,
+        payload.end_seconds,
+    )?;
     let id = match payload.id {
         Some(id) if valid_clip_id(&id) => id,
         Some(_) => return Err(ApiError::bad_request("The clip id is not valid.")),
@@ -280,9 +282,11 @@ pub(crate) async fn update_clip(
     Json(payload): Json<ClipWrite>,
 ) -> Result<Json<Clip>, ApiError> {
     require_book_access(&auth, &book_id)?;
-    let book = state.library.read().await.book(&book_id)?.clone();
-    let (start_seconds, end_seconds) =
-        clip_range(&book, payload.start_seconds, payload.end_seconds)?;
+    let (start_seconds, end_seconds) = clip_range(
+        state.library.read().await.book(&book_id)?,
+        payload.start_seconds,
+        payload.end_seconds,
+    )?;
     let title = clip_text(payload.title, CLIP_TITLE_MAX_CHARS, "title")?;
     let note = clip_text(payload.note, CLIP_NOTE_MAX_CHARS, "note")?;
     let now = rfc3339_utc(unix_now_seconds());
