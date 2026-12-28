@@ -500,6 +500,9 @@ impl SharedRatings {
     }
 
     pub(crate) fn for_reader(&self, user_id: &str, book_id: &str) -> Option<BookRating> {
+        if self.by_book.is_empty() && self.by_work.is_empty() {
+            return None;
+        }
         if let Some(rating) = self
             .by_book
             .get(&(user_id.to_string(), book_id.to_string()))
@@ -682,6 +685,24 @@ mod tests {
         assert!(
             serde_json::from_str::<ListeningEventBody>(r#"{"bookId":"b","kind":"giftSent"}"#)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn empty_rating_indexes_need_no_lookup_keys() {
+        let works = HashMap::from([("edition".into(), "work".into())]);
+        let mut ratings = SharedRatings::new(Vec::new(), works);
+        let (rating, bytes) =
+            crate::test_alloc::allocated_bytes(|| ratings.for_reader("sam", "edition"));
+        assert_eq!(rating, None);
+        assert_eq!(bytes, 0);
+
+        ratings
+            .by_book
+            .insert(("sam".into(), "edition".into()), BookRating::Liked);
+        assert_eq!(
+            ratings.for_reader("sam", "edition"),
+            Some(BookRating::Liked)
         );
     }
 
