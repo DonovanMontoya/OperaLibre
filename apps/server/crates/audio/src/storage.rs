@@ -76,14 +76,14 @@ pub fn available_space(path: &FsPath) -> io::Result<u64> {
 
 #[cfg(unix)]
 #[derive(PartialEq, Eq)]
-struct FileIdentity {
+pub struct FileIdentity {
     dev: u64,
     ino: u64,
 }
 
 #[cfg(windows)]
 #[derive(PartialEq, Eq)]
-struct FileIdentity {
+pub struct FileIdentity {
     volume: u32,
     index_high: u32,
     index_low: u32,
@@ -113,6 +113,16 @@ impl FileHandle {
     }
 
     pub fn from_file(file: std::fs::File) -> io::Result<Self> {
+        let identity = FileIdentity::from_file(&file)?;
+        Ok(Self {
+            _file: file,
+            identity,
+        })
+    }
+}
+
+impl FileIdentity {
+    pub fn from_file(file: &std::fs::File) -> io::Result<Self> {
         #[cfg(unix)]
         let identity = {
             use std::os::unix::fs::MetadataExt;
@@ -139,10 +149,7 @@ impl FileHandle {
                 index_low: info.nFileIndexLow,
             }
         };
-        Ok(Self {
-            _file: file,
-            identity,
-        })
+        Ok(identity)
     }
 }
 
