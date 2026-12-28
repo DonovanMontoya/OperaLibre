@@ -92,13 +92,19 @@ def only_package_version(path, before, after):
 
 
 def select_revision(base, head):
+    """Return the selected checks and whether the diff contains only server Rust sources."""
     # Match the PR's three-dot diff, including when its base has moved ahead.
     ancestor = subprocess.check_output(['git', 'merge-base', base, head]).decode().strip()
     paths = subprocess.check_output([
         'git', 'diff', '--name-only', '--no-renames', '-z', ancestor, head,
     ]).decode().split('\0')
+    paths = list(filter(None, paths))
+    # Check the full diff before dropping version-only manifest changes.
+    server_rust_only = bool(paths) and all(
+        path.startswith('apps/server/src/') and path.endswith('.rs') for path in paths
+    )
     relevant = []
-    for path in filter(None, paths):
+    for path in paths:
         if path in VERSION_FILES:
             try:
                 before, after = [subprocess.check_output(
@@ -110,7 +116,7 @@ def select_revision(base, head):
                 if only_package_version(path, before, after):
                     continue
         relevant.append(path)
-    return select(relevant)
+    return select(relevant), server_rust_only
 
 
 def select_push(base, head):
@@ -121,12 +127,14 @@ def select_push(base, head):
         return CHECKS
     if subprocess.run(['git', 'merge-base', '--is-ancestor', base, head]).returncode:
         return CHECKS
-    return select_revision(base, head)
+    selected, _ = select_revision(base, head)
+    return selected
 
 
 if __name__ == '__main__':
+    server_rust_only_pr = False
     if os.environ.get('GITHUB_EVENT_NAME') == 'pull_request':
-        selected = select_revision(os.environ['BASE_SHA'], os.environ['HEAD_SHA'])
+        selected, server_rust_only_pr = select_revision(os.environ['BASE_SHA'], os.environ['HEAD_SHA'])
     elif os.environ.get('GITHUB_EVENT_NAME') == 'push':
         selected = select_push(os.environ.get('PUSH_BASE'), os.environ['GITHUB_SHA'])
     else:
@@ -135,3 +143,4 @@ if __name__ == '__main__':
         for check in sorted(CHECKS):
             output.write(f'{check}={str(check in selected).lower()}\n')
         output.write(f'metadata_only={str(not selected).lower()}\n')
+        output.write(f'server_rust_only_pr={str(server_rust_only_pr).lower()}\n')
