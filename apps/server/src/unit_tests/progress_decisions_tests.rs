@@ -821,13 +821,22 @@ async fn progress_summaries_omit_the_recording_but_keep_position_and_completion(
         assert_eq!(lookup.has_rows, lookup.user_id.as_ref() != "idle");
     }
     let (single, _) = store
-        .summaries_for_users(&readers, Some("book"))
+        .summaries_for_users(&readers, Some(SummaryBooks::One("book".into())))
         .await
         .unwrap();
+    store.set("idle", "outside", saved.clone()).await.unwrap();
+    let books = SummaryBooks::Pair(Box::new(["book".into(), "elsewhere".into()]));
+    let (pair, _) = store
+        .summaries_for_users(&readers, Some(books))
+        .await
+        .unwrap();
+    assert_eq!(pair.len(), 3);
+    assert!(pair.contains_key(&progress_key("other", "elsewhere")));
+    assert!(!pair.contains_key(&progress_key("idle", "outside")));
     assert_eq!(shared.len(), 3);
     assert_eq!(single.len(), 2);
     let other = progress_key("other", "book");
-    for row in [&shared[&other], &single[&other]] {
+    for row in [&shared[&other], &single[&other], &pair[&other]] {
         assert_eq!(row.book_id, "book");
         assert_eq!(row.book_position_seconds, 90.0);
     }
@@ -840,7 +849,7 @@ async fn progress_summaries_omit_the_recording_but_keep_position_and_completion(
 
     saved.recording = None;
     let key = progress_key("reader", "book");
-    for row in [&own["book"], &shared[&key], &single[&key]] {
+    for row in [&own["book"], &shared[&key], &single[&key], &pair[&key]] {
         assert_eq!(
             serde_json::to_value(row).unwrap(),
             serde_json::to_value(&saved).unwrap()

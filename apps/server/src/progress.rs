@@ -863,34 +863,23 @@ impl ReaderProgress {
             .chain(std::iter::once(auth.id.clone()))
             .collect();
 
-        // A lone edition can use the (user_id, book_id) key. Check every
-        // matching work, as FinishedWorks does, even if a restore linked a
-        // book to more than one work.
-        let mut single = None;
+        let mut narrow = None;
         if book_ids.len() == 1
             && let Some(id) = book_ids.clone().next()
         {
             let works = state.works.read().await;
-            let linked = works
-                .works
-                .iter()
-                .any(|work| work.book_ids.len() > 1 && work.book_ids.iter().any(|book| book == id));
-            if !linked {
-                single = Some((id, state.works.stamp()));
-            }
+            narrow = Self::summary_books(&works, &user_ids, id)
+                .map(|books| (books, state.works.stamp()));
         }
         // Never hold the works lock across SQL. A link or restore during the
         // narrow read can introduce a sibling, so retry once without a filter.
         let ((saved_progress, lookups), works) = loop {
-            let saved = state
-                .progress
-                .summaries_for_users(&user_ids, single.map(|(id, _)| id))
-                .await?;
+            let (books, stamp) = narrow.take().unzip();
+            let saved = state.progress.summaries_for_users(&user_ids, books).await?;
             let works = state.works.read().await;
-            if single.is_none_or(|(_, stamp)| state.works.stamp() == stamp) {
+            if stamp.is_none_or(|stamp| state.works.stamp() == stamp) {
                 break (saved, works);
             }
-            single = None;
         };
         let history = state.reading_history.read().await;
         let finished_works = if saved_progress.is_empty() && history.completions.is_empty() {
@@ -910,6 +899,31 @@ impl ReaderProgress {
             finished_works,
         };
         Ok((reader, lookups))
+    }
+
+    // FinishedWorks only visits works containing the requested book. If
+    // just one of them has other editions, a singleton elsewhere adds no
+    // lookup keys. Check all matches, including duplicate links on restore.
+    fn summary_books(
+        works: &WorkStore,
+        user_ids: &HashSet<String>,
+        id: &str,
+    ) -> Option<SummaryBooks> {
+        let mut matches = works
+            .works
+            .iter()
+            .filter(|work| work.book_ids.len() > 1 && work.book_ids.iter().any(|book| book == id));
+        let Some(work) = matches.next() else {
+            return Some(SummaryBooks::One(id.to_owned()));
+        };
+        let [a, b] = work.book_ids.as_slice() else {
+            return None;
+        };
+        // Restored reader IDs containing ':' can alias off-page progress keys.
+        if a == b || user_ids.iter().any(|user| user.contains(':')) || matches.next().is_some() {
+            return None;
+        }
+        Some(SummaryBooks::Pair(Box::new([a.clone(), b.clone()])))
     }
 
     // Ratings only appear alongside shared progress. A finish can come from
@@ -1671,6 +1685,27 @@ pub(crate) fn progress_write_is_unintentional_regression(
 #[cfg(test)]
 mod catalogue_preparation_tests {
     use super::*;
+
+    #[test]
+    fn an_edition_pair_must_cover_all_linked_progress_keys() {
+        let mut works: WorkStore = serde_json::from_value(serde_json::json!({"works": [
+            {"id": "pair", "title": "Book", "createdAtMs": 1, "bookIds": ["old", "new"]},
+            {"id": "copy", "title": "Book", "createdAtMs": 2, "bookIds": ["new"]}
+        ]}))
+        .unwrap();
+        let readers = HashSet::from(["a".to_owned()]);
+        assert!(matches!(
+            ReaderProgress::summary_books(&works, &readers, "new"),
+            Some(SummaryBooks::Pair(ids)) if ids[0] == "old" && ids[1] == "new"
+        ));
+        let restored = HashSet::from(["a".to_owned(), "a:book:b".to_owned()]);
+        assert!(ReaderProgress::summary_books(&works, &restored, "new").is_none());
+
+        works.works[1].book_ids.push("third".into());
+        assert!(ReaderProgress::summary_books(&works, &readers, "new").is_none());
+        works.works.swap(0, 1);
+        assert!(ReaderProgress::summary_books(&works, &readers, "new").is_none());
+    }
 
     #[test]
     fn shared_ratings_need_progress_but_a_finish_alone_counts() {
