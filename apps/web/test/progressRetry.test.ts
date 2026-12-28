@@ -108,6 +108,46 @@ test("the network returning or the app coming back asks within a second, and not
   }
 });
 
+test("listening on while saves fail does not speed the retry up or put it off", async () => {
+  const f = fixture();
+  f.start();
+  f.failure.book = unreachable;
+  f.retry.keep(save("book"), "scope", unreachable);
+  for (const delay of [1000, 2000, 4000, 8000, 16_000, 30_000]) {
+    assert.equal(f.delay(), delay);
+    // The newer save replaces the one waiting, and the timer stays as it is.
+    f.retry.keep(save("book"), "scope", unreachable);
+    assert.equal(f.delay(), delay);
+    await f.tick();
+  }
+  f.failure.book = null;
+  await f.tick();
+  f.retry.keep(save("book"), "scope", unreachable);
+  assert.equal(f.delay(), 1000, "a new outage starts over");
+});
+
+test("Retry-After is the least the retry waits, however it is woken", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_790_769_600_000 });
+  const f = fixture();
+  f.start();
+  const busy = new ApiError("", 503, 120);
+  f.failure.book = busy;
+  f.retry.keep(save("book"), "scope", busy);
+  assert.equal(f.delay(), 121_000);
+  t.mock.timers.tick(20_000);
+  f.online();
+  assert.equal(f.delay(), 101_000);
+  // A save made meanwhile is told to wait longer than the timer already set.
+  f.retry.keep(save("book"), "scope", busy);
+  t.mock.timers.tick(101_000);
+  await f.tick();
+  assert.deepEqual(f.sent, []);
+  assert.equal(f.delay(), 20_000);
+  t.mock.timers.tick(20_000);
+  await f.tick();
+  assert.deepEqual(f.sent, ["book"]);
+});
+
 test("a dead server costs one request per try however many books wait, and one bad book does not block the rest", async () => {
   const f = fixture();
   f.start();
