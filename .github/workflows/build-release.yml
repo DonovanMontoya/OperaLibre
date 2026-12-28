@@ -290,7 +290,11 @@ jobs:
       # compressing the app again for every first visit. Release tags from
       # before the script existed can still be rebuilt without it.
       - name: Compress frontend for servers
-        run: npm run compress:dist -w @operalibre/web --if-present
+        shell: bash
+        run: |
+          npm run compress:dist -w @operalibre/web --if-present
+          # Only hashed assets can keep their compressed siblings during an overlay update.
+          find apps/web/dist -type f \( -name '*.br' -o -name '*.gz' \) ! -path 'apps/web/dist/assets/*' -delete
 
       - name: Stage frontend package
         shell: bash
