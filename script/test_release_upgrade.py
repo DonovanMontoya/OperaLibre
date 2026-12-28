@@ -6,6 +6,8 @@ covered separately, and no public release or production signing key is needed.
 """
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -112,7 +114,7 @@ def stop_windows_test_server(root):
         kernel.CloseHandle(handle)
 
 
-def scenario(baseline, candidate, layout, rollback, round_trip=False):
+def scenario(baseline, candidate, layout, rollback, round_trip, port):
     label = f"{layout}/{'rollback' if rollback else 'upgrade'}"
     with tempfile.TemporaryDirectory(prefix="operalibre-upgrade-") as scratch:
         scratch = Path(scratch).resolve()
@@ -134,9 +136,6 @@ def scenario(baseline, candidate, layout, rollback, round_trip=False):
         old_server_digest = digest(root / server_name)
         expected_digest = old_server_digest if rollback else digest(package / server_name)
 
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            port = probe.getsockname()[1]
         # Both duplicate-key parsing and the blank-port environment fallback
         # have previously caused a healthy upgrade to wait on the wrong port.
         port_config = f"port = 1\nPORT = {port}" if layout == "combined" else "port = 1\nport ="
@@ -323,9 +322,22 @@ def main():
     parser.add_argument("--candidate", type=Path, required=True, help="New combined ZIP or tar.gz")
     parser.add_argument("--round-trip", action="store_true", help="Require stable compatibility and retain writes when returning to stable")
     args = parser.parse_args()
-    for layout in ("combined", "server-only"):
-        for rollback in (False, True):
-            scenario(args.baseline.resolve(), args.candidate.resolve(), layout, rollback, args.round_trip)
+    cases = [(layout, rollback) for layout in ("combined", "server-only") for rollback in (False, True)]
+    # Hold all probes together so two disposable installations cannot pick the
+    # same port, even while one server is stopped during an update.
+    with ExitStack() as stack:
+        ports = []
+        for _ in cases:
+            probe = stack.enter_context(socket.socket())
+            probe.bind(("127.0.0.1", 0))
+            ports.append(probe.getsockname()[1])
+
+    baseline, candidate = args.baseline.resolve(), args.candidate.resolve()
+    with ProcessPoolExecutor(max_workers=len(cases)) as pool:
+        results = [pool.submit(scenario, baseline, candidate, layout, rollback, args.round_trip, port)
+                   for (layout, rollback), port in zip(cases, ports, strict=True)]
+        for result in results:
+            result.result()  # Propagate failures and wait for every worker's cleanup on exit.
 
 
 if __name__ == "__main__":
