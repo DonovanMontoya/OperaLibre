@@ -240,7 +240,7 @@ fn insert(bytes: &[u8], container: usize, paddings: &[Padding]) -> Vec<u8> {
 }
 
 /// The fixture with tags, padded, and its chunk offsets put right.
-fn padded(paddings: &[Padding], long_media: bool) -> Vec<u8> {
+fn padded(paddings: &[Padding], long_media: bool, index_last: bool) -> Vec<u8> {
     let plain = fixture();
     let mut file = Vec::new();
     for Found {
@@ -267,6 +267,11 @@ fn padded(paddings: &[Padding], long_media: bool) -> Vec<u8> {
             file.extend(&plain[start..end]);
         }
     }
+    if index_last {
+        let index = find(&file, &[b"ftyp"]).unwrap().len() + 8;
+        let media = find(&file, &[b"moov"]).unwrap().len() + 8;
+        file[index..].rotate_left(media);
+    }
     let mut file = insert(&file, 8, paddings);
     let media = find(&file, &[b"mdat"]).unwrap().as_ptr() as usize - file.as_ptr() as usize;
     let path = [b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stco"].map(|k| k.as_slice());
@@ -283,9 +288,10 @@ proptest! {
     fn padding_anywhere_leaves_packets_and_tags_as_stored(
         paddings in prop::collection::vec(padding(Just(false)), 0..6),
         long_media: bool,
+        index_last: bool,
     ) {
         let imitates = paddings.iter().any(|p| p.body.starts_with(CHUNK_TABLE));
-        let file = padded(&paddings, long_media);
+        let file = padded(&paddings, long_media, index_last);
         let view = served(&file);
         prop_assert!(view.is_some() || imitates, "an ordinary padded file was refused");
         prop_assert!(view == expected(&file), "the view differs from the stored file");
@@ -293,7 +299,7 @@ proptest! {
             prop_assert_eq!(packets, b"ab\0\0\0cde\0\0fghi\0jklmn");
             // A header that always fitted still has every byte it had.
             let inside: usize = paddings.iter().filter(|p| p.container < 8).map(|p| p.body.len() + 8).sum();
-            let bare = served(&padded(&[], false)).unwrap().0;
+            let bare = served(&padded(&[], false, false)).unwrap().0;
             prop_assert_eq!(header.len(), bare.len() + if bare.len() + inside <= HEADER_LIMIT { inside } else { 0 });
         }
     }
@@ -302,8 +308,9 @@ proptest! {
     fn long_boxes_are_followed_at_the_top_and_refused_inside(
         paddings in prop::collection::vec(padding(any::<bool>()), 1..6),
         long_media: bool,
+        index_last: bool,
     ) {
-        let file = padded(&paddings, long_media);
+        let file = padded(&paddings, long_media, index_last);
         let view = served(&file);
         if paddings.iter().any(|p| p.long && p.container < 8) {
             prop_assert!(view.is_none());
@@ -316,6 +323,7 @@ proptest! {
     fn a_wrong_size_or_a_cut_file_is_refused_or_read_as_any_player_would(
         paddings in prop::collection::vec(padding(any::<bool>()), 1..5),
         long_media: bool,
+        index_last: bool,
         target in any::<prop::sample::Index>(),
         lie in prop_oneof![
             (-64i64..64).prop_map(Ok),
@@ -323,7 +331,7 @@ proptest! {
         ],
         cut in any::<prop::sample::Index>(),
     ) {
-        let file = padded(&paddings, long_media);
+        let file = padded(&paddings, long_media, index_last);
         prop_assert!(served(&file[..cut.index(file.len())]).is_none(), "a cut file was accepted");
         // Every box heading in the file, found by its kind.
         let kinds = [&b"free"[..], b"skip", b"moov", b"trak", b"stbl", b"stsz", b"stco", b"udta", b"meta", b"ilst", b"mdat"];
