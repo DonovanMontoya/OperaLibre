@@ -51,6 +51,15 @@ test("ConditionalCaches keeps only a couple of sync maps without evicting the li
   assert.equal(caches.for("/api/books/c/sync").get("scope", "/api/books/c/sync"), undefined);
 });
 
+test("a map without its words is cached as a sync map, apart from the whole one", () => {
+  const caches = new ConditionalCaches();
+  const [whole, wordless] = ["/api/books/a/sync", "/api/books/a/sync?words=0"];
+  assert.equal(caches.for(wordless), caches.for(whole));
+  assert.notEqual(caches.for(wordless), caches.for("/api/books"));
+  caches.for(wordless).set("scope", wordless, '"light"', {});
+  assert.equal(caches.for(whole).get("scope", whole), undefined);
+});
+
 test("per-book answers and job polls never evict the listing or the catalogue", () => {
   const caches = new ConditionalCaches();
   caches.for("/api/books").set("scope", "/api/books", '"list"', ["book"]);
