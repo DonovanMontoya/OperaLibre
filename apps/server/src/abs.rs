@@ -985,31 +985,25 @@ pub(crate) async fn abs_update_progress(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     require_book_access(&auth, &item_id)?;
 
-    let (book, requested_book_position, first_track) = {
-        let library = state.library.read().await;
-        let book = library
-            .books
-            .iter()
-            .find(|book| book.id == item_id)
-            .ok_or(ApiError::not_found("Library item not found."))?
-            .clone();
-        let duration = book_duration(&book);
-        let book_position = update
-            .current_time
-            .or_else(|| update.progress.map(|fraction| fraction * duration))
-            .map(|position| clamp_abs_book_position(position, duration));
-        let first_track = book
-            .tracks
-            .first()
-            .cloned()
-            .ok_or(ApiError::bad_request("This book has no playable tracks."))?;
-        (book, book_position, first_track)
-    };
+    let book = state
+        .library
+        .read()
+        .await
+        .playback_book(&item_id)
+        .map_err(|_| ApiError::not_found("Library item not found."))?;
+    if book.tracks.is_empty() {
+        return Err(ApiError::bad_request("This book has no playable tracks."));
+    }
+    let duration = book_duration(&book);
+    let requested_book_position = update
+        .current_time
+        .or_else(|| update.progress.map(|fraction| fraction * duration))
+        .map(|position| clamp_abs_book_position(position, duration));
 
     let now_millis = unix_now_millis();
     let finished = update.is_finished;
     let last_update = update.last_update;
-    let decision_book = book.clone();
+    let decision_book = Arc::clone(&book);
     let (saved, previous) = state
         .progress
         .update_book(&auth.id, &item_id, move |previous| {
@@ -1019,7 +1013,7 @@ pub(crate) async fn abs_update_progress(
                 requested_book_position,
                 finished,
                 last_update,
-                &first_track,
+                &decision_book.tracks[0],
                 now_millis,
             )
         })
