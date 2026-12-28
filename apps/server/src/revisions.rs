@@ -123,22 +123,41 @@ impl<'a, T> IntoIterator for &'a mut Versioned<Vec<T>> {
     }
 }
 
-/// Stamps for the rows each listener owns in SQLite: saved progress, volume
-/// settings and ratings. A listener's stamp moves whenever any of them is
-/// written, and `epoch` moves when a restore replaces everyone's rows at once.
+/// Only the listener's own listing includes their manual volume settings.
+#[derive(Debug, Default)]
+struct ListenerStamps {
+    own: u64,
+    shared: u64,
+}
+
+/// Stamps for each listener's saved progress, volume settings and ratings.
+/// A restore replaces everyone's rows at once and advances `epoch`.
 #[derive(Debug, Default)]
 pub(crate) struct ListenerRevisions {
     epoch: AtomicU64,
-    by_listener: std::sync::Mutex<HashMap<String, u64>>,
+    by_listener: std::sync::Mutex<HashMap<Box<str>, ListenerStamps>>,
 }
 
 impl ListenerRevisions {
-    pub(crate) fn touch(&self, user_id: &str) {
-        let stamp = next_stamp();
+    fn stamps(&self) -> std::sync::MutexGuard<'_, HashMap<Box<str>, ListenerStamps>> {
         self.by_listener
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(user_id.to_owned(), stamp);
+    }
+
+    pub(crate) fn touch(&self, user_id: &str) {
+        let stamp = next_stamp();
+        self.stamps().insert(
+            user_id.into(),
+            ListenerStamps {
+                own: stamp,
+                shared: stamp,
+            },
+        );
+    }
+
+    pub(crate) fn touch_gain(&self, user_id: String) {
+        self.stamps().entry(user_id.into()).or_default().own = next_stamp();
     }
 
     pub(crate) fn touch_everyone(&self) {
@@ -150,12 +169,11 @@ impl ListenerRevisions {
     }
 
     pub(crate) fn of(&self, user_id: &str) -> u64 {
-        self.by_listener
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(user_id)
-            .copied()
-            .unwrap_or(0)
+        self.stamps().get(user_id).map_or(0, |stamps| stamps.own)
+    }
+
+    pub(crate) fn shared_of(&self, user_id: &str) -> u64 {
+        self.stamps().get(user_id).map_or(0, |stamps| stamps.shared)
     }
 }
 
