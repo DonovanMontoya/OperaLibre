@@ -2,10 +2,15 @@
 
 ## What runs automatically
 
-`Follow-along regression` runs on relevant PR changes. It executes the corpus
-runner's contract tests and the production EPUB reader in Chromium and WebKit.
-There are no retries that turn a failed first attempt green. Screenshots, traces,
-and JSON results are uploaded on failures. Existing server CI runs the synthetic
+On relevant PRs, `Follow-along regression` normally runs the corpus contract
+tests, tests the sync add-on, and exercises the production EPUB reader in
+Chromium and WebKit. If a PR changes only `.rs` files under `apps/server/src/`,
+the job skips the add-on and browser tests and produces no
+`follow-along-browser` artifact. The corpus contracts and other CI checks
+still run as usual.
+
+There are no retries that turn a failed first attempt green. Browser failures
+include screenshots, traces, and JSON results. Server CI runs the synthetic
 windowed aligner tests, including outages, duplicate anchors, revised wording,
 EPUB-only passages, audio-only passages, invalid clocks, and repeated recovery.
 

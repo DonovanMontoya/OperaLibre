@@ -14,6 +14,15 @@ final class HeldRequest: URLProtocol {
     override func stopLoading() {}
 }
 
+private final class CountingDefaults: UserDefaults {
+    private(set) var jobWrites = 0
+
+    override func set(_ value: Any?, forKey key: String) {
+        if key == "operalibre.background-download-jobs" { jobWrites += 1 }
+        super.set(value, forKey: key)
+    }
+}
+
 @main
 struct BackgroundDownloadManagerTests {
     static func main() throws {
@@ -26,9 +35,9 @@ struct BackgroundDownloadManagerTests {
             for (defaults, suite) in suites { defaults.removePersistentDomain(forName: suite) }
             try? FileManager.default.removeItem(at: scratch)
         }
-        func makeManager() -> (BackgroundDownloadManager, UserDefaults) {
+        func makeManager() -> (BackgroundDownloadManager, CountingDefaults) {
             let suite = "ol-manager-" + UUID().uuidString
-            let defaults = UserDefaults(suiteName: suite)!
+            let defaults = CountingDefaults(suiteName: suite)!
             suites.append((defaults, suite))
             let manager = BackgroundDownloadManager(
                 sessionConfiguration: {
@@ -47,7 +56,7 @@ struct BackgroundDownloadManagerTests {
         // queue whenever they run, and a direct edit of the stored jobs bypasses the
         // manager's lock. Checks that read or write the stored jobs directly use a copy
         // of them in a new manager, which has nothing in flight.
-        func quietCopy() -> (BackgroundDownloadManager, UserDefaults) {
+        func quietCopy() -> (BackgroundDownloadManager, CountingDefaults) {
             let (copy, copyDefaults) = makeManager()
             copyDefaults.set(defaults.data(forKey: "operalibre.background-download-jobs"), forKey: "operalibre.background-download-jobs")
             return (copy, copyDefaults)
@@ -284,10 +293,18 @@ struct BackgroundDownloadManagerTests {
         var stored = try JSONSerialization.jsonObject(with: earlierDefaults.data(forKey: "operalibre.background-download-jobs")!) as! [String: Any]
         stored["tidy"] = legacy
         earlierDefaults.set(try JSONSerialization.data(withJSONObject: stored), forKey: "operalibre.background-download-jobs")
-        let decoded = StoredRecordMap<StoredBackgroundJob>(decoding: earlierDefaults.data(forKey: "operalibre.background-download-jobs")).records["tidy"]
-        precondition(decoded?.files?.first?.source == tidyInfo(first).source)
+        func earlierJob() -> StoredBackgroundJob {
+            let data = earlierDefaults.data(forKey: "operalibre.background-download-jobs")
+            return StoredRecordMap<StoredBackgroundJob>(decoding: data).records["tidy"]!
+        }
+        precondition(earlierJob().files?.first?.source == tidyInfo(first).source)
+        let writes = earlierDefaults.jobWrites
         precondition(tidyStatus(earlier) == "completed")
-        precondition(earlier.mutateJobs { $0["tidy"] }!.files!.allSatisfy { $0.source == nil })
+        precondition(earlierJob().files!.allSatisfy { $0.source == nil })
+        precondition(earlierDefaults.jobWrites == writes + 1)
         print("PASS a completed job from an earlier build decodes and is tidied")
+        precondition(tidyStatus(earlier) == "completed")
+        precondition(earlierDefaults.jobWrites == writes + 1, "unchanged status rewrote the job store")
+        print("PASS repeated status reads skip an unchanged job store")
     }
 }
