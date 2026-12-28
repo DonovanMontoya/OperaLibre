@@ -148,10 +148,12 @@ import { usePlayerNavigation } from "./usePlayerNavigation";
 import { useProgressSync } from "./useProgressSync";
 import { type PlaybackControls, usePlaybackControls } from "./usePlaybackControls";
 
-const BookDetailsSheet = lazy(() => import("./PlayerSheets").then((m) => ({ default: m.BookDetailsSheet })));
-const ChapterSheet = lazy(() => import("./PlayerSheets").then((m) => ({ default: m.ChapterSheet })));
-const SleepTimerSheet = lazy(() => import("./PlayerSheets").then((m) => ({ default: m.SleepTimerSheet })));
-const SpeedSheet = lazy(() => import("./PlayerSheets").then((m) => ({ default: m.SpeedSheet })));
+const loadPlayerSheets = () => import("./PlayerSheets");
+const BookDetailsSheet = lazy(() => loadPlayerSheets().then((m) => ({ default: m.BookDetailsSheet })));
+const ChapterSheet = lazy(() => loadPlayerSheets().then((m) => ({ default: m.ChapterSheet })));
+const SleepTimerSheet = lazy(() => loadPlayerSheets().then((m) => ({ default: m.SleepTimerSheet })));
+const SpeedSheet = lazy(() => loadPlayerSheets().then((m) => ({ default: m.SpeedSheet })));
+const ChapterNotesPanel = lazy(() => import("./ChapterNotesPanel").then((m) => ({ default: m.ChapterNotesPanel })));
 const ClipsSheet = lazy(() => import("./ClipsSheet").then((m) => ({ default: m.ClipsSheet })));
 const PopOutPlayer = lazy(() => import("./PopOutPlayer").then((m) => ({ default: m.PopOutPlayer })));
 const FinishedBookPrompt = lazy(() => import("./FinishedBookPrompt").then((m) => ({ default: m.FinishedBookPrompt })));
@@ -2147,6 +2149,12 @@ export function MainApp({
     selectedBook
   });
 
+  // A matched device copy still has a server book and can show its notes.
+  function renderChapterNotes(book: Book) {
+    if (!isOperaLibre || demoMode || book.source === "device") return null;
+    return <DeferredView><ChapterNotesPanel book={book} /></DeferredView>;
+  }
+
   const audibleManagement = <LazyViewBoundary>
     <Suspense fallback={null}>
       <AudibleManagement currentUser={currentUser} native={native} purchases={purchases} />
@@ -2436,6 +2444,7 @@ export function MainApp({
         position={position}
         readalong={readalong}
         readalongPanelElement={native ? readalongPanelElement : null}
+        renderChapterNotes={renderChapterNotes}
         readingQueueStorageKey={readingQueueStorageKey}
         readerPreferences={readerPreferences}
         closeShelfBook={shelfBookOpen ? closeShelfBook : null}
@@ -2599,6 +2608,7 @@ export function MainApp({
       {nativePlayerSheet === "details" && playbackBook ? (
         <BookDetailsSheet
           activeChapter={activeChapter}
+          renderChapterNotes={renderChapterNotes}
           bookCompletionPercent={bookCompletionPercent}
           requestBookCompletion={requestBookCompletion}
           closeNativePlayerSheet={closeNativePlayerSheet}

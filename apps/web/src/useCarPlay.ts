@@ -18,7 +18,7 @@ import { buildCarLibrarySnapshot, type CarPlaybackSession, carSessionIsWorthSavi
 import { cacheProgress, getCachedProgress, getOfflineCoverUrl, getOfflineTrackUrl, warnCacheFailure } from "./offline";
 import type { PluginListenerHandle } from "@capacitor/core";
 import type { AuthUser, Book, Progress } from "./types";
-import { freshestProgress, pendingProgress, progressTimestamp, readProgressCheckpoint } from "./reliability";
+import { freshestProgress, pendingProgress, progressTimestamp, readProgressCheckpoint, recordingIncludesBranch } from "./reliability";
 import type { QueuedProgressSave } from "./playbackTypes";
 import { progressSeekOptions, progressSeekStorage, recordProgressSeekIntent } from "./progressSeekIntent";
 
@@ -82,8 +82,8 @@ export function useCarPlay({
   const [carPlaybackBookId, setCarPlaybackBookId] = useState<string | null>(null);
   const carTakeoverAtRef = useRef(0);
   // Book id to the newest native session applied without a durable copy yet,
-  // and the edit its last attempt recorded.
-  const unsavedCarSessionsRef = useRef(new Map<string, { updatedAt: number; editId: string | undefined }>());
+  // and the recording the phone can continue while offline.
+  const unsavedCarSessionsRef = useRef(new Map<string, { updatedAt: number; recording: Progress["recording"] }>());
   // Book id to the newest native session the server rejected in this run.
   const rejectedCarSessionsRef = useRef(new Map<string, number>());
 
@@ -291,8 +291,8 @@ export function useCarPlay({
       // and following it would let an older car position replace it. The
       // session's own last attempt is, though each retry is stamped later.
       const latest = previousCheckpoint(book.id);
-      const ownAttempt = unsaved && unsavedSession.editId !== undefined
-        && latest?.recording?.editId === unsavedSession.editId;
+      const prior = unsavedSession?.recording;
+      const ownAttempt = unsaved && prior?.editId !== undefined && latest?.recording?.editId === prior.editId;
       const journal = latest && (ownAttempt || localRecordedAt(latest) <= session.updatedAt) ? latest : checkpoint;
       const local = journal && cached?.syncStatus ? freshestProgress(journal, cached) : journal ?? cached;
       const localBase = local?.syncStatus
@@ -303,7 +303,13 @@ export function useCarPlay({
       const remote = book.source !== "device" && (local !== null || nativeBase !== undefined);
       const newIntentionalSeek = session.intentionalRegression
         && (!stored?.localUpdatedAt || session.updatedAt > progressTimestamp(stored.localUpdatedAt));
-      const pending = pendingProgress({
+      // The phone may have listened or sought again with both stores full.
+      // Retry its edit only if it continues this exact native session.
+      const continuedSeek = unsavedSession?.updatedAt === session.updatedAt && latest?.unansweredSeek
+        && latest.recording && prior && latest.recording.sequence > prior.sequence
+        && recordingIncludesBranch(latest.recording, prior)
+        ? latest : null;
+      const progress = continuedSeek ?? pendingProgress({
         bookId: book.id,
         trackId: session.trackId,
         positionSeconds: Math.max(0, session.positionSeconds),
@@ -312,16 +318,16 @@ export function useCarPlay({
         updatedAt: new Date(session.updatedAt).toISOString(),
         finishedOverride: book.progress?.finishedOverride ?? null
       }, local, nativeBase, newIntentionalSeek, session.bookPositionSeconds);
-      const progress: Progress = nativeBase === undefined ? pending : { ...pending, baseUpdatedAt: nativeBase };
+      if (!continuedSeek && nativeBase !== undefined) progress.baseUpdatedAt = nativeBase;
       const seekIntent = newIntentionalSeek && remote
         ? recordProgressSeekIntent(progressSeekStorage(), getServerStorageKey(), currentUser.id, book.id,
-          progress.bookPositionSeconds, session.updatedAt)
+          progress.unansweredSeek?.targetBookPosition ?? undefined, progressTimestamp(progress.updatedAt))
         : undefined;
       progressMutationVersion.current += 1;
       const journaled = writeCheckpoint(progress);
       if (journaled) unsavedCarSessionsRef.current.delete(book.id);
-      else unsavedCarSessionsRef.current.set(book.id, {
-        updatedAt: Math.max(unsavedSession?.updatedAt ?? 0, session.updatedAt), editId: progress.recording?.editId
+      else if (!continuedSeek) unsavedCarSessionsRef.current.set(book.id, {
+        updatedAt: Math.max(unsavedSession?.updatedAt ?? 0, session.updatedAt), recording: progress.recording
       });
       const cacheWrite = cacheProgress(currentUser.id, progress).then(() => true, (error: unknown) => {
         warnCacheFailure("cache listening progress")(error);
@@ -338,8 +344,8 @@ export function useCarPlay({
         isPaused: true,
         seekIntentId: seekIntent?.id,
         carSeek: newIntentionalSeek,
-        // The car's seek replaces every seek the phone has made so far.
-        intentionalSeekGeneration: newIntentionalSeek
+        // Only a new car seek supersedes a phone gesture still waiting to save.
+        intentionalSeekGeneration: newIntentionalSeek && !continuedSeek
           ? intentionalSeekGenerationRef.current.get(book.id) ?? 0
           : 0,
         // A session that only listened on can still follow the phone's unanswered restart.
