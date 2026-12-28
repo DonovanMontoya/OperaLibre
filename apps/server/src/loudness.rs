@@ -232,6 +232,12 @@ pub(crate) struct WindowReport {
     pub(crate) channel_rms_db: Vec<Option<f64>>,
 }
 
+impl WindowReport {
+    fn is_audible(&self) -> bool {
+        self.integrated_lufs > SILENT_LUFS + 0.5
+    }
+}
+
 /// Reads the `ebur128` summary and the `astats` per-channel block out of
 /// ffmpeg's log. Only lines after the filters' own markers are read, so tags
 /// printed with the input description cannot be mistaken for measurements.
@@ -385,7 +391,7 @@ pub(crate) fn summarize(
 ) -> Option<Measurements> {
     let audible: Vec<&MeasuredWindow> = windows
         .iter()
-        .filter(|window| window.report.integrated_lufs > SILENT_LUFS + 0.5)
+        .filter(|window| window.report.is_audible())
         .collect();
     let integrated_lufs = energy_mean(
         audible
@@ -834,19 +840,21 @@ pub(crate) async fn analyze_book(
     Ok((summarize(&measured, &durations), sampled_seconds))
 }
 
-/// Decodes one window to nowhere and reads the measurements from the log.
-/// `Ok(None)` is a file ffmpeg could not read or measure.
-async fn measure_window(
+/// The ffmpeg run that decodes one window to nowhere.
+///
+/// `+fastseek` matters for MP3, which has no exact index: without it ffmpeg
+/// reads the file from the start to reach each window. With it the window
+/// lands near the asked position rather than exactly on it, which is fine for
+/// a sample and too loose for clips or sync, so it is set here and not in
+/// `FFMPEG_TRACK_INPUT_OPTIONS`. FFmpeg has had the flag since 2.7.
+fn window_command(
     ffmpeg: &FsPath,
     path: &FsPath,
     window: &PlannedWindow,
-) -> anyhow::Result<Option<WindowReport>> {
+    fast_seek: bool,
+) -> Command {
     let mut command = Command::new(ffmpeg);
     command
-        .kill_on_drop(true)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
         .arg("-nostdin")
         .arg("-hide_banner")
         .arg("-nostats")
@@ -856,6 +864,7 @@ async fn measure_window(
         .arg(format!("{:.3}", window.start_seconds))
         .arg("-t")
         .arg(format!("{:.3}", window.length_seconds))
+        .args(["-fflags", if fast_seek { "+fastseek" } else { "-fastseek" }])
         .args(FFMPEG_TRACK_INPUT_OPTIONS)
         .arg("-i")
         .arg(path)
@@ -869,6 +878,37 @@ async fn measure_window(
         .arg("-f")
         .arg("null")
         .arg("-");
+    command
+}
+
+/// Measures one window. `Ok(None)` is a file ffmpeg could not read or measure.
+async fn measure_window(
+    ffmpeg: &FsPath,
+    path: &FsPath,
+    window: &PlannedWindow,
+) -> anyhow::Result<Option<WindowReport>> {
+    let report = run_window(ffmpeg, path, window, true).await?;
+    // An odd MP3 header can send a fast seek past the end of the file, which
+    // looks like silence. Only an exact seek can tell the two apart.
+    if report.as_ref().is_some_and(|report| !report.is_audible()) {
+        return run_window(ffmpeg, path, window, false).await;
+    }
+    Ok(report)
+}
+
+/// Runs ffmpeg over one window and reads the measurements from its log.
+async fn run_window(
+    ffmpeg: &FsPath,
+    path: &FsPath,
+    window: &PlannedWindow,
+    fast_seek: bool,
+) -> anyhow::Result<Option<WindowReport>> {
+    let mut command = window_command(ffmpeg, path, window, fast_seek);
+    command
+        .kill_on_drop(true)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
     let child = command
         .spawn()
         .map_err(|error| anyhow::anyhow!("could not run ffmpeg: {error}"))?;
@@ -1239,6 +1279,106 @@ Input #0, wav, from 'x.wav':
             left_analysis.channel_imbalance_db,
             Some(ONE_SIDED_IMBALANCE_DB)
         );
+    }
+
+    /// A window late in a long MP3 must be reached by seeking, not by reading
+    /// everything before it, with or without a header that indexes the file.
+    #[tokio::test]
+    async fn a_late_window_in_an_mp3_is_reached_without_reading_the_file() {
+        let Some(tools) = faststart::discover_tools(None, None) else {
+            eprintln!("skipping: ffmpeg is not installed");
+            return;
+        };
+        let root = tempfile::tempdir().unwrap();
+        for (name, encoding) in [
+            ("vbr-header.mp3", ["-q:a", "4", "-write_xing", "1"]),
+            ("vbr-no-header.mp3", ["-q:a", "4", "-write_xing", "0"]),
+            ("cbr-no-header.mp3", ["-b:a", "128k", "-write_xing", "0"]),
+        ] {
+            let path = root.path().join(name);
+            let status = std::process::Command::new(&tools.ffmpeg)
+                .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"])
+                .args(["-f", "lavfi", "-i", "anoisesrc=d=600:c=pink:r=44100:a=0.5"])
+                .args(["-c:a", "libmp3lame"])
+                .args(encoding)
+                .arg(&path)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{name}");
+            let window = PlannedWindow {
+                track: 0,
+                start_seconds: 540.0,
+                length_seconds: 30.0,
+            };
+            let output = window_command(&tools.ffmpeg, &path, &window, true)
+                .args(["-loglevel", "debug"])
+                .output()
+                .await
+                .unwrap();
+            let log = String::from_utf8_lossy(&output.stderr);
+            let bytes_read = log
+                .lines()
+                .filter_map(|line| line.split_once("Statistics: ")?.1.split_once(" bytes read"))
+                .filter_map(|(bytes, _)| bytes.parse::<u64>().ok())
+                .max()
+                .expect("ffmpeg reports the bytes it read");
+            let size = std::fs::metadata(&path).unwrap().len();
+            assert!(bytes_read < size / 3, "{name}: read {bytes_read} of {size}");
+
+            // The window still holds audio at the level of the file.
+            let late = measure_window(&tools.ffmpeg, &path, &window)
+                .await
+                .unwrap()
+                .unwrap();
+            let first = PlannedWindow {
+                start_seconds: 0.0,
+                ..window
+            };
+            let first = measure_window(&tools.ffmpeg, &path, &first)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                (late.integrated_lufs - first.integrated_lufs).abs() < 0.5,
+                "{name}: {late:?} against {first:?}"
+            );
+        }
+    }
+
+    /// FFmpeg 6.1 seeks past the end of a constant bitrate MP3 whose
+    /// header counts frames but not bytes. The window must still be measured.
+    #[tokio::test]
+    async fn a_window_a_fast_seek_overshoots_is_measured_exactly() {
+        let Some(tools) = faststart::discover_tools(None, None) else {
+            eprintln!("skipping: ffmpeg is not installed");
+            return;
+        };
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("frames-only-header.mp3");
+        let status = std::process::Command::new(&tools.ffmpeg)
+            .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"])
+            .args(["-f", "lavfi", "-i", "anoisesrc=d=300:c=pink:r=44100:a=0.5"])
+            .args(["-c:a", "libmp3lame", "-b:a", "64k"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let mut bytes = std::fs::read(&path).unwrap();
+        let header = bytes.windows(4).position(|tag| tag == b"Info").unwrap();
+        // Flags: a frame count and nothing else.
+        bytes[header + 4..header + 8].copy_from_slice(&1u32.to_be_bytes());
+        std::fs::write(&path, bytes).unwrap();
+
+        let window = PlannedWindow {
+            track: 0,
+            start_seconds: 250.0,
+            length_seconds: 30.0,
+        };
+        let report = measure_window(&tools.ffmpeg, &path, &window)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(report.is_audible(), "{report:?}");
     }
 
     /// A file ffmpeg cannot decode is recorded as unmeasurable, not retried

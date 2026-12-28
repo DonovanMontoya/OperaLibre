@@ -6,6 +6,14 @@
  */
 export const SHELF_FIRST_ROWS_PER_LEAF = 40;
 /**
+ * How many covers one page of the grid holds: about a phone's first screens,
+ * rounded up to whole rows, since a page that ended partway along a row would
+ * leave a gap. It is the same number at one to four across.
+ */
+export function coversPerPage(columns: number): number {
+  return Math.ceil(36 / columns) * columns;
+}
+/**
  * Shelves shorter than this are drawn in one go. Staging costs a second pass
  * over the page, which only a long shelf earns back.
  */

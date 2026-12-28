@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeftRight, Orbit, RotateCcw } from "lucide-react";
+import { createDrawLoop } from "./drawLoop";
 import { haptic } from "./native";
 import {
   ORRERY_DROP_Y,
@@ -13,6 +14,7 @@ import {
   ORRERY_WORLD_WIDTH,
   clampDropX,
   computeDropLandingY,
+  createOrreryRestWatch,
   createOrreryState,
   dropOrreryOrb,
   hydrateOrrerySave,
@@ -274,6 +276,8 @@ export function OrreryGame() {
   const popupsRef = useRef<FloatPopup[]>([]);
   const sparksRef = useRef<SparkParticle[]>([]);
   const dirtySaveRef = useRef(false);
+  // The drawing loop stops while the vessel is still, so every change calls this.
+  const wakeRef = useRef(() => {});
 
   const [hud, setHud] = useState(() => ({
     score: engineRef.current!.score,
@@ -309,12 +313,15 @@ export function OrreryGame() {
   }, [confirmReset]);
 
   useEffect(() => {
-    let rafId = 0;
     let lastTime = performance.now();
     let saveTick = 0;
+    let resting = false;
+    const isAtRest = createOrreryRestWatch();
+    // Without a way to hear about a new size, the loop keeps checking for one.
+    const canRest = typeof ResizeObserver !== "undefined";
 
     const renderFrame = (now: number) => {
-      const dt = Math.min((now - lastTime) / 1000, 0.05);
+      const dt = Math.max(0, Math.min((now - lastTime) / 1000, 0.05));
       lastTime = now;
 
       const state = engineRef.current!;
@@ -590,12 +597,46 @@ export function OrreryGame() {
         }
       }
 
-      rafId = window.requestAnimationFrame(renderFrame);
+      resting = isAtRest(state, dt)
+        && canRest
+        && !dirtySaveRef.current
+        && now - lastDropRef.current >= DROP_COOLDOWN_MS
+        && ringsRef.current.length + popupsRef.current.length + sparksRef.current.length === 0;
+      return !resting;
     };
 
-    rafId = window.requestAnimationFrame(renderFrame);
+    const loop = createDrawLoop(renderFrame);
+    const wake = () => {
+      // The time spent resting is not time the spheres fell through.
+      if (resting) lastTime = performance.now();
+      resting = false;
+      loop.wake();
+    };
+    wakeRef.current = wake;
+    wake();
+
+    const canvas = canvasRef.current;
+    const resize = canRest && canvas ? new ResizeObserver(wake) : null;
+    if (canvas) resize?.observe(canvas);
+    const appearance = new MutationObserver(wake);
+    appearance.observe(document.documentElement, {
+      attributeFilter: ["class", "data-dark-theme", "data-light-theme"]
+    });
+    window.addEventListener("resize", wake);
+    window.addEventListener("pageshow", wake);
+    document.addEventListener("visibilitychange", wake);
+    canvas?.addEventListener("contextrestored", wake);
+    reducedMotionQuery?.addEventListener?.("change", wake);
     return () => {
-      window.cancelAnimationFrame(rafId);
+      loop.stop();
+      wakeRef.current = () => {};
+      resize?.disconnect();
+      appearance.disconnect();
+      window.removeEventListener("resize", wake);
+      window.removeEventListener("pageshow", wake);
+      document.removeEventListener("visibilitychange", wake);
+      canvas?.removeEventListener("contextrestored", wake);
+      reducedMotionQuery?.removeEventListener?.("change", wake);
       if (engineRef.current) writeOrrerySave(engineRef.current);
     };
   }, [syncHud]);
@@ -620,6 +661,7 @@ export function OrreryGame() {
     if (!dropped) return;
     haptic("light");
     dirtySaveRef.current = true;
+    wakeRef.current();
     writeOrrerySave(state);
     syncHud(false);
   };
@@ -628,6 +670,7 @@ export function OrreryGame() {
     const state = engineRef.current!;
     if (!swapOrreryNext(state)) return;
     aimXRef.current = clampDropX(aimXRef.current, state.currentTier);
+    wakeRef.current();
     haptic("light");
     setMessage(`Swapped to ${ORRERY_TIERS[state.currentTier].name}.`);
     writeOrrerySave(state);
@@ -648,6 +691,7 @@ export function OrreryGame() {
     sparksRef.current = [];
     engineRef.current = createOrreryState(state.bestScore, state.highestTier);
     aimXRef.current = ORRERY_WORLD_WIDTH / 2;
+    wakeRef.current();
     writeOrrerySave(engineRef.current);
     setMessage("A fresh vessel. Slide to aim and lift to drop.");
     syncHud(false);
@@ -713,9 +757,11 @@ export function OrreryGame() {
             if (event.key === "ArrowLeft") {
               event.preventDefault();
               aimXRef.current = clampDropX(aimXRef.current - 18, engineRef.current!.currentTier);
+              wakeRef.current();
             } else if (event.key === "ArrowRight") {
               event.preventDefault();
               aimXRef.current = clampDropX(aimXRef.current + 18, engineRef.current!.currentTier);
+              wakeRef.current();
             } else if (event.key === " " || event.key === "Enter") {
               event.preventDefault();
               performDrop(aimXRef.current);
@@ -734,22 +780,27 @@ export function OrreryGame() {
                 if (pointerIdRef.current !== null || engineRef.current?.overflowed) return;
                 pointerIdRef.current = event.pointerId;
                 aimXRef.current = clampDropX(toWorldX(event.clientX), engineRef.current!.currentTier);
+                wakeRef.current();
                 event.currentTarget.setPointerCapture(event.pointerId);
               }}
               onPointerMove={(event) => {
                 if (pointerIdRef.current !== event.pointerId) return;
                 aimXRef.current = clampDropX(toWorldX(event.clientX), engineRef.current!.currentTier);
+                wakeRef.current();
               }}
               onPointerUp={(event) => {
                 if (pointerIdRef.current !== event.pointerId) return;
                 pointerIdRef.current = null;
+                wakeRef.current();
                 performDrop(toWorldX(event.clientX));
               }}
               onPointerCancel={(event) => {
                 if (pointerIdRef.current === event.pointerId) pointerIdRef.current = null;
+                wakeRef.current();
               }}
               onLostPointerCapture={(event) => {
                 if (pointerIdRef.current === event.pointerId) pointerIdRef.current = null;
+                wakeRef.current();
               }}
             />
           </div>

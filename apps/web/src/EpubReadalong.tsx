@@ -8,6 +8,7 @@ import { Capacitor } from "@capacitor/core";
 import { holdNativeReveal } from "./useNativeTabs";
 import { readerPageDrawn, readerPageReset } from "./readerHandoff";
 import { classifyPageGesture, narrationTextOffset, pageTurnAtEdge } from "./readerPagination";
+import { chaptersNeedingWords, loadChapterWords, sentenceWithWords, type LoadChapterWords } from "./syncWords";
 import { beginPageTurnDrag, cancelPageTurn, pageTurnAnimates, runPageTurn, type PageTurnDirection, type PageTurnDrag } from "./readerPageTurn";
 import { LocateFixed } from "lucide-react";
 import type { EpubBook, EpubCFI, EpubContents as Contents, EpubLocation as Location, EpubRendition as Rendition } from "./epub/index.ts";
@@ -36,7 +37,7 @@ import {
   readStoredFontScale
 } from "./readerFontScale";
 import { canCatchUp, resolveListeningCfi } from "./readerCatchUp";
-import { findIllustrationGaps, illustrationGapAt, imageCfiOnPage, type IllustrationGap } from "./readerIllustrationGaps";
+import { illustrationGapAt, imageCfiOnPage, watchIllustrationGaps, type IllustrationGap } from "./readerIllustrationGaps";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Chapter, SyncFragment, SyncRecoveryGap } from "./types";
@@ -86,6 +87,7 @@ export function EpubReadalong({
   loadWholeFile,
   listeningChapter,
   syncFragments,
+  loadSyncWords,
   syncRecoveryGaps,
   audioChapters,
   positionSeconds,
@@ -112,6 +114,8 @@ export function EpubReadalong({
   loadWholeFile?: (url: string, signal: AbortSignal) => Promise<ArrayBuffer>;
   listeningChapter: string | null;
   syncFragments: SyncFragment[] | null;
+  /** Fetches a chapter's word timings, when the sentences came without them. */
+  loadSyncWords?: LoadChapterWords;
   syncRecoveryGaps?: SyncRecoveryGap[];
   audioChapters?: Chapter[];
   positionSeconds: number;
@@ -149,7 +153,9 @@ export function EpubReadalong({
   const narratedRangeRef = useRef<{ index: DocumentSearchIndex; start: number; length: number; contents: Contents } | null>(null);
   const highlightStyleRef = useRef("");
   const highlightedFragmentRef = useRef(-1);
+  const narratedFragmentRef = useRef<SyncFragment | null>(null);
   const autoNavHrefRef = useRef<string | null>(null);
+  const followFailuresRef = useRef(0);
   const lastLocationRef = useRef<Location | null>(null);
   const locationRef = useRef<Location | null>(null);
   // The place being read, as a CFI: what the reader reopens to and turns
@@ -410,6 +416,23 @@ export function EpubReadalong({
     pendingFollowTargetRef.current = { target, retried: false };
     anchorCfiRef.current = null;
     restoringUntilRef.current = 0;
+  }, []);
+
+  // A chapter that fails to load would otherwise strand the reader: the effect
+  // below asks for each destination once. Ask again, less and less often, while
+  // the narration still wants it and the listener has not turned a page.
+  const displayFollowed = useCallback((rendition: Rendition, target: string) => {
+    void rendition.display(target).then(() => {
+      followFailuresRef.current = 0;
+    }, () => {
+      const wait = Math.min(1000 * 2 ** followFailuresRef.current, 10_000);
+      followFailuresRef.current += 1;
+      window.setTimeout(() => {
+        if (renditionRef.current !== rendition || !followRef.current || autoNavHrefRef.current !== target) return;
+        autoNavHrefRef.current = null;
+        setFollowRequest((request) => request + 1);
+      }, wait);
+    });
   }, []);
 
   const resumeFollowing = useCallback(() => {
@@ -1300,8 +1323,8 @@ export function EpubReadalong({
     }
     const controller = new AbortController();
     const fragments = syncFragments;
-    void findIllustrationGaps(book, fragments, audioChapters, controller.signal).then((gaps) => {
-      if (!controller.signal.aborted) setIllustrationResult({ url, fragments, audioChapters, toc, gaps });
+    void watchIllustrationGaps(book, fragments, audioChapters, controller.signal, (gaps) => {
+      setIllustrationResult({ url, fragments, audioChapters, toc, gaps });
     }).catch(() => {
       if (!controller.signal.aborted) setIllustrationResult({ url, fragments, audioChapters, toc, gaps: [] });
     });
@@ -1327,6 +1350,15 @@ export function EpubReadalong({
         : -1,
     [followLeadSeconds, syncFragments, syncRecoveryGaps, illustrationGap, illustrationGapsReady, positionSeconds]
   );
+
+  const chaptersForWords = loadSyncWords && syncFragments
+    ? JSON.stringify(chaptersNeedingWords(syncFragments, positionSeconds)) : null;
+  useEffect(() => {
+    if (!chaptersForWords || !loadSyncWords || !syncFragments) return;
+    const controller = new AbortController();
+    void loadChapterWords(syncFragments, JSON.parse(chaptersForWords) as string[], loadSyncWords, controller.signal);
+    return () => controller.abort();
+  }, [chaptersForWords, loadSyncWords, syncFragments]);
 
   const removeAnnotation = useCallback((cfi: string | null) => {
     const rendition = renditionRef.current;
@@ -1381,7 +1413,7 @@ export function EpubReadalong({
         )) {
         autoNavHrefRef.current = pictureTarget;
         followTakesPage(illustrationGap.cfi ? { cfi: illustrationGap.cfi } : { href: illustrationGap.href });
-        void rendition.display(pictureTarget);
+        displayFollowed(rendition, pictureTarget);
       }
       return;
     }
@@ -1402,7 +1434,7 @@ export function EpubReadalong({
         autoNavHrefRef.current = fragment.href;
         highlightedFragmentRef.current = -1;
         followTakesPage({ href: fragment.href });
-        void rendition.display(fragment.href);
+        displayFollowed(rendition, fragment.href);
       }
       return;
     }
@@ -1412,7 +1444,7 @@ export function EpubReadalong({
     const spokenCfi = () => {
       const target = narratedRangeRef.current;
       if (!target) return highlightCfiRef.current;
-      const rawOffset = narrationTextOffset(fragment, positionSeconds, followLeadSeconds);
+      const rawOffset = narrationTextOffset(narratedFragmentRef.current ?? fragment, positionSeconds, followLeadSeconds);
       const offset = normalizeSyncNeedle(fragment.text.slice(0, rawOffset) + "x").length - 1;
       const point = target.index.map[target.start + Math.min(offset, target.length - 1)];
       if (!point) return highlightCfiRef.current;
@@ -1485,6 +1517,9 @@ export function EpubReadalong({
     // on every relocation.
     highlightedFragmentRef.current = fragmentIndex;
     narratedRangeRef.current = null;
+    // Words arriving halfway through a sentence wait for the next one, so the
+    // page never turns back.
+    narratedFragmentRef.current = sentenceWithWords(fragment);
 
     const needle = normalizeSyncNeedle(fragment.text);
     const found = findRangeInSearchIndex(index, needle, searchCursorRef.current);
@@ -1510,7 +1545,7 @@ export function EpubReadalong({
     highlightCfiRef.current = cfi;
     highlightStyleRef.current = sentenceStyleKey;
     keepOnPage(spokenCfi() ?? cfi);
-  }, [ensureSearchIndex, follow, followLeadSeconds, followRequest, followTakesPage, syncFragments, fragmentIndex, illustrationGap, isReady, location, positionSeconds, readerTheme, colorVision, strongerCues, relayoutTick, removeAnnotation, tapFragment]);
+  }, [displayFollowed, ensureSearchIndex, follow, followLeadSeconds, followRequest, followTakesPage, syncFragments, fragmentIndex, illustrationGap, isReady, location, positionSeconds, readerTheme, colorVision, strongerCues, relayoutTick, removeAnnotation, tapFragment]);
 
   const percent = location?.start?.percentage;
   const locationLabel = Number.isFinite(percent ?? NaN)

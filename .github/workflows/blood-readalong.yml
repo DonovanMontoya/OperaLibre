@@ -135,7 +135,7 @@ jobs:
           quick=()
           program="$RUNNER_TEMP/any/recognizer${{ matrix.ending }}"
           case "${{ matrix.builds }}" in "any quick") quick=(--quick "$RUNNER_TEMP/quick/recognizer${{ matrix.ending }}") ;; quick) program="$RUNNER_TEMP/quick/recognizer${{ matrix.ending }}" ;; esac
-          python addons/readalong-sync-blood/tools/package_addon.py --program "$program" "${quick[@]}" --ffmpeg "$RUNNER_TEMP/tools" --license LICENSE.md --version 2.0.0 --platform ${{ matrix.platform }} --output "$RUNNER_TEMP/Zoë's add-on" --models "$RUNNER_TEMP/models" --archive "$RUNNER_TEMP/package.zip"
+          python addons/readalong-sync-blood/tools/package_addon.py --program "$program" "${quick[@]}" --ffmpeg "$RUNNER_TEMP/tools" --license LICENSE.md --version 2.1.0 --platform ${{ matrix.platform }} --output "$RUNNER_TEMP/Zoë's add-on" --models "$RUNNER_TEMP/models" --archive "$RUNNER_TEMP/package.zip"
           cat "$RUNNER_TEMP/Zoë's add-on/ADDON.json"
           # As it is installed: the first program finds the quick one, the model and the ffmpeg beside itself.
           python -u addons/readalong-sync-blood/tools/verify_elsewhere.py "$RUNNER_TEMP/Zoë's add-on/recognizer${{ matrix.ending }}" "$RUNNER_TEMP/parts/sounds" "$RUNNER_TEMP/models" "$RUNNER_TEMP/parts/sounds/answers-quick.json" | grep "times as fast\|differ\|FAIL\|failed"

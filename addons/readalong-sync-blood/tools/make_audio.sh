@@ -14,6 +14,7 @@ T
 say one_slt one slt; say one_awb one awb; say one_rms one rms; say one_kal one kal16
 say two_slt two slt; say two_rms two rms; say two_awb two awb; say three_slt three slt; say three_kal three kal; say three_rms three rms
 ffmpeg -nostdin -loglevel error -y -i two_slt.wav -i two_rms.wav -i one_awb.wav -i three_slt.wav -i two_awb.wav -filter_complex '[0][1][2][3][4]concat=n=5:v=0:a=1' -c:a pcm_s16le long.wav
+cat two.txt two.txt one.txt three.txt two.txt > long.txt
 ffmpeg -nostdin -loglevel error -y -i two_rms.wav -filter_complex 'anoisesrc=r=16000:a=0.02:c=pink:s=7[n];[0][n]amix=inputs=2:duration=first:normalize=0' -c:a pcm_s16le noisy.wav
 ffmpeg -nostdin -loglevel error -y -i two_awb.wav -af 'aecho=0.8:0.7:60|90:0.35|0.25,atempo=1.25' -ar 16000 -c:a pcm_s16le room.wav
 ffmpeg -nostdin -loglevel error -y -i one_slt.wav -ar 22050 -c:a pcm_s16le rate22.wav
