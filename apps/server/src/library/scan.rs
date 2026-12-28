@@ -690,6 +690,7 @@ async fn scan_library(state: &AppState, read_every_file: bool) -> anyhow::Result
         library.companion_analyses = companion_analyses;
         library.sync_probes = sync_probes;
         library.sync_paths = sync_paths;
+        library.sync_scan_generation = library.sync_scan_generation.wrapping_add(1);
         library.cover_art = cover_art;
         library.embedded_cover_art = embedded_cover_art;
         library.catalogue_ready = true;
