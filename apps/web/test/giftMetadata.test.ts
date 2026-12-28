@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { buildGiftDeviceBook, recoverGiftExtraction, stageGiftImport, type NativeGiftAsset } from "../src/giftDeviceImport.ts";
 import { MAX_GIFT_METADATA_BYTES, parseGiftMetadata, parseGiftPreviewMetadata } from "../src/giftMetadata.ts";
 import { readBoundedGiftResponse } from "../src/giftLocalAssets.ts";
+import type { Book } from "../src/types.ts";
 
 const giftId = "gift____________", libraryKey = "operalibre.deviceLibrary.v1", journalKey = "operalibre.giftExtractionJournal.v1";
 const hash = async (bytes: Uint8Array) => Buffer.from(await crypto.subtle.digest("SHA-256", Uint8Array.from(bytes))).toString("hex");
@@ -17,6 +18,9 @@ export function metadata() {
     { fileName: "last.wav", index: 1, title: "Ending", durationSeconds: 20, chapters: [{ title: "Part two", startSeconds: 0, endSeconds: 12 }, { title: "Finale", startSeconds: 12, endSeconds: 20 }] },
   ] };
 }
+/** The descriptor above, with room for a field the parser must refuse. */
+type RawGiftMetadata = Omit<ReturnType<typeof metadata>, "tracks">
+  & { tracks: Array<ReturnType<typeof metadata>["tracks"][number] & { streamUrl?: string }> };
 export async function fixture(value: unknown = metadata()) {
   const metadataJson = JSON.stringify(value);
   const bytes = new TextEncoder().encode(metadataJson);
@@ -32,16 +36,16 @@ export async function fixture(value: unknown = metadata()) {
 test("post-accept verified native metadata indexes all bibliographic fields and ordered track-local chapters", async () => {
   const f = await fixture(), shelf = storage();
   assert.equal(await stageGiftImport(shelf, giftId, f.assets, f.preview, f.extract), "imported");
-  const book = JSON.parse(shelf.getItem(libraryKey)!)[0];
+  const [book]: Book[] = JSON.parse(shelf.getItem(libraryKey)!);
   assert.equal(book.title, "The gift"); assert.equal(book.narrator, "Narrator");
   assert.deepEqual(book.genres, ["Fiction"]); assert.deepEqual(book.tags, [{ name: "Series", position: "2" }]);
   assert.equal(book.publishedDate, "2024"); assert.equal(book.asin, "ASIN");
   assert.equal(book.metadata.publisher, "Publisher"); assert.equal(book.metadata.language, "en");
   assert.equal(book.metadata.seriesPosition, "2"); assert.deepEqual(book.metadata.rawFields, []);
-  assert.deepEqual(book.tracks.map((track: any) => [track.fileName, track.index, track.durationSeconds]), [["first.wav", 0, 10], ["last.wav", 1, 20]]);
+  assert.deepEqual(book.tracks.map((track) => [track.fileName, track.index, track.durationSeconds]), [["first.wav", 0, 10], ["last.wav", 1, 20]]);
   assert.equal(book.durationSeconds, 30);
-  assert.deepEqual(book.chapters.map((chapter: any) => [chapter.title, chapter.startSeconds, chapter.endSeconds]), [["Part one", 0, 10], ["Part two", 10, 22], ["Finale", 22, 30]]);
-  assert.equal(book.tracks[1].chapters[1].startSeconds, 12, "track chapters retain their local time");
+  assert.deepEqual(book.chapters.map((chapter) => [chapter.title, chapter.startSeconds, chapter.endSeconds]), [["Part one", 0, 10], ["Part two", 10, 22], ["Finale", 22, 30]]);
+  assert.equal(book.tracks[1].chapters?.[1].startSeconds, 12, "track chapters retain their local time");
   assert.equal(book.syncFile, null); assert.equal(book.progress, null);
   assert.equal(shelf.getItem(journalKey), null);
 });
@@ -93,19 +97,19 @@ test("a large description is indexed at book level, not multiplied across 254 se
   assert.equal(await stageGiftImport(shelf, giftId, assets, { title: value.title, author: value.author, description }, async () => ({ directory: `device-library/gift-${giftId}`, metadataJson })), "imported");
   const serialized = shelf.getItem(libraryKey)!;
   assert.ok(serialized.length < 512 * 1024, `unexpected gift index expansion: ${serialized.length}`);
-  const book = JSON.parse(serialized)[0];
+  const [book]: Book[] = JSON.parse(serialized);
   assert.equal(book.metadata.description, description); assert.equal(book.metadata.publisher, "Publisher");
-  assert.ok(book.tracks.every((track: any) => track.metadata.description === null && track.metadata.publisher === null));
+  assert.ok(book.tracks.every((track) => track.metadata?.description === null && track.metadata.publisher === null));
   assert.equal(serialized.split(description).length - 1, 2, "only Book.description and Book.metadata.description retain the text");
 });
 
 test("descriptor track identities, order, finite times, chapter bounds and budgets are strict", () => {
   for (const change of [
-    (v: any) => { v.tracks[1].index = 0; }, (v: any) => { v.tracks[1].fileName = v.tracks[0].fileName; },
-    (v: any) => { v.tracks[0].durationSeconds = Infinity; }, (v: any) => { v.tracks[0].chapters[0].endSeconds = 11; },
-    (v: any) => { v.tracks[1].chapters.reverse(); }, (v: any) => { v.genres = Array(65).fill("Genre"); },
-    (v: any) => { v.tracks[0].title = " "; }, (v: any) => { v.metadata.publisher = "bad\x01field"; },
-    (v: any) => { v.tracks[0].streamUrl = "https://outside.invalid"; }, (v: any) => { v.version = 2; },
+    (v: RawGiftMetadata) => { v.tracks[1].index = 0; }, (v: RawGiftMetadata) => { v.tracks[1].fileName = v.tracks[0].fileName; },
+    (v: RawGiftMetadata) => { v.tracks[0].durationSeconds = Infinity; }, (v: RawGiftMetadata) => { v.tracks[0].chapters[0].endSeconds = 11; },
+    (v: RawGiftMetadata) => { v.tracks[1].chapters.reverse(); }, (v: RawGiftMetadata) => { v.genres = Array(65).fill("Genre"); },
+    (v: RawGiftMetadata) => { v.tracks[0].title = " "; }, (v: RawGiftMetadata) => { v.metadata.publisher = "bad\x01field"; },
+    (v: RawGiftMetadata) => { v.tracks[0].streamUrl = "https://outside.invalid"; }, (v: RawGiftMetadata) => { v.version = 2; },
   ]) { const value = metadata(); change(value); assert.throws(() => parseGiftMetadata(value)); }
   assert.throws(() => parseGiftMetadata({ title: "x".repeat(MAX_GIFT_METADATA_BYTES + 1) }));
   assert.throws(() => parseGiftPreviewMetadata(metadata(), { title: "The gift" }), "full tracks never enter the small signed projection");
