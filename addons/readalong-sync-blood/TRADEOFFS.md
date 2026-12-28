@@ -1,7 +1,7 @@
 # Trade-offs, weak spots and gaps in the read-along add-on
 
-"The reference" is `recognize.mjs` in `addons/readalong-sync` with sherpa-onnx. Releases still build that
-add-on. `tools/package_addon.py` builds this one, without Node, and both servers install it.
+"The reference" is `recognize.mjs` in `addons/readalong-sync` with sherpa-onnx. Stable releases still offer that
+add-on; nightlies offer this one. `tools/package_addon.py` builds this one, without Node, and both servers install it.
 
 ## Measured on 2026-12-23
 
