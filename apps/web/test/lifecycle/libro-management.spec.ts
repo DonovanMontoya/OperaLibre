@@ -42,6 +42,22 @@ test("a narrow Libro.fm shelf keeps account forms out of the purchase list", asy
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
+test("Libro.fm purchases follow both the search and the selected account", async ({ page }) => {
+  await page.goto(`${site.url}test/libro-management.html?admin&multiple`);
+  const purchases = page.locator(".purchase-book-open");
+  const search = page.getByRole("searchbox", { name: "Search Libro.fm purchases" });
+  const account = page.getByRole("combobox", { name: "Libro.fm account" });
+  await expect(purchases).toHaveText(["First Purchase", "Second Purchase"]);
+  await search.fill("  FIRST  ");
+  await expect(purchases).toHaveText(["First Purchase"]);
+  await account.selectOption("family@example.test");
+  await expect(purchases).toHaveCount(0);
+  await search.fill("   ");
+  await expect(purchases).toHaveText(["Second Purchase"]);
+  await account.selectOption("all");
+  await expect(purchases).toHaveText(["First Purchase", "Second Purchase"]);
+});
+
 test("Manage edits a nickname only on demand and returns focus to the shelf", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 780 });
   await page.goto(`${site.url}test/libro-management.html`);

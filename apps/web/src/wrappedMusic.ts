@@ -319,7 +319,19 @@ export class WrappedMusic {
   private readonly previousSession: string | null;
   private readonly onVisibility = () => {
     if (document.hidden) void this.live?.suspend();
-    else if (!this.muted) void this.live?.resume();
+    else if (!this.muted) void this.live?.resume().then(this.syncTimer);
+  };
+  /** Notes are laid down only while the context runs: not muted, hidden or held back. */
+  private readonly syncTimer = () => {
+    if (this.disposed || this.context.state !== "running") {
+      window.clearInterval(this.timer);
+      this.timer = 0;
+    } else if (!this.timer && !this.muted) {
+      // The clock stood still in between, so nothing has piled up; start just ahead of it.
+      this.nextTime = Math.max(this.nextTime, this.context.currentTime + 0.05);
+      this.timer = window.setInterval(() => this.schedule(), 25);
+      this.schedule();
+    }
   };
 
   private constructor(context: BaseAudioContext, seed: string, muted: boolean, onBeat: (strength: number) => void) {
@@ -387,9 +399,13 @@ export class WrappedMusic {
     if (!context) return null;
     const music = new WrappedMusic(context, seed, muted, onBeat);
     music.nextTime = context.currentTime + 0.08;
-    music.timer = window.setInterval(() => music.schedule(), 25);
-    if (muted) void context.suspend();
-    else music.fadeTo(0.8, 1.2);
+    context.addEventListener("statechange", music.syncTimer);
+    if (muted) {
+      void context.suspend();
+    } else {
+      music.syncTimer();
+      music.fadeTo(0.8, 1.2);
+    }
     return music;
   }
 
@@ -414,7 +430,10 @@ export class WrappedMusic {
         if (this.muted && !this.disposed) void this.live?.suspend();
       }, 300);
     } else {
-      void this.live?.resume().then(() => this.fadeTo(0.8, 0.4));
+      void this.live?.resume().then(() => {
+        this.syncTimer();
+        this.fadeTo(0.8, 0.4);
+      });
     }
   }
 
@@ -439,13 +458,18 @@ export class WrappedMusic {
 
   /** Try again from inside a tap, for a start the browser held back. */
   resume() {
-    if (!this.muted) void this.live?.resume().then(() => this.fadeTo(0.8, 0.6));
+    if (this.muted) return;
+    void this.live?.resume().then(() => {
+      this.syncTimer();
+      this.fadeTo(0.8, 0.6);
+    });
   }
 
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
-    window.clearInterval(this.timer);
+    this.context.removeEventListener("statechange", this.syncTimer);
+    this.syncTimer();
     for (const timer of this.beatTimers) window.clearTimeout(timer);
     document.removeEventListener("visibilitychange", this.onVisibility);
     this.fadeTo(0, 0.5);
@@ -478,11 +502,7 @@ export class WrappedMusic {
   }
 
   private schedule() {
-    if (this.disposed || this.context.state !== "running") {
-      // Keep the clock honest while suspended, so nothing piles up on resume.
-      this.nextTime = Math.max(this.nextTime, this.context.currentTime + 0.05);
-      return;
-    }
+    if (this.context.state !== "running") return;
     while (this.nextTime < this.context.currentTime + 0.12) {
       if (this.pending && this.step % 4 === 0) {
         this.mood = this.pending;
