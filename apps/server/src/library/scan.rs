@@ -996,7 +996,7 @@ fn probe_sync_map_cached(
 ) -> Option<ProbedSyncMap> {
     let now = std::time::SystemTime::now();
     let (file, metadata) = root.open(path).ok()?;
-    let Some(version) = FileVersion::from_metadata(&metadata) else {
+    let Some(version) = FileVersion::from_file(&file, &metadata) else {
         return probe_sync_map_file(file, generated);
     };
     let (probe, read_at) = match previous.get(path) {

@@ -488,19 +488,7 @@ async fn import_scan(state: &AppState, job: &str) -> anyhow::Result<()> {
         item.imported_at = Some(receipt.imported_at.clone());
         receipt_items.push(item);
     }
-    let indexed: HashSet<PathBuf> = state
-        .library
-        .read()
-        .await
-        .book_paths
-        .values()
-        .cloned()
-        .collect();
-    let needs_index = settings.imported.values().any(|receipt| {
-        let path = state.library_root.join(&receipt.destination);
-        path.is_dir() && !indexed.contains(&path)
-    });
-    if published || needs_index {
+    if published || has_unindexed_import(state, &settings).await {
         update_job_progress(
             state,
             job,
@@ -517,6 +505,40 @@ async fn import_scan(state: &AppState, job: &str) -> anyhow::Result<()> {
     status.last_checked = Some(unix_now_millis().to_string());
     status.error = None;
     Ok(())
+}
+
+// A previous scan may have saved a receipt before it could rescan the library.
+async fn has_unindexed_import(state: &AppState, settings: &Settings) -> bool {
+    if settings.imported.is_empty() {
+        return false;
+    }
+    // One destination needs no set of cloned paths. Release the library
+    // read guard before checking the directory on a miss.
+    if settings.imported.len() == 1
+        && let Some(receipt) = settings.imported.values().next()
+    {
+        let path = state.library_root.join(&receipt.destination);
+        let indexed = state
+            .library
+            .read()
+            .await
+            .book_paths
+            .values()
+            .any(|book| book == &path);
+        return !indexed && path.is_dir();
+    }
+    let indexed: HashSet<PathBuf> = state
+        .library
+        .read()
+        .await
+        .book_paths
+        .values()
+        .cloned()
+        .collect();
+    settings.imported.values().any(|receipt| {
+        let path = state.library_root.join(&receipt.destination);
+        !indexed.contains(&path) && path.is_dir()
+    })
 }
 
 fn publish(
@@ -805,6 +827,7 @@ mod tests {
         let status = state.libro.status.read().await;
         assert_eq!(status.items.len(), 1);
         assert_eq!(status.items[0].name, "Previous 0");
+        assert_eq!(status.items[0].status, "missing");
         assert!(status.error.is_none());
     }
 
@@ -845,7 +868,15 @@ mod tests {
                 .any(|b| b.title == "A book")
         );
         import_scan(&state, &job).await.unwrap();
-        assert_eq!(load_settings(&state).await.unwrap().imported.len(), 1);
+        let mut settings = load_settings(&state).await.unwrap();
+        assert_eq!(settings.imported.len(), 1);
+        // An equivalent path in the receipt must not trigger another scan.
+        settings.imported.values_mut().next().unwrap().destination = "./A book/".into();
+        assert!(!has_unindexed_import(&state, &settings).await);
+        // Simulate an interrupted scan with a durable receipt but no index.
+        *state.library.write().await = LibraryState::default();
+        import_scan(&state, &job).await.unwrap();
+        assert_eq!(state.library.read().await.book_paths.len(), 1);
         // A fresh runtime reads durable receipts, including while paused.
         state.libro = Arc::new(LibroImports::default());
         let mut settings = load_settings(&state).await.unwrap();

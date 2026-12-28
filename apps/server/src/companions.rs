@@ -464,7 +464,7 @@ pub(crate) fn analyze_all_in(
         cache,
         shared_document_bytes,
         |path, budget| analyze_document_in(root, path, budget),
-        |path| root.open(path).ok().map(|(_, metadata)| metadata),
+        |path| root.open(path).ok(),
     )
 }
 
@@ -478,7 +478,9 @@ fn analyze_all_with(
     analyze: impl Fn(&FsPath, u64) -> Option<DocumentAnalysis> + Sync,
 ) -> AnalysisCache {
     analyze_all_with_metadata(paths, cache, shared_document_bytes, analyze, |path| {
-        std::fs::metadata(path).ok()
+        let file = std::fs::File::open(path).ok()?;
+        let metadata = file.metadata().ok()?;
+        Some((file, metadata))
     })
 }
 fn analyze_all_with_metadata(
@@ -486,7 +488,7 @@ fn analyze_all_with_metadata(
     cache: &AnalysisCache,
     shared_document_bytes: u64,
     analyze: impl Fn(&FsPath, u64) -> Option<DocumentAnalysis> + Sync,
-    metadata: impl Fn(&FsPath) -> Option<std::fs::Metadata> + Sync,
+    open: impl Fn(&FsPath) -> Option<(std::fs::File, std::fs::Metadata)> + Sync,
 ) -> AnalysisCache {
     let candidates: Vec<&PathBuf> = paths
         .iter()
@@ -494,9 +496,10 @@ fn analyze_all_with_metadata(
         .collect();
     parallel_map_slice(&candidates, |&path| {
         let mut read_at = std::time::SystemTime::now();
-        let metadata = metadata(path)?;
+        let (file, metadata) = open(path)?;
         let len = metadata.len();
-        let version = FileVersion::from_metadata(&metadata);
+        let version = FileVersion::from_file(&file, &metadata);
+        drop(file);
         let analysis = if is_image(path) {
             Some(DocumentAnalysis::default())
         } else if let Some(cached) = cache.get(path)

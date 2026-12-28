@@ -30,10 +30,23 @@ export interface StreamingArchiveHandle extends EpubArchive {
   recoverAssets(): Promise<boolean>;
 }
 
+/** How long after the server confirmed the archive its stored chapters are read without asking again. */
+export const ARCHIVE_TRUST_MS = 60_000;
+
+/**
+ * Which archive an entry came from. The server's entry ETag is the archive's
+ * length and modification time, then the entry's own CRC and size. Any other
+ * ETag says nothing, and entries are then checked one by one.
+ */
+function archiveOf(response: Response): string | null {
+  return /^(?:W\/)?"([0-9a-f]+-[0-9a-f]+)-[0-9a-f]+-[0-9a-f]+"$/.exec(response.headers.get("ETag") ?? "")?.[1] ?? null;
+}
+
 /** Archive adapter backed by individual authenticated server ZIP members.
  * Resource URLs are cheap to create: images/fonts are fetched by the browser
  * only when displayed. */
-export function streamingArchive(source: string, signal: AbortSignal, container: string): StreamingArchiveHandle {
+export function streamingArchive(source: string, signal: AbortSignal, container: string, confirmedArchive: string | null = null): StreamingArchiveHandle {
+  const trustedUntil = performance.now() + ARCHIVE_TRUST_MS;
   const stylesheetUrls = new Set<string>();
   const getText = async (path: string, readSignal?: AbortSignal): Promise<string> => {
     signal.throwIfAborted();
@@ -46,7 +59,16 @@ export function streamingArchive(source: string, signal: AbortSignal, container:
     signal.addEventListener("abort", stop);
     readSignal?.addEventListener("abort", stop);
     try {
-      const response = await fetch(epubEntryUrl(source, path), { credentials: "include", signal: request.signal });
+      const url = epubEntryUrl(source, path);
+      const init: RequestInit = { credentials: "include", signal: request.signal };
+      let response: Response;
+      if (confirmedArchive && performance.now() < trustedUntil) {
+        response = await fetch(url, { ...init, cache: "force-cache" });
+        // A chapter stored from another archive is never shown: ask the server.
+        if (archiveOf(response) !== confirmedArchive) response = await fetch(url, { ...init, cache: "no-cache" });
+      } else {
+        response = await fetch(url, init);
+      }
       if (!response.ok) throw new Error(`EPUB entry request failed with ${response.status}`);
       return await response.text();
     } finally {
@@ -91,11 +113,11 @@ export function streamingArchive(source: string, signal: AbortSignal, container:
 export async function prepareStreamingEpub(source: string, signal: AbortSignal) {
   if (!supportsStreamingEpub(source)) return null;
   const response = await fetch(epubEntryUrl(source, "META-INF/container.xml"), {
-    credentials: "include", signal
+    credentials: "include", cache: "no-cache", signal
   });
   if (response.status === 401 || response.status === 404) return null;
   if (!response.ok) throw new Error(`EPUB request failed with ${response.status}`);
-  return streamingArchive(source, signal, await response.text());
+  return streamingArchive(source, signal, await response.text(), archiveOf(response));
 }
 
 /** Preserve previously cached previews offline without downloading an archive

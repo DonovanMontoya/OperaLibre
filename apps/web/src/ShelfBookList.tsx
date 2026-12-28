@@ -1,3 +1,4 @@
+import { CoverPages } from "./CoverPages";
 import { ShelfPage } from "./ShelfPage";
 import { BookHeadphones, BookOpen, Check, ChevronDown, Cloud, Images, Search, Smartphone, Timer, TriangleAlert, Users } from "lucide-react";
 import { hasExtras } from "./readalong";
@@ -259,7 +260,7 @@ export const ShelfBookList = memo(function ShelfBookList({
   // restarted by every media clock tick while a book plays.
   const [whole, setWhole] = useState(shelfDrawn);
   const rowCount = useMemo(() => shelfRowCount(columns), [columns]);
-  const longFlatList = !native && !isGridView && columns.length === 1 && rowCount >= SHELF_STAGING_MIN_ROWS
+  const longFlatList = !native && columns.length === 1 && rowCount >= SHELF_STAGING_MIN_ROWS
     && columns[0].every((run) => run.label === null && run.items.length === 1)
     && typeof ResizeObserver !== "undefined";
   // The expanded shelf lays out individual books in a CSS grid even when
@@ -286,7 +287,9 @@ export const ShelfBookList = memo(function ShelfBookList({
   const staged = !windowed && !whole && rowCount >= SHELF_STAGING_MIN_ROWS;
   const shownColumns = useMemo(() => staged ? firstShelfRows(columns) : columns, [columns, staged]);
   useEffect(() => {
-    if (windowed || whole || rowCount === 0) return;
+    // Paged covers count as drawn, so widening or grouping them partway down
+    // does not shorten the shelf under the reader.
+    if ((windowed && !isGridView) || whole || rowCount === 0) return;
     shelfDrawn = true;
     if (!staged) {
       setWhole(true);
@@ -301,7 +304,7 @@ export const ShelfBookList = memo(function ShelfBookList({
       window.cancelAnimationFrame(frame);
       window.clearTimeout(timer);
     };
-  }, [rowCount, staged, whole, windowed]);
+  }, [isGridView, rowCount, staged, whole, windowed]);
   // A series or a tag's reading order is a sequence; the books left over
   // under "Standalone" or "Untagged", and every genre or status, are not.
   const isSequence = (book: ShelfBook) => sortMode === "series" ? !!book.metadata.series?.trim()
@@ -480,7 +483,7 @@ export const ShelfBookList = memo(function ShelfBookList({
     >
       {shownColumns.map((column, columnIndex) => (
         <div className="book-leaf" key={`leaf-${columnIndex}`}>
-          {windowed ? Array.from({ length: Math.ceil(column.length / pageSize) }, (_, index) => {
+          {windowed && isGridView ? <CoverPages runs={column} render={renderRun} /> : windowed ? Array.from({ length: Math.ceil(column.length / pageSize) }, (_, index) => {
             const start = index * pageSize;
             const count = Math.min(pageSize, column.length - start);
             return <ShelfPage key={`${viewMode}-${start}-${count}`} start={start} count={count}

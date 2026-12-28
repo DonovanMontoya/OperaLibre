@@ -37,19 +37,34 @@ struct FileChange {
 }
 
 impl FileVersion {
-    pub(crate) fn from_metadata(metadata: &std::fs::Metadata) -> Option<Self> {
+    pub(crate) fn from_file(file: &std::fs::File, metadata: &std::fs::Metadata) -> Option<Self> {
+        Self::from_metadata(metadata, super::parsed_tracks::keeps_change_times(file))
+    }
+
+    fn from_metadata(
+        metadata: &std::fs::Metadata,
+        keeps_change_times: Option<bool>,
+    ) -> Option<Self> {
         #[cfg(unix)]
         let change = {
             use std::os::unix::fs::MetadataExt;
+            let changed = (metadata.ctime(), metadata.ctime_nsec());
+            let modified = (metadata.mtime(), metadata.mtime_nsec());
+            if !keeps_change_times.unwrap_or(changed != modified) {
+                return None;
+            }
             Some(FileChange {
                 device: metadata.dev(),
                 inode: metadata.ino(),
-                seconds: metadata.ctime(),
-                nanoseconds: metadata.ctime_nsec(),
+                seconds: changed.0,
+                nanoseconds: changed.1,
             })
         };
         #[cfg(not(unix))]
-        let change = None;
+        let change = {
+            let _ = keeps_change_times;
+            None
+        };
         Some(Self {
             size: metadata.len(),
             modified: metadata.modified().ok()?,
@@ -59,13 +74,15 @@ impl FileVersion {
 
     /// Whether the file was last touched well before it was read. Without a
     /// change time a replaced file can look the same, so it never counts.
-    fn settled_before(&self, read_at: SystemTime) -> bool {
-        let Some(limit) = read_at.checked_sub(SETTLE_TIME) else {
+    pub(crate) fn settled_before(&self, read_at: SystemTime, settle_time: Duration) -> bool {
+        let Some(limit) = read_at.checked_sub(settle_time) else {
             return false;
         };
         let changed = self.change.as_ref().and_then(|change| {
-            SystemTime::UNIX_EPOCH
-                .checked_add(Duration::from_secs(u64::try_from(change.seconds).ok()?))
+            SystemTime::UNIX_EPOCH.checked_add(Duration::new(
+                u64::try_from(change.seconds).ok()?,
+                u32::try_from(change.nanoseconds).ok()?,
+            ))
         });
         // Times before 1970 cannot be written to the file.
         self.modified >= SystemTime::UNIX_EPOCH
@@ -180,7 +197,7 @@ impl ScanCache {
                 .filter(|(path, probe)| {
                     path.to_str().is_some()
                         && whole_map(probe)
-                        && probe.version.settled_before(probe.read_at)
+                        && probe.version.settled_before(probe.read_at, SETTLE_TIME)
                 })
                 .take(MAX_CACHED_FILES)
                 .map(|(path, probe)| (path.clone(), probe.clone()))
@@ -193,10 +210,9 @@ impl ScanCache {
                     path.to_str().is_some()
                         && !cached.analysis.unreadable
                         && companions::is_document(path)
-                        && cached
-                            .version
-                            .as_ref()
-                            .is_some_and(|version| version.settled_before(cached.read_at))
+                        && cached.version.as_ref().is_some_and(|version| {
+                            version.settled_before(cached.read_at, SETTLE_TIME)
+                        })
                 })
                 .take(MAX_CACHED_FILES)
                 .map(|(path, cached)| (path.clone(), cached.clone()))
@@ -481,8 +497,8 @@ mod tests {
         shelf.restart().await;
         let kept = std::fs::metadata(scan_cache_file(&shelf.state)).unwrap();
         assert_eq!(
-            FileVersion::from_metadata(&written),
-            FileVersion::from_metadata(&kept)
+            FileVersion::from_metadata(&written, Some(true)),
+            FileVersion::from_metadata(&kept, Some(true))
         );
 
         std::fs::remove_file(&shelf.map).unwrap();
@@ -493,6 +509,14 @@ mod tests {
             entries(&saved, "documents"),
             std::slice::from_ref(&shelf.epub)
         );
+    }
+
+    #[test]
+    fn synthetic_change_times_cannot_identify_unchanged_files() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let metadata = file.as_file().metadata().unwrap();
+        assert!(FileVersion::from_metadata(&metadata, Some(true)).is_some());
+        assert!(FileVersion::from_metadata(&metadata, Some(false)).is_none());
     }
 
     /// Saved results outlive the build that made them. If a value below
