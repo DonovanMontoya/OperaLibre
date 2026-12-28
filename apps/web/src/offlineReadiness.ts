@@ -25,7 +25,7 @@ export async function inspectOfflineReadiness(
   book: Book,
   audio: boolean,
   exists: (kind: string) => Promise<boolean>,
-  readSync: () => Promise<SyncMap | null>,
+  readSync: (supportsSync: boolean) => Promise<SyncMap | null>,
   coverKind: string
 ): Promise<OfflineReadiness> {
   const companions = offlineCompanions(book);
@@ -36,15 +36,16 @@ export async function inspectOfflineReadiness(
   const ebookState: OfflineAvailability = !ebook ? "not-present"
     : ebook.extension.toLowerCase() !== "epub" || ebook.unreadable ? "unsupported"
     : stored.get(ebook.id) ? "available" : "missing";
-  const map = book.syncFile ? await readSync() : null;
+  // Even a missing EPUB needs the map to distinguish a missing sync from a missing ebook.
+  const supportsSync = ebookState !== "unsupported" && ebookState !== "not-present";
+  const map = book.syncFile ? await readSync(supportsSync) : null;
   const mapPresent = hasSentenceTimings(map);
-  const sentenceSync: OfflineAvailability = ebookState === "unsupported" || ebookState === "not-present"
-    ? "unsupported" : !book.syncFile ? "not-present"
+  const sentenceSync: OfflineAvailability = !supportsSync ? "unsupported" : !book.syncFile ? "not-present"
     : map && (map.precision ?? "sentence") !== "sentence" ? "unsupported"
     : !mapPresent ? "missing" : ebookState !== "available" ? "needs-ebook" : "available";
   const missingFiles = companions.filter((file) => !stored.get(file.id)).map((file) => `companion:${file.id}`);
   if (book.coverArtUrl && !(await exists(coverKind))) missingFiles.push(coverKind);
-  if (book.syncFile && ebookState !== "not-present" && ebookState !== "unsupported"
+  if (book.syncFile && supportsSync
     && !mapPresent && (!map || (map.precision ?? "sentence") === "sentence")) missingFiles.push("sync");
   return { audio, ebook: ebookState, sentenceSync, missingFiles };
 }

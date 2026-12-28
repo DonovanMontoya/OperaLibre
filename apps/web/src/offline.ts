@@ -647,10 +647,13 @@ async function offlineFileExists(book: Book, kind: string) {
   }
 }
 
-/** Pass `audio` when the caller has just checked it, to skip a second pass over every track. */
+/** The shelf scan passes `true` for books whose audio it has just checked. */
 export async function getBookOfflineReadiness(book: Book, audio?: boolean) {
   return inspectOfflineReadiness(book, audio ?? await isBookDownloaded(book),
-    (kind) => offlineFileExists(book, kind), () => getOfflineSyncMap(book), coverMediaKind(book));
+    (kind) => offlineFileExists(book, kind),
+    (supportsSync) => getOfflineSyncMap(book, undefined, supportsSync || audio !== true
+      || book.source === "device" || book.deviceBookId !== undefined || book.localSyncMap !== undefined),
+    coverMediaKind(book));
 }
 
 export async function downloadBookForOffline(
@@ -1086,19 +1089,20 @@ export async function loadCompanionBytes(
   }), signal);
 }
 
-/** The sync map stored with a downloaded book, for reading with no server. */
-export async function getOfflineSyncMap(book: Book, signal?: AbortSignal): Promise<SyncMap | null> {
+/** Even when the shelf needs no timings, keep the storage lookups that recover legacy downloads. */
+export async function getOfflineSyncMap(book: Book, signal?: AbortSignal, decode = true): Promise<SyncMap | null> {
   try {
     if (signal?.aborted) return null;
     if (book.source === "device") return await loadGiftLocalSyncMap(book, undefined, signal);
     if (Capacitor.isNativePlatform()) {
       const path = syncMapFilePath(book);
       await migrateLegacyBookDirectory(book);
+      if (!decode) return null;
       const url = await nativeFileUrl(path);
       return url ? ((await (await fetch(url, { signal })).json()) as SyncMap) : null;
     }
     const record = await readMedia(book.id, SYNC_MAP_KIND);
-    if (signal?.aborted) return null;
+    if (signal?.aborted || !decode) return null;
     return record ? ((JSON.parse(await record.blob.text())) as SyncMap) : null;
   } catch {
     return null;
