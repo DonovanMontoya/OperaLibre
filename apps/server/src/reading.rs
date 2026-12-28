@@ -261,15 +261,17 @@ fn history_rows<T: Clone>(
         .limit
         .unwrap_or(DEFAULT_READING_LOG_PAGE)
         .min(MAX_READING_LOG_PAGE);
+    if limit == 0 || rows.is_empty() {
+        return Vec::new();
+    }
     let since = query.since.as_deref();
-    let mut result = rows
+    // Sort references so only the returned page copies frozen book metadata.
+    let mut matching = rows
         .iter()
         .filter(|row| user(row) == user_id && since.is_none_or(|date| day(row) >= date))
-        .cloned()
         .collect::<Vec<_>>();
-    result.sort_by_key(|row| std::cmp::Reverse(at(row)));
-    result.truncate(limit);
-    result
+    matching.sort_by_key(|row| std::cmp::Reverse(at(row)));
+    matching.into_iter().take(limit).cloned().collect()
 }
 
 pub(crate) async fn list_works(
@@ -321,4 +323,29 @@ async fn decide_work_link(
         })
         .await?;
     Ok(Json(state.works.read().await.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_rows_keep_the_first_tie_without_copying_the_next_page() {
+        let rows = [
+            ("me", "2026-01-01", 7, "first".to_owned()),
+            ("other", "2026-01-01", 100, "other".to_owned()),
+            ("me", "2025-12-31", 99, "old".to_owned()),
+            ("me", "2026-01-01", 7, "x".repeat(64 * 1024)),
+            ("me", "2026-01-02", 8, "latest".to_owned()),
+        ];
+        let query = ReadingLogQuery {
+            limit: Some(2),
+            since: Some("2026-01-01".to_owned()),
+        };
+        let (page, allocated) = crate::test_alloc::allocated_bytes(|| {
+            history_rows(&rows, "me", &query, |row| row.0, |row| row.1, |row| row.2)
+        });
+        assert_eq!(page, [rows[4].clone(), rows[0].clone()]);
+        assert!(allocated < rows[3].3.len());
+    }
 }
