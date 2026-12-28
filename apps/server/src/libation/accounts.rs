@@ -84,6 +84,13 @@ pub(crate) async fn start_libation_account_login(
         ));
     }
     let created_account = payload.profile_id.is_none();
+    if let Some(id) = payload
+        .profile_id
+        .as_deref()
+        .filter(|id| !id.starts_with("legacy-"))
+    {
+        forget_libation_export(&state, id).await;
+    }
     let added_by = auth.username.clone();
     let stored_locale = locale.clone();
     let profile_id = if let Some(profile) = &existing_profile {
@@ -305,7 +312,8 @@ pub(super) async fn finish_libation_account_login(
                 account.connection_state = "connected".to_string();
                 account.last_error = None;
             }
-            invalidate_libation_export_cache().await;
+            invalidate_libation_export_cache(&state).await;
+            forget_libation_export(&state, &profile_id).await;
         }
         Ok(Ok(Err(message))) => {
             mark_managed_libation_account_error(&state, &profile_id, &message).await;
@@ -404,7 +412,7 @@ pub(crate) async fn update_libation_account(
             Ok(())
         })
         .await?;
-    invalidate_libation_export_cache().await;
+    invalidate_libation_export_cache(&state).await;
     Ok(Json(read_libation_status(&state, &auth).await))
 }
 
@@ -484,6 +492,7 @@ pub(crate) async fn delete_libation_account(
             Ok(())
         })
         .await?;
+    forget_libation_export(&state, &profile_id).await;
     // `starts_with` alone would accept `..` components; only a plain token is
     // guaranteed to name a folder inside the accounts directory.
     if is_plain_file_token(&profile_id) {
