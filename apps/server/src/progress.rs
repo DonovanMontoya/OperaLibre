@@ -927,14 +927,31 @@ impl ReaderProgress {
         }
         let ids = sharers.iter().map(|(id, _)| id);
         let [(book_id, _)] = books else {
-            // A completion can supply a finish without a saved position. Restored
-            // IDs containing ':' can make two readers share a progress_key.
-            let include_idle = !self.finished_works.finished_at.is_empty()
+            // Scanning a large finish map can cost more than an empty rating
+            // query. Restored IDs with ':' can also share a progress_key.
+            const MAX_FINISH_SCAN: usize = 16;
+            let finishes = &self.finished_works.finished_at;
+            let include_idle = finishes.len() > MAX_FINISH_SCAN
                 || lookups.iter().any(|lookup| lookup.user_id.contains(':'));
-            let mut selected = HashSet::with_capacity(sharers.len());
+            // Both lookups and finishes are scoped to the distinct sharers
+            // plus the requester. A completion alone can supply a finish.
+            let sharer_count = lookups.len().saturating_sub(1);
+            let mut selected = HashSet::with_capacity(sharer_count);
             for lookup in lookups {
                 if (include_idle || lookup.has_rows) && *lookup.user_id != self.user_id {
                     selected.insert(lookup.user_id.into_string());
+                }
+            }
+            if selected.len() == sharer_count {
+                return selected;
+            }
+            for (owner, _) in finishes.keys() {
+                if owner == &self.user_id || selected.contains(owner) {
+                    continue;
+                }
+                selected.insert(owner.clone());
+                if selected.len() == sharer_count {
+                    break;
                 }
             }
             return selected;
@@ -1699,6 +1716,9 @@ mod catalogue_preparation_tests {
             .finished_works
             .work_by_book
             .insert("book".into(), "work".into());
+        reader.finished_works.record("me", "work", "1");
+        assert!(reader.rating_sharer_ids(&sharers, &books, ids()).is_empty());
+
         reader.finished_works.record("a", "work", "1");
         assert_eq!(
             reader.rating_sharer_ids(&sharers, &books[..1], ids()),
@@ -1709,9 +1729,12 @@ mod catalogue_preparation_tests {
                 .rating_sharer_ids(&sharers, &books[1..], ids())
                 .is_empty()
         );
-        assert_eq!(reader.rating_sharer_ids(&sharers, &books, ids()).len(), 2);
+        assert_eq!(
+            reader.rating_sharer_ids(&sharers, &books, ids()),
+            HashSet::from(["a".to_owned()])
+        );
 
-        reader.finished_works = FinishedWorks::default();
+        reader.finished_works.finished_at.clear();
         reader.saved_progress.insert(
             progress_key("a", "book"),
             Progress {
@@ -1729,6 +1752,12 @@ mod catalogue_preparation_tests {
             reader.rating_sharer_ids(&sharers, &books, lookups("me", "b", true)),
             HashSet::from(["a".to_owned()])
         );
+        reader.finished_works.record("b", "work", "2");
+        assert_eq!(
+            reader.rating_sharer_ids(&sharers, &books, lookups("me", "b", true)),
+            HashSet::from(["a".to_owned(), "b".to_owned()])
+        );
+        reader.finished_works = FinishedWorks::default();
         let unusual = lookups("me", "b:c", true);
         let restored = [("a".into(), "Ana".into()), ("b:c".into(), "Ben".into())];
         assert_eq!(
