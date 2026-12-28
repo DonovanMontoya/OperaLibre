@@ -136,7 +136,7 @@ priv fn Ears.level(e: Ears, mut rows: [f32], frames: u64) {
 
 /// Frames `first..first + count`, no more than eight.
 @overflow(wrap)
-priv fn Ears.eight(e: Ears, samples: [f32], first: u64, count: u64, mut rows: [f32]) {
+pub fn Ears.eight(e: Ears, samples: [f32], first: u64, count: u64, mut rows: [f32]) {
     let re: [simd<f32, 8>; 256] = [std.simd.f32x8.splat(0.0f32); 256]
     let im: [simd<f32, 8>; 256] = [std.simd.f32x8.splat(0.0f32); 256]
     let power: [simd<f32, 8>; 257] = [std.simd.f32x8.splat(0.0f32); 257]

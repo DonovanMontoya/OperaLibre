@@ -40,6 +40,10 @@ test "the fast product equals the slow one for every shape and for the largest n
                     let again = Vec.filled<i32>(rows * cols, 0i32)
                     provide { std.tasks.PoolTasks } { multiply(a, stride, rows, data, w, w.unpacked(data), mut again) }
                     assert again == right
+                    // One thread alone unpacks them in the same order.
+                    let alone = Vec.filled<i16>(w.room(), 0i16)
+                    w.unpack_alone(data, mut alone.view_of_mut())
+                    provide { std.tasks.PoolTasks } { assert alone == w.unpacked(data) }
                 }
             }
         } }
