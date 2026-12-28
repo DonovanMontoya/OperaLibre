@@ -18,6 +18,7 @@ import {
 import { ProgressSharingCard } from "./ProgressSharing";
 import { progressTimestamp, splitRoundedHours } from "./reliability";
 import type { AuthUser, Book, ProfileRecentBook, ProfileStats, StreakDay } from "./types";
+import WrappedEntry from "./WrappedEntry";
 import { wrappedSeasonYear } from "./wrappedSeason";
 import { unlockWrappedAudio } from "./wrappedAudioUnlock";
 
@@ -373,18 +374,14 @@ export function ProfilePage({
           </div>
           <div className="ledger-lower">
           {wrappedYear !== null && !deviceOnly && offlineSource !== "device" ? (
-            <button
-              type="button"
-              className="wrapped-entry"
-              onClick={() => {
+            <WrappedEntry
+              year={wrappedYear}
+              onOpen={() => {
                 // The soundtrack may only start inside this tap.
                 unlockWrappedAudio();
                 setWrappedOpen(true);
               }}
-            >
-              <strong>Your {wrappedYear} Wrapped</strong>
-              <span>Your year in listening, played back</span>
-            </button>
+            />
           ) : null}
           {(displayedStats.favoriteNarrator || displayedStats.favoriteGenre) && (
             <section className="profile-favorites">
