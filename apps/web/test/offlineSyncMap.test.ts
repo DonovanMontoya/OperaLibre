@@ -9,6 +9,7 @@ import type { Book, SyncMap } from "../src/types.ts";
 // Each test can pause a filesystem operation while the server or reader changes.
 const state = {
   scope: "server-a",
+  platform: "ios",
   stat: async (_options?: { path: string }) => {},
   mkdir: async () => {},
   writeFile: async (_options: { path: string; data: string }) => {},
@@ -22,6 +23,7 @@ const fixture = 'globalThis[Symbol.for("operalibre.offlineSyncMap.test")]';
 const mocks: Record<string, string> = {
   "@capacitor/core": `export const Capacitor = {
     isNativePlatform: () => true,
+    getPlatform: () => ${fixture}.platform,
     convertFileSrc: (value) => value
   };`,
   "@capacitor/filesystem": `export const Directory = { Data: "DATA" };
@@ -274,6 +276,29 @@ test("a track remains playable from an old folder after a partial scoped migrati
     await getOfflineTrackUrl(legacyBook, legacyBook.tracks[0]),
     "file://offline-media/legacy-book/track-chapter-one.m4a"
   );
+});
+
+test("iOS reuses a matching stat URI only for downloaded files", async (t) => {
+  const track = { ...book.tracks[0], id: "one", fileName: "One.m4b", localFilePath: undefined };
+  const download = { ...book, id: "album", tracks: [track] };
+  const path = "offline-media/server-a/album/track-one.m4a";
+  const uri = `file:///Documents/Caf%C3%A9%20%231/${path}`;
+  const file = { type: "file", size: 0, uri };
+  let info: unknown = file;
+  t.mock.method(state, "stat", async () => info);
+  const getUri = t.mock.method(state, "getUri");
+  t.after(() => { state.platform = "ios"; });
+
+  assert.equal(await getOfflineTrackUrl(download, track), uri);
+  assert.equal(getUri.mock.callCount(), 0);
+  assert.equal(await getOfflineTrackUrl(download, { ...track, localFilePath: path }), `file://${path}`);
+  for (const fallback of [undefined, { ...file, type: "directory" }, { ...file, uri: "" }, { ...file, uri: "file:///other" }]) {
+    info = fallback;
+    assert.equal(await getOfflineTrackUrl(download, track), `file://${path}`);
+  }
+  info = file;
+  state.platform = "android";
+  assert.equal(await getOfflineTrackUrl(download, track), `file://${path}`);
 });
 
 test("native Alice playback publishes a bundled queue without a media credential or download", async () => {

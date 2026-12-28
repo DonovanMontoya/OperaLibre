@@ -304,10 +304,21 @@ async function resolveTrackFilePath(book: Book, track: Track) {
   return path;
 }
 
-async function nativeFileUrl(path: string) {
-  if (!(await fileExists(path))) return null;
-  const { uri } = await Filesystem.getUri({ path, directory: MEDIA_DIRECTORY });
-  return Capacitor.convertFileSrc(uri);
+async function nativeFileUrl(path: string, source: "cache" | "device" = "cache") {
+  const file = { path, directory: MEDIA_DIRECTORY };
+  let info: FileInfo;
+  try {
+    info = await Filesystem.stat(file);
+  } catch {
+    return null;
+  }
+  // On iOS stat and getUri both return the resolved URL's absoluteString.
+  // Only our generated cache paths have URL-safe segments we can match directly.
+  if (source === "cache" && info?.type === "file" && typeof info.uri === "string"
+    && info.uri.startsWith("file:///") && info.uri.endsWith(`/${path}`) && Capacitor.getPlatform() === "ios") {
+    return Capacitor.convertFileSrc(info.uri);
+  }
+  return Capacitor.convertFileSrc((await Filesystem.getUri(file)).uri);
 }
 
 // Downloads from before the filesystem migration sit as large blobs in
@@ -846,7 +857,7 @@ export async function offlineQueueLookup(book: Book, tracks: readonly Track[]) {
 export async function getOfflineTrackUrl(book: Book, track: Track): Promise<string | null> {
   if (isDemoMode() && isDemoMediaPath(track.streamUrl)) return demoMediaUrl(track.streamUrl);
   if (Capacitor.isNativePlatform()) {
-    if (track.localFilePath) return nativeFileUrl(track.localFilePath);
+    if (track.localFilePath) return nativeFileUrl(track.localFilePath, "device");
     await migrateLegacyBookDirectory(book).catch(() => undefined);
     return nativeFileUrl(await resolveTrackFilePath(book, track));
   }
@@ -979,7 +990,7 @@ export async function getOfflineCoverUrl(
       if (shelfUrl) return shelfUrl;
     }
     const path = await nativeCoverPath(book, allowLegacy);
-    if (path) return nativeFileUrl(path);
+    if (path) return nativeFileUrl(path, path === book.localCoverPath ? "device" : "cache");
     // A book only ever seen on the shelf has just the thumbnail. Offline, a
     // soft cover beats a placeholder; online the larger image is fetched instead.
     if (variant === "display" && allowLegacy) {
@@ -995,7 +1006,7 @@ export async function getOfflineCoverUrl(
 /** A local preview URL; callers release web blob URLs when no longer used. */
 export async function getOfflineCompanionUrl(book: Book, companion: CompanionFile): Promise<string | null> {
   if (Capacitor.isNativePlatform()) {
-    if (companion.localFilePath) return nativeFileUrl(companion.localFilePath);
+    if (companion.localFilePath) return nativeFileUrl(companion.localFilePath, "device");
     await migrateLegacyBookDirectory(book);
     return nativeFileUrl(companionFilePath(book, companion));
   }
@@ -1059,7 +1070,7 @@ export async function loadCompanionBytes(
 ): Promise<ArrayBuffer> {
   if (Capacitor.isNativePlatform()) {
     if (companion.localFilePath) {
-      const local = await nativeFileUrl(companion.localFilePath);
+      const local = await nativeFileUrl(companion.localFilePath, "device");
       if (!local) throw new Error("The EPUB is missing from this device.");
       const response = await fetch(local, { signal });
       if (!response.ok) throw new Error("The EPUB could not be read from this device.");
