@@ -1645,19 +1645,20 @@ async fn a_track_that_changes_during_a_download_ends_it_with_an_error() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_book_download_releases_its_slot_before_the_last_bytes_arrive() {
+/// Read the download at `uri` up to the size it declared, as a client does. Its
+/// slot must be free by then: the client may start another one right away.
+pub(super) async fn a_finished_download_has_freed_its_slot(
+    server: &TestServer,
+    uri: &str,
+    token: &str,
+) {
     use axum::body::HttpBody;
-    let server = TestServer::start(1).await;
-    let token = server.setup_owner().await;
-    let (book, _) = server.first_book_and_track(&token).await;
-    let uri = format!("/api/books/{book}/download");
     let slots = &server.state.download_task_slots;
     let free = slots.available_permits();
     let response = server
         .router
         .clone()
-        .oneshot(download_request(&uri, &token))
+        .oneshot(download_request(uri, token))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -1678,6 +1679,15 @@ async fn a_book_download_releases_its_slot_before_the_last_bytes_arrive() {
     }
     assert_eq!(read, size);
     assert_eq!(slots.available_permits(), free);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_book_download_releases_its_slot_before_the_last_bytes_arrive() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let (book, _) = server.first_book_and_track(&token).await;
+    let uri = format!("/api/books/{book}/download");
+    a_finished_download_has_freed_its_slot(&server, &uri, &token).await;
 }
 
 #[tokio::test]
