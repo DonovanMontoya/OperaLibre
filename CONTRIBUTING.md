@@ -100,7 +100,10 @@ and does not run in CI.
 ## Checks
 
 CI runs the jobs in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) that
-your change affects, and all of them once a week. Run the ones for the parts you
+your change affects, and all of them once a week. The BookPlayer check runs on a
+pull request only when it touches server code BookPlayer reaches, and on `main`
+for any server change. Merging an up-to-date pull request with a merge commit
+does not repeat the Mac checks it already passed. Run the ones for the parts you
 changed before opening a PR:
 
 ```bash
