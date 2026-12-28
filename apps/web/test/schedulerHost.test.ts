@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
+import { stubGlobal } from "./globalStub.ts";
 import { installTimerSchedulerHost } from "../src/schedulerHost.ts";
 
 const require = createRequire(import.meta.url);
@@ -10,17 +11,16 @@ type Globals = Parameters<typeof installTimerSchedulerHost>[1];
 const timers = (): Globals => ({ setTimeout, clearTimeout });
 
 test("React still renders on iOS when a scheduler message is lost", { timeout: 5000 }, async () => {
-  const globals = globalThis as unknown as Globals;
+  const globals: Globals = globalThis;
   const { setImmediate: nativeSetImmediate, clearImmediate: nativeClearImmediate } = globals;
-  const nativeMessageChannel = globalThis.MessageChannel;
   delete globals.setImmediate;
   delete globals.clearImmediate;
   // A channel that never delivers. The real one would also hold the test
   // process open if this ever regressed, so it could not fail cleanly.
-  globalThis.MessageChannel = class {
+  const restoreMessageChannel = stubGlobal("MessageChannel", class {
     port1 = {};
     port2 = { postMessage() {} };
-  } as unknown as typeof MessageChannel;
+  });
   try {
     installTimerSchedulerHost("ios", globals);
     const scheduler = require("scheduler") as {
@@ -31,7 +31,7 @@ test("React still renders on iOS when a scheduler message is lost", { timeout: 5
       scheduler.unstable_scheduleCallback(scheduler.unstable_NormalPriority, resolve);
     });
   } finally {
-    globalThis.MessageChannel = nativeMessageChannel;
+    restoreMessageChannel();
     globals.setImmediate = nativeSetImmediate;
     globals.clearImmediate = nativeClearImmediate;
   }

@@ -58,6 +58,12 @@ export class ControlElement extends EventTarget {
   pause() {}
 }
 
+/**
+ * attachNativeAudioPlayer takes the real element type. ControlElement carries
+ * only what it reads, so this is the one place it stands in for an <audio>.
+ */
+export const audioElement = (control: ControlElement) => control as unknown as HTMLAudioElement;
+
 export const emit = (name: string, event: Record<string, unknown>) => {
   for (const listener of bridge.listeners.get(name) ?? []) listener(event);
 };

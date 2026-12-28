@@ -102,7 +102,7 @@ test("anything playing or transferring counts as busy", () => {
 test("only Vite's preload failure starts a check, and app bundles never listen", async () => {
   const target = new EventTarget();
   const f = recovery();
-  installStaleBuildRecovery(target as unknown as Window, f.recovery);
+  installStaleBuildRecovery(target, f.recovery);
   target.dispatchEvent(new Event("error"));
   target.dispatchEvent(new Event("vite:preloadError"));
   target.dispatchEvent(new Event("vite:preloadError"));
@@ -112,7 +112,7 @@ test("only Vite's preload failure starts a check, and app bundles never listen",
   const app = new EventTarget();
   let listened = false;
   const native = recovery({ localBundle: true });
-  installStaleBuildRecovery({ addEventListener: () => { listened = true; } } as unknown as Window, native.recovery);
+  installStaleBuildRecovery({ addEventListener: () => { listened = true; } }, native.recovery);
   app.dispatchEvent(new Event("vite:preloadError"));
   assert.equal(listened, false);
 });
