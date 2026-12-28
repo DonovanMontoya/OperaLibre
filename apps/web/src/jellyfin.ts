@@ -478,8 +478,7 @@ export async function getJellyfinBooks(baseUrl: string, token: string) {
       "ProviderIds",
       "Studios",
       "Chapters",
-      "DateCreated",
-      "PrimaryImageAspectRatio"
+      "DateCreated"
     ].join(","),
     enableImages: "true",
     enableUserData: "true",
