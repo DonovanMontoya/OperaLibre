@@ -1,6 +1,6 @@
 use crate::*;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct BookProgress {
     pub(crate) status: BookProgressStatus,
@@ -13,7 +13,7 @@ pub(crate) struct BookProgress {
     pub(crate) updated_at: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SharedProgress {
     pub(crate) user_id: String,
@@ -1033,7 +1033,11 @@ impl ProgressEnrichment {
             SharedRatings::default()
         } else {
             let work_by_book = state.works.read().await.book_to_work();
-            load_shared_ratings(state, sharer_ids, work_by_book).await?
+            let rows = load_shared_rating_rows(state, sharer_ids).await?;
+            match books {
+                [(id, _)] => SharedRatings::for_book(rows, work_by_book, id),
+                _ => SharedRatings::new(rows, work_by_book),
+            }
         };
         Ok(Self {
             reader,
@@ -1317,9 +1321,11 @@ impl FinishedWorks {
             if !user_ids.contains(&completion.user_id) {
                 continue;
             }
-            if saved_progress
-                .get(&progress_key(&completion.user_id, &completion.book_id))
-                .is_some_and(|saved| saved.finished_override == Some(false))
+            // A single-book query can return no positions even with a long history.
+            if !saved_progress.is_empty()
+                && saved_progress
+                    .get(&progress_key(&completion.user_id, &completion.book_id))
+                    .is_some_and(|saved| saved.finished_override == Some(false))
             {
                 continue;
             }
