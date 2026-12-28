@@ -505,7 +505,18 @@ async fn scan_library(state: &AppState, read_every_file: bool) -> anyhow::Result
             {
                 let paired_path = (!group_key.is_dir())
                     .then(|| {
-                        WalkDir::new(group_key.parent().unwrap_or(&library_root))
+                        let parent = group_key.parent().unwrap_or(&library_root);
+                        let requested = Some(std::ffi::OsStr::new(name));
+                        // Uploads usually matched the audio stem during discovery.
+                        // WalkDir can also match its root if it became a file.
+                        if parent.file_name() != requested
+                            && companion_candidates.iter().any(|path| {
+                                path.file_name() == requested && path.parent() == Some(parent)
+                            })
+                        {
+                            return None;
+                        }
+                        WalkDir::new(parent)
                             .max_depth(1)
                             .into_iter()
                             .filter_map(Result::ok)
