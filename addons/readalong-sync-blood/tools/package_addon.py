@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Builds the add-on's package without Node: the program, its ffmpeg, the small speech model, notices and licences.
 
-    package_addon.py --program RECOGNIZER --ffmpeg FOLDER --license LICENSE.md --version 2.0.0 --platform linux-x64 --output STAGING
+    package_addon.py --program RECOGNIZER --ffmpeg FOLDER --license LICENSE.md --version 2.1.0 --platform linux-x64 --output STAGING
                      [--quick RECOGNIZER] [--models FOLDER] [--archive FILE.zip]
 
 --program is the build for any processor (`BLOOD_CPU=generic`). On Windows and Linux --quick is the usual one, which needs AVX2 or
