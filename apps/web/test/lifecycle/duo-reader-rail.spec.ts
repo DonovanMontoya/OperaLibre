@@ -28,7 +28,7 @@ test('the Duo Book reader title clears the close target and stays before the cre
 for (const edge of ['left', 'right'] as const) {
   for (const posture of ['flat', 'closed'] as const) {
     for (const height of [264, 300]) {
-      test(`Duo ${posture} reader ${edge} ${height}px rail clears text and page taps while playback controls remain reachable`, async ({ page }, testInfo) => {
+      test(`Duo ${posture} reader ${edge} ${height}px rail clears text and page taps while playback controls remain reachable`, async ({ page }) => {
         await page.emulateMedia({ reducedMotion: 'reduce' });
         const width = posture === 'closed' ? 678 : 951;
         await page.setViewportSize({ width, height: posture === 'closed' ? 466 : 669 });
@@ -69,7 +69,6 @@ for (const edge of ['left', 'right'] as const) {
         await play.click();
         await expect(play).toHaveAccessibleName('Play');
         await expect(page.getByLabel('Narration position')).toHaveValue('0');
-        await page.screenshot({ path: testInfo.outputPath(`${edge}-rail.png`) });
         const catcher = (await page.locator('.epub-tapzones').boundingBox())!;
         if (edge === 'left') expect(catcher.x).toBeGreaterThanOrEqual(rail.x + rail.width);
         else expect(catcher.x + catcher.width).toBeLessThanOrEqual(rail.x);

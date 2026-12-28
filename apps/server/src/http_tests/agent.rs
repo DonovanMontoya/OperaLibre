@@ -559,6 +559,65 @@ async fn removing_resetting_or_restoring_disconnects_agents() {
 }
 
 #[tokio::test]
+async fn agent_history_does_not_wait_for_edition_links() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let secret = create_agent(&server, &owner, &["history"]).await;
+    let state = &server.state;
+    let user_id = state.users.read().await.users[0].id.clone();
+    let book = state.library.read().await.books[0].clone();
+    record_completion(state, &user_id, &book, CompletionSource::Reached, 0).await;
+    let session = ReadingSession {
+        id: "sitting".into(),
+        user_id,
+        book_id: book.id.clone(),
+        work_id: None,
+        started_at_ms: 1_772_438_400_000,
+        ended_at_ms: 1_772_438_460_000,
+        listened_seconds: 60.0,
+        start_position_seconds: 0.0,
+        end_position_seconds: 60.0,
+        speed: None,
+        client: None,
+        tz_offset_minutes: 0,
+        started_on: "2026-03-02".into(),
+    };
+    persist_sessions(state, vec![session]).await;
+
+    // Queue a writer behind our read guard so any new works read must wait.
+    let works = state.works.read().await;
+    let mut updated = works.clone();
+    updated.works[0].id = "relinked".into();
+    let publish = state.works.adopt_restored(updated);
+    tokio::pin!(publish);
+    tokio::select! {
+        biased;
+        _ = &mut publish => panic!("writer passed the read guard"),
+        _ = std::future::ready(()) => {}
+    }
+    for (tool, field) in [
+        ("get_listening_sessions", "sessions"),
+        ("get_finished_books", "finished"),
+    ] {
+        let (failed, body) = tokio::time::timeout(
+            Duration::from_secs(5),
+            call_agent_tool(&server, &secret, tool, serde_json::json!({})),
+        )
+        .await
+        .expect("agent history must not wait for edition links");
+        assert!(!failed, "{body}");
+        assert_eq!(body[field][0]["bookId"], book.id);
+        assert!(body[field][0].get("workId").is_none());
+    }
+    drop(works);
+    publish.await;
+    for path in ["/api/profile/sessions", "/api/profile/completions"] {
+        let page = server.get(path, &owner).await.json();
+        assert_eq!(page[0]["workId"], "relinked");
+    }
+}
+
+#[tokio::test]
 async fn achievements_and_series_follow_what_the_listener_finished() {
     let server = TestServer::start(3).await;
     let owner = server.setup_owner().await;
@@ -1390,4 +1449,108 @@ async fn packet_audio_stream_is_bounded_private_and_pins_the_source() {
             .status,
         StatusCode::NOT_FOUND
     );
+}
+
+/// The fixture with a padding box added at the end of `moov`, as tag editors leave it.
+fn padded_packet_fixture(padding: u32) -> Vec<u8> {
+    let mut bytes = packet_audio::fixture();
+    let grown = |bytes: &mut [u8], at: usize| {
+        let size = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) + padding;
+        bytes[at..at + 4].copy_from_slice(&size.to_be_bytes());
+    };
+    let named = |bytes: &[u8], kind: &[u8]| bytes.windows(4).position(|b| b == kind).unwrap();
+    let movie = named(&bytes, b"moov") - 4;
+    let chunks = named(&bytes, b"stco") + 12;
+    grown(&mut bytes, movie);
+    grown(&mut bytes, chunks);
+    grown(&mut bytes, chunks + 4);
+    let end = named(&bytes, b"mdat") - 4;
+    let mut free = vec![0; padding as usize];
+    free[..4].copy_from_slice(&padding.to_be_bytes());
+    free[4..8].copy_from_slice(b"free");
+    bytes.splice(end..end, free);
+    bytes
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn packet_audio_drops_padding_only_where_no_client_can_hold_the_old_layout() {
+    use std::io::Read;
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let (book, track) = server.first_book_and_track(&owner).await;
+    let path = server.state.library_root.join("packet.m4b");
+    server
+        .state
+        .library
+        .write()
+        .await
+        .track_paths
+        .insert(track.clone(), path.clone());
+    let media = media_token_for_session(&owner);
+    let track = format!("/api/books/{book}/tracks/{track}");
+    let bare = {
+        let mut file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut file, &packet_audio::fixture()).unwrap();
+        packet_audio::PacketAudio::open(&mut file)
+            .unwrap()
+            .header
+            .len()
+    };
+    // At the limit the padding stays, as it always has; one byte more was refused.
+    let room = (65_536 - bare) as u32;
+    for (padding, start) in [(room, 65_536), (room + 1, bare), (700_000, bare)] {
+        let stored = padded_packet_fixture(padding);
+        fs::write(&path, &stored).await.unwrap();
+        let get = async |query: String| {
+            let request = Request::builder()
+                .uri(format!("{track}/packet-stream?{query}&token={media}"))
+                .body(Body::empty())
+                .unwrap();
+            let response = server.send(request).await;
+            assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+            let mut bytes = Vec::new();
+            flate2::read::GzDecoder::new(response.body.as_slice())
+                .read_to_end(&mut bytes)
+                .unwrap();
+            bytes
+        };
+        let opening: serde_json::Value =
+            serde_json::from_slice(&get("op=bootstrap".into()).await).unwrap();
+        assert_eq!(opening["length"], start + 20, "padding of {padding}");
+        let revision = opening["revision"].as_str().unwrap();
+        assert_eq!(
+            get(format!(
+                "op=range&offset={start}&count=20&revision={revision}"
+            ))
+            .await,
+            b"ab\0\0\0cde\0\0fghi\0jklmn"
+        );
+
+        // The stored file keeps its bytes and its validator.
+        let whole = server.get(&format!("{track}/stream"), &owner).await;
+        assert_eq!(whole.body, stored);
+        for (validator, status) in [
+            (whole.header(header::ETAG), StatusCode::PARTIAL_CONTENT),
+            ("\"old\"".into(), StatusCode::OK),
+        ] {
+            let request = Request::builder()
+                .uri(format!("{track}/stream"))
+                .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+                .header(header::RANGE, "bytes=8-15")
+                .header(header::IF_RANGE, validator)
+                .body(Body::empty())
+                .unwrap();
+            let resumed = server.send(request).await;
+            assert_eq!(resumed.status, status);
+            assert_eq!(
+                resumed.body,
+                if status == StatusCode::OK {
+                    &stored[..]
+                } else {
+                    &stored[8..16]
+                }
+            );
+        }
+    }
 }

@@ -119,9 +119,8 @@ public class OfflineDownloadWorker extends Worker {
                         );
                         if (action == DownloadAttemptPolicy.FileAction.PREPARE_AND_DOWNLOAD) {
                             job.put("preparedFileIndex", index);
-                            if (!BackgroundDownloadStore.saveIfPresent(getApplicationContext(), jobId, job)) {
-                                throw new DownloadCancelledException();
-                            }
+                            // We still hold the store lock from the attempt check above.
+                            BackgroundDownloadStore.save(getApplicationContext(), jobId, job);
                         }
                     }
                     if (action != DownloadAttemptPolicy.FileAction.REUSE) {
