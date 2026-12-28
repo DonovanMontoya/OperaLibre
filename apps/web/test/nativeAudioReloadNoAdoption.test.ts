@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bridge, ControlElement } from "./nativeAudioHarness.ts";
+import { audioElement, bridge, ControlElement } from "./nativeAudioHarness.ts";
 
 const { attachNativeAudioPlayer } = await import("../src/nativeAudio.ts");
 
 test("with nothing to take over, the first attachment loads the restored position", async () => {
   const audio = new ControlElement();
   const detach = attachNativeAudioPlayer(
-    audio as unknown as HTMLAudioElement,
+    audioElement(audio),
     () => undefined,
     () => undefined,
     {
