@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { loadHook } from "./hookHarness.ts";
+import { loadHook, type Fixture } from "./hookHarness.ts";
+import type { Book } from "../src/types.ts";
 import { library } from "./performance/fixtures.ts";
 
 function deferred() {
@@ -188,7 +189,7 @@ test("progress saves do not spell out every track again, and changed files still
     ...book,
     tracks: book.tracks.map((track) => ({ ...track, get fileName() { reads += 1; return track.fileName; } }))
   }));
-  const render = (next: unknown[]) => {
+  const render = (next: Array<Fixture<Book>>) => {
     cursor = 0;
     reads = 0;
     hook({ books: next, booksRef: { current: next } });
@@ -196,7 +197,7 @@ test("progress saves do not spell out every track again, and changed files still
   };
   const first = render(books);
   assert.ok(reads > 0, "precondition: the first render reads the tracks");
-  const saved = books.map((book, index) => index === 3 ? { ...book, progress: { status: "inProgress" } } : book);
+  const saved = books.map((book, index) => index === 3 ? { ...book, progress: { status: "inProgress" as const } } : book);
   assert.equal(render(saved), first);
   assert.equal(reads, 0, "a progress save must not walk the tracks");
 
