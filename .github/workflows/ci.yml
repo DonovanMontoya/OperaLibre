@@ -81,7 +81,8 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Test actual Worker, peer recovery and recipient contracts
+      - name: Test Worker, recipient, native ZIP and standalone EPUB contracts
+        shell: bash
         working-directory: ${{ github.workspace }}
         env:
           OPERALIBRE_WORKER_FIXTURE_SCRIPT: ${{ github.workspace }}/share-broker/test/node-fixture-server.mjs
@@ -93,24 +94,33 @@ jobs:
           OPERALIBRE_COVER_PREVIEW_FIXTURE: ${{ runner.temp }}/gift-cover.json
         run: |
           npm ci
-          npx tsc -p share-broker/tsconfig.test.json
-          cargo test --locked --manifest-path apps/server/Cargo.toml -p operalibre-server --bin operalibre-server retained_invitation_recovers_with_actual_worker_and_real_recipient_peer -- --ignored --nocapture
-          cargo test --locked --manifest-path apps/server/Cargo.toml -p operalibre-server --bin operalibre-server selected_sender_survives_full_process_restart -- --ignored --nocapture
-          node --experimental-strip-types --test apps/web/test/giftInventoryHttpContract.test.ts apps/web/test/giftMetadata.test.ts apps/web/test/giftLocalSync.test.ts apps/web/test/giftSignedPreview.test.ts apps/web/test/giftCoverPreview.test.ts apps/web/test/giftPeerAuthentication.test.ts
 
-      - name: Test actual selected server ZIPs with native host extractor
-        working-directory: ${{ github.workspace }}
-        run: |
-          OPERALIBRE_GIFT_NATIVE_ARCHIVE_FIXTURE="$RUNNER_TEMP/gift-native.zip.json" node --test script/test_gift_server_archive.mjs
-          OPERALIBRE_GIFT_NATIVE_ARCHIVE_FIXTURE="$RUNNER_TEMP/gift-alignment.zip.json" node --test script/test_gift_server_archive.mjs
+          # The Rust tests above produced the fixtures. These three consumers
+          # only read them. Keep the dependent commands in each lane serial.
+          (
+            npx tsc -p share-broker/tsconfig.test.json
+            cargo test --locked --manifest-path apps/server/Cargo.toml -p operalibre-server --bin operalibre-server retained_invitation_recovers_with_actual_worker_and_real_recipient_peer -- --ignored --nocapture
+            cargo test --locked --manifest-path apps/server/Cargo.toml -p operalibre-server --bin operalibre-server selected_sender_survives_full_process_restart -- --ignored --nocapture
+            node --experimental-strip-types --test apps/web/test/giftInventoryHttpContract.test.ts apps/web/test/giftMetadata.test.ts apps/web/test/giftLocalSync.test.ts apps/web/test/giftSignedPreview.test.ts apps/web/test/giftCoverPreview.test.ts apps/web/test/giftPeerAuthentication.test.ts
+          ) &
+          worker=$!
+          (
+            OPERALIBRE_GIFT_NATIVE_ARCHIVE_FIXTURE="$RUNNER_TEMP/gift-native.zip.json" node --test script/test_gift_server_archive.mjs
+            OPERALIBRE_GIFT_NATIVE_ARCHIVE_FIXTURE="$RUNNER_TEMP/gift-alignment.zip.json" node --test script/test_gift_server_archive.mjs
+          ) &
+          archives=$!
+          (
+            npx playwright install --with-deps --only-shell chromium
+            node script/test_book_gifts.mjs --local-reader-only
+          ) &
+          reader=$!
 
-      - name: Test actual selected EPUB in standalone reader
-        working-directory: ${{ github.workspace }}
-        env:
-          OPERALIBRE_GIFT_ALIGNMENT_ARCHIVE_FIXTURE: ${{ runner.temp }}/gift-alignment.zip.json
-        run: |
-          npx playwright install --with-deps --only-shell chromium
-          node script/test_book_gifts.mjs --local-reader-only
+          # A bare wait would hide failures. Reap every lane before upload.
+          failed=0
+          wait "$worker" || { echo "::error::Worker or recipient contracts failed"; failed=1; }
+          wait "$archives" || { echo "::error::Native ZIP contracts failed"; failed=1; }
+          wait "$reader" || { echo "::error::Standalone EPUB contracts failed"; failed=1; }
+          exit "$failed"
 
       - name: Upload actual gift reader fixture screenshots
         if: always()
@@ -318,13 +328,10 @@ jobs:
   playback:
     needs: changes
     if: needs.changes.outputs.playback == 'true'
-    name: Playback lifecycle (${{ matrix.shard }}/2)
+    # Keep four Playwright workers on one runner so they share both builds.
+    name: Playback lifecycle (browser)
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -358,18 +365,15 @@ jobs:
         run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
 
       - name: Test playback progress, queue, and reconnect
-        env:
-          # Tests per shard; the layout specs in the first take the longest.
-          PWTEST_SHARD_WEIGHTS: '20:31'
         run: |
           npx playwright install --with-deps --only-shell chromium
-          npm run test:lifecycle -w @operalibre/web -- --project=server --shard=${{ matrix.shard }}/2
+          npm run test:lifecycle -w @operalibre/web -- --project=server
 
       - name: Upload lifecycle output
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: operalibre-playback-lifecycle-output-${{ matrix.shard }}
+          name: operalibre-playback-lifecycle-output
           path: output/lifecycle
           retention-days: 7
           if-no-files-found: ignore
