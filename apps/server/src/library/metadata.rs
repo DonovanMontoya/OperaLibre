@@ -54,7 +54,10 @@ pub(super) fn read_track_metadata_file(
         })
         .or_else(|| tag.and_then(|tag| tag.artist().map(clean_tag_text)));
 
+    let picture = tag.and_then(cover_picture);
+    let cover_art = picture.and_then(|picture| covers.normalize(picture));
     TrackMetadata {
+        complete: !input.read_failed() && picture.is_some() == cover_art.is_some(),
         title: tag
             .and_then(|tag| tag.title().map(clean_tag_text))
             .or_else(|| summary.album.clone()),
@@ -69,9 +72,7 @@ pub(super) fn read_track_metadata_file(
             .and_then(extract_asin)
             .or_else(|| extract_asin_from_path(file_path)),
         chapters,
-        cover_art: tag
-            .and_then(cover_picture)
-            .and_then(|picture| covers.normalize(picture)),
+        cover_art,
         summary,
     }
 }
