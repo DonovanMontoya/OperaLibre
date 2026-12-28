@@ -8,6 +8,8 @@ export type ProgressRetry = ReturnType<typeof createProgressRetry>;
 const LONGEST_WAIT_MS = 30_000;
 /** A starting server has not listed the book yet; an older one has no resend route until it is updated. */
 const LONGEST_NOT_FOUND_WAIT_MS = 300_000;
+/** The most of a Retry-After that is honoured. */
+const LONGEST_SERVER_WAIT_MS = 300_000;
 
 /** An answer that asking again would not change. A 401 also signs the app out. */
 function isFinalAnswer(status: number) {
@@ -33,8 +35,9 @@ export function createProgressRetry(
   let timer: number | null = null;
   let failures = 0;
   let longestWait = LONGEST_WAIT_MS;
-  /** When the server's last Retry-After has passed. */
-  let notBefore = 0;
+  /** The Retry-After the running timer waits out, and the clock when it was asked. */
+  let serverWait = 0;
+  let askedAt = 0;
   let running = false;
 
   const disarm = () => {
@@ -44,12 +47,11 @@ export function createProgressRetry(
   const arm = () => {
     if (!resend || running || timer !== null || waiting.size === 0) return;
     const wait = Math.min(longestWait, 1_000 * 2 ** Math.max(0, failures - 1));
-    timer = windowRef.setTimeout(() => void attempt(), Math.max(0, notBefore - Date.now()) + wait * (0.5 + random() / 2));
+    timer = windowRef.setTimeout(() => void attempt(), serverWait + wait * (0.5 + random() / 2));
   };
   async function attempt() {
     timer = null;
-    // The server asked for more time after this was set.
-    if (Date.now() < notBefore) return arm();
+    serverWait = 0;
     running = true;
     try {
       for (const [bookId, save] of [...waiting]) {
@@ -67,6 +69,10 @@ export function createProgressRetry(
     }
   }
   const wake = () => {
+    // The timer stops while a phone sleeps, so a wait the clock says is over
+    // ends here. The clock never makes one longer.
+    if (serverWait > 0 && Date.now() - askedAt < serverWait) return;
+    serverWait = 0;
     failures = 0;
     disarm();
     arm();
@@ -80,16 +86,26 @@ export function createProgressRetry(
       if (!resend || isFinalAnswer(status)) return;
       const longest = status === 404 ? LONGEST_NOT_FOUND_WAIT_MS : LONGEST_WAIT_MS;
       // Listening on fails every few seconds, which must not speed the retry up.
-      const starts = !entry.resend && (longest !== longestWait || (waiting.size === 0 && !running));
+      const starts = !entry.resend && serverWait === 0 && (longest !== longestWait || (waiting.size === 0 && !running));
       if (entry.resend) failures += 1;
       else if (starts) failures = 1;
       longestWait = longest;
-      const seconds = error instanceof ApiError ? error.retryAfterSeconds ?? 0 : 0;
-      notBefore = Math.max(notBefore, Date.now() + seconds * 1_000);
+      const asked = error instanceof ApiError ? Math.min(LONGEST_SERVER_WAIT_MS, (error.retryAfterSeconds ?? 0) * 1_000) : 0;
+      if (asked > 0) {
+        serverWait = asked;
+        askedAt = Date.now();
+      }
       // Last in line, so a book the server keeps failing on cannot block the rest.
       waiting.delete(entry.bookId);
       waiting.set(entry.bookId, { entry, scope });
-      if (starts) disarm();
+      if (starts || asked > 0) disarm();
+      arm();
+    },
+    /** The server answered a save, so it no longer needs the time it asked for. */
+    answered() {
+      if (serverWait === 0) return;
+      serverWait = 0;
+      disarm();
       arm();
     },
     /** `send` says whether to ask again later. Stopping, as at sign-out, forgets everything still waiting. */
@@ -101,7 +117,7 @@ export function createProgressRetry(
         resend = null;
         disarm();
         waiting.clear();
-        notBefore = 0;
+        serverWait = 0;
         windowRef.removeEventListener("online", wake);
         documentRef.removeEventListener("visibilitychange", visibilityChanged);
       };
