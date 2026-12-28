@@ -43,8 +43,19 @@ pub(crate) const LIBATION_LOGIN_START_TIMEOUT_SECONDS: u64 = 30;
 pub(crate) const LIBATION_LOGIN_LOCK_WAIT_SECONDS: u64 = 2;
 
 /// How long one profile's library export is reused before the CLI is run
-/// again. A finished liberate or refresh job clears it early.
+/// again. A finished liberate or refresh job ends that early.
 pub(crate) const LIBATION_EXPORT_CACHE_SECONDS: u64 = 60;
+
+/// How long a listing waits for a job to export an account that has no export
+/// yet, before answering without it.
+pub(crate) const LIBATION_LISTING_JOB_WAIT_SECONDS: u64 = 10;
+
+/// How long a listing waits for another listing or a status check to finish
+/// with the CLI. Clients give up on a listing after 30 seconds.
+pub(crate) const LIBATION_LISTING_LOCK_WAIT_SECONDS: u64 = 20;
+
+/// Set on a listing that may be old because Libation is busy.
+pub(crate) const LIBATION_STALE_HEADER: &str = "x-operalibre-stale";
 
 pub(crate) const MAX_LIBATION_ACCOUNT_LABEL_CHARS: usize = 80;
 
