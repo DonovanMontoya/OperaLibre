@@ -27,6 +27,8 @@ pub(crate) struct MetadataInput {
     chapter_track: Vec<ParsedChapter>,
     chapter_list: Vec<m4b_chapters::Chapter>,
     id3_chapters: Vec<ParsedChapter>,
+    /// Set by any copy whose read failed, which a parser may have passed over.
+    read_failed: Arc<std::sync::atomic::AtomicBool>,
 }
 fn invalid() -> io::Error {
     io::Error::new(
@@ -63,6 +65,7 @@ impl MetadataInput {
             chapter_track: Vec::new(),
             chapter_list: Vec::new(),
             id3_chapters: Vec::new(),
+            read_failed: Arc::default(),
         };
         let head = input.freeze(0, len.min(32))?;
         let mut offset = 0;
@@ -271,8 +274,11 @@ impl MetadataInput {
             return Err(invalid());
         }
         let mut bytes = vec![0; len as usize];
-        self.file.seek(StdSeekFrom::Start(start))?;
-        self.file.read_exact(&mut bytes)?;
+        let read = self
+            .file
+            .seek(StdSeekFrom::Start(start))
+            .and_then(|_| self.file.read_exact(&mut bytes));
+        self.note_failure(read)?;
         Ok(bytes)
     }
     /// The returned bytes are the snapshot itself. A long book's `moov` is
@@ -289,8 +295,11 @@ impl MetadataInput {
             return Err(invalid());
         }
         let mut bytes = vec![0; len as usize];
-        self.file.seek(StdSeekFrom::Start(start))?;
-        self.file.read_exact(&mut bytes)?;
+        let read = self
+            .file
+            .seek(StdSeekFrom::Start(start))
+            .and_then(|_| self.file.read_exact(&mut bytes));
+        self.note_failure(read)?;
         for old in &self.snapshots {
             let a = start.max(old.start);
             let b = (start + len).min(old.start + old.bytes.len() as u64);
@@ -329,6 +338,16 @@ impl MetadataInput {
             chapter_track: Vec::new(),
             chapter_list: Vec::new(),
             id3_chapters: Vec::new(),
+            read_failed: self.read_failed.clone(),
+        })
+    }
+    pub(crate) fn read_failed(&self) -> bool {
+        self.read_failed.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    fn note_failure<T>(&self, read: io::Result<T>) -> io::Result<T> {
+        read.inspect_err(|_| {
+            self.read_failed
+                .store(true, std::sync::atomic::Ordering::Relaxed)
         })
     }
 }
@@ -362,8 +381,11 @@ impl Read for MetadataInput {
             {
                 size = size.min((next - self.pos) as usize);
             }
-            self.file.seek(StdSeekFrom::Start(self.pos))?;
-            size = self.file.read(&mut out[..size])?;
+            let read = self
+                .file
+                .seek(StdSeekFrom::Start(self.pos))
+                .and_then(|_| self.file.read(&mut out[..size]));
+            size = self.note_failure(read)?;
         }
         self.pos += size as u64;
         self.remaining -= size as u64;
