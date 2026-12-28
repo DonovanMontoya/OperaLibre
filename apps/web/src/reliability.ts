@@ -585,6 +585,13 @@ export function resolveBookPosition(
   return { trackId: tracks[0].id, positionSeconds: 0 };
 }
 
+// A partial sum can falsely finish a book mid-playback.
+function knownTrackDuration(tracks: Array<{ durationSeconds: number | null }>) {
+  const allKnown = tracks.length > 0
+    && tracks.every((track) => track.durationSeconds !== null && track.durationSeconds > 0);
+  return allKnown ? tracks.reduce((total, track) => total + track.durationSeconds!, 0) : null;
+}
+
 export function summarizeBookProgress(
   book: {
     durationSeconds: number | null;
@@ -593,18 +600,9 @@ export function summarizeBookProgress(
   progress: Progress | null
 ): BookProgress | null {
   if (!progress) return null;
-  const allTrackDurationsKnown = book.tracks.length > 0
-    && book.tracks.every(
-      (track) => track.durationSeconds !== null && track.durationSeconds > 0
-    );
-  const trackDuration = allTrackDurationsKnown
-    ? book.tracks.reduce((total, track) => total + track.durationSeconds!, 0)
-    : null;
-  // A partial sum is not a book duration. If even one track is unknown,
-  // clamping to the known tracks can falsely finish a book mid-playback.
   const duration = book.durationSeconds !== null && book.durationSeconds > 0
     ? book.durationSeconds
-    : trackDuration;
+    : knownTrackDuration(book.tracks);
   const position = duration !== null
     ? Math.min(duration, Math.max(0, progress.bookPositionSeconds))
     : Math.max(0, progress.bookPositionSeconds);
