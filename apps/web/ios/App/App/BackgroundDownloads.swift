@@ -522,7 +522,7 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     }
 
     func publishServerFile(_ info: StoredBackgroundTask, location: URL) throws {
-        let result: Result<Void, Error> = mutateJobs { jobs in
+        let result: Result<Void, Error> = withJobs { jobs, writeBack in
             guard let job = jobs[info.jobId], job.attemptId == info.attemptId,
                   job.files?.contains(where: { $0.destination == info.destination }) != false,
                   job.state == "running" || job.state == "queued" else { return .failure(DownloadError.jobNotFound) }
@@ -532,6 +532,8 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
                 try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
                 if FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.removeItem(at: destination) }
                 try FileManager.default.moveItem(at: location, to: destination)
+                // The delegate calls record next to update and save the job.
+                writeBack = false
                 return .success(())
             } catch { return .failure(error) }
         }
