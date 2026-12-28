@@ -1,23 +1,29 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 
 /**
  * Only the first page and pages near the viewport need their book buttons.
  * Keep the actual height of each page we leave. Until a page is visited,
  * estimate its height from the first page at the current text size.
  */
-export function ShelfPage({ start, count, render }: {
+export function ShelfPage({ start, count, render, placed, ref }: {
   start: number;
   count: number;
   render: () => ReactNode;
+  /** Set by the cover grid, which works out what is near and how tall a page is. */
+  placed?: { near: boolean; height: number };
+  ref?: Ref<HTMLDivElement>;
 }) {
   const page = useRef<HTMLDivElement>(null);
   const [nearby, setNearby] = useState(false);
   const [focused, setFocused] = useState(false);
   const [height, setHeight] = useState<number>();
   const enterFrom = useRef<"start" | "end" | null>(null);
-  const visible = start === 0 || nearby || focused;
+  const visible = start === 0 || (placed ? placed.near : nearby) || focused;
+  const observes = !placed;
+  useImperativeHandle(ref, () => page.current!, []);
 
   useLayoutEffect(() => {
+    if (!observes) return;
     const element = page.current!;
     if (start === 0) {
       let frame = 0;
@@ -46,7 +52,7 @@ export function ShelfPage({ start, count, render }: {
     }, { root: element.closest(".library-pane"), rootMargin: "1200px 0px" });
     observer.observe(element);
     return () => observer.disconnect();
-  }, [start, count]);
+  }, [observes, start, count]);
 
   // Tabbing into an unmounted page should reach its first or last book,
   // including when the user starts from a control below the shelf.
@@ -59,7 +65,7 @@ export function ShelfPage({ start, count, render }: {
 
   return (
     <div className="shelf-page" ref={page}
-      style={visible ? undefined : { height: height ?? `calc(${count} * var(--shelf-page-row, 100px))` }}
+      style={visible ? undefined : { height: placed?.height ?? height ?? `calc(${count} * var(--shelf-page-row, 100px))` }}
       onFocus={(event) => {
         if (!visible) {
           const from = event.relatedTarget;

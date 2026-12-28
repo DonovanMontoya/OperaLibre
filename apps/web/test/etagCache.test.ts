@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ConditionalCaches, EtagCache, PER_ITEM_MAX_ENTRIES, SYNC_MAP_MAX_ENTRIES } from "../src/etagCache.ts";
+import { ConditionalCaches, EtagCache, PER_ITEM_MAX_ENTRIES } from "../src/etagCache.ts";
 
 test("EtagCache isolates scopes, returns cached values, and evicts oldest entries by LRU", () => {
   const cache = new EtagCache(2);
@@ -40,7 +40,6 @@ test("ConditionalCaches keeps only a couple of sync maps without evicting the li
     caches.for(path).set("scope", path, `"${id}"`, { id });
   }
 
-  assert.equal(SYNC_MAP_MAX_ENTRIES, 2);
   assert.equal(caches.for("/api/books/a/sync").get("scope", "/api/books/a/sync"), undefined);
   assert.ok(caches.for("/api/books/b/sync").get("scope", "/api/books/b/sync"));
   assert.ok(caches.for("/api/books/c/sync").get("scope", "/api/books/c/sync"));
@@ -49,6 +48,15 @@ test("ConditionalCaches keeps only a couple of sync maps without evicting the li
   caches.clear();
   assert.equal(caches.for("/api/books").get("scope", "/api/books"), undefined);
   assert.equal(caches.for("/api/books/c/sync").get("scope", "/api/books/c/sync"), undefined);
+});
+
+test("a map without its words is cached as a sync map, apart from the whole one", () => {
+  const caches = new ConditionalCaches();
+  const [whole, wordless] = ["/api/books/a/sync", "/api/books/a/sync?words=0"];
+  assert.equal(caches.for(wordless), caches.for(whole));
+  assert.notEqual(caches.for(wordless), caches.for("/api/books"));
+  caches.for(wordless).set("scope", wordless, '"light"', {});
+  assert.equal(caches.for(whole).get("scope", whole), undefined);
 });
 
 test("per-book answers and job polls never evict the listing or the catalogue", () => {
