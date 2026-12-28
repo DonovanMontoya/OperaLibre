@@ -261,6 +261,34 @@ async fn a_job_that_starts_before_any_listing_still_leaves_one_to_show() {
 }
 
 #[tokio::test]
+async fn a_stuck_listing_export_does_not_stop_a_managed_refresh() {
+    let root = tempfile::tempdir().unwrap();
+    let (state, _) = fake_libation_state(root.path());
+    add_managed_account(&state, "managed", "Marge", "marge@example.com").await;
+    hold(root.path(), "export");
+    let job_id =
+        super::sync_libation_library(super::State(state.clone()), super::Extension(admin_user()))
+            .await
+            .unwrap()
+            .0
+            .job_id;
+    wait_until_held(root.path(), "export").await;
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(
+        super::LIBATION_LISTING_JOB_WAIT_SECONDS + 1,
+    ))
+    .await;
+    tokio::time::resume();
+    let job = wait_for_finished_job(&state, &job_id).await;
+    assert_eq!(job.status, "completed", "{:?}", job.error);
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("libation-scans.log")).unwrap(),
+        "scan --libationFiles\n"
+    );
+}
+
+#[tokio::test]
 async fn a_listing_with_nothing_to_show_says_libation_is_busy_before_clients_give_up() {
     let root = tempfile::tempdir().unwrap();
     let state = shared_profile(root.path(), &["B000COLD01"]);

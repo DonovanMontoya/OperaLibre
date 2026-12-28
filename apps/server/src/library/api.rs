@@ -225,7 +225,7 @@ pub(crate) async fn rescan(
     AdminUser(auth): AdminUser,
 ) -> Result<Response, ApiError> {
     let lease = CatalogueLease::acquire(&state, &auth).await?;
-    rescan_library(&state).await?;
+    reread_library(&state).await?;
     let state = state.current_library();
     let query = ListBooksQuery {
         limit: None,

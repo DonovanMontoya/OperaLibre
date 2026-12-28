@@ -115,17 +115,20 @@ async function carBook(
   }
 ): Promise<CarLibraryBook | null> {
   const downloaded = options.downloadedBookIds.has(book.id) || book.source === "device";
+  let trackTotalSeconds = 0;
   const tracks = await Promise.all(
-    book.tracks.map(async (track, index) => {
+    book.tracks.map(async (track) => {
+      // Capture offsets in track order before the file lookups can finish out of order.
+      const bookOffsetSeconds = trackTotalSeconds;
+      const durationSeconds = track.durationSeconds;
+      trackTotalSeconds += durationSeconds ?? 0;
       const url = await options.resolveTrackUrl(book, track).catch(() => null);
       return {
         id: track.id,
         title: track.title,
         url: url ?? "",
-        ...(Number.isFinite(track.durationSeconds ?? NaN)
-          ? { durationSeconds: track.durationSeconds as number }
-          : {}),
-        bookOffsetSeconds: trackOffsetSeconds(book, index)
+        ...(durationSeconds !== null && Number.isFinite(durationSeconds) ? { durationSeconds } : {}),
+        bookOffsetSeconds
       } satisfies CarLibraryTrack;
     })
   );
@@ -133,7 +136,7 @@ async function carBook(
 
   const durationSeconds = book.durationSeconds
     ?? book.progress?.durationSeconds
-    ?? durationFromTracks(book);
+    ?? (trackTotalSeconds > 0 ? trackTotalSeconds : null);
   const chapters = buildChapterSegments(book.chapters, durationSeconds ?? 0).map((chapter) => ({
     title: chapter.title,
     startSeconds: chapter.startSeconds,
@@ -169,17 +172,6 @@ async function carBook(
     chapters,
     ...(serverRevision !== undefined ? { serverRevision } : {})
   };
-}
-
-function trackOffsetSeconds(book: Book, trackIndex: number) {
-  return book.tracks
-    .slice(0, Math.max(0, trackIndex))
-    .reduce((sum, track) => sum + (track.durationSeconds ?? 0), 0);
-}
-
-function durationFromTracks(book: Book) {
-  const total = book.tracks.reduce((sum, track) => sum + (track.durationSeconds ?? 0), 0);
-  return total > 0 ? total : null;
 }
 
 export function carSessionIsWorthSaving(
