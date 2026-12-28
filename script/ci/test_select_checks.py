@@ -1,7 +1,8 @@
 from pathlib import Path
 import re
 import unittest
-from select_checks import CHECKS, FORMAL_INPUTS, VERSION_FILES, only_package_version, select
+from unittest.mock import patch
+from select_checks import CHECKS, FORMAL_INPUTS, VERSION_FILES, only_package_version, select, select_revision
 
 
 class SelectionTests(unittest.TestCase):
@@ -15,6 +16,17 @@ class SelectionTests(unittest.TestCase):
 
     def test_server_contract_and_playback(self):
         self.assertTrue({'server', 'server_windows', 'bookplayer', 'playback', 'web'} <= select(['apps/server/src/http.rs']))
+
+    def test_follow_along_setup_node_runs_only_when_installing(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / '.github/workflows/follow-along.yml').read_text(encoding='utf-8')
+        portable = workflow.split('\n  portable:\n')[1].split('\n  audio:\n')[0]
+        steps = re.split(r'^      - ', portable, flags=re.MULTILINE)
+        setup = next(step for step in steps if step.startswith('uses: actions/setup-node@'))
+        install = next(step for step in steps if step.startswith('run: npm ci\n'))
+        condition = "        if: needs.changes.outputs.server_rust_only_pr != 'true'"
+        self.assertIn(condition, install)
+        self.assertIn(condition, setup)
 
     def test_browser_shards_only_need_browser_inputs(self):
         for path in ['apps/server/src/http.rs', 'apps/launcher/src/main.rs',
@@ -104,6 +116,28 @@ class PackageVersionTests(unittest.TestCase):
         return ('version = 4\n[[package]]\nname = "example"\nversion = "1.0.0"\n'
                 'checksum = "original"\n[[package]]\n'
                 f'name = "{name}"\nversion = "0.5.4"\ndependencies = ["example"]\n')
+
+    def test_server_rust_only_requires_the_full_diff(self):
+        manifest = 'apps/server/Cargo.toml'
+        before = self.fixture(manifest, 'operalibre-server').encode()
+        after = before.replace(b'0.5.4', b'0.5.5')
+
+        def rust_only(*paths):
+            diff = b''.join(path.encode() + b'\0' for path in paths)
+            with patch('subprocess.check_output', side_effect=[b'ancestor', diff, before, after]):
+                _, result = select_revision('base', 'head')
+            return result
+
+        src = 'apps/server/src/main.rs'
+        self.assertTrue(rust_only(src))
+        self.assertTrue(rust_only(src, 'apps/server/src/sync/mod.rs'))
+        self.assertFalse(rust_only())
+        for other in [manifest, 'docs/api.md', 'apps/server/src/data.json',
+                      'apps/server/src2/main.rs', 'apps/server/crates/alignment/src/lib.rs',
+                      'apps/web/src/App.tsx', '.github/workflows/follow-along.yml',
+                      'addons/readalong-sync/recognize.mjs', 'new-area/file']:
+            with self.subTest(other=other):
+                self.assertFalse(rust_only(src, other))
 
     def test_own_stable_version_only(self):
         for path, name in VERSION_FILES.items():
