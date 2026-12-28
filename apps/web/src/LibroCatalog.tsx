@@ -1,5 +1,5 @@
 import { StoreHeading } from "./StoreHeading";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useModalFocus } from "./useModalFocus";
 import { KeyRound, Plus, X, BookOpen, ChevronRight, CloudDownload, LayoutGrid, List, LoaderCircle, RefreshCcw, Search } from "lucide-react";
@@ -13,7 +13,7 @@ import { getOfflineCoverUrl } from "./offline";
 import { StoreBookDetails } from "./StoreBookDetails";
 import { libroBookFacts, type LibroPurchase } from "./storeBookFacts";
 
-function LibroCover({ book, device }: { book: LibroPurchase; device: boolean }) {
+const LibroCover = memo(function LibroCover({ book, device }: { book: LibroPurchase; device: boolean }) {
   const [local, setLocal] = useState<string | null>(null);
   const [failed, setFailed] = useState<string[]>([]);
   useEffect(() => {
@@ -35,7 +35,7 @@ function LibroCover({ book, device }: { book: LibroPurchase; device: boolean }) 
     <span className="libro-cover-fallback" aria-hidden="true"><BookOpen size={28} /><span>{book.title}</span></span>
     {cover ? <img src={cover} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(previous => [...previous, cover])} /> : null}
   </div>;
-}
+});
 
 const serverBackend = { rename: renameLibroAccount, status: getLibroAccount, connect: connectLibroAccount, disconnect: disconnectLibroAccount,
   refresh: refreshLibroAccount, import: importLibroPurchase, books: getBooks };
