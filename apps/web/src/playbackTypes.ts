@@ -30,5 +30,5 @@ export type QueuedProgressSave = {
 };
 
 /** Hands a save that got no answer to the retry in useProgressSync. */
-export type RetryProgress = (progress: Progress, scope: string, error: unknown,
+export type RetryProgress = (progress: Progress, scope: string, error: unknown, serverRevision: string | undefined,
   seek?: ReturnType<typeof progressSeekOptions> | null, seekIntentId?: string) => void;

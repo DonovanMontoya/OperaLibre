@@ -19,6 +19,7 @@ import {
   resolveActivePlaybackBookId,
   resolveBookId,
   resolveProgressLocation,
+  serverRevisionFromSummary,
   rebasePendingProgress
 } from "./reliability";
 import { readStoredBookId, withoutCachedBookGains } from "./appStorage";
@@ -338,7 +339,7 @@ export function useLibrary({
             attempted,
             { isPaused: true, ...seekOptions }
           ).catch((error: unknown) => {
-            retryProgress?.(attempted, saveScope, error, seekOptions, seekIntent?.id);
+            retryProgress?.(attempted, saveScope, error, serverRevisionFromSummary(serverBook.progress), seekOptions, seekIntent?.id);
             return null;
           });
           if (!saved) return previousResult;

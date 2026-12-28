@@ -11,7 +11,7 @@ type ProgressSeekIntent = {
   recordedAt: number;
   targetBookPosition: number | null;
   /** See Progress.unansweredSeek. */
-  restartsFinished?: boolean;
+  seenFinishedMark?: number;
 };
 
 function key(server: string, user: string, book: string) {
@@ -21,7 +21,7 @@ function key(server: string, user: string, book: string) {
 /** Keep a deliberate seek until its server response, including across a restart. */
 export function recordProgressSeekIntent(
   storage: SeekStorage | null, server: string, user: string, book: string, target?: number, recordedAt = Date.now(),
-  restartsFinished = false
+  seenFinishedMark = 0
 ) {
   if (!storage) return;
   try {
@@ -29,7 +29,7 @@ export function recordProgressSeekIntent(
       id: crypto.getRandomValues(new Uint32Array(4)).join("-"),
       recordedAt,
       targetBookPosition: target !== undefined && Number.isFinite(target) ? Math.max(0, target) : null,
-      ...(restartsFinished ? { restartsFinished } : {})
+      ...(seenFinishedMark ? { seenFinishedMark } : {})
     };
     storage.setItem(key(server, user, book), JSON.stringify(intent));
     return intent;
@@ -57,22 +57,25 @@ export function progressSeekOptions(intent: ProgressSeekIntent | null, progress:
   return {
     intentionalSeek: !!seek,
     intentionalRegression: !!seek && shouldFlagIntentionalRegression(seek.targetBookPosition, serverPosition),
-    ...(seek?.restartsFinished ? { restartsFinished: true } : {})
+    ...(seek?.seenFinishedMark ? { seenFinishedMark: seek.seenFinishedMark } : {})
   };
 }
 
 /**
  * What to tell the server about a seek. `intentionalSeek` near the start also
  * clears a finished mark, and marking a book finished does not change the
- * revision that would refuse a late save. So a rewind made before this device
- * knew of the mark goes as a regression alone, which moves the place and keeps
- * the mark, on servers of any age.
+ * revision that would refuse a late save. So a seek names the mark the listener
+ * could see, and the server clears no other. A rewind that saw none goes as a
+ * regression alone, which servers that cannot tell marks apart honour too: it
+ * moves the place and keeps the mark.
  */
 export function progressSeekFlags(bookPosition: number, options: ProgressWriteOptions | undefined) {
   const intentionalSeek = options?.intentionalSeek === true;
   const intentionalRegression = options?.intentionalRegression === true;
-  const keepsFinished = intentionalRegression && !options?.restartsFinished && bookPosition < NEAR_ZERO_PROGRESS_SECONDS;
-  return { intentionalSeek: intentionalSeek && !keepsFinished, intentionalRegression };
+  const seenFinishedMark = options?.seenFinishedMark ?? 0;
+  const keepsFinished = intentionalRegression && !seenFinishedMark && bookPosition < NEAR_ZERO_PROGRESS_SECONDS;
+  if (!intentionalSeek || keepsFinished) return { intentionalSeek: false, intentionalRegression };
+  return { intentionalSeek, intentionalRegression, seenFinishedMark };
 }
 
 export function acknowledgeProgressSeekIntent(

@@ -6,8 +6,8 @@ export type ProgressWriteOptions = {
   isPaused?: boolean;
   intentionalRegression?: boolean;
   intentionalSeek?: boolean;
-  /** The listener sought in a book they could see was marked finished. */
-  restartsFinished?: boolean;
+  /** The finished mark the listener could see when they sought. */
+  seenFinishedMark?: number;
   signal?: AbortSignal;
   /**
    * Let the save outlive a closing page. Browsers cap all outstanding

@@ -291,8 +291,9 @@ export function usePlaybackRestore({
       }
       if (localIsNewer && freshestLocal) {
         updateBookProgress(playbackBook.id, freshestLocal);
+        const serverRevision = server ? server.updatedAt : serverRevisionFromSummary(playbackBook.progress);
         if (!serverReachable) {
-          retryProgress?.(freshestLocal, scope, null, seekOptions, seekIntent?.id);
+          retryProgress?.(freshestLocal, scope, null, serverRevision, seekOptions, seekIntent?.id);
         } else {
           freshestLocal = identifyProgressRecording(freshestLocal);
           if (journalProgressAttempt(window.localStorage, getServerStorageKey(), currentUser.id, freshestLocal, checkpoint)) {
@@ -304,7 +305,7 @@ export function usePlaybackRestore({
             freshestLocal,
             { isPaused: true, ...seekOptions }
           ).catch((error: unknown) => {
-            retryProgress?.(freshestLocal!, scope, error, seekOptions, seekIntent?.id);
+            retryProgress?.(freshestLocal!, scope, error, serverRevision, seekOptions, seekIntent?.id);
             return null;
           });
           if (cancelled || playbackActionVersionRef.current !== restoreActionVersion) return;

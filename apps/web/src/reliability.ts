@@ -257,7 +257,7 @@ export function freshestProgress(
 /** Preserve the causal baseline until this device's mutation is acknowledged. */
 export function pendingProgress(
   progress: Progress, previous: Progress | null, serverUpdatedAt?: string, intentionalSeek = false,
-  seekTarget?: number, restartsFinished = false
+  seekTarget?: number, seenFinishedMark = 0
 ): Progress {
   // Both candidates are server revisions. Device recording times must never
   // supply a causal base, even when the shelf displays a local checkpoint.
@@ -288,7 +288,7 @@ export function pendingProgress(
     recording = newProgressRecording();
   }
   const unansweredSeek = intentionalSeek
-    ? { editId: recording.editId!, targetBookPosition: seekTarget ?? null, ...(restartsFinished ? { restartsFinished } : {}) }
+    ? { editId: recording.editId!, targetBookPosition: seekTarget ?? null, ...(seenFinishedMark ? { seenFinishedMark } : {}) }
     : previous?.syncStatus === "pending" ? previous.unansweredSeek : undefined;
   return {
     ...progress,
@@ -305,6 +305,11 @@ export function pendingProgress(
     localUpdatedAt: new Date(Math.max(progressTimestamp(progress.updatedAt),
       progressTimestamp(previous?.localUpdatedAt ?? "0") + 1)).toISOString()
   };
+}
+
+/** The finished mark on a book: 0 for none, 1 for one the server gave no name, otherwise its finishedMarkedAt. */
+export function finishedMark(progress: Pick<BookProgress, "finishedOverride" | "finishedMarkedAt"> | null | undefined): number {
+  return progress?.finishedOverride === true ? progress.finishedMarkedAt ?? 1 : 0;
 }
 
 export function serverRevisionFromSummary(summary: Pick<BookProgress, "updatedAt" | "serverUpdatedAt"> | null | undefined): string | undefined {
@@ -626,6 +631,7 @@ export function summarizeBookProgress(
   return {
     status,
     finishedOverride: progress.finishedOverride ?? null,
+    finishedMarkedAt: progress.finishedMarkedAt,
     bookPositionSeconds: position,
     durationSeconds: duration,
     remainingSeconds: remaining,

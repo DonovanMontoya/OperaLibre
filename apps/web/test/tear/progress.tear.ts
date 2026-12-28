@@ -31,8 +31,8 @@ type Act =
   | { op: "connection"; online: boolean; sender?: Sender; turns: number }
   // The app comes to the front, which reads CarPlay's sessions again even offline.
   | { op: "foreground" }
-  // Another device marks the book finished without moving its place.
-  | { op: "finish" };
+  // Another device marks the book finished, or takes the mark off, without moving its place.
+  | { op: "mark"; finished: boolean };
 /**
  * What sends the phone's saved place when the server is back: the `retry`, when
  * it restarted under an open app; the `shelf`, when the app was reopened and
@@ -45,7 +45,7 @@ type Full = "none" | "local" | "all";
 // `kept`: the server, a local store or CarPlay's own storage took the choice when it was made.
 type Reply = { chose: number | null; car: boolean; kept: boolean };
 type Snap = { server: number; player: number; journal: number | null; full: Full; online: boolean; settled: boolean;
-  chainLost: boolean; finished: boolean; finishDue: boolean };
+  chainLost: boolean; finished: boolean; finishLost: boolean };
 /** The last choice made on each device in a step: a device's own actions never overlap. */
 type State = { step: number; phone?: Reply; car?: Reply };
 
@@ -67,10 +67,13 @@ const BUGS: Record<string, { hook: string; fixed: string; broken: string }> = {
 };
 const DEFAULT_BUG = "car-follows-stale-journal";
 // Not a line in a hook: the app reports every seek as one, and the server
-// clears a finished mark without asking which came first.
+// clears a finished mark without asking whether the listener had seen it.
 const LATE_SEEK_BUG = "late-rewind-undoes-a-finish";
+// The same, but only for a restart of a book that was finished then: the mark
+// may since have been taken off and put back.
+const OTHER_MARK_BUG = "restart-undoes-another-finish";
 function plant(name: string | undefined, hook: string) {
-  if (name === LATE_SEEK_BUG) return undefined;
+  if (name === LATE_SEEK_BUG || name === OTHER_MARK_BUG) return undefined;
   const bug = name === undefined ? undefined : BUGS[name];
   if (name !== undefined && !bug) throw new Error(`no planted bug is called ${name}`);
   if (bug?.hook !== hook) return undefined;
@@ -89,7 +92,7 @@ const RealDate = Date;
 const realRandomValues = crypto.getRandomValues;
 let loads = 0;
 
-type SaveOptions = { intentionalSeek?: boolean; intentionalRegression?: boolean; restartsFinished?: boolean };
+type SaveOptions = { intentionalSeek?: boolean; intentionalRegression?: boolean; seenFinishedMark?: number };
 type Recording = NonNullable<Progress["recording"]>;
 type ForkBase = { revision: string; seek?: { branchId: string; sequence: number; editId?: string } };
 type Stored = Progress & { recording?: Recording & { forkBase?: ForkBase }; finishedMarkedAt?: number };
@@ -103,7 +106,7 @@ const observed = (incoming: Recording, branch: string, sequence: number, edit?: 
  * decide_progress_checkpoint in apps/server/src/progress.rs. Returns the
  * stored copy, or null when the server keeps the one it has.
  */
-function decide(stored: Stored, progress: Progress, options: SaveOptions, sentAt: number, now: number): Stored | null {
+function decide(stored: Stored, progress: Progress, options: SaveOptions, now: number): Stored | null {
   const incoming = progress.recording;
   const prior = incoming && stored.recording?.id === incoming.id ? stored.recording : undefined;
   const intentional = !!options.intentionalSeek || !!options.intentionalRegression;
@@ -137,9 +140,9 @@ function decide(stored: Stored, progress: Progress, options: SaveOptions, sentAt
     forkBase: !incoming.branchId ? undefined
       : intentional ? baseAt(incoming, updatedAt, true)
       : prior?.forkBase ?? (prior ? baseAt(prior, stored.updatedAt, !!prior.deliberate) : { revision: stored.updatedAt }) };
-  // carried_finished_override, for a seek no older than the mark.
+  // carried_finished_override, for a seek may_clear_finished_mark lets through.
   const restarts = options.intentionalSeek && progress.bookPositionSeconds < 60 && stored.finishedOverride === true
-    && !(stored.finishedMarkedAt !== undefined && RealDate.parse(progress.updatedAt) + now - sentAt < stored.finishedMarkedAt);
+    && options.seenFinishedMark === (stored.finishedMarkedAt ?? 1);
   return { ...stored, ...(restarts ? { finishedOverride: undefined, finishedMarkedAt: undefined } : {}),
     positionSeconds: progress.positionSeconds, bookPositionSeconds: progress.bookPositionSeconds,
     recording, updatedAt };
@@ -154,8 +157,9 @@ class Phone {
   // The phone reopened offline without the app's latest edit, which only
   // memory held, so its own edits do not follow that one.
   chainLost = false;
-  // Another device's finished mark, which no seek made in ignorance of it may clear.
-  finishDue = false;
+  // The marks each seek back to the start was made under. No other may be cleared.
+  restartedMarks = new Set<number | undefined>();
+  finishLost = false;
   bug: string | undefined;
   values = new Map<string, string>();
   cached: Progress | null = null;
@@ -257,7 +261,7 @@ class Phone {
       playbackTouchedRef: ref(false), progressMutationVersion: ref(0), restoredProgressBookId: ref("book"),
       resumeAutoplayBookIdRef: ref(null), resumeAutoplayPendingRef: ref(false), resumeReconciliationBookIdRef: ref(null),
       activeTrackIndex: 0, audioRef: ref(this.audio), foregroundAdoptInFlightRef: ref(false),
-      intentionalSeekGenerationRef: ref(new Map()), intentionalSeekTargetRef: ref(new Map()), finishedSeekBooksRef: ref(new Set()),
+      intentionalSeekGenerationRef: ref(new Map()), intentionalSeekTargetRef: ref(new Map()), seenFinishedMarkRef: ref(new Map()),
       native: false, nativeAudio: true, nativePlaybackPlayingRef: ref(false),
       nativeForegroundSyncGateRef: ref({ generation: 0, shouldDeferServerAdoption: () => false }),
       pausePlayback: noop, pendingSeekRef: ref(null), playbackSessionVersion: ref(0), playerOnScreen: () => true,
@@ -279,10 +283,13 @@ class Phone {
   }
 
   startRetry() {
-    return this.retry.start((save: WaitingProgressSave) => {
-      const sent: Promise<void> = this.render().sync.foregroundProgressActionsRef.current.resendProgress(save);
+    return this.retry.start((save: WaitingProgressSave, ordered: boolean) => {
+      const sent: Promise<void> = this.render().sync.foregroundProgressActionsRef.current.resendProgress(save, ordered);
       this.retrying = sent.finally(() => { this.retrying = null; });
       return this.retrying;
+    }, async () => {
+      await this.wire();
+      return true;
     });
   }
 
@@ -315,12 +322,13 @@ class Phone {
   }
 
   async save(progress: Progress, options: SaveOptions) {
-    const late = this.bug === LATE_SEEK_BUG;
-    const sentAt = this.now;
     // What saveOperaLibreProgress in api.ts puts in the request.
-    const flags = late ? options : seekIntent.progressSeekFlags(progress.bookPositionSeconds, options);
+    const flags: SaveOptions = this.bug === LATE_SEEK_BUG ? options : seekIntent.progressSeekFlags(progress.bookPositionSeconds, options);
     await this.wire();
-    const saved = decide(late ? { ...this.server, finishedMarkedAt: undefined } : this.server, progress, flags, sentAt, this.now);
+    const mark = this.server.finishedOverride ? this.server.finishedMarkedAt : undefined;
+    const anyMark = this.bug === LATE_SEEK_BUG || (this.bug === OTHER_MARK_BUG && flags.seenFinishedMark);
+    const saved = decide(this.server, progress, anyMark ? { ...flags, seenFinishedMark: mark } : flags, this.now);
+    if (saved && mark && !saved.finishedOverride && !this.restartedMarks.has(mark)) this.finishLost = true;
     if (saved) {
       this.server = saved;
       if (this.phoneEdits.has(progress.recording?.editId)) {
@@ -381,11 +389,11 @@ class Phone {
       }
       return { chose: null, car: false, kept: true };
     }
-    if (action.op === "finish") {
+    if (action.op === "mark") {
       // decide_completion_write without a position: the revision and recording stay.
       this.now += 1000;
-      this.server = { ...this.server, finishedOverride: true, finishedMarkedAt: this.now };
-      this.finishDue = true;
+      this.server = { ...this.server, finishedOverride: action.finished,
+        finishedMarkedAt: action.finished ? Math.max(this.now, Number(this.server.updatedAt) + 1) : undefined };
       return { chose: null, car: false, kept: true };
     }
     if (action.op === "foreground") {
@@ -420,7 +428,7 @@ class Phone {
     await restored;
   }
 
-  async playOnPhone(action: Exclude<Act, { op: "carSeek" | "storage" | "connection" | "foreground" | "finish" }>) {
+  async playOnPhone(action: Exclude<Act, { op: "carSeek" | "storage" | "connection" | "foreground" | "mark" }>) {
     if (!this.open) {
       await this.reopen();
       const latest = this.render().sync.previousCheckpoint("book")?.recording?.editId;
@@ -435,11 +443,10 @@ class Phone {
     o.playbackActionVersionRef.current += 1;
     if (action.op === "phoneSeek") {
       // What markPlaybackTouched does.
-      const markedFinished = this.seesFinished();
-      if (markedFinished) o.finishedSeekBooksRef.current.add("book");
-      else o.finishedSeekBooksRef.current.delete("book");
-      if (markedFinished && action.to < 60) this.finishDue = false;
-      seekIntent.recordProgressSeekIntent(this.storage, "server", "reader", "book", action.to, this.now, markedFinished);
+      const mark = this.reliability.finishedMark(this.books[0].progress);
+      o.seenFinishedMarkRef.current.set("book", mark);
+      if (action.to < 60) this.restartedMarks.add(mark);
+      seekIntent.recordProgressSeekIntent(this.storage, "server", "reader", "book", action.to, this.now, mark);
       o.intentionalSeekGenerationRef.current.set("book", (o.intentionalSeekGenerationRef.current.get("book") ?? 0) + 1);
       o.intentionalSeekTargetRef.current.set("book", action.to);
       this.audio.currentTime = action.to;
@@ -461,8 +468,6 @@ class Phone {
     }
     return chose;
   }
-
-  seesFinished() { return this.books[0].progress?.finishedOverride === true; }
 
   async seekInCar(to: number) {
     const { serverRevisionFromSummary } = this.reliability;
@@ -512,7 +517,7 @@ const phoneHost = host<Phone, Act, Reply, Snap>({
   observe: (phone) => ({ server: phone.server.bookPositionSeconds, player: phone.audio.currentTime,
     journal: phone.journal()?.bookPositionSeconds ?? null, full: phone.full,
     online: phone.online, settled: phone.settled,
-    chainLost: phone.chainLost, finished: phone.server.finishedOverride === true, finishDue: phone.finishDue }),
+    chainLost: phone.chainLost, finished: phone.server.finishedOverride === true, finishLost: phone.finishLost }),
   close() {
     crypto.getRandomValues = realRandomValues;
     Object.assign(globalThis, { Date: RealDate });
@@ -538,7 +543,7 @@ export default test<Act, State, { phone: typeof phoneHost }>({
       choice<Act>({ op: "carSeek", to: 800 }, 2),
       choice<Act>({ op: "carSeek", to: 3000 }, 2),
       choice<Act>({ op: "foreground" }, 2),
-      ...(finished ? [] : [choice<Act>({ op: "finish" }, 2)]),
+      choice<Act>({ op: "mark", finished: !finished }, 3),
       ...(["none", "local", "all"] as const).filter((next) => next !== full).flatMap((next) =>
         [0, 1, 2].map((wait) => choice<Act>({ op: "storage", full: next, turns: wait }))),
       ...[0, 1, 2].flatMap((wait) => reconnect
@@ -554,8 +559,8 @@ export default test<Act, State, { phone: typeof phoneHost }>({
     w.state[choice.car ? "car" : "phone"] = choice;
   },
   check(w) {
-    const { server, online, settled, chainLost, finished, finishDue } = w.snapshots.phone;
-    assert(finished || !finishDue, "finish-kept", "another device's finished mark was cleared by a seek made before it was known");
+    const { server, online, settled, chainLost, finishLost } = w.snapshots.phone;
+    assert(!finishLost, "finish-kept", "another device's finished mark was cleared by a seek made before it was known");
     // The phone and the car can overlap, so either one's last choice may be the later.
     const last = [w.state.phone, w.state.car].filter((choice) => choice !== undefined);
     if (!online || !settled || last.some((choice) => !choice.kept)) return;

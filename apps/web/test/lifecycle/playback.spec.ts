@@ -612,11 +612,43 @@ test('a late rewind to the start keeps a finish another device made meanwhile', 
     && new URL(response.url()).pathname.endsWith('/progress'));
   await context.setOffline(false);
   const answer = await sent;
-  // Servers that do not time the mark keep it too when the seek is not named.
+  // Servers that cannot tell marks apart keep it too when the seek is not named.
   expect(answer.request().postDataJSON()).toMatchObject({ intentionalRegression: true });
   expect(answer.request().postDataJSON()).not.toHaveProperty('intentionalSeek');
   expect(await answer.json()).toMatchObject({ accepted: true, finishedOverride: true });
   expect((await server.progress(book.id))!.bookPositionSeconds).toBeCloseTo(rewound, 0);
+});
+
+test('a restart made offline keeps a finish that was taken off and put back meanwhile', async ({ page, context, server }) => {
+  const book = await setup(page, server);
+  await play(page);
+  await expectBufferedSeek(page, 40);
+  await seekAndPause(page);
+  await expect.poll(async () => (await server.progress(book.id))?.bookPositionSeconds ?? 0).toBeGreaterThan(30);
+  const mark = (finished: boolean) => server.json<NonNullable<Book['progress']>>(`/api/books/${book.id}/completion`, 'PUT', { finished });
+  const seen = await mark(true);
+  // The player learns of the finish from its next save, then loses the server.
+  const learned = page.waitForResponse(async response => response.request().method() === 'PUT'
+    && new URL(response.url()).pathname.endsWith('/progress') && (await response.json()).finishedMarkedAt === seen.finishedMarkedAt);
+  await page.getByRole('button', { name: 'Forward 30 seconds', exact: true }).first().click();
+  await learned;
+  await context.setOffline(true);
+  const refused = page.waitForEvent('requestfailed', request => request.method() === 'PUT');
+  for (let taps = 0; await position(page) > 1; taps += 1) {
+    expect(taps).toBeLessThan(10);
+    await page.getByRole('button', { name: /^(Back|Rewind) \d+ seconds$/ }).first().click();
+  }
+  await refused;
+  await mark(false);
+  const again = await mark(true);
+  expect(again.finishedMarkedAt).not.toBe(seen.finishedMarkedAt);
+  const sent = page.waitForResponse(response => response.request().method() === 'PUT'
+    && new URL(response.url()).pathname.endsWith('/progress'));
+  await context.setOffline(false);
+  const answer = await sent;
+  expect(answer.request().postDataJSON()).toMatchObject({ intentionalSeek: true, seenFinishedMark: seen.finishedMarkedAt });
+  expect(await answer.json()).toMatchObject({ accepted: true, finishedOverride: true, finishedMarkedAt: again.finishedMarkedAt });
+  expect((await server.progress(book.id))!.bookPositionSeconds).toBeLessThan(2);
 });
 
 test('a place still waiting for the server is never sent under the next account', async ({ page, server }) => {

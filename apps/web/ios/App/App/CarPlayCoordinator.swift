@@ -29,6 +29,7 @@ final class CarPlayCoordinator: AudiobookPlayerMonitor {
     private var queueStopsBefore: (bookId: String, track: CarLibraryTrack)?
     private var deliberateRegression = false
     private var deliberateRegressionSince: Double?
+    private var seenFinishedMark: Double?
     private static let sessionWriteIntervalSeconds = 15.0
 
     private var lastWidgetBook: ResumeWidgetBook?
@@ -336,13 +337,15 @@ final class CarPlayCoordinator: AudiobookPlayerMonitor {
         }
     }
 
-    private func flagDeliberateRegression() {
+    private func flagDeliberateRegression(seenFinishedMark mark: Double?) {
         deliberateRegression = true
+        seenFinishedMark = mark
         deliberateRegressionSince = nil
     }
 
     private func clearDeliberateRegression() {
         deliberateRegression = false
+        seenFinishedMark = nil
         deliberateRegressionSince = nil
     }
 
@@ -364,7 +367,8 @@ final class CarPlayCoordinator: AudiobookPlayerMonitor {
             updatedAt: checkpoint.updatedAt,
             finished: finished,
             intentionalRegression: deliberateRegression,
-            baseUpdatedAt: snapshot.book(withId: bookId)?.serverRevision
+            baseUpdatedAt: snapshot.book(withId: bookId)?.serverRevision,
+            seenFinishedMark: seenFinishedMark
         ))
         if deliberateRegression && deliberateRegressionSince == nil {
             deliberateRegressionSince = recordedAt
@@ -427,9 +431,10 @@ final class CarPlayCoordinator: AudiobookPlayerMonitor {
     }
 
     func audiobookPlayerDidSeekDeliberately(_ player: AudiobookPlayer) {
+        let snapshot = store.snapshot()
         guard let bookId = carOwnedBookId,
-              player.status.scopeKey == store.snapshot().recoveryScopeKey(forBookId: bookId) else { return }
-        flagDeliberateRegression()
+              player.status.scopeKey == snapshot.recoveryScopeKey(forBookId: bookId) else { return }
+        flagDeliberateRegression(seenFinishedMark: snapshot.book(withId: bookId)?.finishedMark)
         recordSession(force: true)
     }
 }

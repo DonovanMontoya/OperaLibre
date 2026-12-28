@@ -56,7 +56,7 @@ test("periodic playback checkpoints save locally immediately while throttling ne
       currentTrack: book.tracks[0],
       currentUser: { id: "reader" },
       intentionalSeekGenerationRef: ref(new Map()),
-      intentionalSeekTargetRef: ref(new Map()), finishedSeekBooksRef: ref(new Set()),
+      intentionalSeekTargetRef: ref(new Map()), seenFinishedMarkRef: ref(new Map()),
       journaledSeekGenerationRef: ref(new Map()),
       nativeAudio: false,
       nativePlaybackPlayingRef: ref(false),

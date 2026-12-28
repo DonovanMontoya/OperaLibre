@@ -35,7 +35,10 @@ export function createProgressRetry(
   const notFound = new Map<string, number>();
   const held = new Set<string>();
   let inFlight: { save: WaitingProgressSave; done: Promise<void> } | null = null;
-  let resend: ((save: WaitingProgressSave) => Promise<void>) | null = null;
+  let resend: ((save: WaitingProgressSave, ordered: boolean) => Promise<void>) | null = null;
+  let serverOrders: () => Promise<boolean> = async () => false;
+  // When the server's Retry-After has passed.
+  let notBefore = 0;
   let timer: number | null = null;
   let failures = 0;
   let running = false;
@@ -46,16 +49,24 @@ export function createProgressRetry(
   };
   const arm = () => {
     if (!resend || running || timer !== null || ![...waiting.keys()].some(bookId => !held.has(bookId))) return;
-    timer = windowRef.setTimeout(() => void attempt(), libraryReconnectDelayMs(failures) * (0.5 + random() / 2));
+    timer = windowRef.setTimeout(() => void attempt(),
+      Math.max(libraryReconnectDelayMs(failures) * (0.5 + random() / 2), notBefore - Date.now()));
+  };
+  const failed = (error: unknown) => {
+    failures += 1;
+    const seconds = error instanceof ApiError ? error.retryAfterSeconds ?? 0 : 0;
+    notBefore = Math.max(notBefore, Date.now() + seconds * 1_000);
   };
   async function attempt() {
     disarm();
     if (!resend || running) return;
     running = true;
     try {
+      // Asked each time: the server that comes back may be an older one.
+      const ordered = await serverOrders();
       for (const [bookId, save] of [...waiting]) {
         if (!resend || held.has(bookId) || waiting.get(bookId) !== save) continue;
-        const done = resend(save);
+        const done = resend(save, ordered);
         inFlight = { save, done };
         await done;
         inFlight = null;
@@ -63,15 +74,19 @@ export function createProgressRetry(
         // It failed again, so the other books would only wait out a timeout.
         if (left && left !== save) break;
       }
+    } catch (error) {
+      failed(error);
     } finally {
       inFlight = null;
       running = false;
       arm();
     }
   }
+  // Within a second, not at once: every open tab hears the same event.
   const wake = () => {
     failures = 0;
-    if (waiting.size > 0) void attempt();
+    disarm();
+    arm();
   };
   const visibilityChanged = () => { if (documentRef.visibilityState === "visible") wake(); };
 
@@ -86,7 +101,7 @@ export function createProgressRetry(
       if (isFinalAnswer(status) || misses > NOT_FOUND_LIMIT) return;
       // Last in line, so a book the server keeps failing on cannot block the rest.
       waiting.set(entry.bookId, { entry, scope });
-      failures += 1;
+      failed(error);
       arm();
     },
     /** The server answered a save, so whatever still waits can go out soon. */
@@ -121,8 +136,9 @@ export function createProgressRetry(
       };
     },
     /** Runs while the player is mounted; a sign-out forgets everything still waiting. */
-    start(send: (save: WaitingProgressSave) => Promise<void>) {
+    start(send: (save: WaitingProgressSave, ordered: boolean) => Promise<void>, ordersProgress: () => Promise<boolean>) {
       resend = send;
+      serverOrders = ordersProgress;
       windowRef.addEventListener("online", wake);
       documentRef.addEventListener("visibilitychange", visibilityChanged);
       return () => {
@@ -132,6 +148,7 @@ export function createProgressRetry(
         notFound.clear();
         held.clear();
         failures = 0;
+        notBefore = 0;
         windowRef.removeEventListener("online", wake);
         documentRef.removeEventListener("visibilitychange", visibilityChanged);
       };

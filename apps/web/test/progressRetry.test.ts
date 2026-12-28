@@ -31,15 +31,17 @@ function fixture(random = 1) {
     addEventListener: documentEvents.addEventListener.bind(documentEvents),
     removeEventListener: documentEvents.removeEventListener.bind(documentEvents)
   }, () => random);
-  const start = () => retry.start(async (waiting: WaitingProgressSave) => {
-    if (!retry.release(waiting)) return;
+  // How the server answers when asked whether it can order a late save.
+  const server = { orders: async () => true };
+  const start = () => retry.start(async (waiting: WaitingProgressSave, ordered: boolean) => {
+    if (!retry.release(waiting) || !ordered) return;
     const { bookId } = waiting.entry;
     sent.push(bookId);
     if (failure[bookId]) retry.keep(waiting.entry, waiting.scope, failure[bookId]);
     else retry.answered(bookId);
-  });
+  }, () => server.orders());
   const settle = () => new Promise(resolve => setImmediate(resolve));
-  return { retry, sent, failure, start, settle,
+  return { retry, sent, failure, server, start, settle,
     delay: () => timer?.delay ?? null,
     async tick() { const due = timer; assert.ok(due, "a retry is waiting"); timer = null; due.run(); await settle(); },
     async online() { windowEvents.dispatchEvent(new Event("online")); await settle(); },
@@ -112,7 +114,7 @@ test("a book that was removed is given up on", async () => {
   assert.equal(f.sent.length, 40);
 });
 
-test("the network returning or the app coming back asks at once", async () => {
+test("the network returning or the app coming back asks within a second", async () => {
   const f = fixture();
   f.start();
   f.failure.book = unreachable;
@@ -123,10 +125,12 @@ test("the network returning or the app coming back asks at once", async () => {
   assert.equal(f.sent.length, 6, "hiding the app has its own save");
   assert.equal(f.delay(), 30_000, "a hidden tab keeps trying");
   await f.visibility("visible");
-  assert.equal(f.sent.length, 7);
   assert.equal(f.delay(), 1000);
+  await f.tick();
+  assert.equal(f.sent.length, 7);
   f.failure.book = null;
   await f.online();
+  await f.tick();
   assert.equal(f.sent.length, 8);
   assert.equal(f.delay(), null);
   await f.online();
@@ -147,6 +151,53 @@ test("a dead server costs one request per try however many books wait, and one b
   await f.tick();
   assert.deepEqual(f.sent, ["a", "b", "c", "a"]);
   assert.notEqual(f.delay(), null);
+});
+
+test("tabs that hear the network return do not all ask at the same moment", async () => {
+  const delays = await Promise.all([0, 0.5, 1].map(async random => {
+    const f = fixture(random);
+    f.start();
+    for (const event of [1, 2, 3]) f.retry.keep(save("book"), `scope ${event}`, unreachable);
+    await f.online();
+    return f.delay();
+  }));
+  assert.deepEqual(delays, [500, 750, 1000]);
+});
+
+test("a server that cannot order a late save is asked once and sent nothing", async () => {
+  const f = fixture();
+  f.start();
+  f.server.orders = async () => false;
+  f.retry.keep(save("a"), "scope", unreachable);
+  f.retry.keep(save("b"), "scope", unreachable);
+  await f.tick();
+  assert.deepEqual(f.sent, []);
+  assert.equal(f.delay(), null);
+});
+
+test("a server that does not answer the question yet is asked again", async () => {
+  const f = fixture();
+  f.start();
+  f.server.orders = async () => { throw unreachable; };
+  f.retry.keep(save("book"), "scope", unreachable);
+  await f.tick();
+  assert.deepEqual(f.sent, []);
+  assert.equal(f.delay(), 2000);
+  f.server.orders = async () => true;
+  await f.tick();
+  assert.deepEqual(f.sent, ["book"]);
+});
+
+test("a retry waits as long as the server asked, even if the app comes back sooner", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_790_769_600_000 });
+  const f = fixture();
+  f.start();
+  f.failure.book = new ApiError("", 503, 60);
+  f.retry.keep(save("book"), "scope", f.failure.book);
+  assert.equal(f.delay(), 60_000);
+  t.mock.timers.tick(20_000);
+  await f.visibility("visible");
+  assert.equal(f.delay(), 40_000);
 });
 
 test("signing out forgets every waiting save, and a reply that fails later adds none", async () => {

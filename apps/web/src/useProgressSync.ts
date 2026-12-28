@@ -4,6 +4,7 @@ import { trackOffsetSeconds } from "./formatting";
 import {
   adoptableServerProgress,
   freshestProgress,
+  identifyProgressRecording,
   fromOtherProgressWriter,
   pendingProgress,
   rebasePendingProgress,
@@ -35,6 +36,17 @@ function acknowledgedAt(progress: Progress | null, bookId: string, trackId: stri
     && progress.trackId === trackId && progress.positionSeconds === positionSeconds;
 }
 
+/** The IndexedDB copy, or null if the read stalls: every waiting save would wait behind it. */
+async function cachedProgressInTime(userId: string, bookId: string): Promise<Progress | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), 2_000); });
+  try {
+    return await Promise.race([getCachedProgress(userId, bookId).catch(() => null), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function useProgressSync({
   playbackBaselineRef,
   playbackSettingsRef,
@@ -49,7 +61,7 @@ export function useProgressSync({
   foregroundAdoptInFlightRef,
   intentionalSeekGenerationRef,
   intentionalSeekTargetRef,
-  finishedSeekBooksRef,
+  seenFinishedMarkRef,
   native,
   nativeAudio,
   nativeForegroundSyncGateRef,
@@ -100,7 +112,7 @@ export function useProgressSync({
   foregroundAdoptInFlightRef: RefObject<boolean>;
   intentionalSeekGenerationRef: RefObject<Map<string, number>>;
   intentionalSeekTargetRef: RefObject<Map<string, number>>;
-  finishedSeekBooksRef: RefObject<Set<string>>;
+  seenFinishedMarkRef: RefObject<Map<string, number>>;
   native: boolean;
   nativeAudio: boolean;
   nativeForegroundSyncGateRef: RefObject<NativeForegroundSyncGate>;
@@ -282,10 +294,11 @@ export function useProgressSync({
         ? currentTrack.durationSeconds
         : Number.isFinite(audioRef.current.duration) ? audioRef.current.duration : currentTrack.durationSeconds,
       updatedAt: new Date().toISOString(),
-      finishedOverride: playbackBook.progress?.finishedOverride ?? null
+      finishedOverride: playbackBook.progress?.finishedOverride ?? null,
+      finishedMarkedAt: playbackBook.progress?.finishedMarkedAt
     }, previous, foreignJournal && !previous && !newIntentionalSeek ? ""
       : serverRevisionFromSummary(playbackBook.progress), newIntentionalSeek,
-      intentionalSeekTargetRef.current.get(playbackBook.id), finishedSeekBooksRef.current.has(playbackBook.id));
+      intentionalSeekTargetRef.current.get(playbackBook.id), seenFinishedMarkRef.current.get(playbackBook.id));
     playbackBaselineRef.current = localProgress;
     if (!reconciling) progressMutationVersion.current += 1;
     if (newIntentionalSeek) {
@@ -379,7 +392,7 @@ export function useProgressSync({
               isPaused: entry.isPaused,
               intentionalRegression: entry.intentionalRegression && intentionalSeek,
               intentionalSeek,
-              restartsFinished: progressSeekOptions(persistedSeekPending ? seekIntent : null, entry.progress).restartsFinished,
+              seenFinishedMark: progressSeekOptions(persistedSeekPending ? seekIntent : null, entry.progress).seenFinishedMark,
               signal: abortController.signal,
               keepalive: entry.keepalive === true,
               speed: entry.speed
@@ -438,9 +451,15 @@ export function useProgressSync({
     return JSON.stringify([getServerStorageKey(), currentUser.id]);
   }
 
-  /** Keep a save that restoring or the shelf's replay sent and got no answer to. */
-  function retryProgress(progress: Progress, scope: string, error: unknown,
+  /**
+   * Keep a save that restoring or the shelf's replay sent and got no answer
+   * to. A journal from before revisions were kept is ordered by the one it was
+   * just compared with, since its clock alone cannot tell a later save apart.
+   */
+  function retryProgress(unanswered: Progress, scope: string, error: unknown, serverRevision: string | undefined,
     seek?: ReturnType<typeof progressSeekOptions> | null, seekIntentId?: string) {
+    const progress: Progress = unanswered.syncStatus ? unanswered : { ...identifyProgressRecording(unanswered),
+      syncStatus: "pending", baseUpdatedAt: serverRevision ?? "", acknowledgedUpdatedAt: serverRevision };
     progressRetry?.keep({ bookId: progress.bookId, progress, isPaused: true, intentionalSeekGeneration: 0,
       seekIntentId: seek?.intentionalSeek ? seekIntentId : undefined,
       intentionalRegression: seek?.intentionalRegression ?? false }, scope, error);
@@ -450,9 +469,10 @@ export function useProgressSync({
    * Send a save the server never answered again, unchanged: its recording and
    * the server revision it followed are what let the server refuse it once
    * another device has moved on. The local copies may have changed since, so
-   * the newest one goes, and none if the server already answered it.
+   * the newest one goes, and none if the server already answered it. A server
+   * that cannot refuse it gets it with the listener's next save instead.
    */
-  async function resendProgress(save: WaitingProgressSave) {
+  async function resendProgress(save: WaitingProgressSave, ordered: boolean) {
     const { entry, scope } = save;
     const { bookId } = entry;
     if (scope !== progressScope()) {
@@ -460,16 +480,14 @@ export function useProgressSync({
       return;
     }
     await progressSaveDrainPromiseRef.current;
-    const cached = await getCachedProgress(currentUser.id, bookId).catch(() => null);
+    const cached = await cachedProgressInTime(currentUser.id, bookId);
     // A restore sends this book itself, and a queued save is newer.
     if (scope !== progressScope() || progressSaveDrainPromiseRef.current || queuedProgressSaves.current.has(bookId)
       || resumeReconciliationBookIdRef.current === bookId || !progressRetry?.release(save)) return;
     const newest = freshestProgress(previousCheckpoint(bookId), cached, entry.progress);
-    if (newest?.syncStatus !== "pending") {
+    if (!ordered || newest?.syncStatus !== "pending") {
       // A later save may have been refused while this retry blocked adoption.
-      if (overruledSaveRef.current.has(bookId)) {
-        await foregroundProgressActionsRef.current.adoptNewerServerProgress();
-      }
+      if (overruledSaveRef.current.has(bookId)) void foregroundProgressActionsRef.current.adoptNewerServerProgress();
       return;
     }
     if (newest.recording?.editId === entry.progress.recording?.editId) {

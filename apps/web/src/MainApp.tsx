@@ -44,6 +44,7 @@ import {
   getStoredMediaToken,
   isLocalMode,
   mediaUrl,
+  serverOrdersProgress,
   setBookAutoVolume,
   setBookVolume
 } from "./api";
@@ -328,9 +329,9 @@ export function MainApp({
   // whether a seek needs the server's reset guard lifted — a forward tap must
   // not hand that authority to whatever stale clock gets persisted next.
   const intentionalSeekTargetRef = useRef<Map<string, number>>(new Map());
-  // Books that were marked finished when their latest deliberate seek was
-  // made. The shelf can learn of a finish later, from another device.
-  const finishedSeekBooksRef = useRef<Set<string>>(new Set());
+  // The finished mark each book had when its latest deliberate seek was made.
+  // The shelf can learn of a finish later, from another device.
+  const seenFinishedMarkRef = useRef<Map<string, number>>(new Map());
   const acknowledgedServerPositionRef = useRef<Map<string, number>>(new Map());
   // Set by startPlayback for an automatic Shelf-Resume start, consumed by the
   // element's `play` event. That event cannot tell an automatic start from a
@@ -747,7 +748,7 @@ export function MainApp({
     foregroundAdoptInFlightRef,
     intentionalSeekGenerationRef,
     intentionalSeekTargetRef,
-    finishedSeekBooksRef,
+    seenFinishedMarkRef,
     native,
     nativeAudio,
     nativeForegroundSyncGateRef,
@@ -1169,7 +1170,7 @@ export function MainApp({
     storeCanonicalServerProgress,
     intentionalSeekGenerationRef,
     intentionalSeekTargetRef,
-    finishedSeekBooksRef,
+    seenFinishedMarkRef,
     isOffline,
     localMode,
     native,
@@ -1844,7 +1845,9 @@ export function MainApp({
     };
   }, [foregroundProgressActionsRef]);
   useEffect(
-    () => progressRetry.start((save) => foregroundProgressActionsRef.current.resendProgress(save)),
+    () => progressRetry.start(
+      (save, ordered) => foregroundProgressActionsRef.current.resendProgress(save, ordered), serverOrdersProgress
+    ),
     [foregroundProgressActionsRef, progressRetry]
   );
 

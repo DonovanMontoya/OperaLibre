@@ -316,13 +316,14 @@ export function useCarPlay({
         bookPositionSeconds: Math.max(0, session.bookPositionSeconds),
         durationSeconds: session.durationSeconds ?? book.durationSeconds ?? null,
         updatedAt: new Date(session.updatedAt).toISOString(),
-        finishedOverride: book.progress?.finishedOverride ?? null
-      }, local, nativeBase, newIntentionalSeek, session.bookPositionSeconds, book.progress?.finishedOverride === true);
+        finishedOverride: book.progress?.finishedOverride ?? null,
+        finishedMarkedAt: book.progress?.finishedMarkedAt
+      }, local, nativeBase, newIntentionalSeek, session.bookPositionSeconds, session.seenFinishedMark);
       if (!continuedSeek && nativeBase !== undefined) progress.baseUpdatedAt = nativeBase;
       const seekIntent = newIntentionalSeek && remote
         ? recordProgressSeekIntent(progressSeekStorage(), getServerStorageKey(), currentUser.id, book.id,
           progress.unansweredSeek?.targetBookPosition ?? undefined, progressTimestamp(progress.updatedAt),
-          progress.unansweredSeek?.restartsFinished)
+          progress.unansweredSeek?.seenFinishedMark)
         : undefined;
       progressMutationVersion.current += 1;
       const journaled = writeCheckpoint(progress);

@@ -1,4 +1,5 @@
 import { buildChapterSegments } from "./chapters.ts";
+import { finishedMark } from "./reliability.ts";
 import type { Book, Track } from "./types.ts";
 
 export class CarLibraryAccess {
@@ -42,6 +43,8 @@ type CarLibraryBook = {
   tracks: CarLibraryTrack[];
   chapters: CarLibraryChapter[];
   serverRevision?: string;
+  /** The finished mark the phone knows of, for a seek in the car to name. */
+  finishedMark?: number;
 };
 
 export type CarLibrarySnapshot = {
@@ -62,6 +65,8 @@ export type CarPlaybackSession = {
   intentionalRegression: boolean;
   /** The server revision native recorded the session against. */
   baseUpdatedAt?: string;
+  /** The book's finished mark when the driver last sought. Absent for none. */
+  seenFinishedMark?: number;
 };
 
 export function parseCarSessions(raw: unknown): CarPlaybackSession[] {
@@ -150,6 +155,7 @@ async function carBook(
   const serverRevision = book.source === "device" ? undefined
     : !summary ? ""
     : "serverUpdatedAt" in summary ? summary.serverUpdatedAt ?? undefined : summary.updatedAt;
+  const mark = finishedMark(book.progress);
   const artworkUrl = await options.coverUrl(book).catch(() => null);
   const nowPlayingArtworkUrl = await options.nowPlayingCoverUrl?.(book).catch(() => null) ?? null;
   return {
@@ -167,7 +173,8 @@ async function carBook(
       : {}),
     tracks,
     chapters,
-    ...(serverRevision !== undefined ? { serverRevision } : {})
+    ...(serverRevision !== undefined ? { serverRevision } : {}),
+    ...(mark ? { finishedMark: mark } : {})
   };
 }
 
