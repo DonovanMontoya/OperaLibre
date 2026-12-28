@@ -242,19 +242,22 @@ fn duplicates_cover(
     )
 }
 
+#[cfg(test)]
+pub(crate) fn analyze_document(path: &FsPath, memory_bytes: u64) -> Option<DocumentAnalysis> {
+    let root = ScanRoot::new(path.parent()?).ok()?;
+    analyze_open_document(path, root.open(path).ok(), memory_bytes)
+}
+
+type OpenDocument = (std::fs::File, std::fs::Metadata);
+
 /// Reads a document to find out how much text and how many pictures it
 /// holds. Pictures are never opened; their kind is fixed by extension.
 ///
 /// `None` means the document needs more than `memory_bytes` to read, and is
 /// worth another attempt with a larger allowance.
-#[cfg(test)]
-pub(crate) fn analyze_document(path: &FsPath, memory_bytes: u64) -> Option<DocumentAnalysis> {
-    let root = ScanRoot::new(path.parent()?).ok()?;
-    analyze_document_in(&root, path, memory_bytes)
-}
-fn analyze_document_in(
-    root: &ScanRoot,
+fn analyze_open_document(
     path: &FsPath,
+    opened: Option<OpenDocument>,
     memory_bytes: u64,
 ) -> Option<DocumentAnalysis> {
     let extension = path
@@ -266,9 +269,8 @@ fn analyze_document_in(
         unreadable: true,
         ..Default::default()
     };
-    let (file, metadata) = match root.open(path) {
-        Ok(opened) => opened,
-        Err(_) => return Some(unreadable),
+    let Some((file, metadata)) = opened else {
+        return Some(unreadable);
     };
     let len = metadata.len();
     if len > MAX_ANALYZED_DOCUMENT_BYTES {
@@ -463,7 +465,7 @@ pub(crate) fn analyze_all_in(
         paths,
         cache,
         shared_document_bytes,
-        |path, budget| analyze_document_in(root, path, budget),
+        analyze_open_document,
         |path| root.open(path).ok(),
     )
 }
@@ -475,7 +477,7 @@ fn analyze_all_with(
     paths: &[PathBuf],
     cache: &AnalysisCache,
     shared_document_bytes: u64,
-    analyze: impl Fn(&FsPath, u64) -> Option<DocumentAnalysis> + Sync,
+    analyze: impl Fn(&FsPath, Option<OpenDocument>, u64) -> Option<DocumentAnalysis> + Sync,
 ) -> AnalysisCache {
     analyze_all_with_metadata(paths, cache, shared_document_bytes, analyze, |path| {
         let file = std::fs::File::open(path).ok()?;
@@ -487,8 +489,8 @@ fn analyze_all_with_metadata(
     paths: &[PathBuf],
     cache: &AnalysisCache,
     shared_document_bytes: u64,
-    analyze: impl Fn(&FsPath, u64) -> Option<DocumentAnalysis> + Sync,
-    open: impl Fn(&FsPath) -> Option<(std::fs::File, std::fs::Metadata)> + Sync,
+    analyze: impl Fn(&FsPath, Option<OpenDocument>, u64) -> Option<DocumentAnalysis> + Sync,
+    open: impl Fn(&FsPath) -> Option<OpenDocument> + Sync,
 ) -> AnalysisCache {
     let candidates: Vec<&PathBuf> = paths
         .iter()
@@ -499,7 +501,6 @@ fn analyze_all_with_metadata(
         let (file, metadata) = open(path)?;
         let len = metadata.len();
         let version = FileVersion::from_file(&file, &metadata);
-        drop(file);
         let analysis = if is_image(path) {
             Some(DocumentAnalysis::default())
         } else if let Some(cached) = cache.get(path)
@@ -509,7 +510,9 @@ fn analyze_all_with_metadata(
             read_at = cached.read_at;
             Some(cached.analysis.clone())
         } else {
-            analyze(path, shared_document_bytes)
+            // Read the file we versioned. Refresh its length in case it grew in place.
+            let opened = file.metadata().ok().map(|metadata| (file, metadata));
+            analyze(path, opened, shared_document_bytes)
         };
         Some((path, len, version, read_at, analysis))
     })
@@ -517,7 +520,7 @@ fn analyze_all_with_metadata(
     .flatten()
     .map(|(path, len, version, read_at, analysis)| {
         let analysis = analysis
-            .or_else(|| analyze(path, MAX_ANALYZED_DOCUMENT_BYTES))
+            .or_else(|| analyze(path, open(path), MAX_ANALYZED_DOCUMENT_BYTES))
             .unwrap_or(DocumentAnalysis {
                 unreadable: true,
                 ..Default::default()
@@ -1015,9 +1018,9 @@ mod tests {
             .collect::<Vec<_>>();
         let held = AtomicU64::new(0);
         let peak = AtomicU64::new(0);
-        let analyses = analyze_all_with(&paths, &AnalysisCache::new(), SHARED, |path, allowed| {
-            let len = std::fs::metadata(path).unwrap().len();
-            if len > allowed {
+        let analyses = analyze_all_with(&paths, &AnalysisCache::new(), SHARED, |_, file, max| {
+            let len = file.unwrap().1.len();
+            if len > max {
                 return None;
             }
             peak.fetch_max(
@@ -1079,7 +1082,7 @@ mod tests {
             std::slice::from_ref(&epub),
             &AnalysisCache::new(),
             shared,
-            analyze_document,
+            analyze_open_document,
         );
         assert!(!analyses[&epub].analysis.unreadable);
         assert!(analyses[&epub].analysis.text_characters >= 4096 * 7 - 1);
@@ -1089,6 +1092,34 @@ mod tests {
 #[cfg(all(test, unix))]
 mod scan_boundary_tests {
     use super::*;
+
+    #[test]
+    fn analysis_reads_the_file_it_versioned() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("book.txt");
+        let replacement = root.path().join("replacement");
+        std::fs::write(&path, "inside text").unwrap();
+        std::fs::write(&replacement, "a different document").unwrap();
+        let scan = ScanRoot::new(root.path()).unwrap();
+        let paths = std::slice::from_ref(&path);
+        let first = analyze_all_with_metadata(
+            paths,
+            &AnalysisCache::new(),
+            MAX_ANALYZED_DOCUMENT_BYTES,
+            analyze_open_document,
+            |path| {
+                let opened = scan.open(path).unwrap();
+                std::fs::rename(&replacement, path).unwrap();
+                Some(opened)
+            },
+        );
+        assert_eq!(first[&path].len, 11);
+        assert_eq!(first[&path].analysis.text_characters, 11);
+        let next = analyze_all_in(&scan, paths, &first);
+        assert_eq!(next[&path].len, 20);
+        assert_eq!(next[&path].analysis.text_characters, 20);
+    }
+
     #[test]
     fn replaced_document_is_not_analyzed_even_when_enumerated_or_cached() {
         let root = tempfile::tempdir().unwrap();
@@ -1103,7 +1134,7 @@ mod scan_boundary_tests {
         std::fs::remove_file(&path).unwrap();
         std::os::unix::fs::symlink(&secret, &path).unwrap();
         assert!(
-            analyze_document_in(&scan, &path, MAX_ANALYZED_DOCUMENT_BYTES)
+            analyze_open_document(&path, scan.open(&path).ok(), MAX_ANALYZED_DOCUMENT_BYTES)
                 .unwrap()
                 .unreadable
         );
