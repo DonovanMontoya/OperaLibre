@@ -9,9 +9,12 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 final class DownloadAttemptPolicy {
+    private static final Pattern CONTENT_RANGE = Pattern.compile("bytes ([0-9]+)-([0-9]+)/([0-9]+)", Pattern.CASE_INSENSITIVE);
+
     private DownloadAttemptPolicy() {}
 
     static boolean sameAttempt(String stored, String worker) {
@@ -24,6 +27,19 @@ final class DownloadAttemptPolicy {
 
     static boolean usableFile(File file, long expectedBytes) {
         return file.isFile() && file.length() > 0 && (expectedBytes < 0 || file.length() == expectedBytes);
+    }
+
+    enum FileAction { PREPARE_AND_DOWNLOAD, DOWNLOAD, REUSE }
+
+    static FileAction prepareDestination(File destination, long expectedBytes, boolean prepared) {
+        // The native library treats an existing track path as downloaded, even when empty.
+        if (destination.isFile() && destination.length() == 0 && !destination.delete()) {
+            throw new IllegalStateException("Could not remove an empty download.");
+        }
+        if (prepared) return usableFile(destination, expectedBytes) ? FileAction.REUSE : FileAction.DOWNLOAD;
+        // A prepared destination found after a restart is evidence of a completed rename
+        // only if it was absent before this attempt. Keep any older file until replacement.
+        return destination.exists() ? FileAction.DOWNLOAD : FileAction.PREPARE_AND_DOWNLOAD;
     }
 
     /** The server's ETag for the bytes already in a partial file. A partial
@@ -70,10 +86,19 @@ final class DownloadAttemptPolicy {
         }
     }
 
-    /** A 206 continues the partial only when it starts where the partial ends. */
-    static boolean contentRangeStartsAt(@Nullable String header, long expectedStart) {
-        if (header == null) return false;
-        String trimmed = header.trim().toLowerCase(Locale.ROOT);
-        return trimmed.startsWith("bytes " + expectedStart + "-");
+    /** Return the complete file size for the requested suffix, or -1 to fetch the whole file. */
+    static long resumedFileSize(@Nullable String header, long expectedStart, long contentLength) {
+        if (header == null) return -1;
+        Matcher range = CONTENT_RANGE.matcher(header.trim());
+        if (!range.matches()) return -1;
+        try {
+            long start = Long.parseLong(range.group(1));
+            long end = Long.parseLong(range.group(2));
+            long total = Long.parseLong(range.group(3));
+            if (start != expectedStart || start >= total || end != total - 1) return -1;
+            return contentLength < 0 || contentLength == total - start ? total : -1;
+        } catch (NumberFormatException overflow) {
+            return -1;
+        }
     }
 }

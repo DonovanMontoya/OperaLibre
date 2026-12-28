@@ -701,6 +701,184 @@ async fn existing_sync_maps_are_graded_in_the_background_for_administrators() {
     );
 }
 
+/// One book serving a generated map, with no report saved yet.
+struct UngradedMap {
+    server: TestServer,
+    book_id: String,
+    map_path: PathBuf,
+    report_path: PathBuf,
+}
+
+impl UngradedMap {
+    async fn start() -> Self {
+        let server = TestServer::start(1).await;
+        let owner = server.setup_owner().await;
+        let (book_id, _) = server.first_book_and_track(&owner).await;
+        let sync_dir = server.state.sync_dir.clone();
+        std::fs::create_dir_all(&sync_dir).unwrap();
+        let fixture = Self {
+            map_path: sync_dir.join(format!("{book_id}{SYNC_SIDECAR_SUFFIX}")),
+            report_path: sync_dir.join(format!("{book_id}.report.json")),
+            server,
+            book_id,
+        };
+        fixture.write_map("100");
+        fixture.publish_scan(&fixture.map_path).await;
+        fixture
+    }
+
+    fn write_map(&self, generated_at: &str) {
+        let map = serde_json::json!({
+            "version": 2, "generator": "echogarden", "generatedAt": generated_at,
+            "mappingRevision": alignment::MAPPING_REVISION, "fragments": [],
+        });
+        std::fs::write(&self.map_path, map.to_string()).unwrap();
+    }
+
+    /// What a scan leaves behind when it saw a map without a current report.
+    async fn publish_scan(&self, map_path: &FsPath) {
+        let mut library = self.server.state.library.write().await;
+        library.books[0].sync_file = Some(SyncFile {
+            readalong_export_url: "/export".into(),
+            outdated: false,
+            file_name: "map.sync.json".into(),
+            source: "generated".into(),
+            url: "/sync".into(),
+            quality: None,
+            report_current: false,
+        });
+        library
+            .sync_paths
+            .insert(self.book_id.clone(), map_path.to_path_buf());
+    }
+
+    fn report(&self, graded: sync_report::Graded) -> sync_report::SyncReport {
+        let map = probe_sync_map(&self.map_path, true).unwrap().identity;
+        sync_report::SyncReport::new(map, graded, Vec::new())
+    }
+
+    async fn save(&self, report: &sync_report::SyncReport) -> Option<sync_report::SavedGrade> {
+        sync_report::save_backfill(&self.server.state, &self.book_id, &self.map_path, report)
+            .await
+            .unwrap()
+    }
+
+    async fn show(&self, saved: &sync_report::SavedGrade) -> bool {
+        sync_report::show_saved_grade(&self.server.state, &self.book_id, saved).await
+    }
+
+    async fn publish(&self, report: &sync_report::SyncReport) {
+        sync_report::publish_backfill(&self.server.state, &self.book_id, &self.map_path, report)
+            .await
+            .unwrap();
+    }
+
+    async fn shows_a_grade(&self) -> bool {
+        let library = self.server.state.library.read().await;
+        library.books[0].sync_file.as_ref().unwrap().report_current
+    }
+}
+
+#[tokio::test]
+async fn grading_a_map_leaves_the_library_available() {
+    let fixture = UngradedMap::start().await;
+    let report = fixture.report(sync_report::Graded::Estimate);
+    // A request reading the library neither waits for the report nor delays it.
+    let request = fixture.server.state.library.read().await;
+    let publication = fixture.publish(&report);
+    tokio::pin!(publication);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !fixture.report_path.exists() {
+            tokio::select! {
+                () = &mut publication => panic!("the grade was shown during a request"),
+                () = tokio::time::sleep(Duration::from_millis(1)) => {}
+            }
+        }
+    })
+    .await
+    .expect("the report is written while a request reads the library");
+    drop(request);
+    publication.await;
+    assert!(fixture.shows_a_grade().await);
+}
+
+#[tokio::test]
+async fn a_scan_during_grading_decides_which_map_the_grade_is_shown_for() {
+    for same_map in [true, false] {
+        let fixture = UngradedMap::start().await;
+        let report = fixture.report(sync_report::Graded::Estimate);
+        let mut publication = Box::pin(fixture.publish(&report));
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        // The first poll stops where the map is being read.
+        assert!(std::future::Future::poll(publication.as_mut(), &mut context).is_pending());
+        let served = if same_map {
+            fixture.map_path.clone()
+        } else {
+            fixture.server.library_root.join("other.sync.json")
+        };
+        tokio::time::timeout(Duration::from_secs(10), fixture.publish_scan(&served))
+            .await
+            .expect("a scan publishes while a map is read");
+        publication.await;
+        assert_eq!(fixture.shows_a_grade().await, same_map);
+    }
+}
+
+#[tokio::test]
+async fn a_map_replaced_or_deleted_during_grading_does_not_get_the_old_grade() {
+    let fixture = UngradedMap::start().await;
+    let report = fixture.report(sync_report::Graded::Estimate);
+    let saved = fixture.save(&report).await.unwrap();
+    // The new map keeps the old one's path, so only its contents tell them apart.
+    fixture.write_map("200");
+    fixture.publish_scan(&fixture.map_path).await;
+    assert!(!fixture.show(&saved).await);
+    assert!(fixture.save(&report).await.is_none());
+    fixture.publish(&report).await;
+    assert!(!fixture.shows_a_grade().await);
+    // The next pass grades the new map and replaces the leftover report.
+    fixture
+        .publish(&fixture.report(sync_report::Graded::Estimate))
+        .await;
+    assert!(fixture.shows_a_grade().await);
+
+    let fixture = UngradedMap::start().await;
+    let report = fixture.report(sync_report::Graded::Estimate);
+    std::fs::remove_file(&fixture.map_path).unwrap();
+    fixture.publish(&report).await;
+    assert!(!fixture.report_path.exists());
+    assert!(!fixture.shows_a_grade().await);
+}
+
+#[tokio::test]
+async fn a_saved_report_is_never_replaced_by_a_backfill() {
+    // Two passes over one map write one report.
+    let fixture = UngradedMap::start().await;
+    let first = fixture.report(sync_report::Graded::Estimate);
+    let second = fixture.report(sync_report::Graded::Run);
+    fixture.save(&first).await.unwrap();
+    let bytes = std::fs::read(&fixture.report_path).unwrap();
+    fixture.publish(&second).await;
+    assert_eq!(std::fs::read(&fixture.report_path).unwrap(), bytes);
+    assert!(fixture.shows_a_grade().await);
+
+    // A sync that finished first keeps its own grades, before and after the
+    // rescan that follows it.
+    let fixture = UngradedMap::start().await;
+    let estimate = fixture.report(sync_report::Graded::Estimate);
+    let run = fixture.report(sync_report::Graded::Run);
+    sync_report::publish_report(&fixture.server.state, &fixture.book_id, &run)
+        .await
+        .unwrap();
+    let bytes = std::fs::read(&fixture.report_path).unwrap();
+    for _ in 0..2 {
+        fixture.publish(&estimate).await;
+        assert_eq!(std::fs::read(&fixture.report_path).unwrap(), bytes);
+        assert!(fixture.shows_a_grade().await);
+        fixture.publish_scan(&fixture.map_path).await;
+    }
+}
+
 #[tokio::test]
 async fn chapter_reruns_need_a_current_generated_map_and_survive_restarts() {
     let mut server = TestServer::start(1).await;

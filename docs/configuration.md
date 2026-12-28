@@ -154,7 +154,9 @@ The server keeps its state — accounts, sessions, listening progress, the readi
 | `activity_file` | `data/activity.json` | Legacy JSON path for daily listening totals, used once to import an older installation. |
 | `metadata_overrides_file` | `data/metadata-overrides.json` | Legacy JSON path for saved metadata edits, used once to import an older installation. |
 
-The four legacy `*_file` keys matter only when upgrading an installation that predates the database: on first start the server copies the JSON files into `backup-pre-sqlite/` inside `data_dir`, imports them into `operalibre.db` in a single transaction, and never reads them again. The originals are left in place as the rollback path. Running the binary with `--export-json` writes the database contents back out in the original JSON layout and exits. For recovery through edited JSON, stop the server and follow [the recovery procedure](users.md#resetting-a-forgotten-admin-password), keeping the original database and its journal files until recovery is verified.
+The four legacy `*_file` keys matter only when upgrading an installation that predates the database. On first start the server copies the JSON files into `backup-pre-sqlite/` inside `data_dir`, imports them into `operalibre.db` in a single transaction, and never reads them again. The originals are left in place as the rollback path.
+
+Running the binary with `--export-json` writes the original JSON layout for older releases and exits. It omits saved clips, book ratings, and listening events. For account recovery, see [Resetting a forgotten admin password](users.md#resetting-a-forgotten-admin-password).
 
 Back up `data_dir` to preserve progress, reading history, and accounts; see [Backups](deployment.md#backups) for a safe copy and the portable export option. The completion records in the database are the only history of a book that has since been deleted from the library.
 
