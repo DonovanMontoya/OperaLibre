@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { canCatchUp, catchUpChapterHref, resolveListeningCfi } from "../src/readerCatchUp.ts";
-import type { EpubBook } from "../src/epub/index.ts";
+import { epubBook } from "./epubFake.ts";
 
 test("catch-up requires a unique chapter match, including repeated chapter numbers in different parts", () => {
   const toc = [{ href: "one.xhtml", label: "Chapter One" }, { href: "two.xhtml#start", label: "Chapter Two" }];
@@ -27,12 +27,14 @@ test("chapter resolution uses the loaded document and respects in-document chapt
   const heading = { id: "chapter-two" };
   const body = { id: "body" };
   const section = {
+    href: "book.xhtml",
+    index: 0,
     // The real library returns a root element, not a Document.
     load: async () => ({ tagName: "html" }),
     document: { body, getElementById: (id: string) => id === heading.id ? heading : null },
     cfiFromElement: (element: { id: string }) => `cfi:${element.id}`
   };
-  const book = { spine: { get: () => section }, load: async () => undefined } as unknown as EpubBook;
+  const book = epubBook({ spine: { get: () => section }, load: async () => undefined });
   assert.equal(await resolveListeningCfi(book, [{ href: "book.xhtml#chapter-two", label: "Chapter 2" }], "Chapter 2"), "cfi:chapter-two");
   assert.equal(await resolveListeningCfi(book, [{ href: "book.xhtml", label: "Chapter 2" }], "Chapter 2"), "cfi:body");
   assert.equal(await resolveListeningCfi(book, [{ href: "book.xhtml#missing", label: "Chapter 2" }], "Chapter 2"), null);
@@ -41,12 +43,14 @@ test("chapter resolution uses the loaded document and respects in-document chapt
 test("whole-chapter resolution uses spine cfiBase without downloading chapter XHTML", async () => {
   let loaded = false;
   const section = {
+    href: "ch02.xhtml",
+    index: 6,
     cfiBase: "/6/14",
     load: async () => { loaded = true; return { tagName: "html" }; },
     document: { body: { id: "body" }, getElementById: () => null },
     cfiFromElement: () => "cfi:body"
   };
-  const book = { spine: { get: () => section }, load: async () => undefined } as unknown as EpubBook;
+  const book = epubBook({ spine: { get: () => section }, load: async () => undefined });
   assert.equal(
     await resolveListeningCfi(book, [{ href: "ch02.xhtml", label: "Chapter 2" }], "Chapter 2"),
     "epubcfi(/6/14!/4/2)"

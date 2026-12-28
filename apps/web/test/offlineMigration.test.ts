@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { mockSourceImports } from "./sourceMocks.mjs";
 import { test } from "node:test";
-import type { Book, Progress } from "../src/types.ts";
+import { testBook } from "./bookFixture.ts";
+import type { Progress } from "../src/types.ts";
 
 // The legacy records these migrations read live in IndexedDB, which Node does
 // not have. This stand-in keeps one "data" store in memory, runs callbacks on
@@ -93,7 +94,7 @@ const quietly = async <T>(run: () => Promise<T>) => {
 test("a failed library migration keeps the legacy snapshot", async () => {
   records.clear();
   failingWrites.clear();
-  const books = [{ id: "book", title: "Book", tracks: [] }] as unknown as Book[];
+  const books = [testBook({ id: "book", title: "Book" })];
   records.set("library:reader", { cachedAt: 1, books });
   failingWrites.add("server-a:library:reader");
 

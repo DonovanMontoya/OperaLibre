@@ -1,7 +1,6 @@
 {
   "entries": [],
   "testUnknownCasts": {
-    "test/bookMetadata.property.test.ts": 1,
     "test/bookProgress.test.ts": 1,
     "test/bookVolume.property.test.ts": 1,
     "test/deviceFold.test.ts": 1,
@@ -9,32 +8,15 @@
     "test/gift-persistent-transport.ts": 1,
     "test/gift-recipient-transport.tsx": 1,
     "test/gift-recovery-peer.ts": 1,
-    "test/giftLibraryIndex.test.ts": 1,
     "test/giftRecoveryPeer.test.ts": 1,
-    "test/libationEnrichment.test.ts": 1,
-    "test/libraryMerge.property.test.ts": 1,
-    "test/lifecycle/book-preview.spec.ts": 2,
-    "test/lifecycle/duo-review.spec.ts": 3,
     "test/modalFocus.test.ts": 2,
-    "test/nativeAudioPreviewReload.test.ts": 2,
-    "test/nativeAudioReattach.test.ts": 2,
-    "test/nativeAudioReloadAdoption.test.ts": 1,
-    "test/nativeAudioReloadNoAdoption.test.ts": 1,
-    "test/offlineMigration.test.ts": 1,
-    "test/offlineSyncMap.test.ts": 1,
+    "test/nativeAudioHarness.ts": 1,
     "test/playbackGain.property.test.ts": 1,
     "test/playbackGain.test.ts": 1,
-    "test/profileCache.test.ts": 1,
-    "test/progressReconciliation.test.ts": 1,
-    "test/readerCatchUp.test.ts": 2,
     "test/readerIllustrationGaps.test.ts": 1,
     "test/readerPageTurn.test.ts": 1,
-    "test/schedulerHost.test.ts": 2,
-    "test/shelfFilters.property.test.ts": 1,
-    "test/shelfFilters.test.ts": 1,
-    "test/shelfTransition.test.ts": 2,
-    "test/staleBuild.test.ts": 2,
+    "test/shelfTransition.test.ts": 1,
     "test/stylesheetSplit.test.ts": 1,
-    "test/sync-monitor.tsx": 2
+    "test/sync-monitor.tsx": 1
   }
 }

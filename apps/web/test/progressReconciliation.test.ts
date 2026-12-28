@@ -1826,7 +1826,7 @@ test("web pause keeps its listening position after an untouched phone restores t
     durationSeconds: 7200, updatedAt: Date.parse("2026-09-30T12:05:00Z")
   });
   await phone.restore();
-  window.localStorage = web.storage as unknown as Storage;
+  Object.assign(window, { localStorage: web.storage });
   Object.assign(document, { visibilityState: "visible" });
   const sync = loadHook("useProgressSync", web.dependencies)(web.options);
   await sync.persistProgress();
