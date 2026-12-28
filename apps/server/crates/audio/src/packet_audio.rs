@@ -4,6 +4,11 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
+/// A player reads the header before the first sound, so it has to stay small.
+const HEADER_LIMIT: usize = 65_536;
+/// `mdat` with a 64-bit size, the end of every header.
+const MEDIA_HEADING: usize = 16;
+
 pub struct PacketAudio {
     pub header: Vec<u8>,
     pub length: u64,
@@ -86,9 +91,9 @@ impl PacketAudio {
                     file.seek(SeekFrom::Start(0)).ok()?;
                     file.read_exact(&mut prefix).ok()?;
                 }
-                b"moov"
-                    if moov.is_none() && media.is_none() && hs == 8 && size <= 32 * 1024 * 1024 =>
-                {
+                // Before the packets or after them: every offset into `mdat`
+                // is absolute, and is checked against it below.
+                b"moov" if moov.is_none() && hs == 8 && size <= 32 * 1024 * 1024 => {
                     let mut b = vec![0; size as usize];
                     file.seek(SeekFrom::Start(offset)).ok()?;
                     file.read_exact(&mut b).ok()?;
@@ -272,10 +277,16 @@ impl PacketAudio {
                 &[&[0u8; 4][..], &1u32.to_be_bytes(), &0u64.to_be_bytes()].concat(),
             )?,
         ];
-        let rewritten = rewrite(&moov, &tables, track.as_ptr(), 0)?;
+        // Tag editors leave room to grow, often more than a whole header. It is
+        // dropped only from a header that would not fit otherwise: a phone can
+        // hold offsets into any header served before, across a server update.
+        let mut rewritten = rewrite(&moov, &tables, track.as_ptr(), 0, true)?;
+        if prefix.len() + rewritten.len() + MEDIA_HEADING > HEADER_LIMIT {
+            rewritten = rewrite(&moov, &tables, track.as_ptr(), 0, false)?;
+        }
         prefix.extend_from_slice(&rewritten);
         let payload = (count as u64).checked_mul(width as u64)?;
-        let mdat_length = payload.checked_add(16)?;
+        let mdat_length = payload.checked_add(MEDIA_HEADING as u64)?;
         prefix.extend_from_slice(&1u32.to_be_bytes());
         prefix.extend_from_slice(b"mdat");
         prefix.extend_from_slice(&mdat_length.to_be_bytes());
@@ -288,7 +299,7 @@ impl PacketAudio {
             .filter(|(_, b)| *b == needle)
             .map(|(i, _)| i)
             .collect();
-        if indices.len() != 1 || prefix.len() > 65536 {
+        if indices.len() != 1 || prefix.len() > HEADER_LIMIT {
             return None;
         }
         let p = indices[0] + 16;
@@ -373,7 +384,13 @@ fn aac_lc(b: &[u8]) -> bool {
         Some(tag == 5 && config.len() >= 2 && config[0] >> 3 == 2)
     })() == Some(true)
 }
-fn rewrite(b: &[u8], tables: &[Vec<u8>; 3], track: *const u8, depth: usize) -> Option<Vec<u8>> {
+fn rewrite(
+    b: &[u8],
+    tables: &[Vec<u8>; 3],
+    track: *const u8,
+    depth: usize,
+    keep_padding: bool,
+) -> Option<Vec<u8>> {
     if depth > 8 {
         return None;
     }
@@ -397,12 +414,13 @@ fn rewrite(b: &[u8], tables: &[Vec<u8>; 3], track: *const u8, depth: usize) -> O
         match k {
             b"trak" if a.as_ptr() != track => continue,
             b"tref" | b"covr" => continue,
+            b"free" | b"skip" if !keep_padding => continue,
             b"stsz" => body.extend_from_slice(&tables[0]),
             b"stsc" => body.extend_from_slice(&tables[1]),
             b"stco" | b"co64" => body.extend_from_slice(&tables[2]),
             b"mvex" | b"cmov" | b"saio" | b"sinf" | b"iloc" | b"uuid" | b"ctts" | b"stss"
             | b"stz2" => return None,
-            _ => body.extend_from_slice(&rewrite(a, tables, track, depth + 1)?),
+            _ => body.extend_from_slice(&rewrite(a, tables, track, depth + 1, keep_padding)?),
         }
     }
     atom(kind, &body)

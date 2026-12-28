@@ -107,7 +107,7 @@ pub(crate) async fn mark_finish_feed_seen(
 ) -> Result<Json<FinishFeedResponse>, ApiError> {
     state
         .reading_history
-        .mutate(|history| {
+        .mutate_if_changed(|history| {
             let incoming = history
                 .completions
                 .iter()
@@ -116,14 +116,13 @@ pub(crate) async fn mark_finish_feed_seen(
                 .finish_seen
                 .get(&auth.id)
                 .and_then(|id| history.completions.iter().position(|event| &event.id == id));
-            if matches!((incoming, current), (Some(next), Some(previous)) if next > previous)
-                || matches!((incoming, current), (Some(_), None))
-            {
+            let advances = incoming.is_some_and(|next| current.is_none_or(|seen| next > seen));
+            if advances {
                 history
                     .finish_seen
-                    .insert(auth.id.clone(), payload.event_id.clone());
+                    .insert(auth.id.clone(), payload.event_id);
             }
-            Ok(())
+            Ok(((), advances))
         })
         .await?;
     finish_feed(State(state), Extension(auth)).await
