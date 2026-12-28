@@ -335,6 +335,18 @@ test("fuzzed save responses never replace a genuinely newer in-flight checkpoint
   }
 });
 
+test("a known book duration skips the track scan when summarizing progress", () => {
+  let reads = 0;
+  const tracks = [{ get durationSeconds() { reads += 1; return 120; } }];
+  const saved = progress({ bookPositionSeconds: 150 });
+  const summary = summarizeBookProgress({ durationSeconds: 600, tracks }, saved);
+
+  assert.equal(summary?.durationSeconds, 600);
+  assert.equal(summary?.status, "inProgress");
+  assert.equal(reads, 0);
+  assert.equal(summarizeBookProgress({ durationSeconds: 0, tracks }, saved)?.durationSeconds, 120);
+});
+
 test("a book whose duration could not be measured keeps its stored position", () => {
   // Tag readers report a zero-length book when they cannot measure the media.
   // Treating that as a known duration clamps a real position to 0 and reports
