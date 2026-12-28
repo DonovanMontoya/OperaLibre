@@ -83,7 +83,7 @@ export function useAudioElement({
   currentUser: AuthUser;
   foregroundProgressSyncRef: RefObject<{ nativeStateSynchronized(): void; dispose(): void; } | null>;
   gainChain: () => PlaybackGainChain;
-  markPlaybackTouchedRef: RefObject<(deliberateSeek?: boolean, seekBookId?: string, interruptRestore?: boolean, seekTargetBookPosition?: number) => void>;
+  markPlaybackTouchedRef: RefObject<(deliberateSeek?: boolean, seekBook?: Book, interruptRestore?: boolean, seekTargetBookPosition?: number) => void>;
   nativeAttachmentSource: string;
   nativeAudio: boolean;
   nativeAudioAttachedRef: RefObject<boolean>;

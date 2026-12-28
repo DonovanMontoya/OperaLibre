@@ -1,4 +1,5 @@
 import type { Progress } from "./types";
+import type { progressSeekOptions } from "./progressSeekIntent";
 
 type ProgressSaveResult = { attempted: Progress; saved: Progress };
 export type LibraryProgressReplay = (ProgressSaveResult & { acknowledgements: ProgressSaveResult[] }) | null;
@@ -27,3 +28,7 @@ export type QueuedProgressSave = {
   /** Runs when the server answers this save or one that replaced it. */
   onServerResponse?: (saved: Progress) => void;
 };
+
+/** Hands a save that got no answer to the retry in useProgressSync. */
+export type RetryProgress = (progress: Progress, scope: string, error: unknown,
+  seek?: ReturnType<typeof progressSeekOptions> | null, seekIntentId?: string) => void;

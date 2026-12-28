@@ -321,7 +321,7 @@ class World {
       startupNavigationOverridden: ref(false),
       acknowledgedSeekGenerationRef: ref(new Map()), activeTrackIndex: 0,
       foregroundAdoptInFlightRef: ref(false), intentionalSeekGenerationRef: ref(new Map()),
-      intentionalSeekTargetRef: ref(new Map()),
+      intentionalSeekTargetRef: ref(new Map()), finishedSeekBooksRef: ref(new Set()),
       nativeForegroundSyncGateRef: ref({ generation: 0, shouldDeferServerAdoption: () => false }),
       pausePlayback: noop, pendingSeekRef: ref(null), playerOnScreen: () => true,
       playbackSessionVersion: ref(0), position: 0, progressSaveAbortController: ref(null),

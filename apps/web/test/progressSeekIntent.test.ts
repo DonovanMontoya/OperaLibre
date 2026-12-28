@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { acknowledgeProgressSeekIntent, progressSeekOptions, readProgressSeekIntent, recordProgressSeekIntent } from "../src/progressSeekIntent.ts";
+import { acknowledgeProgressSeekIntent, progressSeekFlags, progressSeekOptions, readProgressSeekIntent, recordProgressSeekIntent } from "../src/progressSeekIntent.ts";
 import type { Progress } from "../src/types.ts";
 
 function storage() {
@@ -43,6 +43,17 @@ test("a later seek does not authorize an older checkpoint or get cleared by an e
   acknowledgeProgressSeekIntent(disk, "server", "reader", "book", first.id);
   assert.equal(readProgressSeekIntent(disk, "server", "reader", "book")?.id, second.id);
   assert.equal(progressSeekOptions(second, { ...checkpoint(), updatedAt: String(second.recordedAt - 10) }, 400).intentionalSeek, false);
+});
+
+test("a seek made in a finished book is still known to restart it after the app restarts", () => {
+  const disk = storage();
+  for (const markedFinished of [true, false]) {
+    recordProgressSeekIntent(disk, "server", "reader", "book", 0, undefined, markedFinished);
+    const seek = progressSeekOptions(readProgressSeekIntent(disk, "server", "reader", "book"), checkpoint(0), 400);
+    assert.equal(seek.restartsFinished === true, markedFinished);
+    assert.equal(progressSeekFlags(0, seek).intentionalSeek, markedFinished);
+    assert.equal(progressSeekFlags(0, seek).intentionalRegression, true);
+  }
 });
 
 test("pending seeks are scoped by book, account and server", () => {
