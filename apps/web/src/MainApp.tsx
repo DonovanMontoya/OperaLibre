@@ -66,6 +66,7 @@ import {
 } from "./nativeAudio";
 import { NativeForegroundSyncGate } from "./nativeAudioState";
 import { createForegroundProgressSync } from "./foregroundProgressSync";
+import { createProgressRetry } from "./progressRetry";
 import {
   watchWidgetResume,
   setCarPlaybackOwner
@@ -297,6 +298,7 @@ export function MainApp({
   const libraryProgressReplaysRef = useRef(new Map<string, Promise<LibraryProgressReplay>>());
   const progressSaveAbortController = useRef<AbortController | null>(null);
   const queuedProgressSaves = useRef<Map<string, QueuedProgressSave>>(new Map());
+  const progressRetry = useMemo(() => createProgressRetry(), []);
   const progressMutationVersion = useRef(0);
   // Unlike playbackTouchedRef, this advances only for an actual listener
   // action. Shelf Resume starts playback optimistically while reconciliation
@@ -754,6 +756,7 @@ export function MainApp({
     playbackTouchedRef,
     position,
     progressMutationVersion,
+    progressRetry: isOperaLibre ? progressRetry : undefined,
     progressSaveAbortController,
     playerOnScreen,
     progressSaveDrainPromiseRef,
@@ -1827,6 +1830,10 @@ export function MainApp({
       foregroundProgressSyncRef.current = null;
     };
   }, [foregroundProgressActionsRef]);
+  useEffect(
+    () => progressRetry.start((save) => foregroundProgressActionsRef.current.resendProgress(save)),
+    [foregroundProgressActionsRef, progressRetry]
+  );
 
   const offlineDownloads = useOfflineDownloads({
     stopCarPlaybackForRemoval,
