@@ -2,6 +2,7 @@ import { Image as ImageIcon, Share2, Video, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type SyntheticEvent } from "react";
 import { shareFile } from "./clipShare";
 import { loadImage } from "./coverPicture";
+import { createDrawLoop, type DrawLoop } from "./drawLoop";
 import { errorMessage } from "./formatting";
 import { createWrappedRenderer, type WrappedRenderer } from "./wrappedGl";
 import { bookOfTheYear, cssColour, PALETTES, prefersReducedMotion, rankedBooks, type WrappedSummary } from "./wrappedModel";
@@ -65,6 +66,8 @@ export default function WrappedShareSheet({ summary, username, covers, initialCa
   const imagesRef = useRef(new Map<string, HTMLImageElement>());
   const startRef = useRef(performance.now());
   const recordingRef = useRef(false);
+  // With reduced motion the preview is a still picture, drawn again only through this.
+  const redrawRef = useRef(() => {});
   const canRecord = useMemo(() => videoRecordingType(false) !== null, []);
   const reducedMotion = useMemo(prefersReducedMotion, []);
 
@@ -78,7 +81,8 @@ export default function WrappedShareSheet({ summary, username, covers, initialCa
     const renderer = createWrappedRenderer(canvas, {
       reducedMotion: false,
       size: { width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT },
-      manual: true
+      manual: true,
+      onStale: () => redrawRef.current()
     });
     rendererRef.current = renderer;
     return () => {
@@ -93,7 +97,9 @@ export default function WrappedShareSheet({ summary, username, covers, initialCa
       const url = covers[book.bookId];
       if (!url || imagesRef.current.has(book.bookId)) continue;
       void loadImage(url).then((image) => {
-        if (live) imagesRef.current.set(book.bookId, image);
+        if (!live) return;
+        imagesRef.current.set(book.bookId, image);
+        redrawRef.current();
       }).catch(() => undefined);
     }
     return () => {
@@ -135,26 +141,38 @@ export default function WrappedShareSheet({ summary, username, covers, initialCa
     const canvas = canvasRef.current;
     const context = canvas?.getContext("2d");
     if (!canvas || !context) return;
-    let frame = 0;
+    let loop: DrawLoop | null = null;
     let stopped = false;
+    const redraw = () => loop?.wake();
     void loadCardFonts().then(() => {
-      const loop = (now: number) => {
-        if (stopped) return;
+      if (stopped) return;
+      loop = createDrawLoop((now) => {
         let t = (now - startRef.current) / 1000;
         if (!recordingRef.current && t > SHARE_VIDEO_SECONDS) {
           startRef.current = now;
           t = 0;
         }
         composeRef.current(context, canvas.width, canvas.height, reducedMotion && !recordingRef.current ? 30 : t);
-        frame = requestAnimationFrame(loop);
-      };
-      frame = requestAnimationFrame(loop);
+        return !reducedMotion || recordingRef.current;
+      });
+      redraw();
     });
+    redrawRef.current = redraw;
+    document.fonts?.addEventListener?.("loadingdone", redraw);
+    document.addEventListener("visibilitychange", redraw);
+    canvas.addEventListener("contextrestored", redraw);
     return () => {
       stopped = true;
-      cancelAnimationFrame(frame);
+      loop?.stop();
+      redrawRef.current = () => {};
+      document.fonts?.removeEventListener?.("loadingdone", redraw);
+      document.removeEventListener("visibilitychange", redraw);
+      canvas.removeEventListener("contextrestored", redraw);
     };
   }, [reducedMotion]);
+
+  // Whatever this render changed (the card, its look, the reader's name) shows.
+  useEffect(() => redrawRef.current());
 
   const fileBase = `operalibre-wrapped-${summary.year}-${card}`;
   const title = `My ${summary.year} in audiobooks`;
@@ -210,6 +228,7 @@ export default function WrappedShareSheet({ summary, username, covers, initialCa
     document.addEventListener("visibilitychange", onVisibility);
     recordingRef.current = true;
     startRef.current = performance.now();
+    redrawRef.current();
     recorder.start(250);
     const ticker = window.setInterval(() => {
       const elapsed = (performance.now() - startRef.current) / 1000;

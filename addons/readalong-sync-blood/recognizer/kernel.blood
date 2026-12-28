@@ -104,6 +104,18 @@ pub fn Weights.unpack(w: Weights, data: [u8], mut out: [i16]) needs { std.tasks.
     std.tasks.par_for_chunks_mut(mut out[0..size], panel_size(KC, w.fours) * count) { i, mut block => pack_block(data, w, i * KC, std.num.min(KC, w.rows - i * KC), 0, count, mut block) }
 }
 
+/// `unpack` by the calling thread.
+pub fn Weights.unpack_alone(w: Weights, data: [u8], mut out: [i16]) {
+    let count = (w.cols + NR - 1) / NR
+    let size = panel_size(KC, w.fours) * count
+    let i: u64 = 0
+    while i * KC < w.rows {
+        let n = std.num.min(KC, w.rows - i * KC)
+        pack_block(data, w, i * KC, n, 0, count, mut out[i * size..i * size + panel_size(n, w.fours) * count])
+        i = i + 1
+    }
+}
+
 pub fn Weights.unpacked(w: Weights, data: [u8]) -> Vec<i16> needs { std.tasks.Tasks } {
     let out = Vec.filled<i16>(w.room(), 0i16)
     w.unpack(data, mut out.view_of_mut())
