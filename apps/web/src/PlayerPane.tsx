@@ -89,7 +89,6 @@ import { RatingIcon } from "./RatingButtons";
 import { GIFT_ALIGNMENT_IMPORT_ENABLED } from "./giftMetadata";
 
 const GiftShareDialog = lazy(() => import("./GiftShareDialog").then((m) => ({ default: m.GiftShareDialog })));
-const ChapterNotesPanel = lazy(() => import("./ChapterNotesPanel").then((m) => ({ default: m.ChapterNotesPanel })));
 const KoboExportDialog = lazy(() => import("./KoboExportDialog").then((m) => ({ default: m.KoboExportDialog })));
 
 // Beyond this the segments are too thin to read or tap, and their fixed
@@ -175,6 +174,7 @@ export function PlayerPane({
   position,
   readalong,
   readalongPanelElement,
+  renderChapterNotes,
   readingQueueStorageKey,
   readerPreferences,
   restartOrPreviousChapter,
@@ -282,6 +282,7 @@ export function PlayerPane({
   position: number;
   readalong: ReturnType<typeof useReadalong>;
   readalongPanelElement: ReactNode;
+  renderChapterNotes: (book: Book) => ReactNode;
   readingQueueStorageKey: string;
   readerPreferences: ReturnType<typeof useReaderPreferences>;
   restartOrPreviousChapter: () => void;
@@ -1402,7 +1403,7 @@ export function PlayerPane({
             </div>
           ) : null}
 
-          <DeferredView><ChapterNotesPanel book={selectedBook} /></DeferredView>
+          {renderChapterNotes(selectedBook)}
 
           {demoMode ? <DemoMediaCredits /> : null}
 
