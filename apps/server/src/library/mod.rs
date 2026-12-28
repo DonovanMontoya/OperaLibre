@@ -11,6 +11,7 @@ mod identity;
 mod metadata;
 mod parsed_tracks;
 mod scan;
+mod scan_cache;
 #[cfg(test)]
 mod tests;
 
@@ -22,6 +23,7 @@ pub(crate) use metadata::*;
 #[cfg(all(test, unix))]
 pub(crate) use parsed_tracks::plant_parsed_tracks;
 pub(crate) use scan::*;
+pub(crate) use scan_cache::*;
 
 pub(crate) const AUDIO_EXTENSIONS: &[&str] = &[
     "aac", "aiff", "flac", "m4a", "m4b", "mp3", "mp4", "ogg", "opus", "wav",
