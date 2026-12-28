@@ -9,7 +9,10 @@ import JSZip from "jszip";
 import { stageGiftImport, recoverGiftExtraction } from "../src/giftDeviceImport.ts";
 
 const id = "gift____________";
-const map = { version: 2, precision: "sentence", fragments: [
+/** A sync map as the gift carries it, before the parser has checked it. */
+type RawSyncMap = { version: number; precision?: string; recoveryGaps: Array<{ startSeconds: number; endSeconds: number }>;
+  fragments: Array<{ startSeconds: number; endSeconds: number; href: string; text: string; words?: number[][] }> };
+const map: RawSyncMap = { version: 2, precision: "sentence", fragments: [
   { startSeconds: 0, endSeconds: 5, href: "Text/one.xhtml", text: "First sentence.", words: [[0, 2, 0, 5], [2, 5, 6, 9]] },
   { startSeconds: 10, endSeconds: 18, href: "Text/two.xhtml", text: "Second sentence." },
   { startSeconds: 20, endSeconds: 30, href: "Text/two.xhtml", text: "Last sentence." },
@@ -68,13 +71,13 @@ test("changed map bytes or local EPUB/audio dependency order never produce a fol
 
 test("only real compatible sentence formats, bounded times/hrefs and valid UTF-16 words are followed", () => {
   for (const change of [
-    (v: any) => { v.precision = "estimated"; }, (v: any) => { delete v.precision; },
-    (v: any) => { v.version = 3; }, (v: any) => { v.fragments = []; },
-    (v: any) => { v.fragments[0].startSeconds = -1; }, (v: any) => { v.fragments[2].endSeconds = 31; },
-    (v: any) => { v.fragments.reverse(); }, (v: any) => { v.fragments[0].href = "https://outside.invalid/chapter"; },
-    (v: any) => { v.fragments[0].href = "%2e%2e/private.xhtml"; },
-    (v: any) => { v.fragments[0].words[0] = [0, 2, 0, 1000]; },
-    (v: any) => { v.fragments[0].text = "🎁gift"; v.fragments[0].words = [[0, 1, 1, 1]]; },
+    (v: RawSyncMap) => { v.precision = "estimated"; }, (v: RawSyncMap) => { delete v.precision; },
+    (v: RawSyncMap) => { v.version = 3; }, (v: RawSyncMap) => { v.fragments = []; },
+    (v: RawSyncMap) => { v.fragments[0].startSeconds = -1; }, (v: RawSyncMap) => { v.fragments[2].endSeconds = 31; },
+    (v: RawSyncMap) => { v.fragments.reverse(); }, (v: RawSyncMap) => { v.fragments[0].href = "https://outside.invalid/chapter"; },
+    (v: RawSyncMap) => { v.fragments[0].href = "%2e%2e/private.xhtml"; },
+    (v: RawSyncMap) => { v.fragments[0].words![0] = [0, 2, 0, 1000]; },
+    (v: RawSyncMap) => { v.fragments[0].text = "🎁gift"; v.fragments[0].words = [[0, 1, 1, 1]]; },
   ]) { const value = structuredClone(map); change(value); assert.throws(() => parseGiftSyncMap(value, 30)); }
   assert.equal(parseGiftSyncMap({ version: 1, fragments: map.fragments }, 30).precision, "sentence", "legacy forced sentence maps stay usable");
   const rounded = structuredClone(map);

@@ -1,11 +1,12 @@
 import { assert, choice, host, knownBug, test, type Choice } from "@anomaly/tear/mbt";
-import { loadHook } from "../hookHarness.ts";
+import { loadHook, type LoadedHook, type ProgressHookOptions } from "../hookHarness.ts";
 import * as clips from "../../src/clips.ts";
 import * as carLibrary from "../../src/carLibrary.ts";
 import * as seekIntent from "../../src/progressSeekIntent.ts";
 import { createProgressRetry, type WaitingProgressSave } from "../../src/progressRetry.ts";
 import type { CarPlaybackSession } from "../../src/carLibrary.ts";
-import type { Progress } from "../../src/types.ts";
+import type { ProgressWriteOptions } from "../../src/serverBackend.ts";
+import type { Book, BookProgress, Progress, Track } from "../../src/types.ts";
 
 // The real useProgressSync, useCarPlay, usePlaybackRestore and useLibrary
 // hooks, sharing one journal and one server. tear picks the listener's actions,
@@ -83,6 +84,9 @@ const RealDate = Date;
 const realRandomValues = crypto.getRandomValues;
 let loads = 0;
 
+/** The parts of a shelf book the hooks read. */
+type ShelfBook = Pick<Book, "id" | "source" | "durationSeconds">
+  & { tracks: Array<Pick<Track, "id" | "durationSeconds">>; progress: Progress & Pick<BookProgress, "status"> };
 type SaveOptions = { intentionalSeek?: boolean; intentionalRegression?: boolean; resend?: boolean };
 type Recording = NonNullable<Progress["recording"]>;
 type ForkBase = { revision: string; seek?: { branchId: string; sequence: number; editId?: string } };
@@ -152,7 +156,7 @@ class Phone {
   // The edits that recorded the phone's latest choice, and whether anything took one.
   phoneEdits = new Set<string | undefined>();
   phoneKept = false;
-  books: any[];
+  books: ShelfBook[];
   server: Stored;
   slots = new Map<string, unknown[]>();
   rendering = "";
@@ -162,8 +166,9 @@ class Phone {
   open = true;
   cancelRestore: () => void = noop;
   restored: () => void = noop;
-  options: Record<string, any>;
-  hooks: { sync: (options: any) => any; car: (options: any) => any; restore: (options: any) => any; library: (options: any) => any };
+  options: ProgressHookOptions;
+  hooks: { sync: LoadedHook<"useProgressSync">; car: LoadedHook<"useCarPlay">;
+    restore: LoadedHook<"usePlaybackRestore">; library: LoadedHook<"useLibrary"> };
   reliability: typeof import("../../src/reliability.ts");
   // One listener: their actions on a device happen one after another.
   phoneBusy: Promise<unknown> = Promise.resolve();
@@ -221,7 +226,7 @@ class Phone {
         getBooks: () => this.fetchBooks(), getLibationBooks: async () => [], isNetworkError: () => true,
         isServerBusyError: () => false, isServerNotReadyError: () => false,
         getFreshProgress: () => this.fetchProgress(), getProgress: () => this.fetchProgress(),
-        saveProgress: (_book: string, progress: Progress, options: any) => this.save(progress, options) },
+        saveProgress: (_book: string, progress: Progress, options: ProgressWriteOptions) => this.save(progress, options) },
       "./carPlay": { supportsCarPlay: () => true, setCarPlaybackOwner: noop,
         getCarPlayState: async () => ({ carOwnedBookId: null, sessions: this.native.map((entry) => ({ ...entry })) }),
         acknowledgeCarSessions: async (sessions: CarPlaybackSession[]) => {
@@ -249,7 +254,7 @@ class Phone {
       nativeForegroundSyncGateRef: ref({ generation: 0, shouldDeferServerAdoption: () => false }),
       pausePlayback: noop, pendingSeekRef: ref(null), playbackSessionVersion: ref(0), playerOnScreen: () => true,
       progressSaveAbortController: ref(null), progressSaveDrainPromiseRef: ref(null), queuedProgressSaves: ref(new Map()),
-      setBooks: (next: any) => { this.books = typeof next === "function" ? next(this.books) : next; },
+      setBooks: (next: ShelfBook[] | ((books: ShelfBook[]) => ShelfBook[])) => { this.books = typeof next === "function" ? next(this.books) : next; },
       setPendingSeek: (seek: { positionSeconds: number } | null) => { if (seek) this.audio.currentTime = seek.positionSeconds; },
       setCurrentTrackId: noop, setDuration: noop, setPosition: noop, setIsPlaying: noop, setNativePlayerSheet: noop,
       setNativePlayerView: noop, setNativeTab: noop, setPlaybackBookId: noop, showMediaClock: noop,
@@ -329,18 +334,19 @@ class Phone {
     const book = this.books[0];
     Object.assign(this.options, { books: this.books, booksRef: { current: this.books }, playbackBook: this.open ? book : null,
       currentTrack: this.open ? book.tracks[0] : null, position: this.audio.currentTime });
-    const run = (name: "sync" | "car" | "restore" | "library") => {
+    const { hooks } = this;
+    const run = <Result>(name: keyof typeof hooks, hook: (options: ProgressHookOptions) => Result) => {
       this.rendering = name;
       this.slot = 0;
-      return this.hooks[name](this.options);
+      return hook(this.options);
     };
-    const sync = run("sync");
+    const sync = run("sync", hooks.sync);
     this.options.flushProgressSaveQueue = sync.flushProgressSaveQueue;
     this.options.updateBookProgress = sync.updateBookProgress;
     this.options.previousCheckpoint = sync.previousCheckpoint;
     this.options.storeCanonicalServerProgress = sync.storeCanonicalServerProgress;
     this.options.writeCheckpoint = sync.writeCheckpoint;
-    return { sync, car: run("car"), restore: () => run("restore"), library: () => run("library") };
+    return { sync, car: run("car", hooks.car), restore: () => run("restore", hooks.restore), library: () => run("library", hooks.library) };
   }
 
   journal() { return this.reliability.readProgressCheckpoint(this.storage, "server", "reader", "book"); }
@@ -460,7 +466,7 @@ const phoneHost = host<Phone, Act, Reply, Snap>({
     const reliability = await import(`../../src/reliability.ts?page=${loads++}`) as Phone["reliability"];
     const phone = new Phone(reliability, ctx.bug);
     let state = Number(ctx.seed & 0xffffffffn) || 1;
-    crypto.getRandomValues = ((array: any) => {
+    crypto.getRandomValues = ((array: Uint8Array | Uint32Array) => {
       for (let i = 0; i < array.length; i += 1) {
         state = Math.imul(state ^ (state >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0;
         array[i] = state >>> 8;
@@ -468,7 +474,7 @@ const phoneHost = host<Phone, Act, Reply, Snap>({
       return array;
     }) as typeof crypto.getRandomValues;
     class PhoneDate extends RealDate {
-      constructor(...args: any[]) { if (args.length === 0) super(phone.now); else super(...(args as [any])); }
+      constructor(...args: [] | [value: string | number | Date]) { if (args.length === 0) super(phone.now); else super(...args); }
       static now() { return phone.now; }
     }
     Object.assign(globalThis, { window: { localStorage: phone.storage,
