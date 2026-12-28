@@ -1022,7 +1022,7 @@ pub(crate) fn libro_metadata_for_group_in(root: &ScanRoot, path: &FsPath) -> Opt
     if metadata.len() > MAX_JSON as u64 {
         return None;
     }
-    serde_json::from_reader(file.take(MAX_JSON as u64)).ok()
+    serde_json::from_reader(io::BufReader::new(file.take(MAX_JSON as u64))).ok()
 }
 
 #[cfg(test)]
@@ -1110,6 +1110,23 @@ mod tests {
 
     fn book(isbn: &str) -> LibroBook {
         serde_json::from_value(serde_json::json!({"isbn":isbn,"title":"A Libro.fm book", "authors":["An Author"], "audiobook_info":{"narrators":["A Narrator"],"duration":120}})).unwrap()
+    }
+
+    #[test]
+    fn metadata_reader_checks_the_whole_sidecar() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = ScanRoot::new(folder.path()).unwrap();
+        let path = folder.path().join(BOOK_SIDECAR);
+        let mut expected = book("9780000000001");
+        expected.description = "A long description. ".repeat(1_000);
+        let mut data = serde_json::to_vec_pretty(&expected).unwrap();
+        std::fs::write(&path, &data).unwrap();
+        let actual = libro_metadata_for_group_in(&root, folder.path()).unwrap();
+        assert_eq!(actual.description, expected.description);
+
+        data.push(b'!');
+        std::fs::write(path, data).unwrap();
+        assert!(libro_metadata_for_group_in(&root, folder.path()).is_none());
     }
 
     #[tokio::test]
