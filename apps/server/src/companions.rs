@@ -67,7 +67,7 @@ pub(crate) enum CompanionKind {
     Image,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CompanionFile {
     pub(crate) id: String,

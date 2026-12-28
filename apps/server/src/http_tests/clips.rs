@@ -119,8 +119,9 @@ async fn a_clip_is_fitted_to_the_book_and_bounded() {
     )
     .await;
     assert_eq!(fitted.status, StatusCode::OK, "{}", fitted.text());
-    assert_eq!(fitted.json()["startSeconds"], 0.0);
-    assert_eq!(fitted.json()["endSeconds"], 20.0);
+    let fitted = fitted.json();
+    assert_eq!(fitted["startSeconds"], 0.0);
+    assert_eq!(fitted["endSeconds"], 20.0);
 
     for (payload, why) in [
         (
@@ -148,6 +149,25 @@ async fn a_clip_is_fitted_to_the_book_and_bounded() {
         assert_eq!(refused.status, StatusCode::BAD_REQUEST, "accepted: {why}");
     }
     assert_eq!(listed_clips(&server, &owner, &book).await.len(), 1);
+
+    // At edit time only the first track's duration is still known.
+    {
+        let mut library = server.state.library.write().await;
+        let current = library.book_mut(&book).unwrap();
+        current.duration_seconds = None;
+        current.tracks[1].duration_seconds = None;
+    }
+    let id = fitted["id"].as_str().unwrap();
+    let edited = server
+        .send_json(
+            "PUT",
+            &format!("/api/books/{book}/clips/{id}"),
+            &owner,
+            serde_json::json!({ "startSeconds": 3.0, "endSeconds": 30.0 }),
+        )
+        .await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.text());
+    assert_eq!(edited.json()["endSeconds"], 10.0);
 }
 
 #[tokio::test]
@@ -329,6 +349,12 @@ async fn a_clip_across_two_tracks_exports_as_one_audio_file() {
     let mut server = TestServer::start(1).await;
     let owner = server.setup_owner().await;
     let (book, _) = server.first_book_and_track(&owner).await;
+    {
+        let mut library = server.state.library.write().await;
+        let item = library.book_mut(&book).unwrap();
+        item.title = "A Long Voyage".into();
+        item.author = Some("M. Lake".into());
+    }
     let saved = save_clip(
         &server,
         &owner,
@@ -358,8 +384,8 @@ async fn a_clip_across_two_tracks_exports_as_one_audio_file() {
     assert!(
         exported
             .header(header::CONTENT_DISPOSITION)
-            .contains(".m4a"),
-        "the export has no file name to save under"
+            .contains("A Long Voyage - 0m06s.m4a"),
+        "an untitled clip should use the book title and timestamp"
     );
 
     let scratch = tempfile::tempdir().unwrap();
@@ -370,15 +396,22 @@ async fn a_clip_across_two_tracks_exports_as_one_audio_file() {
             "-v",
             "error",
             "-show_entries",
-            "format=duration",
+            "format=duration:format_tags=title,album,artist",
             "-of",
-            "csv=p=0",
+            "json",
         ])
         .arg(&file)
         .output()
         .expect("ffprobe should run");
-    let duration: f64 = String::from_utf8_lossy(&probed.stdout)
-        .trim()
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&probed.stdout).expect("ffprobe should return JSON");
+    let tags = &metadata["format"]["tags"];
+    assert_eq!(tags["title"], "A Long Voyage at 0m06s");
+    assert_eq!(tags["album"], "A Long Voyage");
+    assert_eq!(tags["artist"], "M. Lake");
+    let duration: f64 = metadata["format"]["duration"]
+        .as_str()
+        .unwrap()
         .parse()
         .expect("the export is not readable audio");
     assert!(
