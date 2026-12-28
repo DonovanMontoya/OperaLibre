@@ -85,7 +85,7 @@ async fn load_parsed_sync_map(
             ));
         }
         // Always repeat containment and access checks before consulting the cache.
-        let key = FileVersion::from_metadata(&metadata).map(|version| (path, version));
+        let key = FileVersion::from_file(&file, &metadata).map(|version| (path, version));
         if let Some(key) = &key {
             let mut recent = cache.lock().unwrap();
             if let Some(index) = recent.iter().position(|(cached, _)| cached == key) {
