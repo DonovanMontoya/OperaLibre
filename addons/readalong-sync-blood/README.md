@@ -52,7 +52,7 @@ has `--overwrite`. The folder of the add-on's ffmpeg comes first on PATH.
   for chapter notes, `base.en`; for other languages than English `tiny` and `base`. When a chapter is tried with a larger
   model it is `small.en` or `small`. English books use Parakeet (`serve`)
   first where `plan` offers it, with `base.en` for the second try.
-- Timelines (`crates/alignment/src/timeline.rs`): a list, or an object with a `timeline`, of `{type, text, startTime, endTime,
+- Timelines (`apps/server/crates/alignment/src/timeline.rs`): a list, or an object with a `timeline`, of `{type, text, startTime, endTime,
   startOffsetUtf16?, endOffsetUtf16?, timeline?}`. Other fields are ignored. From `align` it uses the entries of type
   `sentence`: text, times, and the first place inside it, which decides the chapter of the EPUB. From their `word`s it uses text
   and times. Each word's text must be found in the sentence's, in order. A sentence or word that does not end after it
@@ -60,7 +60,7 @@ has `--overwrite`. The folder of the add-on's ffmpeg comes first on PATH.
 - The server corrects single words of `align` with what it heard itself when they differ by 0.25 s or more.
 - Language: a list of `{language, languageName, probability}`. The highest counts, from 0.6 on.
 - Failure is an exit code other than 0. The last 12 lines of the error output are shown to the owner, and
-  `sync_report.rs:130` looks in them for `language identifier`, `timed out` and the like. Exit 0 without a file counts as a
+  `sync_report.rs` looks in them for `language identifier`, `timed out` and the like. Exit 0 without a file counts as a
   crash, and so do signals and the codes 134, 137 and 139. An answer without sentences ends as "no usable sentence fragments".
 - One call may take two hours. A sync that is stopped kills the program; the server removes its scratch folder.
 
