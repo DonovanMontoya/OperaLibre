@@ -407,7 +407,8 @@ proptest! {
         prop_assert_eq!(saved.book_position_seconds, case.previous.book_position_seconds);
         prop_assert_eq!(&saved.updated_at, &case.previous.updated_at);
         prop_assert_eq!(&saved.recording, &previous.recording);
-        prop_assert_eq!(saved.finished_marked_at, finished.then_some(case.now));
+        prop_assert_eq!(saved.finished_marked_at.is_some(), finished);
+        prop_assert!(saved.finished_marked_at.is_none_or(|mark| mark > revision_millis(&saved)));
         prop_assert!(!backup_previous);
     }
 
@@ -459,6 +460,7 @@ proptest! {
         let mut previous = case.previous.clone();
         previous.recording = Some(legacy_recording(id.clone(), stored_sequence));
         let checkpoint = ProgressCheckpoint {
+            seen_finished_mark: None,
             update: case.update.clone(),
             sent_at_ms,
             base_updated_at: base,
@@ -493,6 +495,7 @@ proptest! {
         let mut update = case.update.clone();
         update.updated_at_ms = updated_at_ms;
         let checkpoint = ProgressCheckpoint {
+            seen_finished_mark: None,
             update,
             sent_at_ms,
             base_updated_at: base,
@@ -522,6 +525,7 @@ proptest! {
         let mut update = case.update.clone();
         update.updated_at_ms = updated_at_ms;
         let checkpoint = ProgressCheckpoint {
+            seen_finished_mark: None,
             update,
             sent_at_ms,
             base_updated_at: Some(case.previous.updated_at.clone()),
@@ -548,6 +552,7 @@ proptest! {
     ) {
         prop_assume!(base != case.previous.updated_at);
         let checkpoint = ProgressCheckpoint {
+            seen_finished_mark: None,
             update: case.update.clone(),
             sent_at_ms,
             base_updated_at: Some(base),
