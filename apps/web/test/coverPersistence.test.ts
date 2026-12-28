@@ -40,12 +40,12 @@ function fixture() {
     coverArtUrl: `/api/books/${book.id}/cover?v=old`, coverArtContentType: "image/png" }));
   books.push({ ...library(1)[0], id: "device-book", source: "device" });
   let userId = "owner";
-  const slots: any[] = [];
+  const slots: unknown[] = [];
   let index = 0;
-  const useState = (initial: any) => {
+  const useState = (initial: unknown) => {
     const slot = index++;
     if (!(slot in slots)) slots[slot] = initial;
-    return [slots[slot], (value: any) => { slots[slot] = typeof value === "function" ? value(slots[slot]) : value; }];
+    return [slots[slot], (value: unknown) => { slots[slot] = typeof value === "function" ? value(slots[slot]) : value; }];
   };
   const writes: string[] = [];
   const api = {
@@ -108,7 +108,7 @@ test("a failed offline catalogue write leaves a retryable warning after the serv
   await f.render().saveMetadata({preventDefault() {}});
   assert.deepEqual(f.writes, ["remove"]);
   assert.equal(f.books()[0].coverArtUrl, null);
-  assert.match(f.render().metadataError, /saved on the server.*offline library/);
+  assert.match(f.render().metadataError ?? "", /saved on the server.*offline library/);
   state.failWrites = false;
   await f.render().saveMetadata({preventDefault() {}});
   assert.equal((await offline.getCachedLibrary("owner"))[0].coverArtUrl, null);

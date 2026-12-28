@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { check, checkConfig, TEST_ANY_FIX, type Allowlist, type AllowEntry } from "../lint/typeCasts.ts";
+import { check, checkConfig, TEST_ANY_FIX, TEST_ANY_TYPE_FIX, type Allowlist, type AllowEntry } from "../lint/typeCasts.ts";
 
 // Built from pieces so this file does not count against its own cap.
 const AS_UNKNOWN = "as " + "unknown as";
@@ -145,6 +145,34 @@ test("a cast to any in a test fails on every line, names the fix, and cannot be 
     allowlist({ entries: [], testAnyCasts: { "test/finishFeedBackground.test.ts": 2 } }), null);
   assert.deepEqual(capped.map((finding) => finding.kind), ["test-any", "test-any", "stale"]);
   assert.match(capped[2].message, /Delete "testAnyCasts"/);
+});
+
+test("any written in a test's types fails on its own line and names the fix", () => {
+  const text = [
+    "const slots: any[] = [];",
+    "const seen = new Map<string, Set<(event: any) => void>>();",
+    "const load = (options: Record<string, any>): any => options;",
+    "class Fake { constructor(...args: any[]) {} }",
+    "type Loose = Partial<any>;",
+    "const row = input as any[];",
+  ].join("\n");
+  const findings = check([], [{ file: "test/carArtworkRefresh.test.ts", text }], allowlist({ entries: [] }), null);
+  assert.deepEqual(findings.map((finding) => [finding.kind, finding.file, finding.line]),
+    [1, 2, 3, 3, 4, 5, 6].map((line) => ["test-any-type", "test/carArtworkRefresh.test.ts", line]));
+  assert.equal(findings[0].text, "const slots: any[] = [];");
+  assert.ok(findings[0].message.includes(TEST_ANY_TYPE_FIX));
+});
+
+test("a cast to any is reported once, and any outside a type is not", () => {
+  const spec = (text: string) => check([], [{ file: "test/new.test.ts", text }], allowlist({ entries: [] }), null)
+    .map((finding) => [finding.kind, finding.line]);
+  assert.deepEqual(spec(`const a = b ${AS_ANY};\nconst c = <${"any"}>d;\n`), [["test-any", 1], ["test-any", 2]]);
+  assert.deepEqual(spec(`const a = (b: any) => b ${AS_ANY};\n`), [["test-any", 1], ["test-any-type", 1]]);
+  assert.deepEqual(spec("// slots: any[]\nconst text = \"value: any\"; const any = 1; const o = { any: any }; const u: unknown = o.any;\n"), []);
+});
+
+test("any types in app code are left to the oxlint rule", () => {
+  assert.deepEqual(appOnly("const slots: any[] = [];\n", allowlist({ entries: [] })), []);
 });
 
 test("the any rule must stay an error with the typescript plugin on", () => {
