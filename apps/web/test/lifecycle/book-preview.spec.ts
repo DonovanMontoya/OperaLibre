@@ -25,7 +25,7 @@ async function openPreview(page: Page, title = 'Second Book') {
   return preview;
 }
 
-test('a sample crosses tracks, stops at five minutes, and never starts a reading', async ({ page, server }, testInfo) => {
+test('a sample crosses tracks, stops at five minutes, and never starts a reading', async ({ page, server }) => {
   const books = await setup(page, server);
   const book = books.find(b => b.title === 'Second Book')!;
   await page.locator('.book-row').filter({ hasText: 'Second Book' }).click();
@@ -41,10 +41,8 @@ test('a sample crosses tracks, stops at five minutes, and never starts a reading
   await expect.poll(() => audio.evaluate((a: HTMLAudioElement) => a.currentTime)).toBeGreaterThan(0);
   // Samples take the compact index so a long M4B starts without its full table.
   expect(new URL(await audio.evaluate((a: HTMLAudioElement) => a.currentSrc)).searchParams.get('compact')).toBe('1');
-  await page.screenshot({ path: testInfo.outputPath('preview-desktop.png') });
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(preview).toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath('preview-phone.png') });
   await expect.poll(() => audio.evaluate((a: HTMLAudioElement) => a.readyState)).toBeGreaterThanOrEqual(2);
   await audio.evaluate((a: HTMLAudioElement) => { a.currentTime = 179.8; });
   await expect.poll(() => audio.evaluate((a: HTMLAudioElement) => a.currentSrc)).toContain(book.tracks[1].id);

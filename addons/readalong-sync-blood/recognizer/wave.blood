@@ -14,6 +14,21 @@ pub fn is_plain_wave(d: [u8]) -> bool {
 /// The samples of a plain WAV file. A header that promises more than the file holds, as ffmpeg writes to a pipe, means
 /// up to the end of the file.
 pub fn parse_wave(d: [u8], path: str) -> Wave fails { Wrong } {
+    let (from, count, rate) = samples_in(d, path)?
+    let samples = Vec.with_capacity<f32>(count)
+    for i in 0..count { samples.push(sample_at(d, from + i * 2)) }
+    Wave { samples: move samples, rate }
+}
+
+/// One 16-bit number as a sample.
+@inline
+pub fn sample_at(d: [u8], at: u64) -> f32 {
+    let raw = two(d, at).to_i64()
+    (if raw > 32767i64 { raw - 65536i64 } else { raw }).to_f32() / 32768.0f32
+}
+
+/// Where the samples of a plain WAV file begin, how many there are, and their rate.
+pub fn samples_in(d: [u8], path: str) -> (u64, u64, u64) fails { Wrong } {
     if !is_plain_wave(d) { fail wrong("Could not read $path: it is not a WAV file.") }
     let rate = four(d, 24)
     // At one sample a second a small file would become hours of sound at 16 kHz.
@@ -22,13 +37,7 @@ pub fn parse_wave(d: [u8], path: str) -> Wave fails { Wrong } {
     while at + 8 <= d.len() {
         let size = four(d, at + 4)
         if d[at..at + 4] == b"data" {
-            let count = std.num.min(size, d.len() - at - 8) / 2
-            let samples = Vec.with_capacity<f32>(count)
-            for i in 0..count {
-                let raw = two(d, at + 8 + i * 2).to_i64()
-                samples.push((if raw > 32767i64 { raw - 65536i64 } else { raw }).to_f32() / 32768.0f32)
-            }
-            return Wave { samples: move samples, rate }
+            return (at + 8, std.num.min(size, d.len() - at - 8) / 2, rate)
         }
         at = at + 8 + size + size % 2
     }
