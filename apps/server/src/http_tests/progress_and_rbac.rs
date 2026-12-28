@@ -398,6 +398,59 @@ async fn progress_route_enforces_forward_stale_regression_seek_and_clock_skew_ru
 }
 
 #[tokio::test]
+async fn a_place_sent_again_is_stored_only_when_nothing_newer_is() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let (book, track) = server.first_book_and_track(&token).await;
+    let first = save_position(&server, &token, &book, &track, 5.0, serde_json::json!({})).await;
+    let resend = async |seconds: f64, extra: serde_json::Value| {
+        let mut body = serde_json::json!({
+            "trackId": track,
+            "positionSeconds": seconds,
+            "bookPositionSeconds": seconds,
+            "updatedAtMs": unix_now_millis(),
+            "sentAtMs": unix_now_millis(),
+        });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let uri = format!("/api/books/{book}/progress/resend");
+        server.send_json("PUT", &uri, &token, body).await
+    };
+
+    // Without a revision the server could only compare clocks, and a seek
+    // could undo a finish made since.
+    for unsafe_save in [
+        serde_json::json!({}),
+        serde_json::json!({"baseUpdatedAt": first["updatedAt"], "intentionalSeek": true}),
+        serde_json::json!({"baseUpdatedAt": first["updatedAt"], "intentionalRegression": true}),
+    ] {
+        let refused = resend(9.0, unsafe_save).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    }
+
+    let marked = server
+        .send_json(
+            "PUT",
+            &format!("/api/books/{book}/completion"),
+            &token,
+            serde_json::json!({ "finished": true }),
+        )
+        .await;
+    assert_eq!(marked.status, StatusCode::OK, "{}", marked.text());
+    let base = serde_json::json!({"baseUpdatedAt": first["updatedAt"]});
+    let stored = resend(7.0, base.clone()).await.json();
+    assert_eq!(stored["accepted"], true);
+    assert_eq!(stored["positionSeconds"], 7.0);
+    assert_eq!(stored["finishedOverride"], true);
+
+    // Another device has moved on from the revision this one followed.
+    let late = resend(9.0, base).await.json();
+    assert_eq!(late["accepted"], false);
+    assert_eq!(late["positionSeconds"], 7.0);
+}
+
+#[tokio::test]
 async fn read_saved_progress_only_needs_the_catalogue_for_track_offsets() {
     let server = TestServer::start(1).await;
     let token = server.setup_owner().await;
