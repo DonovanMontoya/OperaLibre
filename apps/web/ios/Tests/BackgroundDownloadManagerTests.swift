@@ -147,6 +147,16 @@ struct BackgroundDownloadManagerTests {
         }
         precondition(status() == "completed")
         print("PASS new attempt publishes while stale attempt is rejected")
+        // A failed encode must leave the entire previous map in place.
+        let (readable, readableDefaults) = quietCopy()
+        let escapedId = "01/\"東京\"\n"
+        readable.mutateJobs { $0[escapedId] = $0["control"] }
+        let saved = readableDefaults.data(forKey: "operalibre.background-download-jobs")!
+        let jobs = try JSONDecoder().decode([String: StoredBackgroundJob].self, from: saved)
+        precondition(jobs[escapedId]?.title == "unrelated" && jobs["book"]?.files?.count == 2)
+        readable.mutateJobs { $0[escapedId]!.enqueuedAt = .nan }
+        precondition(readableDefaults.data(forKey: "operalibre.background-download-jobs") == saved)
+        print("PASS escaped job IDs round-trip and failed encoding preserves all jobs")
         // A job this build cannot decode is kept, and so are the readable jobs beside
         // it, instead of one bad record wiping every queued download.
         try seed([-1, -1])

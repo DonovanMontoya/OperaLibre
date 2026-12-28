@@ -46,6 +46,7 @@ struct StoredRecordMap<Record: Codable> {
 
     func encoded() -> Data? {
         let encoder = JSONEncoder()
+        if unreadable.isEmpty, !records.isEmpty { return try? encoder.encode(records) }
         guard let readable = try? records.mapValues({ try encoder.encode($0) }) else { return nil }
         var members: [Data] = []
         for (key, value) in unreadable.merging(readable, uniquingKeysWith: { _, saved in saved }) {
