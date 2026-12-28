@@ -85,26 +85,43 @@ impl NormalizedCovers {
         normalize: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
     ) -> Option<NormalizedCover> {
         let key = hex_digest(Sha256::digest(picture));
-        let cover = if let Some(cover) = self.current.get(&key) {
-            cover.clone()
-        } else {
-            let cover = self.previous.remove(&key).unwrap_or_else(|| {
-                self.changed = true;
-                normalize(picture).map(|data| NormalizedCover {
-                    picture: String::new(),
-                    etag: bytes_etag(&data),
-                    len: data.len() as u64,
-                })
+        let cover = self.recall(&key).unwrap_or_else(|| {
+            self.changed = true;
+            let cover = normalize(picture).map(|data| NormalizedCover {
+                picture: String::new(),
+                etag: bytes_etag(&data),
+                len: data.len() as u64,
             });
-            if self.current.len() < MAX_CACHED_PICTURES {
-                self.current.insert(key.clone(), cover.clone());
-            }
+            self.keep(&key, &cover);
             cover
-        };
+        });
         cover.map(|cover| NormalizedCover {
             picture: key,
             ..cover
         })
+    }
+
+    /// What a picture met by an earlier scan normalizes to, without its bytes.
+    pub(crate) fn known(&mut self, key: &str) -> Option<NormalizedCover> {
+        Some(NormalizedCover {
+            picture: key.to_string(),
+            ..self.recall(key)??
+        })
+    }
+
+    fn recall(&mut self, key: &str) -> Option<Option<NormalizedCover>> {
+        if let Some(cover) = self.current.get(key) {
+            return Some(cover.clone());
+        }
+        let cover = self.previous.remove(key)?;
+        self.keep(key, &cover);
+        Some(cover)
+    }
+
+    fn keep(&mut self, key: &str, cover: &Option<NormalizedCover>) {
+        if self.current.len() < MAX_CACHED_PICTURES {
+            self.current.insert(key.to_string(), cover.clone());
+        }
     }
 
     /// Drop a picture whose stored cover turned out different, so the next
