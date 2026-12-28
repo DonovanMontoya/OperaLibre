@@ -84,6 +84,13 @@ pub(crate) async fn start_libation_account_login(
         ));
     }
     let created_account = payload.profile_id.is_none();
+    if let Some(id) = payload
+        .profile_id
+        .as_deref()
+        .filter(|id| !id.starts_with("legacy-"))
+    {
+        forget_libation_export(&state, id).await;
+    }
     let added_by = auth.username.clone();
     let stored_locale = locale.clone();
     let profile_id = if let Some(profile) = &existing_profile {
