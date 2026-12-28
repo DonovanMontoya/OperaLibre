@@ -388,7 +388,9 @@ pub(crate) async fn profile_wrapped(
 
     let available_years = history_years(&days, &sessions, &completions);
     let year = pick_year(requested, current_year, &available_years);
-    let signals = if could_rank_books(books.len(), &sessions, year) {
+    let could_rank = could_rank_books(books.len(), &sessions, year)
+        && could_meet_pull_progress(&books, &sessions, &completions, year);
+    let signals = if could_rank {
         let check_sequels = could_score_sequel(&books, &completions, year);
         wrapped_signals(&state, &auth, check_sequels).await?
     } else {
@@ -416,6 +418,53 @@ fn could_rank_books(book_count: usize, sessions: &[ReadingSession], year: i32) -
             .take(MIN_PULL_BOOKS)
             .count()
             == MIN_PULL_BOOKS
+}
+
+fn pull_progress(
+    books: &HashMap<String, WrappedBookMeta>,
+    book_id: &str,
+    reached: f64,
+) -> Option<f64> {
+    let length = books.get(book_id)?.duration_seconds.filter(|d| *d > 0.0)?;
+    Some((reached / length).min(1.0))
+}
+
+/// A ranked work needs a finish this year or enough progress in some
+/// edition, possibly in an earlier year. Counting editions can only
+/// overestimate the number of works, even when editions are linked.
+fn could_meet_pull_progress(
+    books: &HashMap<String, WrappedBookMeta>,
+    sessions: &[ReadingSession],
+    completions: &[CompletionEvent],
+    year: i32,
+) -> bool {
+    // Leave long histories to the ranker without another pass.
+    const MAX_PROGRESS_ROWS: usize = 128;
+    if sessions.len() + completions.len() > MAX_PROGRESS_ROWS {
+        return true;
+    }
+    let finished = completions
+        .iter()
+        .filter(|row| in_year(&row.finished_on, year))
+        .map(|row| row.book_id.as_str());
+    let progressed = sessions.iter().filter_map(|row| {
+        let reached = 0.0_f64.max(row.end_position_seconds);
+        let progress = pull_progress(books, &row.book_id, reached)?;
+        (progress >= MIN_PULL_PROGRESS).then_some(row.book_id.as_str())
+    });
+    let mut seen = [""; MIN_PULL_BOOKS];
+    let mut count = 0;
+    for id in finished.chain(progressed) {
+        if seen[..count].contains(&id) {
+            continue;
+        }
+        seen[count] = id;
+        count += 1;
+        if count == MIN_PULL_BOOKS {
+            return true;
+        }
+    }
+    false
 }
 
 /// Only the finish must fall in the selected year. A sequel request or
@@ -958,10 +1007,7 @@ fn pull_books<F: Fn(&str) -> String>(
         }
         let progress = furthest
             .iter()
-            .filter_map(|(book_id, reached)| {
-                let length = books.get(*book_id)?.duration_seconds.filter(|d| *d > 0.0)?;
-                Some((reached / length).min(1.0))
-            })
+            .filter_map(|(book_id, reached)| pull_progress(books, book_id, *reached))
             .max_by(f64::total_cmp);
         let length_seconds = work_books
             .get(key)
@@ -2014,6 +2060,43 @@ mod tests {
         sessions.push(session("5", "c", MARCH_2_MS, 60.0, None));
         assert!(!could_rank_books(2, &sessions, 2026));
         assert!(could_rank_books(3, &sessions, 2026));
+    }
+
+    #[test]
+    fn pull_progress_counts_each_edition_once_across_years() {
+        let mut books = library();
+        let mut rows = [
+            sitting("a", 0, 90.0, 300.0),
+            sitting("a", 1, 90.0, 390.0),
+            sitting("b", 2, 90.0, 300.0),
+            session("4", "a2", MARCH_2_MS - 90 * DAY_MS, 90.0, None),
+        ];
+        let mut done = [completion(
+            "1",
+            "a",
+            "2026-03-03",
+            MARCH_2_MS + DAY_MS,
+            "Alpha",
+        )];
+        assert!(!could_meet_pull_progress(&books, &rows, &done, 2026));
+        rows[3].end_position_seconds = 18_000.0;
+        assert!(could_meet_pull_progress(&books, &rows, &done, 2026));
+        books.get_mut("a2").unwrap().duration_seconds = None;
+        assert!(!could_meet_pull_progress(&books, &rows, &done, 2026));
+
+        done[0].book_id = "a2".into();
+        done[0].source = CompletionSource::Marked;
+        assert!(could_meet_pull_progress(&books, &rows, &done, 2026));
+    }
+
+    #[test]
+    fn pull_progress_bounds_the_combined_history() {
+        let books = library();
+        let rows = vec![sitting("a", 0, 90.0, 90.0); 127];
+        let finish = completion("1", "b", "2026-03-03", MARCH_2_MS + DAY_MS, "Beta");
+        let done = [finish.clone(), finish];
+        assert!(!could_meet_pull_progress(&books, &rows, &done[..1], 2026));
+        assert!(could_meet_pull_progress(&books, &rows, &done, 2026));
     }
 
     #[test]
