@@ -347,6 +347,7 @@ async fn scan_library(state: &AppState, read_every_file: bool) -> anyhow::Result
         sync_probes,
         extracted_covers,
         pending_companions,
+        mut normalized_covers,
     ) = tokio::task::spawn_blocking(move || {
         let mut listings = DirectoryFiles::default();
         let sync_root = ScanRoot::new(&sync_dir).ok();
@@ -493,6 +494,7 @@ async fn scan_library(state: &AppState, read_every_file: bool) -> anyhow::Result
                 &grouped_files,
                 &book.title,
                 embedded_cover.as_ref(),
+                &mut normalized_covers,
                 &mut listings,
             );
             if let Some(name) = metadata_overrides
@@ -557,6 +559,7 @@ async fn scan_library(state: &AppState, read_every_file: bool) -> anyhow::Result
             sync_probes,
             extracted_covers,
             pending_companions,
+            normalized_covers,
         )
     })
     .await?;
