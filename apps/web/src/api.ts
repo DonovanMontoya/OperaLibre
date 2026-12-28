@@ -47,6 +47,7 @@ import type {
   BookRating
 } from "./types";
 import { jellyfinMediaPath } from "./jellyfinMedia";
+import { progressSeekFlags } from "./progressSeekIntent";
 import { progressTimestamp, serverStorageKey, tzOffsetMinutes } from "./reliability";
 import {
   browserApiBase,
@@ -1837,6 +1838,7 @@ async function saveOperaLibreProgress(bookId: string, progress: ProgressWrite, o
   // intentionalRegression marks a deliberate restart or rewind, allowing
   // near-zero writes that would otherwise erase substantial progress.
   const { updatedAt, trackId, positionSeconds, bookPositionSeconds, durationSeconds, baseUpdatedAt, recording } = progress;
+  const seek = progressSeekFlags(bookPositionSeconds, options);
   return request<Progress>(`/api/books/${encodeURIComponent(bookId)}/progress`, {
     method: "PUT",
     keepalive: !!options?.keepalive && apiIsSameOrigin(),
@@ -1850,8 +1852,8 @@ async function saveOperaLibreProgress(bookId: string, progress: ProgressWrite, o
       // amount; the server compares sentAtMs with its own arrival time to
       // correct the skew.
       sentAtMs: Date.now(),
-      ...(options?.intentionalRegression ? { intentionalRegression: true } : {}),
-      ...(options?.intentionalSeek ? { intentionalSeek: true } : {}),
+      ...(seek.intentionalRegression ? { intentionalRegression: true } : {}),
+      ...(seek.intentionalSeek ? { intentionalSeek: true } : {}),
       ...(options?.speed !== undefined && Number.isFinite(options.speed) ? { speed: options.speed } : {}),
       client: listeningClientName(),
       // Listening is filed under the reader's calendar day. Without this an

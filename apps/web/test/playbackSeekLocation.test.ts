@@ -35,7 +35,7 @@ function controlsFor(tracks: TrackFixture[]) {
     playbackActionVersionRef: ref(0), resumeAutoplayPendingRef: ref(false),
     resumeReconciliationBookIdRef: ref(null), restoredProgressBookId: ref(null),
     setRestoredPlaybackBookId: noop, intentionalSeekGenerationRef: ref(new Map()),
-    intentionalSeekTargetRef: ref(new Map()), explicitSessionStartBookIdRef: ref(null),
+    intentionalSeekTargetRef: ref(new Map()), finishedSeekBooksRef: ref(new Set()), explicitSessionStartBookIdRef: ref(null),
     setPlaybackBookId: noop, setCurrentTrackId: noop, setPendingSeek: (seek: typeof seeks[number]) => seeks.push(seek),
     setPosition: noop, playWhenTrackLoads: ref(false), wantsAutoplayRef: ref(false),
     persistProgress: async () => {}, setNativePlayerView: noop, native: false

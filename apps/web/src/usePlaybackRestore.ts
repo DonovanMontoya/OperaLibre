@@ -22,7 +22,7 @@ import { nativeAudioRecoveryScope } from "./appStorage";
 import { getCachedProgress } from "./offline";
 import { getDeviceBooks, getDeviceProgress } from "./localLibrary";
 import { getProgress, getServerStorageKey, saveProgress } from "./api";
-import type { LibraryProgressReplay, PendingSeek } from "./playbackTypes";
+import type { LibraryProgressReplay, PendingSeek, RetryProgress } from "./playbackTypes";
 import { acknowledgeProgressSeekIntent, progressSeekStorage, progressSeekOptions, readProgressSeekIntent } from "./progressSeekIntent";
 
 const RESTORE_PROGRESS_TIMEOUT_MS = 8_000;
@@ -55,6 +55,8 @@ export function usePlaybackRestore({
   startupProgressAppliedRef,
   startupViewReadyRef,
   previousCheckpoint,
+  progressScope,
+  retryProgress,
   storeCanonicalServerProgress,
   updateBookProgress
 }: {
@@ -85,6 +87,8 @@ export function usePlaybackRestore({
   startupProgressAppliedRef: RefObject<boolean>;
   startupViewReadyRef: RefObject<boolean>;
   previousCheckpoint: (bookId: string) => Progress | null;
+  progressScope?: () => string;
+  retryProgress?: RetryProgress;
   storeCanonicalServerProgress: (book: Book, saved: Progress, attempted?: Progress | null, journal?: Progress | null) => void;
   updateBookProgress: (bookId: string, saved: Progress) => void;
 }) {
@@ -107,6 +111,7 @@ export function usePlaybackRestore({
       };
     }
     playbackTouchedRef.current = false;
+    const scope = progressScope?.() ?? "";
     const armResumeAutoplay = resumeAutoplayBookIdRef.current === playbackBook.id;
     resumeAutoplayBookIdRef.current = null;
     const restoreVersion = progressMutationVersion.current;
@@ -286,7 +291,9 @@ export function usePlaybackRestore({
       }
       if (localIsNewer && freshestLocal) {
         updateBookProgress(playbackBook.id, freshestLocal);
-        if (serverReachable) {
+        if (!serverReachable) {
+          retryProgress?.(freshestLocal, scope, null, seekOptions, seekIntent?.id);
+        } else {
           freshestLocal = identifyProgressRecording(freshestLocal);
           if (journalProgressAttempt(window.localStorage, getServerStorageKey(), currentUser.id, freshestLocal, checkpoint)) {
             checkpoint = freshestLocal;
@@ -296,7 +303,10 @@ export function usePlaybackRestore({
             playbackBook.id,
             freshestLocal,
             { isPaused: true, ...seekOptions }
-          ).catch(() => null);
+          ).catch((error: unknown) => {
+            retryProgress?.(freshestLocal!, scope, error, seekOptions, seekIntent?.id);
+            return null;
+          });
           if (cancelled || playbackActionVersionRef.current !== restoreActionVersion) return;
           // Playback can start while the resend is in flight, and the save
           // queue holds a checkpoint the journal refused.

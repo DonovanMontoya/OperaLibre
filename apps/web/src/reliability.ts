@@ -257,7 +257,7 @@ export function freshestProgress(
 /** Preserve the causal baseline until this device's mutation is acknowledged. */
 export function pendingProgress(
   progress: Progress, previous: Progress | null, serverUpdatedAt?: string, intentionalSeek = false,
-  seekTarget?: number
+  seekTarget?: number, restartsFinished = false
 ): Progress {
   // Both candidates are server revisions. Device recording times must never
   // supply a causal base, even when the shelf displays a local checkpoint.
@@ -288,7 +288,7 @@ export function pendingProgress(
     recording = newProgressRecording();
   }
   const unansweredSeek = intentionalSeek
-    ? { editId: recording.editId!, targetBookPosition: seekTarget ?? null }
+    ? { editId: recording.editId!, targetBookPosition: seekTarget ?? null, ...(restartsFinished ? { restartsFinished } : {}) }
     : previous?.syncStatus === "pending" ? previous.unansweredSeek : undefined;
   return {
     ...progress,
@@ -385,7 +385,8 @@ export function rebasePendingProgress(current: Progress, attempted: Progress, sa
     ...(recording ? { recording, localRecordingId: recording.id } : {}) };
 }
 
-const NEAR_ZERO_PROGRESS_SECONDS = 60;
+/** Matches the server's PROGRESS_NEAR_ZERO_SECONDS. */
+export const NEAR_ZERO_PROGRESS_SECONDS = 60;
 export const PROGRESS_RESET_GUARD_SECONDS = 300;
 
 function isSameProgressRevision(left: Progress, right: Progress): boolean {

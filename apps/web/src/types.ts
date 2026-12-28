@@ -369,7 +369,9 @@ export type Progress = {
    * and where it aimed. Kept with the position because localStorage can refuse
    * the seek's own record while IndexedDB still takes the checkpoint.
    */
-  unansweredSeek?: { editId: string; targetBookPosition: number | null };
+  unansweredSeek?: { editId: string; targetBookPosition: number | null;
+    /** The book was marked finished when the listener sought, so going back to its start begins it again. */
+    restartsFinished?: boolean };
   /** Explicit reader choice; null/undefined means infer completion from position. */
   finishedOverride?: boolean | null;
 };
