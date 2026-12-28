@@ -340,14 +340,20 @@ async fn libation_is_working(state: &AppState) -> bool {
 /// something to show for as long as the calling job holds the lock. A failure
 /// is left for the job's own work to report.
 pub(crate) async fn fill_libation_exports(state: &AppState) {
-    for profile in all_libation_profiles(state).await {
-        if last_libation_export(&profile)
-            .await
-            .is_none_or(|export| export.outdated)
-        {
-            let _ = export_and_remember_libation_books(&profile).await;
-        }
-    }
+    let _ = tokio::time::timeout(
+        Duration::from_secs(LIBATION_LISTING_JOB_WAIT_SECONDS),
+        async {
+            for profile in all_libation_profiles(state).await {
+                if last_libation_export(&profile)
+                    .await
+                    .is_none_or(|export| export.outdated)
+                {
+                    let _ = export_and_remember_libation_books(&profile).await;
+                }
+            }
+        },
+    )
+    .await;
 }
 
 /// Exports one profile's library and caches it with the account labels the
@@ -358,7 +364,12 @@ pub(crate) async fn export_and_remember_libation_books(
     let mut labels = HashMap::new();
     if profile.managed {
         labels.insert(profile.id.clone(), profile.name.clone());
-    } else if let Ok(accounts) = list_libation_accounts(&profile.config).await {
+    } else if let Ok(Ok(accounts)) = tokio::time::timeout(
+        Duration::from_secs(LIBATION_LISTING_JOB_WAIT_SECONDS),
+        list_libation_accounts(&profile.config),
+    )
+    .await
+    {
         for account in accounts {
             labels.insert(account.id, account.name.unwrap_or(account.account_id));
         }
@@ -468,7 +479,7 @@ pub(crate) async fn invalidate_libation_export_cache(state: &AppState) {
 }
 
 /// Drops a linked account's exports altogether, for one that was removed or
-/// signed in again: its old rows must not be shown even for a moment.
+/// being signed in again: its old rows must not be shown even for a moment.
 pub(super) async fn forget_libation_export(state: &AppState, profile_id: &str) {
     let config = state
         .libation_config
