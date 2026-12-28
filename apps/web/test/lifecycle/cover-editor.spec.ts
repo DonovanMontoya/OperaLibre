@@ -263,10 +263,12 @@ for (const native of [false, true]) for (const width of [390, 1440]) {
     await expect(description).toBeInViewport();
     await page.getByRole('button', { name: 'Save Info', exact: true }).scrollIntoViewIfNeeded();
     await expect(page.getByRole('button', { name: 'Save Info', exact: true })).toBeInViewport();
-    const resetBounds = await page.getByRole('button', { name: 'Reset', exact: true }).boundingBox();
-    const saveBounds = await page.getByRole('button', { name: 'Save Info', exact: true }).boundingBox();
-    expect(resetBounds!.y).toBe(saveBounds!.y);
-    expect(resetBounds!.x + resetBounds!.width).toBeLessThan(saveBounds!.x);
+    // Both at the same moment: the sheet may still be sliding in.
+    const save = await page.getByRole('button', { name: 'Save Info', exact: true }).elementHandle();
+    const [resetBounds, saveBounds] = await page.getByRole('button', { name: 'Reset', exact: true })
+      .evaluate((reset, other) => [reset.getBoundingClientRect().toJSON(), other!.getBoundingClientRect().toJSON()] as DOMRect[], save);
+    expect(resetBounds.y).toBe(saveBounds.y);
+    expect(resetBounds.x + resetBounds.width).toBeLessThan(saveBounds.x);
     await page.getByRole('button', { name: 'Close metadata editor', exact: true }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
   });

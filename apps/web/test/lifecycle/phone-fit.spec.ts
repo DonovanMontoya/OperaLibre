@@ -165,6 +165,28 @@ test('a book opened from the open Duo Shelf leaves no loose alphabet beside the 
   expect(letter.y + letter.height).toBeLessThanOrEqual(row.y);
 });
 
+test('the Ledger falls back to saved positions only without a server snapshot', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await openShell(page, 'android');
+  let reachable = false;
+  await page.route(url => url.pathname === '/api/profile/stats', route =>
+    reachable ? route.fallback() : route.abort('internetdisconnected'));
+  const reconnect = () => page.evaluate(() => window.dispatchEvent(new Event('online')));
+
+  await page.getByRole('button', { name: 'Ledger', exact: true }).click();
+  const totals = page.locator('.headline-secondary dd');
+  await expect(totals).toHaveText(['0', '1', '6']);
+  await expect(page.locator('.profile-recent strong')).toHaveText('Fixture Book 0000');
+
+  reachable = true;
+  await reconnect();
+  await expect(totals).toHaveText(['2', '1d', '2d', '20m']);
+  reachable = false;
+  await reconnect();
+  await expect(page.locator('.profile-offline-status')).toContainText('last synced');
+  await expect(totals).toHaveText(['2', '1d', '2d', '20m']);
+});
+
 for (const [device, width, height] of [['iPhone', 874, 402], ['iPad', 1194, 834]] as const) {
   test(`the Wrapped card on a landscape ${device} Ledger shows all its words`, async ({ page }) => {
     await page.clock.setFixedTime(new Date('2026-12-15T12:00:00'));
