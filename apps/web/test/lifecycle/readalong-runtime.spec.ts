@@ -5,8 +5,11 @@ import type { SyncAddonStatus } from "../../src/types";
 const site = useViteServer();
 
 for (const source of ["path", "manual", "managed", "older-server"] as const) {
-  for (const role of ["owner", "admin", "reader"]) {
-    test(`${source} runtime controls for ${role}`, async ({ page }, testInfo) => {
+  // Only the owner sees source-specific controls. Check both other roles
+  // with a managed install, where both the toggle and removal would be available.
+  const roles = source === "managed" ? ["owner", "admin", "reader"] : ["owner"];
+  for (const role of roles) {
+    test(`${source} runtime controls for ${role}`, async ({ page }) => {
       const managed = source === "managed" || source === "older-server";
       let status: SyncAddonStatus = {
         id: "readalong-sync", installed: true, enabled: true, managed,
@@ -40,9 +43,6 @@ for (const source of ["path", "manual", "managed", "older-server"] as const) {
       const runtime = page.getByRole("region", { name: "Follow along", exact: true });
       await runtime.getByRole("tab", { name: "Add-on", exact: true }).click();
       await expect(runtime.getByText("External installation", { exact: true })).toBeVisible();
-      if (source === "path" && role === "owner") {
-        await runtime.screenshot({ path: testInfo.outputPath("readalong-runtime.png") });
-      }
       const enabled = runtime.getByRole("switch", { name: "Follow along", exact: true });
       const remove = runtime.getByRole("button", { name: "Remove add-on", exact: true });
       if (role !== "owner" || source === "manual") {
