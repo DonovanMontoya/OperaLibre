@@ -102,6 +102,15 @@ test('rapid forward swipes retain every page turn and release the transition ani
       await target.goto(`${site.url}test/reader-catch-up.html?immersive&long-chapters${target === page ? '&page-turn' : ''}`);
       await expect(target.frameLocator('.epub-stage iframe').locator('p').first()).toBeVisible();
     }
+    const expected = await reference.evaluate(async () => {
+      const { rendition } = window.__operalibreReader!;
+      for (let index = 0; index < 20; index++) await rendition.next();
+      await rendition.q.enqueue(() => undefined);
+      return rendition.currentLocation()!.start.cfi;
+    });
+    // Opening the reference tab backgrounds the reader. Chromium throttles
+    // mouse moves there, turning a rapid swipe into a seconds-long drag.
+    await page.bringToFront();
     const zone = (await page.locator('.epub-tapzones').boundingBox())!;
     const y = zone.y + zone.height / 2;
     for (let index = 0; index < 20; index++) {
@@ -110,12 +119,6 @@ test('rapid forward swipes retain every page turn and release the transition ani
       await page.mouse.move(zone.x + zone.width * .15, y, { steps: 4 });
       await page.mouse.up();
     }
-    const expected = await reference.evaluate(async () => {
-      const { rendition } = window.__operalibreReader!;
-      for (let index = 0; index < 20; index++) await rendition.next();
-      await rendition.q.enqueue(() => undefined);
-      return rendition.currentLocation()!.start.cfi;
-    });
     await expect(page.locator('html[data-page-turn]')).toHaveCount(0);
     await expect.poll(() => page.evaluate(() =>
       window.__operalibreReader!.rendition.currentLocation()!.start.cfi)).toBe(expected);

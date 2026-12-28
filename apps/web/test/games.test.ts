@@ -10,6 +10,7 @@ import {
   ORRERY_WELL_RIGHT,
   clampDropX,
   computeDropLandingY,
+  createOrreryRestWatch,
   createOrreryState,
   dropOrreryOrb,
   hydrateOrrerySave,
@@ -254,6 +255,52 @@ test("orrery physics are frame-rate independent (60Hz vs 120Hz) and impart rolli
   assert.ok(Math.abs(at60.y - at120.y) < 0.01);
   assert.ok(at120.x > 215, "off-center hit rolls off to the right");
   assert.ok(at120.angle > 0, "rolling off-center imparts real angular rotation");
+});
+
+test("orrery rests only once nothing in the vessel can move", () => {
+  const frame = 1 / 60;
+  const state = createOrreryState(0, 0, () => 0);
+  const isAtRest = createOrreryRestWatch();
+  const framesToRest = (limit: number) => {
+    for (let count = 1; count <= limit; count += 1) {
+      stepOrrery(state, frame);
+      if (isAtRest(state, frame)) return count;
+    }
+    return null;
+  };
+  // An empty vessel is still after half a second.
+  const empty = framesToRest(60);
+  assert.ok(empty !== null && empty >= 30 && empty <= 32, String(empty));
+
+  // A falling sphere wakes it, and it rests with the sphere on the floor.
+  dropOrreryOrb(state, 120, () => 0.9);
+  stepOrrery(state, frame);
+  assert.equal(isAtRest(state, frame), false);
+  assert.notEqual(framesToRest(600), null);
+  assert.equal(state.orbs[0].y, ORRERY_WELL_BOTTOM - ORRERY_TIERS[state.orbs[0].tier].radius);
+  // Drawing on would show the very same picture.
+  const before = JSON.stringify(serializeOrreryState(state));
+  for (let count = 0; count < 600; count += 1) stepOrrery(state, frame);
+  assert.equal(JSON.stringify(serializeOrreryState(state)), before);
+
+  // A combo still counting down, or a sphere over the rim, keeps it awake.
+  state.comboTimer = 0.4;
+  assert.equal(isAtRest(state, frame), false);
+  state.comboTimer = 0;
+  state.overflowTimer = 0.4;
+  assert.equal(isAtRest(state, frame), false);
+});
+
+test("orrery never rests while a sphere turns in place, however slowly", () => {
+  const state = createOrreryState(0, 0, () => 0);
+  const isAtRest = createOrreryRestWatch();
+  dropOrreryOrb(state, 200, () => 0.5);
+  state.orbs[0].age = 5;
+  state.orbs[0].pop = 0;
+  for (let count = 0; count < 300; count += 1) {
+    state.orbs[0].angle += 1e-9;
+    assert.equal(isAtRest(state, 1 / 60), false);
+  }
 });
 
 test("orrery swap-next works once per drop and resets on drop", () => {
