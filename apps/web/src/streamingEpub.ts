@@ -35,12 +35,24 @@ export interface StreamingArchiveHandle extends EpubArchive {
  * only when displayed. */
 export function streamingArchive(source: string, signal: AbortSignal, container: string): StreamingArchiveHandle {
   const stylesheetUrls = new Set<string>();
-  const getText = async (path: string): Promise<string> => {
+  const getText = async (path: string, readSignal?: AbortSignal): Promise<string> => {
     signal.throwIfAborted();
+    readSignal?.throwIfAborted();
     if (path === "/META-INF/container.xml") return container;
-    const response = await fetch(epubEntryUrl(source, path), { credentials: "include", signal });
-    if (!response.ok) throw new Error(`EPUB entry request failed with ${response.status}`);
-    return response.text();
+    // Either signal stops the request. AbortSignal.any() is too new for some
+    // of the browsers the reader supports.
+    const request = new AbortController();
+    const stop = () => request.abort();
+    signal.addEventListener("abort", stop);
+    readSignal?.addEventListener("abort", stop);
+    try {
+      const response = await fetch(epubEntryUrl(source, path), { credentials: "include", signal: request.signal });
+      if (!response.ok) throw new Error(`EPUB entry request failed with ${response.status}`);
+      return await response.text();
+    } finally {
+      signal.removeEventListener("abort", stop);
+      readSignal?.removeEventListener("abort", stop);
+    }
   };
   return {
     getText,
@@ -206,8 +218,8 @@ function cachedStreamingArchive(
 
   return {
     probe: () => streaming.probe(),
-    getText: (path: string) => read(
-      () => streaming.getText(path),
+    getText: (path: string, readSignal?: AbortSignal) => read(
+      () => streaming.getText(path, readSignal),
       (archive) => archive.getText(path)
     ),
     async createUrl(path: string, mimeType?: string) {

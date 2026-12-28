@@ -7,7 +7,9 @@ import {
   getServerStorageKey,
   getCachedSyncMapEtag,
   getStoredMediaToken,
+  getSyncChapter,
   getSyncMap,
+  getSyncMapToRead,
   listJobs,
   readalongUrl,
   seedSyncMapEtagCache,
@@ -16,9 +18,10 @@ import {
 import { createAlignmentStatusUpdater, readAlignmentPreference, writeAlignmentPreference } from "./alignmentPreference";
 import { offlineSyncMapIsCurrent, syncMapCacheReducer } from "./syncMapCache";
 import { giftLocalSyncCacheKey } from "./giftLocalSync.ts";
-import type { AuthUser, Book, CompanionFile, JobStatus } from "./types";
+import type { AuthUser, Book, BookInfo, CompanionFile, JobStatus } from "./types";
 import { groupCompanions, hasExtras, readAlongMode, readerStorageKey, syncMapPrecision } from "./readalong";
-import { getOfflineCompanionUrl, getOfflineSyncMap, getOfflineSyncMapEtag, releaseOfflineMediaUrl, saveOfflineSyncMap } from "./offline";
+import { getOfflineCompanionUrl, getOfflineSyncMap, getOfflineSyncMapEtag, isBookDownloaded, releaseOfflineMediaUrl, saveOfflineSyncMap } from "./offline";
+import type { LoadChapterWords } from "./syncWords";
 import { hasPreciseSync } from "./syncGeneration";
 import { errorMessage } from "./formatting";
 import { createScreenAwakeController } from "./screenAwake";
@@ -81,7 +84,7 @@ export function useReadalong({
   const mapTracks = selectedBook?.tracks, mapReadingFile = selectedBook?.readingFile, mapCompanions = selectedBook?.companions;
   const selectedMapKey = useMemo(() => mapBookId ? giftLocalSyncCacheKey({ id: mapBookId, source: mapSource, localSyncMap: mapProof, tracks: mapTracks ?? [], readingFile: mapReadingFile ?? null, companions: mapCompanions }) : null, [mapBookId, mapSource, mapProof, mapTracks, mapReadingFile, mapCompanions]);
   const localGiftSync = selectedBook?.source === "device" && !!selectedBook.localSyncMap;
-  const sentenceFollowAvailableForBook = useCallback((book: Book) => book.source === "device"
+  const sentenceFollowAvailableForBook = useCallback((book: BookInfo) => book.source === "device"
     ? readalongOpen && book.id === mapBookId && !!book.localSyncMap && syncMapPrecision(syncMaps[giftLocalSyncCacheKey(book)]) === "sentence"
     : capabilities.sentenceAlignment && alignmentStatus?.enabled === true,
   [syncMaps, readalongOpen, mapBookId, capabilities.sentenceAlignment, alignmentStatus?.enabled]);
@@ -156,6 +159,11 @@ export function useReadalong({
     isViewingPlayingBook && selectedSyncMap && syncMapPrecision(selectedSyncMap) === "sentence"
       ? selectedSyncMap.fragments
       : null;
+  const wordsBookId = selectedSyncFragments && selectedSyncMap?.wordsOmitted ? mapBookId : undefined;
+  const loadSyncWords = useMemo<LoadChapterWords | undefined>(
+    () => wordsBookId ? (href, signal) => getSyncChapter(wordsBookId, href, signal) : undefined,
+    [wordsBookId]
+  );
   const selectedSyncRecoveryGaps = selectedSyncFragments ? selectedSyncMap?.recoveryGaps : undefined;
   const selectedReadAlongMode = selectedBook ? readAlongMode(selectedBook, selectedSyncMap, sentenceFollowAvailable) : null;
   const selectedHasExtras = !!selectedBook && hasExtras(selectedBook);
@@ -307,7 +315,11 @@ export function useReadalong({
       }
       // Show the downloaded map immediately while checking in the background
       // for an alignment that finished after this book came down.
-      return getSyncMap(syncMapBook!.id, signal);
+      // A downloaded book needs the whole map for its offline copy. Any other
+      // reader can start without word timings, most of the download.
+      const whole = !!stored || await isBookDownloaded(syncMapBook!).catch(() => true);
+      if (signal.aborted) return null;
+      return whole ? getSyncMap(syncMapBook!.id, signal) : getSyncMapToRead(syncMapBook!.id, signal);
     })()
       .then((map) => {
         if (signal.aborted) return;
@@ -424,6 +436,7 @@ export function useReadalong({
     companionPreviewUrl,
     galleryAvailable,
     narrationFollowActive,
+    loadSyncWords,
     localSyncMapChecked,
     openReadalong,
     readalongAvailable,

@@ -6,7 +6,7 @@ const site = useViteServer();
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAIAAAA2iEnWAAAAEElEQVR4nGPYYsMFRAwoFABBlwXdHiVjTAAAAABJRU5ErkJggg==', 'base64');
 const file = { name: 'new-cover.png', mimeType: 'image/png', buffer: png };
 
-test('artwork stays behind its placeholder until loaded and requests the display copy', async ({ page }, testInfo) => {
+test('artwork stays behind its placeholder until loaded and requests the display copy', async ({ page }) => {
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
   const imageUrls: string[] = [];
@@ -24,7 +24,6 @@ test('artwork stays behind its placeholder until loaded and requests the display
   for (const image of await frame.locator('img').all()) await expect(image).toHaveCSS('opacity', '0');
   await expect(frame.locator('.cover-art-placeholder')).toBeVisible();
   await expect.poll(() => imageUrls.some(url => url.includes('size=display') && !url.includes('size=thumb'))).toBe(true);
-  await page.screenshot({ path: testInfo.outputPath('cover-loading.png') });
   release();
   await expect(frame).toHaveClass(/is-loaded/);
   await expect(frame.locator('img')).toHaveCSS('opacity', '1');
@@ -34,7 +33,6 @@ test('artwork stays behind its placeholder until loaded and requests the display
     return bounds.width / bounds.height;
   });
   expect(ratio).toBeCloseTo(2 / 3, 2);
-  await page.screenshot({ path: testInfo.outputPath('cover-loaded.png') });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect(frame.locator('img')).toHaveCSS('transition-duration', '0s');
 });
@@ -265,10 +263,12 @@ for (const native of [false, true]) for (const width of [390, 1440]) {
     await expect(description).toBeInViewport();
     await page.getByRole('button', { name: 'Save Info', exact: true }).scrollIntoViewIfNeeded();
     await expect(page.getByRole('button', { name: 'Save Info', exact: true })).toBeInViewport();
-    const resetBounds = await page.getByRole('button', { name: 'Reset', exact: true }).boundingBox();
-    const saveBounds = await page.getByRole('button', { name: 'Save Info', exact: true }).boundingBox();
-    expect(resetBounds!.y).toBe(saveBounds!.y);
-    expect(resetBounds!.x + resetBounds!.width).toBeLessThan(saveBounds!.x);
+    // Both at the same moment: the sheet may still be sliding in.
+    const save = await page.getByRole('button', { name: 'Save Info', exact: true }).elementHandle();
+    const [resetBounds, saveBounds] = await page.getByRole('button', { name: 'Reset', exact: true })
+      .evaluate((reset, other) => [reset.getBoundingClientRect().toJSON(), other!.getBoundingClientRect().toJSON()] as DOMRect[], save);
+    expect(resetBounds.y).toBe(saveBounds.y);
+    expect(resetBounds.x + resetBounds.width).toBeLessThan(saveBounds.x);
     await page.getByRole('button', { name: 'Close metadata editor', exact: true }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
   });

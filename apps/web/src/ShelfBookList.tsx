@@ -1,3 +1,4 @@
+import { CoverPages } from "./CoverPages";
 import { ShelfPage } from "./ShelfPage";
 import { BookHeadphones, BookOpen, Check, ChevronDown, Cloud, Images, Search, Smartphone, Timer, TriangleAlert, Users } from "lucide-react";
 import { hasExtras } from "./readalong";
@@ -5,7 +6,7 @@ import { memo, type PointerEvent, useEffect, useLayoutEffect, useMemo, useRef, u
 import { compactProgressLabel } from "./bookProgress";
 import type { ShelfViewMode } from "./shelfView";
 import { bookReadingAvailability, SHELF_FACET_PREVIEW_COUNT, type ShelfFacetOption, type ShelfFilters, tagForShelfSort } from "./shelfFilters";
-import type { Book } from "./types";
+import type { ShelfBook } from "./shelfBooks";
 import { summarizeSharedProgress } from "./sharedProgress";
 import { bookSortGroupCaption, shelfLetterIndex, type SortMode } from "./shelfSort";
 import { bookProgressLabel, bookSubtitle, countLabel, durationFromTracks, formatDurationLabel } from "./formatting";
@@ -99,7 +100,7 @@ export function ShelfFacetGroup({
   );
 }
 
-type ShelfRun = { label: string | null; collapsed: boolean; items: Array<{ book: Book; index: number }>; /** Its size while only its first rows are drawn. */ total?: number };
+type ShelfRun = { label: string | null; collapsed: boolean; items: Array<{ book: ShelfBook; index: number }>; /** Its size while only its first rows are drawn. */ total?: number };
 
 const letterName = (letter: string) => letter === "#" ? "Numbers and symbols" : letter;
 const runSize = (run: ShelfRun) => run.total ?? run.items.length;
@@ -240,8 +241,8 @@ export const ShelfBookList = memo(function ShelfBookList({
   native: boolean;
   readalongEnabled: boolean;
   sentenceFollowAvailable: boolean;
-  sentenceFollowAvailableForBook?: (book: Book) => boolean;
-  onSelectBook: (book: Book) => void;
+  sentenceFollowAvailableForBook?: (book: ShelfBook) => boolean;
+  onSelectBook: (bookId: string) => void;
   onToggleGroup: (label: string) => void;
 }) {
   const isCompactView = viewMode === "compact";
@@ -259,7 +260,7 @@ export const ShelfBookList = memo(function ShelfBookList({
   // restarted by every media clock tick while a book plays.
   const [whole, setWhole] = useState(shelfDrawn);
   const rowCount = useMemo(() => shelfRowCount(columns), [columns]);
-  const longFlatList = !native && !isGridView && columns.length === 1 && rowCount >= SHELF_STAGING_MIN_ROWS
+  const longFlatList = !native && columns.length === 1 && rowCount >= SHELF_STAGING_MIN_ROWS
     && columns[0].every((run) => run.label === null && run.items.length === 1)
     && typeof ResizeObserver !== "undefined";
   // The expanded shelf lays out individual books in a CSS grid even when
@@ -286,7 +287,9 @@ export const ShelfBookList = memo(function ShelfBookList({
   const staged = !windowed && !whole && rowCount >= SHELF_STAGING_MIN_ROWS;
   const shownColumns = useMemo(() => staged ? firstShelfRows(columns) : columns, [columns, staged]);
   useEffect(() => {
-    if (windowed || whole || rowCount === 0) return;
+    // Paged covers count as drawn, so widening or grouping them partway down
+    // does not shorten the shelf under the reader.
+    if ((windowed && !isGridView) || whole || rowCount === 0) return;
     shelfDrawn = true;
     if (!staged) {
       setWhole(true);
@@ -301,10 +304,10 @@ export const ShelfBookList = memo(function ShelfBookList({
       window.cancelAnimationFrame(frame);
       window.clearTimeout(timer);
     };
-  }, [rowCount, staged, whole, windowed]);
+  }, [isGridView, rowCount, staged, whole, windowed]);
   // A series or a tag's reading order is a sequence; the books left over
   // under "Standalone" or "Untagged", and every genre or status, are not.
-  const isSequence = (book: Book) => sortMode === "series" ? !!book.metadata.series?.trim()
+  const isSequence = (book: ShelfBook) => sortMode === "series" ? !!book.metadata.series?.trim()
     : sortMode === "tag" && !!tagForShelfSort(book, shelfTags);
   const renderRun = (run: ShelfRun) => (
         <section className={`book-sort-run ${run.collapsed ? "is-collapsed" : ""} ${isSequence(run.items[0].book) ? "is-sequence" : ""}`} key={`${run.label ?? "book"}-${run.items[0].book.id}`} data-letter={lettered ? run.label ?? undefined : undefined}>
@@ -377,7 +380,7 @@ export const ShelfBookList = memo(function ShelfBookList({
               key={book.id}
               data-book-id={book.id}
               className={`book-row ${book.id === selectedBookId ? "active" : ""} ${book.id === playbackBookId ? "playing" : ""} ${book.progress?.status === "inProgress" ? "in-progress" : ""} ${unavailableOffline ? "offline-unavailable" : ""} ${hasMissingOfflineFiles ? "has-offline-warning" : ""}`}
-              onClick={() => onSelectBook(book)}
+              onClick={() => onSelectBook(book.id)}
             >
               {native || viewMode === "grid" || book.coverArtUrl ? (
                 <CoverArt book={book} size="small" />
@@ -480,7 +483,7 @@ export const ShelfBookList = memo(function ShelfBookList({
     >
       {shownColumns.map((column, columnIndex) => (
         <div className="book-leaf" key={`leaf-${columnIndex}`}>
-          {windowed ? Array.from({ length: Math.ceil(column.length / pageSize) }, (_, index) => {
+          {windowed && isGridView ? <CoverPages runs={column} render={renderRun} /> : windowed ? Array.from({ length: Math.ceil(column.length / pageSize) }, (_, index) => {
             const start = index * pageSize;
             const count = Math.min(pageSize, column.length - start);
             return <ShelfPage key={`${viewMode}-${start}-${count}`} start={start} count={count}

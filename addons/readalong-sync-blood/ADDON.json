@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "readalong-sync",
+  "version": "2.1.0",
+  "platform": "linux-x64",
+  "protocolVersion": 1,
+  "cli": "recognizer",
+  "cliArgs": [],
+  "ffmpeg": "ffmpeg",
+  "recognizer": "recognizer",
+  "quickAlignment": true
+}

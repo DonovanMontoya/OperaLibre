@@ -21,7 +21,7 @@ pub(crate) struct FinishFeedEntry {
     unseen: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FinishFeedResponse {
     entries: Vec<FinishFeedEntry>,
@@ -49,11 +49,7 @@ pub(crate) async fn finish_feed(
     Extension(auth): Extension<AuthUser>,
 ) -> Result<Json<FinishFeedResponse>, ApiError> {
     if !auth.share_progress || !auth.notify_finishes {
-        return Ok(Json(FinishFeedResponse {
-            entries: Vec::new(),
-            unseen_count: 0,
-            latest_id: None,
-        }));
+        return Ok(Json(FinishFeedResponse::default()));
     }
     let announcers: HashMap<String, String> = state
         .users
@@ -64,6 +60,9 @@ pub(crate) async fn finish_feed(
         .filter(|user| user.share_progress && user.announce_finishes && user.id != auth.id)
         .map(|user| (user.id.clone(), user.username.clone()))
         .collect();
+    if announcers.is_empty() {
+        return Ok(Json(FinishFeedResponse::default()));
+    }
     let history = state.reading_history.read().await;
     let seen_index = history
         .finish_seen
@@ -107,7 +106,7 @@ pub(crate) async fn mark_finish_feed_seen(
 ) -> Result<Json<FinishFeedResponse>, ApiError> {
     state
         .reading_history
-        .mutate(|history| {
+        .mutate_if_changed(|history| {
             let incoming = history
                 .completions
                 .iter()
@@ -116,14 +115,13 @@ pub(crate) async fn mark_finish_feed_seen(
                 .finish_seen
                 .get(&auth.id)
                 .and_then(|id| history.completions.iter().position(|event| &event.id == id));
-            if matches!((incoming, current), (Some(next), Some(previous)) if next > previous)
-                || matches!((incoming, current), (Some(_), None))
-            {
+            let advances = incoming.is_some_and(|next| current.is_none_or(|seen| next > seen));
+            if advances {
                 history
                     .finish_seen
-                    .insert(auth.id.clone(), payload.event_id.clone());
+                    .insert(auth.id.clone(), payload.event_id);
             }
-            Ok(())
+            Ok(((), advances))
         })
         .await?;
     finish_feed(State(state), Extension(auth)).await
@@ -143,6 +141,13 @@ pub(crate) struct ProfileStatsQuery {
     /// The reader's offset from UTC in minutes, east positive. Streaks and the
     /// calendar are drawn against the reader's own days, not the server's.
     pub(crate) tz_offset_minutes: Option<i32>,
+}
+
+impl ProfileStatsQuery {
+    pub(crate) fn today(&self) -> i64 {
+        let offset = sanitized_tz_offset_minutes(self.tz_offset_minutes);
+        ymd_to_days(&today_ymd(offset)).unwrap_or(0)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -254,16 +259,25 @@ pub(crate) async fn record_activity(
     }
 }
 
+/// Sum every measured second, including days too short to extend a streak.
+/// A book's playback position can include deliberate seeks.
+pub(crate) fn listening_hours(activity: &BTreeMap<String, f64>) -> f64 {
+    activity
+        .values()
+        .map(|seconds| seconds.max(0.0))
+        .sum::<f64>()
+        / 3600.0
+}
+
 pub(crate) async fn profile_stats(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthUser>,
     Query(query): Query<ProfileStatsQuery>,
 ) -> Result<Json<ProfileStats>, ApiError> {
-    let tz_offset_minutes = sanitized_tz_offset_minutes(query.tz_offset_minutes);
-    let today = ymd_to_days(&today_ymd(tz_offset_minutes)).unwrap_or(0);
+    let today = query.today();
     // Read progress first: holding the library lock across this query would
     // queue a rescan's publish, and every listing behind it, on the database.
-    let progress_map = state.progress.list_for_user(&auth.id).await?;
+    let progress_map = state.progress.summaries_for_user(&auth.id).await?;
     let library = state.library.read().await;
     let user_progress: Vec<(&String, &Progress)> = progress_map.iter().collect();
 
@@ -345,8 +359,7 @@ pub(crate) async fn profile_stats(
     // so this is time spent listening, not how far into books the reader has
     // reached. Nothing estimates the era before the log existed; that history
     // is unmeasured, and `measuring_since` says so rather than guessing.
-    let total_seconds_activity: f64 = user_activity.values().map(|seconds| seconds.max(0.0)).sum();
-    let total_hours_read = total_seconds_activity / 3600.0;
+    let total_hours_read = listening_hours(user_activity);
     let measuring_since = user_activity
         .iter()
         .find(|(_, seconds)| **seconds > 0.0)

@@ -239,7 +239,8 @@ pub(super) async fn run_libation_liberate_job(
     let mut profiles = vec![profile];
     let mut owner_ids = Vec::new();
     for source in all_libation_profiles(&state).await {
-        if let Ok(books) = export_libation_books(&source).await {
+        // Remembered, so listings have a list to show during the download.
+        if let (_, Ok(books)) = export_and_remember_libation_books(&source).await {
             for book in books {
                 if book.asin.eq_ignore_ascii_case(&asin) {
                     owner_ids.push(book.profile_id);
@@ -374,7 +375,7 @@ pub(super) async fn try_libation_liberate(
     }
 
     let result = crate::libation_download::download_title(state, &profile.config, asin).await;
-    invalidate_libation_export_cache().await;
+    invalidate_libation_export_cache(state).await;
 
     match result {
         Ok(output) if output.status.success() => {
@@ -533,7 +534,7 @@ pub(crate) async fn profile_owns_asin(
         if !output.status.success() {
             return Err(ApiError::bad_gateway(command_output_text(&output)));
         }
-        invalidate_libation_export_cache().await;
+        invalidate_libation_export_cache(state).await;
         if !owns(&export_libation_books(profile).await?) {
             return Ok(false);
         }
@@ -639,6 +640,7 @@ pub(crate) async fn start_all_libation_downloads(
             "Starting Libation library scan before downloading all books.\n",
         )
         .await;
+        fill_libation_exports(&state_for_job).await;
 
         let profiles = all_libation_profiles(&state_for_job).await;
         let mut failures = Vec::new();
@@ -866,7 +868,7 @@ pub(crate) async fn start_all_libation_downloads(
                 }
             }
         }
-        invalidate_libation_export_cache().await;
+        invalidate_libation_export_cache(&state_for_job).await;
         if let Err(error) = rescan_library(&state_for_job).await {
             failures.push(format!("Local library rescan failed: {error}"));
         }

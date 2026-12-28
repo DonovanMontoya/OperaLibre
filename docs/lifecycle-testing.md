@@ -14,7 +14,16 @@ npx playwright install chromium
 npm run test:lifecycle
 ```
 
-The command builds the Rust server and production web client, then runs the Chromium tests in parallel: Playwright's default of half the CPU cores locally, and 4 workers in CI. Each test creates an isolated server, database and two-book WAV library in a temporary directory, binds to loopback, and removes its fixtures afterwards. It never uses your configured library or data directory. `CARGO_TARGET_DIR` is supported.
+The command builds the Rust server and production web client, then runs the Chromium tests in parallel: Playwright's default of half the CPU cores locally, and 4 workers in CI. Each real-server test creates an isolated server, database and two-book WAV library in a temporary directory, binds to loopback, and removes its fixtures afterwards. It never uses your configured library or data directory. `CARGO_TARGET_DIR` is supported.
+
+For browser-only changes, run the Vite fixture project after installing dependencies and Chromium. It checks the chapter reader and lifecycle types, then skips the native server and production web builds. Limit workers when sharing memory with other tasks. Pass a spec name to focus on one feature.
+
+```sh
+npm run test:lifecycle:browser -- --workers=2
+npm run test:lifecycle:browser -- privacy-policy.spec.ts --workers=2
+```
+
+Use the full command above for playback, queue, preview, layout and library migration tests that launch the real server.
 
 Coverage:
 
@@ -37,6 +46,7 @@ These require physical devices and are not covered by Chromium. Use disposable a
 | Lock screen / background / foreground | Audio follows the platform's playback policy; returning does not jump backwards or start a second player. |
 | Call or audio interruption; headphone disconnect | Playback pauses or ducks appropriately; resume uses the same book and position. |
 | Bluetooth / CarPlay controls | Play, pause, seek and chapter controls affect one active player and persist progress. |
+| Rewind in CarPlay while offline with storage full, then free space and resume on the phone as it reconnects | The phone continues from the rewind and saves subsequent listening. A newer save from another device still takes precedence. |
 | Android Auto | Not supported yet. |
 | Wi-Fi to cellular to airplane mode and back | Buffered/downloaded audio behaves predictably; reconnect preserves the newest position. |
 | Close or terminate app, then relaunch | Account and downloads survive; playback resumes from the latest recoverable checkpoint. |

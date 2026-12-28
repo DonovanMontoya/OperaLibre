@@ -101,6 +101,7 @@ import {
 import { useWideSpreadWindow } from "./useOrientation";
 import { containModalFocus } from "./modalFocus";
 import { type LibrarySource } from "./shelfSort";
+import { useShelfBooks } from "./shelfBooks";
 import {
   currentTrackIndex,
   durationFromTracks,
@@ -147,10 +148,12 @@ import { usePlayerNavigation } from "./usePlayerNavigation";
 import { useProgressSync } from "./useProgressSync";
 import { type PlaybackControls, usePlaybackControls } from "./usePlaybackControls";
 
-const BookDetailsSheet = lazy(() => import("./PlayerSheets").then((m) => ({ default: m.BookDetailsSheet })));
-const ChapterSheet = lazy(() => import("./PlayerSheets").then((m) => ({ default: m.ChapterSheet })));
-const SleepTimerSheet = lazy(() => import("./PlayerSheets").then((m) => ({ default: m.SleepTimerSheet })));
-const SpeedSheet = lazy(() => import("./PlayerSheets").then((m) => ({ default: m.SpeedSheet })));
+const loadPlayerSheets = () => import("./PlayerSheets");
+const BookDetailsSheet = lazy(() => loadPlayerSheets().then((m) => ({ default: m.BookDetailsSheet })));
+const ChapterSheet = lazy(() => loadPlayerSheets().then((m) => ({ default: m.ChapterSheet })));
+const SleepTimerSheet = lazy(() => loadPlayerSheets().then((m) => ({ default: m.SleepTimerSheet })));
+const SpeedSheet = lazy(() => loadPlayerSheets().then((m) => ({ default: m.SpeedSheet })));
+const ChapterNotesPanel = lazy(() => import("./ChapterNotesPanel").then((m) => ({ default: m.ChapterNotesPanel })));
 const ClipsSheet = lazy(() => import("./ClipsSheet").then((m) => ({ default: m.ClipsSheet })));
 const PopOutPlayer = lazy(() => import("./PopOutPlayer").then((m) => ({ default: m.PopOutPlayer })));
 const FinishedBookPrompt = lazy(() => import("./FinishedBookPrompt").then((m) => ({ default: m.FinishedBookPrompt })));
@@ -604,8 +607,10 @@ export function MainApp({
 
   // The memoized shelf needs a select handler with one identity for the
   // component's lifetime that still reaches the latest selectBook.
-  const selectFromShelfRef = useRef<(book: Book) => void>(() => undefined);
-  selectFromShelfRef.current = (book) => {
+  const selectFromShelfRef = useRef<(bookId: string) => void>(() => undefined);
+  selectFromShelfRef.current = (bookId) => {
+    const book = booksRef.current.find((candidate) => candidate.id === bookId);
+    if (!book) return;
     if (shelfExpanded) {
       openShelfBook(book.id);
       return;
@@ -615,17 +620,19 @@ export function MainApp({
       setLibraryOpen(false);
     });
   };
-  const selectFromShelf = useCallback((book: Book) => selectFromShelfRef.current(book), []);
+  const selectFromShelf = useCallback((bookId: string) => selectFromShelfRef.current(bookId), []);
 
-  const continueReadingBookRef = useRef<(book: Book, play?: boolean) => void>(() => undefined);
-  continueReadingBookRef.current = (book, play = continueReadingAutoplay) => {
+  const continueReadingBookRef = useRef<(bookId: string, play?: boolean) => void>(() => undefined);
+  continueReadingBookRef.current = (bookId, play = continueReadingAutoplay) => {
+    const book = booksRef.current.find((candidate) => candidate.id === bookId);
+    if (!book) return;
     // A Shelf details transition could commit after the player opens.
     setSelectedBookId(book.id);
     if (play) void playSelectedBook(book);
     else resumeSelectedBook(book, false);
     setLibraryOpen(false);
   };
-  const continueReadingBook = useCallback((book: Book, play?: boolean) => continueReadingBookRef.current(book, play), []);
+  const continueReadingBook = useCallback((bookId: string, play?: boolean) => continueReadingBookRef.current(bookId, play), []);
 
   const selectedBook = useMemo(
     () => books.find((book) => book.id === selectedBookId) ?? books[0] ?? null,
@@ -836,6 +843,7 @@ export function MainApp({
   }, [currentTrackKey, playbackBookKey, currentUser.id, nativeAudio, playbackTransitions]);
   const bookIdsKey = useMemo(() => books.map((book) => book.id).join("|"), [books]);
   const booksRef = useRef<Book[]>(books);
+  const shelfBooks = useShelfBooks(books);
   const carPlay = useCarPlay({
     acknowledgedServerPositionRef,
     bookGains,
@@ -1395,7 +1403,7 @@ export function MainApp({
   const [shelfBookClosing, setShelfBookClosing] = useState(false);
 
   const shelf = useShelf({
-    books,
+    books: shelfBooks,
     demoMode,
     downloadedBookIds,
     ipad,
@@ -2141,6 +2149,12 @@ export function MainApp({
     selectedBook
   });
 
+  // A matched device copy still has a server book and can show its notes.
+  function renderChapterNotes(book: Book) {
+    if (!isOperaLibre || demoMode || book.source === "device") return null;
+    return <DeferredView><ChapterNotesPanel book={book} /></DeferredView>;
+  }
+
   const audibleManagement = <LazyViewBoundary>
     <Suspense fallback={null}>
       <AudibleManagement currentUser={currentUser} native={native} purchases={purchases} />
@@ -2292,6 +2306,7 @@ export function MainApp({
         audibleManagement={audibleManagement}
         audioRef={audioRef}
         books={books}
+        shelfBooks={shelfBooks}
         capabilities={capabilities}
         carPlay={carPlay}
         connectPromptDismissed={connectPromptDismissed}
@@ -2358,6 +2373,7 @@ export function MainApp({
         bookDuration={bookDuration}
         bookPosition={bookPosition}
         books={books}
+        shelfBooks={shelfBooks}
         capabilities={capabilities}
         chapterDuration={chapterDuration}
         chapterElapsed={chapterElapsed}
@@ -2428,6 +2444,7 @@ export function MainApp({
         position={position}
         readalong={readalong}
         readalongPanelElement={native ? readalongPanelElement : null}
+        renderChapterNotes={renderChapterNotes}
         readingQueueStorageKey={readingQueueStorageKey}
         readerPreferences={readerPreferences}
         closeShelfBook={shelfBookOpen ? closeShelfBook : null}
@@ -2591,6 +2608,7 @@ export function MainApp({
       {nativePlayerSheet === "details" && playbackBook ? (
         <BookDetailsSheet
           activeChapter={activeChapter}
+          renderChapterNotes={renderChapterNotes}
           bookCompletionPercent={bookCompletionPercent}
           requestBookCompletion={requestBookCompletion}
           closeNativePlayerSheet={closeNativePlayerSheet}
