@@ -478,14 +478,14 @@ async fn four_libation_downloads_are_serialized_and_keep_their_targets() {
         .lines()
         .map(str::to_string)
         .collect::<Vec<_>>();
-    // Each download now exports ownership before trying any account; the
-    // concurrent listing adds the final export. Every command stays serialized.
-    assert_eq!(lines.len(), asins.len() * 4 + 2);
+    // Each download now exports ownership before trying any account, and the
+    // concurrent listing answers from the first of those exports instead of
+    // waiting to run its own. Every command stays serialized.
+    assert_eq!(lines.len(), asins.len() * 4);
     for pair in lines.as_chunks::<2>().0 {
         assert!(pair[0].starts_with("start "));
         assert_eq!(pair[1], pair[0].replacen("start ", "end ", 1));
     }
-    assert_eq!(lines[lines.len() - 2], "start export");
 
     let library = state.library.read().await;
     for asin in asins {
@@ -701,7 +701,7 @@ async fn approved_download_reports_grant_outcome_after_liberation() {
         .0;
         assert_eq!(request.title, "Owned");
         std::fs::write(root.path().join("libation-export.json"), export).unwrap();
-        super::invalidate_libation_export_cache().await;
+        super::invalidate_libation_export_cache(&state).await;
         let approved = super::decide_libation_download_request(
             super::State(state.clone()),
             super::LibationApprover(admin_user()),

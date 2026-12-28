@@ -153,66 +153,66 @@ for (const platform of ['ios', 'android', 'web'] as const) {
 }
 
 for (const platform of ['ios', 'android', 'web'] as const) {
-  for (const width of [320, 390, 430]) {
-    for (const admin of [false, true]) {
-      test(`${platform} ${width}px ${admin ? 'owner' : 'reader'} keeps actions in place across book variants`, async ({ page }) => {
-        await page.setViewportSize({ width, height: width === 320 ? 667 : 844 });
-        const { writes } = await setup(page, platform, admin);
-        let baseline: Awaited<ReturnType<typeof slots>> | undefined;
-        for (const index of [0, 1, 2, 3, 4]) {
-          await openBook(page, index);
-          const positions = await slots(page);
-          baseline ??= positions;
-          for (const slot of ['read', 'storage', 'edit', 'more']) expect(positions[slot]).toEqual(baseline[slot]);
-          const { read, storage, edit, more } = positions;
-          expect(storage!.x).toBeGreaterThan(read!.x);
-          expect(edit!.x).toBeGreaterThan(storage!.x);
-          expect(more!.x).toBeGreaterThan(edit!.x);
-          for (const slot of [storage, edit, more]) expect(slot!.y).toEqual(read!.y);
-          const actions = page.locator('.book-detail-actions');
-          if (index === 0) await expect(actions.locator('.book-action-read')).toHaveText('No ebook');
-          if (index === 1) await expect(actions.getByRole('button', { name: /Open read along/ })).toBeVisible();
-          if (index === 2) await expect(actions.getByRole('button', { name: /Open extras/ })).toBeVisible();
-          await expect(actions.locator('.book-action-storage')).toHaveText(index >= 3 ? 'On device' : 'Download');
-          await expect(actions.locator('.book-action-completion')).toHaveAttribute('aria-pressed', index === 2 ? 'true' : 'false');
-          await expect(actions.locator('.book-action-edit')).toBeVisible();
-          await expect(actions.locator('.book-action-edit')).toHaveText('Edit');
-          expect(await actions.locator('button.book-action-edit').count()).toBe(admin ? 1 : 0);
-          for (const control of await actions.locator('button:visible, a:visible').all()) {
-            const box = (await control.boundingBox())!;
-            expect(box.height).toBeGreaterThanOrEqual(44);
-            expect(box.x).toBeGreaterThanOrEqual(0);
-            expect(box.x + box.width).toBeLessThanOrEqual(width);
-            expect(await control.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
-          }
-          expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-          const moreButton = actions.getByRole('button', { name: 'More book actions' });
-          const menu = actions.getByRole('group', { name: 'Book actions' });
-          await expect(menu).toBeHidden();
-          await moreButton.click();
-          await expect(menu).toBeVisible();
-          await expect(menu.locator('.book-action-completion')).toBeVisible();
-          await expect(menu.locator('.book-action-edit')).toHaveCount(0);
-          await expect(menu.locator('.book-action-reset')).toHaveCount(index === 1 || index === 2 ? 1 : 0);
-          await expect(menu.locator('.book-action-epub')).toHaveCount(admin && index !== 1 && index !== 4 ? 1 : 0);
-          for (const control of await menu.locator('button').all()) {
-            const box = (await control.boundingBox())!;
-            expect(box.height).toBeGreaterThanOrEqual(44);
-            expect(box.x).toBeGreaterThanOrEqual(0);
-            expect(box.x + box.width).toBeLessThanOrEqual(width);
-            expect(box.y).toBeGreaterThanOrEqual(0);
-            expect(box.y + box.height).toBeLessThanOrEqual(width === 320 ? 667 : 844);
-          }
-          await page.keyboard.press('Escape');
-          await expect(menu).toBeHidden();
-          await expect(moreButton).toBeFocused();
-          await moreButton.click();
-          await page.getByRole('button', { name: platform === 'web' ? 'Open library' : 'Back to Library', exact: true }).click();
-          await expect(page.locator('.book-row').first()).toBeVisible();
+  // Both roles at the tightest fit, then the owner with the fullest menu
+  // on a wide phone. The confirmation tests below exercise 390px.
+  for (const [width, admin] of [[320, false], [320, true], [430, true]] as const) {
+    test(`${platform} ${width}px ${admin ? 'owner' : 'reader'} keeps actions in place across book variants`, async ({ page }) => {
+      await page.setViewportSize({ width, height: width === 320 ? 667 : 844 });
+      const { writes } = await setup(page, platform, admin);
+      let baseline: Awaited<ReturnType<typeof slots>> | undefined;
+      for (const index of [0, 1, 2, 3, 4]) {
+        await openBook(page, index);
+        const positions = await slots(page);
+        baseline ??= positions;
+        for (const slot of ['read', 'storage', 'edit', 'more']) expect(positions[slot]).toEqual(baseline[slot]);
+        const { read, storage, edit, more } = positions;
+        expect(storage!.x).toBeGreaterThan(read!.x);
+        expect(edit!.x).toBeGreaterThan(storage!.x);
+        expect(more!.x).toBeGreaterThan(edit!.x);
+        for (const slot of [storage, edit, more]) expect(slot!.y).toEqual(read!.y);
+        const actions = page.locator('.book-detail-actions');
+        if (index === 0) await expect(actions.locator('.book-action-read')).toHaveText('No ebook');
+        if (index === 1) await expect(actions.getByRole('button', { name: /Open read along/ })).toBeVisible();
+        if (index === 2) await expect(actions.getByRole('button', { name: /Open extras/ })).toBeVisible();
+        await expect(actions.locator('.book-action-storage')).toHaveText(index >= 3 ? 'On device' : 'Download');
+        await expect(actions.locator('.book-action-completion')).toHaveAttribute('aria-pressed', index === 2 ? 'true' : 'false');
+        await expect(actions.locator('.book-action-edit')).toBeVisible();
+        await expect(actions.locator('.book-action-edit')).toHaveText('Edit');
+        expect(await actions.locator('button.book-action-edit').count()).toBe(admin ? 1 : 0);
+        for (const control of await actions.locator('button:visible, a:visible').all()) {
+          const box = (await control.boundingBox())!;
+          expect(box.height).toBeGreaterThanOrEqual(44);
+          expect(box.x).toBeGreaterThanOrEqual(0);
+          expect(box.x + box.width).toBeLessThanOrEqual(width);
+          expect(await control.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
         }
-        expect(writes).toEqual([]);
-      });
-    }
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        const moreButton = actions.getByRole('button', { name: 'More book actions' });
+        const menu = actions.getByRole('group', { name: 'Book actions' });
+        await expect(menu).toBeHidden();
+        await moreButton.click();
+        await expect(menu).toBeVisible();
+        await expect(menu.locator('.book-action-completion')).toBeVisible();
+        await expect(menu.locator('.book-action-edit')).toHaveCount(0);
+        await expect(menu.locator('.book-action-reset')).toHaveCount(index === 1 || index === 2 ? 1 : 0);
+        await expect(menu.locator('.book-action-epub')).toHaveCount(admin && index !== 1 && index !== 4 ? 1 : 0);
+        for (const control of await menu.locator('button').all()) {
+          const box = (await control.boundingBox())!;
+          expect(box.height).toBeGreaterThanOrEqual(44);
+          expect(box.x).toBeGreaterThanOrEqual(0);
+          expect(box.x + box.width).toBeLessThanOrEqual(width);
+          expect(box.y).toBeGreaterThanOrEqual(0);
+          expect(box.y + box.height).toBeLessThanOrEqual(width === 320 ? 667 : 844);
+        }
+        await page.keyboard.press('Escape');
+        await expect(menu).toBeHidden();
+        await expect(moreButton).toBeFocused();
+        await moreButton.click();
+        await page.getByRole('button', { name: platform === 'web' ? 'Open library' : 'Back to Library', exact: true }).click();
+        await expect(page.locator('.book-row').first()).toBeVisible();
+      }
+      expect(writes).toEqual([]);
+    });
   }
 }
 

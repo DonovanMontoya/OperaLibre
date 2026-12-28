@@ -1345,7 +1345,7 @@ async fn concurrent_libation_listings_reuse_one_export() {
 
     // A finished job changes what Libation would report, so the next
     // listing must go back to the CLI.
-    super::invalidate_libation_export_cache().await;
+    super::invalidate_libation_export_cache(&state).await;
     let _ = super::list_libation_books(super::State(state.clone()), super::Extension(admin_user()))
         .await
         .unwrap();
