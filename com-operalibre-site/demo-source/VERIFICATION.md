@@ -1,4 +1,12 @@
-# Local verification — October 3, 2026
+# Local verification
+
+## December 26, 2026 — Font delivery
+
+On the local production build, Chromium’s font transfer fell from 71,580 bytes with TrueType to 30,688 bytes with WOFF2 per document. The landing page preloaded the same font its stylesheet used. The demo wrapper and iframe each fetched it under the local server’s `no-cache` policy.
+
+`payload-sizes.json` counts each asset once and uses the built HTML with fingerprinted URLs. The full static site includes both font formats. Hosting compression and caching can change actual transfer sizes.
+
+## October 3, 2026 — Release demo
 
 Verified the OperaLibre 0.4.13 release demo against the website production build.
 

@@ -512,6 +512,21 @@ async fn has_unindexed_import(state: &AppState, settings: &Settings) -> bool {
     if settings.imported.is_empty() {
         return false;
     }
+    // One destination needs no set of cloned paths. Release the library
+    // read guard before checking the directory on a miss.
+    if settings.imported.len() == 1
+        && let Some(receipt) = settings.imported.values().next()
+    {
+        let path = state.library_root.join(&receipt.destination);
+        let indexed = state
+            .library
+            .read()
+            .await
+            .book_paths
+            .values()
+            .any(|book| book == &path);
+        return !indexed && path.is_dir();
+    }
     let indexed: HashSet<PathBuf> = state
         .library
         .read()
@@ -853,7 +868,11 @@ mod tests {
                 .any(|b| b.title == "A book")
         );
         import_scan(&state, &job).await.unwrap();
-        assert_eq!(load_settings(&state).await.unwrap().imported.len(), 1);
+        let mut settings = load_settings(&state).await.unwrap();
+        assert_eq!(settings.imported.len(), 1);
+        // An equivalent path in the receipt must not trigger another scan.
+        settings.imported.values_mut().next().unwrap().destination = "./A book/".into();
+        assert!(!has_unindexed_import(&state, &settings).await);
         // Simulate an interrupted scan with a durable receipt but no index.
         *state.library.write().await = LibraryState::default();
         import_scan(&state, &job).await.unwrap();
