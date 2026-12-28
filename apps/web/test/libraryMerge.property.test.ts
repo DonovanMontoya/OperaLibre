@@ -3,7 +3,8 @@ import test from "node:test";
 import { check, fc } from "./propertyCheck.ts";
 import { libraryAfterUpload, mergeLibraryBooks } from "../src/libraryMerge.ts";
 import { deviceBookMatchesServer, progressTimestamp } from "../src/reliability.ts";
-import type { Book } from "../src/types.ts";
+import { testBook, testTrack } from "./bookFixture.ts";
+import type { Book, BookProgress } from "../src/types.ts";
 
 // Evenly spread over the range at millisecond resolution. fc.double spreads
 // over bit patterns instead, so nearly every value it draws is next to zero.
@@ -32,15 +33,15 @@ const edition = fc.record({
   progress: fc.option(summary, { nil: null })
 });
 
-function book(id: string, source: "server" | "device", value: { title: string; asin: string | null; trackCount: number; progress: unknown }): Book {
-  return {
+function book(id: string, source: "server" | "device", value: { title: string; asin: string | null; trackCount: number; progress: BookProgress | null }): Book {
+  return testBook({
     id, title: value.title, trackCount: value.trackCount, durationSeconds: value.trackCount * 600,
-    asin: value.asin, readingFile: null, syncFile: null, source, progress: value.progress,
-    tracks: Array.from({ length: value.trackCount }, (_, index) => ({
-      id: `${id}-t${index}`, fileName: `part${index}.mp3`, durationSeconds: 600,
+    asin: value.asin, source, progress: value.progress,
+    tracks: Array.from({ length: value.trackCount }, (_, index) => testTrack({
+      id: `${id}-t${index}`, index, fileName: `part${index}.mp3`, durationSeconds: 600,
       ...(source === "device" ? { localFilePath: `/device/${id}/${index}` } : {})
     }))
-  } as unknown as Book;
+  });
 }
 
 const library = fc.record({

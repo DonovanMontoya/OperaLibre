@@ -44,6 +44,9 @@ on:
       formal:
         description: Whether to run formal model checks
         value: ${{ jobs.changes.outputs.formal }}
+      server_rust_only_pr:
+        description: Whether the PR changes only Rust files under apps/server/src/
+        value: ${{ jobs.changes.outputs.server_rust_only_pr }}
       metadata_only:
         description: Whether only documentation or package versions changed
         value: ${{ jobs.changes.outputs.metadata_only }}
@@ -68,6 +71,7 @@ jobs:
       carplay: ${{ steps.select.outputs.carplay }}
       bookplayer: ${{ steps.select.outputs.bookplayer }}
       formal: ${{ steps.select.outputs.formal }}
+      server_rust_only_pr: ${{ steps.select.outputs.server_rust_only_pr }}
       metadata_only: ${{ steps.select.outputs.metadata_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

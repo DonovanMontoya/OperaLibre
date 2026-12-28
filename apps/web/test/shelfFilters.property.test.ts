@@ -28,14 +28,15 @@ type Searchable = typeof searchable extends fc.Arbitrary<infer T> ? T : never;
 
 function bookFrom(fields: Searchable, upper: boolean[]): Book {
   const text = (words: string[]) => mixedCase(words.join(" "), upper);
-  return {
+  const cached: Partial<Book> = {
     title: text(fields.title),
     author: text(fields.author),
     narrator: fields.narrator ? text(fields.narrator) : null,
     ...(fields.series === undefined ? {} : { metadata: { series: text(fields.series) } }),
-    ...(fields.tags === undefined ? {} : { tags: fields.tags.map((tag) => ({ name: text(tag) })) }),
+    ...(fields.tags === undefined ? {} : { tags: fields.tags.map((tag) => ({ name: text(tag), position: null })) }),
     ...(fields.genres === undefined ? {} : { genres: fields.genres.map(text) })
-  } as unknown as Book;
+  };
+  return cached as Book;
 }
 
 function allWords(fields: Searchable) {
