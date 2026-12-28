@@ -54,6 +54,21 @@ if (t >= s && t < s + d) {
   printf "{\"type\":\"word\",\"text\":\"%s\",\"startTime\":%.3f,\"endTime\":%.3f}", w, t - s, t - s + 0.3
   n++ } }
       END { printf "]" }' "$source.words" > "$3" ;;
+  sparse)
+    [ "$7" = "--or-say-why" ] && [ "$5" = "--from=0.000" ] || exit 2
+    duration="${6#--to=}"
+    answer=$(cat "$0.quick-answer" 2>/dev/null)
+    case "$answer" in
+      crash) printf 'out of memory\n' >&2; exit 3 ;;
+      ''|*[!0-9]*) printf '%s' "$answer" > "$4"; exit 0 ;;
+    esac
+    awk -v d="$duration" -v kept="$answer" 'BEGIN { RS = "\001" }
+      { gsub(/\n/, " "); n = split($0, parts, /\. */); printf "["
+for (i = 1; i <= n && i <= kept; i++) {
+  if (parts[i] !~ /[A-Za-z0-9]/) continue
+  if (i > 1) printf ","
+  printf "{\"type\":\"sentence\",\"text\":\"%s.\",\"startTime\":%.3f,\"endTime\":%.3f}", parts[i], (i - 1) * d / n, i * d / n }
+printf "]" }' "$3" > "$4" ;;
   align)
     if [ -f "$0.empty-align" ]; then printf "[]" > "$4"; exit 0; fi
     partial=0; [ -f "$0.partial" ] && partial=1
@@ -155,6 +170,7 @@ impl SpokenBook {
                 cli_args: Vec::new(),
                 ffmpeg_path: Some(ffmpeg),
                 recognizer: None,
+                quick_alignment: false,
             },
         }
     }
@@ -256,6 +272,79 @@ async fn noisy_audio_gets_one_larger_model_pass_kept_only_if_it_grades_better() 
         in_range(&before, &report.chapters[1])
     );
     assert_eq!(output.matches("trying the larger whisper").count(), 1);
+}
+
+#[tokio::test]
+async fn quick_alignment_is_used_only_when_on_and_trusted_and_otherwise_hears_everything() {
+    let mut book = SpokenBook::new(&[0, 1], Some("en"));
+    let called = |book: &SpokenBook, what: &str| {
+        let calls = book.calls();
+        let _ = std::fs::remove_file(book.runtime.cli_path.with_extension("calls"));
+        calls.iter().filter(|call| call.starts_with(what)).count()
+    };
+    // Off, it is never asked.
+    book.control("quick-answer", "1000");
+    let (_, output) = book.run(None).await;
+    assert!(!output.contains("uick"), "{output}");
+    assert_eq!(called(&book, "sparse"), 0);
+
+    book.runtime.quick_alignment = true;
+    let (report, output) = book.run(None).await;
+    assert_eq!(grades(&report), [Some(Grade::Good); 2], "{output}");
+    assert_eq!(output.matches("Aligned quickly").count(), 2, "{output}");
+    let calls = book.calls();
+    assert!(
+        calls.len() == 2 && calls.iter().all(|call| call.starts_with("sparse")),
+        "{calls:?}"
+    );
+    let map = book.map();
+    assert_eq!(map.fragments.len(), 2 * SENTENCES);
+    assert!(map.fragments[SENTENCES].start_seconds >= 402.0);
+
+    // What the add-on left out because nobody read it does not count against
+    // the chapter.
+    book.control("quick-answer", "94");
+    let (report, output) = book.run(None).await;
+    assert_eq!(grades(&report), [Some(Grade::Good); 2], "{output}");
+    assert_eq!(book.map().fragments.len(), 2 * 94);
+    called(&book, "sparse");
+
+    for (answer, note) in [
+        (
+            r#"{"timeline":[],"refused":"fit"}"#,
+            "was not sure of its answer",
+        ),
+        (
+            r#"{"timeline":[],"refused":"memory"}"#,
+            "needs more memory for this recording",
+        ),
+        ("80", "left out too much of the text"),
+        ("[]", "left out too much of the text"),
+        ("{", "Quick alignment failed ("),
+        ("", "Quick alignment failed ("),
+        ("crash", "Quick alignment failed ("),
+    ] {
+        book.control("quick-answer", answer);
+        let (report, output) = book.run(None).await;
+        assert_eq!(grades(&report), [Some(Grade::Good); 2], "{output}");
+        assert_eq!(output.matches(note).count(), 2, "{answer}: {output}");
+        assert!(!output.contains("Aligned quickly"), "{output}");
+        assert_eq!(book.map().fragments.len(), 2 * SENTENCES);
+        assert!(called(&book, "transcribe") > 0, "{answer}");
+    }
+
+    // Someone who re-runs a chapter was not content with it.
+    book.control("quick-answer", "1000");
+    let (_, output) = book.run(Some(&[1])).await;
+    assert!(!output.contains("uick"), "{output}");
+    assert_eq!(called(&book, "sparse"), 0);
+
+    let mut dutch = SpokenBook::new(&[0], Some("nl"));
+    dutch.runtime.quick_alignment = true;
+    dutch.control("quick-answer", "1000");
+    let job = create_job(&dutch.state, SYNC_GENERATE_JOB_KIND).await;
+    let _ = dutch.run_job(&job, None).await;
+    assert_eq!(called(&dutch, "sparse"), 0);
 }
 
 fn in_range(map: &alignment::SyncMap, chapter: &sync_report::ChapterReport) -> Vec<String> {

@@ -70,14 +70,16 @@ The server keeps failed sign-ins in a table of limited size. Someone guessing fr
 
 ## Resetting a forgotten admin password
 
-The server owner — the person with shell access to the machine — can recover a lost owner password through the JSON export path:
+Keep the original account. Deleting it removes its listening data. Reusing the username won't restore it.
 
-1. Stop the server.
-2. From the installation folder, run `./operalibre-server --export-json`. This writes the database contents out as JSON files in the `data` folder and exits.
-3. Move `data/operalibre.db` (and any `operalibre.db-wal`/`operalibre.db-shm` files) out of the way.
-4. Open `data/users.json` and delete the offending user object — or delete the exported JSON files entirely to return to first-run setup.
-5. Restart the server. It re-imports the edited JSON files into a fresh database.
+**If another owner has access**, ask them to open **Administration → Users & access** and choose **Reset password** next to your account. Only an owner can reset an administrator's or another owner's password. The reset signs you out on all devices and disconnects your AI assistants.
 
-If you delete just one user, an authorized administrator can create them again with a new password. The server will not allow the final owner to be deleted or demoted. If you removed everything, complete first-run setup again; it follows the same per-mode rules as the first run, including the `proxy`-mode one-time token and, when `require_setup_token` is on, the token in `local` and `lan` modes.
+**If you're the only owner and still signed in**, keep that window open. Changing your own password requires the current one. Before you start, use **Administration → Overview → Server backup → Export backup** and store the backup privately.
 
-> Avoid hand-editing the password hash. Argon2 hashes include parameters and salts; let the server generate them.
+1. In **Administration → Users & access**, create a temporary account with the **Owner** role.
+2. In a separate browser profile, sign in to the temporary account. Under **Administration → Users & access**, choose **Reset password** for your original account.
+3. Sign in to your original account with the new password. Check your listening progress, then delete only the temporary account.
+
+**If all owners are locked out**, OperaLibre has no offline password reset command. Stop the server and make a [filesystem backup](deployment.md#backups), including the entire `data_dir` with `operalibre.db` and any `-wal` and `-shm` files. Contact [support](mailto:operalibre@agentmail.to) before replacing any files. Keep your database and backups private.
+
+Do not rebuild the database from `--export-json`. Unlike **Export backup**, that command writes files for older releases and omits saved clips, book ratings, and listening events. Restoring an older backup can also undo listening progress made since the backup.

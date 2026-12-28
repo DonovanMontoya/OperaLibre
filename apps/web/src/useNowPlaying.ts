@@ -1,5 +1,6 @@
 import { type Dispatch, type SetStateAction, useEffect, useState } from "react";
 import { mediaUrl } from "./api";
+import { displayCoverPath } from "./bookCover";
 import { getOfflineCoverUrl } from "./offline";
 import { errorMessage, trackOffsetSeconds } from "./formatting";
 import { updateNativeAudioNowPlaying } from "./nativeAudio";
@@ -40,7 +41,8 @@ export function useNowPlaying({
       setMediaArtworkUrl(null);
       return;
     }
-    const networkArtwork = book.coverArtUrl ? mediaUrl(book.coverArtUrl) : null;
+    // The original can be megabytes, and it would load while the audio starts.
+    const networkArtwork = book.coverArtUrl ? mediaUrl(displayCoverPath(book.coverArtUrl)) : null;
     if (!native) {
       setMediaArtworkUrl(networkArtwork);
       return;
@@ -88,13 +90,15 @@ export function useNowPlaying({
     }
     if (!("mediaSession" in navigator)) return;
 
+    // Resized covers are JPEG whatever the original was.
+    const artworkType = mediaArtworkUrl?.includes("size=display") ? "image/jpeg" : playbackBook.coverArtContentType ?? "image/jpeg";
     navigator.mediaSession.metadata = new MediaMetadata({
       title: nowPlaying.title,
       artist: nowPlaying.artist,
       album: nowPlaying.album,
       artwork: mediaArtworkUrl
         ? [
-            { src: mediaArtworkUrl, sizes: "512x512", type: playbackBook.coverArtContentType ?? "image/jpeg" }
+            { src: mediaArtworkUrl, sizes: "512x512", type: artworkType }
           ]
         : undefined
     });
