@@ -388,7 +388,7 @@ pub(crate) async fn profile_wrapped(
 
     let available_years = history_years(&days, &sessions, &completions);
     let year = pick_year(requested, current_year, &available_years);
-    let signals = if could_rank_books(books.len(), &sessions, year) {
+    let signals = if could_rank_books(&books, &work_ids, &sessions, year) {
         let check_sequels = could_score_sequel(&books, &completions, year);
         wrapped_signals(&state, &auth, check_sequels).await?
     } else {
@@ -406,37 +406,56 @@ pub(crate) async fn profile_wrapped(
     })))
 }
 
-/// Each work in the pull ranking needs metadata and a sitting this year.
-/// Repeated sittings on one book can only contribute one work.
-fn could_rank_books(book_count: usize, sessions: &[ReadingSession], year: i32) -> bool {
-    if book_count < MIN_PULL_BOOKS {
+/// Match the works in `build_wrapped`. Only editions with metadata and a
+/// positive sitting this year can contribute, and linked editions count once.
+fn could_rank_books(
+    books: &HashMap<String, WrappedBookMeta>,
+    work_ids: &HashMap<String, String>,
+    sessions: &[ReadingSession],
+    year: i32,
+) -> bool {
+    if books.len() < MIN_PULL_BOOKS {
         return false;
     }
     let sittings = sessions
         .iter()
         .filter(|row| in_year(&row.started_on, year) && row.listened_seconds > 0.0);
 
-    // On long histories, finding a third distinct book can cost more than
+    // On long histories, finding a third distinct work can cost more than
     // reading the signals. Keep the cheaper count of sittings in that case.
     const MAX_DISTINCT_SCAN: usize = 128;
     if sessions.len() > MAX_DISTINCT_SCAN {
         return sittings.take(MIN_PULL_BOOKS).count() == MIN_PULL_BOOKS;
     }
 
+    // Many sittings can refer to the same edition. Resolve the first three
+    // distinct IDs together and only scan further if they collapse.
+    let mut book_ids = sittings.map(|row| row.book_id.as_str());
+    let Some(first) = distinct_pull_ids(&mut book_ids) else {
+        return false;
+    };
+    let works = first
+        .into_iter()
+        .chain(book_ids)
+        .filter(|id| books.contains_key(*id))
+        .map(|id| work_ids.get(id).map_or(id, String::as_str));
+    distinct_pull_ids(works).is_some()
+}
+
+fn distinct_pull_ids<'a>(keys: impl Iterator<Item = &'a str>) -> Option<[&'a str; MIN_PULL_BOOKS]> {
     let mut ids = [""; MIN_PULL_BOOKS];
     let mut distinct = 0;
-    for row in sittings {
-        let id = row.book_id.as_str();
+    for id in keys {
         if ids[..distinct].contains(&id) {
             continue;
         }
         ids[distinct] = id;
         distinct += 1;
         if distinct == MIN_PULL_BOOKS {
-            return true;
+            return Some(ids);
         }
     }
-    false
+    None
 }
 
 /// Only the finish must fall in the selected year. A sequel request or
@@ -2025,31 +2044,50 @@ mod tests {
 
     #[test]
     fn pull_needs_enough_books_and_positive_sittings_in_the_selected_year() {
+        let books = pull_library(&[("a", 2.0), ("b", 2.0), ("c", 2.0)]);
+        let work_ids = HashMap::new();
         let mut sessions = vec![
             session("1", "a", MARCH_2_MS, 60.0, None),
             session("2", "b", MARCH_2_MS, 60.0, None),
             session("3", "c", MARCH_2_MS, 0.0, None),
             session("4", "c", MARCH_2_MS - 365 * 24 * HOUR_MS, 60.0, None),
         ];
-        assert!(!could_rank_books(3, &sessions, 2026));
+        assert!(!could_rank_books(&books, &work_ids, &sessions, 2026));
         sessions.push(session("5", "a", MARCH_2_MS, 60.0, None));
-        assert!(!could_rank_books(3, &sessions, 2026));
+        assert!(!could_rank_books(&books, &work_ids, &sessions, 2026));
         sessions.push(session("6", "c", MARCH_2_MS, 60.0, None));
-        assert!(!could_rank_books(2, &sessions, 2026));
-        assert!(could_rank_books(3, &sessions, 2026));
+        let two = pull_library(&[("a", 2.0), ("b", 2.0)]);
+        assert!(!could_rank_books(&two, &work_ids, &sessions, 2026));
+        assert!(could_rank_books(&books, &work_ids, &sessions, 2026));
+    }
+
+    #[test]
+    fn pull_counts_only_distinct_works_with_metadata() {
+        let mut books = library();
+        let work_ids = HashMap::from([("a2".into(), "a".into())]);
+        let mut sessions = ["a", "a2", "b", "c"].map(|id| session(id, id, MARCH_2_MS, 60.0, None));
+        for row in &mut sessions {
+            row.work_id = Some("old-link".into());
+        }
+        // Only a and b. The raw ID a doubles as the work key of a2.
+        assert!(!could_rank_books(&books, &work_ids, &sessions, 2026));
+        books.insert("c".into(), WrappedBookMeta::default());
+        assert!(could_rank_books(&books, &work_ids, &sessions, 2026));
     }
 
     #[test]
     fn a_long_history_still_needs_three_sittings_in_the_selected_year() {
+        let books = library();
+        let work_ids = HashMap::new();
         let earlier = MARCH_2_MS - 365 * 24 * HOUR_MS;
         let mut sessions: Vec<_> = (0..200)
             .map(|i| session(&i.to_string(), "a", earlier, 10.0, None))
             .collect();
         sessions.push(session("b", "b", MARCH_2_MS, 10.0, None));
         sessions.push(session("c", "c", MARCH_2_MS, 10.0, None));
-        assert!(!could_rank_books(3, &sessions, 2026));
+        assert!(!could_rank_books(&books, &work_ids, &sessions, 2026));
         sessions.push(session("d", "a", MARCH_2_MS, 10.0, None));
-        assert!(could_rank_books(3, &sessions, 2026));
+        assert!(could_rank_books(&books, &work_ids, &sessions, 2026));
     }
 
     #[test]
