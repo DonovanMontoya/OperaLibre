@@ -101,6 +101,37 @@ async fn assert_listing_moved(
 }
 
 #[tokio::test]
+async fn kept_checkpoints_preserve_the_listing_for_the_listener_and_peers() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let reader = server.add_reader(&owner, "retry-listener").await;
+    let (book, track) = server.first_book_and_track(&reader).await;
+    let checkpoint = serde_json::json!({
+        "baseUpdatedAt": "",
+        "recording": {"id": "a".repeat(32), "sequence": 1}
+    });
+    let first = save_position(&server, &reader, &book, &track, 8.0, checkpoint.clone()).await;
+    let own = server.get("/api/books", &reader).await.header(header::ETAG);
+    let shared = server.get("/api/books", &owner).await.header(header::ETAG);
+
+    // An accepted replay and a refused automatic rewind both keep the row.
+    let retry = save_position(&server, &reader, &book, &track, 8.0, checkpoint).await;
+    assert_eq!(retry, first);
+    let refused = save_position(&server, &reader, &book, &track, 1.0, serde_json::json!({})).await;
+    assert_eq!(refused["accepted"], false);
+    assert_eq!(refused["updatedAt"], first["updatedAt"]);
+    for (token, tag) in [(&reader, &own), (&owner, &shared)] {
+        let (status, _) = revalidate(&server, token, "/api/books", tag).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED);
+    }
+
+    // Saving the same position without the receipt still creates a revision.
+    save_position(&server, &reader, &book, &track, 8.0, serde_json::json!({})).await;
+    assert_listing_moved(&server, &reader, "/api/books", &own, "a new save").await;
+    assert_listing_moved(&server, &owner, "/api/books", &shared, "a shared save").await;
+}
+
+#[tokio::test]
 async fn library_listing_tag_moves_with_every_input_it_is_built_from() {
     let server = TestServer::start(2).await;
     let owner = server.setup_owner().await;
