@@ -738,18 +738,25 @@ impl UngradedMap {
     /// What a scan leaves behind when it saw a map without a current report.
     async fn publish_scan(&self, map_path: &FsPath) {
         let mut library = self.server.state.library.write().await;
-        library.books[0].sync_file = Some(SyncFile {
-            readalong_export_url: "/export".into(),
-            outdated: false,
-            file_name: "map.sync.json".into(),
-            source: "generated".into(),
-            url: "/sync".into(),
-            quality: None,
-            report_current: false,
-        });
+        if library.books[0]
+            .sync_file
+            .as_ref()
+            .is_none_or(|file| file.report_current)
+        {
+            library.books[0].sync_file = Some(SyncFile {
+                readalong_export_url: "/export".into(),
+                outdated: false,
+                file_name: "map.sync.json".into(),
+                source: "generated".into(),
+                url: "/sync".into(),
+                quality: None,
+                report_current: false,
+            });
+        }
         library
             .sync_paths
             .insert(self.book_id.clone(), map_path.to_path_buf());
+        library.sync_scan_generation = library.sync_scan_generation.wrapping_add(1);
     }
 
     fn report(&self, graded: sync_report::Graded) -> sync_report::SyncReport {
@@ -829,9 +836,15 @@ async fn a_map_replaced_or_deleted_during_grading_does_not_get_the_old_grade() {
     let fixture = UngradedMap::start().await;
     let report = fixture.report(sync_report::Graded::Estimate);
     let saved = fixture.save(&report).await.unwrap();
+    let listing_stamp = fixture.server.state.library.read().await.books.stamp();
     // The new map keeps the old one's path, so only its contents tell them apart.
     fixture.write_map("200");
     fixture.publish_scan(&fixture.map_path).await;
+    assert_eq!(
+        fixture.server.state.library.read().await.books.stamp(),
+        listing_stamp,
+        "an ungraded replacement may leave the visible listing exactly the same"
+    );
     assert!(!fixture.show(&saved).await);
     assert!(fixture.save(&report).await.is_none());
     fixture.publish(&report).await;

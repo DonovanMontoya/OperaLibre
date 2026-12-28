@@ -649,6 +649,7 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
         library.companion_analyses = companion_analyses;
         library.sync_probes = sync_probes;
         library.sync_paths = sync_paths;
+        library.sync_scan_generation = library.sync_scan_generation.wrapping_add(1);
         library.cover_art = cover_art;
         library.embedded_cover_art = embedded_cover_art;
         library.catalogue_ready = true;
