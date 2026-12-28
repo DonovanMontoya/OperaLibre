@@ -192,8 +192,8 @@ pub(crate) fn prepare_uploaded_cues(
             let duration = match durations.entry(name) {
                 std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
                 std::collections::hash_map::Entry::Vacant(entry) => {
-                    let metadata = read_track_metadata_in(&root, &staging.join(entry.key()))?;
-                    *entry.insert(metadata.duration_seconds)
+                    let duration = read_track_duration_in(&root, &staging.join(entry.key()))?;
+                    *entry.insert(duration)
                 }
             };
             set_end(&mut chapters, duration).map_err(invalid)?;
@@ -250,6 +250,29 @@ pub(super) fn apply_cue_sheets(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uploaded_cues_allow_unknown_durations_but_require_the_audio_to_open() {
+        let staging = tempfile::tempdir().unwrap();
+        let sheets = ["Disc.cue".to_string()];
+        let names = HashMap::from([("Disc.wav".to_string(), "Disc.wav".to_string())]);
+        std::fs::write(
+            staging.path().join("Disc.cue"),
+            "FILE Disc.wav WAVE\nTRACK 01 AUDIO\nINDEX 01 00:10:00",
+        )
+        .unwrap();
+        let prepare = || prepare_uploaded_cues(staging.path(), &sheets, &names);
+        assert_eq!(
+            prepare().unwrap_err().status,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+
+        // The file now opens, but either the preflight or the tag reader can fail.
+        for header in [b"ID3".as_slice(), b"RIFF"] {
+            std::fs::write(staging.path().join("Disc.wav"), header).unwrap();
+            prepare().unwrap();
+        }
+    }
 
     #[test]
     fn cue_tracks_use_program_starts_and_reset_the_clock_for_each_file() {
