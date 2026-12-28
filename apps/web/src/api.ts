@@ -839,8 +839,8 @@ export type ChapterNotesSchedule = ChapterNotesScheduleRule & {
 
 const CHAPTER_NOTES_SCHEDULE = "/api/experimental-features/chapter-notes/schedule";
 
-export function getChapterNotesSchedule() {
-  return request<ChapterNotesSchedule>(CHAPTER_NOTES_SCHEDULE);
+export function getChapterNotesSchedule(signal?: AbortSignal) {
+  return request<ChapterNotesSchedule>(CHAPTER_NOTES_SCHEDULE, { signal });
 }
 
 export function setChapterNotesSchedule(rule: ChapterNotesScheduleRule) {
@@ -893,8 +893,8 @@ export type BookChapterNotes = {
 
 const chapterNotesRoute = (bookId: string) => `/api/books/${encodeURIComponent(bookId)}/chapter-notes`;
 
-export async function getBookChapterNotes(bookId: string) {
-  return requestConditional<BookChapterNotes>(chapterNotesRoute(bookId), undefined, undefined, true);
+export async function getBookChapterNotes(bookId: string, signal?: AbortSignal) {
+  return requestConditional<BookChapterNotes>(chapterNotesRoute(bookId), { signal }, undefined, true);
 }
 
 export async function generateBookChapterNotes(bookId: string, mode: "missing" | "regenerate") {
@@ -1285,6 +1285,22 @@ export async function getRecognitionGpuStatus() {
 
 export async function setRecognitionGpu(enabled: boolean) {
   return request<RecognitionGpuStatus>(RECOGNITION_GPU, { method: "PUT", body: JSON.stringify({ enabled }) });
+}
+
+export type QuickAlignmentStatus = {
+  /** Whether the installed add-on can do it. */
+  supported: boolean;
+  enabled: boolean;
+};
+
+const QUICK_ALIGNMENT = "/api/experimental-features/readalong-sync/quick";
+
+export async function getQuickAlignmentStatus() {
+  return request<QuickAlignmentStatus>(QUICK_ALIGNMENT);
+}
+
+export async function setQuickAlignment(enabled: boolean) {
+  return request<QuickAlignmentStatus>(QUICK_ALIGNMENT, { method: "PUT", body: JSON.stringify({ enabled }) });
 }
 
 export async function removeSyncAddon() {
