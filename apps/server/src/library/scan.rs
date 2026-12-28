@@ -696,7 +696,7 @@ async fn scan_library(state: &AppState, read_every_file: bool) -> anyhow::Result
             set_book_cover(book, cover, overridden);
         }
         drop(current_overrides);
-        library.books = books.into();
+        library.books.replace_if_changed(books);
         library.rebuild_book_indices();
         library.book_paths = book_paths;
         library.track_paths = track_paths;
