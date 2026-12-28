@@ -4,6 +4,7 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import { SyncJobMonitor } from "../src/SyncJobMonitor";
 import { renderReaderSyncMessages } from "../src/ReaderPanel";
+import { testBook, testTrack } from "./bookFixture.ts";
 import type { Book, JobStatus, SyncChapterReport, SyncReport } from "../src/types";
 import "../src/styles.css";
 
@@ -24,16 +25,12 @@ const TITLES = [
 
 function book(index: number, synced: boolean): Book {
   const [title, author] = TITLES[index % TITLES.length];
-  return {
-    id: `book-${index}`, title, author, narrator: null, durationSeconds: 40_000,
-    trackCount: 3, coverArtUrl: null, coverArtContentType: null, description: null,
-    genres: [], tags: [], publishedDate: null, asin: null,
+  return testBook({
+    id: `book-${index}`, title, author, durationSeconds: 40_000, trackCount: 3,
     readingFile: { extension: "epub" } as Book["readingFile"],
     syncFile: synced ? ({ source: "generated" } as Book["syncFile"]) : null,
-    chapters: [], metadata: {} as Book["metadata"],
-    tracks: [{ id: "t1" }] as unknown as Book["tracks"],
-    progress: null, source: "server",
-  } as Book;
+    tracks: [testTrack({ id: "t1" })], source: "server",
+  });
 }
 
 const books = [...TITLES.map((_, i) => book(i, i % 3 === 0 || i === 10))];

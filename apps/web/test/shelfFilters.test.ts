@@ -19,22 +19,20 @@ import {
   updateShelfFacetCounts
 } from "../src/shelfFilters.ts";
 import type { ShelfFilters } from "../src/shelfFilters.ts";
+import { testBook } from "./bookFixture.ts";
 import type { Book, BookProgress, BookTag } from "../src/types.ts";
 import { getDemoBooks } from "../src/demo.ts";
 
 type ShelfBook = Pick<Book, "title" | "author" | "narrator" | "metadata" | "genres" | "tags" | "progress">;
 
 function book(overrides: Partial<ShelfBook> = {}): Book {
-  return {
+  return testBook({
     title: "Elantris",
     author: "Brandon Sanderson",
     narrator: "Jack Garrett",
     metadata: { series: null, seriesPosition: null, publisher: null },
-    genres: [],
-    tags: [],
-    progress: null,
     ...overrides
-  } as unknown as Book;
+  });
 }
 
 function progress(status: BookProgress["status"]): BookProgress {
