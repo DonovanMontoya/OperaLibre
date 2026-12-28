@@ -361,9 +361,6 @@ pub(crate) async fn get_epub_entry(
             }
             (entry.size(), entry.crc32())
         };
-        // The web reader takes the first two parts as the archive's identity
-        // (archiveOf in streamingEpub.ts): once they match, stored entries are
-        // read without asking again. Another shape turns that off.
         let etag = file_etag(&metadata)
             .map(|value| format!("\"{}-{:x}-{:x}\"", value.trim_matches('"'), crc32, size));
         let mut response = Response::builder()

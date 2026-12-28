@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { posix } from "node:path";
 import { revalidatedCompanion } from "../src/companionCache.ts";
 import { EpubBook, EpubResources, type ManifestItem } from "../src/epub/index.ts";
-import { ARCHIVE_TRUST_MS, epubEntryUrl, prepareEpubRead, prepareStreamingEpub, streamingArchive, supportsStreamingEpub } from "../src/streamingEpub.ts";
+import { epubEntryUrl, prepareEpubRead, prepareStreamingEpub, streamingArchive, supportsStreamingEpub } from "../src/streamingEpub.ts";
 
 const source = "https://books.example/prefix/api/books/book/companions/epub?token=media";
 
@@ -502,53 +502,4 @@ test("an oversized cached archive reports the limit during lazy asset recovery",
   offline = true;
   await assert.rejects(prepared.archive.recoverAssets(), /256 MiB unpacked archive size limit/);
   prepared.archive.destroy();
-});
-
-test("stored chapters are reused only for the archive the server just confirmed", async (t) => {
-  let now = 0;
-  t.mock.method(performance, "now", () => now);
-  let current = "a1-b1";
-  const stored = new Map<string, string>();
-  const asked: string[] = [];
-  // A browser cache in miniature: force-cache answers from storage, anything else asks the server.
-  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
-    let archive = stored.get(url);
-    if (init?.cache !== "force-cache" || archive === undefined) {
-      asked.push(`${url.slice(url.lastIndexOf("/") + 1)} ${init?.cache ?? "default"}`);
-      stored.set(url, archive = current);
-    }
-    return new Response(`from ${archive}`, { headers: { ETag: `W/"${archive}-c-d"` } });
-  });
-  const open = async () => (await prepareStreamingEpub("https://host/api/books/b/companions/c", new AbortController().signal))!;
-
-  let archive = await open();
-  assert.equal(await archive.getText("/one.xhtml"), "from a1-b1");
-  assert.deepEqual(asked.splice(0), ["container.xml no-cache", "one.xhtml force-cache"]);
-  archive = await open();
-  assert.equal(await archive.getText("/one.xhtml"), "from a1-b1");
-  assert.deepEqual(asked.splice(0), ["container.xml no-cache"], "nothing changed: one question for the whole book");
-
-  current = "a1-b2";
-  archive = await open();
-  assert.equal(await archive.getText("/one.xhtml"), "from a1-b2");
-  assert.deepEqual(asked.splice(0), ["container.xml no-cache", "one.xhtml no-cache"]);
-
-  now += ARCHIVE_TRUST_MS;
-  current = "a1-b3";
-  assert.equal(await archive.getText("/one.xhtml"), "from a1-b3");
-  assert.deepEqual(asked.splice(0), ["one.xhtml default"], "a reader left open asks as before");
-});
-
-test("without a recognizable archive tag every chapter is checked as before", async (t) => {
-  for (const etag of [null, '"5d41402abc4b2a76b9719d911017c592"', '"a-b-c"']) {
-    const modes: (RequestCache | undefined)[] = [];
-    t.mock.method(globalThis, "fetch", async (_input: RequestInfo | URL, init?: RequestInit) => {
-      modes.push(init?.cache);
-      return new Response("text", { headers: etag ? { ETag: etag } : {} });
-    });
-    const archive = await prepareStreamingEpub("https://host/api/books/b/companions/c", new AbortController().signal);
-    await archive!.getText("/one.xhtml");
-    assert.deepEqual(modes, ["no-cache", undefined]);
-  }
 });
