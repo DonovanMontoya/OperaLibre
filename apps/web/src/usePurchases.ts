@@ -439,14 +439,18 @@ export function usePurchases({
             return;
           }
           const next = reconcileLibationJobs(jobs, previous);
-          const nextById = new Map(next.map((job) => [job.id, job]));
-          const finishedJobs = previous
-            .map((job) => nextById.get(job.id))
-            .filter((current): current is JobStatus => !!current)
-            .filter((current) => {
-              const prior = previous.find((job) => job.id === current.id);
-              return !!prior && isPendingJob(prior) && !isPendingJob(current);
-            });
+          const nextById = new Map<string, { current: JobStatus; finished: boolean | undefined }>();
+          for (const current of next) {
+            nextById.set(current.id, { current, finished: undefined });
+          }
+          const finishedJobs: JobStatus[] = [];
+          for (const prior of previous) {
+            const item = nextById.get(prior.id);
+            if (!item) continue;
+            // For repeated IDs, compare the first prior status with the last current one.
+            item.finished ??= isPendingJob(prior) && !isPendingJob(item.current);
+            if (item.finished) finishedJobs.push(item.current);
+          }
           libationJobsRef.current = next;
           setLibationJobs(next);
           if (finishedJobs.length > 0) {
