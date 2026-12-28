@@ -270,7 +270,7 @@ fn upsert_progress(
     book_id: &str,
     progress: &Progress,
 ) -> rusqlite::Result<()> {
-    connection.execute(
+    let mut statement = connection.prepare_cached(
         "INSERT INTO progress (
              user_id, book_id, track_id, position_seconds,
              book_position_seconds, duration_seconds, updated_at, finished_override, recording
@@ -283,23 +283,23 @@ fn upsert_progress(
              updated_at            = excluded.updated_at,
              finished_override     = excluded.finished_override,
              recording             = excluded.recording",
-        params![
-            user_id,
-            book_id,
-            progress.track_id,
-            progress.position_seconds,
-            progress.book_position_seconds,
-            progress.duration_seconds,
-            progress.updated_at,
-            progress.finished_override.map(i64::from),
-            progress
-                .recording
-                .as_ref()
-                .map(serde_json::to_string)
-                .transpose()
-                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?,
-        ],
     )?;
+    statement.execute(params![
+        user_id,
+        book_id,
+        progress.track_id,
+        progress.position_seconds,
+        progress.book_position_seconds,
+        progress.duration_seconds,
+        progress.updated_at,
+        progress.finished_override.map(i64::from),
+        progress
+            .recording
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?,
+    ])?;
     Ok(())
 }
 
@@ -313,6 +313,12 @@ const PROGRESS_SUMMARIES: &str =
 #[derive(Debug)]
 pub(crate) struct ProgressStore {
     db: Database,
+}
+
+/// One reader's progress query, scoped to its optional book filter.
+pub(crate) struct ProgressLookup {
+    pub(crate) user_id: Box<str>,
+    pub(crate) has_rows: bool,
 }
 
 impl ProgressStore {
@@ -359,11 +365,17 @@ impl ProgressStore {
         &self,
         user_ids: &HashSet<String>,
         book_id: Option<&str>,
-    ) -> Result<HashMap<String, Progress>, ApiError> {
+    ) -> Result<(HashMap<String, Progress>, Vec<ProgressLookup>), ApiError> {
         if user_ids.is_empty() {
-            return Ok(HashMap::new());
+            return Ok(Default::default());
         }
-        let user_ids: Vec<String> = user_ids.iter().cloned().collect();
+        let mut lookups: Vec<_> = user_ids
+            .iter()
+            .map(|id| ProgressLookup {
+                user_id: id.as_str().into(),
+                has_rows: false,
+            })
+            .collect();
         let book_id = book_id.map(str::to_owned);
         self.db
             .read(move |connection| {
@@ -373,18 +385,18 @@ impl ProgressStore {
                 } else {
                     connection.prepare_cached(PROGRESS_SUMMARIES)?
                 };
-                for user_id in user_ids {
-                    let keys = std::iter::once(user_id.as_str()).chain(book_id.as_deref());
+                for lookup in &mut lookups {
+                    let keys = std::iter::once(lookup.user_id.as_ref()).chain(book_id.as_deref());
                     let rows = statement.query_map(rusqlite::params_from_iter(keys), |row| {
-                        let book_id: String = row.get("book_id")?;
-                        Ok((book_id.clone(), progress_from_row(row, book_id)?))
+                        progress_from_row(row, row.get("book_id")?)
                     })?;
                     for row in rows {
-                        let (book_id, progress) = row?;
-                        found.insert(progress_key(&user_id, &book_id), progress);
+                        let progress = row?;
+                        lookup.has_rows = true;
+                        found.insert(progress_key(&lookup.user_id, &progress.book_id), progress);
                     }
                 }
-                Ok(found)
+                Ok((found, lookups))
             })
             .await
     }
@@ -558,12 +570,11 @@ impl BookSettingsStore {
             .db
             .read(move |connection| {
                 connection
-                    .query_row(
+                    .prepare_cached(
                         "SELECT volume_gain, manual, auto_volume FROM book_settings
                          WHERE user_id = ?1 AND book_id = ?2",
-                        params![user_id, book_id],
-                        volume_setting_from_row,
-                    )
+                    )?
+                    .query_row(params![user_id, book_id], volume_setting_from_row)
                     .optional()
             })
             .await?
@@ -947,12 +958,12 @@ impl ActivityLog {
         self.db
             .call_while_guarded(move |connection| {
                 let _state_guard = state_guard;
-                let written = connection.execute(
+                let mut statement = connection.prepare_cached(
                     "INSERT INTO activity (user_id, day, seconds)
                      SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?1)
                      ON CONFLICT (user_id, day) DO UPDATE SET seconds = excluded.seconds",
-                    params![row_user_id, row_day, total],
                 )?;
+                let written = statement.execute(params![row_user_id, row_day, total])?;
                 if written == 0 {
                     return Ok(0.0);
                 }

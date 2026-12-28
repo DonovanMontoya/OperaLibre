@@ -285,6 +285,7 @@ async fn align_fake_book_with_settings(
         prefetch: None,
         can_hear_ahead: served_calls.is_some(),
         workers: Default::default(),
+        quick: false,
     };
 
     let progress = ScopeProgress {
@@ -914,6 +915,7 @@ async fn shorter_recognition_recovers_missing_speech_and_keeps_absolute_window_t
         prefetch: None,
         can_hear_ahead: false,
         workers: Default::default(),
+        quick: false,
     };
     let text = (0..120)
         .map(|index| format!("word{index}"))
