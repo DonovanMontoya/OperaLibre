@@ -140,7 +140,7 @@ remembers your choice.
 
 An administrator opens **Administration → Users & access** to add a reader, remove one, reset a password, or limit their shelf to selected books. In the native apps, Administration is inside **Settings**. Give every household member their own account rather than sharing the administrator password. See [Users & Accounts](users.md) for owner and administrator permissions.
 
-If every administrator password is lost, the server owner can recover access by following [Resetting a forgotten admin password](users.md#resetting-a-forgotten-admin-password). Keep a backup of `data_dir`: it contains accounts and listening progress.
+If you forget an administrator or owner password, see [Resetting a forgotten admin password](users.md#resetting-a-forgotten-admin-password) before signing out or changing any files. Keep a [backup](deployment.md#backups) of `data_dir` to preserve accounts and listening progress.
 
 ## Use it on a phone or tablet
 
@@ -162,6 +162,8 @@ Open an imported book's details and choose **More → Add EPUB** to pair an unen
 ### Download server books for offline use
 
 In the native iPhone, iPad, and Android apps, open a book's details and choose **Download**. The app saves its audio, cover, companions, and available sync map. The button then reads **On device**: the audio is saved on this phone or tablet. Adding a purchase to your server does not save it on your device. Before disconnecting, check **Audio**, **Ebook**, and **Sentence sync** on the book’s details or under **Settings → Downloads**. Audio can finish even if an ebook, cover, companion, or sync map could not be saved. **Retry missing files** fetches those files without downloading the audio again or changing your listening position. Canceling a retry keeps your existing download. Downloads and cached server shelves belong to the selected server account; imported device books are separate.
+
+On Android, an interrupted track download can resume when your server confirms the file is unchanged. If the server offers only part of the requested range, the app requests the whole track again. If the transfer fails, the app keeps your previous playable copy of the track.
 
 Files marked **ready** remain available without reaching the server, including after restarting the app. An ebook needs an EPUB; sentence sync needs both the EPUB and a sentence timing map. **Not provided** or **not supported** means the book does not offer that feature, rather than a failed download. Progress is kept locally and reconciled when the server becomes reachable again. Tap **On device** on a downloaded book to confirm removing the device copy; the server's book and your listening progress remain. Removing the book currently open in the player stops playback. To free space automatically, turn on **Settings → Behavior → Remove downloads when finished**; finishing a book, or marking it finished, then deletes its downloaded copy from that phone. It is off by default, and books you imported from the device are never removed this way. A book that finishes in CarPlay, or while the server is unreachable, keeps its download. The browser and home-screen web app do not create this offline library.
 
@@ -311,6 +313,12 @@ A Linux server with an NVIDIA graphics card can run the larger English model on 
 - at least 6 GB of memory and about 3 GB of disk. The first sync downloads the speech runtime for the card and a copy of the model made for cards, and keeps them with the other downloaded models.
 
 Each sync first tries the card with a short test. If the test fails, the book is recognized on the processor as usual and the sync's output says what was missing. Other languages, macOS, and Windows do not use a graphics card.
+
+#### Optional: quick alignment
+
+Quick alignment listens to parts of an English book, learns the narrator's sounds from them, and places the rest of the text by those sounds. It listens again wherever that does not fit. In a test with a 7.75-hour audiobook, a sync took 43 seconds instead of 20 minutes, and fewer than 1 word in 1,000 was more than half a second away from where a full sync put it. Other narrators can come out less exact. It is off until an owner turns it on: open **Administration → Experiments → Follow along** and, under **Speech recognition**, tick **Quick alignment for English books** below **On this server**. The option appears only when the installed add-on can do it, and it can be changed only while no book is queued or syncing.
+
+A chapter is listened to in full, as usual, when quick alignment is not sure of its answer, when the chapter is shorter than two minutes, when the server has too little memory for the recording (about 0.4 GB for each hour in one piece), or when you re-run chapters from the chapter grades. The sync's output says which way each chapter went. Books in other languages and syncs that use OpenAI never use it.
 
 #### Optional: speech recognition with OpenAI
 
