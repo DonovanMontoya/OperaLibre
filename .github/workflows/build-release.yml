@@ -63,6 +63,9 @@ jobs:
       sync_version: ${{ steps.sync-addon.outputs.version }}
       sync_inputs: ${{ steps.sync-addon.outputs.inputs }}
       sync_needed: ${{ steps.sync-addon.outputs.needed }}
+      blood_version: ${{ steps.blood-addon.outputs.version }}
+      blood_inputs: ${{ steps.blood-addon.outputs.inputs }}
+      blood_needed: ${{ steps.blood-addon.outputs.needed }}
       legacy_assets: ${{ steps.policy.outputs.legacy_assets }}
     steps:
       - name: Checkout release tools
@@ -142,6 +145,38 @@ jobs:
             echo "needed=false" >> "${GITHUB_OUTPUT}"
           else
             echo "needed=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+      # Nightlies offer the Blood add-on; stable releases keep the Node one.
+      - name: Check Blood sync add-on release
+        if: inputs.sync_only != true && steps.release-ref.outputs.channel == 'nightly' && steps.release-ref.outputs.publish == 'true'
+        id: blood-addon
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          addon=addons/readalong-sync-blood
+          version="$(jq -r .version "${addon}/ADDON.json")"
+          tag="readalong-sync-v${version}"
+          inputs="$(git ls-tree HEAD "${addon}/ADDON.json" "${addon}/notices" "${addon}/package.lock" \
+            "${addon}/recognizer" "${addon}/tools/package_addon.py" "${addon}/workspace.blood" \
+            script/ci/link_blood.py | sha256sum | cut -d' ' -f1)"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          echo "inputs=${inputs}" >> "${GITHUB_OUTPUT}"
+
+          if ! release="$(gh release view "${tag}" --json body,assets)"; then
+            echo "needed=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          packages="$(jq '[.assets[].name | select(test("^operalibre-readalong-sync-.+\\.zip$"))] | length' <<< "${release}")"
+          if [[ "${packages}" -ne 5 ]]; then
+            echo "needed=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          echo "needed=false" >> "${GITHUB_OUTPUT}"
+          # Unpublished add-on work must not hold up the server's nightly.
+          if ! jq -e --arg inputs "Inputs: sha256:${inputs}" '.body | contains($inputs)' <<< "${release}" >/dev/null; then
+            echo "::warning::The Blood sync add-on changed since ${tag}. Bump the version in ${addon}/ADDON.json to publish it."
           fi
 
       - name: Read update policy
@@ -694,17 +729,32 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  blood-addon:
+    name: Blood sync add-on
+    needs: prepare
+    if: needs.prepare.outputs.blood_needed == 'true'
+    uses: ./.github/workflows/blood-readalong.yml
+    with:
+      ref: ${{ needs.prepare.outputs.ref }}
+    permissions:
+      contents: read
+
+  # A run builds one of the two add-ons at most.
   publish-sync-addon:
     name: Publish sync add-on release
     needs:
       - prepare
       - verify
       - sync-addon
+      - blood-addon
+    if: ${{ !cancelled() && !failure() && needs.verify.result == 'success' && (needs.sync-addon.result == 'success' || needs.blood-addon.result == 'success') }}
     runs-on: ubuntu-24.04
     env:
-      SYNC_VERSION: ${{ needs.prepare.outputs.sync_version }}
-      SYNC_TAG: readalong-sync-v${{ needs.prepare.outputs.sync_version }}
-      SYNC_INPUTS: ${{ needs.prepare.outputs.sync_inputs }}
+      SYNC_VERSION: ${{ needs.prepare.outputs.blood_version || needs.prepare.outputs.sync_version }}
+      SYNC_TAG: readalong-sync-v${{ needs.prepare.outputs.blood_version || needs.prepare.outputs.sync_version }}
+      SYNC_INPUTS: ${{ needs.prepare.outputs.blood_inputs || needs.prepare.outputs.sync_inputs }}
+      # Only nightly installs are offered the Blood add-on.
+      SYNC_PRERELEASE: ${{ needs.blood-addon.result == 'success' }}
     permissions:
       contents: write
       id-token: write
@@ -719,7 +769,7 @@ jobs:
       - name: Download sync add-on packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: sync-*
+          pattern: ${{ needs.blood-addon.result == 'success' && 'blood-sync-*' || 'sync-*' }}
           path: sync-assets
           merge-multiple: true
 
@@ -743,11 +793,12 @@ jobs:
           title="OperaLibre read-along sync add-on ${SYNC_VERSION}"
           if gh release view "${SYNC_TAG}" >/dev/null 2>&1; then
             gh release upload "${SYNC_TAG}" sync-assets/* --clobber
-            gh release edit "${SYNC_TAG}" --title "${title}" --notes-file sync-notes.md --latest=false
+            gh release edit "${SYNC_TAG}" --title "${title}" --notes-file sync-notes.md --latest=false --prerelease="${SYNC_PRERELEASE}"
           else
             gh release create "${SYNC_TAG}" sync-assets/* \
               --target "$(git rev-parse HEAD)" \
               --latest=false \
+              --prerelease="${SYNC_PRERELEASE}" \
               --title "${title}" \
               --notes-file sync-notes.md
           fi
@@ -835,9 +886,9 @@ jobs:
             latest_stable="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
             [[ "${latest_stable}" == "${STABLE_TAG}" ]] || { echo "Stable changed during this build; retry nightly." >&2; exit 1; }
             manifest_options+=(--stable-version "${STABLE_TAG#v}")
-            # Nightlies don't build the add-on, but nightly installs still
-            # need to see the published release that matches this source.
-            sync_tag="readalong-sync-v$(node -p 'require("./addons/readalong-sync/package.json").version')"
+            # Nightly installs are offered the Blood add-on, which this run or
+            # an earlier one published.
+            sync_tag="readalong-sync-v$(jq -r .version addons/readalong-sync-blood/ADDON.json)"
             if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${sync_tag}" > "${RUNNER_TEMP}/sync-release.json"; then
               manifest_options+=(--sync-release "${RUNNER_TEMP}/sync-release.json")
             else
