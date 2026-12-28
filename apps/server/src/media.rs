@@ -890,11 +890,14 @@ pub(crate) async fn download_book(
             // hundreds of chapter files would otherwise exhaust the process
             // descriptor limit. Each is opened and checked again when its turn
             // to be sent comes.
-            let (_, metadata) = open_contained_file(&path, std::slice::from_ref(&sizing_root))?;
+            let (file, metadata) = open_contained_file(&path, std::slice::from_ref(&sizing_root))?;
             source_bytes = source_bytes
                 .checked_add(metadata.len())
                 .ok_or_else(|| anyhow::anyhow!("The book is too large to archive."))?;
-            sized.push((file_name, path, metadata.len()));
+            sized.push((
+                file_name,
+                book_zip::TrackSource::new(path, &file, metadata)?,
+            ));
         }
         Ok::<_, anyhow::Error>((sized, source_bytes))
     })
@@ -906,13 +909,13 @@ pub(crate) async fn download_book(
     let mut entry_names = HashSet::new();
     let mut paths = Vec::with_capacity(tracks.len());
     let mut files = Vec::with_capacity(tracks.len());
-    for (file_name, path, size) in tracks {
+    for (file_name, source) in tracks {
         // Distinct source names can become identical after sanitizing.
         files.push((
             unique_download_entry_name(&file_name, &mut entry_names),
-            size,
+            source.size(),
         ));
-        paths.push(path);
+        paths.push(source);
     }
     let zip = book_zip::StoredZip::new(files)?;
     let size = zip.size();
@@ -922,12 +925,20 @@ pub(crate) async fn download_book(
     } else {
         let (chunks, receiver) = tokio::sync::mpsc::channel(1);
         tokio::spawn(async move {
-            // Declared in this order so the slot is let go before the client
-            // is told the transfer is over.
             let chunks = chunks;
-            let _permit = download_permit;
-            if let Err(error) = book_zip::send_stored_zip(zip, paths, library_root, &chunks).await {
-                tracing::warn!("book download ended early: {error:#}");
+            let permit = download_permit;
+            match book_zip::send_stored_zip(zip, paths, library_root, &chunks).await {
+                Ok(Some(last)) => {
+                    if let Ok(Ok(send)) =
+                        tokio::time::timeout(DOWNLOAD_STALL, chunks.reserve()).await
+                    {
+                        // A Content-Length client can start another download as soon as it gets this chunk.
+                        drop(permit);
+                        send.send(last);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => tracing::warn!("book download ended early: {error:#}"),
             }
         });
         download_body(receiver, size)
