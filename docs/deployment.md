@@ -36,7 +36,7 @@ You can also omit the bundled web app and run OperaLibre as a headless API/media
   data/                     # operalibre.db, sync maps, cover cache
 ```
 
-After building, create that layout by copying the release binary and the *contents* of `apps/web/dist/` into `web/`. Keep `server.config` and `data/` outside the source checkout so updates do not touch your accounts or progress. Release packages include compressed `.br` and `.gz` copies of hashed frontend assets. If you enabled precompression for a custom build, replace `web/` as a whole when updating so fixed-name files and their compressed copies stay in sync.
+After building, create that layout by copying the release binary and the *contents* of `apps/web/dist/` into `web/`. Keep `server.config` and `data/` outside the source checkout so updates do not touch your accounts or progress. Release packages include compressed `.br` and `.gz` copies of hashed frontend assets. A custom build has them only if you set `OPERALIBRE_PRECOMPRESS=1` for `npm run build` or run `npm run compress:dist -w @operalibre/web` afterwards. In that case, replace `web/` as a whole when updating so fixed-name files and their compressed copies stay in sync.
 
 When the Rust server serves this versioned `web/` directory directly, an owner can install verified frontend-only updates from Administration without restarting the server. OperaLibre saves the prior bundle under `data/update-backups`. Frontends deployed to a separate static host must still be updated through that host.
 
@@ -214,7 +214,7 @@ Static files follow the same cache policy the server uses when it serves the app
 
 The template also declares an `upstream` with `keepalive` so nginx reuses loopback connections to port `4920`, which needs `proxy_set_header Connection "";` in every proxied location, and a shared TLS session cache (`ssl_session_cache shared:operalibre_tls:10m`, one-day timeout) so returning clients resume sessions while session tickets stay off. If another site on the same nginx already declares an `upstream` or session cache zone with these names, rename them in the template.
 
-The template's uploader ceiling is `20g`, matching the default `max_upload_gib = 20`. If you change one, change the other. ZIP download limits, concurrency, staging location, and free-space reserve are enforced by the Rust server through `max_book_download_gib`, `max_concurrent_book_downloads`, `download_temp_dir`, and `min_download_free_gib`.
+The template's uploader ceiling is `20g`, matching the default `max_upload_gib = 20`. If you change one, change the other. The Rust server enforces the book download size limit, the number of simultaneous downloads, the staging folder for read-along EPUBs and gifts, and the free-space reserve through `max_book_download_gib`, `max_concurrent_book_downloads`, `download_temp_dir`, and `min_download_free_gib`.
 
 Use this server profile behind the proxy:
 
