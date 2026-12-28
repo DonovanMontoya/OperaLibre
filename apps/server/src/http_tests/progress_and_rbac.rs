@@ -263,6 +263,33 @@ async fn marking_finished_changes_status_without_inventing_a_read_date() {
 }
 
 #[tokio::test]
+async fn solo_finish_feed_does_not_wait_for_reading_history() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let me = server.get("/api/auth/me", &owner).await.json();
+    assert_eq!(me["shareProgress"], true);
+    assert_eq!(me["notifyFinishes"], true);
+
+    // Queue a writer behind an existing reader. Tokio makes new readers
+    // wait for that writer, so the feed can only finish if it skips history.
+    let history = &server.state.reading_history;
+    let snapshot = history.read().await;
+    let get = server.get("/api/activity/finishes", &owner);
+    let response = tokio::select! {
+        biased;
+        () = history.adopt_restored(snapshot.clone()) => panic!("writer passed a held read lock"),
+        result = tokio::time::timeout(Duration::from_secs(5), get) => {
+            result.expect("the only listener cannot receive anyone else's finishes")
+        }
+    };
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(
+        response.json(),
+        serde_json::json!({"entries": [], "unseenCount": 0, "latestId": null})
+    );
+}
+
+#[tokio::test]
 async fn finish_feed_only_writes_history_when_the_seen_marker_advances() {
     let server = TestServer::start(3).await;
     let owner = server.setup_owner().await;
