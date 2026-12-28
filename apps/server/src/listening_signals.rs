@@ -533,28 +533,49 @@ pub(crate) async fn load_shared_rating_rows(
         .await
 }
 
-/// Every event, or one user's events of one kind. Reading by user uses the
-/// `(user_id, at_ms)` index; the kind filter keeps the year in review from
-/// parsing a year of skips to find a few requests.
+const SELECT_EVENTS: &str =
+    "SELECT user_id, id, book_id, at_ms, tz_offset_minutes, detail FROM listening_events";
+
+/// Wrapped only needs requests that could follow a finish. The user, kind
+/// and inclusive time bounds use the listening_events_user_kind index.
+pub(crate) fn read_book_requests(
+    connection: &rusqlite::Connection,
+    user_id: &str,
+    window: Option<(i64, i64)>,
+) -> rusqlite::Result<Vec<StoredListeningEvent>> {
+    let kind = "bookRequested";
+    let Some((start, end)) = window else {
+        return read_events(connection, Some((user_id, kind)));
+    };
+    let mut statement = connection.prepare(&format!(
+        "{SELECT_EVENTS} WHERE user_id = ?1 AND kind = ?2
+         AND at_ms BETWEEN ?3 AND ?4 ORDER BY at_ms, id"
+    ))?;
+    decode_events(statement.query(params![user_id, kind, start, end])?)
+}
+
+/// Every event for backup, or one user's events of one kind.
 pub(crate) fn read_events(
     connection: &rusqlite::Connection,
     user_and_kind: Option<(&str, &str)>,
 ) -> rusqlite::Result<Vec<StoredListeningEvent>> {
-    let select =
-        "SELECT user_id, id, book_id, at_ms, tz_offset_minutes, detail FROM listening_events";
     let (mut statement, filter) = match user_and_kind {
         Some((user_id, kind)) => (
             connection.prepare(&format!(
-                "{select} WHERE user_id = ?1 AND kind = ?2 ORDER BY at_ms, id"
+                "{SELECT_EVENTS} WHERE user_id = ?1 AND kind = ?2 ORDER BY at_ms, id"
             ))?,
             vec![user_id, kind],
         ),
         None => (
-            connection.prepare(&format!("{select} ORDER BY user_id, at_ms, id"))?,
+            connection.prepare(&format!("{SELECT_EVENTS} ORDER BY user_id, at_ms, id"))?,
             Vec::new(),
         ),
     };
-    let rows = statement.query_map(rusqlite::params_from_iter(filter), |row| {
+    decode_events(statement.query(rusqlite::params_from_iter(filter))?)
+}
+
+fn decode_events(rows: rusqlite::Rows<'_>) -> rusqlite::Result<Vec<StoredListeningEvent>> {
+    let rows = rows.mapped(|row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
@@ -563,7 +584,7 @@ pub(crate) fn read_events(
             row.get::<_, i64>(4)?,
             row.get::<_, String>(5)?,
         ))
-    })?;
+    });
     let mut events = Vec::new();
     for row in rows {
         let (user_id, id, book_id, at_ms, tz_offset_minutes, detail) = row?;
@@ -765,6 +786,40 @@ mod tests {
         assert!(validated_client_event(timer(15.0), None).is_some());
         assert!(validated_client_event(timer(0.0), None).is_none());
         assert!(validated_client_event(timer(5_000.0), None).is_none());
+    }
+
+    #[test]
+    fn request_windows_are_inclusive_ordered_and_scoped_before_decoding() {
+        let root = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&root.path().join("state.db")).unwrap();
+        let request = r#"{"kind":"bookRequested","asin":"B0","title":"Next"}"#;
+        for (id, at) in [
+            ("late", 21),
+            ("b", 10),
+            ("end", 20),
+            ("a", 10),
+            ("early", 9),
+        ] {
+            db.execute(
+                "INSERT INTO listening_events VALUES ('u', ?1, 'bookRequested', NULL, ?2, 0, ?3)",
+                params![id, at, request],
+            )
+            .unwrap();
+        }
+        db.execute_batch(
+            "INSERT INTO listening_events VALUES
+                ('u', 'json', 'bookRequested', NULL, 15, 0, '{'),
+                ('u', 'other', 'giftSent', NULL, 15, 0, X'FF'),
+                ('v', 'other', 'bookRequested', NULL, 15, 0, X'FF'),
+                ('u', 'bad', 'bookRequested', NULL, 22, 0, X'FF')",
+        )
+        .unwrap();
+        let rows = read_book_requests(&db, "u", Some((10, 20))).unwrap();
+        let ids: Vec<_> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "end"]);
+        assert!(read_book_requests(&db, "u", Some((20, 22))).is_err());
+        assert!(read_book_requests(&db, "u", None).is_err());
+        assert!(read_events(&db, None).is_err());
     }
 
     #[test]

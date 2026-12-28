@@ -390,7 +390,12 @@ pub(crate) async fn profile_wrapped(
     let year = pick_year(requested, current_year, &available_years);
     let signals = if could_rank_books(books.len(), &sessions, year) {
         let check_sequels = could_score_sequel(&books, &completions, year);
-        wrapped_signals(&state, &auth, check_sequels).await?
+        let request_window = if check_sequels {
+            sequel_request_window(&completions, year)
+        } else {
+            None
+        };
+        wrapped_signals(&state, &auth, check_sequels, request_window).await?
     } else {
         WrappedSignals::default()
     };
@@ -435,12 +440,37 @@ fn could_score_sequel(
             .any(|book| book.series.is_some() && book.series_position.is_some())
 }
 
+/// Cover every possible sequel window, including requests in January.
+/// Keep the full read for long histories so this extra pass stays bounded.
+fn sequel_request_window(completions: &[CompletionEvent], year: i32) -> Option<(i64, i64)> {
+    const MAX_COMPLETIONS: usize = 128;
+    if completions.len() > MAX_COMPLETIONS {
+        return None;
+    }
+    let mut times = completions
+        .iter()
+        .filter(|row| in_year(&row.finished_on, year))
+        .map(|row| row.finished_at_ms);
+    let first = times.next()?;
+    let (start, end) = times.fold((first, first), |(min, max), t| (min.min(t), max.max(t)));
+
+    // The event decoder treats every negative timestamp as zero.
+    let start = if start == 0 {
+        i64::MIN
+    } else {
+        i64::try_from(start).ok()?
+    };
+    let end = i64::try_from(end.checked_add(SEQUEL_WINDOW_MS)?).ok()?;
+    Some((start, end))
+}
+
 /// Ratings and clip counts for scoring pull, plus requests and series
 /// when a sequel could count.
 async fn wrapped_signals(
     state: &AppState,
     auth: &AuthUser,
     check_sequels: bool,
+    request_window: Option<(i64, i64)>,
 ) -> Result<WrappedSignals, ApiError> {
     let user_id = auth.id.clone();
     let (ratings, requests, clips) = state
@@ -448,7 +478,7 @@ async fn wrapped_signals(
         .read(move |connection| {
             let ratings = read_ratings(connection, Some(&user_id))?;
             let requests = if check_sequels {
-                read_events(connection, Some((&user_id, "bookRequested")))?
+                read_book_requests(connection, &user_id, request_window)?
             } else {
                 Vec::new()
             };
@@ -2033,6 +2063,38 @@ mod tests {
         assert!(!could_score_sequel(&books, &[], 2025));
         assert!(!could_score_sequel(&books, &completions, 2026));
         assert!(could_score_sequel(&books, &completions, 2025));
+    }
+
+    #[test]
+    fn sequel_requests_cover_all_local_finishes_in_any_order() {
+        let jan = 1_767_225_600_000;
+        let early = jan - 300 * DAY_MS;
+        let rows = [
+            completion("1", "a", "2025-12-31", jan, "Alpha"),
+            completion("2", "b", "2025-03-07", early, "Beta"),
+            completion("3", "c", "2024-12-31", 0, "Gamma"),
+            completion("4", "a", "?", u64::MAX, "Alpha"),
+        ];
+        assert_eq!(
+            sequel_request_window(&rows, 2025),
+            Some((early as i64, (jan + 7 * DAY_MS) as i64))
+        );
+        assert_eq!(sequel_request_window(&rows, 2026), None);
+    }
+
+    #[test]
+    fn sequel_requests_keep_zero_and_fall_back_on_overflow_or_long_history() {
+        let mut rows = vec![completion("1", "a", "2025-12-31", 0, "Alpha"); 128];
+        assert_eq!(
+            sequel_request_window(&rows, 2025),
+            Some((i64::MIN, SEQUEL_WINDOW_MS as i64))
+        );
+        rows.push(rows[0].clone());
+        assert_eq!(sequel_request_window(&rows, 2025), None);
+        for at in [i64::MAX as u64, u64::MAX] {
+            rows[1].finished_at_ms = at;
+            assert_eq!(sequel_request_window(&rows[..2], 2025), None);
+        }
     }
 
     #[test]
