@@ -1,3 +1,4 @@
+use super::parsed_tracks::ParsedTracks;
 use super::*;
 
 pub(crate) const SCAN_SHRINK_FLOOR: f64 = 0.5;
@@ -115,7 +116,17 @@ pub(crate) async fn rescan_library(state: &AppState) -> anyhow::Result<()> {
     rescan_library_locked(&state.current_library()).await
 }
 
+/// Rescan for an owner who asked: every audio file is read, changed or not.
+pub(crate) async fn reread_library(state: &AppState) -> anyhow::Result<()> {
+    let _rescan_guard = state.rescan_lock.lock().await;
+    scan_library(&state.current_library(), true).await
+}
+
 pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()> {
+    scan_library(state, false).await
+}
+
+async fn scan_library(state: &AppState, read_every_file: bool) -> anyhow::Result<()> {
     let mut identities = match load_library_identities(&state.library_identities_file).await {
         Ok(identities) => identities,
         Err(error) if error.downcast_ref::<NewerIdentityFormat>().is_some() => {
@@ -176,14 +187,20 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
 
     let metadata_root = input_root.clone();
     let covers_dir = state.covers_dir.clone();
+    let parsed_tracks_file = state
+        .library_identities_file
+        .with_file_name("parsed-tracks.cache");
+    let saved_tracks = parsed_tracks_file.clone();
     let (
         track_fingerprints_by_path,
         fingerprint_cache,
         mut metadata_by_path,
         mut covers_by_path,
         mut normalized_covers,
+        parsed_tracks,
     ) = tokio::task::spawn_blocking(move || {
         let mut normalized_covers = NormalizedCovers::load(&covers_dir);
+        let mut parsed_tracks = ParsedTracks::load(&saved_tracks, read_every_file);
         let mut metadata_by_path = HashMap::with_capacity(scanned_files.len());
         let mut covers_by_path = HashMap::new();
         let mut budget = MetadataCounter {
@@ -194,8 +211,9 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
             &library_root,
             &scanned_files,
             cached_fingerprints,
-            |path, file| {
-                let mut metadata = read_track_metadata_file(file, path, &mut normalized_covers);
+            |scanned| {
+                let path = scanned.path;
+                let mut metadata = parsed_tracks.read(scanned, &mut normalized_covers);
                 if let Some(cover) = metadata.cover_art.take() {
                     let cover = ScannedCover::new(metadata_root.clone(), path, cover);
                     covers_by_path.insert(path.to_path_buf(), cover);
@@ -217,6 +235,7 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
             metadata_by_path,
             covers_by_path,
             normalized_covers,
+            parsed_tracks,
         ))
     })
     .await??;
@@ -657,6 +676,12 @@ pub(crate) async fn rescan_library_locked(state: &AppState) -> anyhow::Result<()
     }
     remove_stale_covers(&stale_covers);
     normalized_covers.save(&state.covers_dir).await;
+    tracing::debug!(
+        reused = parsed_tracks.reused,
+        parsed = parsed_tracks.parsed,
+        "read audio tags"
+    );
+    parsed_tracks.save(&parsed_tracks_file).await;
     sync_report::schedule_backfill(state);
     schedule_analysis(state);
     crate::covers::schedule_thumb_warming(state);
