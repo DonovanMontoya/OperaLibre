@@ -176,7 +176,7 @@ async fn companions_are_classified_and_served_without_a_sync_map() {
 
 /// A sync sidecar, written beside the audio for the scan to find. Long enough
 /// that compressing it is worthwhile.
-fn build_test_sync_sidecar(fragment_count: usize, precision: &str) -> Vec<u8> {
+pub(super) fn build_test_sync_sidecar(fragment_count: usize, precision: &str) -> Vec<u8> {
     let fragments = (0..fragment_count)
         .map(|index| {
             let start = index as f64 * 3.0;
@@ -524,8 +524,6 @@ async fn health_reports_whether_the_library_is_still_being_scanned() {
     assert_eq!(body["scanning"], false);
     assert_eq!(body["ready"], true);
     assert_eq!(body["catalogueError"], false);
-    // Apps send a waiting place again by themselves only when they see this.
-    assert_eq!(body["ordersProgress"], true);
 }
 
 /// Apps compare this across a server's saved addresses to keep one library's

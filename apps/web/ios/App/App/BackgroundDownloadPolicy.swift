@@ -185,7 +185,7 @@ func completedBackgroundDownloadCounts(
     return (existingFiles.count, existingFiles.filter { $0.required }.count)
 }
 
-struct BackgroundBookByteBudget: Codable {
+struct BackgroundBookByteBudget: Codable, Equatable {
     private(set) var received: [String: Int64] = [:]
 
     mutating func reserve(destination: String, bytes: Int64, retained: [String: Int64], limit: Int64 = maximumBackgroundDownloadBytes) -> Bool {

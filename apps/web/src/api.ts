@@ -47,7 +47,6 @@ import type {
   BookRating
 } from "./types";
 import { jellyfinMediaPath } from "./jellyfinMedia";
-import { progressSeekFlags } from "./progressSeekIntent";
 import { progressTimestamp, serverStorageKey, tzOffsetMinutes } from "./reliability";
 import {
   browserApiBase,
@@ -871,7 +870,7 @@ export async function removeChapterNotesProvider() {
   return request<ChapterNotesStatus>("/api/experimental-features/chapter-notes/provider", { method: "DELETE" });
 }
 
-export type ChapterNote = {
+export type ChapterNote = Readonly<{
   index: number;
   title: string;
   startSeconds: number;
@@ -880,22 +879,23 @@ export type ChapterNote = {
   charactersOfText: number;
   synopsis?: string;
   summary?: string;
-  people?: string[];
-  terms?: string[];
+  people?: readonly string[];
+  terms?: readonly string[];
   model?: string;
   textTruncated?: boolean;
-};
-export type BookChapterNotes = {
+}>;
+export type BookChapterNotes = Readonly<{
   bookId: string;
-  chapters: ChapterNote[];
+  chapters: readonly ChapterNote[];
   updatedAt: string | null;
-  generation: { state: "running" | "partial" | "failed"; step: string; completed: number; total: number; error?: string } | null;
-};
+  generation: Readonly<{ state: "running" | "partial" | "failed"; step: string; completed: number; total: number; error?: string }> | null;
+}>;
 
 const chapterNotesRoute = (bookId: string) => `/api/books/${encodeURIComponent(bookId)}/chapter-notes`;
 
 export async function getBookChapterNotes(bookId: string, signal?: AbortSignal) {
-  return requestConditional<BookChapterNotes>(chapterNotesRoute(bookId), { signal }, undefined, true);
+  // The panel schedules its next poll even when a 304 returns the same snapshot.
+  return requestConditional<BookChapterNotes>(chapterNotesRoute(bookId), { signal });
 }
 
 export async function generateBookChapterNotes(bookId: string, mode: "missing" | "regenerate") {
@@ -1839,23 +1839,12 @@ export async function postListeningEvent(bookId: string, event: ListeningEvent, 
   }, 10_000);
 }
 
-/**
- * Whether this server can tell a late save from a newer one. Servers from
- * before it can let one replace a place or a finished mark another device
- * made since. Rejects when nothing answers.
- */
-export async function serverOrdersProgress(): Promise<boolean> {
-  const health = await request<{ ordersProgress?: unknown } | null>("/api/health", { ignoreUnauthorized: true }, STARTUP_TIMEOUT_MS);
-  return health?.ordersProgress === true;
-}
-
 async function saveOperaLibreProgress(bookId: string, progress: ProgressWrite, options?: ProgressWriteOptions) {
   // The server uses the observed revision to reject obsolete checkpoints;
   // legacy writes without a revision retain timestamp ordering.
   // intentionalRegression marks a deliberate restart or rewind, allowing
   // near-zero writes that would otherwise erase substantial progress.
   const { updatedAt, trackId, positionSeconds, bookPositionSeconds, durationSeconds, baseUpdatedAt, recording } = progress;
-  const seek = progressSeekFlags(bookPositionSeconds, options);
   return request<Progress>(`/api/books/${encodeURIComponent(bookId)}/progress`, {
     method: "PUT",
     keepalive: !!options?.keepalive && apiIsSameOrigin(),
@@ -1869,8 +1858,8 @@ async function saveOperaLibreProgress(bookId: string, progress: ProgressWrite, o
       // amount; the server compares sentAtMs with its own arrival time to
       // correct the skew.
       sentAtMs: Date.now(),
-      ...(seek.intentionalRegression ? { intentionalRegression: true } : {}),
-      ...(seek.intentionalSeek ? { intentionalSeek: true, seenFinishedMark: seek.seenFinishedMark } : {}),
+      ...(options?.intentionalRegression ? { intentionalRegression: true } : {}),
+      ...(options?.intentionalSeek ? { intentionalSeek: true } : {}),
       ...(options?.speed !== undefined && Number.isFinite(options.speed) ? { speed: options.speed } : {}),
       client: listeningClientName(),
       // Listening is filed under the reader's calendar day. Without this an

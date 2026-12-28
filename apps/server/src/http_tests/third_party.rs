@@ -473,6 +473,47 @@ async fn a_position_synced_by_an_audiobookshelf_client_is_the_same_position() {
 }
 
 #[tokio::test]
+async fn audiobookshelf_checkpoints_follow_catalogue_changes() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let (id, _) = server.first_book_and_track(&token).await;
+    let uri = format!("/abs/api/me/progress/{id}");
+    let checkpoint =
+        || server.send_json("PATCH", &uri, &token, serde_json::json!({"progress": 0.5}));
+    let first = checkpoint().await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.text());
+    assert_eq!(first.json()["currentTime"], 10.0);
+
+    // A player can keep sending fractions after the catalogue changes.
+    {
+        let mut library = server.state.library.write().await;
+        let book = library.book_mut(&id).unwrap();
+        book.tracks[1].duration_seconds = Some(30.0);
+        book.duration_seconds = Some(40.0);
+    }
+    let updated = checkpoint().await;
+    assert_eq!(updated.status, StatusCode::OK, "{}", updated.text());
+    assert_eq!(updated.json()["currentTime"], 20.0);
+
+    {
+        let mut library = server.state.library.write().await;
+        library.book_mut(&id).unwrap().tracks.clear();
+    }
+    let empty = checkpoint().await;
+    assert_eq!(empty.status, StatusCode::BAD_REQUEST);
+    assert_eq!(empty.json()["message"], "This book has no playable tracks.");
+
+    {
+        let mut library = server.state.library.write().await;
+        library.books.clear();
+        library.rebuild_book_indices();
+    }
+    let missing = checkpoint().await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert_eq!(missing.json()["message"], "Library item not found.");
+}
+
+#[tokio::test]
 async fn an_audiobookshelf_completion_only_update_does_not_invent_a_read_date() {
     let server = TestServer::start(1).await;
     let token = server.setup_owner().await;

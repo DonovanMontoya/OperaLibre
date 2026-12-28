@@ -61,7 +61,13 @@ function fixture(libationFetches: Array<() => Promise<LibationBook[]>>) {
   return { library, shelves, settle, fetches: () => fetches };
 }
 
-const catalog = [{ asin: "B00TEST", localBookId: "book", description: BLURB }] as unknown as LibationBook[];
+const catalog: LibationBook[] = [{
+  catalogId: "catalog", profileId: "profile", profileName: "Profile", accountId: null,
+  asin: "B00TEST", title: "Consider Phlebas", subtitle: null, authors: null, narrators: null,
+  lengthMinutes: null, description: BLURB, publisher: null, bookStatus: null, pdfStatus: null,
+  contentType: null, locale: null, lastDownloaded: null, isAudiblePlus: false, coverArtUrl: null,
+  localBookId: "book"
+}];
 
 test("a later library reload keeps descriptions from the Libation list fetched earlier", async () => {
   const f = fixture([async () => catalog]);

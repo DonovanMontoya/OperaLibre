@@ -3,7 +3,7 @@ import type { Book, Chapter } from "./types";
 
 export function chapterNoteCoverage(
   book: { title: Book["title"]; chapters: Pick<Chapter, "title" | "startSeconds">[] },
-  notes: ChapterNote[]
+  notes: readonly ChapterNote[]
 ) {
   const chapters = book.chapters.length ? book.chapters : [{ title: book.title, startSeconds: 0 }];
   const summaries = notes.filter(note => {

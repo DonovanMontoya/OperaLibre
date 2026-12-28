@@ -239,7 +239,6 @@ pub(crate) fn progress_from_row(
     row: &rusqlite::Row<'_>,
     book_id: String,
 ) -> rusqlite::Result<Progress> {
-    let finished_override = row.get::<_, Option<i64>>("finished_override")?;
     Ok(Progress {
         book_id,
         track_id: row.get("track_id")?,
@@ -247,11 +246,9 @@ pub(crate) fn progress_from_row(
         book_position_seconds: row.get("book_position_seconds")?,
         duration_seconds: row.get("duration_seconds")?,
         updated_at: row.get("updated_at")?,
-        finished_override: finished_override.map(|value| value != 0),
-        // See Progress::finished_override_column.
-        finished_marked_at: finished_override
-            .filter(|value| *value > 1)
-            .map(i64::cast_unsigned),
+        finished_override: row
+            .get::<_, Option<i64>>("finished_override")?
+            .map(|value| value != 0),
         recording: row
             .get::<_, Option<String>>("recording")?
             .map(|value| {
@@ -295,7 +292,7 @@ fn upsert_progress(
         progress.book_position_seconds,
         progress.duration_seconds,
         progress.updated_at,
-        progress.finished_override_column(),
+        progress.finished_override.map(i64::from),
         progress
             .recording
             .as_ref()
@@ -609,19 +606,26 @@ impl BookSettingsStore {
         book_id: &str,
         gain: f64,
     ) -> Result<(), ApiError> {
-        let listener = user_id.to_string();
+        let listeners = self.db.listeners.clone();
         let (user_id, book_id) = (user_id.to_string(), book_id.to_string());
         self.db
-            .call_for_listener(&listener, move |connection| {
-                connection.execute(
+            .call(move |connection| {
+                let result = connection.execute(
                     "INSERT INTO book_settings (user_id, book_id, volume_gain, manual)
                      VALUES (?1, ?2, ?3, 1)
                      ON CONFLICT (user_id, book_id) DO UPDATE SET
                          volume_gain = excluded.volume_gain,
                          manual = 1",
                     params![user_id, book_id, gain],
-                )?;
-                Ok(())
+                );
+                // Stamp on the worker even if the request was cancelled.
+                // Keep invalidating both listings on errors.
+                if result.is_ok() {
+                    listeners.touch_gain(user_id);
+                } else {
+                    listeners.touch(&user_id);
+                }
+                result.map(|_| ())
             })
             .await
     }

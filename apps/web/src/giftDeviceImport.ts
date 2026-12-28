@@ -1,4 +1,4 @@
-import { registerPlugin } from "@capacitor/core";
+import { nativeGift } from "./giftNativePlugin.ts";
 import { isSupportedAudioFileName } from "./mediaFiles.ts";
 import { publishGiftIndex, recoverGiftIndex } from "./giftLibraryIndex.ts";
 import { assertGiftMetadataProjection, emptyGiftMetadataSummary, GIFT_ALIGNMENT_IMPORT_ENABLED, MAX_GIFT_METADATA_BYTES, parseGiftMetadata, type GiftMetadata } from "./giftMetadata.ts";
@@ -8,10 +8,9 @@ import type { Book, Track } from "./types";
 export type { GiftMetadata } from "./giftMetadata.ts";
 
 export type NativeGiftAsset = { name: string; size: number; sha256: string; kind: "ebook" | "audio" | "cover" | "metadata" | "alignment" };
-type NativeGiftPlugin = { extract(input: { giftId: string; assets: NativeGiftAsset[] }): Promise<{ directory: string; metadataJson?: string }> };
+export type NativeGiftPlugin = { extract(input: { giftId: string; assets: NativeGiftAsset[] }): Promise<{ directory: string; metadataJson?: string }> };
 type JournalStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 const IMPORT_JOURNAL = "operalibre.giftExtractionJournal.v1";
-const nativeGift = registerPlugin<NativeGiftPlugin>("GiftImport");
 const activeImports = new WeakSet<JournalStorage>();
 export { GIFT_ALIGNMENT_IMPORT_ENABLED } from "./giftMetadata.ts";
 

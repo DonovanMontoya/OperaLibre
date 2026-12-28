@@ -1,5 +1,5 @@
 import { StoreHeading } from "./StoreHeading";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useModalFocus } from "./useModalFocus";
 import { KeyRound, Plus, X, BookOpen, ChevronRight, CloudDownload, LayoutGrid, List, LoaderCircle, RefreshCcw, Search } from "lucide-react";
@@ -13,7 +13,7 @@ import { getOfflineCoverUrl } from "./offline";
 import { StoreBookDetails } from "./StoreBookDetails";
 import { libroBookFacts, type LibroPurchase } from "./storeBookFacts";
 
-function LibroCover({ book, device }: { book: LibroPurchase; device: boolean }) {
+const LibroCover = memo(function LibroCover({ book, device }: { book: LibroPurchase; device: boolean }) {
   const [local, setLocal] = useState<string | null>(null);
   const [failed, setFailed] = useState<string[]>([]);
   useEffect(() => {
@@ -35,7 +35,7 @@ function LibroCover({ book, device }: { book: LibroPurchase; device: boolean }) 
     <span className="libro-cover-fallback" aria-hidden="true"><BookOpen size={28} /><span>{book.title}</span></span>
     {cover ? <img src={cover} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(previous => [...previous, cover])} /> : null}
   </div>;
-}
+});
 
 const serverBackend = { rename: renameLibroAccount, status: getLibroAccount, connect: connectLibroAccount, disconnect: disconnectLibroAccount,
   refresh: refreshLibroAccount, import: importLibroPurchase, books: getBooks };
@@ -173,11 +173,20 @@ export function LibroCatalog({ filterEmail, hidden = false, mode = "full", polli
   }, [account, accountFilter, accounts]);
   const selectedEmail = filterEmail === undefined ? (accountFilter === "all" ? null : accountFilter) : filterEmail;
   const needle = (searchQuery ?? query).trim().toLocaleLowerCase();
-  const books = (account?.books ?? []).filter(book => selectedEmail === null || (book.accountEmail ?? account?.email) === selectedEmail).filter(book => `${book.title} ${book.authors.join(" ")} ${book.audiobook_info.narrators.join(" ")} ${book.isbn}`.toLocaleLowerCase().includes(needle)).sort((a, b) => {
-    const comparison = sortMode === "duration" ? (b.audiobook_info.duration ?? 0) - (a.audiobook_info.duration ?? 0)
-      : sortMode === "author" ? a.authors.join(", ").localeCompare(b.authors.join(", ")) : a.title.localeCompare(b.title);
-    return reversed ? -comparison : comparison;
-  });
+  const books = useMemo(() => {
+    if (!account?.books) return [];
+    const matches = account.books.filter(book => {
+      if (selectedEmail !== null && (book.accountEmail ?? account.email) !== selectedEmail) return false;
+      if (!needle) return true;
+      const text = `${book.title} ${book.authors.join(" ")} ${book.audiobook_info.narrators.join(" ")} ${book.isbn}`;
+      return text.toLocaleLowerCase().includes(needle);
+    });
+    return matches.sort((a, b) => {
+      const comparison = sortMode === "duration" ? (b.audiobook_info.duration ?? 0) - (a.audiobook_info.duration ?? 0)
+        : sortMode === "author" ? a.authors.join(", ").localeCompare(b.authors.join(", ")) : a.title.localeCompare(b.title);
+      return reversed ? -comparison : comparison;
+    });
+  }, [account, selectedEmail, needle, sortMode, reversed]);
   const shownPurchaseCount = books.length;
   const totalPurchaseCount = account?.books.length;
   useEffect(() => {

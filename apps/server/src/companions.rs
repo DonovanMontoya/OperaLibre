@@ -67,7 +67,7 @@ pub(crate) enum CompanionKind {
     Image,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct CompanionFile {
     pub(crate) id: String,
@@ -89,6 +89,10 @@ pub(crate) struct CompanionFile {
     pub(crate) unreadable: bool,
 }
 
+/// Raise this whenever the same document could be analyzed differently, so
+/// analyses saved by an earlier build are worked out again.
+pub(crate) const ANALYSIS_REVISION: u32 = 1;
+
 /// What a document looks like inside, independent of any audiobook.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub(crate) struct DocumentAnalysis {
@@ -100,10 +104,12 @@ pub(crate) struct DocumentAnalysis {
 
 /// An analysis keyed by the file it described, so a rescan re-reads only
 /// documents that changed.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct CachedAnalysis {
     pub(crate) len: u64,
-    pub(crate) modified_unix: u64,
+    pub(crate) version: Option<FileVersion>,
+    /// Just before the document was opened to read it.
+    pub(crate) read_at: std::time::SystemTime,
     pub(crate) analysis: DocumentAnalysis,
 }
 
@@ -147,6 +153,7 @@ pub(crate) fn discover_candidates(
     grouped_files: &[PathBuf],
     book_title: &str,
     embedded_cover: Option<&ScannedCover>,
+    covers: &mut NormalizedCovers,
     listings: &mut DirectoryFiles,
 ) -> Vec<PathBuf> {
     let is_folder_book = group_key.is_dir();
@@ -195,7 +202,7 @@ pub(crate) fn discover_candidates(
             }
             // Exporters commonly name the loose cover after the audio or book.
             // Keep identically named documents: those are reading companions.
-            if is_image(path) && (matches_book || duplicates_cover(path, embedded_cover)) {
+            if is_image(path) && (matches_book || duplicates_cover(path, embedded_cover, covers)) {
                 return false;
             }
             true
@@ -208,33 +215,31 @@ pub(crate) fn discover_candidates(
 
 /// Recognize an arbitrarily named, byte-identical export of the embedded art.
 /// Bound reads and retain uncertain images as extras instead of hiding them.
-fn duplicates_cover(path: &FsPath, cover: Option<&ScannedCover>) -> bool {
+fn duplicates_cover(
+    path: &FsPath,
+    cover: Option<&ScannedCover>,
+    covers: &mut NormalizedCovers,
+) -> bool {
     let Some(cover) = cover else { return false };
-    let Ok((file, _)) = cover.root.open(path) else {
+    let Ok((file, metadata)) = cover.root.open(path) else {
         return false;
     };
-    if !file
-        .metadata()
-        .is_ok_and(|metadata| metadata.len() <= MAX_COVER_UPLOAD_BYTES as u64)
-    {
+    if metadata.len() > MAX_COVER_UPLOAD_BYTES as u64 {
         return false;
     }
-    let mut bytes = Vec::new();
-    if file
-        .take(MAX_COVER_UPLOAD_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .is_err()
-        || bytes.len() > MAX_COVER_UPLOAD_BYTES
-    {
-        return false;
-    }
-    if bytes_etag(&bytes) == cover.etag {
-        return true;
-    }
-    let _guard = METADATA_PARSE_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    normalize_cover(&bytes).is_ok_and(|png| bytes_etag(&png) == cover.etag)
+    covers.file_is_cover(
+        path,
+        FileVersion::from_file(&file, &metadata),
+        std::time::SystemTime::now(),
+        &cover.etag,
+        || {
+            let mut bytes = Vec::new();
+            file.take(MAX_COVER_UPLOAD_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            (bytes.len() <= MAX_COVER_UPLOAD_BYTES).then_some(bytes)
+        },
+    )
 }
 
 /// Reads a document to find out how much text and how many pictures it
@@ -430,8 +435,8 @@ pub(crate) fn classify(
 }
 
 /// Looks up or computes analyses for every path, reading only files the
-/// cache has not seen at this size and modification time. Documents are
-/// independent, so they fan out across the pool.
+/// cache has not seen in this exact version. Documents are independent, so
+/// they fan out across the pool.
 #[cfg(test)]
 pub(crate) fn analyze_all(paths: &[PathBuf], cache: &AnalysisCache) -> AnalysisCache {
     let Some(root) = paths
@@ -459,7 +464,7 @@ pub(crate) fn analyze_all_in(
         cache,
         shared_document_bytes,
         |path, budget| analyze_document_in(root, path, budget),
-        |path| root.open(path).ok().map(|(_, metadata)| metadata),
+        |path| root.open(path).ok(),
     )
 }
 
@@ -473,7 +478,9 @@ fn analyze_all_with(
     analyze: impl Fn(&FsPath, u64) -> Option<DocumentAnalysis> + Sync,
 ) -> AnalysisCache {
     analyze_all_with_metadata(paths, cache, shared_document_bytes, analyze, |path| {
-        std::fs::metadata(path).ok()
+        let file = std::fs::File::open(path).ok()?;
+        let metadata = file.metadata().ok()?;
+        Some((file, metadata))
     })
 }
 fn analyze_all_with_metadata(
@@ -481,36 +488,34 @@ fn analyze_all_with_metadata(
     cache: &AnalysisCache,
     shared_document_bytes: u64,
     analyze: impl Fn(&FsPath, u64) -> Option<DocumentAnalysis> + Sync,
-    metadata: impl Fn(&FsPath) -> Option<std::fs::Metadata> + Sync,
+    open: impl Fn(&FsPath) -> Option<(std::fs::File, std::fs::Metadata)> + Sync,
 ) -> AnalysisCache {
     let candidates: Vec<&PathBuf> = paths
         .iter()
         .filter(|path| is_document(path) || is_image(path))
         .collect();
     parallel_map_slice(&candidates, |&path| {
-        let metadata = metadata(path)?;
+        let mut read_at = std::time::SystemTime::now();
+        let (file, metadata) = open(path)?;
         let len = metadata.len();
-        let modified_unix = metadata
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|duration| duration.as_secs())
-            .unwrap_or(0);
+        let version = FileVersion::from_file(&file, &metadata);
+        drop(file);
         let analysis = if is_image(path) {
             Some(DocumentAnalysis::default())
         } else if let Some(cached) = cache.get(path)
-            && cached.len == len
-            && cached.modified_unix == modified_unix
+            && version.is_some()
+            && cached.version == version
         {
+            read_at = cached.read_at;
             Some(cached.analysis.clone())
         } else {
             analyze(path, shared_document_bytes)
         };
-        Some((path, len, modified_unix, analysis))
+        Some((path, len, version, read_at, analysis))
     })
     .into_iter()
     .flatten()
-    .map(|(path, len, modified_unix, analysis)| {
+    .map(|(path, len, version, read_at, analysis)| {
         let analysis = analysis
             .or_else(|| analyze(path, MAX_ANALYZED_DOCUMENT_BYTES))
             .unwrap_or(DocumentAnalysis {
@@ -521,7 +526,8 @@ fn analyze_all_with_metadata(
             path.clone(),
             CachedAnalysis {
                 len,
-                modified_unix,
+                version,
+                read_at,
                 analysis,
             },
         )
@@ -822,6 +828,7 @@ mod tests {
             &audio,
             "Book Title",
             Some(&cover),
+            &mut NormalizedCovers::default(),
             &mut DirectoryFiles::default(),
         )
         .into_iter()
@@ -842,6 +849,7 @@ mod tests {
                 &audio,
                 "Book Title",
                 None,
+                &mut NormalizedCovers::default(),
                 &mut DirectoryFiles::default(),
             )
             .contains(&folder.join("exported-art.jpeg"))
@@ -853,6 +861,7 @@ mod tests {
             &audio,
             "Book Title",
             None,
+            &mut NormalizedCovers::default(),
             &mut DirectoryFiles::default(),
         )
         .into_iter()
@@ -1040,6 +1049,18 @@ mod tests {
         assert!(analyses[&oversized].analysis.unreadable);
         assert!(!analyses[&book].analysis.unreadable);
         assert_eq!(analyses[&book].analysis.text_characters, 15);
+    }
+
+    /// These limits decide what a long or large document yields, and analyses
+    /// outlive the build that made them. Raise `ANALYSIS_REVISION` along with
+    /// any of them.
+    #[test]
+    fn analysis_limits_are_pinned() {
+        assert_eq!(ANALYSIS_REVISION, 1);
+        assert_eq!(PDF_SAMPLE_PAGES, 24);
+        assert_eq!(PDF_TEXT_DECOMPRESSION_LIMIT, 8 * 1024 * 1024);
+        assert_eq!(PDF_LOAD_DECOMPRESSION_LIMIT, 32 * 1024 * 1024);
+        assert_eq!(MAX_ANALYZED_DOCUMENT_BYTES, 256 * 1024 * 1024);
     }
 
     /// A small archive can expand into far more text than its size on disk,

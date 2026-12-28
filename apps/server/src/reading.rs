@@ -163,6 +163,33 @@ pub(crate) async fn reading_log_sessions(
     Query(query): Query<ReadingLogQuery>,
 ) -> Json<Vec<ReadingSession>> {
     let work_ids = state.works.read().await.book_to_work();
+    let mut sessions = reading_session_page(&state, &auth, &query).await;
+    for session in &mut sessions {
+        overlay_work_id(&work_ids, &session.book_id, &mut session.work_id);
+    }
+    Json(sessions)
+}
+
+pub(crate) async fn reading_log_completions(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthUser>,
+    Query(query): Query<ReadingLogQuery>,
+) -> Json<Vec<CompletionEvent>> {
+    let work_ids = state.works.read().await.book_to_work();
+    let mut completions = reading_completion_page(&state, &auth, &query).await;
+    for completion in &mut completions {
+        overlay_work_id(&work_ids, &completion.book_id, &mut completion.work_id);
+    }
+    Json(completions)
+}
+
+// Agent tools report books by edition. Only the profile routes above need
+// to resolve the current work ids for the rows on each page.
+pub(crate) async fn reading_session_page(
+    state: &AppState,
+    auth: &AuthUser,
+    query: &ReadingLogQuery,
+) -> Vec<ReadingSession> {
     // Session ids are minted per sitting, so every revision of one belongs to
     // the same reader and filtering before compaction keeps the same rows.
     let own = compact_sessions(
@@ -176,43 +203,33 @@ pub(crate) async fn reading_log_sessions(
             .cloned()
             .collect(),
     );
-    let mut sessions = history_rows(
+    history_rows(
         &own,
         &auth.id,
-        &query,
+        query,
         |row| row.user_id.as_str(),
         |row| row.started_on.as_str(),
         |row| row.ended_at_ms,
-    );
-    for session in &mut sessions {
-        overlay_work_id(&work_ids, &session.book_id, &mut session.work_id);
-    }
-    Json(sessions)
+    )
 }
 
-pub(crate) async fn reading_log_completions(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthUser>,
-    Query(query): Query<ReadingLogQuery>,
-) -> Json<Vec<CompletionEvent>> {
-    let work_ids = state.works.read().await.book_to_work();
-    let mut completions = history_rows(
+pub(crate) async fn reading_completion_page(
+    state: &AppState,
+    auth: &AuthUser,
+    query: &ReadingLogQuery,
+) -> Vec<CompletionEvent> {
+    history_rows(
         &state.reading_history.read().await.completions,
         &auth.id,
-        &query,
+        query,
         |row| row.user_id.as_str(),
         |row| row.finished_on.as_str(),
         |row| row.finished_at_ms,
-    );
-    for completion in &mut completions {
-        overlay_work_id(&work_ids, &completion.book_id, &mut completion.work_id);
-    }
-    Json(completions)
+    )
 }
 
-/// Read paths resolve a row's work through the live works store rather than
-/// trusting the id frozen onto it, so an administrator linking two editions
-/// merges the history those editions already accumulated.
+/// Profile routes use current work ids so linking two editions merges their
+/// earlier history. Keep the recorded id when a book has no current link.
 fn overlay_work_id(
     work_ids: &HashMap<String, String>,
     book_id: &str,
@@ -244,15 +261,17 @@ fn history_rows<T: Clone>(
         .limit
         .unwrap_or(DEFAULT_READING_LOG_PAGE)
         .min(MAX_READING_LOG_PAGE);
+    if limit == 0 || rows.is_empty() {
+        return Vec::new();
+    }
     let since = query.since.as_deref();
-    let mut result = rows
+    // Sort references so only the returned page copies frozen book metadata.
+    let mut matching = rows
         .iter()
         .filter(|row| user(row) == user_id && since.is_none_or(|date| day(row) >= date))
-        .cloned()
         .collect::<Vec<_>>();
-    result.sort_by_key(|row| std::cmp::Reverse(at(row)));
-    result.truncate(limit);
-    result
+    matching.sort_by_key(|row| std::cmp::Reverse(at(row)));
+    matching.into_iter().take(limit).cloned().collect()
 }
 
 pub(crate) async fn list_works(
@@ -304,4 +323,29 @@ async fn decide_work_link(
         })
         .await?;
     Ok(Json(state.works.read().await.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_rows_keep_the_first_tie_without_copying_the_next_page() {
+        let rows = [
+            ("me", "2026-01-01", 7, "first".to_owned()),
+            ("other", "2026-01-01", 100, "other".to_owned()),
+            ("me", "2025-12-31", 99, "old".to_owned()),
+            ("me", "2026-01-01", 7, "x".repeat(64 * 1024)),
+            ("me", "2026-01-02", 8, "latest".to_owned()),
+        ];
+        let query = ReadingLogQuery {
+            limit: Some(2),
+            since: Some("2026-01-01".to_owned()),
+        };
+        let (page, allocated) = crate::test_alloc::allocated_bytes(|| {
+            history_rows(&rows, "me", &query, |row| row.0, |row| row.1, |row| row.2)
+        });
+        assert_eq!(page, [rows[4].clone(), rows[0].clone()]);
+        assert!(allocated < rows[3].3.len());
+    }
 }

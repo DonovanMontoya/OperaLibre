@@ -1231,12 +1231,7 @@ async fn get_listening_sessions(
         limit: Some(count_argument(arguments, "limit", 50, 500).max(1)),
         since: since_argument(arguments)?,
     };
-    let Json(sessions) = reading_log_sessions(
-        State(state.clone()),
-        Extension(caller.user.clone()),
-        Query(query),
-    )
-    .await;
+    let sessions = reading_session_page(state, &caller.user, &query).await;
     let titles = HistoryTitles::load(state, caller).await;
     let percent = |seconds: f64, duration: Option<f64>| {
         duration
@@ -1275,12 +1270,7 @@ async fn get_finished_books(
         limit: Some(count_argument(arguments, "limit", 100, 1_000).max(1)),
         since: since_argument(arguments)?,
     };
-    let Json(completions) = reading_log_completions(
-        State(state.clone()),
-        Extension(caller.user.clone()),
-        Query(query),
-    )
-    .await;
+    let completions = reading_completion_page(state, &caller.user, &query).await;
     Ok(serde_json::json!({
         "finished": completions
             .iter()

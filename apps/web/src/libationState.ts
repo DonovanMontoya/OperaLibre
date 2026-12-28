@@ -1,4 +1,4 @@
-import type { LibationStatus } from "./types";
+import type { LibationBook, LibationStatus } from "./types";
 
 export function isLibationAdding({
   isLocal,
@@ -24,4 +24,26 @@ export function canCheckAudible(status: LibationStatus | null, checkRunning: boo
   return status.accounts.length === 0
     ? status.authenticated === true
     : status.accounts.some((account) => account.authenticated);
+}
+
+/** A download belongs to a specific account. Any local row for that catalog ID confirms it. */
+export function localLibationCatalogIds(
+  books: readonly Pick<LibationBook, "catalogId" | "localBookId">[],
+  pendingIds: ReadonlySet<string>
+) {
+  const confirmed = new Set<string>();
+  // Keep short-circuiting lookups for small batches to avoid hashing every row.
+  if (pendingIds.size <= 6) {
+    for (const id of pendingIds) {
+      if (books.some((book) => book.catalogId === id && !!book.localBookId)) confirmed.add(id);
+    }
+    return confirmed;
+  }
+
+  for (const book of books) {
+    if (!book.localBookId || !pendingIds.has(book.catalogId)) continue;
+    confirmed.add(book.catalogId);
+    if (confirmed.size === pendingIds.size) break;
+  }
+  return confirmed;
 }

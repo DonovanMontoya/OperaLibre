@@ -1,6 +1,5 @@
 import type { Progress } from "./types";
-import type { ProgressWriteOptions } from "./serverBackend";
-import { NEAR_ZERO_PROGRESS_SECONDS, progressTimestamp, shouldFlagIntentionalRegression } from "./reliability.ts";
+import { progressTimestamp, shouldFlagIntentionalRegression } from "./reliability.ts";
 
 type SeekStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 export function progressSeekStorage(): SeekStorage | null {
@@ -10,8 +9,6 @@ type ProgressSeekIntent = {
   id: string;
   recordedAt: number;
   targetBookPosition: number | null;
-  /** See Progress.unansweredSeek. */
-  seenFinishedMark?: number;
 };
 
 function key(server: string, user: string, book: string) {
@@ -20,16 +17,14 @@ function key(server: string, user: string, book: string) {
 
 /** Keep a deliberate seek until its server response, including across a restart. */
 export function recordProgressSeekIntent(
-  storage: SeekStorage | null, server: string, user: string, book: string, target?: number, recordedAt = Date.now(),
-  seenFinishedMark = 0
+  storage: SeekStorage | null, server: string, user: string, book: string, target?: number, recordedAt = Date.now()
 ) {
   if (!storage) return;
   try {
     const intent: ProgressSeekIntent = {
       id: crypto.getRandomValues(new Uint32Array(4)).join("-"),
       recordedAt,
-      targetBookPosition: target !== undefined && Number.isFinite(target) ? Math.max(0, target) : null,
-      ...(seenFinishedMark ? { seenFinishedMark } : {})
+      targetBookPosition: target !== undefined && Number.isFinite(target) ? Math.max(0, target) : null
     };
     storage.setItem(key(server, user, book), JSON.stringify(intent));
     return intent;
@@ -56,26 +51,8 @@ export function progressSeekOptions(intent: ProgressSeekIntent | null, progress:
     ?? (intent && progressTimestamp(progress.updatedAt) >= intent.recordedAt ? intent : null);
   return {
     intentionalSeek: !!seek,
-    intentionalRegression: !!seek && shouldFlagIntentionalRegression(seek.targetBookPosition, serverPosition),
-    ...(seek?.seenFinishedMark ? { seenFinishedMark: seek.seenFinishedMark } : {})
+    intentionalRegression: !!seek && shouldFlagIntentionalRegression(seek.targetBookPosition, serverPosition)
   };
-}
-
-/**
- * What to tell the server about a seek. `intentionalSeek` near the start also
- * clears a finished mark, and marking a book finished does not change the
- * revision that would refuse a late save. So a seek names the mark the listener
- * could see, and the server clears no other. A rewind that saw none goes as a
- * regression alone, which servers that cannot tell marks apart honour too: it
- * moves the place and keeps the mark.
- */
-export function progressSeekFlags(bookPosition: number, options: ProgressWriteOptions | undefined) {
-  const intentionalSeek = options?.intentionalSeek === true;
-  const intentionalRegression = options?.intentionalRegression === true;
-  const seenFinishedMark = options?.seenFinishedMark ?? 0;
-  const keepsFinished = intentionalRegression && !seenFinishedMark && bookPosition < NEAR_ZERO_PROGRESS_SECONDS;
-  if (!intentionalSeek || keepsFinished) return { intentionalSeek: false, intentionalRegression };
-  return { intentionalSeek, intentionalRegression, seenFinishedMark };
 }
 
 export function acknowledgeProgressSeekIntent(

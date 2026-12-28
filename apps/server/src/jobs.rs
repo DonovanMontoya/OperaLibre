@@ -419,13 +419,30 @@ pub(crate) fn text_tail(value: &str, max_bytes: usize) -> String {
 }
 
 pub(crate) fn job_for_list(job: &JobStatus) -> JobStatus {
-    let mut summary = job.clone();
-    summary.output = text_tail(&summary.output, JOB_LIST_OUTPUT_BYTES);
-    summary.error = summary
-        .error
-        .as_deref()
-        .map(|error| text_tail(error, JOB_LIST_OUTPUT_BYTES));
-    summary
+    // Copy only the visible tails while the list holds the job table's read lock.
+    JobStatus {
+        resume_pending: job.resume_pending,
+        queue_position: job.queue_position,
+        pause_requested: job.pause_requested,
+        id: job.id.clone(),
+        kind: job.kind.clone(),
+        target_id: job.target_id.clone(),
+        status: job.status.clone(),
+        started_at: job.started_at.clone(),
+        running_at: job.running_at.clone(),
+        finished_at: job.finished_at.clone(),
+        exit_code: job.exit_code,
+        output: text_tail(&job.output, JOB_LIST_OUTPUT_BYTES),
+        error: job
+            .error
+            .as_deref()
+            .map(|error| text_tail(error, JOB_LIST_OUTPUT_BYTES)),
+        progress: job.progress.clone(),
+        chapters: job.chapters.clone(),
+        failed_chapters: job.failed_chapters.clone(),
+        cause: job.cause,
+        heard_language: job.heard_language.clone(),
+    }
 }
 
 /// Drops the oldest finished jobs once the map exceeds the cap, so job

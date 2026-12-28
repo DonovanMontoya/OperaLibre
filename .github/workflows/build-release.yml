@@ -277,6 +277,27 @@ jobs:
         env:
           OPERALIBRE_VERSION: ${{ env.RELEASE_TAG }}
 
+      # Before the next step: the phone app would only carry the compressed
+      # copies as extra weight.
+      - name: Upload built frontend for the Android app
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ inputs.channel }}-android-web-dist
+          path: apps/web/dist
+          if-no-files-found: error
+
+      # The server and nginx send these copies as they are, instead of
+      # compressing the app again for every first visit. Release tags from
+      # before the script existed can still be rebuilt without it.
+      - name: Compress frontend for servers
+        shell: bash
+        run: |
+          npm run compress:dist -w @operalibre/web --if-present
+          # Vite puts an eight-character content hash in generated asset names.
+          # Fixed-name files, including the native stylesheet, can change during an overlay update.
+          find apps/web/dist -regextype posix-extended -type f \( -name '*.br' -o -name '*.gz' \) \
+            ! -regex 'apps/web/dist/assets/[^/]+-[A-Za-z0-9_-]{8}\.[^/.]+\.(br|gz)' -delete
+
       - name: Stage frontend package
         shell: bash
         run: |
@@ -357,7 +378,7 @@ jobs:
       - name: Download built frontend
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: ${{ inputs.channel }}-web-dist
+          name: ${{ inputs.channel }}-android-web-dist
           path: apps/web/dist
 
       - name: Sync Android project

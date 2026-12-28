@@ -3,15 +3,15 @@
   "audioBytes": 1018350,
   "ebookBytes": 189249,
   "mapBytes": 12654,
-  "scope": "Conservative cold demo page + frontend main and EPUB reader + complete audio/ebook/map/cover; excludes marketing landing page, unused icons/chunks, cache savings and response headers. Counts app.js/style.css even if visitor already loaded landing page.",
-  "rawBytes": 2896678,
-  "estimatedGzipBytes": 1722738,
-  "fullStaticSiteBytes": 5187351,
+  "scope": "One copy of each asset for the demo page, frontend main, EPUB reader and complete audio, ebook, map and cover. Excludes the marketing landing page, unused icons and chunks and response headers. The wrapper and embedded page share the font URL and may each fetch it.",
+  "rawBytes": 2856587,
+  "estimatedGzipBytes": 1682014,
+  "fullStaticSiteBytes": 4949907,
   "files": [
     {
       "path": "demo.html",
-      "bytes": 1462,
-      "gzipBytes": 802
+      "bytes": 1488,
+      "gzipBytes": 830
     },
     {
       "path": "app.js",
@@ -20,8 +20,8 @@
     },
     {
       "path": "styles.css",
-      "bytes": 16194,
-      "gzipBytes": 4097
+      "bytes": 16921,
+      "gzipBytes": 4225
     },
     {
       "path": "assets/icon.png",
@@ -29,9 +29,9 @@
       "gzipBytes": 33423
     },
     {
-      "path": "assets/fraunces.ttf",
-      "bytes": 71580,
-      "gzipBytes": 71580
+      "path": "assets/fraunces.woff2",
+      "bytes": 30688,
+      "gzipBytes": 30688
     },
     {
       "path": "product-demo/index.html",
@@ -45,8 +45,8 @@
     },
     {
       "path": "product-demo/demo-font.css",
-      "bytes": 138,
-      "gzipBytes": 131
+      "bytes": 186,
+      "gzipBytes": 143
     },
     {
       "path": "product-demo/assets/index-DJqV0ZyM.js",
@@ -84,6 +84,6 @@
       "gzipBytes": 434
     }
   ],
-  "notes": "Decimal bytes. Gzip estimate for textual assets; MP3/EPUB/fonts/images left at their actual stored sizes. Full static site is the deployment artifact size, not bytes fetched per play. Marketing screenshots, cache savings, optional app controls and HTTP overhead affect actual monthly transfer.",
+  "notes": "Decimal bytes from dist. Gzip level 9 for text assets. MP3, EPUB, font and raster image sizes use stored bytes. The full site includes the fallback font and both versions of fingerprinted assets. Actual transfers depend on compression, controls used and caching.",
   "release": "0.4.13"
 }
