@@ -156,7 +156,7 @@ Owners who run [coturn](https://github.com/coturn/coturn) can use their own publ
 
 - A gift link works for at most 24 hours and can be claimed once.
 - A gift can be up to `max_book_download_gib` in size and never more than 25 GiB, but it must finish before the link expires, so very large audiobooks may not make it on a slow connection.
-- Waiting gifts share the server's `max_concurrent_book_downloads` slots. With the default of `1`, one gift can wait at a time, and offline downloads wait while it does. Raise the setting if that gets in the way.
+- Waiting gifts have their own slots, as many as `max_concurrent_book_downloads` allows. With the default of `1`, one gift can wait at a time. A waiting gift does not hold up offline downloads. Raise the setting to let more gifts wait at once.
 - Gift links open the app with an `operalibre://` link. Another app on the phone could register the same kind of link, so recipients should cancel if anything other than OperaLibre offers to open it.
 - Nothing removes copy protection, and protected files the server recognizes are left out. Only share books you have the right to share.
 
