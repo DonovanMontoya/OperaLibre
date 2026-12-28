@@ -74,6 +74,8 @@ pub(crate) struct LibraryState {
     pub(crate) companion_analyses: AnalysisCache,
     pub(crate) sync_probes: SyncProbeCache,
     pub(crate) sync_paths: HashMap<String, PathBuf>,
+    /// Advances when a scan publishes maps, even if the visible books are unchanged.
+    pub(crate) sync_scan_generation: u64,
     pub(crate) cover_art: HashMap<String, CachedCover>,
     pub(crate) embedded_cover_art: HashMap<String, CachedCover>,
     pub(crate) startup_scan_pending: bool,
