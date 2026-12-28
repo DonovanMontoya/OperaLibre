@@ -408,6 +408,23 @@ const approvedRequest = {
   status: "approved", requestedAt: "1700000000", decidedAt: "1700000001", decidedBy: "approver", jobId: "fixture-download"
 };
 
+test("one catalog response confirms a local title and times out only the missing title", async ({ page }) => {
+  await page.clock.install();
+  const missing = { ...approvedRequest, id: "second", asin: "missing", catalogId: "family:missing", jobId: "second-download" };
+  let requests = 0;
+  await page.route("**/api/libation/requests", route =>
+    route.fulfill({ json: requests++ === 0 ? [approvedRequest, missing] : [] })
+  );
+  await page.goto(`${site.url}test/audible-management.html?connected&reader&catalog&local-copy&hold-catalog`);
+  const catalog = page.getByRole("region", { name: "Cached Audible purchases" });
+  await expect(catalog).toHaveAttribute("data-pending", "family:fixture,family:missing");
+  await expect.poll(() => page.evaluate(() => typeof window.releaseAudibleCatalog)).toBe("function");
+  await page.clock.fastForward(60 * 60 * 1000);
+  await page.evaluate(() => window.releaseAudibleCatalog!());
+  await expect(catalog).toHaveAttribute("data-pending", "");
+  await expect(catalog).toHaveAttribute("data-failed", "family:missing");
+});
+
 test("an approved request refreshes on its timer without a catalog fetch restarting the poll", async ({ page }) => {
   await page.clock.install();
   let requests = 0;

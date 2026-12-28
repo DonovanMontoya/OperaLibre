@@ -3,6 +3,21 @@ import { useViteServer } from './viteServer';
 
 const site = useViteServer();
 
+test('the demo opens a book and its player details without loading chapter notes', async ({ page }) => {
+  const requests: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith('/ChapterNotesPanel.tsx') || path.endsWith('/chapter-notes')) requests.push(path);
+  });
+  await page.addInitScript(() => localStorage.setItem('operalibre.demoMode', 'true'));
+  await page.goto(site.url);
+  await page.locator('.book-row').first().click();
+  await page.locator('.player-pane').getByRole('button', { name: /^Play / }).first().click();
+  await page.getByRole('button', { name: 'View details', exact: true }).click();
+  await expect(page.locator('.details-sheet')).toBeVisible();
+  expect(requests).toEqual([]);
+});
+
 declare global {
   interface Window {
     notesCalls: number;
@@ -10,13 +25,13 @@ declare global {
   }
 }
 
-async function openNotes(page: Page, options: { hidden?: boolean; finish?: boolean; hold?: boolean; fail?: boolean }) {
+async function openNotes(page: Page, options: { hidden?: boolean; finish?: boolean; hold?: boolean; fail?: boolean; unchanged?: number }) {
   await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
   await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
   await page.route('**/api/experimental-features/chapter-notes', route =>
     route.fulfill({ json: { enabled: true, canGenerate: true, transcriptionAvailable: false } }));
   // Count synchronously, before requests can race the clock across the browser boundary.
-  await page.addInitScript(({ hidden, finish, hold, fail }) => {
+  await page.addInitScript(({ hidden, finish, hold, fail, unchanged }) => {
     if (hidden) Object.defineProperty(document, 'hidden', { configurable: true, value: true });
     const fetch = window.fetch;
     window.notesCalls = 0;
@@ -31,12 +46,15 @@ async function openNotes(page: Page, options: { hidden?: boolean; finish?: boole
         });
       }
       if (call === 2 && fail) return Response.json({ message: 'Try again' }, { status: 503 });
+      if (unchanged && call <= 1 + unchanged && new Headers(init?.headers).get('If-None-Match') === '"running"') {
+        return new Response(null, { status: 304, headers: { ETag: '"running"' } });
+      }
       const finished = finish && call > 1;
       const chapter = { index: 0, title: 'Fixture Book 0000', startSeconds: 0, summary: 'Finished note' };
       return Response.json({
         bookId: match[1], updatedAt: null, chapters: finished ? [chapter] : [],
         generation: finished ? null : { state: 'running', step: `Step ${call}`, completed: 0, total: 10 }
-      });
+      }, unchanged ? { headers: { ETag: finished ? '"done"' : '"running"' } } : undefined);
     };
   }, options);
   await page.goto(`${site.url}test/chapter-notes.html`);
@@ -77,6 +95,19 @@ test('a suspended tab catches up once without waiting for its old timer', async 
   await page.clock.fastForward(1);
   await expect(page.getByText('Step 3')).toBeVisible();
   expect(await calls()).toBe(3);
+});
+
+test('unchanged notes keep polling until generation finishes', async ({ page }) => {
+  const calls = await openNotes(page, { unchanged: 2, finish: true });
+  for (const expected of [2, 3]) {
+    await page.clock.fastForward(3_000);
+    expect(await calls()).toBe(expected);
+    await expect(page.getByText('Step 1')).toBeVisible();
+  }
+  await page.clock.fastForward(3_000);
+  await expect(page.getByText('Complete')).toBeVisible();
+  await page.clock.fastForward(60_000);
+  expect(await calls()).toBe(4);
 });
 
 for (const hidden of [true, false]) {

@@ -21,7 +21,7 @@ pub(crate) struct FinishFeedEntry {
     unseen: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct FinishFeedResponse {
     entries: Vec<FinishFeedEntry>,
@@ -49,11 +49,7 @@ pub(crate) async fn finish_feed(
     Extension(auth): Extension<AuthUser>,
 ) -> Result<Json<FinishFeedResponse>, ApiError> {
     if !auth.share_progress || !auth.notify_finishes {
-        return Ok(Json(FinishFeedResponse {
-            entries: Vec::new(),
-            unseen_count: 0,
-            latest_id: None,
-        }));
+        return Ok(Json(FinishFeedResponse::default()));
     }
     let announcers: HashMap<String, String> = state
         .users
@@ -64,6 +60,9 @@ pub(crate) async fn finish_feed(
         .filter(|user| user.share_progress && user.announce_finishes && user.id != auth.id)
         .map(|user| (user.id.clone(), user.username.clone()))
         .collect();
+    if announcers.is_empty() {
+        return Ok(Json(FinishFeedResponse::default()));
+    }
     let history = state.reading_history.read().await;
     let seen_index = history
         .finish_seen
@@ -107,7 +106,7 @@ pub(crate) async fn mark_finish_feed_seen(
 ) -> Result<Json<FinishFeedResponse>, ApiError> {
     state
         .reading_history
-        .mutate(|history| {
+        .mutate_if_changed(|history| {
             let incoming = history
                 .completions
                 .iter()
@@ -116,14 +115,13 @@ pub(crate) async fn mark_finish_feed_seen(
                 .finish_seen
                 .get(&auth.id)
                 .and_then(|id| history.completions.iter().position(|event| &event.id == id));
-            if matches!((incoming, current), (Some(next), Some(previous)) if next > previous)
-                || matches!((incoming, current), (Some(_), None))
-            {
+            let advances = incoming.is_some_and(|next| current.is_none_or(|seen| next > seen));
+            if advances {
                 history
                     .finish_seen
-                    .insert(auth.id.clone(), payload.event_id.clone());
+                    .insert(auth.id.clone(), payload.event_id);
             }
-            Ok(())
+            Ok(((), advances))
         })
         .await?;
     finish_feed(State(state), Extension(auth)).await
