@@ -76,7 +76,8 @@ public class OfflineDownloadWorker extends Worker {
             if ("libro".equals(job.optString("provider"))) retainedLibroBytes(files, -1);
             job.put("state", "running");
             job.remove("error");
-            if (!BackgroundDownloadStore.saveIfPresent(getApplicationContext(), jobId, job)) {
+            BackgroundDownloadStore.Progress progress = new BackgroundDownloadStore.Progress();
+            if (!progress.saveIfPresent(getApplicationContext(), jobId, job)) {
                 throw new DownloadCancelledException();
             }
             createNotificationChannel();
@@ -120,11 +121,11 @@ public class OfflineDownloadWorker extends Worker {
                         if (action == DownloadAttemptPolicy.FileAction.PREPARE_AND_DOWNLOAD) {
                             job.put("preparedFileIndex", index);
                             // We still hold the store lock from the attempt check above.
-                            BackgroundDownloadStore.save(getApplicationContext(), jobId, job);
+                            progress.save(getApplicationContext(), jobId, job);
                         }
                     }
                     if (action != DownloadAttemptPolicy.FileAction.REUSE) {
-                        download(jobId, job, index, partial, completedRequired, requiredTotal);
+                        download(jobId, job, progress, index, partial, completedRequired, requiredTotal);
                         synchronized (BackgroundDownloadStore.class) {
                             if (!BackgroundDownloadStore.isCurrent(getApplicationContext(), jobId, job)) {
                                 throw new DownloadCancelledException();
@@ -150,7 +151,7 @@ public class OfflineDownloadWorker extends Worker {
                 job.put("completedFiles", completedFiles)
                     .put("completedRequired", completedRequired)
                     .put("fraction", fraction);
-                if (!BackgroundDownloadStore.saveIfPresent(getApplicationContext(), jobId, job)) {
+                if (!progress.saveIfPresent(getApplicationContext(), jobId, job)) {
                     throw new DownloadCancelledException();
                 }
                 updateNotification(job.optString("title", "Audiobook"), fraction);
@@ -238,6 +239,7 @@ public class OfflineDownloadWorker extends Worker {
     private void download(
         String jobId,
         JSONObject job,
+        BackgroundDownloadStore.Progress progress,
         int fileIndex,
         File destination,
         int completedRequired,
@@ -315,7 +317,7 @@ public class OfflineDownloadWorker extends Worker {
                         double current = expected > 0 ? Math.min(1.0, (double) received / expected) : 0.0;
                         double fraction = Math.min(0.999, (completedRequired + current) / requiredTotal);
                         job.put("fraction", fraction);
-                        if (!BackgroundDownloadStore.saveIfPresent(getApplicationContext(), jobId, job)) {
+                        if (!progress.saveIfPresent(getApplicationContext(), jobId, job)) {
                             throw new DownloadCancelledException();
                         }
                         updateNotification(job.optString("title", "Audiobook"), fraction);

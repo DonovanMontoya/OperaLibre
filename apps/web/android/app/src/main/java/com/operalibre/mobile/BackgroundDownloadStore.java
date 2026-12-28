@@ -6,6 +6,7 @@ import android.content.SharedPreferences;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -21,6 +22,51 @@ final class BackgroundDownloadStore {
         PendingJob(String jobId, JSONObject job) {
             this.jobId = jobId;
             this.job = job;
+        }
+    }
+
+    // One per runJob. A weak reference avoids retaining a replaced job's file list.
+    static final class Progress {
+        private WeakReference<String> encoded;
+        private String attemptId;
+
+        boolean saveIfPresent(Context context, String jobId, JSONObject job) {
+            synchronized (BackgroundDownloadStore.class) {
+                String current = preferences(context).getString(PREFIX + jobId, null);
+                if (current == null) return false;
+                String stored;
+                if (encoded != null && current.equals(encoded.get())
+                    && job.opt("attemptId") instanceof String id && !id.isEmpty()) {
+                    stored = attemptId;
+                } else {
+                    try {
+                        stored = new JSONObject(current).optString("attemptId", "");
+                    } catch (JSONException malformed) {
+                        return false;
+                    }
+                }
+                if (!DownloadAttemptPolicy.sameAttempt(stored, job.optString("attemptId", ""))) return false;
+                save(context, jobId, job);
+                return true;
+            }
+        }
+
+        void save(Context context, String jobId, JSONObject job) {
+            synchronized (BackgroundDownloadStore.class) {
+                encoded = null;
+                attemptId = null;
+                SharedPreferences.Editor editor = preferences(context).edit();
+                // Capture the ID before apply can run listeners. Only trust the parser's
+                // own serialization of a string ID, never an optString coercion.
+                Object attempt = job.opt("attemptId");
+                String value = job.toString();
+                editor.putString(PREFIX + jobId, value).apply();
+                if (value != null && job.getClass() == JSONObject.class
+                    && attempt instanceof String id && !id.isEmpty()) {
+                    encoded = new WeakReference<>(value);
+                    attemptId = id;
+                }
+            }
         }
     }
 
