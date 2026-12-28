@@ -155,8 +155,9 @@ jobs:
           # Servers look for a folder of the archive's own name in it.
           name="operalibre-readalong-sync-$version-${{ matrix.platform }}"
           python addons/readalong-sync-blood/tools/package_addon.py --program "$program" "${quick[@]}" --ffmpeg "$RUNNER_TEMP/tools" --license LICENSE.md --version "$version" --platform ${{ matrix.platform }} --output "$RUNNER_TEMP/staging/$name" --models "$RUNNER_TEMP/models" --archive "$RUNNER_TEMP/dist/$name.zip"
-          # From here on what came out of the archive is tested.
-          unzip -q "$RUNNER_TEMP/dist/$name.zip" -d "$RUNNER_TEMP/unpacked"
+          # From here on what came out of the archive is tested, unpacked as servers do it: only these two are made programs.
+          python -m zipfile -e "$RUNNER_TEMP/dist/$name.zip" "$RUNNER_TEMP/unpacked"
+          chmod +x "$RUNNER_TEMP/unpacked/$name/recognizer${{ matrix.ending }}" "$RUNNER_TEMP/unpacked/$name/ffmpeg${{ matrix.ending }}"
           mv "$RUNNER_TEMP/unpacked/$name" "$RUNNER_TEMP/Zoë's add-on"
           cat "$RUNNER_TEMP/Zoë's add-on/ADDON.json"
           # As it is installed: the first program finds the quick one, the model and the ffmpeg beside itself.
