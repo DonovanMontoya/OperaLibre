@@ -388,7 +388,9 @@ pub(crate) async fn profile_wrapped(
 
     let available_years = history_years(&days, &sessions, &completions);
     let year = pick_year(requested, current_year, &available_years);
-    let signals = if could_rank_books(books.len(), &sessions, year) {
+    let could_rank =
+        could_rank_books(books.len(), &sessions, year) && could_meet_pull_duration(&sessions);
+    let signals = if could_rank {
         let check_sequels = could_score_sequel(&books, &completions, year);
         wrapped_signals(&state, &auth, check_sequels).await?
     } else {
@@ -433,6 +435,27 @@ fn could_score_sequel(
         && books
             .values()
             .any(|book| book.series.is_some() && book.series_position.is_some())
+}
+
+/// One sitting can supply at most one work's minimum. Count all years
+/// because a read can start earlier. Round up to keep an upper bound
+/// even when pull_books adds fractional seconds in a different order.
+fn could_meet_pull_duration(sessions: &[ReadingSession]) -> bool {
+    // Keep the extra scan bounded even when most sittings are very short.
+    const MAX_DURATION_SCAN: usize = 128;
+    if sessions.len() > MAX_DURATION_SCAN {
+        return true;
+    }
+    let mut needed = MIN_PULL_BOOKS as f64 * MIN_PULL_SECONDS;
+    for row in sessions {
+        if row.listened_seconds > 0.0 {
+            needed -= row.listened_seconds.ceil().min(MIN_PULL_SECONDS);
+            if needed <= 0.0 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Ratings and clip counts for scoring pull, plus requests and series
@@ -2033,6 +2056,30 @@ mod tests {
         assert!(!could_score_sequel(&books, &[], 2025));
         assert!(!could_score_sequel(&books, &completions, 2026));
         assert!(could_score_sequel(&books, &completions, 2025));
+    }
+
+    #[test]
+    fn pull_duration_caps_each_sitting_and_counts_earlier_years() {
+        let mut sessions = [
+            session("1", "a", MARCH_2_MS, 240.0, None),
+            session("2", "b", MARCH_2_MS, 60.0, None),
+            session("3", "c", MARCH_2_MS, 59.0, None),
+            session("4", "c", MARCH_2_MS - 365 * 24 * HOUR_MS, 1.0, None),
+        ];
+        assert!(could_meet_pull_duration(&sessions));
+        sessions[3].listened_seconds = 59.0;
+        assert!(!could_meet_pull_duration(&sessions));
+        sessions[3].listened_seconds = 59.5;
+        assert!(could_meet_pull_duration(&sessions));
+    }
+
+    #[test]
+    fn pull_duration_leaves_long_histories_to_the_ranker() {
+        let sessions: Vec<_> = (0..129)
+            .map(|i| session(&i.to_string(), "a", MARCH_2_MS, 1.0, None))
+            .collect();
+        assert!(!could_meet_pull_duration(&sessions[..128]));
+        assert!(could_meet_pull_duration(&sessions));
     }
 
     #[test]
