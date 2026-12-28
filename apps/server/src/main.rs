@@ -76,6 +76,7 @@ mod allocator;
 mod app;
 mod auth;
 mod backup;
+mod book_zip;
 mod catalogue;
 mod chapter_notes;
 mod clips;
@@ -110,6 +111,7 @@ mod readalong_export;
 mod reading;
 mod reading_log;
 mod revisions;
+mod runtime;
 mod scan_input;
 mod share;
 mod share_alignment;
@@ -185,13 +187,11 @@ use works::*;
 use wrapped::*;
 
 fn main() -> anyhow::Result<()> {
-    // Before the runtime exists: `#[tokio::main]` starts its worker threads
-    // ahead of the first line of the function it wraps.
+    // Before the runtime exists, because building it starts its threads.
     allocator::return_large_frees();
-    run_server()
+    runtime::build()?.block_on(run_server())
 }
 
-#[tokio::main]
 async fn run_server() -> anyhow::Result<()> {
     init_tracing();
 

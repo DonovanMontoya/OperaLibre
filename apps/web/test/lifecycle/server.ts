@@ -1,6 +1,5 @@
 import { test as base, expect } from '@playwright/test';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { once } from 'node:events';
 import { createWriteStream } from 'node:fs';
 import { mkdtemp, mkdir, truncate, writeFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -24,14 +23,24 @@ async function writeSilentTrack(path: string, seconds = 180) {
   await truncate(path, data.length + bytes);
 }
 
-async function unusedPort() {
-  const probe = createServer();
-  probe.listen(0, '127.0.0.1');
-  await once(probe, 'listening');
-  const address = probe.address();
-  if (!address || typeof address === 'string') throw new Error('No fixture port');
-  await new Promise<void>((resolve, reject) => probe.close(error => error ? reject(error) : resolve()));
-  return address.port;
+// A free port the system offers one worker can be offered to another before the
+// first one's server listens on it. Each worker keeps to its own range instead,
+// below the ports systems hand out by themselves.
+const portsPerWorker = 500;
+let portOffset = process.pid % portsPerWorker;
+
+async function unusedPort(worker: number) {
+  for (let tries = 0; tries < portsPerWorker; tries += 1) {
+    const port = 20_000 + worker * portsPerWorker + portOffset;
+    portOffset = (portOffset + 1) % portsPerWorker;
+    const probe = createServer();
+    const free = await new Promise<boolean>(resolve => {
+      probe.once('error', () => resolve(false));
+      probe.listen(port, '127.0.0.1', () => probe.close(() => resolve(true)));
+    });
+    if (free) return port;
+  }
+  throw new Error('No fixture port');
 }
 
 export class AppServer {
@@ -98,7 +107,7 @@ export const test = base.extend<{ server: AppServer }>({
   server: async ({}, use, testInfo) => {
     const directory = await mkdtemp(join(tmpdir(), 'operalibre-lifecycle-'));
     const log = createWriteStream(testInfo.outputPath('server.log'));
-    const port = await unusedPort();
+    const port = await unusedPort(testInfo.parallelIndex);
     const server = new AppServer(directory, `http://127.0.0.1:${port}`, log);
     try {
       for (const title of ['First Book', 'Second Book']) {
