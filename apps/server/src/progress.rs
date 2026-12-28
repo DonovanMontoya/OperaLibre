@@ -1307,9 +1307,11 @@ impl FinishedWorks {
             if !user_ids.contains(&completion.user_id) {
                 continue;
             }
-            if saved_progress
-                .get(&progress_key(&completion.user_id, &completion.book_id))
-                .is_some_and(|saved| saved.finished_override == Some(false))
+            // A single-book query can return no positions even with a long history.
+            if !saved_progress.is_empty()
+                && saved_progress
+                    .get(&progress_key(&completion.user_id, &completion.book_id))
+                    .is_some_and(|saved| saved.finished_override == Some(false))
             {
                 continue;
             }
