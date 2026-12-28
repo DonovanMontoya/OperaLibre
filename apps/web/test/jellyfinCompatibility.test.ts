@@ -37,6 +37,28 @@ test("a non-admin M4B keeps a usable filename and track-specific download URL", 
   } finally { globalThis.fetch = originalFetch; }
 });
 
+test("library covers use image tags without requesting aspect ratios", async () => {
+  try {
+    globalThis.fetch = async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/Users/Me") return Response.json({ Id: "reader" });
+      assert.equal(url.searchParams.get("enableImages"), "true");
+      assert.equal(url.searchParams.get("fields")?.split(",").includes("PrimaryImageAspectRatio"), false);
+      return Response.json({ Items: [
+        { Id: "track", ImageTags: { Primary: "cover" } },
+        { Id: "part", AlbumId: "album", AlbumPrimaryImageTag: "album-cover" },
+        { Id: "plain" }
+      ] });
+    };
+    const books = await getJellyfinBooks(base, "token");
+    assert.deepEqual(books.map(book => book.coverArtUrl), [
+      "/Items/track/Images/Primary?fillHeight=600&quality=90",
+      "/Items/album/Images/Primary?fillHeight=600&quality=90",
+      null
+    ]);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test("stopping at zero still sends an explicit position, and progress forwards cancellation", async () => {
   try {
     const controller = new AbortController();
