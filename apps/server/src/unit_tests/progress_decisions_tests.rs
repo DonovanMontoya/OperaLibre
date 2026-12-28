@@ -806,7 +806,7 @@ async fn progress_summaries_omit_the_recording_but_keep_position_and_completion(
     store.set("reader", "book", saved.clone()).await.unwrap();
 
     let own = store.summaries_for_user("reader").await.unwrap();
-    let readers = HashSet::from(["reader".to_owned(), "other".to_owned()]);
+    let readers = HashSet::from(["reader".to_owned(), "other".to_owned(), "idle".to_owned()]);
     store
         .set("other", "book", stored_at(90.0, 0))
         .await
@@ -815,8 +815,12 @@ async fn progress_summaries_omit_the_recording_but_keep_position_and_completion(
         .set("other", "elsewhere", saved.clone())
         .await
         .unwrap();
-    let shared = store.summaries_for_users(&readers, None).await.unwrap();
-    let single = store
+    let (shared, lookups) = store.summaries_for_users(&readers, None).await.unwrap();
+    assert_eq!(lookups.len(), 3);
+    for lookup in lookups {
+        assert_eq!(lookup.has_rows, lookup.user_id.as_ref() != "idle");
+    }
+    let (single, _) = store
         .summaries_for_users(&readers, Some("book"))
         .await
         .unwrap();
