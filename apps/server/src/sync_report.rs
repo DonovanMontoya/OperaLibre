@@ -1141,10 +1141,10 @@ async fn backfill_reports(state: &AppState) {
     }
 }
 
-/// The grade on disk for a map, and the catalogue it was checked against.
+/// The grade on disk for a map, and the scan it was checked against.
 pub(crate) struct SavedGrade {
     quality: Option<SyncQuality>,
-    catalogue: u64,
+    scan_generation: u64,
 }
 
 /// Holds the jobs lock through publication, so a sync cannot start after the
@@ -1165,7 +1165,7 @@ pub(crate) async fn publish_backfill(
         return Ok(());
     }
     // A scan can publish a different map at the same path while the report is
-    // written, so a changed catalogue means checking the map again.
+    // written, so a new scan means checking the map again.
     while let Some(saved) = save_backfill(state, book_id, map_path, report).await? {
         if show_saved_grade(state, book_id, &saved).await {
             break;
@@ -1182,12 +1182,12 @@ pub(crate) async fn save_backfill(
     map_path: &FsPath,
     report: &SyncReport,
 ) -> Result<Option<SavedGrade>, ApiError> {
-    let catalogue = {
+    let scan_generation = {
         let library = state.library.read().await;
         if library.sync_paths.get(book_id).map(PathBuf::as_path) != Some(map_path) {
             return Ok(None);
         }
-        library.books.stamp()
+        library.sync_scan_generation
     };
     let path = map_path.to_path_buf();
     let sync_dir = state.sync_dir.clone();
@@ -1209,14 +1209,17 @@ pub(crate) async fn save_backfill(
             report.quality()
         }
     };
-    Ok(Some(SavedGrade { quality, catalogue }))
+    Ok(Some(SavedGrade {
+        quality,
+        scan_generation,
+    }))
 }
 
 /// Shows the grade in the listing now rather than after the next scan.
-/// `false` when the catalogue changed since the map was checked.
+/// `false` when the library was scanned again since the map was checked.
 pub(crate) async fn show_saved_grade(state: &AppState, book_id: &str, saved: &SavedGrade) -> bool {
     let mut library = state.library.write().await;
-    if library.books.stamp() != saved.catalogue {
+    if library.sync_scan_generation != saved.scan_generation {
         return false;
     }
     if let Some(file) = library

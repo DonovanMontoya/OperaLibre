@@ -839,32 +839,52 @@ fn prune_finished_jobs_keeps_active_and_newest() {
 
 #[test]
 fn job_list_summaries_bound_output_without_breaking_unicode() {
-    let output = "résumé ".repeat(2_000);
+    // Both cutoffs fall inside a multibyte character. Use different tails
+    // and populate the optional metadata to catch dropped or swapped fields.
+    let tail = |suffix: &str| {
+        let padding = "x".repeat(super::JOB_LIST_OUTPUT_BYTES - 1 - suffix.len());
+        format!("{padding}{suffix}")
+    };
+    let output_tail = tail("résumé ");
+    let error_tail = tail("échec");
+    let chapter = super::JobChapter {
+        index: 2,
+        label: "Résumé".into(),
+        cause: None,
+    };
+    let cause = Some(super::sync_report::Cause::LanguageMismatch);
     let job = super::JobStatus {
-        resume_pending: false,
-        queue_position: None,
-        pause_requested: false,
+        resume_pending: true,
+        queue_position: Some(3),
+        pause_requested: true,
         id: "job-output".to_string(),
         kind: "test".to_string(),
-        target_id: None,
-        status: "completed".to_string(),
+        target_id: Some("book".into()),
+        status: "failed".to_string(),
         started_at: "1".to_string(),
-        running_at: Some("1".to_string()),
-        finished_at: Some("2".to_string()),
-        exit_code: Some(0),
-        output: output.clone(),
-        error: Some(output),
-        progress: None,
-        chapters: Vec::new(),
-        failed_chapters: Vec::new(),
-        cause: None,
-        heard_language: None,
+        running_at: Some("2".to_string()),
+        finished_at: Some("3".to_string()),
+        exit_code: Some(1),
+        output: format!("previous output 🎧{output_tail}"),
+        error: Some(format!("previous error é{error_tail}")),
+        progress: Some(super::JobProgress::new("Aligning").steps(1, 3)),
+        chapters: vec![chapter.clone()],
+        failed_chapters: vec![super::JobChapter { cause, ..chapter }],
+        cause,
+        heard_language: Some("fr".into()),
     };
 
     let summary = super::job_for_list(&job);
-    assert!(summary.output.len() <= super::JOB_LIST_OUTPUT_BYTES);
-    assert!(summary.error.unwrap().len() <= super::JOB_LIST_OUTPUT_BYTES);
-    assert!(summary.output.ends_with("résumé "));
+    let expected = super::JobStatus {
+        output: output_tail,
+        error: Some(error_tail),
+        ..job
+    };
+    assert_eq!(summary.resume_pending, expected.resume_pending);
+    assert_eq!(
+        serde_json::to_value(summary).unwrap(),
+        serde_json::to_value(expected).unwrap()
+    );
 }
 
 #[test]
