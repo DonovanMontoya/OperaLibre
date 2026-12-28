@@ -41,6 +41,10 @@ class PushSelectionTests(unittest.TestCase):
         head = self.commit('apps/web/src/giftSelectionModel.ts')
         self.assertIn('server', self.selected(self.base, head))
 
+    def test_any_server_change_runs_bookplayer_on_main(self):
+        head = self.commit('apps/server/src/share.rs')
+        self.assertIn('bookplayer', self.selected(self.base, head))
+
     def test_docs_and_unknown_files(self):
         docs = self.commit('docs/example.md')
         self.assertEqual(self.selected(self.base, docs), set())

@@ -2,7 +2,7 @@ from pathlib import Path
 import re
 import unittest
 from unittest.mock import patch
-from select_checks import CHECKS, FORMAL_INPUTS, VERSION_FILES, only_package_version, select, select_revision
+from select_checks import BOOKPLAYER_INPUTS, CHECKS, FORMAL_INPUTS, STANDALONE_WORKFLOWS, VERSION_FILES, only_package_version, select, select_revision
 
 
 class SelectionTests(unittest.TestCase):
@@ -16,6 +16,61 @@ class SelectionTests(unittest.TestCase):
 
     def test_server_contract_and_playback(self):
         self.assertTrue({'server', 'server_windows', 'bookplayer', 'playback', 'web'} <= select(['apps/server/src/http.rs']))
+
+    def test_pull_requests_run_bookplayer_only_for_code_it_reaches(self):
+        for path in BOOKPLAYER_INPUTS:
+            with self.subTest(path=path):
+                self.assertIn('bookplayer', select([path], pull_request=True))
+        others = ['apps/server/src/share.rs', 'apps/server/src/library/scan.rs', 'apps/server/Cargo.lock',
+                  'apps/server/crates/audio/src/lib.rs', 'apps/server/src/http_tests/clips.rs']
+        for path in others:
+            with self.subTest(path=path):
+                self.assertEqual(select([path], pull_request=True), {'server', 'server_windows', 'playback', 'web'})
+                self.assertIn('bookplayer', select([path]))
+        self.assertIn('bookplayer', select([*others, 'apps/server/src/abs.rs'], pull_request=True))
+        for path in ['script/test-bookplayer-compat.swift', 'script/test-bookplayer-compat.py',
+                     '.github/workflows/ci.yml', 'new-area/file']:
+            with self.subTest(path=path):
+                self.assertEqual(select([path], pull_request=True), CHECKS)
+
+    def test_bookplayer_inputs_cover_its_routes(self):
+        root = Path(__file__).resolve().parents[2]
+        for path in BOOKPLAYER_INPUTS:
+            self.assertTrue((root / path).is_file(), path)
+        sources = {path.relative_to(root).as_posix(): path.read_text(encoding='utf-8')
+                   for path in (root / 'apps/server/src').rglob('*.rs')}
+        self.assertIn('fn bookplayer_live_contract()', ''.join(sources[path] for path in BOOKPLAYER_INPUTS))
+        routes = re.findall(r'\.route\(\s*"(/abs/[^"]*|/api/opds[^"]*)",\s*\w+\((\w+)\)',
+                            sources['apps/server/src/app.rs'])
+        self.assertGreater(len(routes), 15)
+        for route, handler in routes:
+            if route.endswith('/cover'):
+                continue  # The contract test does not fetch artwork.
+            files = {path for path, source in sources.items()
+                     if re.search(rf'^pub(?:\(\w+\))? async fn {handler}\b', source, re.MULTILINE)}
+            with self.subTest(route=route, handler=handler):
+                self.assertTrue(files)
+                self.assertLessEqual(files, BOOKPLAYER_INPUTS)
+
+    def test_standalone_workflows_do_not_run_everything(self):
+        workflows = Path(__file__).resolve().parents[2] / '.github/workflows'
+        for path in STANDALONE_WORKFLOWS:
+            with self.subTest(path=path):
+                # Never empty: that would skip the audits this may be changing.
+                self.assertEqual(select([path]), {'web'})
+                source = (workflows / path.rsplit('/', 1)[-1]).read_text(encoding='utf-8')
+                self.assertNotIn('workflow_call', source)
+        self.assertEqual(select(['.github/workflows/security.yml', 'new-area/file']), CHECKS)
+        self.assertEqual(select(['.github/workflows/docs.yml', 'apps/web/ios/App/App/CarLibrary.swift']),
+                         {'apple', 'carplay', 'web'})
+
+    def test_core_workflows_and_scripts_run_everything(self):
+        names = ['ci', 'select-checks', 'codeql', 'follow-along', 'build-release', 'release', 'docker-image',
+                 'upgrade-tests', 'some-new-workflow']
+        for path in [*(f'.github/workflows/{name}.yml' for name in names), 'script/ci/select_checks.py',
+                     'script/ci/reuse_mac_checks.py', 'script/ci/retry_lost_runners.py', '.github/dependabot.yml']:
+            with self.subTest(path=path):
+                self.assertEqual(select([path], pull_request=True), CHECKS)
 
     def test_follow_along_setup_node_runs_only_when_installing(self):
         root = Path(__file__).resolve().parents[2]
@@ -138,6 +193,13 @@ class PackageVersionTests(unittest.TestCase):
                       'addons/readalong-sync/recognize.mjs', 'new-area/file']:
             with self.subTest(other=other):
                 self.assertFalse(rust_only(src, other))
+
+    def test_pull_request_scope_reaches_the_diff(self):
+        for pull_request in (True, False):
+            with self.subTest(pull_request=pull_request), \
+                    patch('subprocess.check_output', side_effect=[b'ancestor', b'apps/server/src/share.rs\0']):
+                selected, _ = select_revision('base', 'head', pull_request=pull_request)
+                self.assertEqual('bookplayer' in selected, not pull_request)
 
     def test_own_stable_version_only(self):
         for path, name in VERSION_FILES.items():
