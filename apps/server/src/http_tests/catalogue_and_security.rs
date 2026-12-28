@@ -1303,7 +1303,7 @@ fn download_request(uri: &str, token: &str) -> Request<Body> {
 
 /// Start a download at `uri`, take its first chunk and nothing more. The
 /// download must then end on its own: the slot it holds is the only one by
-/// default, and its archive is as large as the book.
+/// default, and an archive built on disk is as large as the book.
 pub(super) async fn a_stalled_download_lets_go(server: &TestServer, uri: &str, token: &str) {
     use axum::body::HttpBody;
     let slots = server.state.download_task_slots.clone();
@@ -1416,6 +1416,174 @@ async fn a_slow_book_download_that_keeps_reading_is_not_cut_off() {
         server.state.download_task_slots.available_permits(),
         DEFAULT_MAX_CONCURRENT_BOOK_DOWNLOADS
     );
+}
+
+async fn start_download(server: &TestServer, book: &str, token: &str) -> Body {
+    let uri = format!("/api/books/{book}/download");
+    let request = download_request(&uri, token);
+    let response = server.router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    response.into_body()
+}
+
+/// A download needs no room for a second copy of the book, so one works on a
+/// server whose disk is full.
+#[tokio::test]
+async fn a_book_download_writes_nothing_and_needs_no_free_space() {
+    use axum::body::HttpBody;
+    let server = TestServer::start_with_download_reserve(0, u64::MAX / 2).await;
+    let token = server.setup_owner().await;
+    let book = large_book(&server, &token).await;
+    let mut body = start_download(&server, &book, &token).await;
+    std::future::poll_fn(|context| std::pin::Pin::new(&mut body).poll_frame(context))
+        .await
+        .expect("the download has begun")
+        .unwrap();
+    let staged = std::fs::read_dir(&server.state.download_temp_dir)
+        .unwrap()
+        .count();
+    assert_eq!(staged, 0, "the download was copied to disk first");
+    axum::body::to_bytes(body, usize::MAX).await.unwrap();
+}
+
+/// The checksum goes out ahead of the audio, so a track that changes in
+/// between must break the download off rather than complete a bad archive.
+#[tokio::test]
+async fn a_track_that_changes_during_a_download_ends_it_with_an_error() {
+    use axum::body::HttpBody;
+    use std::io::{Seek, Write};
+
+    /// Change one byte near the end, keeping the size and the modified time.
+    fn alter(path: &std::path::Path) {
+        let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        let metadata = file.metadata().unwrap();
+        file.seek(std::io::SeekFrom::Start(metadata.len() - 1))
+            .unwrap();
+        file.write_all(&[0x55]).unwrap();
+        file.set_modified(metadata.modified().unwrap()).unwrap();
+    }
+    fn resize(path: &std::path::Path, by: i64) {
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        let length = file.metadata().unwrap().len();
+        file.set_len(length.checked_add_signed(by).unwrap())
+            .unwrap();
+    }
+    fn replace(path: &std::path::Path) {
+        let next = path.with_extension("new");
+        let modified = std::fs::metadata(path).unwrap().modified().unwrap();
+        std::fs::copy(path, &next).unwrap();
+        alter(&next);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&next)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        replace_file_blocking(&next, path).unwrap();
+    }
+    type Change = fn(&std::path::Path);
+    let changes: [(&str, Change); 6] = [
+        ("01.wav", alter),
+        ("01.wav", |path| resize(path, 1)),
+        ("01.wav", |path| resize(path, -1)),
+        ("02.wav", |path| resize(path, 1)),
+        ("02.wav", |path| std::fs::remove_file(path).unwrap()),
+        ("02.wav", replace),
+    ];
+    for (index, (track, change)) in changes.into_iter().enumerate() {
+        let server = TestServer::start(0).await;
+        let token = server.setup_owner().await;
+        let book = large_book(&server, &token).await;
+        let mut body = start_download(&server, &book, &token).await;
+        std::future::poll_fn(|context| std::pin::Pin::new(&mut body).poll_frame(context))
+            .await
+            .expect("the download has begun")
+            .unwrap();
+        change(&server.library_root.join("Long book").join(track));
+        assert!(
+            axum::body::to_bytes(body, usize::MAX).await.is_err(),
+            "change {index} to {track} went unnoticed"
+        );
+        // The slot is free again for the next download.
+        drop(server.state.download_task_slots.acquire().await.unwrap());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_book_download_releases_its_slot_before_the_last_bytes_arrive() {
+    use axum::body::HttpBody;
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let (book, _) = server.first_book_and_track(&token).await;
+    let uri = format!("/api/books/{book}/download");
+    let slots = &server.state.download_task_slots;
+    let free = slots.available_permits();
+    let response = server
+        .router
+        .clone()
+        .oneshot(download_request(&uri, &token))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let size: usize = response.headers()[header::CONTENT_LENGTH]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut body = response.into_body();
+    let mut read = 0;
+    while read < size {
+        let frame =
+            std::future::poll_fn(|context| std::pin::Pin::new(&mut body).poll_frame(context))
+                .await
+                .expect("the download ended short")
+                .unwrap();
+        read += frame.into_data().unwrap().len();
+    }
+    assert_eq!(read, size);
+    assert_eq!(slots.available_permits(), free);
+}
+
+#[tokio::test]
+async fn a_head_request_for_a_book_download_gives_its_size_and_keeps_no_slot() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let (book, _) = server.first_book_and_track(&token).await;
+    let uri = format!("/api/books/{book}/download");
+    let mut request = download_request(&uri, &token);
+    *request.method_mut() = axum::http::Method::HEAD;
+    let head = server.send(request).await;
+    assert_eq!(head.status, StatusCode::OK);
+    assert!(head.body.is_empty());
+    assert_eq!(
+        server.state.download_task_slots.available_permits(),
+        DEFAULT_MAX_CONCURRENT_BOOK_DOWNLOADS
+    );
+    let whole = server.get(&uri, &token).await;
+    for name in [
+        header::CONTENT_LENGTH,
+        header::CONTENT_TYPE,
+        header::CONTENT_DISPOSITION,
+    ] {
+        assert_eq!(head.header(name.clone()), whole.header(name));
+    }
+    assert_eq!(
+        whole.header(header::CONTENT_LENGTH),
+        whole.body.len().to_string()
+    );
+}
+
+#[tokio::test]
+async fn a_book_over_the_download_limit_is_refused() {
+    let mut server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let (book, _) = server.first_book_and_track(&token).await;
+    server.state.max_book_download_bytes = Some(1);
+    server.router = build_router(server.state.clone(), None, &[]).unwrap();
+    let response = server
+        .get(&format!("/api/books/{book}/download"), &token)
+        .await;
+    assert_eq!(response.status, StatusCode::PAYLOAD_TOO_LARGE);
 }
 
 #[tokio::test]

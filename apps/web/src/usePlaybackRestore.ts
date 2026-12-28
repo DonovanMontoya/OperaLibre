@@ -184,7 +184,12 @@ export function usePlaybackRestore({
       const mappedDevice = playbackBook.source === "device" ? device : device && mappedServerTrack
         ? { ...device, bookId: playbackBook.id, trackId: mappedServerTrack.id }
         : null;
-      const localCopies = [mappedDevice, checkpoint, cached];
+      // A CarPlay rewind may only be in memory. Replay it on its recorded
+      // revision, including an explicitly unplayed book (""). A missing
+      // revision leaves the session on the phone.
+      const pendingSeek = observedCheckpoint?.unansweredSeek && observedCheckpoint.acknowledgedUpdatedAt !== undefined
+        ? observedCheckpoint : null;
+      const localCopies = [mappedDevice, checkpoint, cached, pendingSeek];
       const previousLocal = freshestProgress(...localCopies);
       if (nativeProgress) {
         const unchangedAcknowledgedPosition = previousLocal?.syncStatus === "synced"
@@ -300,7 +305,10 @@ export function usePlaybackRestore({
             if (seekOptions?.intentionalSeek) {
               acknowledgeProgressSeekIntent(progressSeekStorage(), getServerStorageKey(), currentUser.id, playbackBook.id, seekIntent?.id);
             }
-            const originalJournalUnchanged = progressAfterSave(currentCheckpoint, checkpoint, saved) === saved;
+            // Storage may still be full. The unchanged in-memory seek must
+            // receive its acknowledgement before the next restore.
+            const originalJournalUnchanged = progressAfterSave(currentCheckpoint, checkpoint, saved) === saved
+              || (pendingSeek !== null && progressAfterSave(currentCheckpoint, pendingSeek, saved) === saved);
             const journalHealed = !originalJournalUnchanged
               && currentCheckpoint?.syncStatus === "synced"
               && currentCheckpoint.updatedAt === saved.updatedAt

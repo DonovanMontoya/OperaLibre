@@ -18,6 +18,7 @@ import {
 import { ProgressSharingCard } from "./ProgressSharing";
 import { progressTimestamp, splitRoundedHours } from "./reliability";
 import type { AuthUser, Book, ProfileRecentBook, ProfileStats, StreakDay } from "./types";
+import WrappedEntry from "./WrappedEntry";
 import { wrappedSeasonYear } from "./wrappedSeason";
 import { unlockWrappedAudio } from "./wrappedAudioUnlock";
 
@@ -178,8 +179,14 @@ export function ProfilePage({
     };
   }, [deviceOnly, refreshRequest, serverScope, user.id]);
 
-  const deviceStats = useMemo(() => deriveDeviceProfileStats(books), [books]);
-  const displayedStats = offlineSource === "device" ? deviceStats : stats;
+  const deviceProfile = useMemo(() => {
+    if (offlineSource !== "device") return null;
+    return {
+      stats: deriveDeviceProfileStats(books),
+      inProgress: books.filter((book) => readingStatus(book) === "inProgress").length
+    };
+  }, [books, offlineSource]);
+  const displayedStats = deviceProfile?.stats ?? stats;
 
   const weeks = useMemo<StreakDay[][]>(() => {
     if (!displayedStats) return [];
@@ -199,7 +206,6 @@ export function ProfilePage({
   const measuringSince = displayedStats
     ? measuringSinceLabel(displayedStats.measuringSince)
     : null;
-  const deviceInProgress = books.filter((book) => readingStatus(book) === "inProgress").length;
   const iosLedger = document.documentElement.classList.contains("platform-ios");
   const localLedger = iosLedger && deviceOnly;
 
@@ -275,11 +281,11 @@ export function ProfilePage({
                 <dt>Books finished</dt>
                 <dd>{displayedStats.booksFinished}</dd>
               </div>
-              {offlineSource === "device" ? (
+              {deviceProfile ? (
                 <>
                   <div>
                     <dt>In progress</dt>
-                    <dd>{deviceInProgress}</dd>
+                    <dd>{deviceProfile.inProgress}</dd>
                   </div>
                   <div>
                     <dt>Books on shelf</dt>
@@ -368,18 +374,14 @@ export function ProfilePage({
           </div>
           <div className="ledger-lower">
           {wrappedYear !== null && !deviceOnly && offlineSource !== "device" ? (
-            <button
-              type="button"
-              className="wrapped-entry"
-              onClick={() => {
+            <WrappedEntry
+              year={wrappedYear}
+              onOpen={() => {
                 // The soundtrack may only start inside this tap.
                 unlockWrappedAudio();
                 setWrappedOpen(true);
               }}
-            >
-              <strong>Your {wrappedYear} Wrapped</strong>
-              <span>Your year in listening, played back</span>
-            </button>
+            />
           ) : null}
           {(displayedStats.favoriteNarrator || displayedStats.favoriteGenre) && (
             <section className="profile-favorites">
