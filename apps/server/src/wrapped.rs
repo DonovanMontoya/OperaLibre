@@ -389,7 +389,7 @@ pub(crate) async fn profile_wrapped(
     let available_years = history_years(&days, &sessions, &completions);
     let year = pick_year(requested, current_year, &available_years);
     let signals = if could_rank_books(books.len(), &sessions, year) {
-        let check_sequels = could_score_sequel(&books, &completions, year);
+        let check_sequels = could_score_sequel(&books, &completions, &work_ids, year);
         wrapped_signals(&state, &auth, check_sequels).await?
     } else {
         WrappedSignals::default()
@@ -418,21 +418,40 @@ fn could_rank_books(book_count: usize, sessions: &[ReadingSession], year: i32) -
             == MIN_PULL_BOOKS
 }
 
+fn work_for_edition<'a>(work_ids: &'a HashMap<String, String>, book_id: &'a str) -> &'a str {
+    work_ids.get(book_id).map_or(book_id, String::as_str)
+}
+
 /// Only the finish must fall in the selected year. A sequel request or
 /// sitting can follow in January. Check every edition, including snapshots,
 /// since the edition representing a work can differ from the one finished.
 fn could_score_sequel(
     books: &HashMap<String, WrappedBookMeta>,
     completions: &[CompletionEvent],
+    work_ids: &HashMap<String, String>,
     year: i32,
 ) -> bool {
-    completions
+    let finished = |row: &CompletionEvent| in_year(&row.finished_on, year);
+    if !completions.iter().rev().any(finished) {
+        return false;
+    }
+    let mut series = books
         .iter()
-        .rev()
-        .any(|row| in_year(&row.finished_on, year))
-        && books
-            .values()
-            .any(|book| book.series.is_some() && book.series_position.is_some())
+        .filter(|(_, book)| book.series.is_some() && book.series_position.is_some());
+
+    // Bound the pairwise check. For longer histories any series still
+    // warrants loading the signals and letting the ranking decide.
+    const MAX_PAIRS: usize = 64;
+    if books.len().saturating_mul(completions.len()) > MAX_PAIRS {
+        return series.next().is_some();
+    }
+    series.any(|(id, _)| {
+        let key = work_for_edition(work_ids, id);
+        completions
+            .iter()
+            .rev()
+            .any(|row| finished(row) && work_for_edition(work_ids, &row.book_id) == key)
+    })
 }
 
 /// Ratings and clip counts for scoring pull, plus requests and series
@@ -1271,12 +1290,7 @@ pub(crate) fn build_wrapped(input: WrappedInput<'_>) -> WrappedSummary {
         work_ids,
         signals,
     } = input;
-    let work_key = |book_id: &str| -> String {
-        work_ids
-            .get(book_id)
-            .cloned()
-            .unwrap_or_else(|| book_id.to_string())
-    };
+    let work_key = |book_id: &str| work_for_edition(work_ids, book_id).to_owned();
 
     // Day totals: the same numbers the profile page adds up.
     let year_days: BTreeMap<String, f64> = days
@@ -2022,17 +2036,44 @@ mod tests {
         let mut finish = completion("1", "a", "2025-12-31", 1_767_225_600_000, "Alpha");
         finish.tz_offset_minutes = -60;
         finish.source = CompletionSource::Marked;
+        finish.work_id = Some("old-link".into());
         let completions = [finish];
         let mut books = library();
+        let mut links = HashMap::from([("a2".to_string(), "old-link".to_string())]);
         books.get_mut("a").unwrap().series = Some("Saga".into());
         books.get_mut("a2").unwrap().series_position = Some("1".into());
-        assert!(!could_score_sequel(&books, &completions, 2025));
+        assert!(!could_score_sequel(&books, &completions, &links, 2025));
 
-        // The other edition can represent the work in the ranking.
         books.get_mut("a2").unwrap().series = Some("Saga".into());
-        assert!(!could_score_sequel(&books, &[], 2025));
-        assert!(!could_score_sequel(&books, &completions, 2026));
-        assert!(could_score_sequel(&books, &completions, 2025));
+        assert!(!could_score_sequel(&books, &completions, &links, 2025));
+
+        // The current links decide which editions can represent the finish.
+        links.insert("a2".into(), "a".into());
+        assert!(!could_score_sequel(&books, &[], &links, 2025));
+        assert!(!could_score_sequel(&books, &completions, &links, 2026));
+        assert!(could_score_sequel(&books, &completions, &links, 2025));
+        links.insert("a".into(), "shared".into());
+        links.insert("a2".into(), "shared".into());
+        assert!(could_score_sequel(&books, &completions, &links, 2025));
+    }
+
+    #[test]
+    fn sequel_overlap_checks_even_the_oldest_finish_and_bounds_the_search() {
+        let mut books = library();
+        let series = books.get_mut("a").unwrap();
+        series.series = Some("Saga".into());
+        series.series_position = Some("1".into());
+        let links = HashMap::new();
+        let mut rows = vec![completion("1", "b", "2026-03-02", MARCH_2_MS, "Beta"); 21];
+        assert!(!could_score_sequel(&books, &rows, &links, 2026));
+        rows[0].book_id = "a".into();
+        assert!(could_score_sequel(&books, &rows, &links, 2026));
+        rows[0].finished_on = "2025-12-31".into();
+        assert!(!could_score_sequel(&books, &rows, &links, 2026));
+
+        // Three books and 22 finishes exceed the pair limit.
+        rows.push(rows[1].clone());
+        assert!(could_score_sequel(&books, &rows, &links, 2026));
     }
 
     #[test]
