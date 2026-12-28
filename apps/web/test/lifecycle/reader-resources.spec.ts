@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import { test, expect, type Page } from '@playwright/test';
 import { useViteServer } from './viteServer';
 import type { EpubBook as Book, EpubSection as Section } from '../../src/epub/index.ts';
@@ -5,7 +6,59 @@ import type { Chapter, SyncMap } from '../../src/types';
 
 type InspectionFixture = { createInspectionBook(): Promise<Book>; chapters: Chapter[]; map: SyncMap };
 
+declare global {
+  interface Window {
+    forgetReaderResourceAccount(): Promise<void>;
+  }
+}
+
 const site = useViteServer();
+
+for (const otherTab of [false, true]) {
+  test(`a sync map arriving after sign-out in ${otherTab ? "another tab" : "this tab"} is not kept`, async ({ page, context }) => {
+    const url = `${site.url}test/reader-catch-up.html`;
+    const accountKey = 'reader-resource-test-account';
+    if (otherTab) {
+      const secondPage = await context.newPage();
+      await secondPage.goto(url);
+      await page.exposeFunction('forgetReaderResourceAccount', () =>
+        secondPage.evaluate(key => localStorage.removeItem(key), accountKey));
+    }
+    await page.goto(url);
+    const written = await page.evaluate(async ({ accountKey, otherTab }) => {
+      const modulePath = '/src/api.ts';
+      const api: typeof import('../../src/api') = await import(modulePath);
+      const writes: string[] = [];
+      localStorage.setItem(accountKey, 'owner');
+      api.setResponseSnapshotStore({
+        keyFor: path => localStorage.getItem(accountKey) ? path : null,
+        load: async () => null,
+        save: async key => { writes.push(key); },
+        remove: async () => {},
+        forget: async () => {}
+      });
+      let send!: (response: Response) => void;
+      const reply = new Promise<Response>(resolve => { send = resolve; });
+      let started!: () => void;
+      const fetching = new Promise<void>(resolve => { started = resolve; });
+      window.fetch = () => {
+        started();
+        return reply;
+      };
+      const map = api.getSyncMapToRead('first-book');
+      await fetching;
+      if (otherTab) {
+        await window.forgetReaderResourceAccount();
+      } else {
+        api.forgetAllSignIns();
+      }
+      send(Response.json({ fragments: [] }, { headers: { ETag: '"map"' } }));
+      await map;
+      return writes;
+    }, { accountKey, otherTab });
+    expect(written).toEqual([]);
+  });
+}
 
 for (const inline of [false, true]) {
   test(`illustration inspection leaves the real EPUB cache untouched and preserves CFIs (inline: ${inline})`, async ({ page }) => {
@@ -199,4 +252,57 @@ test('a chapter is only called picture-free when its parsed document holds no pi
   expect(result.missed).toEqual([]);
   expect(result.pictures).toBeGreaterThan(1000);
   expect(result.free).toBeGreaterThan(1000);
+});
+
+test('stored EPUB chapters are each revalidated, and a replacement EPUB never shows an old chapter', async ({ page }) => {
+  // A real server on another origin, so the browser's own cache answers as it does for the phone apps.
+  let archive = 'a1-b1';
+  let asked: string[] = [];
+  const allowedOrigin = new URL(site.url).origin;
+  const books = createServer((request, response) => {
+    let entry: string;
+    switch ((request.url ?? '').split('/entries/')[1]) {
+      case 'META-INF/container.xml': entry = 'META-INF/container.xml'; break;
+      case 'one.xhtml': entry = 'one.xhtml'; break;
+      case 'two.xhtml': entry = 'two.xhtml'; break;
+      default:
+        response.writeHead(404);
+        response.end();
+        return;
+    }
+    const etag = `"${archive}-c0de-20"`;
+    const unchanged = request.headers['if-none-match'] === etag;
+    asked.push(`${unchanged ? 304 : 200} ${entry}`);
+    response.writeHead(unchanged ? 304 : 200, {
+      ETag: etag, 'Cache-Control': 'private, no-cache', 'Content-Type': 'application/xhtml+xml',
+      'Access-Control-Allow-Origin': allowedOrigin, 'Access-Control-Allow-Credentials': 'true',
+      'Access-Control-Expose-Headers': 'ETag', Vary: 'Origin'
+    });
+    response.end(unchanged ? undefined : `${entry} of ${archive}`);
+  });
+  await new Promise<void>(resolve => books.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = books.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a port');
+    await page.goto(`${site.url}test/reader-catch-up.html`);
+    const read = async () => {
+      asked = [];
+      return page.evaluate(async source => {
+        const module: typeof import('../../src/streamingEpub') = await import(/* @vite-ignore */ `${location.origin}/src/streamingEpub.ts`);
+        const book = (await module.prepareStreamingEpub(source, new AbortController().signal))!;
+        return Promise.all(['/one.xhtml', '/two.xhtml'].map(path => book.getText(path)));
+      }, `http://127.0.0.1:${address.port}/api/books/one/companions/two`);
+    };
+    expect(await read()).toEqual(['one.xhtml of a1-b1', 'two.xhtml of a1-b1']);
+    expect(asked.length).toBe(3);
+    await page.reload();
+    expect(await read()).toEqual(['one.xhtml of a1-b1', 'two.xhtml of a1-b1']);
+    expect(asked.sort()).toEqual(['304 META-INF/container.xml', '304 one.xhtml', '304 two.xhtml']);
+    archive = 'a1-b2';
+    await page.reload();
+    expect(await read()).toEqual(['one.xhtml of a1-b2', 'two.xhtml of a1-b2']);
+  } finally {
+    books.closeAllConnections();
+    await new Promise(resolve => books.close(resolve));
+  }
 });

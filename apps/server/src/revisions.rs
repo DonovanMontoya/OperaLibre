@@ -50,6 +50,16 @@ impl<T> Versioned<T> {
     }
 }
 
+impl<T: PartialEq> Versioned<T> {
+    /// Takes `value` as the new contents. The stamp only moves when they
+    /// differ, so readers of an equal value keep what they already hold.
+    pub(crate) fn replace_if_changed(&mut self, value: T) {
+        if self.value != value {
+            *self = Self::new(value);
+        }
+    }
+}
+
 impl<T> Deref for Versioned<T> {
     type Target = T;
 
@@ -204,6 +214,17 @@ mod tests {
         assert_ne!(books.stamp(), before);
         let replaced: Versioned<Vec<i32>> = vec![1, 2].into();
         assert_ne!(replaced.stamp(), before, "a new value never reuses a stamp");
+    }
+
+    #[test]
+    fn replacing_restamps_only_a_different_value() {
+        let mut books = Versioned::new(vec![1, 2]);
+        let before = books.stamp();
+        books.replace_if_changed(vec![1, 2]);
+        assert_eq!(books.stamp(), before);
+        books.replace_if_changed(vec![2, 1]);
+        assert_ne!(books.stamp(), before);
+        assert_eq!(*books, [2, 1]);
     }
 
     #[test]
