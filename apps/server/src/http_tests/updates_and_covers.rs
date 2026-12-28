@@ -1929,6 +1929,49 @@ async fn libation_status_route_exposes_pending_sign_in_without_waiting_for_the_c
     server.state.libation_login_sessions.lock().await.clear();
 }
 
+#[tokio::test]
+async fn scans_fill_missing_tag_fields_from_the_first_vendor_object() {
+    use lofty::tag::{TagExt, TagItem, TagType};
+    use serde_json::json;
+
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let mut tag = Tag::new(TagType::Id3v2);
+    tag.insert_text(ItemKey::AlbumTitle, "Tagged album".into());
+    tag.insert_text(ItemKey::Genre, "Fantasy".into());
+    let vendor = |series: &str, reader: &str, asin: &str| {
+        json!({
+            "title": "Vendor album", "series": series, "genre": "fantasy",
+            "narrated_by": reader, "narrator": "Other reader", "audible_product_id": asin,
+        })
+    };
+    // One multi-valued frame keeps the candidates in order on disk.
+    for value in [
+        json!(["x".repeat(100)]),
+        vendor("First", "First reader", " b012345678 "),
+        vendor("Second", "Second reader", "B087654321"),
+    ] {
+        tag.push(TagItem::new(
+            ItemKey::ContentGroup,
+            ItemValue::Text(general_purpose::STANDARD.encode(value.to_string())),
+        ));
+    }
+    let file = server.library_root.join("Book 00/01 Track.wav");
+    tag.save_to_path(file, lofty::config::WriteOptions::default())
+        .unwrap();
+
+    let response = server
+        .send_json("POST", "/api/library/rescan", &owner, json!({}))
+        .await;
+    assert_eq!(response.status, StatusCode::OK);
+    let book = &response.json()[0];
+    assert_eq!(book["metadata"]["album"], "Tagged album");
+    assert_eq!(book["metadata"]["series"], "First");
+    assert_eq!(book["genres"], json!(["Fantasy"]));
+    assert_eq!(book["narrator"], "First reader");
+    assert_eq!(book["asin"], "B012345678");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn automatic_scans_reuse_parsed_tags_and_the_rescan_button_reads_every_file() {
