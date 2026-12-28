@@ -263,6 +263,75 @@ async fn marking_finished_changes_status_without_inventing_a_read_date() {
 }
 
 #[tokio::test]
+async fn solo_finish_feed_does_not_wait_for_reading_history() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let me = server.get("/api/auth/me", &owner).await.json();
+    assert_eq!(me["shareProgress"], true);
+    assert_eq!(me["notifyFinishes"], true);
+
+    // Queue a writer behind an existing reader. Tokio makes new readers
+    // wait for that writer, so the feed can only finish if it skips history.
+    let history = &server.state.reading_history;
+    let snapshot = history.read().await;
+    let get = server.get("/api/activity/finishes", &owner);
+    let response = tokio::select! {
+        biased;
+        () = history.adopt_restored(snapshot.clone()) => panic!("writer passed a held read lock"),
+        result = tokio::time::timeout(Duration::from_secs(5), get) => {
+            result.expect("the only listener cannot receive anyone else's finishes")
+        }
+    };
+    assert_eq!(response.status, StatusCode::OK);
+    assert_eq!(
+        response.json(),
+        serde_json::json!({"entries": [], "unseenCount": 0, "latestId": null})
+    );
+}
+
+#[tokio::test]
+async fn finish_feed_only_writes_history_when_the_seen_marker_advances() {
+    let server = TestServer::start(3).await;
+    let owner = server.setup_owner().await;
+    let reader = server.add_reader(&owner, "feed-reader").await;
+    let me = server.get("/api/auth/me", &owner).await.json();
+    let owner_id = me["id"].as_str().unwrap();
+    let books = server.state.library.read().await.books.clone();
+    for book in &books {
+        record_completion(&server.state, owner_id, book, CompletionSource::Reached, 0).await;
+    }
+
+    let feed = server.get("/api/activity/finishes", &reader).await.json();
+    assert_eq!(feed["unseenCount"], 3);
+    let entries = &feed["entries"];
+    let newest = entries[0]["id"].as_str().unwrap();
+    let middle = entries[1]["id"].as_str().unwrap();
+    let oldest = entries[2]["id"].as_str().unwrap();
+    for (id, unseen, changed) in [
+        ("unknown", 3, false),
+        (oldest, 2, true),
+        (middle, 1, true),
+        (middle, 1, false),
+        (oldest, 1, false),
+        ("unknown", 1, false),
+        (newest, 0, true),
+    ] {
+        let before = server.state.reading_history.stamp();
+        let response = server
+            .send_json(
+                "POST",
+                "/api/activity/finishes/seen",
+                &reader,
+                serde_json::json!({"eventId": id}),
+            )
+            .await;
+        assert_eq!(response.status, StatusCode::OK, "{}", response.text());
+        assert_eq!(response.json()["unseenCount"], unseen);
+        assert_eq!(server.state.reading_history.stamp() != before, changed);
+    }
+}
+
+#[tokio::test]
 async fn progress_route_enforces_forward_stale_regression_seek_and_clock_skew_rules() {
     let server = TestServer::start(1).await;
     let token = server.setup_owner().await;
@@ -1156,9 +1225,16 @@ async fn wrapped_shows_only_the_signed_in_readers_year() {
         .await
         .unwrap();
 
-    let mine = server
-        .get("/api/profile/wrapped?year=2026&tzOffsetMinutes=0", &owner)
-        .await;
+    // One sitting cannot produce a pull ranking. The rest of the story
+    // should be available even while the database readers are busy.
+    let guard = server.state.database.quiesce_state().await;
+    let mine = tokio::time::timeout(
+        Duration::from_secs(5),
+        server.get("/api/profile/wrapped?year=2026&tzOffsetMinutes=0", &owner),
+    )
+    .await
+    .expect("one sitting needs no ratings, clips or requests");
+    drop(guard);
     assert_eq!(mine.status, StatusCode::OK, "{}", mine.text());
     let mine = mine.json();
     assert_eq!(mine["totalSeconds"], 5_400.0);

@@ -43,6 +43,26 @@ public class DownloadAttemptPolicyTest {
         assertFalse(DownloadAttemptPolicy.usableFile(destination, 3));
     }
 
+    @Test public void onlyFilesPreparedByThisAttemptCanBeReusedAfterARestart() throws Exception {
+        File destination = new File(folder.getRoot(), "audio.m4b");
+        assertEquals(DownloadAttemptPolicy.FileAction.PREPARE_AND_DOWNLOAD,
+            DownloadAttemptPolicy.prepareDestination(destination, -1, false));
+        Files.write(destination.toPath(), new byte[] {1, 2, 3});
+        assertEquals(DownloadAttemptPolicy.FileAction.REUSE, DownloadAttemptPolicy.prepareDestination(destination, -1, true));
+        assertEquals(DownloadAttemptPolicy.FileAction.DOWNLOAD, DownloadAttemptPolicy.prepareDestination(destination, 4, true));
+
+        // A fresh attempt must fetch the track without deleting or claiming the previous copy.
+        assertEquals(DownloadAttemptPolicy.FileAction.DOWNLOAD, DownloadAttemptPolicy.prepareDestination(destination, -1, false));
+        assertArrayEquals(new byte[] {1, 2, 3}, Files.readAllBytes(destination.toPath()));
+    }
+
+    @Test public void emptyTrackCannotAppearDownloadedIfTheTransferFails() throws Exception {
+        File destination = folder.newFile("empty.m4b");
+        assertEquals(DownloadAttemptPolicy.FileAction.PREPARE_AND_DOWNLOAD,
+            DownloadAttemptPolicy.prepareDestination(destination, -1, false));
+        assertFalse(destination.exists());
+    }
+
     @Test public void partialResumesOnlyWithAStoredStrongValidator() throws Exception {
         File partial = DownloadAttemptPolicy.partialFile(new File(folder.getRoot(), "audio.m4b"), "first");
         Files.write(partial.toPath(), new byte[] {1, 2, 3});
@@ -68,10 +88,20 @@ public class DownloadAttemptPolicyTest {
         DownloadAttemptPolicy.deletePartial(null);
     }
 
-    @Test public void onlyARangeStartingAtThePartialEndContinuesIt() {
-        assertTrue(DownloadAttemptPolicy.contentRangeStartsAt("bytes 600-999/1000", 600));
-        assertFalse(DownloadAttemptPolicy.contentRangeStartsAt("bytes 0-999/1000", 600));
-        assertFalse(DownloadAttemptPolicy.contentRangeStartsAt("bytes 6000-9999/10000", 600));
-        assertFalse(DownloadAttemptPolicy.contentRangeStartsAt(null, 600));
+    @Test public void resumedSizeComesFromTheCompleteRangeEvenWithoutContentLength() {
+        assertEquals(1000, DownloadAttemptPolicy.resumedFileSize("bytes 600-999/1000", 600, 400));
+        assertEquals(1000, DownloadAttemptPolicy.resumedFileSize("Bytes 600-999/1000", 600, -1));
+        assertEquals(-1, DownloadAttemptPolicy.resumedFileSize("bytes 600-799/1000", 600, 200));
+        assertEquals(-1, DownloadAttemptPolicy.resumedFileSize("bytes 600-799/1000", 600, -1));
+        assertEquals(-1, DownloadAttemptPolicy.resumedFileSize("bytes 600-999/1000", 600, 200));
+    }
+
+    @Test public void mismatchedOrInvalidRangesRequireAFreshDownload() {
+        assertEquals(-1, DownloadAttemptPolicy.resumedFileSize("bytes 0-999/1000", 600, 1000));
+        assertEquals(-1, DownloadAttemptPolicy.resumedFileSize("bytes 6000-9999/10000", 600, 4000));
+        assertEquals(-1, DownloadAttemptPolicy.resumedFileSize("bytes 600-599/600", 600, -1));
+        assertEquals(-1, DownloadAttemptPolicy.resumedFileSize("bytes 600-999/*", 600, 400));
+        assertEquals(-1, DownloadAttemptPolicy.resumedFileSize("bytes 600-999/9223372036854775808", 600, 400));
+        assertEquals(-1, DownloadAttemptPolicy.resumedFileSize(null, 600, -1));
     }
 }
