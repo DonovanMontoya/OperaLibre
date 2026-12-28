@@ -98,6 +98,30 @@ test("a track's offset is where it starts in the whole book", async () => {
   );
 });
 
+test("offsets follow track order when file lookups finish in reverse", async () => {
+  const lookups: Array<(url: string | null) => void> = [];
+  const pending = buildCarLibrarySnapshot({
+    ...defaults,
+    books: [book({
+      durationSeconds: null,
+      trackCount: 3,
+      tracks: [
+        track({ durationSeconds: 4.5 }),
+        track({ id: "track-2", index: 1, durationSeconds: null }),
+        track({ id: "track-3", index: 2, durationSeconds: 2.25 })
+      ]
+    })],
+    resolveTrackUrl: () => new Promise((resolve) => lookups.push(resolve))
+  });
+  assert.equal(lookups.length, 3);
+  lookups[2]("file-3");
+  lookups[1]("file-2");
+  lookups[0](null);
+  const [entry] = (await pending).books;
+  assert.deepEqual(entry.tracks.map((candidate) => candidate.bookOffsetSeconds), [0, 4.5, 4.5]);
+  assert.equal(entry.durationSeconds, 6.75);
+});
+
 test("the snapshot carries the scope prefix and rate the car plays with", async () => {
   const snapshot = await buildCarLibrarySnapshot({ ...defaults, books: [book()] });
   assert.equal(snapshot.scopePrefix, "server:user-1");

@@ -535,7 +535,7 @@ async fn recovered_sync_starts_work_once_under_its_original_id() {
     );
 }
 
-fn cover_fixture(color: [u8; 3]) -> Vec<u8> {
+pub(super) fn cover_fixture(color: [u8; 3]) -> Vec<u8> {
     let mut bytes = io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(30, 40, image::Rgb(color)))
         .write_to(&mut bytes, image::ImageFormat::Png)
@@ -551,7 +551,13 @@ fn cover_multipart(name: &str, bytes: &[u8]) -> Vec<u8> {
 }
 
 impl TestServer {
-    async fn upload_cover(&self, id: &str, token: &str, name: &str, bytes: &[u8]) -> TestResponse {
+    pub(super) async fn upload_cover(
+        &self,
+        id: &str,
+        token: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> TestResponse {
         self.send(
             Request::builder()
                 .method("POST")
@@ -1921,4 +1927,58 @@ async fn libation_status_route_exposes_pending_sign_in_without_waiting_for_the_c
         "status must preserve the sign-in lock"
     );
     server.state.libation_login_sessions.lock().await.clear();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn automatic_scans_reuse_parsed_tags_and_the_rescan_button_reads_every_file() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let saved = server
+        .state
+        .library_identities_file
+        .with_file_name("parsed-tracks.cache");
+    let duration = async || {
+        let books = server.get("/api/books", &owner).await.json();
+        books[0]["tracks"][0]["durationSeconds"].as_f64().unwrap()
+    };
+    let before = server.get("/api/books", &owner).await.json();
+    let real = duration().await;
+    let field = |seconds: f64| {
+        format!(
+            "\"duration_seconds\":{}",
+            serde_json::to_string(&seconds).unwrap()
+        )
+    };
+
+    // A planted answer shows which scans went by the saved result.
+    plant_parsed_tracks(&saved, &field(real), &field(real + 1.0));
+    *server.state.library.write().await = LibraryState::default();
+    rescan_library(&server.state).await.unwrap();
+    assert_eq!(duration().await, real + 1.0);
+
+    // A CUE sheet still applies to a file that was not parsed, and goes away
+    // with the sheet.
+    let sheet = server.library_root.join("Book 00/Track.cue");
+    std::fs::write(
+        &sheet,
+        "FILE \"01 Track.wav\" WAVE\n  TRACK 01 AUDIO\n    TITLE \"Marker\"\n    INDEX 01 00:00:00\n",
+    )
+    .unwrap();
+    rescan_library(&server.state).await.unwrap();
+    let marked = server.get("/api/books", &owner).await.json();
+    assert_eq!(marked[0]["chapters"][0]["title"], "Marker");
+    std::fs::remove_file(&sheet).unwrap();
+    rescan_library(&server.state).await.unwrap();
+    let unmarked = server.get("/api/books", &owner).await.json();
+    assert_eq!(unmarked[0]["chapters"][0]["source"], "track-boundary");
+    assert_eq!(duration().await, real + 1.0);
+
+    let rescanned = server
+        .send_json("POST", "/api/library/rescan", &owner, serde_json::json!({}))
+        .await;
+    assert_eq!(rescanned.status, StatusCode::OK);
+    assert_eq!(rescanned.json(), before);
+    rescan_library(&server.state).await.unwrap();
+    assert_eq!(server.get("/api/books", &owner).await.json(), before);
 }
