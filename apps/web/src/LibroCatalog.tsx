@@ -20,7 +20,7 @@ function LibroCover({ book, device }: { book: LibroPurchase; device: boolean }) 
     let stopped = false;
     let ownedURL: string | null = null;
     setLocal(null);
-    setFailed([]);
+    setFailed(previous => previous.length ? [] : previous);
     const imported = device && book.localBookId ? getDeviceBooks().find(item => item.id === book.localBookId) : null;
     if (imported) void getOfflineCoverUrl(imported).then(url => {
       ownedURL = url;
