@@ -12,6 +12,7 @@ use crate::*;
 use anyhow::Context as _;
 use axum::body::Bytes;
 use flate2::Crc;
+use operalibre_audio::storage::FileIdentity;
 use std::io::Seek as _;
 use tokio::sync::mpsc::Sender;
 
@@ -161,30 +162,31 @@ fn push_zip64_sizes(out: &mut Vec<u8>, entry: &Entry, length: u16) {
     out.extend(entry.size.to_le_bytes());
 }
 
-/// Send the archive of `paths`, laid out as `zip`, a chunk at a time. An error
+/// Send the archive of `paths`, laid out as `zip`, a chunk at a time. The caller
+/// sends the last chunk after releasing the download slot. An error
 /// leaves the client short of the length it was promised, and short of the
 /// directory without which no reader opens the archive. Stops without one when
 /// the client has gone, or has taken nothing for `DOWNLOAD_STALL`.
 pub(crate) async fn send_stored_zip(
     zip: StoredZip,
-    paths: Vec<PathBuf>,
+    paths: Vec<TrackSource>,
     root: PathBuf,
     chunks: &Sender<Bytes>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<Bytes>> {
     let mut crcs = Vec::with_capacity(paths.len());
     let mut out = ChunkWriter::new(chunks);
-    for (index, path) in paths.into_iter().enumerate() {
+    for (index, source) in paths.into_iter().enumerate() {
         let size = zip.entries[index].size;
         let (root, client) = (root.clone(), chunks.clone());
         let checked =
-            tokio::task::spawn_blocking(move || CheckedFile::open(&path, root, size, &client))
+            tokio::task::spawn_blocking(move || CheckedFile::open(&source, root, size, &client))
                 .await??;
         let Some(mut file) = checked else {
-            return Ok(());
+            return Ok(None);
         };
         crcs.push(file.expected);
         if !out.write(&zip.local_header(index, file.expected)).await {
-            return Ok(());
+            return Ok(None);
         }
         loop {
             let mut chunk = std::mem::take(&mut out.chunk);
@@ -196,17 +198,17 @@ pub(crate) async fn send_stored_zip(
             .await??;
             out.chunk = chunk;
             if !out.send_if_full().await {
-                return Ok(());
+                return Ok(None);
             }
             if finished {
                 break;
             }
         }
     }
-    if out.write(&zip.directory(&crcs)).await {
-        out.send().await;
-    }
-    Ok(())
+    Ok(out
+        .write(&zip.directory(&crcs))
+        .await
+        .then(|| Bytes::from(out.chunk)))
 }
 
 /// Gathers the archive into chunks of exactly `MEDIA_STREAM_BUFFER_CAPACITY`,
@@ -229,13 +231,13 @@ impl<'a> ChunkWriter<'a> {
     /// Like the methods below, returns false once the client has gone.
     async fn write(&mut self, mut bytes: &[u8]) -> bool {
         while !bytes.is_empty() {
+            if !self.send_if_full().await {
+                return false;
+            }
             let space = MEDIA_STREAM_BUFFER_CAPACITY - self.chunk.len();
             let (now, later) = bytes.split_at(space.min(bytes.len()));
             self.chunk.extend(now);
             bytes = later;
-            if !self.send_if_full().await {
-                return false;
-            }
         }
         true
     }
@@ -254,11 +256,41 @@ impl<'a> ChunkWriter<'a> {
     }
 }
 
+pub(crate) struct TrackSource {
+    path: PathBuf,
+    metadata: std::fs::Metadata,
+    identity: FileIdentity,
+}
+
+impl TrackSource {
+    pub(crate) fn new(
+        path: PathBuf,
+        file: &std::fs::File,
+        metadata: std::fs::Metadata,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            path,
+            metadata,
+            identity: FileIdentity::from_file(file)?,
+        })
+    }
+
+    pub(crate) fn size(&self) -> u64 {
+        self.metadata.len()
+    }
+}
+
+fn same_file_version(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
+    before.len() == after.len()
+        && before.modified().ok() == after.modified().ok()
+        && before.created().ok() == after.created().ok()
+        && packet_audio::file_revision(before) == packet_audio::file_revision(after)
+}
+
 /// A file whose checksum is known, being read a second time to send it.
 struct CheckedFile {
     file: std::fs::File,
-    size: u64,
-    modified: Option<std::time::SystemTime>,
+    metadata: std::fs::Metadata,
     expected: u32,
     sent: Crc,
     remaining: u64,
@@ -267,15 +299,17 @@ struct CheckedFile {
 impl CheckedFile {
     /// Read the file through for its checksum, unless `client` goes away.
     fn open(
-        path: &FsPath,
+        source: &TrackSource,
         root: PathBuf,
         size: u64,
         client: &Sender<Bytes>,
     ) -> anyhow::Result<Option<Self>> {
-        let (mut file, metadata) = open_contained_file(path, std::slice::from_ref(&root))?;
+        let (mut file, metadata) = open_contained_file(&source.path, std::slice::from_ref(&root))?;
         anyhow::ensure!(
-            metadata.len() == size,
-            "a track changed size during the download"
+            metadata.len() == size
+                && FileIdentity::from_file(&file)? == source.identity
+                && same_file_version(&source.metadata, &metadata),
+            "a track changed before it could be sent"
         );
         let mut crc = Crc::new();
         let mut buffer = vec![0; MEDIA_STREAM_BUFFER_CAPACITY];
@@ -291,8 +325,7 @@ impl CheckedFile {
         file.rewind()?;
         Ok(Some(Self {
             file,
-            size,
-            modified: metadata.modified().ok(),
+            metadata,
             expected: crc.sum(),
             sent: Crc::new(),
             remaining: size,
@@ -317,8 +350,7 @@ impl CheckedFile {
         anyhow::ensure!(
             read == length
                 && self.sent.sum() == self.expected
-                && metadata.len() == self.size
-                && metadata.modified().ok() == self.modified,
+                && same_file_version(&self.metadata, &metadata),
             "a track changed during the download"
         );
         Ok(true)
@@ -354,7 +386,7 @@ mod tests {
         for (index, (_, contents)) in files.iter().enumerate() {
             let path = root.path().join(index.to_string());
             std::fs::write(&path, contents).unwrap();
-            paths.push(path);
+            paths.push(test_source(path));
         }
         let zip = StoredZip::new(
             files
@@ -365,15 +397,24 @@ mod tests {
         let size = zip.size();
         let (chunks, mut receiver) = tokio::sync::mpsc::channel(1);
         let root = root.path().to_path_buf();
-        let sending = tokio::spawn(async move { send_stored_zip(zip, paths, root, &chunks).await });
+        let sending = tokio::spawn(async move {
+            if let Some(last) = send_stored_zip(zip, paths, root, &chunks).await.unwrap() {
+                chunks.send(last).await.unwrap();
+            }
+        });
         let mut archive = Vec::new();
         while let Some(chunk) = receiver.recv().await {
             // Only the last chunk may be short, or a slow client loses time.
             assert_eq!(archive.len() % MEDIA_STREAM_BUFFER_CAPACITY, 0);
             archive.extend(chunk);
         }
-        sending.await.unwrap().unwrap();
+        sending.await.unwrap();
         (size, archive)
+    }
+
+    fn test_source(path: PathBuf) -> TrackSource {
+        let file = std::fs::File::open(&path).unwrap();
+        TrackSource::new(path, &file, file.metadata().unwrap()).unwrap()
     }
 
     proptest! {
@@ -458,7 +499,8 @@ mod tests {
         std::fs::write(&path, b"audio").unwrap();
         let root = root.path().to_path_buf();
         let (chunks, receiver) = tokio::sync::mpsc::channel(1);
-        let open = || CheckedFile::open(&path, root.clone(), 5, &chunks).unwrap();
+        let source = test_source(path);
+        let open = || CheckedFile::open(&source, root.clone(), 5, &chunks).unwrap();
         assert!(open().is_some());
         drop(receiver);
         assert!(open().is_none());
