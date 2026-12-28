@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { publishGiftIndex, recoverGiftIndex } from "../src/giftLibraryIndex.ts";
-import type { Book } from "../src/types.ts";
+import { testBook } from "./bookFixture.ts";
 
 function storage() {
   const data = new Map<string, string>();
@@ -14,7 +14,7 @@ function storage() {
   };
 }
 const giftId = "gift____________";
-const book = { id: `device:gift:${giftId}`, deviceBookId: `device:gift:${giftId}`, source: "device", title: "A gift", tracks: [] } as unknown as Book;
+const book = testBook({ id: `device:gift:${giftId}`, deviceBookId: `device:gift:${giftId}`, source: "device", title: "A gift" });
 
 test("interrupted index publication recovers and replay is a duplicate", () => {
   const local = storage();
