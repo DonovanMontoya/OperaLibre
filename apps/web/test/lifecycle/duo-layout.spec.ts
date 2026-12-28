@@ -446,10 +446,15 @@ test('portrait fold bounds the shelf, settings and administration to independent
           expect(library.height).toBeGreaterThan(height / 2);
         } else {
           expect(library.width).toBeGreaterThan(width - 2);
-          for (const book of await page.locator('.book-row:visible').all()) {
-            const box = (await book.boundingBox())!;
-            const foldStart = (width - 31) / 2;
-            expect(box.x + box.width <= foldStart || box.x >= foldStart + 31).toBe(true);
+          // Measure each layout in one frame, without a round trip per row.
+          const books = await page.locator('.book-row:visible').evaluateAll(rows => rows.map(row => {
+            const { left, right } = row.getBoundingClientRect();
+            return { left, right };
+          }));
+          expect(books.length).toBeGreaterThan(0);
+          const foldStart = (width - 31) / 2;
+          for (const { left, right } of books) {
+            expect(right <= foldStart || left >= foldStart + 31).toBe(true);
           }
         }
         continue;
@@ -458,10 +463,16 @@ test('portrait fold bounds the shelf, settings and administration to independent
       await expect.poll(() => pane.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
       expect(await pane.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
       const bounds = (await pane.boundingBox())!;
-      for (const element of await page.locator('.native-now-playing button, .native-now-artwork, .native-now-copy, .native-now-timeline').all()) {
-        const box = (await element.boundingBox())!;
-        expect(box.y, `${axis} ${width} top`).toBeGreaterThanOrEqual(bounds.y);
-        expect(box.y + box.height, `${axis} ${width} bottom`).toBeLessThanOrEqual(bounds.y + bounds.height - (axis === 'vertical' ? 0 : 80) + 1);
+      const controls = await page.locator('.native-now-playing button, .native-now-artwork, .native-now-copy, .native-now-timeline')
+        .evaluateAll(elements => elements.map(element => {
+          const { top, bottom } = element.getBoundingClientRect();
+          return { top, bottom };
+        }));
+      expect(controls.length).toBeGreaterThan(0);
+      for (const { top, bottom } of controls) {
+        expect(bottom).toBeGreaterThan(top);
+        expect(top, `${axis} ${width} top`).toBeGreaterThanOrEqual(bounds.y);
+        expect(bottom, `${axis} ${width} bottom`).toBeLessThanOrEqual(bounds.y + bounds.height - (axis === 'vertical' ? 0 : 80) + 1);
       }
       await expect(page.locator('.player-pane > .folio')).toBeHidden();
     }
