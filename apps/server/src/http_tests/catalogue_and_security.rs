@@ -167,6 +167,10 @@ async fn library_listing_tag_moves_with_every_input_it_is_built_from() {
         .await;
     assert_eq!(rated.status, StatusCode::OK, "{}", rated.text());
     tag = assert_listing_moved(&server, &owner, "/api/books", &tag, "own rating").await;
+
+    // The reader sees the owner's progress and rating, but has a separate gain.
+    let peer = server.get("/api/books", &reader).await;
+    let peer_tag = peer.header(header::ETAG);
     let volume = server
         .send_json(
             "PUT",
@@ -177,6 +181,9 @@ async fn library_listing_tag_moves_with_every_input_it_is_built_from() {
         .await;
     assert_eq!(volume.status, StatusCode::OK, "{}", volume.text());
     tag = assert_listing_moved(&server, &owner, "/api/books", &tag, "own volume").await;
+    let (status, _) = revalidate(&server, &reader, "/api/books", &peer_tag).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert_eq!(server.get("/api/books", &reader).await.body, peer.body);
 
     // Someone else's progress stays out of a listing that does not show it.
     // Accounts share by default, so the owner opts out first.
