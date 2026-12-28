@@ -4,6 +4,9 @@ import { library, wav } from '../performance/fixtures';
 import type { DeviceFoldState } from '../../src/deviceFold';
 import type { WrappedSummary } from '../../src/wrappedModel';
 
+// The stand-in CarPlay bridge keeps its state on window for the test to drive.
+declare global { interface Window { carSessions: unknown[]; carAcknowledgements: number; Capacitor: unknown } }
+
 const site = useViteServer();
 
 async function openShell(page: Page, native: boolean, admin = false, inProgress = false, books = library(6),
@@ -675,21 +678,16 @@ for (const native of [false, true]) {
 
 test('an offline CarPlay restart survives native acknowledgement and reload', async ({ page }) => {
   await page.addInitScript(() => {
-    const bridge = window as unknown as {
-      carSessions: unknown[];
-      carAcknowledgements: number;
-      Capacitor: unknown;
-    };
-    bridge.carSessions = [];
-    bridge.carAcknowledgements = 0;
-    bridge.Capacitor = {
+    window.carSessions = [];
+    window.carAcknowledgements = 0;
+    window.Capacitor = {
       PluginHeaders: [{ name: 'CarPlayBridge', methods: ['getState', 'acknowledgeSessions', 'setLibrary', 'addListener', 'removeListener']
         .map(name => ({ name, rtype: 'promise' })) }],
       nativePromise: async (_plugin: string, method: string) => {
-        if (method === 'getState') return { connected: false, sessions: JSON.stringify(bridge.carSessions) };
+        if (method === 'getState') return { connected: false, sessions: JSON.stringify(window.carSessions) };
         if (method === 'acknowledgeSessions') {
-          bridge.carSessions = [];
-          bridge.carAcknowledgements += 1;
+          window.carSessions = [];
+          window.carAcknowledgements += 1;
         }
         return {};
       }
@@ -709,13 +707,13 @@ test('an offline CarPlay restart survives native acknowledgement and reload', as
     await route.fulfill({ json: { ...initial, ...saved, updatedAt: new Date().toISOString() } });
   });
   await page.evaluate(session => {
-    (window as unknown as { carSessions: unknown[] }).carSessions = [session];
+    window.carSessions = [session];
     document.dispatchEvent(new Event('visibilitychange'));
   }, { bookId: book.id, trackId: book.tracks[0].id, positionSeconds: 0, bookPositionSeconds: 0,
     durationSeconds: 240, updatedAt: Date.now() - 1_000, intentionalRegression: true,
     // Native stamps the revision its library snapshot carried.
     baseUpdatedAt: book.progress!.updatedAt });
-  await expect.poll(() => page.evaluate(() => (window as unknown as { carAcknowledgements: number }).carAcknowledgements)).toBeGreaterThan(0);
+  await expect.poll(() => page.evaluate(() => window.carAcknowledgements)).toBeGreaterThan(0);
   await expect.poll(() => page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('operalibre.progressSeekIntent.v1.')).length)).toBe(1);
   disconnected = false;
   await page.reload();

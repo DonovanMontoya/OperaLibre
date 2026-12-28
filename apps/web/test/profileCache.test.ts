@@ -6,7 +6,8 @@ import {
   readCachedProfileStats,
   writeCachedProfileStats
 } from "../src/profileCache.ts";
-import type { Book, ProfileStats } from "../src/types.ts";
+import { testBook, testBookProgress } from "./bookFixture.ts";
+import type { ProfileStats } from "../src/types.ts";
 
 class MemoryStorage {
   values = new Map<string, string>();
@@ -75,28 +76,27 @@ test("invalid or unavailable cached data is ignored", () => {
 
 test("a device-only ledger derives positions without inventing server activity", () => {
   const books = [
-    {
+    testBook({
       id: "finished",
       title: "Finished",
-      coverArtUrl: null,
-      progress: {
-        status: "finished" as const,
+      progress: testBookProgress({
+        status: "finished",
         bookPositionSeconds: 7200,
         updatedAt: "2026-09-08T12:00:00Z"
-      }
-    },
-    {
+      })
+    }),
+    testBook({
       id: "reading",
       title: "Reading",
       coverArtUrl: "/cover",
-      progress: {
-        status: "inProgress" as const,
+      progress: testBookProgress({
+        status: "inProgress",
         bookPositionSeconds: 3600,
         updatedAt: "2026-09-08T13:00:00Z"
-      }
-    },
-    { id: "new", title: "New", coverArtUrl: null, progress: null }
-  ] as unknown as Book[];
+      })
+    }),
+    testBook({ id: "new", title: "New" })
+  ];
 
   const derived = deriveDeviceProfileStats(books);
   assert.equal(derived.totalHoursRead, 3);
