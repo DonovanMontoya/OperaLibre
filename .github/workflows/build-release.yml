@@ -60,11 +60,10 @@ jobs:
       stable_tag: ${{ steps.release-ref.outputs.stable_tag }}
       tag: ${{ steps.release-ref.outputs.tag }}
       ref: ${{ steps.release-ref.outputs.ref }}
-      sync_version: ${{ steps.sync-addon.outputs.version }}
-      sync_inputs: ${{ steps.sync-addon.outputs.inputs }}
+      # A run looks at one of the two add-ons, Node or Blood.
+      sync_version: ${{ steps.sync-addon.outputs.version || steps.blood-addon.outputs.version }}
+      sync_inputs: ${{ steps.sync-addon.outputs.inputs || steps.blood-addon.outputs.inputs }}
       sync_needed: ${{ steps.sync-addon.outputs.needed }}
-      blood_version: ${{ steps.blood-addon.outputs.version }}
-      blood_inputs: ${{ steps.blood-addon.outputs.inputs }}
       blood_needed: ${{ steps.blood-addon.outputs.needed }}
       legacy_assets: ${{ steps.policy.outputs.legacy_assets }}
     steps:
@@ -739,7 +738,6 @@ jobs:
     permissions:
       contents: read
 
-  # A run builds one of the two add-ons at most.
   publish-sync-addon:
     name: Publish sync add-on release
     needs:
@@ -750,9 +748,9 @@ jobs:
     if: ${{ !cancelled() && !failure() && needs.verify.result == 'success' && (needs.sync-addon.result == 'success' || needs.blood-addon.result == 'success') }}
     runs-on: ubuntu-24.04
     env:
-      SYNC_VERSION: ${{ needs.prepare.outputs.blood_version || needs.prepare.outputs.sync_version }}
-      SYNC_TAG: readalong-sync-v${{ needs.prepare.outputs.blood_version || needs.prepare.outputs.sync_version }}
-      SYNC_INPUTS: ${{ needs.prepare.outputs.blood_inputs || needs.prepare.outputs.sync_inputs }}
+      SYNC_VERSION: ${{ needs.prepare.outputs.sync_version }}
+      SYNC_TAG: readalong-sync-v${{ needs.prepare.outputs.sync_version }}
+      SYNC_INPUTS: ${{ needs.prepare.outputs.sync_inputs }}
       # Only nightly installs are offered the Blood add-on.
       SYNC_PRERELEASE: ${{ needs.blood-addon.result == 'success' }}
     permissions:
@@ -888,11 +886,10 @@ jobs:
             manifest_options+=(--stable-version "${STABLE_TAG#v}")
             # Nightly installs are offered the Blood add-on, which this run or
             # an earlier one published.
-            sync_tag="readalong-sync-v$(jq -r .version addons/readalong-sync-blood/ADDON.json)"
-            if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${sync_tag}" > "${RUNNER_TEMP}/sync-release.json"; then
+            if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${SYNC_TAG}" > "${RUNNER_TEMP}/sync-release.json"; then
               manifest_options+=(--sync-release "${RUNNER_TEMP}/sync-release.json")
             else
-              echo "::warning::${sync_tag} is not published; this nightly manifest lists no sync add-on."
+              echo "::warning::${SYNC_TAG} is not published; this nightly manifest lists no sync add-on."
             fi
           fi
           node release-signing-tools/script/release_manifest.mjs \
