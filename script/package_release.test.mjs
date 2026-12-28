@@ -82,20 +82,22 @@ test("Release precompression leaves fixed-name files safe for an overlay update"
   try {
     const dist = path.join(fixture, "apps/web/dist");
     await mkdir(path.join(dist, "assets"), { recursive: true });
-    for (const name of ["index.html", "appearance-boot.js", "assets/main-ABCD.js"]) {
+    const fixedNames = ["index.html", "appearance-boot.js", "assets/native-app-styles.css"];
+    const hashedName = "assets/main-ABCD_1-2.js";
+    for (const name of [...fixedNames, hashedName]) {
       await writeFile(path.join(dist, name), "source");
       await writeFile(path.join(dist, `${name}.br`), "brotli");
       await writeFile(path.join(dist, `${name}.gz`), "gzip");
     }
     // The fixture already has the compressor's output.
     execFileSync("bash", ["-e", "-c", `npm() { :; }\n${command}`], { cwd: fixture });
-    for (const name of ["index.html", "appearance-boot.js"]) {
+    for (const name of fixedNames) {
       assert.equal(await readFile(path.join(dist, name), "utf8"), "source");
       await assert.rejects(readFile(path.join(dist, `${name}.br`)), { code: "ENOENT" });
       await assert.rejects(readFile(path.join(dist, `${name}.gz`)), { code: "ENOENT" });
     }
-    assert.equal(await readFile(path.join(dist, "assets/main-ABCD.js.br"), "utf8"), "brotli");
-    assert.equal(await readFile(path.join(dist, "assets/main-ABCD.js.gz"), "utf8"), "gzip");
+    assert.equal(await readFile(path.join(dist, `${hashedName}.br`), "utf8"), "brotli");
+    assert.equal(await readFile(path.join(dist, `${hashedName}.gz`), "utf8"), "gzip");
   } finally {
     await rm(fixture, { recursive: true, force: true });
   }
