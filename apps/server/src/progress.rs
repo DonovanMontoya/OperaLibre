@@ -6,6 +6,8 @@ pub(crate) struct BookProgress {
     pub(crate) status: BookProgressStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) finished_override: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) finished_marked_at: Option<u64>,
     pub(crate) book_position_seconds: f64,
     pub(crate) duration_seconds: Option<f64>,
     pub(crate) remaining_seconds: Option<f64>,
@@ -46,9 +48,10 @@ pub(crate) struct Progress {
     pub(crate) updated_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) finished_override: Option<bool>,
-    /// Server clock, in milliseconds, when the book was last marked finished.
-    /// Marking alone keeps `updated_at`, so this is what orders a late seek
-    /// against the mark. `None` for marks made before it was recorded.
+    /// Which finished mark this is: the server time it was made, in
+    /// milliseconds, always past the revision it was made on. Marking alone
+    /// keeps `updated_at`, so a restart names this to clear the mark it saw
+    /// and no other. `None` for marks made before it was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) finished_marked_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -71,9 +74,16 @@ impl Progress {
         })
     }
 
+    /// Call once `updated_at` is settled.
     pub(crate) fn set_finished(&mut self, finished: bool, now_millis: u64) {
         self.finished_override = Some(finished);
-        self.finished_marked_at = finished.then_some(now_millis);
+        self.finished_marked_at = finished.then(|| next_progress_millis(Some(self), now_millis));
+    }
+
+    /// Whether the book was marked finished after its position was last saved.
+    fn finished_since_save(&self) -> bool {
+        self.finished_marked_at
+            .is_some_and(|marked_at| marked_at > progress_timestamp_millis(&self.updated_at))
     }
 }
 
@@ -248,6 +258,10 @@ pub(crate) struct ProgressCheckpoint {
     pub(crate) update: ProgressUpdate,
     pub(crate) sent_at_ms: Option<u64>,
     pub(crate) base_updated_at: Option<String>,
+    /// The mark the listener could see when they sought, as in
+    /// `Progress::finished_override_column`: 0 for none. Older apps send none.
+    #[serde(default)]
+    pub(crate) seen_finished_mark: Option<i64>,
     #[serde(default)]
     pub(crate) recording: Option<Box<ProgressRecording>>,
 }
@@ -348,20 +362,6 @@ pub(crate) fn decide_progress_checkpoint(
         });
     let intentional =
         checkpoint.update.intentional_seek || checkpoint.update.intentional_regression;
-    // A seek held back while the server was away can match the revision and
-    // still be older than a finished mark, which does not change the revision.
-    let precedes_finish =
-        previous
-            .and_then(|row| row.finished_marked_at)
-            .is_some_and(|marked_at| {
-                checkpoint.sent_at_ms.is_some()
-                    && server_domain_timestamp_ms(
-                        checkpoint.update.updated_at_ms,
-                        checkpoint.sent_at_ms,
-                        now_millis,
-                    )
-                    .is_some_and(|recorded_at| recorded_at < marked_at)
-            });
     let forward_fork = !intentional
         && !descendant
         && prior_recording.is_some_and(|(stored, incoming)| {
@@ -422,7 +422,8 @@ pub(crate) fn decide_progress_checkpoint(
             {
                 return ProgressDecision::Keep;
             }
-            if let Some(previous) = previous.filter(|_| precedes_finish) {
+            if let Some(previous) = previous.filter(|row| !may_clear_finished_mark(row, checkpoint))
+            {
                 saved.finished_override = previous.finished_override;
                 saved.finished_marked_at = previous.finished_marked_at;
             }
@@ -459,6 +460,26 @@ pub(crate) fn decide_progress_checkpoint(
             }
         }
         ProgressDecision::Keep => ProgressDecision::Keep,
+    }
+}
+
+/// Whether a seek back to the start may begin a finished book again. Marking a
+/// book finished keeps the revision, so matching it does not show that the
+/// listener had seen the mark.
+fn may_clear_finished_mark(stored: &Progress, checkpoint: &ProgressCheckpoint) -> bool {
+    match checkpoint.seen_finished_mark {
+        Some(seen) => stored.finished_override_column() == Some(seen),
+        // An older app cannot say, and has always cleared whatever mark is
+        // there. The exception is a save on an old revision that only its
+        // recording lets in past a newer mark: marking used to drop the
+        // recording, so that save was refused.
+        None => {
+            !stored.finished_since_save()
+                || checkpoint
+                    .base_updated_at
+                    .as_ref()
+                    .is_none_or(|base| base == &stored.updated_at)
+        }
     }
 }
 
@@ -1418,6 +1439,7 @@ pub(crate) fn progress_for_reader(
     Some(BookProgress {
         status: BookProgressStatus::Finished,
         finished_override: None,
+        finished_marked_at: None,
         book_position_seconds: 0.0,
         duration_seconds: duration,
         remaining_seconds: duration,
@@ -1484,6 +1506,7 @@ pub(crate) fn summarize_book_progress(book: &Book, progress: &Progress) -> BookP
     BookProgress {
         status,
         finished_override: enriched.finished_override,
+        finished_marked_at: enriched.finished_marked_at,
         book_position_seconds: position,
         duration_seconds: duration,
         remaining_seconds: remaining,
@@ -1673,6 +1696,10 @@ pub(crate) fn fresh_progress(
 }
 
 pub(crate) fn next_progress_timestamp(previous: Option<&Progress>, now_millis: u64) -> String {
+    next_progress_millis(previous, now_millis).to_string()
+}
+
+fn next_progress_millis(previous: Option<&Progress>, now_millis: u64) -> u64 {
     let previous_millis = previous.map_or(0, |row| {
         let millis = progress_timestamp_millis(&row.updated_at);
         // Legacy decimal or exponent notation can round down by more than one
@@ -1682,9 +1709,7 @@ pub(crate) fn next_progress_timestamp(previous: Option<&Progress>, now_millis: u
         }
         millis
     });
-    now_millis
-        .max(previous_millis.saturating_add(1))
-        .to_string()
+    now_millis.max(previous_millis.saturating_add(1))
 }
 
 pub(crate) fn progress_write_is_stale(stored_updated_at: &str, incoming_seconds: f64) -> bool {

@@ -1121,8 +1121,8 @@ pub(crate) fn decide_abs_progress_write(
         )
     };
     if let Some(finished) = finished {
-        saved.set_finished(finished, now_millis);
         saved.updated_at = next_progress_timestamp(previous, now_millis);
+        saved.set_finished(finished, now_millis);
     }
     saved.recording = None;
     ProgressDecision::Store {

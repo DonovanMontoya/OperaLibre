@@ -926,6 +926,9 @@ pub(crate) async fn health(State(state): State<AppState>) -> Json<serde_json::Va
         "scanning": startup_scan_pending || scan_running,
         "ready": catalogue_ready,
         "catalogueError": catalogue_error,
+        // Late saves are ordered by revision, recording and finished mark, so
+        // an app may send them again on its own.
+        "ordersProgress": true,
     }))
 }
 

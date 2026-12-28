@@ -397,51 +397,57 @@ async fn progress_route_enforces_forward_stale_regression_seek_and_clock_skew_ru
     );
 }
 
-#[tokio::test]
-async fn a_rewind_sent_late_does_not_undo_a_finish_from_another_device() {
-    let server = TestServer::start(1).await;
-    let token = server.setup_owner().await;
-    let (book, track) = server.first_book_and_track(&token).await;
-    let place = save_position(&server, &token, &book, &track, 6.0, serde_json::json!({})).await;
-    let rewound_at = unix_now_millis();
-    tokio::time::sleep(Duration::from_millis(5)).await;
+async fn mark_finished(server: &TestServer, token: &str, book: &str, finished: bool) -> i64 {
     let marked = server
         .send_json(
             "PUT",
             &format!("/api/books/{book}/completion"),
-            &token,
-            serde_json::json!({ "finished": true }),
+            token,
+            serde_json::json!({ "finished": finished }),
         )
         .await;
     assert_eq!(marked.status, StatusCode::OK, "{}", marked.text());
-    assert_eq!(
-        marked.json()["updatedAt"],
-        place["updatedAt"],
-        "marking a book finished keeps the revision a listening device follows"
-    );
+    let listed = server.get("/api/books", token).await.json();
+    let mark = &marked.json()["finishedMarkedAt"];
+    assert_eq!(&listed[0]["progress"]["finishedMarkedAt"], mark);
+    mark.as_i64().unwrap_or(0)
+}
 
-    // What an app without a view on the finish sends once it is back online.
-    let seek = |recorded_at: u64, base: &serde_json::Value| {
+#[tokio::test]
+async fn a_restart_sent_late_does_not_undo_a_finish_it_had_not_seen() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let (book, track) = server.first_book_and_track(&token).await;
+    let place = save_position(&server, &token, &book, &track, 6.0, serde_json::json!({})).await;
+    let first = mark_finished(&server, &token, &book, true).await;
+    let restart = |seen: i64, base: &serde_json::Value| {
         serde_json::json!({
             "baseUpdatedAt": base,
-            "updatedAtMs": recorded_at,
+            "updatedAtMs": unix_now_millis(),
             "sentAtMs": unix_now_millis(),
             "intentionalSeek": true,
-            "intentionalRegression": true
+            "intentionalRegression": true,
+            "seenFinishedMark": seen
         })
     };
-    let late = seek(rewound_at, &place["updatedAt"]);
+    assert_eq!(mark_finished(&server, &token, &book, false).await, 0);
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let second = mark_finished(&server, &token, &book, true).await;
+    assert_ne!(first, second);
+
+    // The listener started over under the first mark, and listened on.
+    let late = restart(first, &place["updatedAt"]);
     let rewound = save_position(&server, &token, &book, &track, 1.0, late).await;
     assert_eq!(rewound["accepted"], true);
     assert_eq!(rewound["positionSeconds"], 1.0);
     assert_eq!(rewound["finishedOverride"], true);
+    assert_eq!(rewound["finishedMarkedAt"], second);
 
-    tokio::time::sleep(Duration::from_millis(5)).await;
-    let restart = seek(unix_now_millis(), &rewound["updatedAt"]);
-    let restarted = save_position(&server, &token, &book, &track, 0.0, restart).await;
+    let restarted = restart(second, &rewound["updatedAt"]);
+    let restarted = save_position(&server, &token, &book, &track, 0.0, restarted).await;
     assert!(
         restarted.get("finishedOverride").is_none(),
-        "starting over after the finish still begins a new reading"
+        "starting over under the mark in place still begins a new reading"
     );
 }
 

@@ -385,6 +385,7 @@ fn checkpoint_at(
     let mut update = decision_update(position);
     update.updated_at_ms = Some(recorded_at);
     super::ProgressCheckpoint {
+        seen_finished_mark: None,
         recording: None,
         update,
         sent_at_ms: Some(sent_at),
@@ -1026,18 +1027,15 @@ fn a_retained_base_revision_can_restore_a_missing_server_record() {
     }
 }
 
-/// A book at 500 s that another device marked finished at `marked_at`, which
-/// leaves the revision alone.
-fn marked_finished_at(marked_at: u64) -> super::Progress {
+fn mark(previous: &super::Progress, finished: bool, now: u64) -> super::Progress {
     let book = decision_book();
-    let previous = stored_at(500.0, 0);
     match super::decide_completion_write(
         &book,
         &book.tracks[0],
-        Some(&previous),
-        &completion_update(true, None),
+        Some(previous),
+        &completion_update(finished, None),
         None,
-        marked_at,
+        now,
     ) {
         super::ProgressDecision::Store { saved, .. } => {
             assert_eq!(saved.updated_at, previous.updated_at);
@@ -1047,93 +1045,105 @@ fn marked_finished_at(marked_at: u64) -> super::Progress {
     }
 }
 
-fn restart_at(
-    position: f64,
-    recorded_at: u64,
-    sent_at: u64,
-    base: &str,
-) -> super::ProgressCheckpoint {
-    let mut restart = checkpoint_at(position, recorded_at, sent_at, Some(base));
+/// A book at 500 s that another device marked finished, which leaves the
+/// revision alone.
+fn marked_finished_at(marked_at: u64) -> super::Progress {
+    let mut previous = stored_at(500.0, 0);
+    previous.updated_at = (marked_at - 60_000).to_string();
+    mark(&previous, true, marked_at)
+}
+
+fn restart_at(position: f64, seen: Option<i64>, now: u64, base: &str) -> super::ProgressCheckpoint {
+    let mut restart = checkpoint_at(position, now, now, Some(base));
     restart.update.intentional_seek = true;
     restart.update.intentional_regression = true;
+    restart.seen_finished_mark = seen;
     restart
 }
 
-#[test]
-fn a_late_rewind_to_the_start_keeps_a_newer_finished_mark_and_moves_the_place() {
+fn stored_after(
+    previous: &super::Progress,
+    checkpoint: &super::ProgressCheckpoint,
+    now: u64,
+) -> super::Progress {
     let book = decision_book();
+    match super::decide_progress_checkpoint(&book, &book.tracks[0], Some(previous), checkpoint, now)
+    {
+        super::ProgressDecision::Store { saved, .. } => saved,
+        super::ProgressDecision::Keep => panic!("the newest place was refused"),
+    }
+}
+
+#[test]
+fn a_restart_clears_only_the_finished_mark_it_names() {
     let now = 1_750_000_000_000;
-    let previous = marked_finished_at(now - 60_000);
-    // The clock on the rewinding device is an hour slow, which must not matter.
-    for (skew, recorded_ago, still_finished) in [
-        (0, 120_000, true),
-        (0, 30_000, false),
-        (3_600_000, 120_000, true),
-        (3_600_000, 30_000, false),
+    let first = marked_finished_at(now - 60_000);
+    let seen = first.finished_override_column();
+    // Another device takes the mark off and puts it back.
+    let again = mark(&mark(&first, false, now - 40_000), true, now - 30_000);
+    assert_ne!(again.finished_override_column(), seen);
+    let mut untimed = first.clone();
+    untimed.finished_marked_at = None;
+    for (previous, seen, still_finished) in [
+        (&first, seen, false),
+        (&again, seen, true),
+        (&again, again.finished_override_column(), false),
+        (&first, Some(0), true),
+        (&first, Some(1), true),
+        (&untimed, Some(1), false),
+        (&untimed, Some(0), true),
     ] {
-        let rewind = restart_at(
-            10.0,
-            now - skew - recorded_ago,
-            now - skew,
-            &previous.updated_at,
+        // The save is dated now, long after every mark.
+        let saved = stored_after(
+            previous,
+            &restart_at(10.0, seen, now, &previous.updated_at),
+            now,
         );
-        match super::decide_progress_checkpoint(
-            &book,
-            &book.tracks[0],
-            Some(&previous),
-            &rewind,
-            now,
-        ) {
-            super::ProgressDecision::Store { saved, .. } => {
-                assert_eq!(saved.book_position_seconds, 10.0);
-                assert_eq!(saved.finished_override, still_finished.then_some(true));
-                assert_eq!(
-                    saved.finished_marked_at,
-                    still_finished.then_some(now - 60_000)
-                );
-            }
-            super::ProgressDecision::Keep => panic!("the rewind is still the newest place"),
-        }
+        assert_eq!(saved.book_position_seconds, 10.0);
+        assert_eq!(saved.finished_override, still_finished.then_some(true));
+        assert_eq!(
+            saved.finished_marked_at,
+            previous.finished_marked_at.filter(|_| still_finished)
+        );
     }
 }
 
 #[test]
-fn a_restart_clears_a_finished_mark_whose_time_is_not_known() {
-    let book = decision_book();
+fn an_older_app_clears_a_mark_as_before_but_not_through_a_kept_recording() {
     let now = 1_750_000_000_000;
-    let mut unknown_mark = marked_finished_at(now - 60_000);
-    unknown_mark.finished_marked_at = None;
-    let known_mark = marked_finished_at(now - 60_000);
-    let mut unknown_age = restart_at(10.0, now - 120_000, now, &known_mark.updated_at);
-    unknown_age.sent_at_ms = None;
-    for (previous, restart) in [
-        (
-            &unknown_mark,
-            &restart_at(10.0, now - 120_000, now, &unknown_mark.updated_at),
-        ),
-        (&known_mark, &unknown_age),
-    ] {
-        match super::decide_progress_checkpoint(
-            &book,
-            &book.tracks[0],
-            Some(previous),
-            restart,
-            now,
-        ) {
-            super::ProgressDecision::Store { saved, .. } => {
-                assert_eq!(saved.finished_override, None);
-            }
-            super::ProgressDecision::Keep => panic!("a restart was refused"),
-        }
-    }
+    let recording = |sequence| {
+        Some(Box::new(super::ProgressRecording {
+            id: "1".repeat(32),
+            sequence,
+            edit_id: None,
+            parent_edit_id: None,
+            deliberate: false,
+            branch_id: None,
+            fork_base: None,
+            prior_branches: Default::default(),
+        }))
+    };
+    let mut previous = marked_finished_at(now - 60_000);
+    previous.recording = recording(1);
+    let current = restart_at(10.0, None, now, &previous.updated_at);
+    assert_eq!(
+        stored_after(&previous, &current, now).finished_override,
+        None
+    );
+    // Its last save was stored, but it never heard back.
+    let mut unheard = restart_at(10.0, None, now, "1749999000000");
+    unheard.recording = recording(2);
+    let saved = stored_after(&previous, &unheard, now);
+    assert_eq!(saved.book_position_seconds, 10.0);
+    assert_eq!(saved.finished_override, Some(true));
 }
 
 #[test]
-fn a_late_near_zero_clock_still_cannot_reset_a_book_marked_finished_since() {
+fn a_late_near_zero_clock_still_cannot_reset_a_finished_book() {
     let book = decision_book();
     let now = 1_750_000_000_000;
     let previous = marked_finished_at(now - 60_000);
-    let mut stray = restart_at(0.0, now - 120_000, now, &previous.updated_at);
+    let mut stray = restart_at(0.0, Some(0), now, &previous.updated_at);
     stray.update.intentional_regression = false;
     assert!(matches!(
         super::decide_progress_checkpoint(&book, &book.tracks[0], Some(&previous), &stray, now),
@@ -1143,13 +1153,13 @@ fn a_late_near_zero_clock_still_cannot_reset_a_book_marked_finished_since() {
 
 #[test]
 fn a_rewind_from_an_app_that_did_not_know_of_the_finish_keeps_the_mark() {
-    // The web app sends this without `intentionalSeek`, which servers without
-    // the recorded mark time honour too.
+    // The web app sends this without `intentionalSeek`, which servers that
+    // cannot tell marks apart honour too.
     let book = decision_book();
     let now = 1_750_000_000_000;
     let mut previous = marked_finished_at(now - 60_000);
     previous.finished_marked_at = None;
-    let mut rewind = restart_at(0.0, now, now, &previous.updated_at);
+    let mut rewind = restart_at(0.0, None, now, &previous.updated_at);
     rewind.update.intentional_seek = false;
     match super::decide_progress_checkpoint(&book, &book.tracks[0], Some(&previous), &rewind, now) {
         super::ProgressDecision::Store { saved, .. } => {

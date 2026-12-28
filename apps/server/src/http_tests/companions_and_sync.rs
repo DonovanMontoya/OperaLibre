@@ -524,6 +524,8 @@ async fn health_reports_whether_the_library_is_still_being_scanned() {
     assert_eq!(body["scanning"], false);
     assert_eq!(body["ready"], true);
     assert_eq!(body["catalogueError"], false);
+    // Apps send a waiting place again by themselves only when they see this.
+    assert_eq!(body["ordersProgress"], true);
 }
 
 /// Apps compare this across a server's saved addresses to keep one library's
