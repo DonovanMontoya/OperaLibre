@@ -310,6 +310,9 @@ const PROGRESS_SUMMARIES: &str =
             duration_seconds, updated_at, finished_override, NULL AS recording
      FROM progress WHERE user_id = ?1";
 
+static PAIR_SUMMARIES: LazyLock<String> =
+    LazyLock::new(|| format!("{PROGRESS_SUMMARIES} AND book_id IN (?2, ?3)"));
+
 #[derive(Debug)]
 pub(crate) struct ProgressStore {
     db: Database,
@@ -319,6 +322,12 @@ pub(crate) struct ProgressStore {
 pub(crate) struct ProgressLookup {
     pub(crate) user_id: Box<str>,
     pub(crate) has_rows: bool,
+}
+
+pub(crate) enum SummaryBooks {
+    One(String),
+    // Keep the common single-book and unfiltered futures small.
+    Pair(Box<[String; 2]>),
 }
 
 impl ProgressStore {
@@ -364,7 +373,7 @@ impl ProgressStore {
     pub(crate) async fn summaries_for_users(
         &self,
         user_ids: &HashSet<String>,
-        book_id: Option<&str>,
+        books: Option<SummaryBooks>,
     ) -> Result<(HashMap<String, Progress>, Vec<ProgressLookup>), ApiError> {
         if user_ids.is_empty() {
             return Ok(Default::default());
@@ -376,17 +385,21 @@ impl ProgressStore {
                 has_rows: false,
             })
             .collect();
-        let book_id = book_id.map(str::to_owned);
         self.db
             .read(move |connection| {
                 let mut found = HashMap::new();
-                let mut statement = if book_id.is_some() {
-                    connection.prepare_cached(&format!("{PROGRESS_SUMMARIES} AND book_id = ?2"))?
-                } else {
-                    connection.prepare_cached(PROGRESS_SUMMARIES)?
+                let (query, ids): (&str, &[String]) = match &books {
+                    None => (PROGRESS_SUMMARIES, &[]),
+                    Some(SummaryBooks::One(id)) => (
+                        &format!("{PROGRESS_SUMMARIES} AND book_id = ?2"),
+                        std::slice::from_ref(id),
+                    ),
+                    Some(SummaryBooks::Pair(ids)) => (&PAIR_SUMMARIES, ids.as_slice()),
                 };
+                let mut statement = connection.prepare_cached(query)?;
                 for lookup in &mut lookups {
-                    let keys = std::iter::once(lookup.user_id.as_ref()).chain(book_id.as_deref());
+                    let keys = std::iter::once(lookup.user_id.as_ref())
+                        .chain(ids.iter().map(String::as_str));
                     let rows = statement.query_map(rusqlite::params_from_iter(keys), |row| {
                         progress_from_row(row, row.get("book_id")?)
                     })?;
