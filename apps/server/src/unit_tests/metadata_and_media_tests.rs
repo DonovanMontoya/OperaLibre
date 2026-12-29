@@ -1752,6 +1752,16 @@ fn proxy_client_addresses_are_trusted_only_from_loopback() {
         "198.51.100.4".parse::<std::net::IpAddr>().unwrap()
     );
 
+    // The same two peers, as a listener on `::` sees them.
+    assert_eq!(
+        super::request_client_ip("[::ffff:127.0.0.1]:4000".parse().unwrap(), &headers),
+        "203.0.113.8".parse::<std::net::IpAddr>().unwrap()
+    );
+    assert_eq!(
+        super::request_client_ip("[::ffff:198.51.100.4]:4000".parse().unwrap(), &headers),
+        "198.51.100.4".parse::<std::net::IpAddr>().unwrap()
+    );
+
     // A proxy that adds its own line rather than merging leaves the client's
     // forged line first; the proxy's observed address is still the one used.
     let mut headers = super::HeaderMap::new();
@@ -1860,12 +1870,22 @@ fn deployment_profiles_choose_safe_defaults() {
     let (legacy_mode, legacy_host) =
         super::resolve_deployment_settings(None, Some("0.0.0.0".to_string())).unwrap();
     assert_eq!(legacy_mode, super::DeploymentMode::Lan);
-    assert_eq!(legacy_host, "0.0.0.0");
+    assert_eq!(legacy_host.to_string(), "0.0.0.0");
 
     let (lan_mode, lan_host) =
         super::resolve_deployment_settings(Some("lan".to_string()), None).unwrap();
     assert_eq!(lan_mode, super::DeploymentMode::Lan);
-    assert_eq!(lan_host, "0.0.0.0");
+    assert_eq!(lan_host.to_string(), "0.0.0.0");
+
+    for (host, mode) in [
+        ("::", super::DeploymentMode::Lan),
+        ("::1", super::DeploymentMode::Local),
+    ] {
+        assert_eq!(
+            super::resolve_deployment_settings(None, Some(host.to_string())).unwrap(),
+            (mode, host.parse().unwrap())
+        );
+    }
 
     assert!(
         super::resolve_deployment_settings(Some("proxy".to_string()), Some("0.0.0.0".to_string()))
