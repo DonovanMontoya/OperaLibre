@@ -612,9 +612,13 @@ pub(crate) fn expired_session_cookie(secure: bool) -> String {
 /// ignored and its own address counts. A forged value from loopback can only
 /// make a caller look *more* remote, which fails closed for local-only setup
 /// and for the per-address login throttle.
+///
+/// A listener on `::` sees an IPv4 peer as `::ffff:127.0.0.1`, which is not
+/// loopback until it is written as IPv4 again.
 pub(crate) fn request_client_ip(peer_address: SocketAddr, headers: &HeaderMap) -> IpAddr {
-    if !peer_address.ip().is_loopback() {
-        return peer_address.ip();
+    let peer = peer_address.ip().to_canonical();
+    if !peer.is_loopback() {
+        return peer;
     }
     headers
         .get_all("x-forwarded-for")
@@ -630,7 +634,7 @@ pub(crate) fn request_client_ip(peer_address: SocketAddr, headers: &HeaderMap) -
         .and_then(|value| value.split(',').next_back())
         .map(str::trim)
         .and_then(|value| value.parse::<IpAddr>().ok())
-        .unwrap_or_else(|| peer_address.ip())
+        .unwrap_or(peer)
 }
 
 pub(crate) fn query_token_allowed(method: &Method, path: &str) -> bool {

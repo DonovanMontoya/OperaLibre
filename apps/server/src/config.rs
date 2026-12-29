@@ -23,7 +23,7 @@ pub(crate) struct ServerConfig {
     /// Whether first-run setup asks for the one-time token: always in
     /// `proxy` mode, and in the other modes when `require_setup_token` is on.
     pub(crate) setup_token_required: bool,
-    pub(crate) host: String,
+    pub(crate) host: IpAddr,
     pub(crate) port: u16,
     pub(crate) max_upload_bytes: Option<u64>,
     pub(crate) max_book_download_bytes: Option<u64>,
@@ -102,7 +102,7 @@ impl DeploymentMode {
 pub(crate) fn resolve_deployment_settings(
     configured_mode: Option<String>,
     configured_host: Option<String>,
-) -> anyhow::Result<(DeploymentMode, String)> {
+) -> anyhow::Result<(DeploymentMode, IpAddr)> {
     let deployment_mode = configured_mode
         .map(|value| DeploymentMode::parse(&value))
         .transpose()?
@@ -115,13 +115,13 @@ pub(crate) fn resolve_deployment_settings(
                 .unwrap_or(DeploymentMode::Local)
         });
     let host = configured_host.unwrap_or_else(|| deployment_mode.default_host().to_string());
-    let host_address = host.parse::<IpAddr>().map_err(|error| {
+    let host = host.parse::<IpAddr>().map_err(|error| {
         anyhow::anyhow!("Invalid server host `{host}`: use a numeric IP address ({error})")
     })?;
     if matches!(
         deployment_mode,
         DeploymentMode::Local | DeploymentMode::Proxy
-    ) && !host_address.is_loopback()
+    ) && !host.is_loopback()
     {
         anyhow::bail!(
             "deployment_mode = {} requires a loopback host such as 127.0.0.1; use deployment_mode = lan for a direct trusted-network listener",
@@ -556,7 +556,7 @@ mod tests {
             let config = ServerConfig::from_values(&values, base, base, |_| None)
                 .expect("missing optional keys must fall back to safe defaults");
             assert_eq!(config.deployment_mode, DeploymentMode::Local);
-            assert_eq!(config.host, "127.0.0.1");
+            assert_eq!(config.host.to_string(), "127.0.0.1");
             assert_eq!(config.port, 4920);
             assert!(config.deployment_mode.secure_cookies());
             assert!(config.max_upload_bytes.is_some());
@@ -612,7 +612,7 @@ mod tests {
             let config = ServerConfig::from_values(&values, repo_root, repo_root, |_| None)
                 .unwrap_or_else(|error| panic!("build ServerConfig from {relative}: {error}"));
             assert_eq!(config.deployment_mode, DeploymentMode::Local);
-            assert_eq!(config.host, "127.0.0.1");
+            assert_eq!(config.host.to_string(), "127.0.0.1");
             assert_eq!(config.port, 4920);
         }
     }
