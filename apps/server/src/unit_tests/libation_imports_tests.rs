@@ -404,6 +404,19 @@ async fn libation_download_budget_failure_is_reported_without_publishing() {
 
 #[cfg(unix)]
 fn libation_browser_fixture(root: &std::path::Path) -> super::AppState {
+    libation_browser_fixture_printing(
+        root,
+        r"printf 'Open https://www.amazon.com/ap/signin?fixture=true\n'",
+    )
+}
+
+/// A Libation whose sign-in runs the shell command `print_address` before it
+/// waits for the reply.
+#[cfg(unix)]
+fn libation_browser_fixture_printing(
+    root: &std::path::Path,
+    print_address: &str,
+) -> super::AppState {
     let (state, _) = fake_libation_state(root);
     let cli = state.libation_config.cli_path.as_ref().unwrap();
     let source = std::fs::read_to_string(cli).unwrap();
@@ -414,7 +427,7 @@ if [ "$command" = "--help" ]; then
   exit 0
 fi
 if [ "$command" = "login-external" ]; then
-  printf 'Open https://www.amazon.com/ap/signin?fixture=true\n'
+  {print_address}
   IFS= read -r response
   printf 'fixture@example.test\tPersonal\tus\tyes\tyes\n' > '{}'
   exit 0
@@ -440,6 +453,57 @@ fn browser_login_request(profile_id: Option<String>) -> super::StartLibationLogi
         account_id: "fixture@example.test".to_string(),
         locale: "us".to_string(),
     }
+}
+
+#[cfg(unix)]
+async fn browser_login_address(print_address: &str) -> String {
+    let root = tempfile::tempdir().unwrap();
+    let state = libation_browser_fixture_printing(root.path(), print_address);
+    let started = super::start_libation_account_login(
+        super::State(state.clone()),
+        super::AdminUser(admin_user()),
+        super::Json(browser_login_request(None)),
+    )
+    .await
+    .unwrap()
+    .0;
+    super::cancel_libation_account_login(
+        super::State(state),
+        super::AdminUser(admin_user()),
+        super::Path(started.session_id),
+    )
+    .await
+    .unwrap();
+    started.login_url
+}
+
+/// .NET prints to a console in blocks of 256 characters and the address is
+/// several times that long, so its start can be read before the rest is there.
+#[cfg(unix)]
+#[tokio::test]
+async fn libation_browser_sign_in_waits_for_the_whole_address() {
+    let address = format!(
+        "https://www.amazon.com/ap/signin?fixture={}",
+        "a".repeat(1_400)
+    );
+    let (start, rest) = address.split_at(256);
+    let (middle, end) = rest.split_at(256);
+    let shown = browser_login_address(&format!(
+        r"printf '{start}'; sleep 0.2; printf '{middle}'; sleep 0.2; printf '{end}\nPaste URL: '"
+    ))
+    .await;
+    assert_eq!(shown.len(), address.len());
+    assert_eq!(shown, address);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn libation_browser_sign_in_takes_an_address_that_nothing_follows() {
+    let started = std::time::Instant::now();
+    let shown =
+        browser_login_address("printf 'Open https://www.amazon.com/ap/signin?fixture=true'").await;
+    assert_eq!(shown, "https://www.amazon.com/ap/signin?fixture=true");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
 
 #[cfg(unix)]
