@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bridge, ControlElement, emit } from "./nativeAudioHarness.ts";
+import { audioElement, bridge, ControlElement, emit } from "./nativeAudioHarness.ts";
 
 const { attachNativeAudioPlayer } = await import("../src/nativeAudio.ts");
 
 function attach(audio: ControlElement, pending: number, adopted: (session: unknown) => void, trackId = "track-3") {
   return attachNativeAudioPlayer(
-    audio as unknown as HTMLAudioElement,
+    audioElement(audio),
     () => undefined,
     () => undefined,
     {

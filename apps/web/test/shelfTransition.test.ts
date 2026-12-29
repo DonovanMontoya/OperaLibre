@@ -41,7 +41,7 @@ function fakeRoot(options: { viewTransitions?: boolean; reducedMotion?: boolean;
         : undefined
     }
   };
-  return { root: root as unknown as HTMLElement, dataset: root.dataset, finishers, updates, style, layout };
+  return { root: root as unknown as HTMLElement, dataset: root.dataset, view: root.ownerDocument.defaultView, finishers, updates, style, layout };
 }
 
 test("names the direction for the stylesheet until the transition finishes", async () => {
@@ -169,8 +169,7 @@ test("on the iPad hiding the shelf keeps its motion", () => {
 function phoneRoot(options: Parameters<typeof fakeRoot>[0] = {}) {
   const fake = fakeRoot(options);
   const frames: FrameRequestCallback[] = [];
-  const view = (fake.root.ownerDocument as unknown as { defaultView: Record<string, unknown> }).defaultView;
-  view.requestAnimationFrame = (callback: FrameRequestCallback) => frames.push(callback);
+  Object.assign(fake.view, { requestAnimationFrame: (callback: FrameRequestCallback) => frames.push(callback) });
   let time = performance.now();
   const frame = (interval = 16) => {
     time += interval;

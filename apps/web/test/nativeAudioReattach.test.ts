@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bridge, ControlElement, emit } from "./nativeAudioHarness.ts";
+import { audioElement, bridge, ControlElement, emit } from "./nativeAudioHarness.ts";
 
 const { attachNativeAudioPlayer, forgetDetachedNativeClock } = await import("../src/nativeAudio.ts");
 bridge.adoptable = undefined;
@@ -12,7 +12,7 @@ function attach(audio: ControlElement, trackId: string, pending?: number, buffer
   fallback?: (position: number, resume: boolean) => void;
 }) {
   return attachNativeAudioPlayer(
-    audio as unknown as HTMLAudioElement,
+    audioElement(audio),
     callbacks?.error ?? (() => undefined),
     callbacks?.fallback ?? (() => undefined),
     {
@@ -157,7 +157,7 @@ test("the carried clock yields to a pending seek, another track, and CarPlay", a
   detach = attach(audio, "track-2", 300);
   await loaded();
   detach();
-  forgetDetachedNativeClock(audio as unknown as HTMLAudioElement);
+  forgetDetachedNativeClock(audioElement(audio));
   detach = attach(audio, "track-2");
   assert.equal((await loaded()).positionSeconds, 0, "the car's checkpoint owns the resume");
   detach();

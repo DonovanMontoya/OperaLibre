@@ -1,8 +1,14 @@
 name: Retry lost runners
 
-# On a schedule, because GitHub does not document whether a workflow_run trigger
-# fires again for a rerun started with the workflow token.
+# As soon as CI fails, and on a schedule: GitHub does not document whether
+# workflow_run fires again for a rerun started with the workflow token, and other
+# workflows lose runners too. Every trigger does the same scan, and the script
+# stops after a run's third attempt, so a rerun cannot loop. A workflow_run job
+# runs main's workflow and script, never the pull request's.
 on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
   schedule:
     - cron: "7,37 * * * *"
   workflow_dispatch:
@@ -10,13 +16,16 @@ on:
 permissions:
   contents: read
 
+# One scan at a time. A CI run that did not fail gets its own group: it has
+# nothing to do, and must not replace a scan that is waiting its turn.
 concurrency:
-  group: retry-lost-runners
+  group: retry-lost-runners${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'failure' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 
 jobs:
   retry:
     name: Rerun jobs that never got a runner
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'failure'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

@@ -7,6 +7,8 @@ export type ProgressWriteOptions = {
   intentionalRegression?: boolean;
   intentionalSeek?: boolean;
   signal?: AbortSignal;
+  /** A save the app sends again by itself. Servers that could not refuse an outdated one do not know the route. */
+  resend?: boolean;
   /**
    * Let the save outlive a closing page. Browsers cap all outstanding
    * keepalive bodies together at 64 KB and keep a timed-out one open, so only

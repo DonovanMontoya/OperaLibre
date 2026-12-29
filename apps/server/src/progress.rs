@@ -606,6 +606,29 @@ pub(crate) async fn update_progress(
     }))
 }
 
+/// A place an app sends again by itself because the server never answered it.
+/// It may be long outdated, so it must name the revision it followed, and it
+/// cannot be a seek, which could undo a finished mark made since. This is a
+/// route of its own because servers up to 0.4.0 ignore the revision: they
+/// answer 404 here instead of storing the place.
+pub(crate) async fn resend_progress(
+    state: State<AppState>,
+    auth: Extension<AuthUser>,
+    book_id: Path<String>,
+    Json(checkpoint): Json<ProgressCheckpoint>,
+) -> Result<Json<ProgressCheckpointResponse>, ApiError> {
+    let update = &checkpoint.update;
+    if checkpoint.base_updated_at.is_none()
+        || update.intentional_seek
+        || update.intentional_regression
+    {
+        return Err(ApiError::bad_request(
+            "Only a place with a base revision and no seek can be sent again.",
+        ));
+    }
+    update_progress(state, auth, book_id, Json(checkpoint)).await
+}
+
 pub(crate) struct ProgressBookkeeping<'a> {
     pub(crate) intentional_seek: bool,
     pub(crate) tz_offset_minutes: Option<i32>,
@@ -1352,6 +1375,9 @@ impl FinishedWorks {
     }
 
     fn finished_at(&self, user_id: &str, book_id: &str) -> Option<&str> {
+        if self.finished_at.is_empty() {
+            return None;
+        }
         let work_id = self.work_by_book.get(book_id)?;
         self.finished_at
             .get(&(user_id.to_string(), work_id.clone()))
@@ -1824,5 +1850,18 @@ mod catalogue_preparation_tests {
             "preparation allocated {allocated} bytes before rejecting an oversized book"
         );
         assert_eq!(result.unwrap_err().status, StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[test]
+    fn unfinished_works_need_no_lookup_key() {
+        let mut works = FinishedWorks::default();
+        works.work_by_book.insert("book".into(), "work".into());
+        let (finish, bytes) =
+            crate::test_alloc::allocated_bytes(|| works.finished_at("reader", "book"));
+        assert_eq!(finish, None);
+        assert_eq!(bytes, 0);
+
+        works.record("reader", "work", "123");
+        assert_eq!(works.finished_at("reader", "book"), Some("123"));
     }
 }
