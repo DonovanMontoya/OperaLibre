@@ -728,6 +728,28 @@ async fn achievements_and_series_follow_what_the_listener_finished() {
 }
 
 #[tokio::test]
+async fn empty_listening_sessions_do_not_wait_for_the_library() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let secret = create_agent(&server, &owner, &["history"]).await;
+
+    let _writer = server.state.library.write().await;
+    let (failed, found) = tokio::time::timeout(
+        Duration::from_secs(5),
+        call_agent_tool(
+            &server,
+            &secret,
+            "get_listening_sessions",
+            serde_json::json!({}),
+        ),
+    )
+    .await
+    .expect("empty sessions need no book titles");
+    assert!(!failed, "{found}");
+    assert_eq!(found, serde_json::json!({ "sessions": [] }));
+}
+
+#[tokio::test]
 async fn agent_achievements_count_every_second_but_only_consecutive_active_days() {
     let server = TestServer::start(1).await;
     let owner = server.setup_owner().await;
