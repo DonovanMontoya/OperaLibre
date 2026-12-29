@@ -24,7 +24,7 @@ const react = {
   useState: (initial: unknown) => [initial, noop]
 };
 function deferred<T>() {
-  let resolve!: (value: T) => void;
+  let resolve!: (value: T | Promise<T>) => void;
   const promise = new Promise<T>(done => { resolve = done; });
   return { promise, resolve };
 }
@@ -113,6 +113,32 @@ for (const connectAt of ["before-cache", "during-restore", "after-restore"]) {
       assert.ok(f.visible.every(tab => tab === (saved ? "reading" : "shelf")), JSON.stringify(f.visible));
     });
   }
+}
+
+// A finished book that was begun again: the shelf saved on the device can be
+// older than that, so only an answer from the server may close the book.
+const finished: StartupBook = { ...playing, progress: { status: "finished" } };
+for (const [answer, live, tabs, playback] of [
+  ["in progress", () => [playing, browsed], ["reading"], "playing"],
+  ["finished elsewhere", () => [finished, browsed], ["shelf"], null],
+  ["no answer", () => Promise.reject(new Error("unreachable")), ["reading"], "playing"]
+] as const) {
+  test(`a saved shelf that calls the open book finished does not close it: ${answer}`, async () => {
+    const f = fixture();
+    f.connect();
+    const loading = f.load();
+    f.cache.resolve([finished, browsed]);
+    await f.cachedApplied.promise;
+    f.paint();
+    assert.deepEqual(f.visible, []);
+    assert.equal(f.state().playback, "playing");
+    f.live.resolve(live());
+    await loading;
+    if (playback) f.restore();
+    f.paint();
+    assert.deepEqual([...new Set(f.visible)], tabs);
+    assert.equal(f.state().playback, playback);
+  });
 }
 
 test("cached Reading removed before restore never becomes a visible tab", async () => {
