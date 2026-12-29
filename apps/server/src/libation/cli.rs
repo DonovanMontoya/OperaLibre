@@ -720,17 +720,23 @@ pub(crate) fn run_interactive_libation_login(
             let _ = started_sender.send(Err(message.clone()));
             return Err(message);
         }
-        match output_receiver.recv_timeout(remaining.min(Duration::from_secs(1))) {
+        match output_receiver.recv_timeout(remaining.min(LIBATION_LOGIN_OUTPUT_QUIET)) {
             Ok(chunk) => {
                 output.push_str(&String::from_utf8_lossy(&chunk));
                 if output.len() > 128 * 1024 {
                     output = text_tail(&output, 128 * 1024);
                 }
+                // The last word may be an address that is still being printed.
+                let whole_words = output.trim_end_matches(|c: char| !c.is_whitespace());
+                if let Some(url) = extract_libation_login_url(whole_words) {
+                    break url;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 if let Some(url) = extract_libation_login_url(&output) {
                     break url;
                 }
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 let status = child.0.try_wait().ok().flatten();
                 let message = format!(
