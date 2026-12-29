@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { loadHook } from "./hookHarness.ts";
+import { loadHook, type ProgressHookOptions } from "./hookHarness.ts";
+import { ApiError } from "../src/apiError.ts";
+import { createProgressRetry, type WaitingProgressSave } from "../src/progressRetry.ts";
 import * as reliability from "../src/reliability.ts";
 import * as carLibrary from "../src/carLibrary.ts";
 import type { CarPlaybackSession } from "../src/carLibrary.ts";
@@ -8,6 +10,7 @@ import * as seekIntent from "../src/progressSeekIntent.ts";
 import * as clips from "../src/clips.ts";
 import { library } from "./performance/fixtures.ts";
 import type * as nativeAudio from "../src/nativeAudio.ts";
+import type { PendingSeek } from "../src/playbackTypes.ts";
 import type { ProgressWriteOptions } from "../src/serverBackend.ts";
 import type { Book, BookProgress, Progress, Track } from "../src/types.ts";
 
@@ -37,7 +40,7 @@ for (const laterTrack of [false, true]) {
       f.options.storeCanonicalServerProgress = sync.storeCanonicalServerProgress;
       let server = f.server;
       f.dependencies["./api"].getProgress = async () => server;
-      f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+      f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
         f.writes.push({ progress, options });
         const ownRecording = progress.recording && server.recording
           && progress.recording.id === server.recording.id;
@@ -86,7 +89,7 @@ function fixture(sharedStorage?: Pick<Storage, "getItem" | "setItem" | "removeIt
     updatedAt: "2026-09-30T11:56:00Z" }, reliability.syncedProgress(server, "2026-09-30T11:55:00Z"));
   const book: FixtureBook = { id: "book", source: "server", tracks: [{ id: "track", durationSeconds: 7200 }], durationSeconds: 7200,
     progress: { ...server, status: "inProgress" } };
-  const writes: Array<{ progress: Progress; options: any }> = [];
+  const writes: Array<{ progress: Progress; options: ProgressWriteOptions }> = [];
   const seeks: Array<{ trackId: string; positionSeconds: number }> = [];
   const canonical: Progress[] = [];
   const effects: Array<() => unknown> = [];
@@ -116,7 +119,7 @@ function fixture(sharedStorage?: Pick<Storage, "getItem" | "setItem" | "removeIt
       getBooks: async (): Promise<FixtureBook[]> => [book], getLibationBooks: async () => [],
       isNetworkError: (_error: unknown) => false, isServerBusyError: (_error: unknown) => false,
       isServerNotReadyError: (_error: unknown) => false,
-      saveProgress: async (_book: string, progress: Progress, options?: ProgressWriteOptions): Promise<Progress> => {
+      saveProgress: async (_book: string, progress: Progress, options: ProgressWriteOptions): Promise<Progress> => {
         writes.push({ progress, options });
         return { ...server, trackId: progress.trackId, positionSeconds: progress.positionSeconds,
           bookPositionSeconds: progress.bookPositionSeconds, updatedAt: "1790769660000", accepted: true };
@@ -126,7 +129,7 @@ function fixture(sharedStorage?: Pick<Storage, "getItem" | "setItem" | "removeIt
     "./startup": { startupDestinationAfterLoad: () => ({}) },
     "./formatting": { trackOffsetSeconds: () => 0 }
   };
-  const options: Record<string, any> = {
+  const options: ProgressHookOptions = {
     playbackBaselineRef: ref(null), clipPreviewBookIdRef: ref(null),
     currentUser: { id: "reader" }, playbackBook: book, playbackBookKey: "book", nativeAudio: false,
     acknowledgedServerPositionRef: ref(new Map()), explicitSessionStartBookIdRef: ref(null),
@@ -135,7 +138,7 @@ function fixture(sharedStorage?: Pick<Storage, "getItem" | "setItem" | "removeIt
     restoredProgressBookId: ref(null), resumeAutoplayBookIdRef: ref(null), resumeAutoplayPendingRef: ref(false),
     resumeReconciliationBookIdRef: ref(null), startupProgressAppliedRef: ref(false), startupViewReadyRef: ref(true),
     scheduleStartupReveal: noop, setCurrentTrackId: noop, setDuration: noop, setPosition: noop,
-    setRestoredPlaybackBookId: noop, setPendingSeek: (seek: any) => seeks.push(seek),
+    setRestoredPlaybackBookId: noop, setPendingSeek: (seek: PendingSeek) => seeks.push(seek),
     storeCanonicalServerProgress: (_book: unknown, progress: Progress) => canonical.push(progress), updateBookProgress: noop,
     previousCheckpoint: (bookId: string) => reliability.readProgressCheckpoint(storage, "server", "reader", bookId),
     writeCheckpoint: write,
@@ -174,7 +177,7 @@ function fixture(sharedStorage?: Pick<Storage, "getItem" | "setItem" | "removeIt
 }
 
 function controlsFor(f: ReturnType<typeof fixture>) {
-  f.options.setPendingSeek = (seek: any) => { f.seeks.push(seek); f.options.pendingSeekRef.current = seek; };
+  f.options.setPendingSeek = (seek: PendingSeek) => { f.seeks.push(seek); f.options.pendingSeekRef.current = seek; };
   return loadHook("usePlaybackControls", {
     ...f.dependencies,
     "./offlinePlayback": { playbackRestoreBookAfterAction: (_previous: unknown, id: string) => id },
@@ -205,7 +208,7 @@ for (const mode of ["paused", "playing", "pending seek", "untouched", "other boo
     f.options.setPlaybackBookId = (id: string | null) => { activeBook = id; };
     f.options.setCurrentTrackId = (id: string | null) => { track = id; };
     f.options.setIsPlaying = (value: boolean) => { playing = value; };
-    f.options.setPendingSeek = (seek: unknown) => { f.options.pendingSeekRef.current = seek; };
+    f.options.setPendingSeek = (seek: PendingSeek | null) => { f.options.pendingSeekRef.current = seek; };
     let sync: ReturnType<ReturnType<typeof loadHook>>;
     f.options.pausePlayback = () => {
       f.options.audioRef.current.paused = true;
@@ -399,7 +402,7 @@ for (const nativeAudio of [false, true]) {
     let offline = false;
     let loseReply = true;
     Object.assign(f.dependencies["./api"], { getFreshProgress: async () => server });
-    f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+    f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
       f.writes.push({ progress, options });
       if (offline) throw new Error("offline");
       const own = progress.recording && server.recording
@@ -529,7 +532,7 @@ test("a fresh chapter selection uses a newer shelf revision without requiring re
   assert.equal(f.checkpoint().updatedAt, prior.updatedAt);
   controlsFor(f).seekBookPositionInBook(f.book, 1800);
   assert.equal(f.options.explicitSessionStartBookIdRef.current, "book");
-  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
     f.writes.push({ progress, options });
     return progress.baseUpdatedAt === refreshed.updatedAt
       ? { ...refreshed, ...progress, updatedAt: "1790769840000", accepted: true }
@@ -561,7 +564,7 @@ test("an already journaled seek cannot borrow a later shelf revision on retry", 
   const f = fixture();
   f.write(reliability.syncedProgress(f.server));
   controlsFor(f).seekBookPositionInBook(f.book, 1800);
-  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
     f.writes.push({ progress, options });
     throw new Error("offline");
   };
@@ -743,7 +746,7 @@ test("an acknowledged in-flight save rebases the queued edit without replacing i
   f.options.playbackTouchedRef.current = true;
   let respond!: (value: Progress) => void;
   const firstResponse = new Promise<Progress>(resolve => { respond = resolve; });
-  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
     f.writes.push({ progress, options });
     if (f.writes.length === 1) return firstResponse;
     return { ...f.server, ...progress, updatedAt: "1790769660001" };
@@ -925,7 +928,7 @@ test("a rejected same-position response never rebases a newer queued checkpoint"
   f.options.playbackTouchedRef.current = true;
   let respond!: (value: Progress) => void;
   const firstResponse = new Promise<Progress>(resolve => { respond = resolve; });
-  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
     f.writes.push({ progress, options });
     if (f.writes.length === 1) return firstResponse;
     return { ...f.server, positionSeconds: 1060, bookPositionSeconds: 1060, updatedAt: "1790769660000", accepted: false };
@@ -953,7 +956,7 @@ for (const nativeAudio of [false, true]) {
     f.write(reliability.syncedProgress(f.server));
     const rejected = { ...f.server, positionSeconds: 1800, bookPositionSeconds: 1800,
       updatedAt: "1790769660000", accepted: false };
-    f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+    f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
       f.writes.push({ progress, options });
       return rejected;
     };
@@ -997,7 +1000,7 @@ for (const [competingEdit, resendFails] of [[false, false], [true, false], [fals
       updatedAt: "1790769660000", accepted: false };
     const sync = loadHook("useProgressSync", f.dependencies)(f.options);
     f.options.storeCanonicalServerProgress = sync.storeCanonicalServerProgress;
-    f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+    f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
       f.writes.push({ progress, options });
       if (competingEdit) {
         f.write(reliability.pendingProgress({ ...f.server, positionSeconds: 1090, bookPositionSeconds: 1090,
@@ -1044,7 +1047,7 @@ test("lost restore resend keeps the newer server revision fetched after library 
     markOptimisticSeek();
   };
   f.dependencies["./api"].getProgress = async () => fetchedRevision;
-  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
     f.writes.push({ progress, options });
     if (f.writes.length === 1) {
       markLibrarySent();
@@ -1074,7 +1077,7 @@ test("a duplicate replay refused after an accepted one leaves no overruled marke
   const accepted = { ...f.server, positionSeconds: 1060, bookPositionSeconds: 1060, updatedAt: "1790769660000" };
   const sync = loadHook("useProgressSync", f.dependencies)(f.options);
   f.options.storeCanonicalServerProgress = sync.storeCanonicalServerProgress;
-  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
     f.writes.push({ progress, options });
     f.write(reliability.syncedProgress(accepted, f.local.localUpdatedAt));
     return { ...accepted, accepted: false };
@@ -1104,9 +1107,9 @@ for (const nativeAudio of [false, true]) {
     Object.assign(f.dependencies["./api"], { getFreshProgress: async () => ({ ...rejected, accepted: undefined }) });
     const sync = loadHook("useProgressSync", f.dependencies)(f.options);
     f.options.storeCanonicalServerProgress = sync.storeCanonicalServerProgress;
-    f.options.setPendingSeek = (seek: any) => { f.seeks.push(seek); f.options.pendingSeekRef.current = seek; };
+    f.options.setPendingSeek = (seek: PendingSeek) => { f.seeks.push(seek); f.options.pendingSeekRef.current = seek; };
     await f.restore();
-    assert.equal(f.options.pendingSeekRef.current.positionSeconds, 1800);
+    assert.equal(f.options.pendingSeekRef.current?.positionSeconds, 1800);
 
     // The engine applies the restore, then listens further without a new seek.
     f.options.pendingSeekRef.current = null;
@@ -1175,7 +1178,7 @@ test("newer native recovery retains the rejected base until canonical restore is
     updatedAt: Date.parse("2026-09-30T12:02:00Z")
   });
   f.dependencies["./api"].getProgress = async () => rejected;
-  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
     f.writes.push({ progress, options });
     return rejected;
   };
@@ -1225,7 +1228,7 @@ for (const [action, target, resetBypass] of [
     f.options.playbackTouchedRef.current = true;
     let release!: () => void;
     const blocked = new Promise<void>(resolve => { release = resolve; });
-    f.dependencies["./api"].saveProgress = async (bookId: string, progress: Progress, options: unknown) => {
+    f.dependencies["./api"].saveProgress = async (bookId: string, progress: Progress, options: ProgressWriteOptions) => {
       f.writes.push({ progress, options });
       if (bookId === "blocker") await blocked;
       return { ...f.server, ...progress, bookId, updatedAt: "1790769660000", accepted: true };
@@ -1253,11 +1256,11 @@ for (const [action, target, resetBypass] of [
     const adopting = car.adoptCarPlaybackState();
     await queued;
     assert.equal(f.checkpoint().bookPositionSeconds, target);
-    assert.equal(f.options.queuedProgressSaves.current.get("book").carSeek, true);
+    assert.equal(f.options.queuedProgressSaves.current.get("book")?.carSeek, true);
     assert.equal(seekIntent.readProgressSeekIntent(f.storage, "server", "reader", "book")?.targetBookPosition, target);
     f.options.audioRef.current.currentTime = 1;
     const persisting = sync.persistProgress();
-    assert.equal(f.options.queuedProgressSaves.current.get("book").progress.bookPositionSeconds, 1);
+    assert.equal(f.options.queuedProgressSaves.current.get("book")?.progress.bookPositionSeconds, 1);
     assert.equal(f.writes.length, 1, "the native target and replacement must both wait for the drain");
     release();
     await Promise.all([draining, adopting, persisting]);
@@ -1276,17 +1279,17 @@ test("idle conflict adoption stages canonical position before advancing the play
   f.options.playbackTouchedRef.current = true;
   f.options.audioRef.current.currentTime = 3600;
   f.write(reliability.syncedProgress(f.server));
-  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
     f.writes.push({ progress, options });
     return rejected;
   };
   Object.assign(f.dependencies["./api"], { getFreshProgress: async () => ({ ...rejected, accepted: undefined }) });
-  f.options.setPendingSeek = (seek: any) => { f.seeks.push(seek); f.options.pendingSeekRef.current = seek; };
+  f.options.setPendingSeek = (seek: PendingSeek) => { f.seeks.push(seek); f.options.pendingSeekRef.current = seek; };
   const sync = loadHook("useProgressSync", f.dependencies)(f.options);
   await sync.persistProgress();
   Object.assign(globalThis, { document: { visibilityState: "visible" } });
   await sync.foregroundProgressActionsRef.current.adoptNewerServerProgress();
-  assert.equal(f.options.pendingSeekRef.current.positionSeconds, 1800);
+  assert.equal(f.options.pendingSeekRef.current?.positionSeconds, 1800);
   assert.equal(f.checkpoint().baseUpdatedAt, rejected.updatedAt);
   await sync.persistProgress();
   assert.equal(f.writes[1].progress.positionSeconds, 1800);
@@ -1300,7 +1303,7 @@ test("legacy unmarked local recovery is never mistaken for a server revision", a
   f.write(legacy);
   const sync = loadHook("useProgressSync", f.dependencies)(f.options);
   f.options.storeCanonicalServerProgress = sync.storeCanonicalServerProgress;
-  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
     assert.equal(f.checkpoint().syncStatus, undefined);
     assert.equal(f.checkpoint().baseUpdatedAt, undefined);
     f.writes.push({ progress, options });
@@ -1337,7 +1340,7 @@ for (const laterTrack of [false, true]) {
         let olderStarted!: () => void;
         const replayStarted = new Promise<void>(resolve => { olderStarted = resolve; });
         f.dependencies["./api"].getProgress = async () => server;
-        f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+        f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
           f.writes.push({ progress, options });
           if (f.writes.length === 1) {
             olderStarted();
@@ -1441,7 +1444,7 @@ test("a rejected library replay cannot authorize native recovery over another re
   let replayStarted!: () => void;
   const started = new Promise<void>(resolve => { replayStarted = resolve; });
   f.dependencies["./api"].getProgress = async () => remote;
-  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
     f.writes.push({ progress, options });
     if (f.writes.length === 1) { replayStarted(); await pending; }
     return remote;
@@ -1471,7 +1474,7 @@ test("restore follows another device's later save when its own resend is refused
   let replayStarted!: () => void;
   const started = new Promise<void>(resolve => { replayStarted = resolve; });
   f.dependencies["./api"].getProgress = async () => healed;
-  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
     f.writes.push({ progress, options });
     if (f.writes.length > 1) return later;
     replayStarted();
@@ -1504,7 +1507,7 @@ test("cancelling recovery during a library replay preserves a subsequent local e
   const pending = new Promise<void>(resolve => { releaseReplay = resolve; });
   let replayStarted!: () => void;
   const started = new Promise<void>(resolve => { replayStarted = resolve; });
-  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
     f.writes.push({ progress, options });
     replayStarted();
     await pending;
@@ -1548,7 +1551,7 @@ for (const laterTrack of [false, true]) {
     let replayStarted!: () => void;
     const started = new Promise<void>(resolve => { replayStarted = resolve; });
     f.dependencies["./api"].getProgress = async () => server;
-    f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+    f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
       f.writes.push({ progress, options });
       if (f.writes.length === 1) { replayStarted(); await pending; }
       if (progress.baseUpdatedAt !== server.updatedAt) return { ...server, accepted: false };
@@ -1573,7 +1576,7 @@ test("a replay that waits for an earlier save reads fresh progress outside the s
   const others = Array.from({ length: 40 }, (_, i) => ({ ...f.book, id: `other-${i}` }));
   f.dependencies["./api"].getBooks = async () => [f.book, ...others];
   let release!: () => void;
-  const prior = new Promise<void>((resolve) => { release = resolve; });
+  const prior = new Promise<null>((resolve) => { release = () => resolve(null); });
   f.options.libraryProgressReplaysRef.current.set("book", prior);
   const reads = new Map<string, unknown>();
   Object.assign(f.dependencies["./offline"], {
@@ -1624,7 +1627,7 @@ for (const restoreFirst of [false, true]) {
     let replayStarted!: () => void;
     const started = new Promise<void>(resolve => { replayStarted = resolve; });
     f.dependencies["./api"].getProgress = async () => server;
-    f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+    f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
       f.writes.push({ progress, options });
       if (f.writes.length === 1) { replayStarted(); await pending; }
       if (progress.baseUpdatedAt !== server.updatedAt) return { ...server, accepted: false };
@@ -1683,7 +1686,7 @@ for (const refresh of ["slow", "failed", "cancelled restore"] as const) {
       return [{ ...f.book, progress: { ...server, status: "inProgress" } }];
     };
     f.dependencies["./api"].getProgress = async () => server;
-    f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+    f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
       f.writes.push({ progress, options });
       if (f.writes.length === 1) { replayStarted(); await pending; }
       if (progress.baseUpdatedAt !== server.updatedAt) return { ...server, accepted: false };
@@ -1743,7 +1746,7 @@ for (const cacheReplay of [false, true]) {
       let replayStarted!: () => void;
       const started = new Promise<void>(resolve => { replayStarted = resolve; });
       f.dependencies["./api"].getProgress = async () => server;
-      f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+      f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
         f.writes.push({ progress, options });
         if (f.writes.length === 1) { replayStarted(); await pending; }
         if (progress.baseUpdatedAt !== server.updatedAt) return { ...server, accepted: false };
@@ -1788,7 +1791,7 @@ for (const store of ["none", "legacy"] as const) {
       updatedAt: Date.parse("2026-09-30T12:05:00Z")
     });
     f.dependencies["./api"].getProgress = async () => remote;
-    f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+    f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
       f.writes.push({ progress, options });
       const rejected = progress.baseUpdatedAt !== undefined
         ? progress.baseUpdatedAt !== remote.updatedAt
@@ -1826,7 +1829,7 @@ test("web pause keeps its listening position after an untouched phone restores t
     durationSeconds: 7200, updatedAt: Date.parse("2026-09-30T12:05:00Z")
   });
   await phone.restore();
-  window.localStorage = web.storage as unknown as Storage;
+  Object.assign(window, { localStorage: web.storage });
   Object.assign(document, { visibilityState: "visible" });
   const sync = loadHook("useProgressSync", web.dependencies)(web.options);
   await sync.persistProgress();
@@ -1904,7 +1907,7 @@ for (const cacheReplay of [false, true]) {
         const started = [0, 1].map(i => new Promise<void>(resolve => { starts[i] = resolve; }));
         const pending = [0, 1].map(i => new Promise<void>(resolve => { releases[i] = resolve; }));
         f.dependencies["./api"].getProgress = async () => server;
-        f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+        f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
           const i = f.writes.length;
           f.writes.push({ progress, options });
           if (i < 2) { starts[i](); await pending[i]; }
@@ -1969,7 +1972,7 @@ for (const cacheReplay of [false, true]) {
     const started = new Promise<void>(resolve => { replayStarted = resolve; });
     f.dependencies["./api"].getBooks = async () => [{ ...f.book, progress: { ...server, status: "inProgress" } }];
     f.dependencies["./api"].getProgress = async () => server;
-    f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+    f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
       f.writes.push({ progress, options });
       if (progress.baseUpdatedAt !== undefined && progress.baseUpdatedAt !== server.updatedAt) {
         return { ...server, accepted: false };
@@ -2014,7 +2017,7 @@ for (const settled of [false, true]) {
     const started = [0, 1].map(i => new Promise<void>(resolve => { starts[i] = resolve; }));
     const pending = [0, 1].map(i => new Promise<void>(resolve => { releases[i] = resolve; }));
     f.dependencies["./api"].getProgress = async () => server;
-    f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+    f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
       const i = f.writes.length;
       f.writes.push({ progress, options });
       if (i < 2) { starts[i](); await pending[i]; }
@@ -2059,7 +2062,7 @@ for (const popOut of [false, true]) {
     const elsewhere = { ...f.server, positionSeconds: 2400, bookPositionSeconds: 2400,
       updatedAt: String(Number(f.server.updatedAt) + 60_000) };
     Object.assign(f.dependencies["./api"], { getProgress: async () => elsewhere });
-    f.options.setPendingSeek = (seek: any) => { f.seeks.push(seek); f.options.pendingSeekRef.current = seek; };
+    f.options.setPendingSeek = (seek: PendingSeek) => { f.seeks.push(seek); f.options.pendingSeekRef.current = seek; };
     if (popOut) f.options.playerOnScreen = () => true;
     Object.assign(globalThis, { document: { visibilityState: "hidden" } });
     const sync = loadHook("useProgressSync", f.dependencies)(f.options);
@@ -2144,7 +2147,7 @@ function carCheckpointFixture(session: { bookPositionSeconds: number; updatedAt:
   const acknowledged: number[] = [];
   // localStorageWrites fails writes only, as a full disk does, leaving the
   // older checkpoint readable.
-  const down = { localStorage: false, localStorageWrites: false, indexedDB: false, server: false };
+  const down = { localStorage: false, localStorageWrites: false, indexedDB: false, indexedDBStalled: false, server: false };
   const { getItem, setItem } = f.storage;
   f.storage.setItem = (key: string, value: string) => {
     if (down.localStorage || down.localStorageWrites) throw new Error("QuotaExceededError");
@@ -2161,6 +2164,7 @@ function carCheckpointFixture(session: { bookPositionSeconds: number; updatedAt:
   };
   f.dependencies["./offline"].getCachedProgress = async (_user: string, bookId: string) => {
     if (down.indexedDB) throw new Error("IndexedDB unavailable");
+    if (down.indexedDBStalled) await new Promise(() => {});
     return indexedDB.get(bookId) ?? null;
   };
   simulateSaveOutages(f, down);
@@ -2253,18 +2257,18 @@ test("CarPlay counts a server answer to the web save that replaced its queued ch
   let release!: () => void;
   const blocked = new Promise<void>(resolve => { release = resolve; });
   const saveProgress = c.f.dependencies["./api"].saveProgress;
-  c.f.dependencies["./api"].saveProgress = async (bookId: string, progress: Progress, options?: ProgressWriteOptions) => {
+  c.f.dependencies["./api"].saveProgress = async (bookId: string, progress: Progress, options: ProgressWriteOptions) => {
     if (bookId === "blocker") { await blocked; return { ...c.f.server, bookId, accepted: true }; }
     return saveProgress(bookId, progress, options);
   };
   const { car, sync } = c.open();
   c.f.options.queuedProgressSaves.current.set("blocker", { bookId: "blocker",
-    progress: { ...c.f.server, bookId: "blocker" }, intentionalSeekGeneration: 0, intentionalRegression: false });
+    progress: { ...c.f.server, bookId: "blocker" }, isPaused: true, intentionalSeekGeneration: 0, intentionalRegression: false });
   const draining = sync.flushProgressSaveQueue();
   const adopting = car.adoptCarPlaybackState();
   await new Promise(resolve => setImmediate(resolve));
   const persisting = sync.persistProgress();
-  assert.equal(c.f.options.queuedProgressSaves.current.get("book").progress.bookPositionSeconds, 1900);
+  assert.equal(c.f.options.queuedProgressSaves.current.get("book")?.progress.bookPositionSeconds, 1900);
   release();
   await Promise.all([draining, adopting, persisting]);
   assert.equal(c.f.writes.at(-1)!.progress.bookPositionSeconds, 1900);
@@ -2318,7 +2322,7 @@ test("a server rejection with both local stores down keeps a CarPlay checkpoint 
   // An hour of server clock skew makes the kept copy look later than the car.
   const kept = { ...c.f.server, positionSeconds: 2500, bookPositionSeconds: 2500,
     updatedAt: String(carSession.updatedAt + 3_600_000) };
-  c.f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+  c.f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
     c.f.writes.push({ progress, options });
     return { ...kept, accepted: false };
   };
@@ -2388,7 +2392,7 @@ for (const [seek, storage] of [[false, "unavailable"], [true, "unavailable"], [f
     // Another device saved after the car's library snapshot was taken.
     const original = c.f.server.updatedAt;
     let server: Progress = { ...c.f.server, positionSeconds: 2500, bookPositionSeconds: 2500, updatedAt: "1790769700000" };
-    c.f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+    c.f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
       c.f.writes.push({ progress, options });
       if (progress.baseUpdatedAt !== server.updatedAt) return { ...server, accepted: false };
       server = { ...server, ...progress, updatedAt: String(Number(server.updatedAt) + 1), accepted: true };
@@ -2431,7 +2435,7 @@ async function stampFromSnapshot(c: ReturnType<typeof carCheckpointFixture>) {
 
 // A server that has no copy until one is saved, and keeps any other copy.
 function unplayedServer(c: ReturnType<typeof carCheckpointFixture>, stored: Progress | null = null) {
-  c.f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+  c.f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
     c.f.writes.push({ progress, options });
     if (stored && progress.baseUpdatedAt !== stored.updatedAt) return { ...stored, accepted: false };
     stored = { ...progress, updatedAt: "1790769700000", accepted: true };
@@ -2491,7 +2495,7 @@ test("a legacy local copy without a base keeps the empty snapshot base", async (
   // Another device has saved since; a write without a base falls back to
   // timestamp ordering, which the newer car checkpoint would win.
   let stored: Progress = { ...c.f.server, positionSeconds: 2500, bookPositionSeconds: 2500 };
-  c.f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+  c.f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
     c.f.writes.push({ progress, options });
     if (progress.baseUpdatedAt !== undefined && progress.baseUpdatedAt !== stored.updatedAt) {
       return { ...stored, accepted: false };
@@ -2579,7 +2583,7 @@ for (const reply of ["a refusal before the first checkpoint", "a later refusal",
     const restoreRequest = Promise.withResolvers<void>();
     const restoreReply = Promise.withResolvers<Progress>();
     f.dependencies["./api"].getProgress = async () => healed;
-    f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: unknown) => {
+    f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
       f.writes.push({ progress, options });
       if (f.writes.length === 1) {
         shelfRequest.resolve();
@@ -2630,7 +2634,7 @@ function revisionServer(f: ReturnType<typeof fixture>, down?: { server: boolean 
     if (down?.server) throw new TypeError("Failed to fetch");
     return stored;
   };
-  f.dependencies["./api"].saveProgress = async (_id: string, progress: Progress, options: any) => {
+  f.dependencies["./api"].saveProgress = async (_id: string, progress: Progress, options: ProgressWriteOptions) => {
     f.writes.push({ progress, options });
     const sameRecording = !!stored.recording && stored.recording.id === progress.recording?.id;
     if ((sameRecording && progress.recording!.sequence <= stored.recording!.sequence)
@@ -2747,9 +2751,9 @@ test("a lost restore resend preserves native listening after a receipt held only
   f.dependencies["./nativeAudio"].getNativeAudioRecovery = async () => ({
     trackId: "track", positionSeconds: 1300, bookPositionSeconds: 1300, updatedAt: Date.now() + 1000
   });
-  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress) => {
+  f.dependencies["./api"].saveProgress = async (_book: string, progress: Progress, options: ProgressWriteOptions) => {
     assert.equal(progress.bookPositionSeconds, 1300);
-    f.writes.push({ progress, options: undefined });
+    f.writes.push({ progress, options });
     throw new TypeError("Failed to fetch");
   };
   await f.restore();
@@ -3102,7 +3106,7 @@ for (const [source, resumed, stillFull = false] of [
     const [replay, listening] = f.writes;
     assert.equal(replay.options.intentionalSeek, source !== "later cached listening");
     assert.equal(replay.progress.baseUpdatedAt, f.server.updatedAt);
-    if (source !== "later cached listening") assert.equal(replay.progress.recording?.id, rewind.recording.id);
+    if (source !== "later cached listening") assert.equal(replay.progress.recording?.id, rewind.recording?.id);
     assert.equal(listening.options.intentionalSeek, false);
   });
 }
@@ -3188,7 +3192,7 @@ async function offlineRewindWithStorageFull(device: "phone" | "car", to: number,
       updatedAt: Date.now() + 5000 });
     await car.adoptCarPlaybackState();
   }
-  for (const name of ["intentionalSeekGenerationRef", "intentionalSeekTargetRef", "acknowledgedSeekGenerationRef"]) {
+  for (const name of ["intentionalSeekGenerationRef", "intentionalSeekTargetRef", "acknowledgedSeekGenerationRef"] as const) {
     f.options[name].current = new Map();
   }
   f.options.playbackBaselineRef.current = null;
@@ -3216,7 +3220,7 @@ test("a rewind made offline with storage full is still deliberate when the playe
   const { f, server, restarted } = c;
   c.down.server = true;
   // An offline restore resumes from the copy IndexedDB kept.
-  f.options.playbackBaselineRef.current = c.indexedDB.get("book");
+  f.options.playbackBaselineRef.current = c.indexedDB.get("book") ?? null;
   f.options.audioRef.current.currentTime = 505;
   await restarted.sync.persistProgress();
   c.down.server = false;
@@ -3267,4 +3271,329 @@ test("a phone rewind the server refused does not mark the next save as deliberat
     [progress.bookPositionSeconds, options.intentionalSeek, options.intentionalRegression]),
   [[500, true, true], [505, false, false]]);
   assert.equal(server.get().bookPositionSeconds, 1500);
+});
+
+/** The phone's hooks with the app's own retry, whose one timer the test runs by hand. */
+function retryFixture() {
+  const c = carCheckpointFixture(carSession);
+  const { f } = c;
+  const server = revisionServer(f, c.down);
+  const save = f.dependencies["./api"].saveProgress;
+  let failure: unknown = null;
+  // 0.4.0 has no resend route, and stores whatever the ordinary one is sent.
+  let old = false;
+  let arrived: () => Promise<void> = async () => {};
+  const resent: Array<{ progress: Progress; options: ProgressWriteOptions }> = [];
+  f.dependencies["./api"].saveProgress = async (id: string, progress: Progress, options: ProgressWriteOptions = {}) => {
+    if (options.resend) resent.push({ progress, options });
+    if (failure) throw failure;
+    if (options.resend) {
+      if (old) throw new ApiError("Unknown API route", 404);
+      if (progress.baseUpdatedAt === undefined || options.intentionalSeek || options.intentionalRegression) throw new ApiError("", 400);
+    } else if (old) server.set({ ...server.get(), updatedAt: progress.baseUpdatedAt ?? "" });
+    const saved = await save(id, progress, options);
+    await arrived();
+    return saved;
+  };
+  let timer: (() => void) | null = null;
+  let wait = 0;
+  const retry = createProgressRetry({ addEventListener() {}, removeEventListener() {},
+    setTimeout(handler: TimerHandler, delay = 0) { timer = handler as () => void; wait = delay; return 1; }, clearTimeout() { timer = null; }
+  }, { visibilityState: "visible", addEventListener() {}, removeEventListener() {} });
+  Object.assign(f.options, { progressRetry: retry, playerOnScreen: () => true });
+  f.options.nativeForegroundSyncGateRef.current.shouldDeferServerAdoption = () => false;
+  f.options.restoredProgressBookId.current = "book";
+  f.options.playbackTouchedRef.current = true;
+  let serverKey = "server";
+  f.dependencies["./api"].getServerStorageKey = () => serverKey;
+  const { sync, car } = c.open();
+  const actions = sync.foregroundProgressActionsRef;
+  let live = sync;
+  const start = () => retry.start((waiting: WaitingProgressSave) => live.foregroundProgressActionsRef.current.resendProgress(waiting));
+  let stop = start();
+  const settle = async () => { for (let turn = 0; turn < 8; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
+  return { ...c, f, server, sync, car, actions, retry, resent, settle,
+    /** The server cannot be reached, or answers every save with `error`. */
+    fail(error: unknown = new TypeError("Failed to fetch")) { failure = error; },
+    olderServer(value = true) { old = value; },
+    holdReplies(until: Promise<void>) { arrived = () => until; },
+    switchServer(key: string) { serverKey = key; },
+    seek(seconds: number) {
+      const seeks = f.options.intentionalSeekGenerationRef.current;
+      seeks.set("book", (seeks.get("book") ?? 0) + 1);
+      f.options.intentionalSeekTargetRef.current.set("book", seconds);
+      seekIntent.recordProgressSeekIntent(f.storage, "server", "reader", "book", seconds);
+    },
+    async pauseAt(seconds: number) {
+      f.options.audioRef.current.currentTime = seconds;
+      await live.persistProgress();
+    },
+    /** The app starts again with only what its stores kept. */
+    reload() {
+      stop();
+      for (const name of ["intentionalSeekGenerationRef", "intentionalSeekTargetRef", "acknowledgedSeekGenerationRef"] as const) {
+        f.options[name].current = new Map();
+      }
+      f.options.playbackBaselineRef.current = null;
+      live = c.open().sync;
+      stop = start();
+    },
+    waiting: () => timer !== null,
+    wait: () => wait,
+    async recover() { failure = null; const run = timer; timer = null; run?.(); await settle(); },
+    otherDevice(seconds: number) {
+      server.set({ ...server.get(), positionSeconds: seconds, bookPositionSeconds: seconds,
+        recording: { id: "f".repeat(32), sequence: 1 }, updatedAt: String(Number(server.get().updatedAt) + 1) });
+    } };
+}
+
+for (const [name, error] of [["was unreachable", undefined], ["answered 500", new ApiError("", 500)],
+  ["was still scanning its library", new ApiError("Book not found", 404)]] as const) {
+  test(`a pause made while the server ${name} is sent once it answers, with no new save`, async () => {
+    const r = retryFixture();
+    r.fail(error);
+    await r.pauseAt(1100);
+    const attempted = r.f.checkpoint();
+    assert.equal(r.server.get().bookPositionSeconds, 1000);
+    await r.recover();
+    assert.equal(r.server.get().bookPositionSeconds, 1100);
+    assert.deepEqual(r.resent[0].progress.recording, attempted.recording, "the same edit, not a new one");
+    assert.equal(r.f.checkpoint().syncStatus, "synced");
+    assert.equal(r.waiting(), false);
+  });
+}
+
+test("a pause held only in memory, with every store full, is sent again", async () => {
+  const r = retryFixture();
+  Object.assign(r.down, { localStorageWrites: true, indexedDB: true });
+  r.fail();
+  await r.pauseAt(1100);
+  await r.recover();
+  assert.equal(r.server.get().bookPositionSeconds, 1100);
+});
+
+test("a late pause never replaces a newer place from another device, and the player follows it", async () => {
+  const r = retryFixture();
+  r.fail();
+  await r.pauseAt(1100);
+  r.otherDevice(1050);
+  await r.recover();
+  assert.equal(r.resent.length, 1);
+  assert.equal(r.server.get().bookPositionSeconds, 1050);
+  assert.equal(r.f.seeks.at(-1)?.positionSeconds, 1050);
+  assert.equal(r.waiting(), false, "a refusal is an answer");
+});
+
+test("a refused pause moves the player at once even if an older pause is waiting", async () => {
+  const r = retryFixture();
+  r.fail();
+  await r.pauseAt(1100);
+  r.otherDevice(1050);
+  r.fail(null);
+  await r.pauseAt(1200);
+  await r.settle();
+  assert.equal(r.f.seeks.at(-1)?.positionSeconds, 1050);
+  await r.recover();
+  assert.deepEqual(r.resent, []);
+  assert.equal(r.server.get().bookPositionSeconds, 1050);
+});
+
+for (const [name, to] of [["a rewind to the start", 5], ["a rewind", 500], ["a skip forward", 1400]] as const) {
+  test(`${name} the server never answered is not sent by itself, nor is the listening after it`, async () => {
+    const r = retryFixture();
+    // An older pause may already be waiting when the listener seeks.
+    r.fail();
+    await r.pauseAt(1010);
+    r.seek(to);
+    await r.pauseAt(to);
+    await r.pauseAt(to + 10);
+    await r.recover();
+    assert.deepEqual(r.resent, []);
+    assert.equal(r.server.get().bookPositionSeconds, 1000);
+    assert.equal(r.f.checkpoint().syncStatus, "pending");
+    // The next save takes it, as before.
+    await r.pauseAt(to + 20);
+    assert.equal(r.server.get().bookPositionSeconds, to + 20);
+  });
+}
+
+for (const kept of ["the place", "only the seek's own record"] as const) {
+  test(`a rewind made before a reload is not sent by itself when ${kept} says it was one`, async () => {
+    const r = retryFixture();
+    r.fail();
+    r.seek(500);
+    await r.pauseAt(500);
+    // Older apps wrote no note of the seek on the place itself.
+    if (kept !== "the place") r.f.write({ ...r.f.checkpoint(), unansweredSeek: undefined });
+    if (kept !== "the place") r.indexedDB.clear();
+    r.reload();
+    await r.pauseAt(510);
+    assert.equal(r.waiting(), true);
+    await r.recover();
+    assert.deepEqual(r.resent, []);
+    assert.equal(r.server.get().bookPositionSeconds, 1000);
+  });
+}
+
+// `npm run test:tear` found this: seed 3355061752.
+test("a pause is sent again after a CarPlay seek replaced one the phone made offline", async () => {
+  const r = retryFixture();
+  r.fail();
+  r.seek(500);
+  await r.pauseAt(500);
+  r.sync.clearPlaybackSession();
+  r.native().splice(0, 1, { bookId: "book", trackId: "track", positionSeconds: 800, bookPositionSeconds: 800,
+    durationSeconds: 7200, finished: false, intentionalRegression: true, baseUpdatedAt: r.f.server.updatedAt,
+    updatedAt: Date.now() + 1000 });
+  await r.car.adoptCarPlaybackState();
+  await r.settle();
+  r.fail(null);
+  r.f.options.storeCanonicalServerProgress = r.sync.storeCanonicalServerProgress;
+  await loadHook("useLibrary", r.f.dependencies)(r.f.options).loadBooks();
+  await r.settle();
+  assert.equal(r.server.get().bookPositionSeconds, 800);
+  // The phone's player opens again there and listens on, offline.
+  r.f.options.playbackBaselineRef.current = r.f.checkpoint();
+  r.f.options.restoredProgressBookId.current = "book";
+  r.f.options.playbackTouchedRef.current = true;
+  r.fail();
+  await r.pauseAt(810);
+  await r.recover();
+  assert.equal(r.server.get().bookPositionSeconds, 810);
+});
+
+test("listening on from a rewind the server took is sent again like any other pause", async () => {
+  const r = retryFixture();
+  r.seek(500);
+  await r.pauseAt(500);
+  assert.equal(r.server.get().bookPositionSeconds, 500);
+  r.fail();
+  await r.pauseAt(520);
+  await r.recover();
+  assert.equal(r.server.get().bookPositionSeconds, 520);
+});
+
+test("a save the server answers lets a waiting pause out before its Retry-After", async () => {
+  const r = retryFixture();
+  r.fail(new ApiError("", 503, 120));
+  await r.pauseAt(1100);
+  assert.ok(r.wait() > 120_000);
+  r.fail(null);
+  r.f.options.queuedProgressSaves.current.set("other", { bookId: "other", isPaused: true,
+    progress: { ...r.f.server, bookId: "other" }, intentionalSeekGeneration: 0, intentionalRegression: false });
+  await r.sync.flushProgressSaveQueue();
+  assert.ok(r.wait() <= 1_000);
+});
+
+test("a waiting pause is dropped for a newer one already queued behind another save", async () => {
+  const r = retryFixture();
+  r.fail();
+  await r.pauseAt(1100);
+  r.fail(null);
+  let reply!: () => void;
+  r.holdReplies(new Promise<void>(resolve => { reply = resolve; }));
+  const recovering = r.recover();
+  // Another book's save goes out while the retry is still reading its copies.
+  r.f.options.queuedProgressSaves.current.set("other", { bookId: "other", isPaused: true,
+    progress: { ...r.f.server, bookId: "other" }, intentionalSeekGeneration: 0, intentionalRegression: false });
+  const saving = r.sync.flushProgressSaveQueue();
+  void r.pauseAt(1200);
+  await recovering;
+  assert.equal(r.waiting(), false);
+  reply();
+  await saving;
+  assert.deepEqual(r.resent, []);
+});
+
+test("a place without a server revision is never sent by itself", async () => {
+  // Restoring a native checkpoint with no versioned copy leaves one like this.
+  const r = retryFixture();
+  const native = { ...r.f.local, bookPositionSeconds: 1300, positionSeconds: 1300, baseUpdatedAt: undefined };
+  r.f.write(native);
+  r.f.options.playbackBaselineRef.current = native;
+  r.fail();
+  await r.pauseAt(1310);
+  assert.equal(r.f.checkpoint().baseUpdatedAt, undefined);
+  r.otherDevice(800);
+  await r.recover();
+  assert.deepEqual(r.resent, []);
+  assert.equal(r.server.get().bookPositionSeconds, 800);
+});
+
+test("a server swapped for an older one is never given a waiting place, and gets it once updated", async () => {
+  const r = retryFixture();
+  r.fail();
+  await r.pauseAt(1100);
+  r.olderServer();
+  await r.recover();
+  assert.equal(r.server.get().bookPositionSeconds, 1000);
+  assert.equal(r.resent.length, 1);
+  assert.equal(r.waiting(), true, "the app stays open while the server is updated");
+  r.olderServer(false);
+  await r.recover();
+  assert.equal(r.server.get().bookPositionSeconds, 1100);
+});
+
+for (const resend of [true, false]) {
+  test(`a reply to ${resend ? "a resent pause" : "a pause"} that lands after a change of server stays out of the new server's copies`, async () => {
+    const r = retryFixture();
+    if (resend) r.fail();
+    let reply!: () => void;
+    r.holdReplies(new Promise<void>(resolve => { reply = resolve; }));
+    const pausing = r.pauseAt(1100);
+    if (resend) {
+      await pausing;
+      await r.recover();
+    }
+    await r.settle();
+    r.switchServer("another-server");
+    const before = JSON.stringify([...r.indexedDB]);
+    reply();
+    await r.settle();
+    assert.equal(r.server.get().bookPositionSeconds, 1100);
+    assert.equal(reliability.readProgressCheckpoint(r.f.storage, "another-server", "reader", "book"), null);
+    assert.equal(JSON.stringify([...r.indexedDB]), before);
+    assert.equal(r.waiting(), false);
+  });
+}
+
+test("a waiting pause is dropped when the app is pointed at another server", async () => {
+  const r = retryFixture();
+  r.fail();
+  await r.pauseAt(1100);
+  r.switchServer("another-server");
+  await r.recover();
+  assert.deepEqual(r.resent, []);
+  assert.equal(r.waiting(), false);
+});
+
+for (const refused of [false, true]) {
+  test(`a stalled IndexedDB read does not hold back a waiting pause${refused ? " or the player once it is refused" : ""}`, async t => {
+    const r = retryFixture();
+    r.fail();
+    await r.pauseAt(1100);
+    if (refused) r.otherDevice(1050);
+    r.down.indexedDBStalled = true;
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    await r.recover();
+    assert.deepEqual(r.resent, []);
+    t.mock.timers.tick(2_000);
+    await r.settle();
+    assert.equal(r.resent.length, 1);
+    assert.equal(r.server.get().bookPositionSeconds, refused ? 1050 : 1100);
+    assert.equal(r.f.seeks.at(-1)?.positionSeconds, refused ? 1050 : undefined);
+  });
+}
+
+test("a place read before a waiting pause goes out does not move the player back", async () => {
+  const r = retryFixture();
+  Object.assign(r.down, { localStorageWrites: true, indexedDB: true });
+  r.f.storage.removeItem("operalibre.progressCheckpoint.v1.server.reader.book");
+  r.fail();
+  await r.pauseAt(1100);
+  const reading = r.actions.current.adoptNewerServerProgress();
+  await Promise.all([reading, r.recover()]);
+  await r.recover();
+  const player = r.f.seeks.at(-1)?.positionSeconds ?? 1100;
+  assert.equal(r.server.get().bookPositionSeconds, player, "the player and the server agree");
 });

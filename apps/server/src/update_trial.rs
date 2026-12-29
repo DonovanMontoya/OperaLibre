@@ -93,7 +93,8 @@ pub(crate) async fn commit_update_trial(
     let token = headers
         .get(UPDATE_TRIAL_HEADER)
         .and_then(|value| value.to_str().ok());
-    if !peer_address.ip().is_loopback() || !trial.token_matches(token) {
+    // With `host = ::` the launcher arrives as `::ffff:127.0.0.1`.
+    if !peer_address.ip().to_canonical().is_loopback() || !trial.token_matches(token) {
         return Err(ApiError::forbidden(
             "Only the updater can commit an update.",
         ));

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bridge, ControlElement, emit } from "./nativeAudioHarness.ts";
+import { audioElement, bridge, ControlElement, emit } from "./nativeAudioHarness.ts";
 import { clipPreviewFlag, forgetInterruptedClipPreview, interruptedClipPreviewStart } from "../src/clips.ts";
 
 const { attachNativeAudioPlayer } = await import("../src/nativeAudio.ts");
@@ -16,7 +16,7 @@ test("an interrupted preview cannot be adopted and stays excluded until the rest
   let established = 0;
   const audio = new ControlElement();
   const detach = attachNativeAudioPlayer(
-    audio as unknown as HTMLAudioElement,
+    audioElement(audio),
     () => undefined,
     () => undefined,
     {
@@ -83,7 +83,7 @@ test("native return acknowledgement protects progress from delayed preview state
   audio.addEventListener("ended", () => {
     if (flag.current === null) persisted.push(audio.currentTime);
   });
-  const detach = attachNativeAudioPlayer(audio as unknown as HTMLAudioElement,
+  const detach = attachNativeAudioPlayer(audioElement(audio),
     () => undefined, () => undefined, {
       source: "file:///book/track-1.m4b", scopeKey: "reader:book", trackId: "track-1", bookOffsetSeconds: 0,
       settings: () => ({ rate: 1, volume: 1 }), queue: () => [], pendingPosition: () => 731,

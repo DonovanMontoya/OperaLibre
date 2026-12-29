@@ -37,6 +37,10 @@ pub(crate) const LIBATION_LOGIN_SESSION_SECONDS: u64 = 10 * 60;
 
 pub(crate) const LIBATION_LOGIN_START_TIMEOUT_SECONDS: u64 = 30;
 
+/// How long Libation has to print nothing more before the last word of its
+/// output counts as whole.
+pub(crate) const LIBATION_LOGIN_OUTPUT_QUIET: Duration = Duration::from_secs(2);
+
 /// How long a sign-in start waits for the Libation job lock. Together with
 /// the sign-in URL wait above it must stay under the 90 second request
 /// timeout, or the account is left `signing_in` behind a 408.

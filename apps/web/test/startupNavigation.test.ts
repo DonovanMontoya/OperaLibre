@@ -6,6 +6,14 @@ import { readerHandoff } from "../src/readerHandoff.ts";
 import * as startup from "../src/startup.ts";
 import * as reliability from "../src/reliability.ts";
 import * as nativeTabs from "../src/nativeTabs.ts";
+import type { NativeTab } from "../src/nativeTabs.ts";
+import type { useNativeTabs } from "../src/useNativeTabs.ts";
+import type { Book, BookProgress, Track } from "../src/types.ts";
+
+/** The parts of a library book startup reads. */
+type StartupBook = Pick<Book, "id"> & { tracks: Array<Pick<Track, "id" | "durationSeconds">>; progress?: Pick<BookProgress, "status"> };
+type NativeTabsOptions = Parameters<typeof useNativeTabs>[0];
+type Update<T> = T | ((current: T) => T);
 
 const ref = <T>(current: T) => ({ current });
 const noop = () => {};
@@ -16,32 +24,32 @@ const react = {
   useState: (initial: unknown) => [initial, noop]
 };
 function deferred<T>() {
-  let resolve!: (value: T) => void;
+  let resolve!: (value: T | Promise<T>) => void;
   const promise = new Promise<T>(done => { resolve = done; });
   return { promise, resolve };
 }
 
 function fixture(saved: string | null = "playing", selected = "browsed") {
-  const cache = deferred<any[]>();
-  const live = deferred<any[]>();
+  const cache = deferred<StartupBook[]>();
+  const live = deferred<StartupBook[]>();
   const cachedApplied = deferred<void>();
-  let tab = "shelf";
+  let tab: NativeTab = "shelf";
   let selection: string | null = selected;
   let playback = saved;
   let bridgeReady = false;
   let ready = false;
   const visible: string[] = [];
   const navigation = loadHook("useStartupNavigation", { react: {
-    ...react, useState: (initial: string) => [initial, (next: any) => {
+    ...react, useState: (initial: string) => [initial, (next: Update<NativeTab>) => {
       tab = typeof next === "function" ? next(tab) : next;
     }]
-  } })({});
+  } })();
   const chrome = loadHook("useNativeChrome", {
     react, "./nativeTabs": nativeTabs,
     "./immersiveOverlay": { useImmersiveOverlayOpen: () => false },
     "./deviceFold": { useDeviceFold: () => ({ posture: "unknown" }) },
     "./readerHandoff": { readerHandoff, useReaderPageShown: () => false },
-    "./useNativeTabs": { useNativeTabs: (state: any) => {
+    "./useNativeTabs": { useNativeTabs: (state: NativeTabsOptions) => {
       if (bridgeReady && state.visible) visible.push(state.selected);
       return { ready: bridgeReady, shown: bridgeReady && state.visible };
     } }
@@ -57,8 +65,8 @@ function fixture(saved: string | null = "playing", selected = "browsed") {
     setBooks: noop, setError: noop, setIsLoading: (loading: boolean) => { if (!loading) cachedApplied.resolve(); },
     setIsOffline: noop, setLibationBooks: noop, setLibationBooksLoaded: noop,
     setNativeTab: navigation.setStartupTab, startupNavigationOverridden: navigation.startupNavigationOverridden,
-    setPlaybackBookId: (update: any) => { playback = update(playback); },
-    setSelectedBookId: (update: any) => { selection = typeof update === "function" ? update(selection) : update; },
+    setPlaybackBookId: (update: (current: string | null) => string | null) => { playback = update(playback); },
+    setSelectedBookId: (update: Update<string | null>) => { selection = typeof update === "function" ? update(selection) : update; },
     setStartupViewReady: (value: boolean) => { ready = value; },
     startupNavigationResolved: ref(false), startupViewReadyRef: ref(false), storeCanonicalServerProgress: noop,
     libraryProgressReplaysRef: ref(new Map()), resumeReconciliationBookIdRef: ref(null)
@@ -76,11 +84,11 @@ function fixture(saved: string | null = "playing", selected = "browsed") {
   return { options, load, cache, live, cachedApplied, paint, visible,
     connect: () => { bridgeReady = true; paint(); },
     restore: () => { ready = true; options.startupViewReadyRef.current = true; paint(); },
-    tap: (next: string) => { navigation.setNativeTab(next); paint(); },
+    tap: (next: NativeTab) => { navigation.setNativeTab(next); paint(); },
     state: () => ({ tab, selection, playback }) };
 }
-const playing = { id: "playing", tracks: [{ id: "track", durationSeconds: 600 }], progress: { status: "inProgress" } };
-const browsed = { id: "browsed", tracks: [] };
+const playing: StartupBook = { id: "playing", tracks: [{ id: "track", durationSeconds: 600 }], progress: { status: "inProgress" } };
+const browsed: StartupBook = { id: "browsed", tracks: [] };
 
 for (const connectAt of ["before-cache", "during-restore", "after-restore"]) {
   for (const saved of ["playing", null]) {
@@ -107,6 +115,32 @@ for (const connectAt of ["before-cache", "during-restore", "after-restore"]) {
   }
 }
 
+// A finished book that was begun again: the shelf saved on the device can be
+// older than that, so only an answer from the server may close the book.
+const finished: StartupBook = { ...playing, progress: { status: "finished" } };
+for (const [answer, live, tabs, playback] of [
+  ["in progress", () => [playing, browsed], ["reading"], "playing"],
+  ["finished elsewhere", () => [finished, browsed], ["shelf"], null],
+  ["no answer", () => Promise.reject(new Error("unreachable")), ["reading"], "playing"]
+] as const) {
+  test(`a saved shelf that calls the open book finished does not close it: ${answer}`, async () => {
+    const f = fixture();
+    f.connect();
+    const loading = f.load();
+    f.cache.resolve([finished, browsed]);
+    await f.cachedApplied.promise;
+    f.paint();
+    assert.deepEqual(f.visible, []);
+    assert.equal(f.state().playback, "playing");
+    f.live.resolve(live());
+    await loading;
+    if (playback) f.restore();
+    f.paint();
+    assert.deepEqual([...new Set(f.visible)], tabs);
+    assert.equal(f.state().playback, playback);
+  });
+}
+
 test("cached Reading removed before restore never becomes a visible tab", async () => {
   const f = fixture();
   f.connect();
@@ -122,7 +156,7 @@ test("cached Reading removed before restore never becomes a visible tab", async 
 });
 
 for (const tapAt of ["before-cache", "during-restore"]) {
-  for (const tab of ["shelf", "settings", "reading"]) {
+  for (const tab of ["shelf", "settings", "reading"] as const) {
     test(`${tab} navigation ${tapAt} survives restoration and book disappearance`, async () => {
       const f = fixture();
       const loading = f.load();
@@ -169,40 +203,40 @@ test("active native playback survives a finished library summary and resume", as
 
 test("cover-screen immersive reader hides the status bar until closed or unfolded", () => {
   let posture = "closed";
-  let lastState: any = null;
+  const states: NativeTabsOptions[] = [];
   const chrome = loadHook("useNativeChrome", {
     react, "./nativeTabs": nativeTabs,
     "./immersiveOverlay": { useImmersiveOverlayOpen: () => false },
     "./deviceFold": { useDeviceFold: () => ({ posture }) },
     "./readerHandoff": { readerHandoff, useReaderPageShown: () => false },
-    "./useNativeTabs": { useNativeTabs: (state: any) => {
-      lastState = state;
+    "./useNativeTabs": { useNativeTabs: (state: NativeTabsOptions) => {
+      states.push(state);
       return { ready: true, shown: state.visible, settled: true };
     } }
   });
   const base = {
-    startupViewReady: true, launchCoverLifted: true, native: true, nativeTab: "shelf",
+    startupViewReady: true, launchCoverLifted: true, native: true, nativeTab: "shelf" as const,
     capabilities: {}, currentUser: {}, brokenLibationAccounts: [], shellRef: ref(null),
     miniPlayerRef: ref(null), readalongOpen: true, immersiveReaderOpen: true, readerClosing: false
   };
   const restoreDocument = stubGlobal("document", { documentElement: { classList: { contains: () => false } } });
   try {
     chrome(base);
-    assert.equal(lastState.statusBarHidden, true);
+    assert.equal(states.at(-1)?.statusBarHidden, true);
 
     chrome({ ...base, readerClosing: true });
-    assert.equal(lastState.statusBarHidden, false);
+    assert.equal(states.at(-1)?.statusBarHidden, false);
 
     chrome({ ...base, immersiveReaderOpen: false });
-    assert.equal(lastState.statusBarHidden, false);
+    assert.equal(states.at(-1)?.statusBarHidden, false);
 
     posture = "flat";
     chrome(base);
-    assert.equal(lastState.statusBarHidden, false);
+    assert.equal(states.at(-1)?.statusBarHidden, false);
 
     posture = "unknown";
     chrome(base);
-    assert.equal(lastState.statusBarHidden, false);
+    assert.equal(states.at(-1)?.statusBarHidden, false);
   } finally {
     restoreDocument();
   }
