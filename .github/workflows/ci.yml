@@ -200,6 +200,10 @@ jobs:
       - name: Test CUE uploads and cancellation on Windows
         run: cargo test --locked -p operalibre-server --bin operalibre-server cue_upload_
 
+      - name: Test that the launcher stops the server on Windows
+        working-directory: apps/launcher
+        run: cargo test --locked stop_ends_this_installations_server
+
   launcher:
     needs: changes
     if: needs.changes.outputs.launcher == 'true'
