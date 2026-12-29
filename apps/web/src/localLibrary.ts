@@ -465,7 +465,8 @@ export async function importDeviceAudioFiles(
     Filesystem.mkdir({ path: directory, directory: Directory.Data, recursive: true })
   );
   const tracks: Track[] = [];
-  const tagsByTrack: (AudioFileTags | null)[] = [];
+  let bookTags: AudioFileTags | null = null;
+  let cover: EmbeddedCover | null = null;
   let tagsComplete = true;
   const discardCopiedFiles = () =>
     Filesystem.rmdir({ path: directory, directory: Directory.Data, recursive: true }).catch(() => undefined);
@@ -504,7 +505,10 @@ export async function importDeviceAudioFiles(
       };
       track.chapters = trackChapters(track, tags);
       tracks.push(track);
-      tagsByTrack.push(tags);
+      // Only the first track supplies book metadata. Keep the first available
+      // cover separately so later tracks' artwork can be released.
+      if (index === 0) bookTags = tags;
+      if (!cover && tags?.cover) cover = tags.cover;
       onProgress?.(index + 1, files.length);
     }
   } catch (error) {
@@ -512,8 +516,6 @@ export async function importDeviceAudioFiles(
     throw error;
   }
 
-  const bookTags = tagsByTrack[0];
-  const cover = tagsByTrack.find((tags) => tags?.cover)?.cover ?? null;
   const localCoverPath = cover ? await writeCoverArt(directory, cover) : null;
   const knownDuration = tracks.every((track) => track.durationSeconds !== null);
   const book: StoredBook = {
