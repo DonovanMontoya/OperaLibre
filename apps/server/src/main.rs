@@ -245,7 +245,7 @@ async fn run_server() -> anyhow::Result<()> {
         &config.allowed_origins,
     )?;
 
-    let address: SocketAddr = format!("{}:{}", config.host, config.port).parse()?;
+    let address = SocketAddr::new(config.host, config.port);
     if config.deployment_mode == DeploymentMode::Lan {
         tracing::warn!(
             %address,

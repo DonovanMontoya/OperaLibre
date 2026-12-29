@@ -31,16 +31,8 @@ fn fingerprint_samples_are_filled_across_short_reads() {
     assert_eq!(filled, 10);
 }
 
-#[test]
-fn libation_titles_match_subtitles_but_not_sequels() {
-    let local = |id: &str, title: &str| {
-        let mut book = book_with_tracks(None, Vec::new());
-        book.id = id.to_string();
-        book.title = title.to_string();
-        book.asin = None;
-        book
-    };
-    let libation = |title: &str, subtitle: Option<&str>| super::LibationBook {
+fn libation(title: &str, subtitle: Option<&str>) -> super::LibationBook {
+    super::LibationBook {
         catalog_id: String::new(),
         profile_id: String::new(),
         profile_name: String::new(),
@@ -61,6 +53,65 @@ fn libation_titles_match_subtitles_but_not_sequels() {
         is_audible_plus: false,
         cover_art_url: None,
         local_book_id: None,
+    }
+}
+
+#[test]
+fn legacy_templates_use_the_last_locale_match_or_last_legacy_export() {
+    let export = |profile: &str, locale: &str, title: &str| {
+        let mut book = libation(title, None);
+        book.asin = "B123".into();
+        book.catalog_id = format!("{profile}:B123");
+        book.profile_id = profile.into();
+        book.locale = Some(locale.into());
+        book
+    };
+    let mut books = vec![
+        export("managed", "us", "Managed"),
+        export("legacy-one", "us", "First US"),
+        export("legacy-two", "US", "Last US"),
+        export("legacy-three", "uk", "UK"),
+        export("other-managed", "us", "Other managed"),
+    ];
+    // Indexing must not copy this superseded description.
+    books[1].description = Some("x".repeat(128 * 1024));
+    let accounts = HashMap::from([("legacy-reader".into(), "Reader".into())]);
+    let empty = HashMap::new();
+    let (_, bytes) = crate::test_alloc::allocated_bytes(|| {
+        restore_legacy_ownership_books(&mut books, &empty, &accounts)
+    });
+    assert_eq!(bytes, 0);
+    for (locale, title) in [("us", "Last US"), ("ca", "UK")] {
+        let ownership = HashMap::from([(
+            "legacy-reader".into(),
+            LegacyLibationOwnership {
+                account_id: "reader@example.com".into(),
+                locale: locale.into(),
+                asins: vec!["b123".into()],
+                purchased_asins: None,
+            },
+        )]);
+        let mut rows = books.clone();
+        let (_, bytes) = crate::test_alloc::allocated_bytes(|| {
+            restore_legacy_ownership_books(&mut rows, &ownership, &accounts)
+        });
+        assert!(bytes < 128 * 1024, "restoration allocated {bytes} bytes");
+        assert_eq!(rows.len(), books.len() + 1);
+        let restored = rows.last().unwrap();
+        assert_eq!(restored.title, title);
+        assert_eq!(restored.catalog_id, "legacy-reader:b123");
+        assert_eq!(restored.locale.as_deref(), Some(locale));
+    }
+}
+
+#[test]
+fn libation_titles_match_subtitles_but_not_sequels() {
+    let local = |id: &str, title: &str| {
+        let mut book = book_with_tracks(None, Vec::new());
+        book.id = id.to_string();
+        book.title = title.to_string();
+        book.asin = None;
+        book
     };
     let books = vec![
         local("messiah", "Dune Messiah"),
@@ -404,6 +455,19 @@ async fn libation_download_budget_failure_is_reported_without_publishing() {
 
 #[cfg(unix)]
 fn libation_browser_fixture(root: &std::path::Path) -> super::AppState {
+    libation_browser_fixture_printing(
+        root,
+        r"printf 'Open https://www.amazon.com/ap/signin?fixture=true\n'",
+    )
+}
+
+/// A Libation whose sign-in runs the shell command `print_address` before it
+/// waits for the reply.
+#[cfg(unix)]
+fn libation_browser_fixture_printing(
+    root: &std::path::Path,
+    print_address: &str,
+) -> super::AppState {
     let (state, _) = fake_libation_state(root);
     let cli = state.libation_config.cli_path.as_ref().unwrap();
     let source = std::fs::read_to_string(cli).unwrap();
@@ -414,7 +478,7 @@ if [ "$command" = "--help" ]; then
   exit 0
 fi
 if [ "$command" = "login-external" ]; then
-  printf 'Open https://www.amazon.com/ap/signin?fixture=true\n'
+  {print_address}
   IFS= read -r response
   printf 'fixture@example.test\tPersonal\tus\tyes\tyes\n' > '{}'
   exit 0
@@ -440,6 +504,57 @@ fn browser_login_request(profile_id: Option<String>) -> super::StartLibationLogi
         account_id: "fixture@example.test".to_string(),
         locale: "us".to_string(),
     }
+}
+
+#[cfg(unix)]
+async fn browser_login_address(print_address: &str) -> String {
+    let root = tempfile::tempdir().unwrap();
+    let state = libation_browser_fixture_printing(root.path(), print_address);
+    let started = super::start_libation_account_login(
+        super::State(state.clone()),
+        super::AdminUser(admin_user()),
+        super::Json(browser_login_request(None)),
+    )
+    .await
+    .unwrap()
+    .0;
+    super::cancel_libation_account_login(
+        super::State(state),
+        super::AdminUser(admin_user()),
+        super::Path(started.session_id),
+    )
+    .await
+    .unwrap();
+    started.login_url
+}
+
+/// .NET prints to a console in blocks of 256 characters and the address is
+/// several times that long, so its start can be read before the rest is there.
+#[cfg(unix)]
+#[tokio::test]
+async fn libation_browser_sign_in_waits_for_the_whole_address() {
+    let address = format!(
+        "https://www.amazon.com/ap/signin?fixture={}",
+        "a".repeat(1_400)
+    );
+    let (start, rest) = address.split_at(256);
+    let (middle, end) = rest.split_at(256);
+    let shown = browser_login_address(&format!(
+        r"printf '{start}'; sleep 0.2; printf '{middle}'; sleep 0.2; printf '{end}\nPaste URL: '"
+    ))
+    .await;
+    assert_eq!(shown.len(), address.len());
+    assert_eq!(shown, address);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn libation_browser_sign_in_takes_an_address_that_nothing_follows() {
+    let started = std::time::Instant::now();
+    let shown =
+        browser_login_address("printf 'Open https://www.amazon.com/ap/signin?fixture=true'").await;
+    assert_eq!(shown, "https://www.amazon.com/ap/signin?fixture=true");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
 
 #[cfg(unix)]

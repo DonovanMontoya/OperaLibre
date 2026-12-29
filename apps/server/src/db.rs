@@ -518,6 +518,33 @@ impl Database {
         })
         .await
     }
+
+    /// The worker may return `(value, false)` if it made no writes. Only a
+    /// successful commit of that case can leave the listener's stamp alone.
+    pub(crate) async fn transaction_for_listener_if_changed<T, F>(
+        &self,
+        user_id: &str,
+        work: F,
+    ) -> Result<T, ApiError>
+    where
+        F: FnOnce(&rusqlite::Transaction<'_>) -> rusqlite::Result<(T, bool)> + Send + 'static,
+        T: Send + 'static,
+    {
+        let listeners = self.listeners.clone();
+        let user_id = user_id.to_owned();
+        self.call(move |connection| {
+            let result = connection.transaction().and_then(|transaction| {
+                let outcome = work(&transaction)?;
+                transaction.commit()?;
+                Ok(outcome)
+            });
+            if !matches!(result, Ok((_, false))) {
+                listeners.touch(&user_id);
+            }
+            result.map(|(value, _)| value)
+        })
+        .await
+    }
 }
 
 /// Read one JSON document, if it is there.

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { fc, SEED } from "./propertyCheck.ts";
-import { loadHook } from "./hookHarness.ts";
+import { loadHook, type ProgressHookOptions } from "./hookHarness.ts";
 import * as reliability from "../src/reliability.ts";
 import * as seekIntent from "../src/progressSeekIntent.ts";
 import * as clips from "../src/clips.ts";
@@ -50,6 +50,8 @@ type Ref<T> = { current: T };
 const noop = () => {};
 const near = (left: number, right: number) => Math.abs(left - right) <= 0.01;
 
+type ShelfBook = ReturnType<World["listedBook"]>;
+
 let world: World;
 
 class World {
@@ -77,8 +79,8 @@ class World {
   revisions = new Set<string>();
   foreignSequence = 0;
   // The running app.
-  books: any[] = [];
-  options!: Record<string, any>;
+  books: ShelfBook[] = [];
+  options!: ProgressHookOptions;
   audio = { currentTime: 0, duration: BOOK_SECONDS, paused: true };
   effects: Array<() => unknown> = [];
   cleanups: Array<() => void> = [];
@@ -312,7 +314,7 @@ class World {
       libraryRequestGenerationRef: ref(0), libraryRetryTimerRef: ref(null), loadBooksRef: ref(noop),
       localMode: false, native: false, nativeAudioRef: ref(this.native), nativePlaybackPlayingRef: ref(false),
       onServerReachable: noop, reconcileServerBookGains: noop,
-      setBooks: (next: unknown) => {
+      setBooks: (next: ShelfBook[] | ((books: ShelfBook[]) => ShelfBook[])) => {
         this.books = typeof next === "function" ? next(this.books) : next;
       },
       setError: noop, setIsLoading: noop, setIsOffline: noop,
@@ -599,9 +601,9 @@ const RealDate = Date;
 async function inWorld<T>(next: World, run: () => Promise<T>): Promise<T> {
   world = next;
   class WorldDate extends RealDate {
-    constructor(...args: any[]) {
+    constructor(...args: [] | [value: string | number | Date]) {
       if (args.length === 0) super(world.now + world.clockSkewMs);
-      else super(...(args as [any]));
+      else super(...args);
     }
     static now() { return world.now + world.clockSkewMs; }
   }

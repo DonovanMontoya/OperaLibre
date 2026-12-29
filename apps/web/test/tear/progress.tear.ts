@@ -1,14 +1,18 @@
 import { assert, choice, host, knownBug, test, type Choice } from "@anomaly/tear/mbt";
-import { loadHook } from "../hookHarness.ts";
+import { loadHook, type LoadedHook, type ProgressHookOptions } from "../hookHarness.ts";
 import * as clips from "../../src/clips.ts";
 import * as carLibrary from "../../src/carLibrary.ts";
 import * as seekIntent from "../../src/progressSeekIntent.ts";
+import { createProgressRetry, type WaitingProgressSave } from "../../src/progressRetry.ts";
 import type { CarPlaybackSession } from "../../src/carLibrary.ts";
-import type { Progress } from "../../src/types.ts";
+import type { ProgressWriteOptions } from "../../src/serverBackend.ts";
+import type { Book, BookProgress, Progress, Track } from "../../src/types.ts";
 
 // The real useProgressSync, useCarPlay, usePlaybackRestore and useLibrary
 // hooks, sharing one journal and one server. tear picks the listener's actions,
 // when storage fills up or the connection drops, and which of them overlap.
+// A failed pause is sent again by the app's own timer as soon as the connection
+// is back, so it can land in the middle of whatever the listener does next.
 // Once the phone is back online, whatever was chosen last must be on the server.
 //
 // Run it with `npm run test:tear` (needs Bun). Turn a real failure into a plain test in
@@ -25,9 +29,16 @@ type Act =
   | { op: "carSeek"; to: number }
   // These change this many turns into the step, so they can land mid-request.
   | { op: "storage"; full: Full; turns: number }
-  | { op: "connection"; online: boolean; turns: number }
+  | { op: "connection"; online: boolean; sender?: Sender; turns: number }
   // The app comes to the front, which reads CarPlay's sessions again even offline.
   | { op: "foreground" };
+/**
+ * What sends the phone's saved place when the server is back: the `retry`, when
+ * it restarted under an open app; the `shelf`, when the app was reopened and
+ * nothing in memory remembers the failed save; or both at once.
+ */
+const SENDERS = ["retry", "shelf", "both"] as const;
+type Sender = typeof SENDERS[number];
 /** What refuses writes: nothing, localStorage, or IndexedDB as well. */
 type Full = "none" | "local" | "all";
 // `kept`: the server, a local store or CarPlay's own storage took the choice when it was made.
@@ -46,6 +57,9 @@ const BUGS: Record<string, { hook: string; fixed: string; broken: string }> = {
   // #721: a car rewind retried offline took its own last attempt for later phone listening.
   "car-retry-leaves-its-chain": { hook: "useCarPlay",
     fixed: "const ownAttempt = unsaved", broken: "const ownAttempt = false && unsaved" },
+  // A pause made offline waited for the listener's next save.
+  "failed-pause-is-never-retried": { hook: "useProgressSync",
+    fixed: "progressRetry?.keep(entry, scope, error);", broken: "" },
   // An offline rewind replayed from IndexedDB without the note that it was deliberate.
   "offline-rewind-loses-its-seek": { hook: "useLibrary",
     fixed: "progressSeekOptions(seekIntent, attempted,", broken: "progressSeekOptions(seekIntent, { ...attempted, unansweredSeek: undefined }," }
@@ -70,7 +84,10 @@ const RealDate = Date;
 const realRandomValues = crypto.getRandomValues;
 let loads = 0;
 
-type SaveOptions = { intentionalSeek?: boolean; intentionalRegression?: boolean };
+/** The parts of a shelf book the hooks read. */
+type ShelfBook = Pick<Book, "id" | "source" | "durationSeconds">
+  & { tracks: Array<Pick<Track, "id" | "durationSeconds">>; progress: Progress & Pick<BookProgress, "status"> };
+type SaveOptions = { intentionalSeek?: boolean; intentionalRegression?: boolean; resend?: boolean };
 type Recording = NonNullable<Progress["recording"]>;
 type ForkBase = { revision: string; seek?: { branchId: string; sequence: number; editId?: string } };
 type Stored = Progress & { recording?: Recording & { forkBase?: ForkBase } };
@@ -107,6 +124,8 @@ function decide(stored: Stored, progress: Progress, options: SaveOptions, now: n
   if (prior && !newer && !forwardFork) return null;
   if (base !== undefined && base !== stored.updatedAt && !continues) return null;
   if (newer && !continues && base === undefined) return null;
+  // Without a revision only the clocks order the two, within PROGRESS_STALE_WRITE_SLACK_SECONDS.
+  if (base === undefined && !continues && RealDate.parse(progress.updatedAt) + 300_000 < Number(stored.updatedAt)) return null;
   if (!intentional && progress.bookPositionSeconds + 2 < stored.bookPositionSeconds) return null;
   if (forwardFork && progress.bookPositionSeconds <= stored.bookPositionSeconds) return null;
   const updatedAt = String(Math.max(now, Number(stored.updatedAt) + 1));
@@ -137,7 +156,7 @@ class Phone {
   // The edits that recorded the phone's latest choice, and whether anything took one.
   phoneEdits = new Set<string | undefined>();
   phoneKept = false;
-  books: any[];
+  books: ShelfBook[];
   server: Stored;
   slots = new Map<string, unknown[]>();
   rendering = "";
@@ -147,12 +166,24 @@ class Phone {
   open = true;
   cancelRestore: () => void = noop;
   restored: () => void = noop;
-  options: Record<string, any>;
-  hooks: { sync: (options: any) => any; car: (options: any) => any; restore: (options: any) => any; library: (options: any) => any };
+  options: ProgressHookOptions;
+  hooks: { sync: LoadedHook<"useProgressSync">; car: LoadedHook<"useCarPlay">;
+    restore: LoadedHook<"usePlaybackRestore">; library: LoadedHook<"useLibrary"> };
   reliability: typeof import("../../src/reliability.ts");
   // One listener: their actions on a device happen one after another.
   phoneBusy: Promise<unknown> = Promise.resolve();
   carBusy: Promise<unknown> = Promise.resolve();
+  retryTimer: (() => void) | null = null;
+  retrying: Promise<unknown> | null = null;
+  stopRetry: () => void = noop;
+  retry = createProgressRetry({
+    addEventListener: noop, removeEventListener: noop, clearTimeout: () => { this.retryTimer = null; },
+    setTimeout: (handler: TimerHandler) => {
+      this.retryTimer = handler as () => void;
+      if (this.online) void turns(WIRE_TURNS).then(() => this.runRetry());
+      return 1;
+    }
+  }, { visibilityState: "visible", addEventListener: noop, removeEventListener: noop }, () => 0);
 
   storage = {
     getItem: (key: string) => this.values.get(key) ?? null,
@@ -195,7 +226,7 @@ class Phone {
         getBooks: () => this.fetchBooks(), getLibationBooks: async () => [], isNetworkError: () => true,
         isServerBusyError: () => false, isServerNotReadyError: () => false,
         getFreshProgress: () => this.fetchProgress(), getProgress: () => this.fetchProgress(),
-        saveProgress: (_book: string, progress: Progress, options: any) => this.save(progress, options) },
+        saveProgress: (_book: string, progress: Progress, options: ProgressWriteOptions) => this.save(progress, options) },
       "./carPlay": { supportsCarPlay: () => true, setCarPlaybackOwner: noop,
         getCarPlayState: async () => ({ carOwnedBookId: null, sessions: this.native.map((entry) => ({ ...entry })) }),
         acknowledgeCarSessions: async (sessions: CarPlaybackSession[]) => {
@@ -223,7 +254,7 @@ class Phone {
       nativeForegroundSyncGateRef: ref({ generation: 0, shouldDeferServerAdoption: () => false }),
       pausePlayback: noop, pendingSeekRef: ref(null), playbackSessionVersion: ref(0), playerOnScreen: () => true,
       progressSaveAbortController: ref(null), progressSaveDrainPromiseRef: ref(null), queuedProgressSaves: ref(new Map()),
-      setBooks: (next: any) => { this.books = typeof next === "function" ? next(this.books) : next; },
+      setBooks: (next: ShelfBook[] | ((books: ShelfBook[]) => ShelfBook[])) => { this.books = typeof next === "function" ? next(this.books) : next; },
       setPendingSeek: (seek: { positionSeconds: number } | null) => { if (seek) this.audio.currentTime = seek.positionSeconds; },
       setCurrentTrackId: noop, setDuration: noop, setPosition: noop, setIsPlaying: noop, setNativePlayerSheet: noop,
       setNativePlayerView: noop, setNativeTab: noop, setPlaybackBookId: noop, showMediaClock: noop,
@@ -234,8 +265,25 @@ class Phone {
       libraryRetryTimerRef: ref(null), loadBooksRef: ref(noop), localMode: false, nativeAudioRef: ref(true),
       onServerReachable: noop, reconcileServerBookGains: noop, setError: noop, setIsLoading: noop, setIsOffline: noop,
       setLibationBooks: noop, setLibationBooksLoaded: noop, setSelectedBookId: noop, setStartupViewReady: noop,
-      startupNavigationResolved: ref(true), startupNavigationOverridden: ref(false)
+      startupNavigationResolved: ref(true), startupNavigationOverridden: ref(false), progressRetry: this.retry
     };
+    this.stopRetry = this.startRetry();
+  }
+
+  startRetry() {
+    return this.retry.start((save: WaitingProgressSave) => {
+      const sent: Promise<boolean> = this.render().sync.foregroundProgressActionsRef.current.resendProgress(save);
+      this.retrying = sent.finally(() => { this.retrying = null; });
+      return sent;
+    });
+  }
+
+  /** The retry's timer. Offline tries would only fail, so it waits for the connection. */
+  runRetry() {
+    const run = this.online ? this.retryTimer : null;
+    if (!run) return;
+    this.retryTimer = null;
+    run();
   }
 
   /** One way over the network; a dropped connection loses whatever is on the wire. */
@@ -260,6 +308,9 @@ class Phone {
 
   async save(progress: Progress, options: SaveOptions) {
     await this.wire();
+    // resend_progress in progress.rs answers 400 to these.
+    assert(!options.resend || (progress.baseUpdatedAt !== undefined && !options.intentionalSeek && !options.intentionalRegression),
+      "resend-allowed", "the app sent again a place the server cannot order, or a seek");
     const saved = decide(this.server, progress, options, this.now);
     if (saved) {
       this.server = saved;
@@ -283,18 +334,19 @@ class Phone {
     const book = this.books[0];
     Object.assign(this.options, { books: this.books, booksRef: { current: this.books }, playbackBook: this.open ? book : null,
       currentTrack: this.open ? book.tracks[0] : null, position: this.audio.currentTime });
-    const run = (name: "sync" | "car" | "restore" | "library") => {
+    const { hooks } = this;
+    const run = <Result>(name: keyof typeof hooks, hook: (options: ProgressHookOptions) => Result) => {
       this.rendering = name;
       this.slot = 0;
-      return this.hooks[name](this.options);
+      return hook(this.options);
     };
-    const sync = run("sync");
+    const sync = run("sync", hooks.sync);
     this.options.flushProgressSaveQueue = sync.flushProgressSaveQueue;
     this.options.updateBookProgress = sync.updateBookProgress;
     this.options.previousCheckpoint = sync.previousCheckpoint;
     this.options.storeCanonicalServerProgress = sync.storeCanonicalServerProgress;
     this.options.writeCheckpoint = sync.writeCheckpoint;
-    return { sync, car: run("car"), restore: () => run("restore"), library: () => run("library") };
+    return { sync, car: run("car", hooks.car), restore: () => run("restore", hooks.restore), library: () => run("library", hooks.library) };
   }
 
   journal() { return this.reliability.readProgressCheckpoint(this.storage, "server", "reader", "book"); }
@@ -309,8 +361,13 @@ class Phone {
       await turns(action.turns);
       this.online = action.online;
       if (this.online) {
+        if (action.sender === "shelf") {
+          this.stopRetry();
+          this.stopRetry = this.startRetry();
+        }
+        this.runRetry();
         await Promise.all([this.phoneBusy, this.carBusy]);
-        await this.catchUp();
+        await this.catchUp(action.sender !== "retry");
       }
       return { chose: null, car: false, kept: true };
     }
@@ -328,13 +385,16 @@ class Phone {
     return { chose, car, kept };
   }
 
-  /** The app returning to the foreground online: the shelf reloads and CarPlay's sessions are read again. */
-  async catchUp() {
+  /** The server answering again: CarPlay's sessions are read again, and the shelf reloads if it should. */
+  async catchUp(shelf: boolean) {
     this.settled = true;
     const { car, library } = this.render();
-    await Promise.all([library().loadBooks(), car.adoptCarPlaybackState()]);
+    await Promise.all([shelf ? library().loadBooks() : undefined, car.adoptCarPlaybackState()]);
+    while (this.online && (this.retryTimer || this.retrying)) await turns(1);
     await Promise.all(this.options.libraryProgressReplaysRef.current.values());
     await this.options.progressSaveDrainPromiseRef.current;
+    // A seek is never sent by itself. It waits for the shelf or the next save.
+    if (!shelf && this.render().sync.previousCheckpoint("book")?.unansweredSeek) this.settled = false;
   }
 
   async reopen() {
@@ -406,7 +466,7 @@ const phoneHost = host<Phone, Act, Reply, Snap>({
     const reliability = await import(`../../src/reliability.ts?page=${loads++}`) as Phone["reliability"];
     const phone = new Phone(reliability, ctx.bug);
     let state = Number(ctx.seed & 0xffffffffn) || 1;
-    crypto.getRandomValues = ((array: any) => {
+    crypto.getRandomValues = ((array: Uint8Array | Uint32Array) => {
       for (let i = 0; i < array.length; i += 1) {
         state = Math.imul(state ^ (state >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0;
         array[i] = state >>> 8;
@@ -414,7 +474,7 @@ const phoneHost = host<Phone, Act, Reply, Snap>({
       return array;
     }) as typeof crypto.getRandomValues;
     class PhoneDate extends RealDate {
-      constructor(...args: any[]) { if (args.length === 0) super(phone.now); else super(...(args as [any])); }
+      constructor(...args: [] | [value: string | number | Date]) { if (args.length === 0) super(phone.now); else super(...args); }
       static now() { return phone.now; }
     }
     Object.assign(globalThis, { window: { localStorage: phone.storage,
@@ -457,7 +517,9 @@ export default test<Act, State, { phone: typeof phoneHost }>({
       choice<Act>({ op: "foreground" }, 2),
       ...(["none", "local", "all"] as const).filter((next) => next !== full).flatMap((next) =>
         [0, 1, 2].map((wait) => choice<Act>({ op: "storage", full: next, turns: wait }))),
-      ...[0, 1, 2].map((wait) => choice<Act>({ op: "connection", online: reconnect, turns: wait }, reconnect ? 3 : 1))
+      ...[0, 1, 2].flatMap((wait) => reconnect
+        ? SENDERS.map((sender) => choice<Act>({ op: "connection", online: true, sender, turns: wait }))
+        : [choice<Act>({ op: "connection", online: false, turns: wait }, 1)])
     ];
   },
   act(w, action) { w.hosts.phone.send(action); },
