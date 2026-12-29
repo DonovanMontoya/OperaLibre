@@ -669,8 +669,11 @@ fn process_is_operalibre_server(pid: u32, root: &Path) -> bool {
 fn process_is_operalibre_server(pid: u32, root: &Path) -> bool {
     let expected = fs::canonicalize(root.join(server_binary_name()))
         .unwrap_or_else(|_| root.join(server_binary_name()));
-    let script =
-        format!("(Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}').ExecutablePath");
+    // The console's own code page would garble a folder name with an accent.
+    let script = format!(
+        "[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false; \
+         (Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}').ExecutablePath"
+    );
     Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .creation_flags(CREATE_NO_WINDOW)
@@ -679,9 +682,13 @@ fn process_is_operalibre_server(pid: u32, root: &Path) -> bool {
         .filter(|output| output.status.success())
         .and_then(|output| String::from_utf8(output.stdout).ok())
         .is_some_and(|actual| {
-            actual
-                .trim()
-                .eq_ignore_ascii_case(expected.to_string_lossy().as_ref())
+            // `canonicalize` puts `\\?\` before a path and Windows does not, so
+            // the two match only once both have been through it.
+            let actual = PathBuf::from(actual.trim());
+            fs::canonicalize(&actual)
+                .unwrap_or(actual)
+                .as_os_str()
+                .eq_ignore_ascii_case(&expected)
         })
 }
 
@@ -2432,6 +2439,56 @@ mod tests {
             "/usr/bin/python server.py",
             expected
         ));
+    }
+
+    /// Runs as the server in the test below.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "waits to be stopped"]
+    fn stand_in_server() {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stop_ends_this_installations_server_and_leaves_others_running() {
+        use super::{pid_path, server_binary_name, stop_server};
+
+        let start = |root: &Path| {
+            let server = root.join(server_binary_name());
+            fs::create_dir_all(root.join("data")).unwrap();
+            fs::copy(std::env::current_exe().unwrap(), &server).unwrap();
+            let child = std::process::Command::new(&server)
+                .args(["--ignored", "--exact", "tests::stand_in_server"])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            fs::write(pid_path(root), child.id().to_string()).unwrap();
+            child
+        };
+        let root = scratch("stop");
+        let ours = root.join("Op\u{e9}ra Libre");
+        let theirs = root.join("Another one");
+        let mut our_server = start(&ours);
+        let mut their_server = start(&theirs);
+
+        // A process ID that Windows has given to another program since.
+        fs::write(pid_path(&ours), their_server.id().to_string()).unwrap();
+        let refused = stop_server(&ours);
+        let left_alone = their_server.try_wait().unwrap().is_none();
+        fs::write(pid_path(&ours), our_server.id().to_string()).unwrap();
+        let stopped = stop_server(&ours);
+        let ended = our_server.try_wait().unwrap().is_some();
+
+        for server in [&mut our_server, &mut their_server] {
+            let _ = server.kill();
+            let _ = server.wait();
+        }
+        let _ = fs::remove_dir_all(&root);
+        assert!(refused.unwrap_err().contains("No process was stopped"));
+        assert!(left_alone);
+        assert_eq!(stopped, Ok(()));
+        assert!(ended);
     }
 
     #[test]
