@@ -342,8 +342,33 @@ pub(crate) async fn profile_wrapped(
     };
     // Re-flushed sittings share an id; only the newest revision counts.
     let sessions = compact_sessions(sessions);
-    let work_ids = state.works.read().await.book_to_work();
+    let available_years = history_years(&days, &sessions, &completions);
+    let year = pick_year(requested, current_year, &available_years);
 
+    // Daily totals can predate the book log. Other years can supply a
+    // snapshot or the start of a read only if this year has a sitting or finish.
+    let has_book_details = sessions
+        .iter()
+        .rev()
+        .any(|row| in_year(&row.started_on, year))
+        || completions
+            .iter()
+            .rev()
+            .any(|row| in_year(&row.finished_on, year));
+    if !has_book_details {
+        return Ok(Json(build_wrapped(WrappedInput {
+            year,
+            available_years,
+            days: &days,
+            sessions: &[],
+            completions: &[],
+            books: &HashMap::new(),
+            work_ids: &HashMap::new(),
+            signals: &WrappedSignals::default(),
+        })));
+    }
+
+    let work_ids = state.works.read().await.book_to_work();
     let mut wanted: HashSet<&str> = sessions.iter().map(|row| row.book_id.as_str()).collect();
     wanted.extend(completions.iter().map(|row| row.book_id.as_str()));
     let mut books: HashMap<String, WrappedBookMeta> = HashMap::new();
@@ -386,8 +411,6 @@ pub(crate) async fn profile_wrapped(
             });
     }
 
-    let available_years = history_years(&days, &sessions, &completions);
-    let year = pick_year(requested, current_year, &available_years);
     let signals = if could_rank_books(books.len(), &sessions, year) {
         let check_sequels = could_score_sequel(&books, &completions, year);
         wrapped_signals(&state, &auth, check_sequels).await?
