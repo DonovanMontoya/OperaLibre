@@ -9,7 +9,7 @@ fn start_update_trial(server: &mut TestServer, token: &str) -> std::path::PathBu
     web
 }
 
-fn commit_request(token: Option<&str>, peer: [u8; 4]) -> Request<Body> {
+fn commit_request(token: Option<&str>, peer: impl Into<std::net::IpAddr>) -> Request<Body> {
     let mut request = Request::builder()
         .method("POST")
         .uri(super::UPDATE_TRIAL_COMMIT_PATH);
@@ -110,9 +110,11 @@ async fn an_update_trial_refuses_every_dynamic_route_until_committed() {
         StatusCode::NO_CONTENT
     );
     assert_eq!(server.send(get("/api/books")).await.status, StatusCode::OK);
-    // A repeated commit, say after a lost response, still succeeds.
+    // A repeated commit, say after a lost response, still succeeds. A server
+    // that listens on `::` sees the updater's address in this form.
+    let mapped = std::net::Ipv4Addr::LOCALHOST.to_ipv6_mapped();
     assert_eq!(
-        send_raw(&server, commit_request(Some("trial-token"), [127, 0, 0, 1])).await,
+        send_raw(&server, commit_request(Some("trial-token"), mapped)).await,
         StatusCode::NO_CONTENT
     );
 }
