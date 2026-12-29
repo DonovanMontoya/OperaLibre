@@ -1,4 +1,4 @@
-import type { BrowserContext, Page } from '@playwright/test';
+import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Book } from '../../src/types';
@@ -508,6 +508,79 @@ for (const scenario of [
     await expect.poll(() => reopened.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('operalibre.progressSeekIntent.v1.')).length)).toBe(0);
   });
 }
+
+/** The same account on another device, opening the book from the shelf. */
+async function resumeOnSecondDevice(browser: Browser, server: AppServer) {
+  const context = await browser.newContext();
+  const device = await context.newPage();
+  await device.goto(server.url);
+  await device.getByRole('button', { name: 'Connect', exact: true }).click();
+  await device.getByLabel('Username', { exact: true }).fill('owner');
+  await device.getByLabel('Password', { exact: true }).fill('fixture-password-123');
+  await device.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await device.locator('.book-row').filter({ hasText: 'First Book' }).click();
+  await device.locator('.player-pane').getByRole('button', { name: /^(Play|Resume|Continue) First Book/ }).first().click();
+  await expect.poll(() => device.locator('audio').evaluate((audio: HTMLAudioElement) => !audio.paused)).toBe(true);
+  const resumedAt = await position(device);
+  await context.close();
+  return resumedAt;
+}
+
+const setVisibility = (page: Page, value: 'visible' | 'hidden') => page.evaluate(state => {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: state });
+  Object.defineProperty(document, 'hidden', { configurable: true, value: state === 'hidden' });
+  document.dispatchEvent(new Event('visibilitychange'));
+}, value);
+
+/** Listens on with the server away and pauses, which is the only save that fails. */
+async function pauseUnanswered(page: Page) {
+  const from = await position(page);
+  await expect.poll(() => position(page)).toBeGreaterThan(from + 3);
+  const refused = page.waitForEvent('requestfailed', request => request.method() === 'PUT');
+  await page.getByRole('button', { name: 'Pause', exact: true }).first().click();
+  await refused;
+  return position(page);
+}
+
+// Nothing touches the page after the pause: the next save would send the place anyway.
+for (const outage of ['the network drops', 'the server stops and the tab is hidden'] as const) {
+  test(`a pause made while ${outage} reaches the server once it answers`, async ({ page, context, browser, server }) => {
+    test.setTimeout(90_000);
+    const book = await setup(page, server);
+    await play(page);
+    await expectBufferedSeek(page, 40);
+    await expectFirstSave(server, book.id);
+    if (outage === 'the network drops') await context.setOffline(true);
+    else await server.stop('SIGKILL');
+    const saved = await pauseUnanswered(page);
+    if (outage === 'the network drops') await context.setOffline(false);
+    else {
+      await setVisibility(page, 'hidden');
+      await server.start();
+    }
+    await expect.poll(async () => Math.abs((await server.progress(book.id))!.bookPositionSeconds - saved),
+      { timeout: 35_000 }).toBeLessThan(1);
+    expect(await position(page)).toBeCloseTo(saved, 0);
+    expect(await resumeOnSecondDevice(browser, server)).toBeGreaterThan(saved - 1);
+  });
+}
+
+test('a pause sent late leaves a newer place from another device alone and follows it', async ({ page, context, server }) => {
+  const book = await setup(page, server);
+  await play(page);
+  await expectBufferedSeek(page, 40);
+  await expectFirstSave(server, book.id);
+  await context.setOffline(true);
+  await pauseUnanswered(page);
+  await server.json(`/api/books/${book.id}/progress`, 'PUT', {
+    trackId: book.tracks[0].id, positionSeconds: 60, bookPositionSeconds: 60, intentionalSeek: true
+  });
+  const answered = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/progress/resend'));
+  await context.setOffline(false);
+  expect((await (await answered).json()).accepted).toBe(false);
+  await expectResume(page, 60);
+  expect((await server.progress(book.id))!.bookPositionSeconds).toBe(60);
+});
 
 // The listing calls every book ten hours long, so a row reads the same for a
 // minute of listening at a time.

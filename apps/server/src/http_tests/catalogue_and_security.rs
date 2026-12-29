@@ -103,6 +103,37 @@ async fn assert_listing_moved(
 }
 
 #[tokio::test]
+async fn kept_checkpoints_preserve_the_listing_for_the_listener_and_peers() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let reader = server.add_reader(&owner, "retry-listener").await;
+    let (book, track) = server.first_book_and_track(&reader).await;
+    let checkpoint = serde_json::json!({
+        "baseUpdatedAt": "",
+        "recording": {"id": "a".repeat(32), "sequence": 1}
+    });
+    let first = save_position(&server, &reader, &book, &track, 8.0, checkpoint.clone()).await;
+    let own = server.get("/api/books", &reader).await.header(header::ETAG);
+    let shared = server.get("/api/books", &owner).await.header(header::ETAG);
+
+    // An accepted replay and a refused automatic rewind both keep the row.
+    let retry = save_position(&server, &reader, &book, &track, 8.0, checkpoint).await;
+    assert_eq!(retry, first);
+    let refused = save_position(&server, &reader, &book, &track, 1.0, serde_json::json!({})).await;
+    assert_eq!(refused["accepted"], false);
+    assert_eq!(refused["updatedAt"], first["updatedAt"]);
+    for (token, tag) in [(&reader, &own), (&owner, &shared)] {
+        let (status, _) = revalidate(&server, token, "/api/books", tag).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED);
+    }
+
+    // Saving the same position without the receipt still creates a revision.
+    save_position(&server, &reader, &book, &track, 8.0, serde_json::json!({})).await;
+    assert_listing_moved(&server, &reader, "/api/books", &own, "a new save").await;
+    assert_listing_moved(&server, &owner, "/api/books", &shared, "a shared save").await;
+}
+
+#[tokio::test]
 async fn library_listing_tag_moves_with_every_input_it_is_built_from() {
     let server = TestServer::start(2).await;
     let owner = server.setup_owner().await;
@@ -167,6 +198,10 @@ async fn library_listing_tag_moves_with_every_input_it_is_built_from() {
         .await;
     assert_eq!(rated.status, StatusCode::OK, "{}", rated.text());
     tag = assert_listing_moved(&server, &owner, "/api/books", &tag, "own rating").await;
+
+    // The reader sees the owner's progress and rating, but has a separate gain.
+    let peer = server.get("/api/books", &reader).await;
+    let peer_tag = peer.header(header::ETAG);
     let volume = server
         .send_json(
             "PUT",
@@ -177,6 +212,9 @@ async fn library_listing_tag_moves_with_every_input_it_is_built_from() {
         .await;
     assert_eq!(volume.status, StatusCode::OK, "{}", volume.text());
     tag = assert_listing_moved(&server, &owner, "/api/books", &tag, "own volume").await;
+    let (status, _) = revalidate(&server, &reader, "/api/books", &peer_tag).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert_eq!(server.get("/api/books", &reader).await.body, peer.body);
 
     // Someone else's progress stays out of a listing that does not show it.
     // Accounts share by default, so the owner opts out first.
@@ -1638,19 +1676,20 @@ async fn a_track_that_changes_during_a_download_ends_it_with_an_error() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_book_download_releases_its_slot_before_the_last_bytes_arrive() {
+/// Read the download at `uri` up to the size it declared, as a client does. Its
+/// slot must be free by then: the client may start another one right away.
+pub(super) async fn a_finished_download_has_freed_its_slot(
+    server: &TestServer,
+    uri: &str,
+    token: &str,
+) {
     use axum::body::HttpBody;
-    let server = TestServer::start(1).await;
-    let token = server.setup_owner().await;
-    let (book, _) = server.first_book_and_track(&token).await;
-    let uri = format!("/api/books/{book}/download");
     let slots = &server.state.download_task_slots;
     let free = slots.available_permits();
     let response = server
         .router
         .clone()
-        .oneshot(download_request(&uri, &token))
+        .oneshot(download_request(uri, token))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -1671,6 +1710,15 @@ async fn a_book_download_releases_its_slot_before_the_last_bytes_arrive() {
     }
     assert_eq!(read, size);
     assert_eq!(slots.available_permits(), free);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_book_download_releases_its_slot_before_the_last_bytes_arrive() {
+    let server = TestServer::start(1).await;
+    let token = server.setup_owner().await;
+    let (book, _) = server.first_book_and_track(&token).await;
+    let uri = format!("/api/books/{book}/download");
+    a_finished_download_has_freed_its_slot(&server, &uri, &token).await;
 }
 
 #[tokio::test]

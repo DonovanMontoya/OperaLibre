@@ -5,7 +5,7 @@ pub(crate) fn test_config(root: &FsPath) -> ServerConfig {
     ServerConfig {
         deployment_mode: DeploymentMode::Local,
         setup_token_required: false,
-        host: "127.0.0.1".to_string(),
+        host: std::net::Ipv4Addr::LOCALHOST.into(),
         port: 4000,
         max_upload_bytes: Some(DEFAULT_MAX_UPLOAD_GIB * GIBIBYTE_BYTES),
         max_book_download_bytes: Some(DEFAULT_MAX_BOOK_DOWNLOAD_GIB * GIBIBYTE_BYTES),

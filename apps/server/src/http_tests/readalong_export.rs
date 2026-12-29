@@ -232,11 +232,9 @@ async fn readalong_export_splits_track_clocks_and_keeps_original_text_and_audio(
     );
 }
 
-/// The export holds the same download slot, and an archive as large as the
-/// book, as a book download, so a client that stops taking it must not keep
-/// either.
-#[tokio::test]
-async fn a_stalled_readalong_export_gives_up_its_slot_and_archive() {
+/// A server with one book to export, and the address of its export: an archive
+/// of several download chunks.
+async fn server_with_export() -> (TestServer, String, String) {
     let server = TestServer::start(0).await;
     let owner = server.setup_owner().await;
     let folder = server.library_root.join("Book 00");
@@ -260,10 +258,22 @@ async fn a_stalled_readalong_export_gives_up_its_slot_and_archive() {
         .await;
     let books = server.get("/api/books", &owner).await.json();
     let id = books[0]["id"].as_str().unwrap();
-    super::catalogue_and_security::a_stalled_download_lets_go(
-        &server,
-        &format!("/api/books/{id}/readalong.epub"),
-        &owner,
-    )
-    .await;
+    let uri = format!("/api/books/{id}/readalong.epub");
+    (server, owner, uri)
+}
+
+/// The export holds the same download slot, and an archive as large as the
+/// book, as a book download, so a client that stops taking it must not keep
+/// either.
+#[tokio::test]
+async fn a_stalled_readalong_export_gives_up_its_slot_and_archive() {
+    let (server, owner, uri) = server_with_export().await;
+    super::catalogue_and_security::a_stalled_download_lets_go(&server, &uri, &owner).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_readalong_export_releases_its_slot_before_the_last_bytes_arrive() {
+    let (server, owner, uri) = server_with_export().await;
+    super::catalogue_and_security::a_finished_download_has_freed_its_slot(&server, &uri, &owner)
+        .await;
 }

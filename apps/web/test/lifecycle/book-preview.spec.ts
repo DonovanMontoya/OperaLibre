@@ -3,6 +3,9 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test, expect, type AppServer } from './server';
 
+// The audio element a test keeps hold of after its preview is reset.
+declare global { interface Window { sample: HTMLAudioElement } }
+
 async function setup(page: Page, server: AppServer) {
   await page.goto(server.url);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
@@ -177,10 +180,10 @@ test('a failed inline sample can retry and resetting it releases the stream', as
   await preview.getByRole('button', { name: 'Listen to a preview of Second Book', exact: true }).click();
   const audio = preview.locator('audio');
   await expect.poll(() => audio.evaluate((a: HTMLAudioElement) => a.currentTime)).toBeGreaterThan(0);
-  await audio.evaluate(a => { (window as unknown as { sample: HTMLAudioElement }).sample = a as HTMLAudioElement; });
+  await audio.evaluate(a => { window.sample = a as HTMLAudioElement; });
   await preview.getByRole('button', { name: 'Reset preview', exact: true }).click();
   await expect.poll(() => page.evaluate(() => {
-    const audio = (window as unknown as { sample: HTMLAudioElement }).sample;
+    const audio = window.sample;
     return audio.paused && !audio.getAttribute('src');
   })).toBe(true);
 });

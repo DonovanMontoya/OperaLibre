@@ -131,8 +131,9 @@ if "lasting" in only:
     # Another card than the one that was tried is tried first.
     def another():
         d = begin("another", 2); f = d / f"card-{FAST}.json"; f.write_text(json.dumps(tried | {"card": "another|1|2|3", "begun": 2})); p = hear(d, fault="card"); return p, noted(d)
-    # A card that serves is used again and again.
-    def serving(begun): d = begin("serves", begun); return hear(d, fault="card"), noted(d), d
+    # A card that serves is used again and again. All of it is heard on a card that the processor plays, beside the other tests:
+    # 55 to 66 s on GitHub's faster machines, and more than 100 s on those that play it half as fast.
+    def serving(begun): d = begin("serves", begun); return hear(d, fault="card", limit=300), noted(d), d
     # One program for many sounds: how often the card is noted as begun after each, and what is noted when a later one takes the program down.
     # They are short, however long SPEECH.wav is, so that the driver is not yet at its 100th order when the first ends.
     def staying():

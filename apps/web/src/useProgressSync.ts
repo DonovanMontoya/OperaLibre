@@ -22,6 +22,7 @@ import { getFreshProgress, getServerStorageKey, saveProgress } from "./api";
 import { cacheProgress, getCachedProgress, warnCacheFailure } from "./offline";
 import { getDeviceBooks, saveDeviceProgress } from "./localLibrary";
 import type { PendingSeek, QueuedProgressSave } from "./playbackTypes";
+import type { ProgressRetry, WaitingProgressSave } from "./progressRetry";
 import type { NativeForegroundSyncGate } from "./nativeAudioState";
 import type { NativePlayerSheet } from "./PlayerSheets";
 import type { NativeTab } from "./nativeTabs";
@@ -32,6 +33,17 @@ import { acknowledgeProgressSeekIntent, progressSeekStorage, progressSeekOptions
 function acknowledgedAt(progress: Progress | null, bookId: string, trackId: string, positionSeconds: number): boolean {
   return progress?.bookId === bookId && progress.syncStatus === "synced" && progress.accepted !== false
     && progress.trackId === trackId && progress.positionSeconds === positionSeconds;
+}
+
+/** The IndexedDB copy, or undefined if the read stalls, which can last as long as the page. */
+async function cachedProgressInTime(userId: string, bookId: string): Promise<Progress | null | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), 2_000); });
+  try {
+    return await Promise.race([getCachedProgress(userId, bookId).catch(() => null), late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function useProgressSync({
@@ -62,6 +74,7 @@ export function useProgressSync({
   playbackTouchedRef,
   position,
   progressMutationVersion,
+  progressRetry,
   progressSaveAbortController,
   playerOnScreen = () => document.visibilityState === "visible",
   progressSaveDrainPromiseRef,
@@ -111,6 +124,8 @@ export function useProgressSync({
   playbackTouchedRef: RefObject<boolean>;
   position: number;
   progressMutationVersion: RefObject<number>;
+  /** Absent for Jellyfin, which would take a late save over another device's newer place. */
+  progressRetry?: ProgressRetry;
   progressSaveAbortController: RefObject<AbortController | null>;
   playerOnScreen?: () => boolean;
   progressSaveDrainPromiseRef: RefObject<Promise<void> | null>;
@@ -142,10 +157,10 @@ export function useProgressSync({
   const unwrittenCheckpointsRef = useRef(new Map<string, { progress: Progress; stored: string }>());
   const readJournalRef = useRef(new Map<string, string>());
   const foregroundProgressActionsRef = useRef({
-    nativeAudio, persistProgress, adoptNewerServerProgress, refreshClock: showMediaClock
+    nativeAudio, persistProgress, adoptNewerServerProgress, resendProgress, progressScope, refreshClock: showMediaClock
   });
   foregroundProgressActionsRef.current = {
-    nativeAudio, persistProgress, adoptNewerServerProgress, refreshClock: showMediaClock
+    nativeAudio, persistProgress, adoptNewerServerProgress, resendProgress, progressScope, refreshClock: showMediaClock
   };
 
   /** The checkpoint the next save follows. */
@@ -350,6 +365,8 @@ export function useProgressSync({
         queuedProgressSaves.current.delete(entry.bookId);
         const abortController = new AbortController();
         progressSaveAbortController.current = abortController;
+        const scope = progressScope();
+        let answered = false;
         const persistedSeekPending = !!entry.seekIntentId
           && readProgressSeekIntent(progressSeekStorage(), getServerStorageKey(), currentUser.id, entry.bookId)?.id === entry.seekIntentId;
         const intentionalSeek = persistedSeekPending || entry.carSeek === true || !!entry.progress.unansweredSeek
@@ -372,9 +389,15 @@ export function useProgressSync({
               intentionalSeek,
               signal: abortController.signal,
               keepalive: entry.keepalive === true,
+              resend: entry.resend,
               speed: entry.speed
             }
           );
+          answered = true;
+          // The app moved to another server or account meanwhile, and this
+          // place is not theirs.
+          if (scope !== foregroundProgressActionsRef.current.progressScope()) continue;
+          progressRetry?.answered();
           updatePlaybackBaseline(entry.progress, saved);
           acknowledgedPlaybackRef.current.set(entry.bookId, { isPaused: entry.isPaused, speed: entry.speed });
           entry.onServerResponse?.(saved);
@@ -401,7 +424,8 @@ export function useProgressSync({
               void foregroundProgressActionsRef.current.adoptNewerServerProgress();
             }
           }
-        } catch {
+        } catch (error) {
+          if (!answered && entry.progress.baseUpdatedAt !== undefined) progressRetry?.keep(entry, scope, error);
         } finally {
           if (progressSaveAbortController.current === abortController) {
             progressSaveAbortController.current = null;
@@ -418,6 +442,38 @@ export function useProgressSync({
     });
     progressSaveDrainPromiseRef.current = drain;
     return drain;
+  }
+
+  /** The server and account a save belongs to. */
+  function progressScope() {
+    return JSON.stringify([getServerStorageKey(), currentUser.id]);
+  }
+
+  /**
+   * Send a save the server never answered again. The local copies may have
+   * changed since, so the newest one goes, and none if the server already
+   * answered it. A place that follows an unanswered seek waits for the next
+   * save instead: sent late, the seek could undo what another device did since.
+   * Resolves to whether to ask again later.
+   */
+  async function resendProgress({ entry, scope }: WaitingProgressSave): Promise<boolean> {
+    const { bookId } = entry;
+    await progressSaveDrainPromiseRef.current;
+    const cached = await cachedProgressInTime(currentUser.id, bookId);
+    // A queued save is newer, and is kept in turn if it fails.
+    if (scope !== progressScope() || queuedProgressSaves.current.has(bookId)) return false;
+    // A restore sends this book itself. A player reading the server's place
+    // must finish first, or it could move back to one read before this save.
+    if (progressSaveDrainPromiseRef.current || foregroundAdoptInFlightRef.current
+      || resumeReconciliationBookIdRef.current === bookId) return true;
+    const newest = freshestProgress(previousCheckpoint(bookId), cached, entry.progress);
+    const seekIntent = readProgressSeekIntent(progressSeekStorage(), getServerStorageKey(), currentUser.id, bookId);
+    if (newest?.syncStatus !== "pending" || newest.baseUpdatedAt === undefined
+      || progressSeekOptions(seekIntent, newest).intentionalSeek) return false;
+    queuedProgressSaves.current.set(bookId, { bookId, progress: newest, isPaused: entry.isPaused, speed: entry.speed,
+      intentionalSeekGeneration: 0, intentionalRegression: false, resend: true });
+    await flushProgressSaveQueue();
+    return false;
   }
 
   function updateBookProgress(bookId: string, saved: Progress) {
@@ -544,9 +600,12 @@ export function useProgressSync({
     foregroundAdoptInFlightRef.current = true;
     try {
       const server = await getFreshProgress(book).catch(() => null);
-      const cached = await getCachedProgress(currentUser.id, book.id).catch(() => null);
+      // After a refusal the server's place wins whatever this device holds.
+      const cached = overruledSaveRef.current.has(book.id) ? null
+        : await cachedProgressInTime(currentUser.id, book.id);
       if (
         !server ||
+        cached === undefined ||
         !playerOnScreen() ||
         nativeForegroundSyncGateRef.current.generation !== foregroundGeneration ||
         (nativeAudio && nativeForegroundSyncGateRef.current.shouldDeferServerAdoption()) ||

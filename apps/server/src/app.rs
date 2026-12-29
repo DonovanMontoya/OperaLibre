@@ -414,6 +414,7 @@ pub(crate) fn build_router(
                 .put(update_progress)
                 .layer(middleware::from_fn(conditional_json)),
         )
+        .route("/api/books/{book_id}/progress/resend", put(resend_progress))
         .route(
             "/api/books/{book_id}/completion",
             put(update_book_completion),

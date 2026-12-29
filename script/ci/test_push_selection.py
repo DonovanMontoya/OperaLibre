@@ -35,11 +35,15 @@ class PushSelectionTests(unittest.TestCase):
     def test_includes_earlier_commits_in_the_push(self):
         self.commit('apps/launcher/src/main.rs')
         head = self.commit('apps/web/android/example.java')
-        self.assertEqual(self.selected(self.base, head), {'launcher', 'web', 'android'})
+        self.assertEqual(self.selected(self.base, head), {'launcher', 'server_windows', 'web', 'android'})
 
     def test_web_gift_change_runs_server_contracts(self):
         head = self.commit('apps/web/src/giftSelectionModel.ts')
         self.assertIn('server', self.selected(self.base, head))
+
+    def test_any_server_change_runs_bookplayer_on_main(self):
+        head = self.commit('apps/server/src/share.rs')
+        self.assertIn('bookplayer', self.selected(self.base, head))
 
     def test_docs_and_unknown_files(self):
         docs = self.commit('docs/example.md')

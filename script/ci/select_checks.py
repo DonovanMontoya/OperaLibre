@@ -19,6 +19,28 @@ GIFT_CONTRACT_INPUTS = {
     'apps/web/src/mediaFiles.ts', 'apps/web/src/readalong.ts',
     'apps/web/src/syncGeneration.ts',
 }
+# Server code the BookPlayer contract test reaches: sign-in, the /abs and OPDS
+# routes, their streamed listings, progress, downloads and the test's fixtures.
+# Pull requests run that Mac job only for these. Pushes to main run it for any
+# server change, so an indirect break is still caught.
+BOOKPLAYER_INPUTS = {
+    'apps/server/src/abs.rs', 'apps/server/src/app.rs', 'apps/server/src/auth.rs',
+    'apps/server/src/book_zip.rs', 'apps/server/src/catalogue.rs',
+    'apps/server/src/error.rs', 'apps/server/src/library/mod.rs',
+    'apps/server/src/media.rs', 'apps/server/src/opds.rs',
+    'apps/server/src/progress.rs',
+    'apps/server/src/http_tests/backup_and_accounts.rs',
+    'apps/server/src/http_tests/mod.rs', 'apps/server/src/http_tests/third_party.rs',
+}
+# No job in ci.yml reads these, and the selection job already lints them. They
+# still select one check: an empty selection means metadata only, which skips
+# the security audits and CodeQL.
+STANDALONE_WORKFLOWS = {
+    f'.github/workflows/{name}.yml' for name in (
+        'docs', 'nightly', 'performance', 'retry-lost-runners',
+        'security', 'website',
+    )
+}
 VERSION_FILES = {
     f'apps/{component}/Cargo.{extension}': f'operalibre-{component}'
     for component in ('server', 'launcher') for extension in ('toml', 'lock')
@@ -33,7 +55,8 @@ def gift_contract_input(path):
             and path.rsplit('/', 1)[-1].lower().startswith('gift'))
 
 
-def select(paths):
+def select(paths, pull_request=False):
+    """Pull requests narrow the BookPlayer job; every other caller keeps it broad."""
     selected = set()
     for path in paths:
         if path.startswith('docs/') or path in {'README.md', 'CHANGELOG.md', 'AGENTS.md', 'CONTRIBUTING.md', 'LICENSE.md', 'REVIEW.md'}:
@@ -46,9 +69,11 @@ def select(paths):
         if path.startswith('verification/'):
             selected.add('formal')
         elif path.startswith('apps/server/'):
-            selected.update({'server', 'server_windows', 'playback', 'bookplayer', 'web'})
+            selected.update({'server', 'server_windows', 'playback', 'web'})
+            if not pull_request or path in BOOKPLAYER_INPUTS:
+                selected.add('bookplayer')
         elif path.startswith('apps/launcher/'):
-            selected.update({'launcher', 'web'})
+            selected.update({'launcher', 'server_windows', 'web'})
         elif path.startswith('apps/web/ios/'):
             selected.update({'apple', 'carplay', 'web'})
         elif path.startswith('apps/web/android/'):
@@ -63,6 +88,8 @@ def select(paths):
             continue
         elif path.startswith('share-broker/'):
             selected.update({'web', 'server'})
+        elif path in STANDALONE_WORKFLOWS:
+            selected.add('web')
         else:
             # Scripts, manifests, release assets and new areas can affect multiple
             # consumers. Opt out only after their dependencies are understood.
@@ -91,14 +118,20 @@ def only_package_version(path, before, after):
     return documents[0] == documents[1]
 
 
-def select_revision(base, head):
+def select_revision(base, head, pull_request=False):
+    """Return the selected checks and whether the diff contains only server Rust sources."""
     # Match the PR's three-dot diff, including when its base has moved ahead.
     ancestor = subprocess.check_output(['git', 'merge-base', base, head]).decode().strip()
     paths = subprocess.check_output([
         'git', 'diff', '--name-only', '--no-renames', '-z', ancestor, head,
     ]).decode().split('\0')
+    paths = list(filter(None, paths))
+    # Check the full diff before dropping version-only manifest changes.
+    server_rust_only = bool(paths) and all(
+        path.startswith('apps/server/src/') and path.endswith('.rs') for path in paths
+    )
     relevant = []
-    for path in filter(None, paths):
+    for path in paths:
         if path in VERSION_FILES:
             try:
                 before, after = [subprocess.check_output(
@@ -110,7 +143,7 @@ def select_revision(base, head):
                 if only_package_version(path, before, after):
                     continue
         relevant.append(path)
-    return select(relevant)
+    return select(relevant, pull_request), server_rust_only
 
 
 def select_push(base, head):
@@ -121,12 +154,15 @@ def select_push(base, head):
         return CHECKS
     if subprocess.run(['git', 'merge-base', '--is-ancestor', base, head]).returncode:
         return CHECKS
-    return select_revision(base, head)
+    selected, _ = select_revision(base, head)
+    return selected
 
 
 if __name__ == '__main__':
+    server_rust_only_pr = False
     if os.environ.get('GITHUB_EVENT_NAME') == 'pull_request':
-        selected = select_revision(os.environ['BASE_SHA'], os.environ['HEAD_SHA'])
+        selected, server_rust_only_pr = select_revision(
+            os.environ['BASE_SHA'], os.environ['HEAD_SHA'], pull_request=True)
     elif os.environ.get('GITHUB_EVENT_NAME') == 'push':
         selected = select_push(os.environ.get('PUSH_BASE'), os.environ['GITHUB_SHA'])
     else:
@@ -135,3 +171,4 @@ if __name__ == '__main__':
         for check in sorted(CHECKS):
             output.write(f'{check}={str(check in selected).lower()}\n')
         output.write(f'metadata_only={str(not selected).lower()}\n')
+        output.write(f'server_rust_only_pr={str(server_rust_only_pr).lower()}\n')

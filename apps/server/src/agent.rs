@@ -1232,6 +1232,9 @@ async fn get_listening_sessions(
         since: since_argument(arguments)?,
     };
     let sessions = reading_session_page(state, &caller.user, &query).await;
+    if sessions.is_empty() {
+        return Ok(serde_json::json!({ "sessions": [] }));
+    }
     let titles = HistoryTitles::load(state, caller).await;
     let percent = |seconds: f64, duration: Option<f64>| {
         duration
