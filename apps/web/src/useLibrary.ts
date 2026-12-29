@@ -146,7 +146,7 @@ export function useLibrary({
     }
     if (!isCurrentRequest()) return;
     const deviceBooks = native ? getDeviceBooks() : [];
-    const applyLoadedBooks = (loadedBooks: Book[], definitive = false) => {
+    const applyLoadedBooks = (loadedBooks: Book[], definitive = false, savedShelf = false) => {
       if (!isCurrentRequest()) return;
       // The Libation list is fetched once per session, so its descriptions
       // are re-applied to every load instead of only when that list changes.
@@ -162,7 +162,10 @@ export function useLibrary({
         : !!audioRef.current && !audioRef.current.paused;
       setPlaybackBookId((existing) => {
         const preferred = existing ?? readStoredBookId(currentUser.id, "playbackBookId");
-        const next = resolveActivePlaybackBookId(nextBooks, preferred, isPlayingNow);
+        // The shelf saved on this device can still call the open book finished
+        // after it was begun again. Finishing a book here closes it, so only
+        // the server can say that it was finished somewhere else.
+        const next = resolveActivePlaybackBookId(nextBooks, preferred, isPlayingNow || savedShelf);
         const preferredIsPresent = !!preferred && nextBooks.some((book) => book.id === preferred);
         // A device-only first paint may not contain the stored server book.
         // Wait for the cached/live shelf before deciding that session vanished.
@@ -229,7 +232,7 @@ export function useLibrary({
       hydratedServerBooks = withoutCachedBookGains(cachedSnapshot.books);
       const hydratedBooks = mergeDeviceAndServerBooks(hydratedServerBooks, deviceBooks);
       if (hydratedBooks.length) {
-        applyLoadedBooks(hydratedBooks);
+        applyLoadedBooks(hydratedBooks, false, true);
         setIsOffline(false);
         setIsLoading(false);
       }
@@ -392,7 +395,7 @@ export function useLibrary({
         : withoutCachedBookGains(await getCachedLibrary(currentUser.id));
       if (!isCurrentRequest()) return;
       const cached = mergeDeviceAndServerBooks(cachedServer, deviceBooks);
-      applyLoadedBooks(cached, true);
+      applyLoadedBooks(cached, true, true);
       const retryIn = (delayMs: number) => {
         libraryRetryTimerRef.current = window.setTimeout(() => {
           // With no network at all the request could only wait out its
