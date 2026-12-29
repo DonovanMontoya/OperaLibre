@@ -293,11 +293,14 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
     func status(jobId: String, completion: @escaping (Result<(String, Double, String?), Error>) -> Void) {
         session.getAllTasks { tasks in
             var shouldRecover = false
-            let jobTasks = tasks.filter { self.taskInfo($0)?.jobId == jobId }
+            let jobTasks = tasks.compactMap { task -> (task: URLSessionTask, required: Bool)? in
+                guard let info = self.taskInfo(task), info.jobId == jobId else { return nil }
+                return (task, info.required)
+            }
             guard let job = self.withJobs({ jobs, writeBack -> StoredBackgroundJob? in
                 guard var job = jobs[jobId] else { return nil }
                 if job.files?.isEmpty != false {
-                    let recoveredFiles = jobTasks.compactMap(self.taskInfo)
+                    let recoveredFiles = jobTasks.compactMap { self.taskInfo($0.task) }
                     if !recoveredFiles.isEmpty { job.files = recoveredFiles }
                 }
                 self.reconcileFiles(in: &job)
@@ -321,18 +324,18 @@ final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
                 return
             }
             if job.state == "completed" || job.byteBudgetExceeded == true {
-                for task in jobTasks { task.cancel() }
+                for (task, _) in jobTasks { task.cancel() }
                 if job.byteBudgetExceeded == true { shouldRecover = true }
             }
             if shouldRecover {
                 self.recoverAndStartNextJob()
             }
             let handled = Set(job.handledTaskIds)
-            let activeRequiredProgress = jobTasks.reduce(0.0) { partial, task in
+            let activeRequiredProgress = jobTasks.reduce(0.0) { partial, match in
+                let task = match.task
                 guard
                     !handled.contains(task.taskIdentifier),
-                    let info = self.taskInfo(task),
-                    info.required,
+                    match.required,
                     task.countOfBytesExpectedToReceive > 0
                 else { return partial }
                 return partial + min(1, Double(task.countOfBytesReceived) / Double(task.countOfBytesExpectedToReceive))
