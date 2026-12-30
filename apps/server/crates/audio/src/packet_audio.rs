@@ -331,29 +331,65 @@ impl PacketAudio {
             cursor += n as u64;
             written += n;
         }
+        if written == count {
+            return Ok(output);
+        }
+        let relative = cursor - self.header.len() as u64;
+        let mut sample = (relative / self.width as u64) as usize;
+        let mut within = (relative % self.width as u64) as usize;
+        let mut anchor = self.anchors.partition_point(|(s, _)| *s <= sample) - 1;
         while written < count {
-            let relative = cursor - self.header.len() as u64;
-            let sample = (relative / self.width as u64) as usize;
-            let within = (relative % self.width as u64) as usize;
-            let n = (count - written).min(self.width - within);
+            // Each chunk starts an anchor, as does every 256th sample. Only
+            // packets up to the next anchor are known to be contiguous.
             let size = usize::from(*self.sizes.get(sample).ok_or_else(invalid)?);
-            if within < size {
-                let (base, position) =
-                    self.anchors[self.anchors.partition_point(|(s, _)| *s <= sample) - 1];
+            let (base, position) = self.anchors[anchor];
+            anchor += 1;
+            let end = self.anchors.get(anchor).map_or(self.sizes.len(), |a| a.0);
+            let skip = within.min(size);
+            let mut n = (count - written).min(self.width - within);
+            let mut actual = n.min(size - skip);
+            let mut next = sample + 1;
+            while next < end && written + n < count {
+                let take = (count - written - n).min(self.width);
+                actual += take.min(usize::from(self.sizes[next]));
+                n += take;
+                next += 1;
+            }
+            if actual > 0 {
                 let position = position
                     + self.sizes[base..sample]
                         .iter()
                         .map(|n| u64::from(*n))
                         .sum::<u64>()
-                    + within as u64;
-                let actual = n.min(size - within);
+                    + skip as u64;
+                let window = &mut output[written..written + n];
                 file.seek(SeekFrom::Start(position))?;
-                file.read_exact(&mut output[written..written + actual])?;
+                file.read_exact(&mut window[..actual])?;
+                if next > sample + 1 && actual < n {
+                    self.pad_packets(window, actual, &self.sizes[sample..next], within);
+                }
             }
             written += n;
-            cursor += n as u64;
+            sample = next;
+            within = 0;
         }
         Ok(output)
+    }
+
+    // Expand backwards so moving a packet and clearing its padding cannot
+    // overwrite earlier payloads. The first packet is already in place and
+    // may start in padding. The last packet may be only partly requested.
+    fn pad_packets(&self, window: &mut [u8], mut packed: usize, sizes: &[u16], within: usize) {
+        let mut end = window.len();
+        for i in (1..sizes.len()).rev() {
+            let start = i * self.width - within;
+            let len = usize::from(sizes[i]).min(end - start);
+            packed -= len;
+            window.copy_within(packed..packed + len, start);
+            window[start + len..end].fill(0);
+            end = start;
+        }
+        window[packed..end].fill(0);
     }
 }
 fn descriptor(b: &[u8]) -> Option<(u8, &[u8], &[u8])> {
@@ -598,6 +634,53 @@ mod tests {
         assert!(p.read(&mut f, u64::MAX, 2).is_err());
         assert!(p.read(&mut f, 0, 65537).is_err());
     }
+
+    #[test]
+    fn packet_audio_ranges_cross_anchors_and_stop_at_the_requested_payload() {
+        let sizes = [128u16, 1, 255, 256].repeat(65);
+        let mut stored = Vec::new();
+        let mut expected = vec![42];
+        let mut anchors = Vec::new();
+        for (i, &size) in sizes.iter().enumerate() {
+            if i == 257 {
+                stored.extend_from_slice(b"gap between chunks");
+            }
+            if matches!(i, 0 | 256 | 257) {
+                anchors.push((i, stored.len() as u64));
+            }
+            let start = stored.len();
+            stored.extend((0..size).map(|j| (i + usize::from(j)) as u8));
+            expected.extend_from_slice(&stored[start..]);
+            expected.resize(1 + (i + 1) * 256, 0);
+        }
+        let audio = PacketAudio {
+            header: vec![42],
+            length: expected.len() as u64,
+            sizes,
+            anchors,
+            width: 256,
+        };
+        let mut f = file(&stored);
+        for start in [0, 1, 2, 129, 257, 65535] {
+            let end = (start + 65536).min(expected.len());
+            assert_eq!(
+                audio.read(&mut f, start as u64, end - start).unwrap(),
+                expected[start..end]
+            );
+        }
+
+        // The source now ends seven bytes into the third packet.
+        let cut = 128 + 1 + 7;
+        f.set_len(cut).unwrap();
+        let count = 2 * 256 + 7;
+        assert_eq!(audio.read(&mut f, 1, count).unwrap(), expected[1..=count]);
+        assert_eq!(f.stream_position().unwrap(), cut);
+        assert_eq!(
+            audio.read(&mut f, 1, count + 1).unwrap_err().kind(),
+            std::io::ErrorKind::UnexpectedEof
+        );
+    }
+
     #[test]
     fn packet_audio_rejects_incomplete_and_external_indexes() {
         let original = fixture();
