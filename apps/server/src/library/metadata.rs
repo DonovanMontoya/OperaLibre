@@ -1,4 +1,5 @@
 use super::*;
+use lofty::file::TaggedFile;
 
 #[cfg(test)]
 pub(crate) fn read_track_metadata(file_path: &FsPath) -> TrackMetadata {
@@ -7,6 +8,8 @@ pub(crate) fn read_track_metadata(file_path: &FsPath) -> TrackMetadata {
     };
     read_track_metadata_in(&root, file_path).unwrap_or_default()
 }
+
+#[cfg(test)]
 pub(super) fn read_track_metadata_in(
     root: &ScanRoot,
     file_path: &FsPath,
@@ -15,22 +18,55 @@ pub(super) fn read_track_metadata_in(
     let mut covers = NormalizedCovers::default();
     Ok(read_track_metadata_file(file, file_path, &mut covers))
 }
+
+/// Keep the parser lock through tag processing, including any artwork decoding.
+fn with_track_tags<T: Default>(
+    file: std::fs::File,
+    file_path: &FsPath,
+    read: impl FnOnce(MetadataInput, &TaggedFile) -> T,
+) -> T {
+    let _parse_guard = METADATA_PARSE_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let Ok(input) = MetadataInput::new(file) else {
+        tracing::warn!(path = %file_path.display(), "Skipping malformed or oversized embedded metadata");
+        return T::default();
+    };
+    let Ok(tagged_file) = read_bounded_tags(&input, file_path) else {
+        return T::default();
+    };
+    read(input, &tagged_file)
+}
+
+fn track_duration(tagged_file: &TaggedFile) -> Option<f64> {
+    let seconds = tagged_file.properties().duration().as_secs_f64();
+    (seconds > 0.0).then_some(seconds)
+}
+
+pub(super) fn read_track_duration_in(
+    root: &ScanRoot,
+    path: &FsPath,
+) -> anyhow::Result<Option<f64>> {
+    let (file, _) = root.open(path)?;
+    Ok(with_track_tags(file, path, |_, tags| track_duration(tags)))
+}
+
 pub(super) fn read_track_metadata_file(
     file: std::fs::File,
     file_path: &FsPath,
     covers: &mut NormalizedCovers,
 ) -> TrackMetadata {
-    let _parse_guard = METADATA_PARSE_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let Ok(mut input) = MetadataInput::new(file) else {
-        tracing::warn!(path = %file_path.display(), "Skipping malformed or oversized embedded metadata");
-        return TrackMetadata::default();
-    };
-    let Ok(tagged_file) = read_bounded_tags(&input, file_path) else {
-        return TrackMetadata::default();
-    };
+    with_track_tags(file, file_path, |input, tags| {
+        metadata_from_tags(file_path, input, tags, covers)
+    })
+}
 
+fn metadata_from_tags(
+    file_path: &FsPath,
+    mut input: MetadataInput,
+    tagged_file: &TaggedFile,
+    covers: &mut NormalizedCovers,
+) -> TrackMetadata {
     let tag = tagged_file
         .primary_tag()
         .or_else(|| tagged_file.first_tag());
@@ -66,8 +102,7 @@ pub(super) fn read_track_metadata_file(
             .or_else(|| tag.and_then(extract_vendor_narrator))
             .or_else(|| tag.and_then(|tag| composer_narrator(tag, author.as_deref()))),
         author,
-        duration_seconds: Some(tagged_file.properties().duration().as_secs_f64())
-            .filter(|duration| *duration > 0.0),
+        duration_seconds: track_duration(tagged_file),
         asin: tag
             .and_then(extract_asin)
             .or_else(|| extract_asin_from_path(file_path)),
