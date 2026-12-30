@@ -71,7 +71,12 @@ fn metadata_from_tags(
         .primary_tag()
         .or_else(|| tagged_file.first_tag());
     let mut summary = tag.map(extract_metadata_summary).unwrap_or_default();
-    if let Some(vendor_summary) = tag.and_then(extract_vendor_json_summary) {
+    let direct_narrator = tag.and_then(extract_narrator);
+    let vendor = tag.and_then(extract_vendor_json);
+    let vendor_summary = vendor.as_ref().map(extract_vendor_json_summary);
+    let narrator = direct_narrator.or_else(|| vendor.as_ref().and_then(extract_vendor_narrator));
+    let asin = tag.and_then(|tag| extract_asin(tag, vendor));
+    if let Some(vendor_summary) = vendor_summary {
         summary = merge_two_summaries(summary, vendor_summary);
     }
     let chapters = read_embedded_chapters_from(file_path, &mut input);
@@ -97,32 +102,25 @@ fn metadata_from_tags(
         title: tag
             .and_then(|tag| tag.title().map(clean_tag_text))
             .or_else(|| summary.album.clone()),
-        narrator: tag
-            .and_then(extract_narrator)
-            .or_else(|| tag.and_then(extract_vendor_narrator))
+        narrator: narrator
             .or_else(|| tag.and_then(|tag| composer_narrator(tag, author.as_deref()))),
         author,
         duration_seconds: track_duration(tagged_file),
-        asin: tag
-            .and_then(extract_asin)
-            .or_else(|| extract_asin_from_path(file_path)),
+        asin: asin.or_else(|| extract_asin_from_path(file_path)),
         chapters,
         cover_art,
         summary,
     }
 }
 
-pub(crate) fn extract_asin(tag: &Tag) -> Option<String> {
-    if let Some(value) = extract_vendor_json(tag).and_then(|json| {
-        ["asin", "audible_product_id", "product_id"]
+fn extract_asin(tag: &Tag, vendor: Option<serde_json::Value>) -> Option<String> {
+    // Release the decoded object before scanning potentially large raw descriptions.
+    if let Some(json) = vendor
+        && let Some(value) = ["asin", "audible_product_id", "product_id"]
             .iter()
-            .find_map(|key| {
-                json.get(*key)
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_string)
-            })
-    }) {
-        return normalize_asin(&value);
+            .find_map(|key| json.get(*key).and_then(serde_json::Value::as_str))
+    {
+        return normalize_asin(value);
     }
 
     tag.items().find_map(|item| {
@@ -310,30 +308,27 @@ pub(crate) fn composer_narrator(tag: &Tag, author: Option<&str>) -> Option<Strin
     (!composer.eq_ignore_ascii_case(author)).then_some(composer)
 }
 
-pub(crate) fn extract_vendor_narrator(tag: &Tag) -> Option<String> {
-    extract_vendor_json(tag).and_then(|value| {
-        value
-            .get("narrated_by")
-            .or_else(|| value.get("narrator"))
-            .and_then(serde_json::Value::as_str)
-            .map(clean_tag_text)
-    })
+fn extract_vendor_narrator(value: &serde_json::Value) -> Option<String> {
+    value
+        .get("narrated_by")
+        .or_else(|| value.get("narrator"))
+        .and_then(serde_json::Value::as_str)
+        .map(clean_tag_text)
 }
 
-pub(crate) fn extract_vendor_json_summary(tag: &Tag) -> Option<MetadataSummary> {
-    let value = extract_vendor_json(tag)?;
-    Some(MetadataSummary {
-        album: json_string(&value, &["title", "title_short", "filename"]),
-        subtitle: json_string(&value, &["subtitle", "series_name"]),
-        publisher: json_string(&value, &["publisher"]),
-        published_date: json_string(&value, &["release_date", "purchase_date"]),
-        description: json_string(&value, &["summary", "description"]),
-        language: json_string(&value, &["language"]),
-        series: json_string(&value, &["series", "series_name"]),
-        series_position: json_string(&value, &["series_position", "series_sequence"]),
-        genres: json_string(&value, &["genre"]).into_iter().collect(),
+fn extract_vendor_json_summary(value: &serde_json::Value) -> MetadataSummary {
+    MetadataSummary {
+        album: json_string(value, &["title", "title_short", "filename"]),
+        subtitle: json_string(value, &["subtitle", "series_name"]),
+        publisher: json_string(value, &["publisher"]),
+        published_date: json_string(value, &["release_date", "purchase_date"]),
+        description: json_string(value, &["summary", "description"]),
+        language: json_string(value, &["language"]),
+        series: json_string(value, &["series", "series_name"]),
+        series_position: json_string(value, &["series_position", "series_sequence"]),
+        genres: json_string(value, &["genre"]).into_iter().collect(),
         raw_fields: Vec::new(),
-    })
+    }
 }
 
 pub(crate) fn extract_vendor_json(tag: &Tag) -> Option<serde_json::Value> {
