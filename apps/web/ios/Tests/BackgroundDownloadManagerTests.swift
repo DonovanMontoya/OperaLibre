@@ -182,10 +182,10 @@ struct BackgroundDownloadManagerTests {
                 jobs["server"] = StoredBackgroundJob(title: "server fixture", attemptId: attempt, state: "running", total: 1, requiredTotal: 1, completed: 0, completedRequired: 0, handledTaskIds: [], errors: [], files: [serverInfo(attempt: attempt)])
             }
         }
-        func finishServer(_ info: StoredBackgroundTask) -> (published: Bool, incoming: URL) {
+        func finishServer(_ info: StoredBackgroundTask, using owner: BackgroundDownloadManager = manager) -> (published: Bool, incoming: URL) {
             let incoming = root.appendingPathComponent("incoming-" + UUID().uuidString)
             try! Data([1, 2]).write(to: incoming)
-            do { try manager.publishServerFile(info, location: incoming); return (true, incoming) } catch { return (false, incoming) }
+            do { try owner.publishServerFile(info, location: incoming); return (true, incoming) } catch { return (false, incoming) }
         }
         seedServer(attempt: "live")
         precondition(finishServer(serverInfo(attempt: "live")).published)
@@ -206,7 +206,10 @@ struct BackgroundDownloadManagerTests {
         let stale = finishServer(serverInfo(attempt: "live"))
         precondition(!stale.published && !FileManager.default.fileExists(atPath: track.path))
         precondition(!FileManager.default.fileExists(atPath: stale.incoming.path))
-        precondition(finishServer(serverInfo(attempt: "retry")).published)
+        let (publisher, publicationDefaults) = quietCopy()
+        let writesBeforePublication = publicationDefaults.jobWrites
+        precondition(finishServer(serverInfo(attempt: "retry"), using: publisher).published)
+        precondition(publicationDefaults.jobWrites == writesBeforePublication, "publication rewrote the job store")
         print("PASS server file finishing after cancel or replacement is discarded")
         // A status read for a job that does not exist fails and leaves every stored job as it was.
         let (lookup, lookupDefaults) = quietCopy()
@@ -306,5 +309,27 @@ struct BackgroundDownloadManagerTests {
         precondition(tidyStatus(earlier) == "completed")
         precondition(earlierDefaults.jobWrites == writes + 1, "unchanged status rewrote the job store")
         print("PASS repeated status reads skip an unchanged job store")
+
+        // Known-length callbacks keep reserving the same size. A sibling
+        // appearing on disk can still increase the budget or exceed the limit.
+        let (reservations, reservationDefaults) = makeManager()
+        let part = info(root.appendingPathComponent("part"))
+        let sibling = root.appendingPathComponent("sibling")
+        reservations.mutateJobs { jobs in
+            jobs["book"] = StoredBackgroundJob(title: "fixture", state: "running", total: 2, requiredTotal: 2,
+                completed: 0, completedRequired: 0, handledTaskIds: [], errors: [], files: [part, info(sibling)])
+        }
+        let initialWrites = reservationDefaults.jobWrites
+        precondition(reservations.reserveLibroBytes(part, bytes: 7))
+        precondition(reservationDefaults.jobWrites == initialWrites + 1)
+        precondition(reservations.reserveLibroBytes(part, bytes: 7))
+        precondition(reservationDefaults.jobWrites == initialWrites + 1, "unchanged Libro reservation rewrote the job store")
+        try Data(repeating: 1, count: 4).write(to: sibling)
+        precondition(reservations.reserveLibroBytes(part, bytes: 7))
+        precondition(reservationDefaults.jobWrites == initialWrites + 2)
+        try Data(repeating: 1, count: 6).write(to: sibling)
+        precondition(!reservations.reserveLibroBytes(part, bytes: 7))
+        precondition(reservationDefaults.jobWrites == initialWrites + 3)
+        print("PASS repeated Libro reservations still account for other parts on disk")
     }
 }
