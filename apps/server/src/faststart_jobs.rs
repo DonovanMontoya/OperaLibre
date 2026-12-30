@@ -210,11 +210,7 @@ pub(crate) async fn survey_faststart(
         survey
     })
     .await
-    .map_err(|error| ApiError {
-        status: StatusCode::INTERNAL_SERVER_ERROR,
-        message: error.to_string(),
-        retry_after_seconds: RETRY_AFTER_SECONDS,
-    })
+    .map_err(|error| ApiError::internal(error.to_string()))
 }
 
 pub(crate) fn convert_contained_candidate(
