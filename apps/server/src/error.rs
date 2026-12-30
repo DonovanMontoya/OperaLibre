@@ -126,40 +126,24 @@ impl IntoResponse for ApiError {
 
 impl From<io::Error> for ApiError {
     fn from(error: io::Error) -> Self {
-        Self {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            message: error.to_string(),
-            retry_after_seconds: RETRY_AFTER_SECONDS,
-        }
+        Self::internal(error.to_string())
     }
 }
 
 impl From<serde_json::Error> for ApiError {
     fn from(error: serde_json::Error) -> Self {
-        Self {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            message: error.to_string(),
-            retry_after_seconds: RETRY_AFTER_SECONDS,
-        }
+        Self::internal(error.to_string())
     }
 }
 
 impl From<anyhow::Error> for ApiError {
     fn from(error: anyhow::Error) -> Self {
-        Self {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            message: error.to_string(),
-            retry_after_seconds: RETRY_AFTER_SECONDS,
-        }
+        Self::internal(error.to_string())
     }
 }
 
 impl From<axum::http::Error> for ApiError {
     fn from(error: axum::http::Error) -> Self {
-        Self {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            message: error.to_string(),
-            retry_after_seconds: RETRY_AFTER_SECONDS,
-        }
+        Self::internal(error.to_string())
     }
 }
