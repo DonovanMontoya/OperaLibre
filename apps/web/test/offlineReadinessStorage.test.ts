@@ -225,6 +225,41 @@ function deferred() {
 }
 
 for (const native of [false, true]) {
+  test(`${native ? "native" : "web"} shelf checks keep sync storage lookups but skip decoding without a usable ebook`, async (t) => {
+    reset(native);
+    const shelfBook = { ...book, id: "shelf" };
+    const withoutEbook = { ...shelfBook, readingFile: null, companions: [] };
+    const data = JSON.stringify(sentenceMap);
+    let reads = 0;
+    if (native) {
+      state.files.set("offline-media/server-a/shelf/sync.json", btoa(data));
+      t.mock.method(globalThis, "fetch", async () => { reads++; return new Response(data); });
+    } else {
+      const blob = new Blob([data]);
+      t.mock.method(blob, "text", async () => { reads++; return data; });
+      state.stores.media.set("shelf:sync", { key: "shelf:sync", blob });
+    }
+
+    assert.deepEqual(await offline.getBookOfflineReadiness(withoutEbook, true),
+      { audio: true, ebook: "not-present", sentenceSync: "unsupported", missingFiles: [] });
+    if (native) assert.equal(state.stats, 1, "check the book directory, then stop before sync.json");
+    else {
+      assert.ok(state.stores.media.has("server-a:shelf:sync"));
+      assert.ok(!state.stores.media.has("shelf:sync"));
+    }
+    const pdf = { ...epub, id: "primary", extension: "pdf", kind: "book" as const, sizeBytes: 10 };
+    const secondaryEpub = { ...shelfBook, readingFile: pdf, companions: [...book.companions!, pdf] };
+    assert.equal((await offline.getBookOfflineReadiness(secondaryEpub, true)).ebook, "unsupported");
+    assert.equal(reads, 0);
+
+    const legacyEpub = { ...shelfBook, companions: undefined };
+    assert.equal((await offline.getBookOfflineReadiness(legacyEpub, true)).sentenceSync, "needs-ebook");
+    assert.equal(reads, 1, "a missing EPUB can still use a stored map");
+    await offline.getBookOfflineReadiness({ ...withoutEbook, deviceBookId: "matched" }, true);
+    await offline.getBookOfflineReadiness(withoutEbook);
+    assert.equal(reads, 3, "matched copies and refreshes still read the map");
+  });
+
   test(`${native ? "native" : "web"} readiness observes same-size sync replacements and removals`, async (t) => {
     reset(native);
     state.fail = false;
