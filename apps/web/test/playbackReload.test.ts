@@ -5,10 +5,10 @@ import { loadHook } from "./hookHarness.ts";
 type Pending = { trackId: string; positionSeconds: number };
 
 /** The controls of a playing book over a bare element that records what is asked of it. */
-function player({ error, currentTime, known = { trackId: "second", positionSeconds: currentTime }, pending = null, sinceKnown = 0, playbackRate = 1 }: {
+function player({ error, currentTime, known = { trackId: "second", positionSeconds: currentTime }, pending = null, chosen = false }: {
   error: boolean; currentTime: number; known?: Pending | null; pending?: Pending | null;
-  /** Seconds since the last clock update or move. */
-  sinceKnown?: number; playbackRate?: number;
+  /** Whether the known place is a move the player has not been heard at yet. */
+  chosen?: boolean;
 }) {
   const ref = <T>(current: T) => ({ current });
   const noop = () => {};
@@ -18,9 +18,14 @@ function player({ error, currentTime, known = { trackId: "second", positionSecon
   const drawn: number[] = [];
   const pendingSeekRef = ref<Pending | null>(pending);
   const place = pending ?? known;
-  const lastPlaceRef = ref(place && { ...place, at: performance.now() - sinceKnown * 1000 });
+  const lastPlaceRef = ref<Pending & { chosen: boolean } | null>(place && { ...place, chosen });
+  const setPendingSeek = (seek: Pending | null) => {
+    const place = seek ?? pendingSeekRef.current;
+    if (place) lastPlaceRef.current = { ...place, chosen: true };
+    pendingSeekRef.current = seek;
+  };
   const audio = {
-    currentTime, duration: 600, paused: true, seeking: false, playbackRate, volume: 1, currentSrc: "/stream",
+    currentTime, duration: 600, paused: true, seeking: false, playbackRate: 1, volume: 1, currentSrc: "/stream",
     error: error ? { code: 2 } : null,
     load() {
       calls.push(`load holding ${pendingSeekRef.current?.positionSeconds ?? "nothing"}`);
@@ -51,13 +56,9 @@ function player({ error, currentTime, known = { trackId: "second", positionSecon
     persistProgress: async () => {}, setDuration: noop, setSpeed: noop,
     clipPreviewBookIdRef: ref(null), playbackGainRef: ref(1),
     gainChainRef: ref({ isAttachedTo: () => false }), pendingSeekRef,
-    setPendingSeek: (seek: Pending | null) => {
-      const place = seek ?? pendingSeekRef.current;
-      if (place) lastPlaceRef.current = { ...place, at: performance.now() };
-      pendingSeekRef.current = seek;
-    }
+    setPendingSeek
   });
-  return { audio, calls, controls, drawn, pendingSeekRef, refusals, waiting };
+  return { audio, calls, controls, drawn, setPendingSeek, pendingSeekRef, refusals, waiting };
 }
 
 test("Play loads a failed file again with its place held first", () => {
@@ -167,7 +168,7 @@ test("a clock update is a known place before it is drawn", () => {
 for (const speed of [1, 2, 3]) {
   test(`playback at ${speed}x that ran on after the last clock update keeps its own clock`, () => {
     const known = { trackId: "second", positionSeconds: 196 };
-    const f = player({ error: true, currentTime: 196 + 4 * speed, known, sinceKnown: 4, playbackRate: speed });
+    const f = player({ error: true, currentTime: 196 + 4 * speed, known });
     f.controls.holdFailedPlace(f.audio);
     // Nothing is staged, so the pause saves the clock.
     assert.equal(f.pendingSeekRef.current, null);
@@ -180,21 +181,21 @@ for (const speed of [1, 2, 3]) {
 
 test("a clock further on than there was time to play is not a place", () => {
   const known = { trackId: "second", positionSeconds: 60 };
-  const f = player({ error: true, currentTime: 120, known, sinceKnown: 4, playbackRate: 3 });
+  const f = player({ error: true, currentTime: 120, known, chosen: true });
   f.controls.holdFailedPlace(f.audio);
   assert.equal(f.pendingSeekRef.current?.positionSeconds, 60);
 });
 
 test("a move still under way counts no playing time", () => {
   const known = { trackId: "second", positionSeconds: 105 };
-  const f = player({ error: true, currentTime: 120, known, sinceKnown: 60 });
+  const f = player({ error: true, currentTime: 120, known, chosen: true });
   f.audio.seeking = true;
   f.controls.holdFailedPlace(f.audio);
   assert.equal(f.pendingSeekRef.current?.positionSeconds, 105);
 });
 
 test("a failure in the first second of a file stays there", () => {
-  const f = player({ error: true, currentTime: 0.4, known: { trackId: "second", positionSeconds: 0 }, sinceKnown: 0.4 });
+  const f = player({ error: true, currentTime: 0.4, known: { trackId: "second", positionSeconds: 0 }, chosen: true });
   f.controls.holdFailedPlace(f.audio);
   assert.equal(f.pendingSeekRef.current, null);
   f.controls.startPlayback(f.audio);
@@ -203,7 +204,7 @@ test("a failure in the first second of a file stays there", () => {
 
 test("a new speed does not put what was played before it in doubt", () => {
   const known = { trackId: "second", positionSeconds: 100 };
-  const f = player({ error: false, currentTime: 130, known, sinceKnown: 10, playbackRate: 3 });
+  const f = player({ error: false, currentTime: 130, known });
   f.controls.updateSpeed(1);
   f.audio.playbackRate = 1;
   f.audio.error = { code: 2 };
@@ -226,4 +227,92 @@ test("a file that fails while a clip plays is held where the listener left it on
   f.controls.holdFailedPlace(f.audio);
   f.controls.setPlaybackPosition(f.audio, 200);
   assert.deepEqual(f.pendingSeekRef.current, { trackId: "second", positionSeconds: 200 });
+});
+
+/** Where a failure now leaves the listener, and where Play then loads from. */
+function failAt(f: ReturnType<typeof player>, clock: number) {
+  f.audio.error = { code: 2 };
+  f.audio.currentTime = clock;
+  f.controls.holdFailedPlace(f.audio);
+  const held = f.pendingSeekRef.current?.positionSeconds ?? f.audio.currentTime;
+  f.controls.startPlayback(f.audio);
+  assert.deepEqual(f.calls.slice(-2), [`load holding ${held}`, "play"]);
+  return held;
+}
+
+/** A clock report. The element says it is done seeking unless told otherwise. */
+function report(f: ReturnType<typeof player>, clock: number, { seeking = false, event = "timeupdate" } = {}) {
+  f.audio.currentTime = clock;
+  f.audio.seeking = seeking;
+  if (event === "seeked") f.controls.noteHeardPlace();
+  else f.controls.showMediaClock();
+}
+
+for (const state of ["paused", "buffering"]) {
+  test(`a rewind that never landed while ${state} is not undone by the old clock`, () => {
+    const f = player({ error: false, currentTime: 120 });
+    f.audio.paused = state === "paused";
+    f.controls.seekTo(105);
+    // However long it goes on, and even with seeking cleared, the clock stands where it was.
+    for (let index = 0; index < 60; index += 1) report(f, 120, { seeking: index < 30 });
+    assert.equal(failAt(f, 120), 105);
+  });
+}
+
+for (const [name, steps, clock, held] of [
+  ["a seek that landed and played on while updates were lost", [["seeked", 105]], 131, 131],
+  ["a seek that landed late, once it is seen to play on", [["timeupdate", 124], ["timeupdate", 125.5]], 131, 131],
+  ["a seek that landed late and was seen only once", [["timeupdate", 124]], 124, 105],
+  ["the end of an earlier seek reported after the move", [["seeked", 120]], 120, 105],
+  ["a trembling clock at the place that was left", [["timeupdate", 120], ["timeupdate", 120.3], ["timeupdate", 119.8], ["timeupdate", 120.4]], 120.4, 105],
+  ["a seek reported at the old place first and then landing", [["timeupdate", 120], ["timeupdate", 105.2]], 109, 109]
+] as const) {
+  test(`after a rewind to 105, ${name} leaves ${held}`, () => {
+    const f = player({ error: false, currentTime: 120 });
+    f.controls.seekTo(105);
+    for (const [event, at] of steps) report(f, at, { event });
+    assert.equal(failAt(f, clock), held);
+  });
+}
+
+test("of two quick moves the last one stands, whatever the first still reports", () => {
+  const f = player({ error: false, currentTime: 120 });
+  f.controls.seekTo(105);
+  f.controls.seekTo(90);
+  report(f, 105, { event: "seeked", seeking: true });
+  report(f, 105, { event: "seeked" });
+  assert.equal(failAt(f, 105), 90);
+});
+
+test("a skip past the end of a file is held at its end", () => {
+  const f = player({ error: false, currentTime: 590 });
+  f.controls.seekTo(630);
+  assert.equal(failAt(f, 590), 600);
+});
+
+test("a place reached from a staged start stands when the file fails before it is heard", () => {
+  const f = player({ error: false, currentTime: 0, pending: { trackId: "second", positionSeconds: 212 } });
+  f.audio.currentSrc = "/stream";
+  // The metadata arrived and the seek was asked for, which clears the staged place.
+  f.controls.setPlaybackPosition(f.audio, 212);
+  f.setPendingSeek(null);
+  report(f, 0, { seeking: true });
+  assert.equal(failAt(f, 0), 212);
+});
+
+test("a new file that fails before its first clock report stays at its start", () => {
+  const f = player({ error: false, currentTime: 0, pending: { trackId: "second", positionSeconds: 0 } });
+  f.setPendingSeek(null);
+  assert.equal(failAt(f, 0), 0);
+});
+
+test("the return from a clip stands over the clip's own clock", () => {
+  const f = player({ error: false, currentTime: 200 });
+  f.controls.setPlaybackPosition(f.audio, 30);
+  report(f, 30, { event: "seeked" });
+  report(f, 38);
+  // The clip is over and the player is sent back, but fails before it gets there.
+  f.controls.setPlaybackPosition(f.audio, 200);
+  report(f, 38);
+  assert.equal(failAt(f, 38), 200);
 });

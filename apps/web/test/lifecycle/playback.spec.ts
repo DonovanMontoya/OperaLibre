@@ -959,6 +959,52 @@ test('a file that fails after the player missed clock updates keeps the place th
   expect(Math.abs((await resumed.jsonValue())[0] - heard)).toBeLessThan(0.5);
 });
 
+for (const state of ['paused', 'buffering'] as const) {
+  test(`a rewind that never lands while ${state} is not undone by the failed clock`, async ({ page, server }) => {
+    const book = await setup(page, server);
+    await play(page);
+    const slider = page.getByRole('slider', { name: 'Playback position in 01 Track' });
+    await slider.fill('60');
+    await slider.press('Tab');
+    await expect.poll(() => position(page)).toBeGreaterThan(61);
+    if (state === 'paused') {
+      await mainPause(page).click();
+      await expect.poll(() => page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.paused)).toBe(true);
+    }
+    const from = await page.evaluate(() => {
+      const audio = document.querySelector('audio')!;
+      const before = audio.currentTime;
+      document.querySelector<HTMLButtonElement>('button[aria-label="Rewind 15 seconds"]')!.click();
+      // The move is asked for and nothing comes of it.
+      const stuck = (name: string, value: unknown) => Object.defineProperty(audio, name, { get: () => value, set: () => {}, configurable: true });
+      stuck('currentTime', before);
+      stuck('seeking', true);
+      for (const type of ['timeupdate', 'seeked']) document.addEventListener(type, event => event.stopImmediatePropagation(), true);
+      return before;
+    });
+    await page.waitForTimeout(17_000); // allow-sleep: longer than the rewind, which a rule about elapsed time would take for playback
+    await page.evaluate(() => {
+      const audio = document.querySelector('audio')!;
+      const load = audio.load.bind(audio);
+      audio.load = () => {
+        for (const name of ['currentTime', 'seeking', 'error', 'load']) Reflect.deleteProperty(audio, name);
+        load();
+      };
+      Object.defineProperty(audio, 'seeking', { value: false, configurable: true });
+      Object.defineProperty(audio, 'error', { value: { code: MediaError.MEDIA_ERR_NETWORK }, configurable: true });
+      audio.dispatchEvent(new Event('error'));
+    });
+    await expect(mainPlay(page)).toBeVisible();
+    await expect.poll(async () => Math.abs((await checkpoint(page, book))[1] - (from - 15))).toBeLessThan(1);
+    const heard = await heardFrom(page);
+    await mainPlay(page).click();
+    await expect.poll(async () => (await heard.jsonValue()).length).toBeGreaterThan(0);
+    expect(Math.abs((await heard.jsonValue())[0] - (from - 15))).toBeLessThan(1);
+    await mainPause(page).click();
+    await expect.poll(async () => Math.abs((await server.progress(book.id))!.positionSeconds - (from - 15))).toBeLessThan(10);
+  });
+}
+
 const moves: Record<string, { to: (place: number) => number; move: (page: Page) => Promise<void> }> = {
   'the chapter button': { to: () => 0, move: page => page.getByRole('button', { name: 'Restart chapter', exact: true }).first().click() },
   'the chapter list': { to: () => 0, move: async page => {

@@ -227,14 +227,30 @@ export function usePlaybackControls({
     }
     // The clock of a failed file says nothing about the listener's place.
     if (audio.error) return false;
-    notePlace(audio.currentTime);
+    noteHeardPlace();
     setPosition(audio.currentTime);
     setDuration(Number.isFinite(audio.duration) ? audio.duration : 0);
     return true;
   }
 
-  function notePlace(positionSeconds: number) {
-    if (currentTrackKey) lastPlaceRef.current = { trackId: currentTrackKey, positionSeconds, at: performance.now() };
+  /**
+   * Take the clock as the last known place. A place the listener chose is only
+   * given up once the clock has been there, or is plainly playing on somewhere
+   * else: right after a move it can still read as the place that was left.
+   */
+  function noteHeardPlace() {
+    const audio = audioRef.current;
+    if (!audio || !currentTrackKey || audio.error || audio.seeking || pendingSeekRef.current) return;
+    const clock = audio.currentTime;
+    const known = lastPlaceRef.current;
+    if (known?.trackId === currentTrackKey && known.chosen && Math.abs(clock - known.positionSeconds) > 1) {
+      const elsewhere = Math.min(known.elsewhere ?? clock, clock);
+      if (clock - elsewhere <= 1) {
+        lastPlaceRef.current = { ...known, elsewhere };
+        return;
+      }
+    }
+    lastPlaceRef.current = { trackId: currentTrackKey, positionSeconds: clock, chosen: false };
   }
 
   function onTimeUpdate() {
@@ -410,21 +426,19 @@ export function usePlaybackControls({
   /**
    * Stage the place in a file that failed, as for a start that is still
    * loading, so that it is what is drawn and saved. The element's own clock
-   * serves until the file is loaded again, unless the failure moved it.
-   *
-   * Every move is known at once, so from the last known place an honest clock
-   * can only have played on, and no further than the time since then allows. A
-   * clock behind it was reset, and one too far ahead never made the last move.
+   * serves until the file is loaded again, unless the failure moved it: from a
+   * place that was heard it can only have played on, and a place that was
+   * chosen but never heard stands against any other clock.
    */
   function holdFailedPlace(audio: HTMLAudioElement, reloading = false) {
     if (!currentTrackKey || pendingSeekRef.current?.trackId === currentTrackKey) return;
     const known = lastPlaceRef.current?.trackId === currentTrackKey ? lastPlaceRef.current : null;
     const clock = audio.currentTime;
-    const played = known && !audio.seeking ? (performance.now() - known.at) / 1000 * audio.playbackRate : 0;
-    const honest = !known || (clock >= known.positionSeconds - 1 && clock <= known.positionSeconds + played + 1);
-    if (honest) notePlace(clock);
-    if (honest && !reloading) return;
+    const ahead = known ? clock - known.positionSeconds : 0;
+    const honest = !known || (ahead >= -1 && (!known.chosen || ahead <= 1));
     const positionSeconds = honest ? clock : known.positionSeconds;
+    lastPlaceRef.current = { trackId: currentTrackKey, positionSeconds, chosen: known?.chosen ?? false };
+    if (honest && !reloading) return;
     setPendingSeek({ trackId: currentTrackKey, positionSeconds });
     setPosition(positionSeconds);
   }
@@ -471,7 +485,7 @@ export function usePlaybackControls({
   function setPlaybackPosition(audio: HTMLAudioElement, value: number, clipPreview = playbackBook !== null && clipPreviewBookIdRef.previewingBookId === playbackBook.id) {
     const nextPosition = Math.max(0, Math.min(value, audio.duration || value));
     audio.currentTime = nextPosition;
-    notePlace(nextPosition);
+    if (currentTrackKey) lastPlaceRef.current = { trackId: currentTrackKey, positionSeconds: nextPosition, chosen: true };
     // A place still waiting for the file to load would undo this move once it has.
     const staged = pendingSeekRef.current;
     if (staged && staged.trackId === currentTrackKey && staged.positionSeconds !== nextPosition) setPendingSeek({ ...staged, positionSeconds: nextPosition });
@@ -964,8 +978,6 @@ export function usePlaybackControls({
   }
 
   function updateSpeed(value: number) {
-    // What was played until now was played at the old speed.
-    showMediaClock();
     const normalized = normalizePlaybackSpeed(value);
     setSpeed(normalized);
     writeStoredSpeed(normalized);
@@ -1011,6 +1023,7 @@ export function usePlaybackControls({
     jumpToChapterFromSheet,
     markPlaybackTouched,
     nextChapter,
+    noteHeardPlace,
     onLoadedMetadata,
     onTimeUpdate,
     pausePlayback,

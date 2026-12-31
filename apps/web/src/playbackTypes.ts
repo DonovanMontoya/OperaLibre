@@ -4,8 +4,11 @@ type ProgressSaveResult = { attempted: Progress; saved: Progress };
 export type LibraryProgressReplay = (ProgressSaveResult & { acknowledgements: ProgressSaveResult[] }) | null;
 
 export type PendingSeek = { trackId: string; positionSeconds: number };
-/** A place in a file, and when (`performance.now()`) it was known to be right. */
-export type KnownPlace = PendingSeek & { at: number };
+/**
+ * The last known place in a file. One the listener chose stays `chosen` until
+ * the player is heard there; `elsewhere` is what its clock said instead.
+ */
+export type KnownPlace = PendingSeek & { chosen: boolean; elsewhere?: number };
 export type QueuedProgressSave = {
   bookId: string;
   progress: Progress;

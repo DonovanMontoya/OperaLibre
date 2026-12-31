@@ -400,7 +400,7 @@ export function MainApp({
   const setPendingSeek = (value: PendingSeek | null) => {
     // A place is staged when it is chosen and cleared once it has been reached.
     const place = value ?? pendingSeekRef.current;
-    if (place) lastPlaceRef.current = { ...place, at: performance.now() };
+    if (place) lastPlaceRef.current = { ...place, chosen: true };
     pendingSeekRef.current = value;
     setPendingSeekState(value);
   };
@@ -1130,6 +1130,7 @@ export function MainApp({
     jumpToChapterFromSheet,
     markPlaybackTouched,
     nextChapter,
+    noteHeardPlace,
     onLoadedMetadata,
     onTimeUpdate,
     pausePlayback,
@@ -2254,6 +2255,7 @@ export function MainApp({
           }
         }}
         onTimeUpdate={onTimeUpdate}
+        onSeeked={noteHeardPlace}
         onPlay={() => {
           // Playback can also start natively (lock screen, CarPlay) without
           // going through startPlayback; real listening must always count as
