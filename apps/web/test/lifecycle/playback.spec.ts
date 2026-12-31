@@ -157,14 +157,82 @@ test('an end reported after the end-of-chapter timer stopped the player does not
   await page.getByRole('button', { name: 'End of chapter', exact: true }).click();
   await page.locator('audio').evaluate((audio: HTMLAudioElement) => { audio.currentTime = audio.duration - 3; });
   await expect.poll(() => late.evaluate(events => events.ended()), { timeout: 15_000 }).toBe(true);
-  // The timer has gone off, which is drawn, and only then does the end arrive.
-  await expect(page.getByRole('button', { name: 'Sleep timer', exact: true })).toBeVisible();
   await late.evaluate(events => events.report());
   const second = page.locator(`audio[src*="${book.tracks[1].id}"]`);
   await expect(second).toHaveCount(1);
   await expect.poll(async () => (await server.progress(book.id))?.trackId).toBe(book.tracks[1].id);
   expect(await second.evaluate((audio: HTMLAudioElement) => [audio.paused, audio.currentTime])).toEqual([true, 0]);
 });
+
+test('the end-of-chapter timer never strands the player at the end of a file', async ({ page, server }) => {
+  const book = await setup(page, server);
+  await play(page);
+  // An element paused as it reaches its end may never report that end.
+  const end = await page.evaluateHandle(() => {
+    const audio = document.querySelector('audio')!;
+    const seen = { settled: false };
+    let paused = false;
+    const pause = audio.pause.bind(audio);
+    audio.pause = () => { paused = true; pause(); };
+    const hold = (event: Event) => event.stopImmediatePropagation();
+    document.addEventListener('pause', hold, true);
+    document.addEventListener('ended', event => {
+      hold(event);
+      window.setTimeout(() => {
+        document.removeEventListener('pause', hold, true);
+        audio.dispatchEvent(new Event('pause'));
+        if (!paused) audio.dispatchEvent(new Event('ended'));
+        seen.settled = true;
+      }, 500);
+    }, { capture: true, once: true });
+    return seen;
+  });
+  await page.getByRole('button', { name: 'Sleep timer', exact: true }).click();
+  await page.getByRole('button', { name: 'End of chapter', exact: true }).click();
+  await page.locator('audio').evaluate((audio: HTMLAudioElement) => { audio.currentTime = audio.duration - 3; });
+  await expect.poll(() => end.evaluate(seen => seen.settled), { timeout: 15_000 }).toBe(true);
+  const second = page.locator(`audio[src*="${book.tracks[1].id}"]`);
+  await expect(second).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Sleep timer', exact: true })).toBeVisible();
+  expect(await second.evaluate((audio: HTMLAudioElement) => [audio.paused, audio.currentTime])).toEqual([true, 0]);
+  await expect.poll(async () => {
+    const saved = await server.progress(book.id);
+    return [saved?.trackId, saved?.positionSeconds];
+  }).toEqual([book.tracks[1].id, 0]);
+});
+
+for (const file of ['a file', 'the last file'] as const) {
+  test(`Play at the very end of ${file} goes on instead of starting it again`, async ({ page, server }) => {
+    const book = await setup(page, server);
+    await play(page);
+    if (file === 'the last file') {
+      await page.getByRole('button', { name: 'Next chapter', exact: true }).first().click();
+      await expect.poll(() => page.locator(`audio[src*="${book.tracks[1].id}"]`).evaluate((audio: HTMLAudioElement) => audio.currentTime)).toBeGreaterThan(1);
+    }
+    await page.getByRole('button', { name: 'Pause', exact: true }).first().click();
+    // Paused in the last moment, by the listener, a headset or another app, with no end reported.
+    await page.locator('audio').evaluate((audio: HTMLAudioElement) => {
+      document.addEventListener('ended', event => event.stopImmediatePropagation(), { capture: true });
+      audio.currentTime = audio.duration;
+    });
+    await expect.poll(() => page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.ended && !audio.seeking)).toBe(true);
+    // The place is saved there, as any pause saves it.
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    });
+    await expect.poll(async () => (await server.progress(book.id))?.bookPositionSeconds).toBe(file === 'a file' ? 180 : 360);
+    await page.getByRole('button', { name: 'Play', exact: true }).first().click();
+    if (file === 'a file') {
+      const second = page.locator(`audio[src*="${book.tracks[1].id}"]`);
+      await expect.poll(() => second.evaluate((audio: HTMLAudioElement) => audio.currentTime)).toBeGreaterThan(1);
+    } else {
+      await expect.poll(async () => (await server.books()).find(entry => entry.id === book.id)?.progress?.status).toBe('finished');
+      await expect(page.locator('audio[src]')).toHaveCount(0);
+    }
+  });
+}
 
 test('the end-of-chapter timer plays on when the chapter goes on in the next file', async ({ page, server }) => {
   // The second chapter opens just before the first file runs out.
