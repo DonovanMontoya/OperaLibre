@@ -95,7 +95,8 @@ export function useReadalong({
   const narrationFollowActive = readalongEnabled && followSyncEnabled && sentenceFollowAvailable;
   const shouldLoadSyncMap = readalongEnabled && followSyncEnabled && (localGiftSync || sentenceFollowAvailable);
   const [syncJob, setSyncJob] = useState<JobStatus | null>(null);
-  const [syncJobError, setSyncJobError] = useState<string | null>(null);
+  const [syncStartError, setSyncStartError] = useState<{ bookId: string; message: string } | null>(null);
+  const syncJobError = syncStartError && syncStartError.bookId === selectedBookId ? syncStartError.message : null;
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const selectedCompanionGroups = useMemo(
     () => (selectedBook ? groupCompanions(selectedBook) : { text: [], supplements: [], images: [] }),
@@ -209,7 +210,7 @@ export function useReadalong({
 
   /** Forget a book's loaded sync map so the next look at the reader refetches it. */
   async function startSyncGeneration(book: Book) {
-    setSyncJobError(null);
+    setSyncStartError(null);
     setSyncNotice(null);
     try {
       const created = await generateSyncMap(book.id);
@@ -225,7 +226,7 @@ export function useReadalong({
         error: null
       });
     } catch (error) {
-      setSyncJobError(errorMessage(error, "Could not start readalong sync generation."));
+      setSyncStartError({ bookId: book.id, message: errorMessage(error, "Could not start readalong sync generation.") });
     }
   }
 
@@ -397,13 +398,14 @@ export function useReadalong({
   // A sync run outlives the page that started it: it is a server job, and a
   // long book takes far longer than a reload or a walk to another book. Adopt
   // whatever is already running for this book so the progress comes back
-  // instead of the reader looking idle.
+  // instead of the reader looking idle. The book's page shows an unsynced
+  // book's job too, so there it is looked up before the reader is opened.
   const syncJobBookId = syncJob?.targetId ?? null;
+  const syncJobShown = canGenerateSync
+    && (readalongOpen ? narrationFollowActive || !selectedSyncPrecise : readalongEnabled && !selectedSyncPrecise);
   useEffect(() => {
     if (
-      !canGenerateSync
-      || !readalongOpen
-      || !narrationFollowActive
+      !syncJobShown
       || !selectedBookId
       || syncJobBookId === selectedBookId
     ) {
@@ -426,7 +428,7 @@ export function useReadalong({
     return () => {
       cancelled = true;
     };
-  }, [canGenerateSync, narrationFollowActive, readalongOpen, selectedBookId, syncJobBookId]);
+  }, [syncJobShown, selectedBookId, syncJobBookId]);
 
   return {
     activeCompanion,
