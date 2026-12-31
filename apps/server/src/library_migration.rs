@@ -134,8 +134,8 @@ fn copy_library(
     destination: &Path,
     progress: impl FnMut(u64, u64),
 ) -> Result<RevisionMap> {
-    let available = crate::storage::available_space(destination)
-        .with_context(|| format!("Reading the free space of {}", destination.display()))?;
+    // Not knowing is no reason to stop; the copy reports a full disk itself.
+    let available = crate::storage::available_space(destination).unwrap_or(0);
     copy_library_into(source, destination, available, progress)
 }
 
