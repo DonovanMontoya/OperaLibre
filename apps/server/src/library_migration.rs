@@ -612,10 +612,9 @@ pub(crate) async fn start(
 pub(crate) struct Relocation {
     active: std::sync::RwLock<Option<ActiveLibrary>>,
     pub(crate) writers: crate::RwLock<()>,
-    /// Read by an upload while it is received, which can take hours. Apart
-    /// from `writers` so a move still waiting for a background job, and queued
-    /// there ahead of any new reader, does not stop uploads as well.
-    pub(crate) uploads: crate::RwLock<()>,
+    /// Held by the one upload being received, which can take hours. Apart from
+    /// `writers`, so a move still waiting there for a job does not stop uploads.
+    pub(crate) uploads: crate::Mutex<()>,
 }
 
 struct ActiveLibrary {
@@ -676,11 +675,11 @@ fn rebase(path: &mut PathBuf, source: &Path, canonical_source: &Path, dest: &Pat
 }
 
 async fn relocate(state: &AppState, dest: &Path) -> Result<()> {
-    // Background imports and uploads can stage outside the upload mutex. Take
-    // their leases first, then the same upload -> scan lock order used by
+    // Background imports and uploads can stage outside the upload mutex. Wait
+    // for both first, then the same upload -> scan lock order used by
     // cover/EPUB writes.
     let _jobs = state.relocation.writers.write().await;
-    let _uploads = state.relocation.uploads.write().await;
+    let _uploads = state.relocation.uploads.lock().await;
     let _upload = state.upload_lock.lock().await;
     let _scan = state.rescan_lock.lock().await;
     let config = ServerConfig::load()?;
