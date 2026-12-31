@@ -40,9 +40,14 @@ impl Movie {
     fn contains(&self, pos: u64) -> bool {
         pos >= self.start && pos < self.start + self.len
     }
-    /// `load_tables` must have read any table that `bytes` overlaps.
+    /// Nothing in an unchanged file overlaps a skipped table, so other bytes
+    /// that do cannot be compared with what was there and count as a conflict.
     fn conflicts(&self, start: u64, bytes: &[u8]) -> bool {
-        conflicts(self.start, &self.lock().bytes, start, bytes)
+        let data = self.lock();
+        data.skipped.iter().any(|table| {
+            self.start + (table.start as u64) < start + bytes.len() as u64
+                && start < self.start + table.end as u64
+        }) || conflicts(self.start, &data.bytes, start, bytes)
     }
 }
 fn conflicts(start: u64, bytes: &[u8], old_start: u64, old: &[u8]) -> bool {
@@ -330,7 +335,6 @@ impl MetadataInput {
     /// several megabytes, so a second copy costs more than checking it.
     fn freeze(&mut self, start: u64, len: u64) -> io::Result<Arc<Vec<u8>>> {
         self.check_limits(start, len)?;
-        self.load_tables(start, len)?;
         let mut bytes = vec![0; len as usize];
         self.read_at(start, &mut bytes)?;
         if self
@@ -362,6 +366,16 @@ impl MetadataInput {
     ) -> io::Result<Movie> {
         self.check_limits(start, len)?;
         let end = len as usize;
+        // Tags at the end of the file are read again later and must match.
+        let mut tags = self.len.saturating_sub(16 * 1024);
+        if end >= skip {
+            for end in [self.len, self.len.saturating_sub(128)] {
+                let footer = self.chapter_bytes(end.saturating_sub(32), 32)?;
+                if footer.starts_with(b"APETAGEX") {
+                    tags = tags.min(end.saturating_sub(u64::from(le32(&footer[12..])?)));
+                }
+            }
+        }
         let mut reader = MovieReader {
             input: self,
             start,
@@ -369,6 +383,7 @@ impl MetadataInput {
             filled: 0,
             atoms: 0,
             skip,
+            keep: tags.saturating_sub(start) as usize,
             skipped: Vec::new(),
         };
         if end >= skip {
@@ -410,28 +425,23 @@ impl MetadataInput {
             .and_then(|_| self.file.read_exact(bytes));
         self.note_failure(read)
     }
-    /// Reads in every skipped table that overlaps a range. Bytes read twice
-    /// must agree. After a failed read the file is not trusted again.
-    fn load_tables(&mut self, start: u64, len: u64) -> io::Result<()> {
+    /// Reads in the skipped table at `pos`, if there is one. After a failed
+    /// read the file is not trusted again.
+    fn load_table(&mut self, pos: u64) -> io::Result<()> {
         for movie in self.movies.clone() {
             let mut data = movie.lock();
             let MovieBytes { bytes, skipped } = &mut *data;
-            while let Some(index) = skipped.iter().position(|table| {
-                movie.start + (table.start as u64) < start + len
-                    && start < movie.start + table.end as u64
-            }) {
-                if self.read_failed() {
-                    return Err(invalid());
-                }
-                let at = movie.start + skipped[index].start as u64;
-                let table = &mut bytes[skipped[index].clone()];
-                self.read_at(at, table)?;
-                let mut old = self.snapshots.iter();
-                if old.any(|old| conflicts(at, table, old.start, &old.bytes)) {
-                    return self.note_failure(Err(invalid()));
-                }
-                skipped.remove(index);
+            let Some(index) = skipped.iter().position(|table| {
+                (movie.start + table.start as u64..movie.start + table.end as u64).contains(&pos)
+            }) else {
+                continue;
+            };
+            if self.read_failed() {
+                return Err(invalid());
             }
+            let at = movie.start + skipped[index].start as u64;
+            self.read_at(at, &mut bytes[skipped[index].clone()])?;
+            skipped.remove(index);
         }
         Ok(())
     }
@@ -478,6 +488,8 @@ struct MovieReader<'a> {
     filled: usize,
     atoms: usize,
     skip: usize,
+    /// Nothing from here on is skipped.
+    keep: usize,
     skipped: Vec<std::ops::Range<usize>>,
 }
 impl MovieReader<'_> {
@@ -508,9 +520,7 @@ impl MovieReader<'_> {
                 b"stsz" if next - data >= self.skip.max(12) => {
                     self.fill(data + 12)?;
                     let from = self.filled.max(data + 12);
-                    // The end of the file is always read again, for its tags.
-                    let tail = self.input.len.saturating_sub(self.start + 16 * 1024);
-                    let to = next.min(tail as usize);
+                    let to = next.min(self.keep);
                     if be32(&self.bytes[data + 8..])? as usize > MAX_ITEMS
                         && to.saturating_sub(from) >= self.skip
                     {
@@ -550,7 +560,7 @@ impl Read for MetadataInput {
             .iter()
             .position(|movie| movie.contains(self.pos))
         {
-            self.load_tables(self.pos, 1)?;
+            self.load_table(self.pos)?;
             let movie = &self.movies[index];
             let data = movie.lock();
             let at = (self.pos - movie.start) as usize;
@@ -1533,7 +1543,14 @@ mod chapter_tests {
                 1 => table[last - 32..last - 24].copy_from_slice(b"APETAGEX"),
                 2 => {
                     table[last - 128..last - 125].copy_from_slice(b"TAG");
-                    let footer = [&b"APETAGEX"[..], &[0xd0, 7, 0, 0, 64, 0, 0, 0, 1, 0, 0, 0]];
+                    let size = [64, 25_000, 40_000][pick(3)] as u32;
+                    let version = [0xd0, 7, 0, 0];
+                    let footer = [
+                        b"APETAGEX",
+                        &version[..],
+                        &size.to_le_bytes(),
+                        &[1, 0, 0, 0],
+                    ];
                     table[last - 160..last - 140].copy_from_slice(&footer.concat());
                 }
                 _ => {}
@@ -1739,7 +1756,7 @@ mod chapter_tests {
         let start = book.windows(4).position(|w| w == b"moov").unwrap() as u64 - 4;
         let len = input.len - start;
         input.freeze_movie(start, len, 8, SKIP_BYTES).unwrap();
-        assert!(left_on_disk(&input) > 3 * SKIP_BYTES);
+        assert!(left_on_disk(&input) > SKIP_BYTES);
         (file, input)
     }
     #[test]
@@ -1759,15 +1776,35 @@ mod chapter_tests {
         assert_eq!(refused, [true, true]);
     }
     #[test]
-    fn metadata_a_tag_that_reaches_into_a_table_fixes_its_bytes() {
-        let (book, sizes, table) = book_with_table(false);
-        let len = book.len() as u64;
-        let (mut file, mut input) = after_movie(&book);
-        let body = input.freeze(len - 512 * 1024, 512 * 1024).unwrap();
-        assert!(body[..] == book[book.len() - 512 * 1024..]);
-        assert_eq!(left_on_disk(&input), 0);
-        write_at(&mut file, table, &vec![1; sizes.len()]);
-        assert!(read_table(&input, &sizes, table).unwrap() == sizes);
+    fn metadata_a_tag_body_rewritten_after_the_table_was_checked_is_refused() {
+        let body = 512 * 1024;
+        for id3v1 in [false, true] {
+            let (mut book, _, _) = book_with_table(false);
+            let mut end = book.len();
+            if id3v1 {
+                end -= 128;
+                book[end..end + 3].copy_from_slice(b"TAG");
+            }
+            let mut footer = b"APETAGEX".to_vec();
+            footer.extend(numbers(&[2000]).iter().rev());
+            footer.extend((body as u32).to_le_bytes());
+            footer.extend([1, 0, 0, 0]);
+            book[end - 32..end - 12].copy_from_slice(&footer);
+            let (_, mut input) = after_movie(&book);
+            let start = (end - body) as u64;
+            assert!(input.freeze(start, body as u64).is_ok());
+            let (mut changed, mut late) = after_movie(&book);
+            write_at(&mut changed, start + 1000, &[1; 64]);
+            assert!(late.freeze(start, body as u64).is_err());
+
+            // Unchanged, the file is accepted, and only the part of the table
+            // before the tag stays on disk.
+            let left = left_on_disk(&open(&book).1.unwrap());
+            assert!(left > SKIP_BYTES && left < 4 * SKIP_BYTES - body);
+
+            // A tag that grew since is refused, not compared with new bytes.
+            assert!(input.freeze(start - 100_000, 100_000).is_err());
+        }
     }
     #[test]
     fn metadata_chapter_tracks_accept_the_documented_count_without_snapshot_growth() {
