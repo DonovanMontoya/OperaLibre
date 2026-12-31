@@ -16,6 +16,7 @@ import {
   logout as apiLogout,
   pinActiveServerId,
   reconnectUsingServerAliases,
+  retryBookGiftsStatus,
   setStoredMediaToken,
   setStoredToken,
   setResponseSnapshotStore,
@@ -209,10 +210,10 @@ function AuthenticatedApp() {
     return () => setUnauthorizedHandler(null);
   }, [checkAuth]);
 
-  // A session restored offline has no media credential. Any sign the server
-  // is reachable again (the network returning, the app foregrounding, or a
-  // library listing that succeeds) fetches it, or streams stay unauthorized.
-  const refreshMediaCredential = useCallback(() => {
+  // A session restored offline can be missing both gift permissions and
+  // the media credential required to stream.
+  const onServerReachable = useCallback(() => {
+    void retryBookGiftsStatus();
     if (!shouldRefreshMediaCredential(
       Capacitor.isNativePlatform(),
       getStoredToken(),
@@ -226,16 +227,16 @@ function AuthenticatedApp() {
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
-    const refreshMediaCredentialOnForeground = () => {
-      if (!document.hidden && navigator.onLine) refreshMediaCredential();
+    const onForeground = () => {
+      if (!document.hidden && navigator.onLine) onServerReachable();
     };
-    window.addEventListener("online", refreshMediaCredential);
-    document.addEventListener("visibilitychange", refreshMediaCredentialOnForeground);
+    window.addEventListener("online", onServerReachable);
+    document.addEventListener("visibilitychange", onForeground);
     return () => {
-      window.removeEventListener("online", refreshMediaCredential);
-      document.removeEventListener("visibilitychange", refreshMediaCredentialOnForeground);
+      window.removeEventListener("online", onServerReachable);
+      document.removeEventListener("visibilitychange", onForeground);
     };
-  }, [refreshMediaCredential]);
+  }, [onServerReachable]);
 
   const handleCurrentUserChanged = useCallback((user: AuthUser) => {
     cacheOfflineUser(user);
@@ -314,7 +315,7 @@ function AuthenticatedApp() {
     <MainApp
       currentUser={authState.user}
       onCurrentUserChanged={handleCurrentUserChanged}
-      onServerReachable={refreshMediaCredential}
+      onServerReachable={onServerReachable}
       onConnectServer={async () => {
         await clearCarLibrary();
         exitLocalMode();

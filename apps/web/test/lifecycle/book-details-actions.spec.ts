@@ -1,10 +1,10 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Page, type Route } from '@playwright/test';
 import { useViteServer } from './viteServer';
 import { library, wav } from '../performance/fixtures';
 
 const site = useViteServer();
 
-async function setup(page: Page, platform: 'ios' | 'android' | 'web', admin = true) {
+async function setup(page: Page, platform: 'ios' | 'android' | 'web', admin = true, giftStatus?: (route: Route) => Promise<void>) {
   await page.addInitScript(() => {
     localStorage.setItem('operalibre.serverUrl', location.origin);
   });
@@ -26,6 +26,10 @@ async function setup(page: Page, platform: 'ios' | 'android' | 'web', admin = tr
     let body: unknown = [];
     if (path === '/api/auth/status') body = { setupRequired: false, user, mediaToken: 'fixture' };
     else if (path === '/api/auth/me') body = user;
+    else if (path === '/api/experimental-features/book-gifts') {
+      if (giftStatus) return giftStatus(route);
+      body = { enabled: false, configured: false, canSend: false };
+    }
     else if (path === '/api/books') body = books;
     else if (path === '/api/libation/status') body = { accounts: [], configured: false, available: false };
     else if (path === '/api/me/libro') body = { connected: false, accounts: [], books: [], jobs: [] };
@@ -51,7 +55,10 @@ async function setup(page: Page, platform: 'ios' | 'android' | 'web', admin = tr
       state.detailsJobs = {};
       state.Capacitor = {
         PluginHeaders: [
-          { name: 'CarPlayBridge', methods: ['getState', 'stopPlayback', 'setLibrary', 'acknowledgeSessions'].map(name => ({ name, rtype: 'promise' })) },
+          { name: 'CarPlayBridge', methods: [
+            'getState', 'stopPlayback', 'setLibrary', 'acknowledgeSessions', 'setReadingStreakScope',
+            'setReadingStreakLedger', 'takeWidgetResume', 'addListener', 'removeListener',
+          ].map(name => ({ name, rtype: 'promise' })) },
           { name: 'Filesystem', methods: ['stat', 'getUri', 'readFile', 'mkdir', 'readdir', 'rmdir', 'deleteFile'].map(name => ({ name, rtype: 'promise' })) },
           { name: 'BackgroundDownloads', methods: ['enqueueBook', 'getStatus', 'cancelBook'].map(name => ({ name, rtype: 'promise' })) }
         ],
@@ -388,6 +395,69 @@ for (const platform of ['ios', 'android'] as const) {
     await expect(storage).toHaveText('Download');
     expect(writes).toEqual([]);
     expect((await slots(page)).storage).toEqual(baseline.storage);
+  });
+}
+
+for (const platform of ['ios', 'android'] as const) {
+  test(`${platform} recovers Gift this book after a failed startup check without a restart`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    let reachable = false;
+    let checks = 0;
+    let release!: () => void;
+    const startupCheck = new Promise<void>(resolve => { release = resolve; });
+    await setup(page, platform, true, async route => {
+      checks++;
+      if (!reachable) {
+        if (platform === 'ios') await startupCheck;
+        return route.abort('internetdisconnected');
+      }
+      await route.fulfill({ json: { enabled: true, configured: true, canSend: true } });
+    });
+    await openBook(page, 2);
+    const more = page.getByRole('button', { name: 'More book actions', exact: true });
+    const gift = page.getByRole('button', { name: 'Gift this book', exact: true });
+    expect(checks).toBeGreaterThan(0);
+    await expect(gift).toHaveCount(0);
+    if (platform === 'ios') {
+      // The network can come back before the original request reports its failure.
+      await more.click();
+      await expect(page.getByRole('group', { name: 'Book actions', exact: true })).toBeVisible();
+      reachable = true;
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      expect(checks).toBe(1);
+      release();
+    } else {
+      // A private server can come back without the device ever losing its network.
+      reachable = true;
+      await more.click();
+    }
+    await expect(gift).toBeVisible();
+    const recovered = checks;
+    if (platform === 'ios') expect(recovered).toBe(2);
+    await more.click();
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await more.click();
+    await expect(gift).toBeVisible();
+    expect(checks).toBe(recovered);
+  });
+}
+
+for (const reason of ['permission denied', 'older server'] as const) {
+  test(`reconnecting and opening More keep gifts disabled without another check (${reason})`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    let checks = 0;
+    await setup(page, 'ios', false, async route => {
+      checks++;
+      await route.fulfill(reason === 'older server'
+        ? { status: 404 }
+        : { json: { enabled: true, configured: true, canSend: false } });
+    });
+    await openBook(page, 2);
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await page.getByRole('button', { name: 'More book actions', exact: true }).click();
+    await expect(page.getByRole('group', { name: 'Book actions', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Gift this book', exact: true })).toHaveCount(0);
+    expect(checks).toBe(1);
   });
 }
 

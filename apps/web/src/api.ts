@@ -790,6 +790,14 @@ export function getBookGiftsStatus(): Promise<BookGiftsStatus> {
 
 function forgetBookGiftsStatus() {
   bookGiftsStatus = null;
+  void retryBookGiftsStatus();
+}
+
+/** The network can return before a pending check fails. Only a transient
+ * failure clears the cache, and the first retry fills it synchronously. */
+export async function retryBookGiftsStatus() {
+  if (bookGiftsStatus) await bookGiftsStatus.value;
+  if (bookGiftsStatus) return;
   for (const listener of bookGiftsStatusListeners) listener();
 }
 
