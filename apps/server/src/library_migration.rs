@@ -132,6 +132,17 @@ fn create_copy_directory(path: &Path) -> io::Result<()> {
 fn copy_library(
     source: &Path,
     destination: &Path,
+    progress: impl FnMut(u64, u64),
+) -> Result<RevisionMap> {
+    let available = crate::storage::available_space(destination)
+        .with_context(|| format!("Reading the free space of {}", destination.display()))?;
+    copy_library_into(source, destination, available, progress)
+}
+
+fn copy_library_into(
+    source: &Path,
+    destination: &Path,
+    available: u64,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<RevisionMap> {
     let mut revisions = RevisionMap::new();
@@ -147,6 +158,21 @@ fn copy_library(
             relative.display()
         );
     }
+    // Say so now, not after hours of copying.
+    let missing = entries
+        .iter()
+        .filter(|(relative, _)| !copied.contains_key(*relative))
+        .map(|(_, entry)| match entry {
+            Entry::File { size, .. } => *size,
+            Entry::Directory => 0,
+        })
+        .sum::<u64>();
+    ensure!(
+        missing <= available,
+        "The destination has too little free space: the library needs {:.1} GB more and {:.1} GB is free.",
+        missing as f64 / 1e9,
+        available as f64 / 1e9
+    );
     let total = entries
         .values()
         .map(|entry| match entry {
@@ -765,6 +791,26 @@ async fn publish_catalogue(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_library_that_does_not_fit_is_refused_before_any_file_is_copied() {
+        let directory = tempfile::tempdir().unwrap();
+        let (source, dest) = (directory.path().join("from"), directory.path().join("to"));
+        fs::create_dir_all(source.join("Book")).unwrap();
+        fs::create_dir(&dest).unwrap();
+        fs::write(source.join("Book/01.mp3"), [0; 1000]).unwrap();
+        fs::write(source.join("Book/02.mp3"), [0; 500]).unwrap();
+        let error = copy_library_into(&source, &dest, 1499, |_, _| {}).unwrap_err();
+        assert!(
+            error.to_string().contains("too little free space"),
+            "{error}"
+        );
+        assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
+
+        copy_library_into(&source, &dest, 1500, |_, _| {}).unwrap();
+        // What an interrupted move already copied needs no more room.
+        copy_library_into(&source, &dest, 0, |_, _| {}).unwrap();
+    }
 
     #[test]
     fn published_config_stands_when_directory_sync_fails() {
