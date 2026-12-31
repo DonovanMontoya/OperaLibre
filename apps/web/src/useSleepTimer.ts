@@ -12,7 +12,7 @@ import { mergeCustomSleepTimer, normalizeSleepTimerMinutes, sleepTimerChoices } 
 import { getNativeAudioSleepTimer, setNativeAudioSleepTimer } from "./nativeAudio";
 import { haptic } from "./native";
 import { errorMessage } from "./formatting";
-import { type ChapterSegment, playedPastChapterEnd } from "./chapters";
+import { chapterAtBookPosition, type ChapterSegment, playedPastChapterEnd } from "./chapters";
 import type { NativePlayerSheet } from "./PlayerSheets";
 import { listeningEvents } from "./listeningEvents";
 
@@ -179,44 +179,66 @@ export function useSleepTimer({
  * caught where the next track would otherwise start.
  */
 export function useChapterEndSleep({
-  armed,
   audioRef,
   bookId,
   bookPosition,
   chapterSegments,
   intentionalSeekGenerationRef,
+  isPlaying,
   pausePlaybackRef,
-  setSleepAtChapterEnd
+  setSleepAtChapterEnd,
+  timerSet,
+  trackId
 }: {
-  armed: boolean;
   audioRef: RefObject<HTMLAudioElement | null>;
   bookId: string | null;
   bookPosition: number;
   chapterSegments: ChapterSegment[];
   intentionalSeekGenerationRef: RefObject<Map<string, number>>;
+  isPlaying: boolean;
   pausePlaybackRef: RefObject<(audio: HTMLAudioElement | null | undefined) => void>;
   setSleepAtChapterEnd: Dispatch<SetStateAction<boolean>>;
+  timerSet: boolean;
+  trackId: string | null;
 }) {
+  const armed = timerSet && isPlaying;
   const previousRef = useRef<{
-    segments: ChapterSegment[];
+    bookId: string | null;
     position: number;
     seekGeneration: number;
   } | null>(null);
+  // The chapter the timer is waiting for, from the moment it is set. At the
+  // very end of a file the clock can already read as the next file's chapter,
+  // so a paused player only changes it by a seek or another file.
+  const waitingRef = useRef<{ trackId: string | null; seekGeneration: number; chapterId?: string } | null>(null);
+  // The timer can also stop the player on the last clock update of a file,
+  // whose end is reported all the same.
+  const stoppedInRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (isPlaying) stoppedInRef.current = null;
+  }, [isPlaying]);
   useEffect(() => {
     const previous = previousRef.current;
     const seekGeneration = bookId ? intentionalSeekGenerationRef.current.get(bookId) ?? 0 : 0;
+    const waiting = waitingRef.current;
+    if (!timerSet) waitingRef.current = null;
+    else if (isPlaying || waiting?.trackId !== trackId || waiting.seekGeneration !== seekGeneration) {
+      waitingRef.current = { trackId, seekGeneration, chapterId: chapterAtBookPosition(chapterSegments, bookPosition)?.id };
+    }
     previousRef.current = armed
-      ? { segments: chapterSegments, position: bookPosition, seekGeneration }
+      ? { bookId, position: bookPosition, seekGeneration }
       : null;
     // Positions from another book's chapters say nothing about this one, and
-    // a seek that lands just past a boundary is not the chapter ending.
+    // a seek that lands just past a boundary is not the chapter ending. The
+    // chapters themselves are rebuilt by every save, so they cannot tell.
     if (
       !armed
       || !previous
-      || previous.segments !== chapterSegments
+      || previous.bookId !== bookId
       || previous.seekGeneration !== seekGeneration
     ) return;
     if (!playedPastChapterEnd(chapterSegments, previous.position, bookPosition)) return;
+    stoppedInRef.current = trackId;
     setSleepAtChapterEnd(false);
     listeningEvents.explainStop("sleepTimer");
     pausePlaybackRef.current(audioRef.current);
@@ -227,7 +249,20 @@ export function useChapterEndSleep({
     bookPosition,
     chapterSegments,
     intentionalSeekGenerationRef,
+    isPlaying,
     pausePlaybackRef,
-    setSleepAtChapterEnd
+    setSleepAtChapterEnd,
+    timerSet,
+    trackId
   ]);
+
+  /** Whether playback stops here, at the end of a file, given where the next one starts. */
+  function stopsAtFileEnd(nextFileStartSeconds: number) {
+    if (trackId !== null && stoppedInRef.current === trackId) return true;
+    const waiting = waitingRef.current;
+    return waiting?.trackId === trackId
+      && waiting.chapterId !== chapterAtBookPosition(chapterSegments, nextFileStartSeconds)?.id;
+  }
+
+  return { stopsAtFileEnd };
 }

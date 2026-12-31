@@ -30,6 +30,7 @@ interface HookModules {
   usePlaybackRestore: typeof import("../src/usePlaybackRestore.ts");
   usePlayerNavigation: typeof import("../src/usePlayerNavigation.ts");
   useProgressSync: typeof import("../src/useProgressSync.ts");
+  useSleepTimer: typeof import("../src/useSleepTimer.ts");
   useStartupNavigation: typeof import("../src/useStartupNavigation.ts");
 }
 
