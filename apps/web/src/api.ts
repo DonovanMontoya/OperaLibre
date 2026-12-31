@@ -47,6 +47,7 @@ import type {
   BookRating
 } from "./types";
 import { jellyfinMediaPath } from "./jellyfinMedia";
+import { isProfileStats } from "./profileCache";
 import { progressTimestamp, serverStorageKey, tzOffsetMinutes } from "./reliability";
 import {
   browserApiBase,
@@ -1179,11 +1180,13 @@ export async function getMe() {
   return currentBackend().user();
 }
 
-export async function getProfileStats() {
+export async function getProfileStats(): Promise<ProfileStats> {
   if (isDemoMode()) return getDemoProfileStats();
   // Streaks and the calendar are drawn against the reader's own days, so the
   // server needs to know which day "today" is here rather than in UTC.
-  return requestConditional<ProfileStats>(`/api/profile/stats?tzOffsetMinutes=${tzOffsetMinutes()}`, undefined, undefined, true);
+  const stats = await requestConditional<unknown>(`/api/profile/stats?tzOffsetMinutes=${tzOffsetMinutes()}`, undefined, undefined, true);
+  if (!isProfileStats(stats)) throw new ApiError("The server returned incomplete reading statistics.", 502);
+  return stats;
 }
 
 /** This reader's year in review. Older servers answer 404. */

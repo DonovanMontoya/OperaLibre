@@ -541,11 +541,6 @@ html.native-app.platform-ios[data-fold-active][data-fold-axis="vertical"][data-f
   padding-block: 16px;
 }
 
-/* Keep the paper steady during a native tab change. */
-html.native-app.platform-ios:not([data-fold-active]) .settings-shell {
-  animation: none;
-}
-
 html.native-app.platform-ios .store-settings-group > summary {
   scroll-margin-top: 0;
 }

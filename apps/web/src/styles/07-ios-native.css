@@ -1631,6 +1631,7 @@ html.native-app .profile-shell {
   display: block;
   padding: 0;
   background: var(--paper);
+  animation: none;
 }
 
 html.native-app .profile-page {
@@ -2490,7 +2491,6 @@ html.native-app .admin-shell:not(.admin-overlay) {
   padding: calc(var(--status-h) + 24px) max(20px, env(safe-area-inset-right))
     calc(var(--tabs-h) + 56px) max(20px, env(safe-area-inset-left));
   text-align: left;
-  animation: profile-fade-in 0.2s ease both;
 }
 
 /* Groups the cards for wide layouts; elsewhere it adds no box of its own. */

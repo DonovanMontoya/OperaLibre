@@ -2709,7 +2709,9 @@ export function MainApp({
 
         {capabilities.statistics && profileOpen ? (
           <ProfilePage
+            key={widgetScope}
             books={books}
+            widgetLedger={carPlay.widgetLedger}
             user={currentUser}
             onClose={() => setProfileOpen(false)}
             onOpenBook={(bookId) => {
@@ -2802,7 +2804,9 @@ export function MainApp({
 
         {showLedgerTab && nativeTab === "ledger" ? (
           <ProfilePage
+            key={widgetScope}
             books={books}
+            widgetLedger={carPlay.widgetLedger}
             user={currentUser}
             onClose={() => openNativeTab("reading")}
             onOpenBook={(bookId) => {

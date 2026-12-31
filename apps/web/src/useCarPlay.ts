@@ -17,7 +17,8 @@ import { displayCoverPath, thumbCoverPath } from "./bookCover";
 import { buildCarLibrarySnapshot, type CarPlaybackSession, carSessionIsWorthSaving } from "./carLibrary.ts";
 import { cacheProgress, getCachedProgress, getOfflineCoverUrl, offlineQueueLookup, offlineThumbnailLookup, warnCacheFailure } from "./offline";
 import type { PluginListenerHandle } from "@capacitor/core";
-import type { AuthUser, Book, Progress } from "./types";
+import type { AuthUser, Book, ProfileStats, Progress } from "./types";
+import type { CachedProfileStats } from "./profileCache";
 import { freshestProgress, pendingProgress, progressTimestamp, readProgressCheckpoint, recordingIncludesBranch } from "./reliability";
 import type { QueuedProgressSave } from "./playbackTypes";
 import { progressSeekOptions, progressSeekStorage, recordProgressSeekIntent } from "./progressSeekIntent";
@@ -28,6 +29,49 @@ type QueuedCarSession = {
   cached: Promise<boolean>;
   answered: () => boolean;
 };
+
+// Either the widget or the open Ledger can start the request on a reader
+// change. Keep a single request and snapshot for that server and reader.
+function createWidgetLedger(scope: string) {
+  let pending: Promise<ProfileStats> | null = null;
+  let snapshot: CachedProfileStats | null = null;
+  let lastRefreshAt: number | null = null;
+
+  function load() {
+    if (pending) return pending;
+    const requestedAt = Date.now();
+    lastRefreshAt = requestedAt;
+    const request = getProfileStats();
+    pending = request;
+    void request.then((stats) => {
+      if (pending !== request) return;
+      pending = null;
+      snapshot = { stats, cachedAt: new Date(requestedAt).toISOString() };
+      return syncReadingStreakLedger(scope, stats, requestedAt);
+    }).catch(() => {
+      // A failed sync should retry on the next wake or network return.
+      if (pending === request) pending = null;
+      if (lastRefreshAt === requestedAt) lastRefreshAt = null;
+    });
+    return request;
+  }
+
+  return {
+    scope,
+    get snapshot() { return snapshot; },
+    load,
+    onWake() {
+      if (!document.hidden && (lastRefreshAt === null || Date.now() - lastRefreshAt >= 60_000)) void load();
+    },
+    detach() {
+      pending = null;
+      snapshot = null;
+      lastRefreshAt = null;
+    }
+  };
+}
+
+export type WidgetLedger = ReturnType<typeof createWidgetLedger>;
 
 /** The device time a stored copy was recorded, comparable with native session times. */
 function localRecordedAt(progress: Progress | null | undefined): number {
@@ -109,44 +153,25 @@ export function useCarPlay({
     : null;
 
   const scope = `${getServerStorageKey()}:${currentUser.id}`;
+  const widgetLedger = useMemo(() => syncLedger && supportsCarPlay()
+    ? createWidgetLedger(scope)
+    : null, [scope, syncLedger]);
   useEffect(() => {
     beginCarLibrarySession(scope);
   }, [scope]);
 
   useEffect(() => {
-    if (!supportsCarPlay() || !syncLedger) return;
-    let active = true;
-    let refreshing = false;
-    let lastRefreshAt = 0;
-    const refresh = async (minGapMs = 0) => {
-      if (document.hidden || refreshing) return;
-      const requestedAt = Date.now();
-      if (minGapMs > 0 && requestedAt - lastRefreshAt < minGapMs) return;
-      refreshing = true;
-      lastRefreshAt = requestedAt;
-      try {
-        const stats = await getProfileStats();
-        if (active) await syncReadingStreakLedger(scope, stats, requestedAt);
-      } catch {
-        // The widget can still use its saved activity when the server is
-        // unavailable. Nothing polls behind this refresh, so a failed one does
-        // not hold off the next wake or the network returning.
-        lastRefreshAt = 0;
-      } finally {
-        refreshing = false;
-      }
-    };
-    // Every app switch fires a wake; the streak only moves with listening.
-    const onWake = () => { void refresh(60_000); };
-    void refresh();
+    if (!widgetLedger) return;
+    const { onWake } = widgetLedger;
+    onWake();
     document.addEventListener("visibilitychange", onWake);
     window.addEventListener("online", onWake);
     return () => {
-      active = false;
+      widgetLedger.detach();
       document.removeEventListener("visibilitychange", onWake);
       window.removeEventListener("online", onWake);
     };
-  }, [scope, syncLedger]);
+  }, [widgetLedger]);
 
   // Save the latest position when the timer fires, without restarting the
   // delay for every progress update within the same minute.
@@ -416,6 +441,7 @@ export function useCarPlay({
   }
 
   return {
+    widgetLedger,
     adoptCarPlaybackState,
     carEventHandlersRef,
     carPlaybackBook,
