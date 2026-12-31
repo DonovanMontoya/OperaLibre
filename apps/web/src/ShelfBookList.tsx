@@ -13,6 +13,7 @@ import { bookProgressLabel, bookSubtitle, countLabel, durationFromTracks, format
 import { CoverArt } from "./CoverArt";
 import { mediaUrl } from "./api";
 import type { OfflineReadiness } from "./offlineReadiness";
+import { nextRunKeys } from "./shelfRunKeys";
 import { SHELF_FIRST_ROWS_PER_LEAF, firstShelfRows, SHELF_STAGING_MIN_ROWS, shelfRowCount } from "./shelfStaging";
 
 /**
@@ -490,22 +491,13 @@ export const ShelfBookList = memo(function ShelfBookList({
   // under "Standalone" or "Untagged", and every genre or status, are not.
   const isSequence = (book: ShelfBook) => sortMode === "series" ? !!book.metadata.series?.trim()
     : sortMode === "tag" && !!tagForShelfSort(book, shelfTags);
-  // A section is known by its heading, not by its first book, which changes
-  // with every search and sort and would rebuild all of its rows. A heading
-  // can come up twice on one shelf, so repeats are numbered.
-  const runKeys = useMemo(() => {
-    const keys = new Map<ShelfRun, string>();
-    const seen = new Map<string, number>();
-    for (const run of shownColumns.flat()) {
-      if (run.label === null) keys.set(run, `book-${run.items[0].book.id}`);
-      else {
-        const nth = seen.get(run.label) ?? 0;
-        seen.set(run.label, nth + 1);
-        keys.set(run, `${run.label}-${nth}`);
-      }
-    }
-    return keys;
-  }, [shownColumns]);
+  // Worked out from the sections that were last on the page, not from a render
+  // React may have thrown away.
+  const drawnRunKeys = useRef<ReadonlyMap<ShelfRun, string>>(new Map());
+  const runKeys = useMemo(() => nextRunKeys(drawnRunKeys.current, shownColumns.flat()), [shownColumns]);
+  useLayoutEffect(() => {
+    drawnRunKeys.current = runKeys;
+  }, [runKeys]);
   const mediaAddress = mediaUrl("");
   const renderRun = (run: ShelfRun) => (
         <section className={`book-sort-run ${run.collapsed ? "is-collapsed" : ""} ${isSequence(run.items[0].book) ? "is-sequence" : ""}`} key={runKeys.get(run)} data-letter={lettered ? run.label ?? undefined : undefined}>
