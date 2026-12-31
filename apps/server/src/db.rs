@@ -382,7 +382,11 @@ pub(crate) struct Database {
 
 impl Database {
     pub(crate) fn open(path: &FsPath) -> anyhow::Result<Self> {
-        let connection = open(path)?;
+        let mut connection = open(path)?;
+        // A transaction that reads before it writes cannot wait for another
+        // program's write once it has read: SQLite refuses it at once, whatever
+        // the busy timeout. Taking the write lock first lets it wait.
+        connection.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
         mark_json_import_complete(&connection)?;
         secure_database_files(path);
         let reader = || -> rusqlite::Result<_> {
@@ -617,6 +621,33 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn a_read_then_write_waits_for_another_program_to_finish_writing() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("shared.db");
+        let db = Database::open(&path).unwrap();
+        db.transaction(|tx| write_document(tx, "test", "before"))
+            .await
+            .unwrap();
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        write_document(&other, "test", "theirs").unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            other.execute_batch("COMMIT").unwrap();
+        });
+        let seen = db
+            .transaction(|tx| {
+                let seen = read_document(tx, "test")?;
+                write_document(tx, "test", "ours")?;
+                Ok(seen)
+            })
+            .await
+            .unwrap();
+        release.join().unwrap();
+        assert_eq!(seen.as_deref(), Some("theirs"));
     }
 
     #[tokio::test]
