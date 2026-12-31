@@ -170,3 +170,53 @@ test('covers that gave up load once the shelf redraws after a sign-in for them a
   await expect(image).toHaveAttribute('src', /token=late/);
   await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(1);
 });
+
+test('a letter that comes up twice keeps the focus when the shelf changes around it', async ({ page }) => {
+  // The circled letter sorts among the plain ones but files under #.
+  const titles = ['A 01', 'A 02', 'A 03', 'ⓐ 04', 'A 05', 'A 06', 'A 07'];
+  const books = library(titles.length).map((book, index): Book => ({ ...book, title: titles[index] }));
+  const [first, second] = [['book-0', 'book-1', 'book-2'], ['book-4', 'book-5', 'book-6']];
+  const server = await openExpandedShelf(page, { books });
+  expect(await page.locator('.book-sort-run').evaluateAll(runs => runs.map(run => run.getAttribute('data-letter')))).toEqual(['A', '#', 'A']);
+  // Pressing a control would take the focus, so these act without it.
+  const press = (name: string | RegExp) => page.getByRole('button', { name }).evaluate((button: HTMLButtonElement) => button.click());
+  const without = (...gone: string[]) => async () => {
+    server.books = books.filter(book => !gone.includes(book.id));
+    await press('Refresh library');
+    return server.books.map(book => book.id);
+  };
+  const search = (text: string) => page.getByRole('searchbox', { name: 'Search library' }).evaluate((input: HTMLInputElement, value) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }, text);
+  const all = books.map(book => book.id);
+  const changes: Array<{ name: string; focus: string[]; change: () => Promise<string[]>; undo?: () => Promise<void> }> = [
+    { name: 'first section gone', focus: second, change: without(...first) },
+    { name: 'first book of the second section gone', focus: second.slice(1), change: without('book-4') },
+    { name: 'both gone', focus: second.slice(1), change: without(...first, 'book-4') },
+    { name: 'middle section gone', focus: first, change: without('book-3') },
+    { name: 'first section gone and a book added to the second', focus: second, change: async () => {
+      server.books = [...books.slice(3), { ...books[0], id: 'added', title: 'A 04b' }];
+      await press('Refresh library');
+      return ['book-3', 'added', ...second];
+    } },
+    { name: 'reversed', focus: [...first, ...second], undo: () => press(/^Reverse sort/),
+      change: async () => { await press(/^Reverse sort/); return [...all].reverse(); } },
+    { name: 'filtered', focus: ['book-6'], undo: () => search(''),
+      change: async () => { await search('07'); return ['book-6']; } },
+  ];
+  const lost: string[] = [];
+  for (const { name, focus, change, undo } of changes) {
+    for (const id of focus) {
+      const book = page.locator(`[data-book-id="${id}"]`);
+      await book.focus();
+      const order = await change();
+      await expect.poll(() => bookIds(page), name).toEqual(order);
+      if (!await book.evaluate(row => row === document.activeElement)) lost.push(`${name}: ${id}`);
+      await undo?.();
+      await without()();
+      await expect.poll(() => bookIds(page)).toEqual(all);
+    }
+  }
+  expect(lost).toEqual([]);
+});
