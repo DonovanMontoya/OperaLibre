@@ -46,7 +46,9 @@ pub(crate) async fn upload_audiobook(
     AdminUser(auth): AdminUser,
     mut multipart: Multipart,
 ) -> Result<Json<Vec<Book>>, ApiError> {
-    let _upload_guard = state.upload_lock.lock().await;
+    // Keeps the library where it is until the book is in it. The upload lock
+    // waits for the whole body: a slow client must not hold up other changes.
+    let _receiving = state.relocation.uploads.read().await;
     let state = state.current_library();
     fs::create_dir_all(&state.library_root).await?;
 
@@ -55,7 +57,7 @@ pub(crate) async fn upload_audiobook(
     fs::create_dir(&staging_path).await?;
     let staging = UploadStaging(Some(staging_path));
 
-    stage_and_publish_upload(&state, staging, &mut multipart).await?;
+    let _upload_guard = stage_and_publish_upload(&state, staging, &mut multipart).await?;
 
     rescan_library(&state).await?;
     Ok(Json(books_with_progress(&state, &auth).await?))
@@ -374,11 +376,13 @@ impl Drop for UploadStaging {
 
 /// Receive the upload into the staging directory and move it into place under
 /// its book name. The staging directory is removed unless it was published.
+/// Returns the upload lock, taken once the body has arrived, so the caller can
+/// add the book to the catalogue before anything else changes the library.
 async fn stage_and_publish_upload(
     state: &AppState,
     staging: UploadStaging,
     multipart: &mut Multipart,
-) -> Result<(), ApiError> {
+) -> Result<OwnedMutexGuard<()>, ApiError> {
     let received = receive_audiobook_upload(
         staging.path(),
         multipart,
@@ -393,6 +397,7 @@ async fn stage_and_publish_upload(
             return Err(error);
         }
     };
+    let upload_guard = state.upload_lock.clone().lock_owned().await;
     let staging = if upload.cue_files.is_empty() {
         staging
     } else {
@@ -411,7 +416,8 @@ async fn stage_and_publish_upload(
     // The rename and the decision to keep the folder run together on the
     // blocking pool, where a dropped request cannot split them. Removing the
     // staging path while a rename is in flight could otherwise delete files
-    // from the book that rename just published.
+    // from the book that rename just published. The lock goes along, so another
+    // upload of the same name cannot pass its check before the rename is done.
     tokio::task::spawn_blocking(move || {
         let mut staging = staging;
         #[expect(
@@ -420,11 +426,11 @@ async fn stage_and_publish_upload(
         )]
         std::fs::rename(staging.path(), &destination)?;
         staging.0 = None;
-        Ok::<_, io::Error>(())
+        Ok::<_, io::Error>(upload_guard)
     })
     .await
-    .map_err(|error| ApiError::internal(format!("Could not publish the upload: {error}")))??;
-    Ok(())
+    .map_err(|error| ApiError::internal(format!("Could not publish the upload: {error}")))?
+    .map_err(ApiError::from)
 }
 
 fn book_name_taken(book_name: &str) -> ApiError {
