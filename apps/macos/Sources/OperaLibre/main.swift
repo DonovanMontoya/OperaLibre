@@ -116,11 +116,12 @@ enum PageResponseAction: Equatable {
 /// error, and showing that would replace the running app and stop the book.
 func pageResponseAction(status: Int, disposition: String?, canShow: Bool, replacesApp: Bool) -> PageResponseAction {
     if replacesApp && status >= 400 {
-        return .refuse(
-            status == 429
-                ? "Another download is still running. Try again when it is done."
-                : "The server answered with error \(status)."
-        )
+        switch status {
+        case 413: return .refuse("This book is larger than the server's download limit.")
+        case 429: return .refuse("The server is busy with another download. Try again when it is done.")
+        case 507: return .refuse("The server does not have enough free disk space for this download.")
+        default: return .refuse("The server answered with error \(status).")
+        }
     }
     let isFile = disposition?.lowercased().hasPrefix("attachment") ?? false
     return isFile || !canShow ? .save : .show
