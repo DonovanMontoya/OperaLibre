@@ -53,11 +53,11 @@ pub(crate) type ArrivingUploads = std::sync::Mutex<Vec<Weak<AtomicU64>>>;
 /// that is alone is always tried: some network drives and pools report their
 /// free space wrongly. A volume that cannot report it counts as full, which
 /// protects what is already arriving.
-fn reserve_upload_space(
+async fn reserve_upload_space(
     arriving: &ArrivingUploads,
     size: u64,
     keep_free: u64,
-    available: impl FnOnce() -> io::Result<u64>,
+    available: impl FnOnce() -> io::Result<u64> + Send + 'static,
 ) -> Result<Arc<AtomicU64>, ApiError> {
     let remaining = Arc::new(AtomicU64::new(size));
     let others: Vec<u64> = {
@@ -68,14 +68,19 @@ fn reserve_upload_space(
         arriving.push(Arc::downgrade(&remaining));
         others
     };
+    if others.is_empty() {
+        return Ok(remaining);
+    }
     // Free space is read after this upload is counted, so two that start
-    // together cannot both be given the same bytes.
+    // together cannot both be given the same bytes. A network drive that has
+    // gone away may never answer: only this upload waits for it.
+    let available = tokio::task::spawn_blocking(available)
+        .await
+        .map_err(|error| ApiError::internal(format!("Could not check free space: {error}")))?;
     let needed = others
         .iter()
         .fold(size, |sum, left| sum.saturating_add(*left));
-    if !others.is_empty()
-        && !download_volume_has_capacity(available().unwrap_or(0), needed, keep_free)
-    {
+    if !download_volume_has_capacity(available.unwrap_or(0), needed, keep_free) {
         return Err(ApiError {
             status: StatusCode::INSUFFICIENT_STORAGE,
             message: "Not enough free space for this upload while another one is still arriving. Try again when that one has finished.".into(),
@@ -103,12 +108,14 @@ pub(crate) async fn upload_audiobook(
         .and_then(|value| value.to_str().ok()?.parse().ok())
         .unwrap_or(u64::MAX)
         .min(state.max_upload_bytes.unwrap_or(u64::MAX));
+    let volume = state.library_root.clone();
     let remaining = reserve_upload_space(
         &state.arriving_uploads,
         size,
         state.min_download_free_bytes,
-        || available_space(&state.library_root),
-    )?;
+        move || available_space(&volume),
+    )
+    .await?;
 
     let staging_name = format!("{UPLOAD_STAGING_PREFIX}{}", generate_session_token());
     let staging_path = state.library_root.join(staging_name);
@@ -521,6 +528,10 @@ async fn receive_audiobook_upload(
     let mut cue_files = Vec::new();
     let mut total_bytes = 0u64;
     let mut uploaded_names = HashSet::new();
+    let written = |bytes: usize| {
+        let left = remaining.load(Relaxed);
+        remaining.store(left.saturating_sub(bytes as u64), Relaxed);
+    };
 
     while let Some(mut field) = multipart.next_field().await.map_err(multipart_error)? {
         match field.name() {
@@ -580,6 +591,7 @@ async fn receive_audiobook_upload(
                 let output_path = staging_path.join(&file_name);
                 let mut output = fs::File::create(&output_path).await?;
                 let mut file_bytes = 0u64;
+                let mut unwritten = 0;
                 while let Some(chunk) = field.chunk().await.map_err(multipart_error)? {
                     total_bytes = total_bytes.saturating_add(chunk.len() as u64);
                     file_bytes = file_bytes.saturating_add(chunk.len() as u64);
@@ -597,8 +609,11 @@ async fn receive_audiobook_upload(
                         )));
                     }
                     output.write_all(&chunk).await?;
-                    let left = remaining.load(Relaxed);
-                    remaining.store(left.saturating_sub(chunk.len() as u64), Relaxed);
+                    // The file is still writing this chunk, but took it only
+                    // after finishing the one before. An empty one waits for nothing.
+                    if !chunk.is_empty() {
+                        written(std::mem::replace(&mut unwritten, chunk.len()));
+                    }
                 }
                 if file_bytes == 0 {
                     return Err(ApiError::bad_request(format!(
@@ -606,6 +621,7 @@ async fn receive_audiobook_upload(
                     )));
                 }
                 output.flush().await?;
+                written(unwritten);
                 if cue {
                     cue_files.push(file_name);
                 } else {
@@ -668,43 +684,62 @@ mod tests {
         .unwrap();
     }
 
-    #[test]
-    fn an_upload_is_only_refused_the_space_another_one_was_let_in_for() {
+    #[tokio::test]
+    async fn an_upload_is_only_refused_the_space_another_one_was_let_in_for() {
         let arriving = ArrivingUploads::default();
         let offline = || Err(io::Error::other("offline"));
-        let fits = |size, free| reserve_upload_space(&arriving, size, 0, || Ok(free)).is_ok();
+        let fits = async |size, free| {
+            reserve_upload_space(&arriving, size, 0, move || Ok(free))
+                .await
+                .is_ok()
+        };
         // Alone, a volume that reports nothing free, or nothing at all, is tried.
-        assert!(fits(8, 0));
-        assert!(reserve_upload_space(&arriving, 8, 0, offline).is_ok());
+        assert!(fits(8, 0).await);
+        assert!(reserve_upload_space(&arriving, 8, 0, offline).await.is_ok());
 
         // Twelve free, eight coming, four of them written: a second try at the
         // same eight does not fit, and a small upload does.
-        let first = reserve_upload_space(&arriving, 8, 0, || Ok(12)).unwrap();
+        let first = reserve_upload_space(&arriving, 8, 0, || Ok(12))
+            .await
+            .unwrap();
         first.store(4, Relaxed);
-        assert!(!fits(8, 8));
-        assert!(!fits(5, 8));
-        assert!(fits(4, 8));
+        assert!(!fits(8, 8).await);
+        assert!(!fits(5, 8).await);
+        assert!(fits(4, 8).await);
         // The configured reserve stays free.
-        assert!(reserve_upload_space(&arriving, 4, 1, || Ok(8)).is_err());
-        assert!(reserve_upload_space(&arriving, 1, 0, offline).is_err());
+        assert!(
+            reserve_upload_space(&arriving, 4, 1, || Ok(8))
+                .await
+                .is_err()
+        );
+        assert!(
+            reserve_upload_space(&arriving, 1, 0, offline)
+                .await
+                .is_err()
+        );
         // Of unknown size, with no limit configured.
-        assert!(!fits(u64::MAX, u64::MAX - 1));
+        assert!(!fits(u64::MAX, u64::MAX - 1).await);
 
         drop(first);
-        assert!(fits(8, 0));
+        assert!(fits(8, 0).await);
     }
 
-    #[test]
-    fn uploads_starting_together_are_not_given_the_same_space() {
+    #[tokio::test(flavor = "multi_thread")]
+    async fn uploads_starting_together_are_not_given_the_same_space() {
+        let runtime = tokio::runtime::Handle::current();
         for _ in 0..200 {
             let arriving = ArrivingUploads::default();
-            let _first = reserve_upload_space(&arriving, 0, 0, || Ok(0)).unwrap();
+            let _first = reserve_upload_space(&arriving, 0, 0, || Ok(0))
+                .await
+                .unwrap();
             let start = std::sync::Barrier::new(4);
             let admitted = std::thread::scope(|scope| {
                 let uploads = [(); 4].map(|()| {
                     scope.spawn(|| {
                         start.wait();
-                        reserve_upload_space(&arriving, 6, 0, || Ok(10)).ok()
+                        runtime
+                            .block_on(reserve_upload_space(&arriving, 6, 0, || Ok(10)))
+                            .ok()
                     })
                 });
                 // Kept until all are answered, as arriving uploads are.
@@ -713,5 +748,96 @@ mod tests {
             });
             assert!(admitted <= 1, "{admitted} were given the same space");
         }
+    }
+
+    /// On the test's single worker, so a query made there would stop the test.
+    #[tokio::test]
+    async fn only_the_new_upload_waits_for_a_volume_that_does_not_answer() {
+        let arriving = ArrivingUploads::default();
+        let first = reserve_upload_space(&arriving, 8, 0, || Ok(8))
+            .await
+            .unwrap();
+        let (asked, was_asked) = tokio::sync::oneshot::channel();
+        let (_answer, no_answer) = std::sync::mpsc::channel::<()>();
+        {
+            let mut second = std::pin::pin!(reserve_upload_space(&arriving, 8, 0, move || {
+                asked.send(()).unwrap();
+                let _ = no_answer.recv_timeout(Duration::from_secs(5));
+                Ok(100)
+            }));
+            tokio::select! {
+                biased;
+                _ = &mut second => panic!("the query held up the worker"),
+                asked = was_asked => asked.unwrap(),
+            }
+            // Its client leaves, and its share goes with it.
+        }
+        assert!(
+            reserve_upload_space(&arriving, 4, 0, || Ok(12))
+                .await
+                .is_ok()
+        );
+        drop(first);
+        assert!(
+            reserve_upload_space(&arriving, 8, 0, || Ok(0))
+                .await
+                .is_ok()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_chunk_is_counted_until_it_is_written() {
+        use axum::extract::FromRequest;
+        use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
+        let folder = tempfile::tempdir().unwrap();
+        // A pipe stands in for a slow disk: it takes 64 KiB until it is read.
+        let pipe = folder.path().join("01.wav");
+        let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` is a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let unread = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&pipe)
+            .unwrap();
+
+        const AUDIO: usize = 300_000;
+        let (mut client, body) = tokio::io::duplex(1024 * 1024);
+        let head = "--b\r\nContent-Disposition: form-data; name=\"bookName\"\r\n\r\nBook\r\n--b\r\nContent-Disposition: form-data; name=\"files\"; filename=\"01.wav\"\r\n\r\n";
+        client.write_all(head.as_bytes()).await.unwrap();
+        client.write_all(&[7; AUDIO]).await.unwrap();
+        let request = Request::builder()
+            .header(CONTENT_TYPE, "multipart/form-data; boundary=b")
+            .body(Body::from_stream(ReaderStream::with_capacity(
+                body,
+                1024 * 1024,
+            )))
+            .unwrap();
+        let mut multipart = Multipart::from_request(request, &()).await.unwrap();
+        let remaining = Arc::new(AtomicU64::new(1_000_000));
+        let library = folder.path().join("library");
+        let mut receiving = std::pin::pin!(receive_audiobook_upload(
+            folder.path(),
+            &mut multipart,
+            None,
+            &library,
+            remaining.clone(),
+        ));
+        let paused = tokio::time::timeout(Duration::from_millis(300), &mut receiving).await;
+        assert!(paused.is_err());
+        assert_eq!(remaining.load(Relaxed), 1_000_000, "nothing is written yet");
+
+        client.write_all(b"\r\n--b--\r\n").await.unwrap();
+        drop(client);
+        let disk = tokio::task::spawn_blocking(move || {
+            let mut file = std::fs::File::open(&pipe).unwrap();
+            drop(unread);
+            std::io::copy(&mut file, &mut io::sink()).unwrap()
+        });
+        receiving.await.ok().unwrap();
+        assert_eq!(disk.await.unwrap(), AUDIO as u64);
+        // The last chunk too, before anything else is done with the files.
+        assert_eq!(remaining.load(Relaxed), 1_000_000 - AUDIO as u64);
     }
 }
