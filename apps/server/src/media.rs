@@ -3,6 +3,7 @@
 
 use crate::*;
 use axum::body::Bytes;
+use open_connections::ClientConnection;
 
 // ReaderStream otherwise reads in very small chunks. A larger media chunk
 // keeps browser buffers supplied through brief scheduler or network jitter,
@@ -549,6 +550,7 @@ pub(crate) async fn stream_track(
     Extension(auth): Extension<AuthUser>,
     Path((book_id, track_id)): Path<(String, String)>,
     RawQuery(query): RawQuery,
+    connection: Option<Extension<Arc<ClientConnection>>>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     require_book_access(&auth, &book_id)?;
@@ -566,7 +568,7 @@ pub(crate) async fn stream_track(
             .ok_or(ApiError::not_found("Track path not found"))?
     };
 
-    serve_file_response(
+    let response = serve_file_response(
         &file_path,
         &[&state.library_root],
         headers,
@@ -580,7 +582,11 @@ pub(crate) async fn stream_track(
             FileCaching::Private
         },
     )
-    .await
+    .await?;
+    Ok(match connection {
+        Some(Extension(connection)) => connection.watch_track(response),
+        None => response,
+    })
 }
 
 /// `mime_guess` types the MPEG-4 audio extensions in ways no client acts on:
