@@ -25,7 +25,7 @@ import { normalizePlaybackSpeed } from "./playbackSpeed";
 import { writeStoredBookGains, writeStoredSpeed } from "./appStorage";
 import type { PreviewPosition } from "./BookPreviewBar";
 import type { ListeningEventReporter, SkipSource } from "./listeningEventsModel";
-import type { PendingSeek } from "./playbackTypes";
+import type { KnownPlace, PendingSeek } from "./playbackTypes";
 import type { NativeTab } from "./nativeTabs";
 import type { NativePlayerSheet } from "./PlayerSheets";
 import type { ChapterSegment } from "./chapters";
@@ -149,7 +149,7 @@ export function usePlaybackControls({
   flushProgressSaveQueue: () => Promise<void>;
   lastKnownProgressFor: (book: Book) => Progress | null;
   /** The last place known for the file in the player, written as it changes. */
-  lastPlaceRef: RefObject<PendingSeek | null>;
+  lastPlaceRef: RefObject<KnownPlace | null>;
   latestPlayRequestRef: RefObject<object | null>;
   storeCanonicalServerProgress: (book: Book, saved: Progress) => void;
   intentionalSeekGenerationRef: RefObject<Map<string, number>>;
@@ -234,7 +234,7 @@ export function usePlaybackControls({
   }
 
   function notePlace(positionSeconds: number) {
-    if (currentTrackKey) lastPlaceRef.current = { trackId: currentTrackKey, positionSeconds };
+    if (currentTrackKey) lastPlaceRef.current = { trackId: currentTrackKey, positionSeconds, at: performance.now() };
   }
 
   function onTimeUpdate() {
@@ -411,15 +411,22 @@ export function usePlaybackControls({
    * Stage the place in a file that failed, as for a start that is still
    * loading, so that it is what is drawn and saved. The element's own clock
    * serves until the file is loaded again, unless the failure moved it.
+   *
+   * Every move is known at once, so from the last known place an honest clock
+   * can only have played on, and no further than the time since then allows. A
+   * clock behind it was reset, and one too far ahead never made the last move.
    */
   function holdFailedPlace(audio: HTMLAudioElement, reloading = false) {
     if (!currentTrackKey || pendingSeekRef.current?.trackId === currentTrackKey) return;
     const known = lastPlaceRef.current?.trackId === currentTrackKey ? lastPlaceRef.current : null;
-    const moved = known !== null && Math.abs(audio.currentTime - known.positionSeconds) > 1;
-    if (!moved && !reloading) return;
-    const place = moved ? known : { trackId: currentTrackKey, positionSeconds: audio.currentTime };
-    setPendingSeek(place);
-    setPosition(place.positionSeconds);
+    const clock = audio.currentTime;
+    const played = known && !audio.seeking ? (performance.now() - known.at) / 1000 * audio.playbackRate : 0;
+    const honest = !known || (clock >= known.positionSeconds - 1 && clock <= known.positionSeconds + played + 1);
+    if (honest) notePlace(clock);
+    if (honest && !reloading) return;
+    const positionSeconds = honest ? clock : known.positionSeconds;
+    setPendingSeek({ trackId: currentTrackKey, positionSeconds });
+    setPosition(positionSeconds);
   }
 
   function pausePlayback(audio: HTMLAudioElement | null | undefined) {
@@ -957,6 +964,8 @@ export function usePlaybackControls({
   }
 
   function updateSpeed(value: number) {
+    // What was played until now was played at the old speed.
+    showMediaClock();
     const normalized = normalizePlaybackSpeed(value);
     setSpeed(normalized);
     writeStoredSpeed(normalized);

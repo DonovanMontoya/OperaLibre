@@ -929,6 +929,36 @@ for (const { button, by, clock } of [
   });
 }
 
+test('a file that fails after the player missed clock updates keeps the place that was heard', async ({ page, server }) => {
+  const book = await setup(page, server);
+  await play(page);
+  const last = await page.evaluateHandle(() => {
+    // The clock runs on, but nothing tells the player, as when the page is busy.
+    document.addEventListener('timeupdate', event => event.stopImmediatePropagation(), true);
+    return document.querySelector('audio')!.currentTime;
+  });
+  const missed = await last.jsonValue();
+  await expect.poll(() => position(page)).toBeGreaterThan(missed + 4);
+  const heard = await page.evaluate(() => {
+    const audio = document.querySelector('audio')!;
+    Object.defineProperty(audio, 'error', { value: { code: MediaError.MEDIA_ERR_NETWORK }, configurable: true });
+    const load = audio.load.bind(audio);
+    audio.load = () => {
+      Reflect.deleteProperty(audio, 'error');
+      Reflect.deleteProperty(audio, 'load');
+      load();
+    };
+    audio.dispatchEvent(new Event('error'));
+    return audio.currentTime;
+  });
+  await expect(mainPlay(page)).toBeVisible();
+  await expect.poll(async () => Math.abs((await checkpoint(page, book))[1] - heard)).toBeLessThan(0.5);
+  const resumed = await heardFrom(page);
+  await mainPlay(page).click();
+  await expect.poll(async () => (await resumed.jsonValue()).length).toBeGreaterThan(0);
+  expect(Math.abs((await resumed.jsonValue())[0] - heard)).toBeLessThan(0.5);
+});
+
 const moves: Record<string, { to: (place: number) => number; move: (page: Page) => Promise<void> }> = {
   'the chapter button': { to: () => 0, move: page => page.getByRole('button', { name: 'Restart chapter', exact: true }).first().click() },
   'the chapter list': { to: () => 0, move: async page => {

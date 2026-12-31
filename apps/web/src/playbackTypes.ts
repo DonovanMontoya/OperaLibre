@@ -4,6 +4,8 @@ type ProgressSaveResult = { attempted: Progress; saved: Progress };
 export type LibraryProgressReplay = (ProgressSaveResult & { acknowledgements: ProgressSaveResult[] }) | null;
 
 export type PendingSeek = { trackId: string; positionSeconds: number };
+/** A place in a file, and when (`performance.now()`) it was known to be right. */
+export type KnownPlace = PendingSeek & { at: number };
 export type QueuedProgressSave = {
   bookId: string;
   progress: Progress;

@@ -124,7 +124,7 @@ import { useChapterEndSleep, useSleepTimer } from "./useSleepTimer";
 import { useShelf } from "./useShelf";
 import { usePurchases } from "./usePurchases";
 import { useCarPlay } from "./useCarPlay";
-import type { LibraryProgressReplay, PendingSeek, QueuedProgressSave } from "./playbackTypes";
+import type { KnownPlace, LibraryProgressReplay, PendingSeek, QueuedProgressSave } from "./playbackTypes";
 import { useReadalong } from "./useReadalong";
 import { useOfflineDownloads } from "./useOfflineDownloads";
 import { useBookCompletion } from "./useBookCompletion";
@@ -394,12 +394,13 @@ export function MainApp({
   );
   // The last place known for the file in the player, for when its clock cannot
   // be asked: moves and clock updates write it at once, ahead of any render.
-  const lastPlaceRef = useRef<PendingSeek | null>(null);
+  const lastPlaceRef = useRef<KnownPlace | null>(null);
   // The newest play() asked of the web player. Only its refusal ends the wait.
   const latestPlayRequestRef = useRef<object | null>(null);
   const setPendingSeek = (value: PendingSeek | null) => {
     // A place is staged when it is chosen and cleared once it has been reached.
-    lastPlaceRef.current = value ?? pendingSeekRef.current ?? lastPlaceRef.current;
+    const place = value ?? pendingSeekRef.current;
+    if (place) lastPlaceRef.current = { ...place, at: performance.now() };
     pendingSeekRef.current = value;
     setPendingSeekState(value);
   };
