@@ -136,30 +136,32 @@ test('an end reported after the end-of-chapter timer stopped the player does not
   const book = await setup(page, server);
   await play(page);
   // The last clock update is drawn, and stops the player, before the end arrives.
-  await page.evaluate(() => {
-    let late = false;
+  const late = await page.evaluateHandle(() => {
+    const held: Event[] = [];
     const hold = (event: Event) => {
-      if (late) return;
       event.stopImmediatePropagation();
-      if (event.type !== 'ended') return;
-      const audio = event.target!;
-      window.setTimeout(() => {
-        late = true;
-        audio.dispatchEvent(new Event('pause'));
-        audio.dispatchEvent(new Event('ended'));
-        late = false;
-        document.removeEventListener('pause', hold, true);
-        document.removeEventListener('ended', hold, true);
-      }, 500);
+      held.push(event);
     };
-    document.addEventListener('pause', hold, true);
-    document.addEventListener('ended', hold, true);
+    const types = ['pause', 'ended'];
+    for (const type of types) document.addEventListener(type, hold, true);
+    return {
+      ended: () => held.some(event => event.type === 'ended'),
+      report() {
+        const audio = held[0].target!;
+        for (const type of types) document.removeEventListener(type, hold, true);
+        for (const type of types) audio.dispatchEvent(new Event(type));
+      }
+    };
   });
   await page.getByRole('button', { name: 'Sleep timer', exact: true }).click();
   await page.getByRole('button', { name: 'End of chapter', exact: true }).click();
   await page.locator('audio').evaluate((audio: HTMLAudioElement) => { audio.currentTime = audio.duration - 3; });
+  await expect.poll(() => late.evaluate(events => events.ended()), { timeout: 15_000 }).toBe(true);
+  // The timer has gone off, which is drawn, and only then does the end arrive.
+  await expect(page.getByRole('button', { name: 'Sleep timer', exact: true })).toBeVisible();
+  await late.evaluate(events => events.report());
   const second = page.locator(`audio[src*="${book.tracks[1].id}"]`);
-  await expect(second).toHaveCount(1, { timeout: 15_000 });
+  await expect(second).toHaveCount(1);
   await expect.poll(async () => (await server.progress(book.id))?.trackId).toBe(book.tracks[1].id);
   expect(await second.evaluate((audio: HTMLAudioElement) => [audio.paused, audio.currentTime])).toEqual([true, 0]);
 });
