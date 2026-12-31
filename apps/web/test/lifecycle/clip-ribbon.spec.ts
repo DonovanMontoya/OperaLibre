@@ -48,6 +48,10 @@ async function play(page: Page, shell: 'web' | 'iPhone' | 'iPad' | 'android', ar
     await page.getByRole('button', { name: `Play ${book.title}`, exact: true }).first().click();
   }
   await expect(cover).toBeVisible();
+  // A slow run scrolls the page to reach the buttons above; every measurement starts from the top.
+  await cover.evaluate(element => {
+    for (let parent = element.parentElement; parent; parent = parent.parentElement) parent.scrollTop = 0;
+  });
 }
 
 const boxes = (page: Page) => page.locator('.native-now-artwork').evaluate(async artwork => {
