@@ -40,22 +40,9 @@ impl Movie {
     fn contains(&self, pos: u64) -> bool {
         pos >= self.start && pos < self.start + self.len
     }
-    /// Whether the parts read so far differ from other bytes of the file.
+    /// `load_tables` must have read any table that `bytes` overlaps.
     fn conflicts(&self, start: u64, bytes: &[u8]) -> bool {
-        let data = self.lock();
-        let ends = data.skipped.iter().map(|table| table.start);
-        let starts = data.skipped.iter().map(|table| table.end);
-        std::iter::once(0)
-            .chain(starts)
-            .zip(ends.chain([data.bytes.len()]))
-            .any(|(from, to)| {
-                conflicts(
-                    self.start + from as u64,
-                    &data.bytes[from..to],
-                    start,
-                    bytes,
-                )
-            })
+        conflicts(self.start, &self.lock().bytes, start, bytes)
     }
 }
 fn conflicts(start: u64, bytes: &[u8], old_start: u64, old: &[u8]) -> bool {
@@ -343,6 +330,7 @@ impl MetadataInput {
     /// several megabytes, so a second copy costs more than checking it.
     fn freeze(&mut self, start: u64, len: u64) -> io::Result<Arc<Vec<u8>>> {
         self.check_limits(start, len)?;
+        self.load_tables(start, len)?;
         let mut bytes = vec![0; len as usize];
         self.read_at(start, &mut bytes)?;
         if self
@@ -422,33 +410,30 @@ impl MetadataInput {
             .and_then(|_| self.file.read_exact(bytes));
         self.note_failure(read)
     }
-    /// Copies from a `moov`, first reading in the skipped table at `pos`, if
-    /// any. A table that could not be read stays skipped.
-    fn read_movie(&mut self, movie: &Movie, out: &mut [u8]) -> io::Result<usize> {
-        let mut data = movie.lock();
-        let MovieBytes { bytes, skipped } = &mut *data;
-        let at = (self.pos - movie.start) as usize;
-        if let Some(index) = skipped.iter().position(|table| table.contains(&at)) {
-            let table = skipped[index].clone();
-            let start = movie.start + table.start as u64;
-            self.read_at(start, &mut bytes[table.clone()])?;
-            if self
-                .snapshots
-                .iter()
-                .any(|old| conflicts(start, &bytes[table.clone()], old.start, &old.bytes))
-            {
-                return self.note_failure(Err(invalid()));
+    /// Reads in every skipped table that overlaps a range. Bytes read twice
+    /// must agree. After a failed read the file is not trusted again.
+    fn load_tables(&mut self, start: u64, len: u64) -> io::Result<()> {
+        for movie in self.movies.clone() {
+            let mut data = movie.lock();
+            let MovieBytes { bytes, skipped } = &mut *data;
+            while let Some(index) = skipped.iter().position(|table| {
+                movie.start + (table.start as u64) < start + len
+                    && start < movie.start + table.end as u64
+            }) {
+                if self.read_failed() {
+                    return Err(invalid());
+                }
+                let at = movie.start + skipped[index].start as u64;
+                let table = &mut bytes[skipped[index].clone()];
+                self.read_at(at, table)?;
+                let mut old = self.snapshots.iter();
+                if old.any(|old| conflicts(at, table, old.start, &old.bytes)) {
+                    return self.note_failure(Err(invalid()));
+                }
+                skipped.remove(index);
             }
-            skipped.remove(index);
         }
-        let end = skipped
-            .iter()
-            .map(|table| table.start)
-            .find(|start| *start > at)
-            .unwrap_or(bytes.len());
-        let size = out.len().min(end - at);
-        out[..size].copy_from_slice(&bytes[at..at + size]);
-        Ok(size)
+        Ok(())
     }
     pub(crate) fn take_chapter_track(&mut self) -> Vec<ParsedChapter> {
         std::mem::take(&mut self.chapter_track)
@@ -523,11 +508,14 @@ impl MovieReader<'_> {
                 b"stsz" if next - data >= self.skip.max(12) => {
                     self.fill(data + 12)?;
                     let from = self.filled.max(data + 12);
+                    // The end of the file is always read again, for its tags.
+                    let tail = self.input.len.saturating_sub(self.start + 16 * 1024);
+                    let to = next.min(tail as usize);
                     if be32(&self.bytes[data + 8..])? as usize > MAX_ITEMS
-                        && next.saturating_sub(from) >= self.skip
+                        && to.saturating_sub(from) >= self.skip
                     {
-                        self.skipped.push(from..next);
-                        self.filled = next;
+                        self.skipped.push(from..to);
+                        self.filled = to;
                     }
                 }
                 _ => {}
@@ -557,8 +545,22 @@ impl Read for MetadataInput {
             let offset = (self.pos - part.start) as usize;
             size = size.min(part.bytes.len() - offset);
             out[..size].copy_from_slice(&part.bytes[offset..offset + size]);
-        } else if let Some(movie) = self.movies.iter().find(|movie| movie.contains(self.pos)) {
-            size = self.read_movie(&movie.clone(), &mut out[..size])?;
+        } else if let Some(index) = self
+            .movies
+            .iter()
+            .position(|movie| movie.contains(self.pos))
+        {
+            self.load_tables(self.pos, 1)?;
+            let movie = &self.movies[index];
+            let data = movie.lock();
+            let at = (self.pos - movie.start) as usize;
+            let next = data
+                .skipped
+                .iter()
+                .map(|table| table.start)
+                .find(|start| *start > at);
+            size = size.min(next.unwrap_or(data.bytes.len()) - at);
+            out[..size].copy_from_slice(&data.bytes[at..at + size]);
         } else {
             if let Some(next) = self
                 .snapshots
@@ -1448,9 +1450,7 @@ mod chapter_tests {
         let Ok(mut input) = MetadataInput::with_skip(file.try_clone().unwrap(), skip) else {
             return (false, None);
         };
-        let skipped = left_on_disk(&input) > 0;
-        let mut bytes = Vec::new();
-        let read = input.fork(u64::MAX).unwrap().read_to_end(&mut bytes);
+        // Before anything reads the skipped tables, as in a scan.
         let tags = read_bounded_tags(&input, FsPath::new("book.m4b"));
         let tags = tags.map(|tags| {
             let contents = |tag: &Tag| {
@@ -1460,6 +1460,9 @@ mod chapter_tests {
             let all: Vec<_> = tags.tags().iter().map(contents).collect();
             (tags.properties().clone(), all)
         });
+        let skipped = left_on_disk(&input) > 0;
+        let mut bytes = Vec::new();
+        let read = input.fork(u64::MAX).unwrap().read_to_end(&mut bytes);
         let titles = |chapters: Vec<ParsedChapter>| {
             chapters
                 .into_iter()
@@ -1697,25 +1700,74 @@ mod chapter_tests {
             }
         }
     }
+    fn read_table(input: &MetadataInput, sizes: &[u8], table: u64) -> io::Result<Vec<u8>> {
+        let mut bytes = vec![0; sizes.len()];
+        let mut reader = input.fork(READ_BYTES)?;
+        reader.seek(StdSeekFrom::Start(table))?;
+        reader.read_exact(&mut bytes).map(|()| bytes)
+    }
     #[test]
     fn metadata_a_failed_read_of_a_skipped_table_is_not_kept() {
         let (book, sizes, table) = book_with_table(false);
         let (mut file, input) = open(&book);
         let input = input.unwrap();
-        let read = || {
-            let mut bytes = vec![0; sizes.len()];
-            let mut reader = input.fork(READ_BYTES).unwrap();
-            reader.seek(StdSeekFrom::Start(table)).unwrap();
-            reader.read_exact(&mut bytes).map(|()| bytes)
-        };
         file.set_len(table + 100_000).unwrap();
-        assert!(read().is_err() && input.read_failed());
-        // The end of the table was read with the file's last bytes. New bytes
-        // there cannot belong to the file that was checked.
+        assert!(read_table(&input, &sizes, table).is_err() && input.read_failed());
+        assert!(left_on_disk(&input) > 0);
+        // One failure is enough: a parser cannot make the server try again.
+        write_at(&mut file, 0, &book);
+        assert!(read_table(&input, &sizes, table).is_err());
+    }
+    /// The input as it is once the `moov` was read and before the tags at the
+    /// end of the file are.
+    fn after_movie(book: &[u8]) -> (std::fs::File, MetadataInput) {
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(book).unwrap();
+        let mut input = MetadataInput {
+            file: file.try_clone().unwrap(),
+            len: book.len() as u64,
+            pos: 0,
+            remaining: READ_BYTES,
+            snapshots: Vec::new(),
+            movies: Vec::new(),
+            stored: 0,
+            chapter_track: Vec::new(),
+            chapter_list: Vec::new(),
+            id3_chapters: Vec::new(),
+            read_failed: Arc::default(),
+        };
+        let start = book.windows(4).position(|w| w == b"moov").unwrap() as u64 - 4;
+        let len = input.len - start;
+        input.freeze_movie(start, len, 8, SKIP_BYTES).unwrap();
+        assert!(left_on_disk(&input) > 3 * SKIP_BYTES);
+        (file, input)
+    }
+    #[test]
+    fn metadata_tags_written_over_a_table_after_it_was_checked_are_refused() {
+        let (book, _, _) = book_with_table(false);
+        let len = book.len() as u64;
+        let mut id3v1 = b"TAG".to_vec();
+        id3v1.resize(128, b'x');
+        let mut ape = b"APETAGEX".to_vec();
+        ape.extend([0xd0, 7, 0, 0, 0, 0, 8, 0, 1, 0, 0, 0]);
+        ape.resize(32, 0);
+        let refused = [id3v1, ape].map(|tag| {
+            let (mut file, mut input) = after_movie(&book);
+            write_at(&mut file, len - tag.len() as u64, &tag);
+            input.freeze(len - 16 * 1024, 16 * 1024).is_err()
+        });
+        assert_eq!(refused, [true, true]);
+    }
+    #[test]
+    fn metadata_a_tag_that_reaches_into_a_table_fixes_its_bytes() {
+        let (book, sizes, table) = book_with_table(false);
+        let len = book.len() as u64;
+        let (mut file, mut input) = after_movie(&book);
+        let body = input.freeze(len - 512 * 1024, 512 * 1024).unwrap();
+        assert!(body[..] == book[book.len() - 512 * 1024..]);
+        assert_eq!(left_on_disk(&input), 0);
         write_at(&mut file, table, &vec![1; sizes.len()]);
-        assert!(read().is_err());
-        write_at(&mut file, table, &sizes);
-        assert!(read().unwrap() == sizes);
+        assert!(read_table(&input, &sizes, table).unwrap() == sizes);
     }
     #[test]
     fn metadata_chapter_tracks_accept_the_documented_count_without_snapshot_growth() {
