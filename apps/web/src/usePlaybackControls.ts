@@ -70,6 +70,8 @@ export function usePlaybackControls({
   gainSyncRef,
   flushProgressSaveQueue,
   lastKnownProgressFor,
+  lastPlaceRef,
+  latestPlayRequestRef,
   storeCanonicalServerProgress,
   intentionalSeekGenerationRef,
   intentionalSeekTargetRef,
@@ -146,6 +148,9 @@ export function usePlaybackControls({
   gainSyncRef: RefObject<ReturnType<typeof createBookGainSync> | null>;
   flushProgressSaveQueue: () => Promise<void>;
   lastKnownProgressFor: (book: Book) => Progress | null;
+  /** The last place known for the file in the player, written as it changes. */
+  lastPlaceRef: RefObject<PendingSeek | null>;
+  latestPlayRequestRef: RefObject<object | null>;
   storeCanonicalServerProgress: (book: Book, saved: Progress) => void;
   intentionalSeekGenerationRef: RefObject<Map<string, number>>;
   intentionalSeekTargetRef: RefObject<Map<string, number>>;
@@ -220,9 +225,16 @@ export function usePlaybackControls({
       setDuration(Number.isFinite(audio.duration) ? audio.duration : duration);
       return false;
     }
+    // The clock of a failed file says nothing about the listener's place.
+    if (audio.error) return false;
+    notePlace(audio.currentTime);
     setPosition(audio.currentTime);
     setDuration(Number.isFinite(audio.duration) ? audio.duration : 0);
     return true;
+  }
+
+  function notePlace(positionSeconds: number) {
+    if (currentTrackKey) lastPlaceRef.current = { trackId: currentTrackKey, positionSeconds };
   }
 
   function onTimeUpdate() {
@@ -361,8 +373,15 @@ export function usePlaybackControls({
     autoResumePlayEventPendingRef.current = !interruptRestore;
     engageGainChain(audio);
     if (!nativeAudio) {
+      if (audio.error) {
+        // A media error is final for the element: play() alone never asks for
+        // the file again. Loading it anew restarts the clock at zero.
+        holdFailedPlace(audio, true);
+        audio.load();
+      }
+      latestPlayRequestRef.current = pendingRequest;
       audio.play().catch(() => {
-        if (!ownsPendingPlay(
+        if (latestPlayRequestRef.current !== pendingRequest || !ownsPendingPlay(
           pendingRequest,
           playCancelGenerationRef.current,
           playPendingBookIdRef.current
@@ -386,6 +405,21 @@ export function usePlaybackControls({
       stageWebAudioFallback(audio, true);
       setPlaybackError(errorMessage(error, "Native audio playback failed."));
     });
+  }
+
+  /**
+   * Stage the place in a file that failed, as for a start that is still
+   * loading, so that it is what is drawn and saved. The element's own clock
+   * serves until the file is loaded again, unless the failure moved it.
+   */
+  function holdFailedPlace(audio: HTMLAudioElement, reloading = false) {
+    if (!currentTrackKey || pendingSeekRef.current?.trackId === currentTrackKey) return;
+    const known = lastPlaceRef.current?.trackId === currentTrackKey ? lastPlaceRef.current : null;
+    const moved = known !== null && Math.abs(audio.currentTime - known.positionSeconds) > 1;
+    if (!moved && !reloading) return;
+    const place = moved ? known : { trackId: currentTrackKey, positionSeconds: audio.currentTime };
+    setPendingSeek(place);
+    setPosition(place.positionSeconds);
   }
 
   function pausePlayback(audio: HTMLAudioElement | null | undefined) {
@@ -430,6 +464,10 @@ export function usePlaybackControls({
   function setPlaybackPosition(audio: HTMLAudioElement, value: number, clipPreview = playbackBook !== null && clipPreviewBookIdRef.previewingBookId === playbackBook.id) {
     const nextPosition = Math.max(0, Math.min(value, audio.duration || value));
     audio.currentTime = nextPosition;
+    notePlace(nextPosition);
+    // A place still waiting for the file to load would undo this move once it has.
+    const staged = pendingSeekRef.current;
+    if (staged && staged.trackId === currentTrackKey && staged.positionSeconds !== nextPosition) setPendingSeek({ ...staged, positionSeconds: nextPosition });
     if (nativeAudio) {
       const shouldResume = nativePlaybackPlayingRef.current;
       void seekNativeAudio(nextPosition, clipPreview).catch((error) => {
@@ -959,6 +997,7 @@ export function usePlaybackControls({
     clearPlayPendingForBook,
     engageGainChain,
     gainChain,
+    holdFailedPlace,
     jumpToChapter,
     jumpToChapterFromSheet,
     markPlaybackTouched,

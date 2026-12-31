@@ -392,7 +392,14 @@ export function MainApp({
     () => clipPreviewFlag(progressSeekStorage(), () => ({ serverKey: getServerStorageKey(), userId: currentUser.id })),
     [currentUser.id]
   );
+  // The last place known for the file in the player, for when its clock cannot
+  // be asked: moves and clock updates write it at once, ahead of any render.
+  const lastPlaceRef = useRef<PendingSeek | null>(null);
+  // The newest play() asked of the web player. Only its refusal ends the wait.
+  const latestPlayRequestRef = useRef<object | null>(null);
   const setPendingSeek = (value: PendingSeek | null) => {
+    // A place is staged when it is chosen and cleared once it has been reached.
+    lastPlaceRef.current = value ?? pendingSeekRef.current ?? lastPlaceRef.current;
     pendingSeekRef.current = value;
     setPendingSeekState(value);
   };
@@ -1117,6 +1124,7 @@ export function MainApp({
     clearPlayPendingForBook,
     engageGainChain,
     gainChain,
+    holdFailedPlace,
     jumpToChapter,
     jumpToChapterFromSheet,
     markPlaybackTouched,
@@ -1158,6 +1166,8 @@ export function MainApp({
     gainSyncRef,
     flushProgressSaveQueue,
     lastKnownProgressFor,
+    lastPlaceRef,
+    latestPlayRequestRef,
     storeCanonicalServerProgress,
     intentionalSeekGenerationRef,
     intentionalSeekTargetRef,
@@ -2236,17 +2246,10 @@ export function MainApp({
           // only the control clock and its own errors say nothing about
           // AVPlayer, so it is left alone there.
           const failed = audioRef.current;
-          if (!nativeAudio && failed && !failed.paused) {
-            // If metadata never arrived the clock reads 0; stage the shown
-            // position so the pause save carries something coherent.
-            if (
-              failed.readyState < HTMLMediaElement.HAVE_METADATA &&
-              !pendingSeekRef.current &&
-              currentTrackKey
-            ) {
-              setPendingSeek({ trackId: currentTrackKey, positionSeconds: position });
-            }
-            failed.pause();
+          if (!nativeAudio && failed) {
+            // Before the pause, whose save would read the failed clock.
+            holdFailedPlace(failed);
+            if (!failed.paused) failed.pause();
           }
         }}
         onTimeUpdate={onTimeUpdate}
