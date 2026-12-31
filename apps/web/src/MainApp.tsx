@@ -45,6 +45,7 @@ import {
   getStoredMediaToken,
   isLocalMode,
   mediaUrl,
+  playbackUrl,
   setBookAutoVolume,
   setBookVolume
 } from "./api";
@@ -943,7 +944,7 @@ export function MainApp({
   const awaitingTrack = !native && playbackBook && playbackBook.tracks.length > 1
     && restoredPlaybackBookId !== playbackBook.id;
   const streamUrl =
-    !currentTrack || offlineSourcePending || awaitingTrack ? "" : offlineSourceUrl ?? mediaUrl(currentTrack.streamUrl);
+    !currentTrack || offlineSourcePending || awaitingTrack ? "" : offlineSourceUrl ?? playbackUrl(currentTrack.streamUrl);
   const nativeAttachmentSource = nativeAudio && nativeAudioQueueReady
     ? nativeQueueEntryUrl(nativeAudioQueueRef.current, streamUrl)
     : streamUrl;
@@ -2175,7 +2176,7 @@ export function MainApp({
   // Only explicit Play starts a request alongside the live progress read.
   // Keep an existing player active during the check, but no empty placeholder.
   const preparedAudio = preparingTrack && preparingTrack.id !== currentTrackKey && isOperaLibre && !demoMode && !native
-    ? <audio key={preparingTrack.id} ref={prepareAudio} src={mediaUrl(preparingTrack.streamUrl)} preload="metadata" />
+    ? <audio key={preparingTrack.id} ref={prepareAudio} src={playbackUrl(preparingTrack.streamUrl)} preload="metadata" />
     : null;
 
   return (

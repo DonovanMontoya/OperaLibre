@@ -340,6 +340,8 @@ for (const outcome of ['start', 'cancel', 'data saver', 'resume on first track',
       expect(await server.progress(book.id)).toBeNull();
     } else {
       await expect.poll(() => position(page)).toBeGreaterThan(resume ? 45 : 0);
+      // What lets an update tell a paused player from a stalled download.
+      await expect(page.locator('audio')).toHaveAttribute('src', /[?&]play=1(&|$)/);
       expect(await starts.jsonValue()).toEqual([new URL(target.streamUrl, server.url).pathname]);
       expect(await node!.evaluate(element => element.isConnected)).toBe(!later);
     }

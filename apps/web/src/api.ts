@@ -2140,6 +2140,13 @@ export function mediaUrl(path: string) {
   return `${currentApiBase()}${currentBackend().mediaPath(path)}`;
 }
 
+/** A track for the web player, marked as playback so that an update need not
+ * wait for it once it is paused. Never for a download: those are waited for. */
+export function playbackUrl(path: string) {
+  const marked = path && getServerType() === "operalibre" && !isDemoMode();
+  return mediaUrl(marked ? `${path}${path.includes("?") ? "&" : "?"}play=1` : path);
+}
+
 export function bookDownloadUrl(bookId: string) {
   if (isDemoMode()) return "#";
   if (getServerType() !== "operalibre") {

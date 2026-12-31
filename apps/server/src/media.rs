@@ -568,24 +568,28 @@ pub(crate) async fn stream_track(
             .ok_or(ApiError::not_found("Track path not found"))?
     };
 
+    let asks_for = |flag: &str| {
+        query
+            .as_deref()
+            .is_some_and(|query| query.split('&').any(|part| part == flag))
+    };
     let response = serve_file_response(
         &file_path,
         &[&state.library_root],
         headers,
         None,
-        if query
-            .as_deref()
-            .is_some_and(|query| query.split('&').any(|part| part == "compact=1"))
-        {
+        if asks_for("compact=1") {
             FileCaching::CompactAudio
         } else {
             FileCaching::Private
         },
     )
     .await?;
+    // Downloads and other apps use this route too, and may only have stalled.
+    // Only the web player says that it is playing.
     Ok(match connection {
-        Some(Extension(connection)) => connection.watch_track(response),
-        None => response,
+        Some(Extension(connection)) if asks_for("play=1") => connection.watch_playback(response),
+        _ => response,
     })
 }
 

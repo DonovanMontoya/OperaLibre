@@ -3,7 +3,8 @@
 //! A player asks for the rest of a file, fills its buffer and then stops
 //! reading, so a paused listener keeps a response open that never ends. Each
 //! connection records whether that is all it is doing, so that an update can
-//! tell it from an upload, a download or a save that is still moving.
+//! tell it from everything else, which it waits for. Only a request marked as
+//! playback counts: a download that has stalled looks the same from here.
 
 use crate::*;
 use axum::{
@@ -19,11 +20,9 @@ use std::{
 use tokio::time::Instant;
 use tower::Layer;
 
-/// How long a track may go unread before an update stops waiting for it. A
-/// slow link also leaves long gaps between chunks: the next one is asked for
-/// once a good part of the socket's buffer has drained. With gaps this long
-/// that buffer holds more than the client can take before the update's limit,
-/// so waiting would not have let such a download finish.
+/// How long a player may leave a track unread before an update stops waiting
+/// for it. One on a slow link also leaves gaps between chunks: the next is
+/// asked for once a good part of the socket's buffer has drained.
 const UNREAD_TRACK: Duration = Duration::from_secs(10);
 
 /// What answers the requests of one connection.
@@ -36,7 +35,7 @@ pub(crate) struct OpenConnections(Arc<std::sync::Mutex<Vec<Weak<ClientConnection
 /// Held by one connection's service, and so for as long as it is open.
 #[derive(Default)]
 pub(crate) struct ClientConnection {
-    /// When the client was handed the latest chunk of a track, while it has
+    /// When a player was handed the latest chunk of a track, while it has
     /// not come back for the next one. `None` for everything else.
     unread_since: std::sync::Mutex<Option<Instant>>,
 }
@@ -57,7 +56,7 @@ impl OpenConnections {
     }
 
     /// Whether connections are open and every one of them is a track its
-    /// client has stopped reading. A connection doing anything else, or that
+    /// player has stopped reading. A connection doing anything else, or that
     /// has not said what it is for, makes this false.
     pub(crate) fn only_unread_tracks(&self) -> bool {
         let open = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -96,11 +95,11 @@ impl ClientConnection {
             .unwrap_or_else(PoisonError::into_inner) = since;
     }
 
-    /// Note on this connection how `response`, a track, is being read. The
+    /// Note on this connection how `response`, a track being played, is read. The
     /// body is asked for a chunk only once the client has made room for it.
-    pub(crate) fn watch_track(self: Arc<Self>, response: Response) -> Response {
+    pub(crate) fn watch_playback(self: Arc<Self>, response: Response) -> Response {
         response.map(|body| {
-            Body::from_stream(TrackBody {
+            Body::from_stream(PlaybackBody {
                 chunks: body.into_data_stream(),
                 connection: self,
             })
@@ -108,12 +107,12 @@ impl ClientConnection {
     }
 }
 
-struct TrackBody {
+struct PlaybackBody {
     chunks: BodyDataStream,
     connection: Arc<ClientConnection>,
 }
 
-impl Stream for TrackBody {
+impl Stream for PlaybackBody {
     type Item = Result<Bytes, axum::Error>;
 
     fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
@@ -126,7 +125,7 @@ impl Stream for TrackBody {
     }
 }
 
-impl Drop for TrackBody {
+impl Drop for PlaybackBody {
     fn drop(&mut self) {
         self.connection.set_unread_since(None);
     }

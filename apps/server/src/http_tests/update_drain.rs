@@ -79,10 +79,15 @@ impl Draining {
         stream
     }
 
-    /// Open a track, read its first bytes and then stop, as a full player does.
-    async fn open_track(&self) -> TcpStream {
+    /// Start playing a track, then stop reading, as a player with a full buffer does.
+    async fn play_track(&self) -> TcpStream {
+        self.open_track("?play=1").await
+    }
+
+    /// Open a track, read its first bytes and then stop.
+    async fn open_track(&self, query: &str) -> TcpStream {
         let (book, track) = self.server.first_book_and_track(&self.token).await;
-        let path = format!("/api/books/{book}/tracks/{track}/stream");
+        let path = format!("/api/books/{book}/tracks/{track}/stream{query}");
         let mut stream = self.request("GET", &path, "Range: bytes=0-\r\n").await;
         stream.read_exact(&mut [0; 1024]).await.unwrap();
         // Until the socket is full the server is still handing it chunks.
@@ -114,7 +119,7 @@ async fn read_rest(mut stream: TcpStream) -> Vec<u8> {
 #[tokio::test]
 async fn an_update_does_not_wait_for_tracks_nobody_is_reading() {
     let mut server = Draining::start().await;
-    let _paused = [server.open_track().await, server.open_track().await];
+    let _paused = [server.play_track().await, server.play_track().await];
     assert_eq!(server.connections.age_unread_tracks(), 2);
     server.stop(ShutdownReason::Update);
     assert!(server.drains_promptly().await);
@@ -123,7 +128,7 @@ async fn an_update_does_not_wait_for_tracks_nobody_is_reading() {
 #[tokio::test]
 async fn an_update_lets_a_track_that_is_being_read_finish() {
     let mut server = Draining::start().await;
-    let mut track = server.open_track().await;
+    let mut track = server.play_track().await;
     server.connections.age_unread_tracks();
     // Taking more of it is what tells this client from a paused one.
     let mut more = vec![0; 16 * 1024 * 1024];
@@ -135,10 +140,24 @@ async fn an_update_lets_a_track_that_is_being_read_finish() {
     assert!(server.drains_promptly().await);
 }
 
+/// A phone's offline download, a feed reader or any other app: they use the
+/// address the player uses, without its mark.
+#[tokio::test]
+async fn an_update_waits_for_a_stalled_track_that_is_not_marked_as_playback() {
+    let mut server = Draining::start().await;
+    let _paused = server.play_track().await;
+    let download = server.open_track("").await;
+    server.connections.age_unread_tracks();
+    server.stop(ShutdownReason::Update);
+    assert!(server.is_still_waiting().await);
+    assert!(read_rest(download).await.len() as u64 > TRACK_BYTES - 1024);
+    assert!(server.drains_promptly().await);
+}
+
 #[tokio::test]
 async fn an_update_waits_for_a_download_beside_an_unread_track() {
     let mut server = Draining::start().await;
-    let _paused = server.open_track().await;
+    let _paused = server.play_track().await;
     let (book, _) = server.server.first_book_and_track(&server.token).await;
     let mut download = server
         .request("GET", &format!("/api/books/{book}/download"), "")
@@ -154,7 +173,7 @@ async fn an_update_waits_for_a_download_beside_an_unread_track() {
 #[tokio::test]
 async fn an_update_waits_for_a_request_body_beside_an_unread_track() {
     let mut server = Draining::start().await;
-    let _paused = server.open_track().await;
+    let _paused = server.play_track().await;
     let mut save = server
         .request(
             "POST",
@@ -175,7 +194,7 @@ async fn an_update_waits_for_a_request_body_beside_an_unread_track() {
 #[tokio::test]
 async fn a_signal_still_waits_for_an_unread_track() {
     let mut server = Draining::start().await;
-    let paused = server.open_track().await;
+    let paused = server.play_track().await;
     server.connections.age_unread_tracks();
     server.stop(ShutdownReason::Signal);
     assert!(server.is_still_waiting().await);

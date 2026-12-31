@@ -455,7 +455,7 @@ enum ShutdownReason {
 
 /// Serve until the shutdown signal fires, then drain: without limit after a
 /// signal, and for at most [`UPDATE_SHUTDOWN_DRAIN`] when an update asked. An
-/// update also stops waiting once nothing is left but tracks whose clients have
+/// update also stops waiting once nothing is left but tracks whose players have
 /// stopped reading: they would only be cut when the time is up.
 async fn serve_until_shutdown(
     serve: impl std::future::IntoFuture<Output = io::Result<()>>,
