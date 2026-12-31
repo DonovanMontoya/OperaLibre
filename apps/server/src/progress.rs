@@ -1833,7 +1833,7 @@ mod catalogue_preparation_tests {
     }
 
     #[test]
-    fn oversized_catalogue_preparation_rejects_before_cloning_nested_metadata() {
+    fn oversized_catalogue_preparation_rejects_before_copying_metadata() {
         let reader = ReaderProgress::default();
         let track = Track {
             id: "track".into(),
@@ -1843,14 +1843,11 @@ mod catalogue_preparation_tests {
             duration_seconds: None,
             stream_url: "/stream".into(),
             chapters: Vec::new(),
-            metadata: MetadataSummary {
-                description: Some("x".repeat(8 * 1024 * 1024)),
-                ..Default::default()
-            },
+            metadata: MetadataSummary::default(),
         };
         let book = Book {
             id: "book".into(),
-            title: "Oversized nested metadata".into(),
+            title: "Oversized metadata".into(),
             author: None,
             narrator: None,
             duration_seconds: None,
@@ -1858,7 +1855,7 @@ mod catalogue_preparation_tests {
             cover_art_url: None,
             has_cover_override: false,
             cover_art_content_type: None,
-            description: None,
+            description: Some("x".repeat(8 * 1024 * 1024)),
             genres: Vec::new(),
             tags: Vec::new(),
             published_date: None,
