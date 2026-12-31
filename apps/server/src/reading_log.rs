@@ -19,10 +19,12 @@
 //!   completion stays legible after the audio is deleted, re-downloaded in a
 //!   different encoding, or replaced by another edition entirely.
 //!
-//! Both logs live in the SQLite reading-history store. Completions are only
+//! Both logs live in one JSON document in SQLite. Completions are only
 //! appended; a flush replaces the earlier revision of the session it belongs
-//! to and leaves every other row alone, so a crash can lose at most the tail
-//! of an open session, never a past one.
+//! to. Every change serializes the whole document and commits it in one
+//! transaction, so a crash can lose at most the tail of an open session, never
+//! a past one. SQLite writes only the pages that changed while the document
+//! keeps its padded length: see `StoreShape::PaddedDocument`.
 
 use std::collections::HashMap;
 
@@ -193,8 +195,6 @@ pub struct CompletionEvent {
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadingHistory {
-    #[serde(default)]
-    pub sessions: Vec<ReadingSession>,
     /// Stamped because the library listing shows finished books from these,
     /// while the much busier `sessions` must not invalidate it.
     #[serde(default)]
@@ -203,6 +203,10 @@ pub struct ReadingHistory {
     /// finish feed; everything after it is what the feed badges as new.
     #[serde(default)]
     pub finish_seen: HashMap<String, String>,
+    /// Serialized last, with flushed sessions at the end of the list, so a
+    /// flush leaves the bytes before them alone.
+    #[serde(default)]
+    pub sessions: Vec<ReadingSession>,
 }
 
 /// Sessions still accumulating, keyed by listener and book. An entry lives here

@@ -700,7 +700,15 @@ pub(crate) enum StoreShape {
     Sessions,
     Activity,
     Document(&'static str),
+    /// A document padded with trailing spaces, which JSON ignores, to a
+    /// multiple of [`DOCUMENT_PADDING`]. SQLite rewrites every page of a value
+    /// whose length changed, but for an equal length only the pages whose
+    /// bytes differ. A large document that changes near its end then costs a
+    /// few pages per write until it outgrows its padding.
+    PaddedDocument(&'static str),
 }
+
+const DOCUMENT_PADDING: usize = 64 * 1024;
 
 impl<T: Serialize + Clone + Send + Sync + 'static> CachedStore<T> {
     pub(crate) fn new(db: Database, persist: StoreShape, value: T) -> Self {
@@ -755,8 +763,12 @@ impl<T: Serialize + Clone + Send + Sync + 'static> CachedStore<T> {
         if !changed {
             return Ok(outcome);
         }
-        let payload = serde_json::to_string(&draft)?;
+        let mut payload = serde_json::to_string(&draft)?;
         let shape = self.persist;
+        if let StoreShape::PaddedDocument(_) = shape {
+            let padded = payload.len().next_multiple_of(DOCUMENT_PADDING);
+            payload.extend(std::iter::repeat_n(' ', padded - payload.len()));
+        }
         let stamp = self.stamp.clone();
         // Once submitted, the worker owns both guards through commit and cache
         // publication, even if a request timeout drops the waiting future.
@@ -765,7 +777,9 @@ impl<T: Serialize + Clone + Send + Sync + 'static> CachedStore<T> {
                 let _state_guard = state_guard;
                 let transaction = connection.transaction()?;
                 match shape {
-                    StoreShape::Document(name) => write_document(&transaction, name, &payload)?,
+                    StoreShape::Document(name) | StoreShape::PaddedDocument(name) => {
+                        write_document(&transaction, name, &payload)?;
+                    }
                     StoreShape::Users => {
                         write_users_rows(&transaction, &payload)?;
                     }

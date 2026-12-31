@@ -16,6 +16,7 @@ import {
   useRef,
   useState
 } from "react";
+import { flushSync } from "react-dom";
 import {
   adoptedProgressBaseline,
   freshestProgress,
@@ -1009,15 +1010,17 @@ export function MainApp({
     [selectedBook]
   );
   const activeChapter = chapterAtBookPosition(chapterSegments, bookPosition);
-  useChapterEndSleep({
-    armed: sleepAtChapterEnd && isPlaying && !nativeAudio,
+  const { stopsAtFileEnd } = useChapterEndSleep({
     audioRef,
     bookId: playbackBookKey,
     bookPosition,
     chapterSegments,
     intentionalSeekGenerationRef,
+    isPlaying,
     pausePlaybackRef,
-    setSleepAtChapterEnd
+    setSleepAtChapterEnd,
+    timerSet: sleepAtChapterEnd && !nativeAudio,
+    trackId: currentTrackKey
   });
   const chapterElapsed = activeChapter
     ? Math.max(0, bookPosition - activeChapter.startSeconds)
@@ -2290,17 +2293,21 @@ export function MainApp({
           // A chapter that ends with its file stops here, before the next
           // track starts. The book's last track ends the wait either way.
           const nextTrackIndex = activeTrackIndex + 1;
-          const sleepNow = sleepAtChapterEndRef.current && (
-            !playbackBook
-            || nextTrackIndex >= playbackBook.tracks.length
-            || chapterAtBookPosition(chapterSegments, trackOffsetSeconds(playbackBook, nextTrackIndex))?.id
-              !== activeChapter?.id
-          );
-          playNextTrack();
-          if (!sleepNow) return;
-          setSleepAtChapterEnd(false);
+          const sleepNow = playbackBook && nextTrackIndex < playbackBook.tracks.length
+            ? stopsAtFileEnd(trackOffsetSeconds(playbackBook, nextTrackIndex))
+            : sleepAtChapterEndRef.current;
+          if (!sleepNow) {
+            playNextTrack();
+            return;
+          }
+          flushSync(() => {
+            playNextTrack();
+            setSleepAtChapterEnd(false);
+          });
           playWhenTrackLoads.current = false;
           wantsAutoplayRef.current = false;
+          // Nothing plays from here to save the next chapter's start.
+          if (playbackBook && nextTrackIndex < playbackBook.tracks.length) void persistProgressRef.current();
         }}
       /> : null}
       {preparedAudio}
