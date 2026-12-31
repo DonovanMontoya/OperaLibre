@@ -81,7 +81,9 @@ test("optional body and storage failures preserve completed audio, but cancellat
 });
 
 test("a companion that arrives short does not replace durable bytes", async (t) => {
-  t.mock.method(globalThis, "fetch", async () => new Response("half", { headers: { "Content-Length": "8" } }));
+  t.mock.method(globalThis, "fetch", async () => Object.defineProperty(
+    new Response("half", { headers: { "Content-Length": "8" } }), "type", { value: "basic" }
+  ));
   const saves: ArrayBuffer[] = [];
   await assert.rejects(revalidatedCompanion("/book.epub", async () => null, async (data) => { saves.push(data); }), TypeError);
   assert.equal(saves.length, 0);

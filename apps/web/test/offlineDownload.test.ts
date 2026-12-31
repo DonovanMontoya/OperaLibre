@@ -153,13 +153,17 @@ test("a failed cover update keeps the last successful cover for offline use", as
   assert.equal(await stored.get("track:t1")?.text(), "/audio");
 });
 
+/** `fetch` marks an answer from the page's own origin "basic" and one from another "cors". */
+const answer = (body: string, type: ResponseType, headers: Record<string, string>) =>
+  Object.defineProperty(new Response(body, { headers }), "type", { value: type });
+
 test("a file that arrives short is not stored, and the next attempt fetches it again", async (t) => {
   const stored = new Map<string, Blob>();
   const [save, remove] = storeIn(stored);
   let cut = true;
   // WebKit on Linux resolves with what had arrived when the connection closed.
-  t.mock.method(globalThis, "fetch", async (url: string) => new Response(
-    url !== "/audio" && cut ? url.slice(0, 3) : url, { headers: { "Content-Length": String(url.length) } }
+  t.mock.method(globalThis, "fetch", async (url: string) => answer(
+    url !== "/audio" && cut ? url.slice(0, 3) : url, "basic", { "Content-Length": String(url.length) }
   ));
   const exists = async (key: string) => stored.has(key);
   const download = (from: Parameters<typeof downloadWebBook>[0]) =>
@@ -175,13 +179,20 @@ test("a file that arrives short is not stored, and the next attempt fetches it a
 });
 
 test("a length that cannot be compared does not fail a download", async (t) => {
-  for (const headers of [
-    {}, { "Content-Length": "1" }, { "Content-Length": "" }, { "Content-Length": "900", "Content-Encoding": "gzip" }
-  ] as Record<string, string>[]) {
+  const answers: [ResponseType, Record<string, string>][] = [
+    // Compressed on the way to a size above the file's own, as a tiny picture is.
+    ["basic", { "Content-Length": "900", "Content-Encoding": "gzip" }],
+    // The same from another origin, where the browser hides the encoding.
+    ["cors", { "Content-Length": "900" }],
+    ["basic", {}],
+    ...["1", "", "-5", "1e3", "0x10", "900, 900"].map((length): [ResponseType, Record<string, string>] =>
+      ["basic", { "Content-Length": length }])
+  ];
+  for (const [type, headers] of answers) {
     const stored = new Map<string, Blob>();
-    t.mock.method(globalThis, "fetch", async (url: string) => new Response(url, { headers }));
+    t.mock.method(globalThis, "fetch", async (url: string) => answer(url, type, headers));
     await downloadWebBook(twoTracks, (url) => url, ...storeIn(stored), () => {});
-    assert.equal(stored.size, 2);
+    assert.equal(stored.size, 2, `${type} ${JSON.stringify(headers)}`);
     t.mock.restoreAll();
   }
 });

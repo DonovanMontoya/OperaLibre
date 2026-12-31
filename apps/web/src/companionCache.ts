@@ -4,11 +4,11 @@
  * stored, and reported as they report it: a network failure, to be tried again.
  */
 export function assertWholeBody(response: Response, receivedBytes: number) {
-  // The length of a compressed body says nothing about the bytes read from it.
-  if (response.headers.has("content-encoding")) return;
-  // A missing length reads as 0. One that is too small means a proxy decoded
-  // the body, or a compressed answer from another origin, which hides its encoding.
-  if (receivedBytes < Number(response.headers.get("content-length"))) {
+  // Compressed, the length counts other bytes than the ones read here. Another
+  // origin's answer hides whether it was, so only our own can be compared.
+  if (response.type !== "basic" || response.headers.has("content-encoding")) return;
+  const length = response.headers.get("content-length");
+  if (length && /^\d+$/.test(length) && receivedBytes < Number(length)) {
     throw new TypeError("The connection closed before the whole file arrived. Try again.");
   }
 }
