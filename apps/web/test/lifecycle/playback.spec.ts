@@ -105,6 +105,120 @@ test('natural completion asks for a rating after the audio ends', async ({ page,
   expect(await server.json(`/api/books/${book.id}/rating`)).toEqual({ rating: 'loved' });
 });
 
+test('the end-of-chapter timer stops a chapter that ends exactly with its file', async ({ page, server }) => {
+  const book = await setup(page, server);
+  await play(page);
+  await page.getByRole('button', { name: 'Sleep timer', exact: true }).click();
+  await page.getByRole('button', { name: 'End of chapter', exact: true }).click();
+  await page.locator('audio').evaluate((audio: HTMLAudioElement) => { audio.currentTime = audio.duration - 3; });
+  const second = page.locator(`audio[src*="${book.tracks[1].id}"]`);
+  await expect(second).toHaveCount(1, { timeout: 15_000 });
+  await expect(page.getByRole('button', { name: 'Sleep timer', exact: true })).toBeVisible();
+  await expect.poll(() => second.evaluate((audio: HTMLAudioElement) => audio.readyState)).toBeGreaterThan(1);
+  expect(await second.evaluate((audio: HTMLAudioElement) => [audio.paused, audio.currentTime])).toEqual([true, 0]);
+  // The next chapter's start is the saved place, not the end of the one heard.
+  await expect.poll(async () => {
+    const saved = await server.progress(book.id);
+    return [saved?.trackId, saved?.positionSeconds];
+  }).toEqual([book.tracks[1].id, 0]);
+  await page.reload();
+  const starts = await page.evaluateHandle(() => {
+    const clock: number[] = [];
+    document.addEventListener('play', event => clock.push((event.target as HTMLAudioElement).currentTime), true);
+    return clock;
+  });
+  await page.getByRole('button', { name: 'Play', exact: true }).first().click();
+  await expect.poll(() => second.evaluate((audio: HTMLAudioElement) => audio.currentTime)).toBeGreaterThan(1);
+  expect(await starts.jsonValue()).toEqual([0]);
+});
+
+test('an end reported after the end-of-chapter timer stopped the player does not start the next file', async ({ page, server }) => {
+  const book = await setup(page, server);
+  await play(page);
+  // The last clock update is drawn, and stops the player, before the end arrives.
+  await page.evaluate(() => {
+    let late = false;
+    const hold = (event: Event) => {
+      if (late) return;
+      event.stopImmediatePropagation();
+      if (event.type !== 'ended') return;
+      const audio = event.target!;
+      window.setTimeout(() => {
+        late = true;
+        audio.dispatchEvent(new Event('pause'));
+        audio.dispatchEvent(new Event('ended'));
+        late = false;
+        document.removeEventListener('pause', hold, true);
+        document.removeEventListener('ended', hold, true);
+      }, 500);
+    };
+    document.addEventListener('pause', hold, true);
+    document.addEventListener('ended', hold, true);
+  });
+  await page.getByRole('button', { name: 'Sleep timer', exact: true }).click();
+  await page.getByRole('button', { name: 'End of chapter', exact: true }).click();
+  await page.locator('audio').evaluate((audio: HTMLAudioElement) => { audio.currentTime = audio.duration - 3; });
+  const second = page.locator(`audio[src*="${book.tracks[1].id}"]`);
+  await expect(second).toHaveCount(1, { timeout: 15_000 });
+  await expect.poll(async () => (await server.progress(book.id))?.trackId).toBe(book.tracks[1].id);
+  expect(await second.evaluate((audio: HTMLAudioElement) => [audio.paused, audio.currentTime])).toEqual([true, 0]);
+});
+
+test('the end-of-chapter timer plays on when the chapter goes on in the next file', async ({ page, server }) => {
+  // The second chapter opens just before the first file runs out.
+  await page.route(url => url.pathname === '/api/books', async route => {
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
+    const books = await response.json() as Book[];
+    for (const book of books) {
+      book.chapters[0].endSeconds = 179.8;
+      book.chapters[1] = { ...book.chapters[1], trackId: book.tracks[0].id, trackIndex: 0, startSeconds: 179.8, endSeconds: 360 };
+    }
+    return route.fulfill({ response, json: books });
+  });
+  const book = await setup(page, server);
+  await play(page);
+  await page.getByRole('button', { name: 'Sleep timer', exact: true }).click();
+  await page.getByRole('button', { name: 'End of chapter', exact: true }).click();
+  await page.getByRole('button', { name: 'Next chapter', exact: true }).first().click();
+  const second = page.locator(`audio[src*="${book.tracks[1].id}"]`);
+  await expect.poll(() => second.evaluate((audio: HTMLAudioElement) => audio.currentTime), { timeout: 15_000 }).toBeGreaterThan(1);
+  await expect(page.getByRole('button', { name: 'End of chapter', exact: true })).toBeVisible();
+});
+
+test('an end-of-chapter timer set again waits for the chapter it was set in', async ({ page, server }) => {
+  await page.route(url => url.pathname === '/api/books', async route => {
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
+    const books = await response.json() as Book[];
+    for (const book of books) {
+      book.chapters[0].endSeconds = 170;
+      book.chapters[1] = { ...book.chapters[1], trackId: book.tracks[0].id, trackIndex: 0, startSeconds: 170, endSeconds: 360 };
+    }
+    return route.fulfill({ response, json: books });
+  });
+  const book = await setup(page, server);
+  await play(page);
+  const audio = page.locator('audio');
+  const setTimer = async (name: string) => {
+    await page.getByRole('button', { name: /^(Sleep timer|End of chapter)$/ }).first().click();
+    await page.getByRole('dialog').getByRole('button', { name }).click();
+  };
+  await setTimer('End of chapter');
+  await expect.poll(() => position(page)).toBeGreaterThan(3);
+  await setTimer('Off');
+  await page.getByRole('button', { name: 'Pause', exact: true }).first().click();
+  await expect.poll(() => audio.evaluate((element: HTMLAudioElement) => element.paused)).toBe(true);
+  await audio.evaluate((element: HTMLAudioElement) => { element.currentTime = 175; });
+  await expect(page.getByRole('slider', { name: 'Playback position in 02 Track' })).toHaveValue('5');
+  await setTimer('End of chapter');
+  await expect(page.getByRole('button', { name: 'End of chapter', exact: true })).toBeVisible();
+  // The end reaches a player that has not been drawn playing since the timer was set.
+  await audio.evaluate((element: HTMLAudioElement) => { element.dispatchEvent(new Event('ended')); });
+  const second = page.locator(`audio[src*="${book.tracks[1].id}"]`);
+  await expect.poll(() => second.evaluate((element: HTMLAudioElement) => element.currentTime)).toBeGreaterThan(1);
+});
+
 test('uploading a CUE sheet makes a chapter seekable inside a single recording', async ({ page, server }) => {
   await setup(page, server);
   await page.getByRole('button', { name: 'Upload audiobook', exact: true }).click();
