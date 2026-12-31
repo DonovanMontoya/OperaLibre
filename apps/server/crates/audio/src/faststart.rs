@@ -406,6 +406,12 @@ fn remux_and_swap(
         });
     }
 
+    // The original is deleted once this file has its name, so it has to be on
+    // the disk by then. Windows only flushes a file opened for writing.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(temp_path)?
+        .sync_all()?;
     if let Ok(metadata) = std::fs::metadata(path) {
         let _ = std::fs::set_permissions(temp_path, metadata.permissions());
     }
