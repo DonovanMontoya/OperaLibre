@@ -152,3 +152,36 @@ test("a failed cover update keeps the last successful cover for offline use", as
   assert.equal(await stored.get("cover")?.text(), "last downloaded cover");
   assert.equal(await stored.get("track:t1")?.text(), "/audio");
 });
+
+test("a file that arrives short is not stored, and the next attempt fetches it again", async (t) => {
+  const stored = new Map<string, Blob>();
+  const [save, remove] = storeIn(stored);
+  let cut = true;
+  // WebKit on Linux resolves with what had arrived when the connection closed.
+  t.mock.method(globalThis, "fetch", async (url: string) => new Response(
+    url !== "/audio" && cut ? url.slice(0, 3) : url, { headers: { "Content-Length": String(url.length) } }
+  ));
+  const exists = async (key: string) => stored.has(key);
+  const download = (from: Parameters<typeof downloadWebBook>[0]) =>
+    downloadWebBook(from, (url) => url, save, remove, () => {}, undefined, exists);
+  await assert.rejects(download(twoTracks), TypeError);
+  assert.deepEqual([...stored.keys()], ["track:t1"]);
+  await download(book);
+  assert.deepEqual([...stored.keys()], ["track:t1"], "a short cover or ebook stays missing");
+
+  cut = false;
+  await download(twoTracks);
+  assert.equal(await stored.get("track:t2")?.text(), "/second");
+});
+
+test("a length that cannot be compared does not fail a download", async (t) => {
+  for (const headers of [
+    {}, { "Content-Length": "1" }, { "Content-Length": "" }, { "Content-Length": "900", "Content-Encoding": "gzip" }
+  ] as Record<string, string>[]) {
+    const stored = new Map<string, Blob>();
+    t.mock.method(globalThis, "fetch", async (url: string) => new Response(url, { headers }));
+    await downloadWebBook(twoTracks, (url) => url, ...storeIn(stored), () => {});
+    assert.equal(stored.size, 2);
+    t.mock.restoreAll();
+  }
+});

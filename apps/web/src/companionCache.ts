@@ -1,4 +1,19 @@
 /**
+ * WebKit on Linux hands over a body whose connection closed early as if it
+ * were complete, where other browsers reject it. Checked before anything is
+ * stored, and reported as they report it: a network failure, to be tried again.
+ */
+export function assertWholeBody(response: Response, receivedBytes: number) {
+  // The length of a compressed body says nothing about the bytes read from it.
+  if (response.headers.has("content-encoding")) return;
+  // A missing length reads as 0. One that is too small means a proxy decoded
+  // the body, or a compressed answer from another origin, which hides its encoding.
+  if (receivedBytes < Number(response.headers.get("content-length"))) {
+    throw new TypeError("The connection closed before the whole file arrived. Try again.");
+  }
+}
+
+/**
  * Online reads revalidate the HTTP cache; a deliberately downloaded book uses
  * its durable companion first so opening its EPUB does not wait for the server.
  */
@@ -28,6 +43,7 @@ export async function revalidatedCompanion(
   // Do not conceal revoked access or a removed document behind a cached copy.
   if (!response.ok) throw new Error(`Companion request failed with ${response.status}`);
   const data = await response.arrayBuffer();
+  assertWholeBody(response, data.byteLength);
   signal?.throwIfAborted();
   await save(data).catch(() => undefined);
   signal?.throwIfAborted();
