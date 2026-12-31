@@ -206,8 +206,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         window.title = "OperaLibre"
         window.minSize = NSSize(width: 900, height: 620)
         window.contentView = webView
-        window.setFrameAutosaveName("OperaLibreMainWindow")
+        // Setting the name also restores the saved frame, so centre first.
         window.center()
+        window.setFrameAutosaveName("OperaLibreMainWindow")
         window.makeKeyAndOrderFront(nil)
 
         self.window = window
@@ -450,6 +451,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         decisionHandler(navigationAction.shouldPerformDownload ? .download : .allow, preferences)
     }
 
+    // The server marks a file it means to be saved, such as a book's ZIP, as an
+    // attachment. The web view would otherwise try to show it and stop.
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+    ) {
+        let disposition = (navigationResponse.response as? HTTPURLResponse)?
+            .value(forHTTPHeaderField: "Content-Disposition")?
+            .lowercased() ?? ""
+        let isFile = disposition.hasPrefix("attachment") || !navigationResponse.canShowMIMEType
+        decisionHandler(isFile ? .download : .allow)
+    }
+
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
         download.delegate = self
     }
@@ -541,6 +556,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             NSWorkspace.shared.open(url)
         }
         return nil
+    }
+
+    // Without this a web view ignores a click on a file field.
+    func webView(
+        _ webView: WKWebView,
+        runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping ([URL]?) -> Void
+    ) {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.canChooseFiles = true
+        let finish: (NSApplication.ModalResponse) -> Void = { result in
+            completionHandler(result == .OK ? panel.urls : nil)
+        }
+        if let window {
+            panel.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            finish(panel.runModal())
+        }
     }
 
     func webView(
