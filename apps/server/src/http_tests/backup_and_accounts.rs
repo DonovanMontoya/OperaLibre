@@ -2002,7 +2002,23 @@ async fn a_session_flush_writes_only_the_changed_end_of_the_reading_history() {
             .unwrap()
             .unwrap()
     };
-    let pages = stored().await.len() / 4096;
+    let checkpoint = |mode: &'static str| async move {
+        let (busy, frames, copied): (i64, usize, usize) = database
+            .call(move |connection| {
+                connection.query_row(&format!("PRAGMA wal_checkpoint({mode})"), [], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })
+            })
+            .await
+            .unwrap();
+        assert_eq!((busy, copied), (0, frames), "{mode} checkpoint");
+        frames
+    };
+    let page_size: usize = database
+        .read(|connection| connection.query_row("PRAGMA page_size", [], |row| row.get(0)))
+        .await
+        .unwrap();
+    let pages = stored().await.len() / page_size;
     assert!(pages > 100, "too small to tell a full rewrite apart");
 
     // Three listeners take turns, so the changed session is not always the
@@ -2014,19 +2030,10 @@ async fn a_session_flush_writes_only_the_changed_end_of_the_reading_history() {
         row.ended_at_ms += 300_000;
         row.listened_seconds += f64::from(flush) / 7.0;
         row.end_position_seconds += 375.5;
-        database
-            .call(|connection| {
-                connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
-            })
-            .await
-            .unwrap();
+        assert_eq!(checkpoint("TRUNCATE").await, 0);
         persist_sessions(&server.state, vec![row.clone()]).await;
-        let frames: usize = database
-            .call(|connection| {
-                connection.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| row.get(1))
-            })
-            .await
-            .unwrap();
+        let frames = checkpoint("PASSIVE").await;
+        assert!(frames > 0, "flush {flush} wrote nothing");
         if frames > pages / 2 {
             full_rewrites += 1;
         } else {
@@ -2036,8 +2043,14 @@ async fn a_session_flush_writes_only_the_changed_end_of_the_reading_history() {
     // One when the padding fills up; two if the length wavers around it.
     assert!(full_rewrites <= 2, "{full_rewrites} full rewrites");
 
-    let kept = serde_json::to_value(&*history.read().await).unwrap();
     let on_disk: serde_json::Value = serde_json::from_str(&stored().await).unwrap();
+    let sessions = on_disk["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 2_003);
+    assert_eq!(
+        sessions[2_000..],
+        *serde_json::to_value(&open).unwrap().as_array().unwrap()
+    );
+    let kept = serde_json::to_value(&*history.read().await).unwrap();
     assert_eq!(on_disk, kept);
     let backup = server.get("/api/admin/backup", &owner).await.json();
     assert_eq!(backup["data"]["documents"][READING_HISTORY_DOCUMENT], kept);
