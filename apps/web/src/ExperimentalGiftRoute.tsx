@@ -1,9 +1,13 @@
 import { useCallback, useRef } from "react";
-import { createStagedGiftTracker, type StagedGiftTracker } from "./giftStagedCleanup";
-import { cleanupNativeGiftStaging } from "./giftNativeStaging";
+import type { StagedGiftTracker } from "./giftStagedCleanup";
+import { deviceStagedGifts } from "./deviceStagedGifts";
+import { compareAndSwapNativeGiftRecoveryState, loadOptionalNativeGiftRecoveryState } from "./giftNativeRecovery";
+import { createNativeGiftStaging, recoverNativeGiftStaging } from "./giftNativeStaging";
+import { createPersistentGiftTransport } from "./giftPersistentTransport";
+import { fetchVerifiedGiftPreview } from "./giftPreviewSource";
 import { GiftScreen, type GiftPreview } from "./GiftScreen";
 import { GiftScreenError } from "./giftFailure.ts";
-import { importNativeGift, pendingGiftImportId, type NativeGiftAsset, type GiftMetadata } from "./giftDeviceImport";
+import { importNativeGift, type NativeGiftAsset, type GiftMetadata } from "./giftDeviceImport";
 import "./giftScreen.css";
 import type { GiftLink } from "./giftAppLinks";
 export type { GiftLink };
@@ -16,11 +20,14 @@ export type GiftTransport = {
   receive(link: GiftLink, details: GiftDetails, signal: AbortSignal): Promise<void>;
 };
 
-export const deviceStagedGifts = createStagedGiftTracker(() => localStorage, cleanupNativeGiftStaging, giftId => pendingGiftImportId(localStorage) === giftId);
+const nativeTransport = createPersistentGiftTransport(fetchVerifiedGiftPreview, {
+  storage: { loadOptional: loadOptionalNativeGiftRecoveryState, compareAndSwap: compareAndSwapNativeGiftRecoveryState },
+  stages: { create: createNativeGiftStaging, recover: recoverNativeGiftStaging }
+});
 
-export function ExperimentalGiftRoute({ link, transport, onClose, importGift = importNativeGift, staged = deviceStagedGifts }: {
+export function ExperimentalGiftRoute({ link, transport = nativeTransport, onClose, importGift = importNativeGift, staged = deviceStagedGifts }: {
   link: GiftLink;
-  transport: GiftTransport;
+  transport?: GiftTransport;
   onClose: () => void;
   importGift?: typeof importNativeGift;
   staged?: StagedGiftTracker;

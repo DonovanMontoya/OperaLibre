@@ -1,5 +1,6 @@
 import { readBookPreviewsEnabled, readContinueReadingAutoplay, readRemoveFinishedDownloads, writeBookPreviewsEnabled, writeContinueReadingAutoplay, writeRemoveFinishedDownloads } from "./playbackPreferences";
 import { useDeviceFold } from "./deviceFold";
+import { visibleInterval } from "./visibleInterval";
 import { progressSeekOptions, progressSeekStorage, readProgressSeekIntent } from "./progressSeekIntent";
 import { createPlaybackTransitions, playbackReportPosition } from "./playbackReporting";
 import { serverCapabilities } from "./serverCapabilities";
@@ -271,14 +272,12 @@ export function MainApp({
         .catch(() => undefined);
     };
     const onForeground = () => refreshCurrentUser(10_000);
-    const timer = window.setInterval(() => refreshCurrentUser(), 60_000);
+    const stop = visibleInterval(refreshCurrentUser, 60_000, onForeground);
     window.addEventListener("focus", onForeground);
-    document.addEventListener("visibilitychange", onForeground);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      stop();
       window.removeEventListener("focus", onForeground);
-      document.removeEventListener("visibilitychange", onForeground);
     };
   }, [demoMode, localMode, onCurrentUserChanged]);
   const finishFeedState = useFinishFeed({

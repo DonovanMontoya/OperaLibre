@@ -16,8 +16,8 @@ const frontendVersion = (process.env.OPERALIBRE_VERSION ?? "dev")
   .replace(/^[vV]/, "");
 
 /**
- * Gives the page a stylesheet without the rules only the phone apps use, and
- * keeps the complete one beside it for them (src/stylesheetSplit.ts).
+ * Both the server and Capacitor take the same build. Give the phone apps
+ * their own entry page so they parse the complete stylesheet just once.
  */
 function nativeStylesheetSplit(): Plugin {
   return {
@@ -35,8 +35,14 @@ function nativeStylesheetSplit(): Plugin {
         this.error(`Expected the entry script to import exactly one stylesheet, found ${css.length}.`);
       }
       const complete = typeof asset.source === "string" ? asset.source : new TextDecoder().decode(asset.source);
-      this.emitFile({ type: "asset", fileName: `assets/${NATIVE_STYLESHEET_FILE}`, source: complete });
+      const nativeCss = `assets/${NATIVE_STYLESHEET_FILE}`;
+      this.emitFile({ type: "asset", fileName: nativeCss, source: complete });
       asset.source = trimmedStylesheet(complete);
+      const page = bundle["index.html"];
+      if (page?.type !== "asset" || typeof page.source !== "string" || !page.source.includes(asset.fileName)) {
+        this.error("The built page must link the entry stylesheet.");
+      }
+      this.emitFile({ type: "asset", fileName: "native.html", source: page.source.replace(asset.fileName, nativeCss) });
     }
   };
 }

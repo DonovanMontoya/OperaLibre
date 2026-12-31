@@ -1,5 +1,5 @@
 import { Capacitor } from "@capacitor/core";
-import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   clearServerUrl,
   droppedUnsupportedServer,
@@ -85,11 +85,6 @@ function GiftlessShell({ children }: { children: ReactNode }) {
   return <div style={{ display: "contents" }}>{children}</div>;
 }
 
-// Gift links open only in the phone apps (NativeGiftShell). The bundle is on
-// the device there, so the import cannot really fail; if it ever did, the app
-// still opens, only without gift links.
-const NativeGiftShell = lazy(() => import("./NativeGiftShell").catch(() => ({ default: GiftlessShell })));
-
 /**
  * In a browser the cached account is what opens the next launch straight onto
  * the shelf (canRestoreCachedSession). Once the server says the session ended
@@ -102,11 +97,18 @@ function forgetRejectedBrowserSession() {
 }
 
 export default function App() {
-  if (!Capacitor.isNativePlatform()) return <GiftlessShell><AuthenticatedApp /></GiftlessShell>;
-  // The gift boundary shows the same cover while it waits for a launch link.
-  return <Suspense fallback={<NativeLaunchCover ready={false} />}>
-    <NativeGiftShell><AuthenticatedApp /></NativeGiftShell>
-  </Suspense>;
+  // Suspense holds its fallback for a fraction of a second even when the
+  // local module is ready. Start checking for a launch link as soon as it loads.
+  const [Shell, setShell] = useState<typeof GiftlessShell | null>(() =>
+    Capacitor.isNativePlatform() ? null : GiftlessShell);
+  useEffect(() => {
+    if (Shell) return;
+    void import("./NativeGiftShell").then(
+      (module) => setShell(() => module.default),
+      () => setShell(() => GiftlessShell)
+    );
+  }, [Shell]);
+  return Shell ? <Shell><AuthenticatedApp /></Shell> : <NativeLaunchCover ready={false} />;
 }
 
 function AuthenticatedApp() {

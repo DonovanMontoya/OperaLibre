@@ -2123,11 +2123,11 @@ export function usesSameOriginMediaCookie(): boolean {
   );
 }
 
-function appendMediaToken(path: string) {
-  if (usesSameOriginMediaCookie()) {
-    return path;
-  }
-  const token = getStoredMediaToken();
+function mediaUrlToken() {
+  return usesSameOriginMediaCookie() ? null : getStoredMediaToken();
+}
+
+function appendMediaToken(path: string, token: string | null) {
   if (!token) {
     return path;
   }
@@ -2137,7 +2137,16 @@ function appendMediaToken(path: string) {
 
 export function mediaUrl(path: string) {
   if (isDemoMode() && isDemoMediaPath(path)) return demoMediaUrl(path);
-  return `${currentApiBase()}${currentBackend().mediaPath(path)}`;
+  return `${currentApiBase()}${currentBackend().mediaPath(path, mediaUrlToken())}`;
+}
+
+/** Keep the server and sign-in together for all the URLs in one library snapshot. */
+export function snapshotMediaUrl() {
+  if (isDemoMode()) return mediaUrl;
+  const base = currentApiBase();
+  const backend = currentBackend();
+  const token = mediaUrlToken();
+  return (path: string) => `${base}${backend.mediaPath(path, token)}`;
 }
 
 export function bookDownloadUrl(bookId: string) {
@@ -2145,7 +2154,7 @@ export function bookDownloadUrl(bookId: string) {
   if (getServerType() !== "operalibre") {
     throw new ApiError("This server supports individual track downloads, not book archives.", 400);
   }
-  return `${currentApiBase()}${appendMediaToken(`/api/books/${encodeURIComponent(bookId)}/download`)}`;
+  return `${currentApiBase()}${appendMediaToken(`/api/books/${encodeURIComponent(bookId)}/download`, mediaUrlToken())}`;
 }
 
 export async function deleteDownloadedBook(bookId: string) {
@@ -2259,7 +2268,7 @@ const serverBackends: Record<ServerType, ServerBackend> = {
       return jellyfinPlaybackReporter(base, token).write(() =>
         setJellyfinBookCompletion(base, token, book, finished, progress));
     },
-    mediaPath: (path) => jellyfinMediaPath(path, getStoredMediaToken())
+    mediaPath: jellyfinMediaPath
   }
 };
 

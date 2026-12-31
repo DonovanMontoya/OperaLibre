@@ -23,7 +23,13 @@ async function load() {
   const entry = new URL("../src/localLibrary.ts", import.meta.url);
   entry.searchParams.set("launch", String(++launchId));
   const module = await import(entry.href) as typeof import("../src/localLibrary.ts");
-  await module.backfillDeviceLibraryMetadata();
+  // A second shelf refresh during a scan must see the same results without
+  // reading every track again.
+  const [first, second] = await Promise.all([
+    module.backfillDeviceLibraryMetadata(),
+    module.backfillDeviceLibraryMetadata()
+  ]);
+  assert.equal(second, first);
 }
 
 test("only successfully checked device books skip later tag reads, and removals win", async t => {

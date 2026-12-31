@@ -47,6 +47,25 @@ test("native launch boundary precedes onboarding and never receives content with
   } finally { await browser.close(); }
 });
 
+test("a missing transfer screen can be closed without losing the running app", { timeout: 15000 }, async () => {
+  const browser = await chromium.launch({ executablePath: process.env.OPERALIBRE_TEST_CHROMIUM || undefined, headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.route("**/ExperimentalGiftRoute.tsx*", route => route.abort());
+    await page.goto(`${base}?enabled=1`);
+    await page.waitForFunction(() => window.nativeGiftTest.metrics.launches === 1);
+    await page.evaluate(() => window.nativeGiftTest.finish());
+    const app = page.getByRole("heading", { name: "Server onboarding fallback" });
+    await app.waitFor();
+    await page.evaluate(uri => window.nativeGiftTest.open(uri), uri);
+    await page.getByText("This gift could not be opened.").waitFor();
+    await page.getByRole("button", { name: "Close" }).click();
+    await app.waitFor();
+    assert.equal(await page.evaluate(() => window.nativeGiftTest.metrics.fallbackMounts), 1);
+    assert.equal(await page.evaluate(() => window.nativeGiftTest.metrics.previews), 0);
+  } finally { await browser.close(); }
+});
+
 test("disabled gift gate performs no native lookup and rejects query URI injection", { timeout: 15000 }, async () => {
   const browser = await chromium.launch({ executablePath: process.env.OPERALIBRE_TEST_CHROMIUM || undefined, headless: true });
   try {
@@ -68,12 +87,17 @@ test("a gift link contacts nothing until this device turns receiving on, and a l
   const browser = await chromium.launch({ executablePath: process.env.OPERALIBRE_TEST_CHROMIUM || undefined, headless: true });
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: "reduce" });
+    const routeRequests = [];
+    page.on("request", request => {
+      if (new URL(request.url()).pathname.endsWith("/ExperimentalGiftRoute.tsx")) routeRequests.push(request.url());
+    });
     await page.goto(`${base}?enabled=1&receiving=off`);
     await page.waitForFunction(() => window.nativeGiftTest.metrics.launches === 1);
     await page.evaluate(() => window.nativeGiftTest.finish());
     await page.getByRole("heading", { name: "Server onboarding fallback" }).waitFor();
     await page.evaluate(uri => window.nativeGiftTest.open(uri), uri);
     await page.getByRole("heading", { name: "Someone sent you a book" }).waitFor();
+    assert.equal(routeRequests.length, 0, "the app and consent prompt load without the transfer screen");
     assert.match(await page.locator("main").innerText(), /owner\.example/);
     assert.equal(await page.evaluate(() => window.nativeGiftTest.metrics.previews), 0);
     if (process.env.OPERALIBRE_GIFT_SCREENSHOT_DIR) {
@@ -86,6 +110,7 @@ test("a gift link contacts nothing until this device turns receiving on, and a l
     await page.evaluate(uri => window.nativeGiftTest.open(uri), uri);
     await page.getByRole("button", { name: "Turn on gifts and open" }).click();
     await page.getByRole("heading", { name: "Alex sent you a book" }).waitFor();
+    assert.equal(routeRequests.length, 1);
     assert.equal(await page.evaluate(() => window.nativeGiftTest.metrics.previews), 1);
     // The app under the gift was never unmounted, so what it was doing carries on.
     assert.equal(await page.evaluate(() => window.nativeGiftTest.metrics.fallbackMounts), 1);

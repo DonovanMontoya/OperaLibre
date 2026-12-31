@@ -1,9 +1,20 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { deviceStagedGifts, ExperimentalGiftRoute, type GiftTransport } from "./ExperimentalGiftRoute";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { deviceStagedGifts } from "./deviceStagedGifts";
+import type { GiftTransport } from "./ExperimentalGiftRoute";
 import { parseExperimentalGiftFragment, parseGiftAssociatedOrigins, watchNativeGiftLinks, type NativeGiftApp, type NativeGiftLaunch } from "./giftAppLinks";
 import type { GiftReceivingPreference } from "./giftReceiving";
 import { NativeLaunchCover } from "./LaunchCover";
 import "./giftScreen.css";
+
+const GiftRoute = lazy(() => import("./ExperimentalGiftRoute").then(
+  module => ({ default: module.ExperimentalGiftRoute }),
+  () => ({ default: ({ onClose }: { onClose: () => void }) => (
+    <main className="gift-screen"><section className="gift-plain">
+      <p>This gift could not be opened.</p>
+      <button type="button" className="gift-secondary" onClick={onClose}>Close</button>
+    </section></main>
+  ) })
+));
 
 // A Capacitor plugin answers every property, `then` included, so resolving a
 // promise with the plugin itself asks native code for a "then" method and
@@ -20,7 +31,7 @@ const associatedOrigins = parseGiftAssociatedOrigins(import.meta.env.VITE_GIFT_A
 export function GiftAppBoundary({ enabled, native, transport, children, loadApp = loadNativeApp, receiving }: {
   enabled: boolean;
   native: boolean;
-  transport: GiftTransport;
+  transport?: GiftTransport;
   children: ReactNode;
   loadApp?: () => Promise<NativeGiftApp>;
   receiving?: GiftReceivingPreference;
@@ -40,10 +51,14 @@ export function GiftAppBoundary({ enabled, native, transport, children, loadApp 
     let stop: (() => void) | undefined;
     void deviceStagedGifts.sweep();
     // The app must open even if the native bridge never answers.
-    const giveUp = window.setTimeout(() => setLaunchPending(false), LAUNCH_WAIT_MS);
+    const ready = () => {
+      window.clearTimeout(giveUp);
+      if (active) setLaunchPending(false);
+    };
+    const giveUp = window.setTimeout(ready, LAUNCH_WAIT_MS);
     void loadApp().then(app => {
-      if (active) stop = watchNativeGiftLinks(app, launch => setGift(launch), () => setLaunchPending(false), associatedOrigins);
-    }).catch(() => { if (active) setLaunchPending(false); });
+      if (active) stop = watchNativeGiftLinks(app, setGift, ready, associatedOrigins);
+    }).catch(ready);
     return () => { active = false; window.clearTimeout(giveUp); stop?.(); };
   }, [enabled, native, loadApp]);
 
@@ -55,7 +70,9 @@ export function GiftAppBoundary({ enabled, native, transport, children, loadApp 
     };
     // Read for each link: the Settings switch may have changed since launch.
     screen = !receiving || receiving.enabled() || consented === gift.originalUrl
-      ? <ExperimentalGiftRoute key={gift.originalUrl} link={gift.link} transport={transport} onClose={close} />
+      ? <Suspense fallback={<NativeLaunchCover ready={false} />}>
+          <GiftRoute key={gift.originalUrl} link={gift.link} transport={transport} onClose={close} />
+        </Suspense>
       : <main className="gift-screen" aria-labelledby="gift-heading"><section className="gift-plain">
         <h1 id="gift-heading">Someone sent you a book</h1>
         <p>Book gifts are experimental and turned off on this device. Opening this one contacts the sender's gift service at {new URL(gift.link.broker).hostname}. Nothing downloads until you accept the book.</p>
