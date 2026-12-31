@@ -13,11 +13,12 @@ html.native-app.platform-ios.side-rail .epub-reader.immersive .epub-topbar {
 /* Open upright (hinge across), the Duo's clock and Wi-Fi mark sit around the
    camera in the top-right corner, yet the safe area reserves the whole band
    above them. The header moves up into that band, level with the clock, and
-   stops short of it; the page starts right below. The clearance fits a
-   two-digit hour. */
+   stops short of it; the page starts right below. A Live Activity widens the
+   cluster, so the clearance follows the width iOS reports, and never drops
+   below the room a two-digit hour needs. */
 html.native-app.platform-ios[data-fold-axis="horizontal"] .epub-reader.immersive .epub-topbar {
   --status-cluster-rise: 56px;
-  --status-cluster-clearance: 144px;
+  --status-cluster-clearance: max(144px, calc(var(--status-cluster-width, 0px) + 10px));
   padding-top: max(12px, calc(env(safe-area-inset-top) - var(--status-cluster-rise)));
   padding-right: max(16px, env(safe-area-inset-right), var(--status-cluster-clearance));
 }
