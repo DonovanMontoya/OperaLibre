@@ -2677,6 +2677,9 @@ html.native-app .native-shell.device-ipad.library-book-open .book-action-rail {
   cursor: default;
 }
 
+/* "No ebook" opens the EPUB picker for someone who can add one. */
+button.book-action.is-unavailable:not(:disabled) { cursor: pointer; }
+
 .book-action:is(.is-unavailable, .book-action-more:disabled) {
   color: var(--ink-faded);
 }
@@ -2714,6 +2717,18 @@ html.native-app .native-shell.device-ipad.library-book-open .book-action-rail {
   stroke-width: 2;
   stroke-linecap: round;
   transition: stroke-dasharray 0.25s ease;
+}
+
+/* Read along's ring: turning until the sync reports how far it has got, then
+   filling, and a whole gold ring once the book is synced. */
+.sync-ring .sync-ring-track { stroke: rgba(var(--ink-rgb), 0.14); }
+.sync-ring.is-synced circle { stroke: var(--gold); }
+.sync-ring.is-paused circle:not(.sync-ring-track) { stroke: var(--ink-faded); }
+.sync-ring.is-syncing.is-waiting { animation: sync-ring-turn 1.6s linear infinite; }
+
+@keyframes sync-ring-turn {
+  from { transform: rotate(-90deg); }
+  to { transform: rotate(270deg); }
 }
 
 /* The narrowest phones and columns: trade breathing room for whole words. */
@@ -2816,6 +2831,8 @@ html.native-app.platform-ios .book-action-menu > * + * {
   .book-action-progress circle {
     transition: none;
   }
+
+  .sync-ring.is-syncing.is-waiting { animation: none; }
 }
 
 .book-action-item {

@@ -5739,7 +5739,7 @@ html.native-app.platform-ios:has(.native-shell.device-ipad) .clip-editor {
 
 .native-cover-clip {
   position: absolute;
-  /* 14px in from the cover's corner; a small landscape cover scales the
+  /* 14px in from the cover's corner; a small cover scales the
      ribbon down from that corner (`--clip-ribbon-scale`). */
   left: calc(var(--cover-left, 0px) + var(--cover-width, 100%) - 52px - 14px * var(--clip-ribbon-scale, 1));
   top: calc(var(--cover-top, 0px) - 2px);
@@ -5829,17 +5829,18 @@ html.native-app.platform-ios:not(.side-rail, [data-fold-active], [data-fold-post
   cursor: pointer;
 }
 
-/* Room for the notice above the cover on screens too short to have it. */
-.native-now-artwork.has-clips .large-cover {
-  transform: scale(var(--clip-cover-scale, 1));
-  transform-origin: 50% 100%;
+/* A card too short for the notice above its cover has it over the cover's
+   foot, clear of the ribbon. */
+.native-now-artwork[data-clip-notice-inside] > .native-cover-clip-notice {
+  left: calc(var(--cover-left, 0px) + var(--cover-width, 100%) / 2);
+  top: calc(var(--cover-top, 0px) + var(--cover-height, 100%) - 10px);
+  transform: translate(-50%, -100%);
 }
 
 /* An iPhone in landscape has no room above its short cover. There the
    stylesheet allows --clip-placement: beside, and `positionRibbon` marks the
-   artwork `data-clip-beside` while the title sits beside the cover. The cover
-   then keeps its size, the ribbon scales down to it on its corner, and the
-   notice ends at the card's trailing edge, level with the cover's foot. */
+   artwork `data-clip-beside` while the title sits beside the cover. The
+   notice then ends at the card's trailing edge, level with the cover's foot. */
 @media (orientation: landscape) and (max-height: 499px) {
   html.native-app.platform-ios:not(.side-rail, [data-fold-active], [data-fold-posture]) .native-shell:not(.device-ipad) .native-now-artwork {
     --clip-placement: beside;
@@ -5987,22 +5988,10 @@ html.native-app.platform-ios[data-fold-axis]:not([data-fold-posture="closed"]) .
 }
 
 /* The scaled-down ribbon keeps a hit area near 44pt. */
-.native-now-artwork[data-clip-beside] > .native-cover-clip::after {
+.native-now-artwork[data-clip-small] > .native-cover-clip::after {
   content: "";
   position: absolute;
   inset: -8px -10px;
-}
-
-/* The iPad: hung over the cover, the ribbon hid a quarter of its art, so it
-   hangs just outside the cover's trailing edge at full size, from the top of
-   the cover's frame rather than of its art. */
-html.native-app.platform-ios .native-shell.device-ipad .native-now-artwork {
-  --clip-placement: beside;
-}
-
-html.native-app.platform-ios .native-shell.device-ipad .native-now-artwork[data-clip-beside] > .native-cover-clip {
-  left: calc(var(--cover-left, 0px) + var(--cover-width, 100%) + 4px);
-  top: calc(var(--cover-top, 0px) - 8px);
 }
 
 .native-now-artwork[data-clip-beside] > .native-cover-clip-notice {
