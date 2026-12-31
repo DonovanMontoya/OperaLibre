@@ -158,7 +158,8 @@ fn copy_library_into(
             relative.display()
         );
     }
-    // Say so now, not after hours of copying.
+    // Say so now, not after hours of copying. Some network drives report no
+    // free space at all when they don't know, so there the copy finds out.
     let missing = entries
         .iter()
         .filter(|(relative, _)| !copied.contains_key(*relative))
@@ -168,7 +169,7 @@ fn copy_library_into(
         })
         .sum::<u64>();
     ensure!(
-        missing <= available,
+        available == 0 || missing <= available,
         "The destination has too little free space: the library needs {:.1} GB more and {:.1} GB is free.",
         missing as f64 / 1e9,
         available as f64 / 1e9
@@ -809,7 +810,11 @@ mod tests {
 
         copy_library_into(&source, &dest, 1500, |_, _| {}).unwrap();
         // What an interrupted move already copied needs no more room.
-        copy_library_into(&source, &dest, 0, |_, _| {}).unwrap();
+        copy_library_into(&source, &dest, 1, |_, _| {}).unwrap();
+
+        let unknown = directory.path().join("unknown");
+        fs::create_dir(&unknown).unwrap();
+        copy_library_into(&source, &unknown, 0, |_, _| {}).unwrap();
     }
 
     #[test]
