@@ -1118,12 +1118,11 @@ async fn a_shelf_still_loads_while_its_owner_waits_for_a_rescan() {
     let server = TestServer::start(1).await;
     let owner = server.setup_owner().await;
     let scanning = server.state.rescan_lock.lock().await;
-    let mut rescan = Box::pin(
-        server
-            .router
-            .clone()
-            .oneshot(catalogue_request("POST", "/api/library/rescan", &owner)),
-    );
+    let mut rescan = Box::pin(server.router.clone().oneshot(catalogue_request(
+        "POST",
+        "/api/library/rescan",
+        &owner,
+    )));
     let early = tokio::time::timeout(Duration::from_millis(500), &mut rescan).await;
     assert!(early.is_err(), "the rescan did not wait for the scan");
     assert_eq!(
