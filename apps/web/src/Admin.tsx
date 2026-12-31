@@ -50,6 +50,7 @@ import {
   startFaststartConversion,
   setSyncAddonEnabled,
   updateUserBookAccess,
+  isServerNotReadyError,
   updateUserLibationApproval,
   updateUserLibationAccess,
   updateUserRole
@@ -72,7 +73,6 @@ import { CompactNavBar } from "./CompactNavBar";
 import { LibraryMoveSettings } from "./LibraryMoveSettings";
 import { LibroImports } from "./LibroImports";
 import { LibroCatalog } from "./LibroCatalog";
-import { ApiError } from "./apiError";
 import { Experiments } from "./Experiments";
 
 type AdminSection = "overview" | "users" | "requests" | "books" | "experiments" | "imports";
@@ -630,7 +630,7 @@ export function AdminPanel({
           }
         } catch (error) {
           // The expected restart window temporarily makes the API unavailable.
-          if (error instanceof ApiError && error.status === 503) deadline = Math.min(latest, Date.now() + 120_000);
+          if (isServerNotReadyError(error)) deadline = Math.min(latest, Date.now() + 120_000);
         }
       }
       setNotice("The server has not confirmed the target version. Check the last update result and update.log before retrying.");
