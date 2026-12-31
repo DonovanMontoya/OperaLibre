@@ -1951,3 +1951,94 @@ async fn recovery_retries_when_the_runtime_is_disabled_after_its_availability_ch
     assert_eq!(jobs[&id].status, "failed");
     assert!(jobs[&id].running_at.is_some());
 }
+
+#[tokio::test]
+async fn a_session_flush_writes_only_the_changed_end_of_the_reading_history() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let session = |id: String| ReadingSession {
+        id,
+        user_id: "listener".into(),
+        book_id: "book".into(),
+        work_id: None,
+        started_at_ms: 1_772_438_400_000,
+        ended_at_ms: 1_772_443_800_000,
+        listened_seconds: 5_400.0,
+        start_position_seconds: 0.0,
+        end_position_seconds: 5_400.0,
+        speed: Some(1.25),
+        client: Some("web".into()),
+        tz_offset_minutes: 0,
+        started_on: "2026-03-02".into(),
+    };
+    let history = &server.state.reading_history;
+    history
+        .mutate(|history| {
+            history.sessions = (0..2_000).map(|n| session(format!("past-{n}"))).collect();
+            history.completions = (0..200)
+                .map(|n| CompletionEvent {
+                    id: format!("finish-{n}"),
+                    user_id: "listener".into(),
+                    book_id: "book".into(),
+                    work_id: None,
+                    finished_at_ms: 1_772_443_800_000,
+                    source: CompletionSource::Reached,
+                    tz_offset_minutes: 0,
+                    finished_on: "2026-03-02".into(),
+                    snapshot: EditionSnapshot::default(),
+                })
+                .collect::<Vec<_>>()
+                .into();
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let database = &server.state.database;
+    let stored = || async {
+        database
+            .read(|connection| read_document(connection, READING_HISTORY_DOCUMENT))
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let pages = stored().await.len() / 4096;
+    assert!(pages > 100, "too small to tell a full rewrite apart");
+
+    // Three listeners take turns, so the changed session is not always the
+    // last one, and the numbers change how many digits they need.
+    let mut open: Vec<_> = (0..3).map(|n| session(format!("open-{n}"))).collect();
+    let mut full_rewrites = 0;
+    for flush in 0..60_u32 {
+        let row = &mut open[flush as usize % 3];
+        row.ended_at_ms += 300_000;
+        row.listened_seconds += f64::from(flush) / 7.0;
+        row.end_position_seconds += 375.5;
+        database
+            .call(|connection| {
+                connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            })
+            .await
+            .unwrap();
+        persist_sessions(&server.state, vec![row.clone()]).await;
+        let frames: usize = database
+            .call(|connection| {
+                connection.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| row.get(1))
+            })
+            .await
+            .unwrap();
+        if frames > pages / 2 {
+            full_rewrites += 1;
+        } else {
+            assert!(frames <= 6, "flush {flush} wrote {frames} pages");
+        }
+    }
+    // One when the padding fills up; two if the length wavers around it.
+    assert!(full_rewrites <= 2, "{full_rewrites} full rewrites");
+
+    let kept = serde_json::to_value(&*history.read().await).unwrap();
+    let on_disk: serde_json::Value = serde_json::from_str(&stored().await).unwrap();
+    assert_eq!(on_disk, kept);
+    let backup = server.get("/api/admin/backup", &owner).await.json();
+    assert_eq!(backup["data"]["documents"][READING_HISTORY_DOCUMENT], kept);
+}
