@@ -212,15 +212,16 @@ export function useChapterEndSleep({
   // so a paused player only changes it by a seek or another file.
   const waitingRef = useRef<{ trackId: string | null; seekGeneration: number; chapterId?: string } | null>(null);
   // The timer can also stop the player on the last clock update of a file,
-  // whose end is reported all the same.
-  const stoppedInRef = useRef<string | null>(null);
+  // whose end is reported all the same. A seek or a new timer ends that stop.
+  const stoppedRef = useRef<{ trackId: string | null; seekGeneration: number } | null>(null);
   useEffect(() => {
-    if (isPlaying) stoppedInRef.current = null;
+    if (isPlaying) stoppedRef.current = null;
   }, [isPlaying]);
   useEffect(() => {
     const previous = previousRef.current;
     const seekGeneration = bookId ? intentionalSeekGenerationRef.current.get(bookId) ?? 0 : 0;
     const waiting = waitingRef.current;
+    if (timerSet && !waiting) stoppedRef.current = null;
     if (!timerSet) waitingRef.current = null;
     else if (isPlaying || waiting?.trackId !== trackId || waiting.seekGeneration !== seekGeneration) {
       waitingRef.current = { trackId, seekGeneration, chapterId: chapterAtBookPosition(chapterSegments, bookPosition)?.id };
@@ -238,7 +239,7 @@ export function useChapterEndSleep({
       || previous.seekGeneration !== seekGeneration
     ) return;
     if (!playedPastChapterEnd(chapterSegments, previous.position, bookPosition)) return;
-    stoppedInRef.current = trackId;
+    stoppedRef.current = { trackId, seekGeneration };
     setSleepAtChapterEnd(false);
     listeningEvents.explainStop("sleepTimer");
     pausePlaybackRef.current(audioRef.current);
@@ -258,7 +259,9 @@ export function useChapterEndSleep({
 
   /** Whether playback stops here, at the end of a file, given where the next one starts. */
   function stopsAtFileEnd(nextFileStartSeconds: number) {
-    if (trackId !== null && stoppedInRef.current === trackId) return true;
+    const stopped = stoppedRef.current;
+    if (stopped?.trackId === trackId
+      && stopped.seekGeneration === (bookId ? intentionalSeekGenerationRef.current.get(bookId) ?? 0 : 0)) return true;
     const waiting = waitingRef.current;
     return waiting?.trackId === trackId
       && waiting.chapterId !== chapterAtBookPosition(chapterSegments, nextFileStartSeconds)?.id;

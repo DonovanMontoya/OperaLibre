@@ -146,3 +146,30 @@ test("a stop in one file does not hold back the end of another", () => {
   f.change({ file: "file 2", position: 359.9 });
   assert.equal(f.endUndrawn(360), false);
 });
+
+/** Stopped by the timer just before the end of the first file, whose end is still to be reported. */
+function stoppedAtFileEnd() {
+  const f = listening([0, 170], 540, 169.9);
+  f.report(170.1);
+  f.change({ playing: false });
+  assert.deepEqual([f.player.stops, f.player.timer], [1, false]);
+  return f;
+}
+
+test("a stop does not outlast a seek and a new timer", () => {
+  const f = stoppedAtFileEnd();
+  assert.equal(f.endUndrawn(180), true);
+  f.seek(175);
+  f.change({ timer: true });
+  // Play and the end of the file, both before the player is drawn playing.
+  assert.equal(f.endUndrawn(180), false);
+});
+
+test("a stop does not outlast a new timer, nor a seek by itself", () => {
+  const again = stoppedAtFileEnd();
+  again.change({ timer: true });
+  assert.equal(again.endUndrawn(180), false);
+  const moved = stoppedAtFileEnd();
+  moved.seek(175);
+  assert.equal(moved.endUndrawn(180), false);
+});

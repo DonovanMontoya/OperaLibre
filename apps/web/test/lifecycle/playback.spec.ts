@@ -221,6 +221,39 @@ test('an end-of-chapter timer set again waits for the chapter it was set in', as
   await expect.poll(() => second.evaluate((element: HTMLAudioElement) => element.currentTime)).toBeGreaterThan(1);
 });
 
+test('a chapter chosen after the end-of-chapter timer went off is not held back by it', async ({ page, server }) => {
+  await page.route(url => url.pathname === '/api/books', async route => {
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
+    const books = await response.json() as Book[];
+    for (const book of books) {
+      book.chapters[0].endSeconds = 170;
+      book.chapters[1] = { ...book.chapters[1], trackId: book.tracks[0].id, trackIndex: 0, startSeconds: 170, endSeconds: 360 };
+    }
+    return route.fulfill({ response, json: books });
+  });
+  const book = await setup(page, server);
+  await play(page);
+  const setTimer = async () => {
+    await page.getByRole('button', { name: 'Sleep timer', exact: true }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'End of chapter' }).click();
+  };
+  await setTimer();
+  const audio = page.locator('audio');
+  await audio.evaluate((element: HTMLAudioElement) => { element.currentTime = 168; });
+  await expect(page.getByRole('button', { name: 'Sleep timer', exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect.poll(() => audio.evaluate((element: HTMLAudioElement) => element.paused)).toBe(true);
+  const slider = page.getByRole('slider', { name: 'Playback position in 02 Track' });
+  await slider.fill('6');
+  await slider.press('Tab');
+  await setTimer();
+  await expect(page.getByRole('button', { name: 'End of chapter', exact: true })).toBeVisible();
+  // The end reaches a player that has not been drawn playing since the stop.
+  await audio.evaluate((element: HTMLAudioElement) => { element.dispatchEvent(new Event('ended')); });
+  const second = page.locator(`audio[src*="${book.tracks[1].id}"]`);
+  await expect.poll(() => second.evaluate((element: HTMLAudioElement) => element.currentTime)).toBeGreaterThan(1);
+});
+
 test('uploading a CUE sheet makes a chapter seekable inside a single recording', async ({ page, server }) => {
   await setup(page, server);
   await page.getByRole('button', { name: 'Upload audiobook', exact: true }).click();
