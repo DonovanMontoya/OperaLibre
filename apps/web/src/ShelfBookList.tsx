@@ -11,7 +11,9 @@ import { summarizeSharedProgress } from "./sharedProgress";
 import { bookSortGroupCaption, shelfLetterIndex, type SortMode } from "./shelfSort";
 import { bookProgressLabel, bookSubtitle, countLabel, durationFromTracks, formatDurationLabel } from "./formatting";
 import { CoverArt } from "./CoverArt";
+import { mediaUrl } from "./api";
 import type { OfflineReadiness } from "./offlineReadiness";
+import { nextRunKeys } from "./shelfRunKeys";
 import { SHELF_FIRST_ROWS_PER_LEAF, firstShelfRows, SHELF_STAGING_MIN_ROWS, shelfRowCount } from "./shelfStaging";
 
 /**
@@ -191,6 +193,190 @@ const ShelfLetterIndex = memo(function ShelfLetterIndex({ headings, reversed }: 
   );
 });
 
+/**
+ * One book on the shelf. Memoized on its own, so sorting, searching, picking a
+ * book or saving a place redraws the rows that changed and moves the others.
+ */
+const BookRow = memo(function BookRow({
+  book,
+  place,
+  selected,
+  playing,
+  downloaded,
+  missingOfflineFiles,
+  sentenceFollow,
+  viewMode,
+  sortMode,
+  shelfTags,
+  isOffline,
+  demoMode,
+  localMode,
+  native,
+  readalongEnabled,
+  onSelectBook
+}: {
+  book: ShelfBook;
+  /** Its number on the shelf, or null when the row shows a cover instead. */
+  place: number | null;
+  selected: boolean;
+  playing: boolean;
+  downloaded: boolean;
+  missingOfflineFiles: boolean;
+  sentenceFollow: boolean;
+  viewMode: ShelfViewMode;
+  sortMode: SortMode;
+  shelfTags: ShelfFilters["tags"];
+  isOffline: boolean;
+  demoMode: boolean;
+  localMode: boolean;
+  native: boolean;
+  readalongEnabled: boolean;
+  /** Where covers load from, sign-in included. Covers read it themselves; it
+   * is here so a new one redraws the row. */
+  mediaAddress: string;
+  onSelectBook: (bookId: string) => void;
+}) {
+  const isCompactView = viewMode === "compact";
+  // A tile keeps one line for its facts, so what a row spells out is a glyph
+  // there; the wording stays on the tooltip.
+  const isGridView = viewMode === "grid";
+  const glyphTags = isCompactView || isGridView;
+  const ios = native && document.documentElement.classList.contains("platform-ios");
+  const progressPercent = book.progress?.percentComplete ?? 0;
+  const availableOnDevice =
+    demoMode
+    || localMode
+    || book.source === "device"
+    || !!book.deviceBookId
+    || downloaded;
+  const availableOnServer = !demoMode && !localMode && book.source !== "device";
+  const hasMissingOfflineFiles = downloaded && book.source !== "device" && !book.deviceBookId && !demoMode && !localMode
+    && missingOfflineFiles;
+  const availabilityLabel = availableOnDevice
+    ? availableOnServer
+      ? "Available on the server and this device"
+      : "Available on this device"
+    : "Available from the server";
+  const availabilityTitle = hasMissingOfflineFiles
+    ? `${availabilityLabel}. Some offline files are missing. Open book details to retry.`
+    : availabilityLabel;
+  const unavailableOffline = isOffline && !availableOnDevice;
+  const shared = isCompactView ? null : summarizeSharedProgress(book.sharedProgress);
+  // Compact abbreviates the chip and drops it entirely for a book
+  // nobody has opened; the full wording stays on the tooltip so
+  // shortening it costs a screen reader nothing.
+  const progressLabel = isCompactView ? compactProgressLabel(book) : bookProgressLabel(book);
+  const compactProgressTitle = isCompactView ? bookProgressLabel(book) : undefined;
+  const followAlong = bookReadingAvailability(book, sentenceFollow) === "followAlong";
+  const readingLabel = followAlong ? "Follow along" : "Ebook";
+  const readingTitle = followAlong ? "Synced ebook: text follows the audio" : "Ebook included: read beside the audio";
+  const sortTag = tagForShelfSort(book, shelfTags);
+  const availability = (
+    <span
+      className={`book-availability ${availableOnDevice ? "has-device-copy" : "server-only"} ${
+        availableOnServer && availableOnDevice ? "server-and-device" : ""
+      }`}
+      role="img"
+      aria-label={availabilityTitle}
+      title={availabilityTitle}
+    >
+      {availableOnServer ? <Cloud className="server-availability-icon" size={13} strokeWidth={1.8} /> : null}
+      {availableOnDevice ? <Smartphone className="device-availability-icon" size={13} strokeWidth={1.8} /> : null}
+      {hasMissingOfflineFiles ? <TriangleAlert className="offline-warning-icon" size={13} strokeWidth={1.8} aria-hidden="true" /> : null}
+    </span>
+  );
+  return (
+      <button
+        data-book-id={book.id}
+        className={`book-row ${selected ? "active" : ""} ${playing ? "playing" : ""} ${book.progress?.status === "inProgress" ? "in-progress" : ""} ${unavailableOffline ? "offline-unavailable" : ""} ${hasMissingOfflineFiles ? "has-offline-warning" : ""}`}
+        onClick={() => onSelectBook(book.id)}
+      >
+        {place === null ? (
+          <CoverArt book={book} size="small" />
+        ) : (
+          <span className="index">{String(place).padStart(2, "0")}</span>
+        )}
+        {ios && isGridView ? null : availability}
+        {/* Compact drops the badge row — runtime, shared readers,
+            series position — and keeps title, byline and progress.
+            Those tags are what a browsing row is for; a row you are
+            scanning past a hundred of is not. Read along survives as
+            a bare glyph: unlike the rest it has no other home on the
+            shelf, so dropping it would make "does this one have the
+            text?" unanswerable without opening every book. */}
+        <span className="book-text">
+          <strong>{book.title}</strong>
+          {/* The app's list rows have room to give the narrator a line of
+              their own instead of truncating a joined byline. */}
+          {native && viewMode === "list" && book.author && book.narrator ? (
+            <>
+              <span>{book.author}</span>
+              <span className="book-row-narrator">Narrated by {book.narrator}</span>
+            </>
+          ) : (
+            <span>{(ios && isGridView ? book.author || book.narrator : ios ? [book.author, book.narrator].filter(Boolean).join(" • ") : bookSubtitle(book)) || countLabel(book.trackCount, "track")}</span>
+          )}
+          {!isCompactView && sortMode === "series" && book.metadata.seriesPosition ? (
+            <span className="book-sort-context">Book {book.metadata.seriesPosition}{isGridView ? null : " in series"}</span>
+          ) : null}
+          {!isCompactView && sortMode === "tag" && sortTag?.position ? (
+            <span className="book-sort-context">
+              Book {sortTag.position}{isGridView ? null : ` in ${sortTag.name}`}
+            </span>
+          ) : null}
+          {!isCompactView && formatDurationLabel(book.durationSeconds ?? durationFromTracks(book)) ? (
+            <span className="book-runtime-tag">
+              <Timer size={11} strokeWidth={1.5} />
+              {formatDurationLabel(book.durationSeconds ?? durationFromTracks(book))}
+            </span>
+          ) : null}
+          {readalongEnabled && book.readingFile ? (
+            <span
+              className={`book-readalong-tag ${glyphTags ? "is-glyph" : ""}`}
+              title={readingTitle}
+              aria-label={glyphTags ? readingTitle : undefined}
+            >
+              {followAlong ? <BookHeadphones size={11} strokeWidth={1.6} /> : <BookOpen size={11} strokeWidth={1.6} />}
+              {glyphTags ? null : readingLabel}
+            </span>
+          ) : readalongEnabled && hasExtras(book) ? (
+            <span
+              className={`book-readalong-tag extras ${glyphTags ? "is-glyph" : ""}`}
+              title="Pictures or a supplement are included"
+              aria-label={glyphTags ? "Pictures or a supplement are included" : undefined}
+            >
+              <Images size={11} strokeWidth={1.6} />
+              {glyphTags ? null : "Extras"}
+            </span>
+          ) : null}
+          {ios && isGridView ? availability : null}
+          {progressLabel ? (
+            <span
+              className={`book-progress ${book.progress?.status ?? "notStarted"}`}
+              title={compactProgressTitle}
+              aria-label={compactProgressTitle}
+            >
+              <em>{progressLabel}</em>
+              {book.progress?.status === "inProgress" && book.progress.percentComplete !== null ? (
+                <i style={{ width: `${Math.min(100, Math.max(0, progressPercent))}%` }} />
+              ) : null}
+            </span>
+          ) : null}
+          {shared ? (
+            <span
+              className={`book-shared-readers ${shared.finished > 0 ? "has-finishers" : ""}`}
+              title={shared.detail}
+              aria-label={shared.detail}
+            >
+              <Users size={11} strokeWidth={1.6} aria-hidden="true" />
+              {isGridView ? shared.finished + shared.reading : shared.label}
+            </span>
+          ) : null}
+        </span>
+      </button>
+  );
+});
+
 // Whether the shelf has drawn any books in this run of the app. Only that
 // first drawing is staged: afterwards the listener may be anywhere on the
 // shelf, and a list that shrank for a frame would move them.
@@ -245,11 +431,7 @@ export const ShelfBookList = memo(function ShelfBookList({
   onSelectBook: (bookId: string) => void;
   onToggleGroup: (label: string) => void;
 }) {
-  const isCompactView = viewMode === "compact";
-  // A tile keeps one line for its facts, so what a row spells out is a glyph
-  // there; the wording stays on the tooltip.
   const isGridView = viewMode === "grid";
-  const glyphTags = isCompactView || isGridView;
   const ios = native && document.documentElement.classList.contains("platform-ios");
   const letterHeadings = useMemo(() => lettered
     ? [...new Set(columns.flat().map(run => run.label ?? "#"))]
@@ -309,8 +491,16 @@ export const ShelfBookList = memo(function ShelfBookList({
   // under "Standalone" or "Untagged", and every genre or status, are not.
   const isSequence = (book: ShelfBook) => sortMode === "series" ? !!book.metadata.series?.trim()
     : sortMode === "tag" && !!tagForShelfSort(book, shelfTags);
+  // Worked out from the sections that were last on the page, not from a render
+  // React may have thrown away.
+  const drawnRunKeys = useRef<ReadonlyMap<ShelfRun, string>>(new Map());
+  const runKeys = useMemo(() => nextRunKeys(drawnRunKeys.current, shownColumns.flat()), [shownColumns]);
+  useLayoutEffect(() => {
+    drawnRunKeys.current = runKeys;
+  }, [runKeys]);
+  const mediaAddress = mediaUrl("");
   const renderRun = (run: ShelfRun) => (
-        <section className={`book-sort-run ${run.collapsed ? "is-collapsed" : ""} ${isSequence(run.items[0].book) ? "is-sequence" : ""}`} key={`${run.label ?? "book"}-${run.items[0].book.id}`} data-letter={lettered ? run.label ?? undefined : undefined}>
+        <section className={`book-sort-run ${run.collapsed ? "is-collapsed" : ""} ${isSequence(run.items[0].book) ? "is-sequence" : ""}`} key={runKeys.get(run)} data-letter={lettered ? run.label ?? undefined : undefined}>
           {lettered ? (
             <div className="book-letter" role="heading" aria-level={2} aria-label={`${letterName(run.label!)}, ${runSize(run)} ${runSize(run) === 1 ? "book" : "books"}`}>
               <strong>{run.label}</strong>
@@ -331,142 +521,28 @@ export const ShelfBookList = memo(function ShelfBookList({
               </button>
             </div>
           ) : null}
-          {run.collapsed ? null : <div className="book-run-books">{run.items.map(({ book, index }) => {
-        const progressPercent = book.progress?.percentComplete ?? 0;
-        const availableOnDevice =
-          demoMode
-          || localMode
-          || book.source === "device"
-          || !!book.deviceBookId
-          || downloadedBookIds.has(book.id);
-        const availableOnServer = !demoMode && !localMode && book.source !== "device";
-        const hasMissingOfflineFiles = downloadedBookIds.has(book.id) && book.source !== "device" && !book.deviceBookId && !demoMode && !localMode
-          && !!offlineReadiness[book.id]?.missingFiles.length;
-        const availabilityLabel = availableOnDevice
-          ? availableOnServer
-            ? "Available on the server and this device"
-            : "Available on this device"
-          : "Available from the server";
-        const availabilityTitle = hasMissingOfflineFiles
-          ? `${availabilityLabel}. Some offline files are missing. Open book details to retry.`
-          : availabilityLabel;
-        const unavailableOffline = isOffline && !availableOnDevice;
-        const shared = isCompactView ? null : summarizeSharedProgress(book.sharedProgress);
-        // Compact abbreviates the chip and drops it entirely for a book
-        // nobody has opened; the full wording stays on the tooltip so
-        // shortening it costs a screen reader nothing.
-        const progressLabel = isCompactView ? compactProgressLabel(book) : bookProgressLabel(book);
-        const compactProgressTitle = isCompactView ? bookProgressLabel(book) : undefined;
-        const followAlong = bookReadingAvailability(book, sentenceFollowAvailableForBook?.(book) ?? (book.source !== "device" && sentenceFollowAvailable)) === "followAlong";
-        const readingLabel = followAlong ? "Follow along" : "Ebook";
-        const readingTitle = followAlong ? "Synced ebook: text follows the audio" : "Ebook included: read beside the audio";
-        const sortTag = tagForShelfSort(book, shelfTags);
-        const availability = (
-          <span
-            className={`book-availability ${availableOnDevice ? "has-device-copy" : "server-only"} ${
-              availableOnServer && availableOnDevice ? "server-and-device" : ""
-            }`}
-            role="img"
-            aria-label={availabilityTitle}
-            title={availabilityTitle}
-          >
-            {availableOnServer ? <Cloud className="server-availability-icon" size={13} strokeWidth={1.8} /> : null}
-            {availableOnDevice ? <Smartphone className="device-availability-icon" size={13} strokeWidth={1.8} /> : null}
-            {hasMissingOfflineFiles ? <TriangleAlert className="offline-warning-icon" size={13} strokeWidth={1.8} aria-hidden="true" /> : null}
-          </span>
-        );
-        return (
-            <button
+          {run.collapsed ? null : <div className="book-run-books">{run.items.map(({ book, index }) => (
+            <BookRow
               key={book.id}
-              data-book-id={book.id}
-              className={`book-row ${book.id === selectedBookId ? "active" : ""} ${book.id === playbackBookId ? "playing" : ""} ${book.progress?.status === "inProgress" ? "in-progress" : ""} ${unavailableOffline ? "offline-unavailable" : ""} ${hasMissingOfflineFiles ? "has-offline-warning" : ""}`}
-              onClick={() => onSelectBook(book.id)}
-            >
-              {native || viewMode === "grid" || book.coverArtUrl ? (
-                <CoverArt book={book} size="small" />
-              ) : (
-                <span className="index">{String(index + 1).padStart(2, "0")}</span>
-              )}
-              {ios && isGridView ? null : availability}
-              {/* Compact drops the badge row — runtime, shared readers,
-                  series position — and keeps title, byline and progress.
-                  Those tags are what a browsing row is for; a row you are
-                  scanning past a hundred of is not. Read along survives as
-                  a bare glyph: unlike the rest it has no other home on the
-                  shelf, so dropping it would make "does this one have the
-                  text?" unanswerable without opening every book. */}
-              <span className="book-text">
-                <strong>{book.title}</strong>
-                {/* The app's list rows have room to give the narrator a line of
-                    their own instead of truncating a joined byline. */}
-                {native && viewMode === "list" && book.author && book.narrator ? (
-                  <>
-                    <span>{book.author}</span>
-                    <span className="book-row-narrator">Narrated by {book.narrator}</span>
-                  </>
-                ) : (
-                  <span>{(ios && isGridView ? book.author || book.narrator : ios ? [book.author, book.narrator].filter(Boolean).join(" • ") : bookSubtitle(book)) || countLabel(book.trackCount, "track")}</span>
-                )}
-                {!isCompactView && sortMode === "series" && book.metadata.seriesPosition ? (
-                  <span className="book-sort-context">Book {book.metadata.seriesPosition}{isGridView ? null : " in series"}</span>
-                ) : null}
-                {!isCompactView && sortMode === "tag" && sortTag?.position ? (
-                  <span className="book-sort-context">
-                    Book {sortTag.position}{isGridView ? null : ` in ${sortTag.name}`}
-                  </span>
-                ) : null}
-                {!isCompactView && formatDurationLabel(book.durationSeconds ?? durationFromTracks(book)) ? (
-                  <span className="book-runtime-tag">
-                    <Timer size={11} strokeWidth={1.5} />
-                    {formatDurationLabel(book.durationSeconds ?? durationFromTracks(book))}
-                  </span>
-                ) : null}
-                {readalongEnabled && book.readingFile ? (
-                  <span
-                    className={`book-readalong-tag ${glyphTags ? "is-glyph" : ""}`}
-                    title={readingTitle}
-                    aria-label={glyphTags ? readingTitle : undefined}
-                  >
-                    {followAlong ? <BookHeadphones size={11} strokeWidth={1.6} /> : <BookOpen size={11} strokeWidth={1.6} />}
-                    {glyphTags ? null : readingLabel}
-                  </span>
-                ) : readalongEnabled && hasExtras(book) ? (
-                  <span
-                    className={`book-readalong-tag extras ${glyphTags ? "is-glyph" : ""}`}
-                    title="Pictures or a supplement are included"
-                    aria-label={glyphTags ? "Pictures or a supplement are included" : undefined}
-                  >
-                    <Images size={11} strokeWidth={1.6} />
-                    {glyphTags ? null : "Extras"}
-                  </span>
-                ) : null}
-                {ios && isGridView ? availability : null}
-                {progressLabel ? (
-                  <span
-                    className={`book-progress ${book.progress?.status ?? "notStarted"}`}
-                    title={compactProgressTitle}
-                    aria-label={compactProgressTitle}
-                  >
-                    <em>{progressLabel}</em>
-                    {book.progress?.status === "inProgress" && book.progress.percentComplete !== null ? (
-                      <i style={{ width: `${Math.min(100, Math.max(0, progressPercent))}%` }} />
-                    ) : null}
-                  </span>
-                ) : null}
-                {shared ? (
-                  <span
-                    className={`book-shared-readers ${shared.finished > 0 ? "has-finishers" : ""}`}
-                    title={shared.detail}
-                    aria-label={shared.detail}
-                  >
-                    <Users size={11} strokeWidth={1.6} aria-hidden="true" />
-                    {isGridView ? shared.finished + shared.reading : shared.label}
-                  </span>
-                ) : null}
-              </span>
-            </button>
-        );
-          })}</div>}
+              book={book}
+              place={native || isGridView || book.coverArtUrl ? null : index + 1}
+              selected={book.id === selectedBookId}
+              playing={book.id === playbackBookId}
+              downloaded={downloadedBookIds.has(book.id)}
+              missingOfflineFiles={!!offlineReadiness[book.id]?.missingFiles.length}
+              sentenceFollow={sentenceFollowAvailableForBook?.(book) ?? (book.source !== "device" && sentenceFollowAvailable)}
+              viewMode={viewMode}
+              sortMode={sortMode}
+              shelfTags={shelfTags}
+              isOffline={isOffline}
+              demoMode={demoMode}
+              localMode={localMode}
+              native={native}
+              readalongEnabled={readalongEnabled}
+              mediaAddress={mediaAddress}
+              onSelectBook={onSelectBook}
+            />
+          ))}</div>}
         </section>
   );
   const pageSize = SHELF_FIRST_ROWS_PER_LEAF;
