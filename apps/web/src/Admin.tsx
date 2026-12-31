@@ -72,6 +72,7 @@ import { CompactNavBar } from "./CompactNavBar";
 import { LibraryMoveSettings } from "./LibraryMoveSettings";
 import { LibroImports } from "./LibroImports";
 import { LibroCatalog } from "./LibroCatalog";
+import { ApiError } from "./apiError";
 import { Experiments } from "./Experiments";
 
 type AdminSection = "overview" | "users" | "requests" | "books" | "experiments" | "imports";
@@ -612,7 +613,9 @@ export function AdminPanel({
     try {
       await installServerUpdate(updateStatus.channel, targetVersion);
       setNotice("The server is restarting. This page will reconnect when the update is ready…");
-      const deadline = Date.now() + 120_000;
+      // A new server answers 503 until its first scan is done, for which the updater gives it ten minutes.
+      const latest = Date.now() + 12 * 60_000;
+      let deadline = Date.now() + 120_000;
       while (Date.now() < deadline) {
         await new Promise((resolve) => window.setTimeout(resolve, 2_000));
         try {
@@ -625,8 +628,9 @@ export function AdminPanel({
             window.location.reload();
             return;
           }
-        } catch {
+        } catch (error) {
           // The expected restart window temporarily makes the API unavailable.
+          if (error instanceof ApiError && error.status === 503) deadline = Math.min(latest, Date.now() + 120_000);
         }
       }
       setNotice("The server has not confirmed the target version. Check the last update result and update.log before retrying.");
