@@ -29,11 +29,14 @@ export function nextRunKeys<R extends Run>(before: ReadonlyMap<R, string>, runs:
     else if (homes.get(first)?.items[0].book.id === first) keep(run, homes.get(first));
   }
   const used = new Set(before.values());
+  // Each heading's next number to try, so that many sections under one heading
+  // do not each go through the numbers the others have.
+  const untried = new Map<string | null, number>();
   for (const run of runs) {
     if (keys.has(run) || run.items.some(({ book }) => keep(run, homes.get(book.id)))) continue;
-    let nth = 0;
+    let nth = untried.get(run.label) ?? 0;
     while (used.has(`${nth}-${run.label}`)) nth += 1;
-    used.add(`${nth}-${run.label}`);
+    untried.set(run.label, nth + 1);
     keys.set(run, `${nth}-${run.label}`);
   }
   return keys;

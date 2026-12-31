@@ -61,3 +61,47 @@ test("a heading that comes up twice keeps the section its books are in", () => {
   assert.equal(keyOf(reversed, 0), kept, "reversed");
   assert.equal(keyOf(reversed, 2), before.get(first), "reversed");
 });
+
+/** How often a set was asked while keys were given out, whatever it took in time. */
+function lookups(work: () => void) {
+  const { has } = Set.prototype;
+  let count = 0;
+  Set.prototype.has = function (value) {
+    count += 1;
+    return has.call(this, value);
+  };
+  try {
+    work();
+  } finally {
+    Set.prototype.has = has;
+  }
+  return count;
+}
+
+test("four times the repeated headings take about four times the work", () => {
+  const alternating = (sections: number, name: string) =>
+    Array.from({ length: sections }, (_, index) => run(index % 2 ? "#" : "A", `${name}-${index}`));
+  const work = (sections: number) => {
+    let keys = new Map<Run, string>();
+    const opened = lookups(() => { keys = nextRunKeys(keys, alternating(sections, "old")); });
+    // None of the books stay, so every section needs a number still free.
+    const replaced = lookups(() => { keys = nextRunKeys(keys, alternating(sections, "new")); });
+    assert.equal(new Set(keys.values()).size, sections);
+    return { opened, replaced };
+  };
+  const few = work(200);
+  const many = work(800);
+  assert.ok(few.opened > 0 && few.replaced > 0);
+  assert.ok(many.opened < few.opened * 8, `${few.opened} lookups became ${many.opened}`);
+  assert.ok(many.replaced < few.replaced * 8, `${few.replaced} lookups became ${many.replaced}`);
+});
+
+test("numbers are used again, so they do not grow with every refresh", () => {
+  let keys = new Map<Run, string>();
+  const seen = new Set<string>();
+  for (let refresh = 0; refresh < 50; refresh += 1) {
+    keys = nextRunKeys(keys, [run("A", `${refresh}-1`), run("#", `${refresh}-2`), run("A", `${refresh}-3`)]);
+    for (const key of keys.values()) seen.add(key);
+  }
+  assert.ok(seen.size <= 6, [...seen].join(" "));
+});
