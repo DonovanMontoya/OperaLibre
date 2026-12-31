@@ -9,13 +9,26 @@ use std::io::{Seek, SeekFrom as StdSeekFrom};
 pub(crate) const TAG_BYTES: u64 = 32 * 1024 * 1024;
 const CONTAINER_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_ITEMS: usize = 10_000;
+/// Shorter tables are read with the rest of the `moov`.
+const SKIP_BYTES: usize = 256 * 1024;
+const MOVIE_READ_BYTES: usize = 16 * 1024;
 pub(crate) const READ_BYTES: u64 = 64 * 1024 * 1024;
 pub(crate) static METADATA_PARSE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Clone)]
 struct Snapshot {
+    /// Where `buffer[range]` sits in the file.
     start: u64,
-    bytes: Arc<Vec<u8>>,
+    buffer: Arc<Vec<u8>>,
+    range: std::ops::Range<usize>,
+}
+impl Snapshot {
+    fn bytes(&self) -> &[u8] {
+        &self.buffer[self.range.clone()]
+    }
+    fn contains(&self, pos: u64) -> bool {
+        pos >= self.start && pos < self.start + self.range.len() as u64
+    }
 }
 pub(crate) struct MetadataInput {
     file: std::fs::File,
@@ -23,6 +36,11 @@ pub(crate) struct MetadataInput {
     pos: u64,
     remaining: u64,
     snapshots: Vec<Snapshot>,
+    /// Sample size tables no check looked into. They are frozen if a parser
+    /// ever reads them.
+    skipped: Vec<std::ops::Range<u64>>,
+    skip_bytes: usize,
+    frozen: usize,
     stored: u64,
     chapter_track: Vec<ParsedChapter>,
     chapter_list: Vec<m4b_chapters::Chapter>,
@@ -54,6 +72,9 @@ fn synchsafe(b: &[u8]) -> io::Result<u32> {
 }
 impl MetadataInput {
     pub(crate) fn new(file: std::fs::File) -> io::Result<Self> {
+        Self::with_skip(file, SKIP_BYTES)
+    }
+    fn with_skip(file: std::fs::File, skip_bytes: usize) -> io::Result<Self> {
         let len = file.metadata()?.len();
         let mut input = Self {
             file,
@@ -61,6 +82,9 @@ impl MetadataInput {
             pos: 0,
             remaining: READ_BYTES,
             snapshots: Vec::new(),
+            skipped: Vec::new(),
+            skip_bytes,
+            frozen: 0,
             stored: 0,
             chapter_track: Vec::new(),
             chapter_list: Vec::new(),
@@ -134,9 +158,10 @@ impl MetadataInput {
                     if size > CONTAINER_BYTES {
                         return Err(invalid());
                     }
-                    let block = input.freeze(at, size)?;
                     if kind == b"moov" {
-                        movies.push((block, header));
+                        movies.push((input.freeze_movie(at, size, header)?, header));
+                    } else {
+                        input.freeze(at, size)?;
                     }
                 }
                 at += size;
@@ -284,39 +309,108 @@ impl MetadataInput {
     /// The returned bytes are the snapshot itself. A long book's `moov` is
     /// several megabytes, so a second copy costs more than checking it.
     fn freeze(&mut self, start: u64, len: u64) -> io::Result<Arc<Vec<u8>>> {
-        if self.snapshots.len() >= 4096 {
-            return Err(invalid());
+        self.reserve(start, len)?;
+        let mut bytes = vec![0; len as usize];
+        self.read_at(start, &mut bytes)?;
+        let bytes = Arc::new(bytes);
+        self.pin(start, &bytes, 0..bytes.len())?;
+        Ok(bytes)
+    }
+    /// Freezes a `moov`, but leaves long sample size tables on disk. They are
+    /// most of a long book's `moov`, and stay zero in the returned bytes. Only
+    /// a chapter track's sizes are ever used, and `read_track_chapters`
+    /// refuses a track with this many samples before it looks at them.
+    fn freeze_movie(&mut self, start: u64, len: u64, header: usize) -> io::Result<Arc<Vec<u8>>> {
+        if len < self.skip_bytes as u64 {
+            return self.freeze(start, len);
         }
-        if start > self.len
+        self.reserve(start, len)?;
+        let mut movie = MovieReader {
+            input: self,
+            start,
+            bytes: vec![0; len as usize],
+            filled: 0,
+            atoms: 0,
+            skipped: Vec::new(),
+        };
+        movie.walk(header, len as usize, 0)?;
+        movie.fill(len as usize)?;
+        let MovieReader { bytes, skipped, .. } = movie;
+        let bytes = Arc::new(bytes);
+        let mut from = 0;
+        for table in skipped {
+            self.pin(start, &bytes, from..table.start)?;
+            from = table.end;
+            self.skipped
+                .push(start + table.start as u64..start + table.end as u64);
+        }
+        self.pin(start, &bytes, from..bytes.len())?;
+        Ok(bytes)
+    }
+    /// Checks a range against every limit before anything is allocated.
+    fn reserve(&mut self, start: u64, len: u64) -> io::Result<()> {
+        if self.frozen >= 4096
+            || start > self.len
             || len > self.len - start
             || len > CONTAINER_BYTES
             || self.stored + len > CONTAINER_BYTES + 2 * TAG_BYTES
         {
             return Err(invalid());
         }
-        let mut bytes = vec![0; len as usize];
+        self.frozen += 1;
+        self.stored += len;
+        Ok(())
+    }
+    fn read_at(&mut self, start: u64, bytes: &mut [u8]) -> io::Result<()> {
         let read = self
             .file
             .seek(StdSeekFrom::Start(start))
-            .and_then(|_| self.file.read_exact(&mut bytes));
-        self.note_failure(read)?;
+            .and_then(|_| self.file.read_exact(bytes));
+        self.note_failure(read)
+    }
+    /// Keeps `buffer[range]`, where the buffer was read from `start`.
+    fn pin(
+        &mut self,
+        start: u64,
+        buffer: &Arc<Vec<u8>>,
+        range: std::ops::Range<usize>,
+    ) -> io::Result<()> {
+        let new = Snapshot {
+            start: start + range.start as u64,
+            buffer: buffer.clone(),
+            range,
+        };
+        let (start, bytes) = (new.start, new.bytes());
         for old in &self.snapshots {
             let a = start.max(old.start);
-            let b = (start + len).min(old.start + old.bytes.len() as u64);
+            let b = (start + bytes.len() as u64).min(old.start + old.range.len() as u64);
             if a < b
                 && bytes[(a - start) as usize..(b - start) as usize]
-                    != old.bytes[(a - old.start) as usize..(b - old.start) as usize]
+                    != old.bytes()[(a - old.start) as usize..(b - old.start) as usize]
             {
                 return Err(invalid());
             }
         }
-        self.stored += len;
+        self.snapshots.push(new);
+        Ok(())
+    }
+    /// A parser that reads into a skipped table gets one fixed copy of it, as
+    /// if it had been frozen with the rest. `reserve` already counted it.
+    fn pin_skipped(&mut self, pos: u64) -> io::Result<()> {
+        if self.snapshots.iter().any(|part| part.contains(pos)) {
+            return Ok(());
+        }
+        let Some(index) = self.skipped.iter().position(|table| table.contains(&pos)) else {
+            return Ok(());
+        };
+        let table = self.skipped[index].clone();
+        let mut bytes = vec![0; (table.end - table.start) as usize];
+        self.read_at(table.start, &mut bytes)?;
         let bytes = Arc::new(bytes);
-        self.snapshots.push(Snapshot {
-            start,
-            bytes: bytes.clone(),
-        });
-        Ok(bytes)
+        let pinned = self.pin(table.start, &bytes, 0..bytes.len());
+        self.note_failure(pinned)?;
+        self.skipped.swap_remove(index);
+        Ok(())
     }
     pub(crate) fn take_chapter_track(&mut self) -> Vec<ParsedChapter> {
         std::mem::take(&mut self.chapter_track)
@@ -334,6 +428,9 @@ impl MetadataInput {
             pos: 0,
             remaining: limit,
             snapshots: self.snapshots.clone(),
+            skipped: self.skipped.clone(),
+            skip_bytes: self.skip_bytes,
+            frozen: self.frozen,
             stored: self.stored,
             chapter_track: Vec::new(),
             chapter_list: Vec::new(),
@@ -351,6 +448,60 @@ impl MetadataInput {
         })
     }
 }
+/// Reads a `moov` front to back, jumping over the tables it can do without.
+/// `validate_atoms` still checks every byte that was read.
+struct MovieReader<'a> {
+    input: &'a mut MetadataInput,
+    start: u64,
+    bytes: Vec<u8>,
+    filled: usize,
+    atoms: usize,
+    skipped: Vec<std::ops::Range<usize>>,
+}
+impl MovieReader<'_> {
+    fn fill(&mut self, end: usize) -> io::Result<()> {
+        if end > self.filled {
+            let end = end
+                .max(self.filled + MOVIE_READ_BYTES)
+                .min(self.bytes.len());
+            self.input.read_at(
+                self.start + self.filled as u64,
+                &mut self.bytes[self.filled..end],
+            )?;
+            self.filled = end;
+        }
+        Ok(())
+    }
+    /// Stops at anything malformed. The rest is then read whole, and
+    /// `validate_atoms` rejects it.
+    fn walk(&mut self, mut at: usize, end: usize, depth: usize) -> io::Result<()> {
+        while at < end && depth <= 32 && self.atoms < MAX_ITEMS {
+            self.atoms += 1;
+            self.fill(end.min(at + 16))?;
+            let Ok((size, header)) = atom_size(&self.bytes[at..end], (end - at) as u64) else {
+                break;
+            };
+            let next = at + size as usize;
+            let data = at + header;
+            match &self.bytes[at + 4..at + 8] {
+                b"trak" | b"mdia" | b"minf" | b"stbl" => self.walk(data, next, depth + 1)?,
+                b"stsz" if next - data >= self.input.skip_bytes.max(12) => {
+                    self.fill(data + 12)?;
+                    let from = self.filled.max(data + 12);
+                    if be32(&self.bytes[data + 8..])? as usize > MAX_ITEMS
+                        && next.saturating_sub(from) >= self.input.skip_bytes
+                    {
+                        self.skipped.push(from..next);
+                        self.filled = next;
+                    }
+                }
+                _ => {}
+            }
+            at = next;
+        }
+        Ok(())
+    }
+}
 impl Read for MetadataInput {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         if out.is_empty() || self.pos >= self.len {
@@ -359,18 +510,16 @@ impl Read for MetadataInput {
         if self.remaining == 0 {
             return Err(invalid());
         }
+        self.pin_skipped(self.pos)?;
         let mut size = out
             .len()
             .min(self.remaining as usize)
             .min((self.len - self.pos) as usize);
-        if let Some(part) = self
-            .snapshots
-            .iter()
-            .find(|part| self.pos >= part.start && self.pos < part.start + part.bytes.len() as u64)
-        {
+        if let Some(part) = self.snapshots.iter().find(|part| part.contains(self.pos)) {
+            let bytes = part.bytes();
             let offset = (self.pos - part.start) as usize;
-            size = size.min(part.bytes.len() - offset);
-            out[..size].copy_from_slice(&part.bytes[offset..offset + size]);
+            size = size.min(bytes.len() - offset);
+            out[..size].copy_from_slice(&bytes[offset..offset + size]);
         } else {
             if let Some(next) = self
                 .snapshots
@@ -1111,7 +1260,7 @@ mod chapter_tests {
         file.write_all(&atom(b"ftyp", b"M4B ")).unwrap();
         let mut input = MetadataInput::new(file).unwrap();
         let bytes = input.freeze(0, 8).unwrap();
-        assert!(Arc::ptr_eq(&bytes, &input.snapshots.last().unwrap().bytes));
+        assert!(Arc::ptr_eq(&bytes, &input.snapshots.last().unwrap().buffer));
 
         let headers = moov(0, 5, 2);
         let mut tracks = Vec::new();
@@ -1165,6 +1314,292 @@ mod chapter_tests {
             .map(|chapter| chapter.title)
             .collect();
         assert_eq!(titles, ["One", "Two"]);
+    }
+    /// A book whose audio track lists `sizes`, with a chapter track unless the
+    /// audio track is its own. The `moov` goes first or last.
+    fn long_book(sizes: &[u8], own_chapters: bool, movie_first: bool) -> Vec<u8> {
+        let ftyp = atom(b"ftyp", b"M4B ");
+        let build = |offset| {
+            let small = moov(offset, 5, 2);
+            let audio = be32(&small[8..]).unwrap() as usize;
+            let chapter = &small[8 + audio..];
+            let mut table = numbers(&[0, 0, sizes.len() as u32 / 4]);
+            table.extend(sizes);
+            let audio = atom(
+                b"trak",
+                &[
+                    atom(b"tkhd", &numbers(&[0, 0, 0, 1])),
+                    atom(
+                        b"tref",
+                        &atom(b"chap", &numbers(&[if own_chapters { 1 } else { 2 }])),
+                    ),
+                    atom(
+                        b"mdia",
+                        &[
+                            atom(b"mdhd", &numbers(&[0, 0, 0, 1000])),
+                            atom(b"minf", &atom(b"stbl", &atom(b"stsz", &table))),
+                        ]
+                        .concat(),
+                    ),
+                ]
+                .concat(),
+            );
+            // The long table is the last thing in the file when the moov is.
+            if movie_first {
+                atom(b"moov", &[&audio, chapter].concat())
+            } else {
+                atom(b"moov", &[chapter, &audio].concat())
+            }
+        };
+        let payload = atom(b"mdat", b"\0\x03One\0\x03Two");
+        if movie_first {
+            let offset = ftyp.len() + build(0).len() + 8;
+            [ftyp, build(offset as u32), payload].concat()
+        } else {
+            let offset = ftyp.len() + 8;
+            [ftyp, payload, build(offset as u32)].concat()
+        }
+    }
+    fn open(bytes: &[u8]) -> (std::fs::File, io::Result<MetadataInput>) {
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(bytes).unwrap();
+        (file.try_clone().unwrap(), MetadataInput::new(file))
+    }
+    #[test]
+    fn metadata_leaves_long_sample_tables_on_disk() {
+        let len = 4 * SKIP_BYTES;
+        for movie_first in [true, false] {
+            // Whatever the sizes are, the answer is the same.
+            for fill in [
+                vec![0; len],
+                vec![0xff; len],
+                atom(b"cmov", b"TAG+APETAGEX").repeat(len / 20),
+            ] {
+                let mut fill = fill;
+                fill.truncate(fill.len() / 4 * 4);
+                let book = long_book(&fill, false, movie_first);
+                let mut input = open(&book).1.unwrap();
+                let left: u64 = input.skipped.iter().map(|r| r.end - r.start).sum();
+                assert!(left as usize > len - 3 * MOVIE_READ_BYTES);
+                let titles: Vec<_> = input
+                    .take_chapter_track()
+                    .into_iter()
+                    .map(|chapter| chapter.title)
+                    .collect();
+                assert_eq!(titles, ["One", "Two"]);
+            }
+        }
+        // A table short enough for a chapter track is read whole.
+        let input = open(&long_book(&vec![0; 4 * MAX_ITEMS], false, true));
+        assert!(input.1.unwrap().skipped.is_empty());
+        // A chapter track this long is refused, as it was when it was read.
+        assert!(open(&long_book(&vec![0; len], true, true)).1.is_err());
+        // So is a count that does not fit its table.
+        let mut lying = long_book(&vec![0; len], false, true);
+        let count = lying.windows(4).position(|w| w == b"stsz").unwrap() + 12;
+        lying[count..count + 4].copy_from_slice(&(len as u32).to_be_bytes());
+        assert!(open(&lying).1.is_err());
+    }
+    /// Everything a scan takes from a file, and every byte a parser could read.
+    fn everything(file: &std::fs::File, skip: usize) -> (bool, Option<String>) {
+        let Ok(mut input) = MetadataInput::with_skip(file.try_clone().unwrap(), skip) else {
+            return (false, None);
+        };
+        let skipped = !input.skipped.is_empty();
+        let mut bytes = Vec::new();
+        let read = input.fork(u64::MAX).unwrap().read_to_end(&mut bytes);
+        let tags = read_bounded_tags(&input, FsPath::new("book.m4b"));
+        let tags = tags.map(|tags| (tags.properties().duration(), tags.tags().len()));
+        let titles = |chapters: Vec<ParsedChapter>| {
+            chapters
+                .into_iter()
+                .map(|c| (c.title, c.start_seconds, c.end_seconds, c.source))
+                .collect::<Vec<_>>()
+        };
+        let answer = format!(
+            "{:?} {:?} {:?} {:?} {}",
+            titles(input.take_chapter_track()),
+            input.take_chapter_list(),
+            tags.ok(),
+            read.is_ok(),
+            hex_digest(Sha256::digest(&bytes)),
+        );
+        (skipped, Some(answer))
+    }
+    #[test]
+    fn metadata_skipping_tables_never_changes_the_answer() {
+        let mut seed = 0x9e37_79b9_u32;
+        let mut pick = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as usize % n
+        };
+        let (mut skips, mut accepted, mut refused) = (0, 0, 0);
+        for _ in 0..1500 {
+            let entries = [9_999, 10_000, 10_001, 15_000, 20_000][pick(5)];
+            let count = match pick(8) {
+                0 => entries + 1,
+                1 => entries - 1,
+                2 => 10_000,
+                _ => entries,
+            } as u32;
+            let uniform = if pick(8) == 0 { 300 } else { 0 };
+            let mut table = numbers(&[0, uniform, count]);
+            table.extend(match pick(3) {
+                0 => vec![0; entries * 4],
+                1 => (0..entries * 4).map(|n| (n / 5) as u8).collect(),
+                _ => atom(b"trak", b"").repeat(entries / 2 + 1)[..entries * 4].to_vec(),
+            });
+            let last = table.len();
+            match pick(4) {
+                0 => table[last - 128..last - 125].copy_from_slice(b"TAG"),
+                1 => table[last - 32..last - 24].copy_from_slice(b"APETAGEX"),
+                2 => {
+                    table[last - 128..last - 125].copy_from_slice(b"TAG");
+                    let footer = [&b"APETAGEX"[..], &[0xd0, 7, 0, 0, 64, 0, 0, 0, 1, 0, 0, 0]];
+                    table[last - 160..last - 140].copy_from_slice(&footer.concat());
+                }
+                _ => {}
+            }
+            let kind = if pick(12) == 0 { b"stz2" } else { b"stsz" };
+            let mut sizes = if pick(6) == 0 {
+                // The 64-bit way to write a box length.
+                let mut long = numbers(&[1]);
+                long.extend(kind);
+                long.extend((table.len() as u64 + 16).to_be_bytes());
+                long.extend(&table);
+                long
+            } else {
+                atom(kind, &table)
+            };
+            if pick(12) == 0 {
+                sizes = sizes.repeat(2);
+            }
+            let head = [
+                atom(b"mdhd", &numbers(&[0, 0, 0, 1000, 90_000])),
+                atom(b"hdlr", &[&[0; 8][..], b"soun", &[0; 12]].concat()),
+            ]
+            .concat();
+            let normal = atom(b"minf", &atom(b"stbl", &sizes));
+            let inner = match pick(12) {
+                0 => atom(b"udta", &sizes),
+                1 => atom(b"meta", &[&[0; 4][..], &sizes].concat()),
+                2 => atom(b"ilst", &sizes),
+                3 => atom(b"trak", &atom(b"mdia", &normal)),
+                4 => atom(b"minf", &sizes),
+                _ => normal,
+            };
+            let reference = 1 + u32::from(pick(8) != 0);
+            let audio = atom(
+                b"trak",
+                &[
+                    atom(b"tkhd", &numbers(&[0, 0, 0, 1])),
+                    atom(b"tref", &atom(b"chap", &numbers(&[reference]))),
+                    atom(b"mdia", &[head, inner].concat()),
+                ]
+                .concat(),
+            );
+            let tracks = match pick(10) {
+                0 => sizes.clone(),
+                1 => audio.repeat(2),
+                _ => audio,
+            };
+            let (wide, movie_first, split) = (pick(2) == 0, pick(2) == 0, pick(6) == 0);
+            let build = |offset: u32| {
+                let place = if wide {
+                    atom(b"co64", &numbers(&[0, 1, 0, offset]))
+                } else {
+                    atom(b"stco", &numbers(&[0, 1, offset]))
+                };
+                let tables = [
+                    atom(b"stsz", &numbers(&[0, 5, 2])),
+                    atom(b"stsc", &numbers(&[0, 1, 1, 2, 1])),
+                    atom(b"stts", &numbers(&[0, 1, 2, 1000])),
+                    place,
+                ]
+                .concat();
+                let chapter = atom(
+                    b"trak",
+                    &[
+                        atom(b"tkhd", &numbers(&[0, 0, 0, 2])),
+                        atom(
+                            b"mdia",
+                            &[
+                                atom(b"mdhd", &numbers(&[0, 0, 0, 1000])),
+                                atom(b"minf", &atom(b"stbl", &tables)),
+                            ]
+                            .concat(),
+                        ),
+                    ]
+                    .concat(),
+                );
+                if split {
+                    [atom(b"moov", &chapter), atom(b"moov", &tracks)].concat()
+                } else {
+                    atom(b"moov", &[chapter, tracks.clone()].concat())
+                }
+            };
+            let ftyp = atom(b"ftyp", b"M4B ");
+            let payload = atom(b"mdat", b"\0\x03One\0\x03Two");
+            let mut book = if movie_first {
+                let offset = ftyp.len() + build(0).len() + 8;
+                [ftyp, build(offset as u32), payload].concat()
+            } else {
+                let offset = ftyp.len() + 8;
+                [ftyp, payload, build(offset as u32)].concat()
+            };
+            for _ in 0..[0, 0, 1, 3][pick(4)] {
+                let near = pick(700).min(book.len() - 1);
+                let at = if pick(3) == 0 {
+                    book.len() - 1 - near
+                } else {
+                    near
+                };
+                book[at] = [0, 1, 0xff, pick(256) as u8][pick(4)];
+            }
+            if pick(20) == 0 {
+                book.truncate(pick(book.len()));
+            }
+            let mut file = tempfile::tempfile().unwrap();
+            file.write_all(&book).unwrap();
+            let (_, whole) = everything(&file, usize::MAX);
+            let (skipped, stepped) = everything(&file, 4096);
+            assert_eq!(whole, stepped);
+            skips += usize::from(skipped);
+            accepted += usize::from(whole.is_some());
+            refused += usize::from(whole.is_none());
+        }
+        // The comparison means nothing unless every kind of file came up.
+        assert!(
+            skips > 200 && accepted > 400 && refused > 200,
+            "{skips} {accepted} {refused}"
+        );
+    }
+    #[test]
+    fn metadata_parsers_see_one_fixed_copy_of_a_skipped_table() {
+        let sizes: Vec<u8> = (0..4 * SKIP_BYTES).map(|n| (n / 7) as u8).collect();
+        for movie_first in [true, false] {
+            let book = long_book(&sizes, false, movie_first);
+            let (mut file, input) = open(&book);
+            let mut reader = input.unwrap().fork(READ_BYTES).unwrap();
+            let mut seen = Vec::new();
+            reader.read_to_end(&mut seen).unwrap();
+            assert!(seen == book);
+            let mut boxes = book.windows(4);
+            let table = if movie_first {
+                boxes.position(|w| w == b"stsz")
+            } else {
+                boxes.rposition(|w| w == b"stsz")
+            };
+            let table = table.unwrap() as u64 + 16;
+            file.seek(StdSeekFrom::Start(table)).unwrap();
+            file.write_all(&vec![1; sizes.len()]).unwrap();
+            reader.seek(StdSeekFrom::Start(table)).unwrap();
+            let mut again = vec![0; sizes.len()];
+            reader.read_exact(&mut again).unwrap();
+            assert!(again == sizes);
+        }
     }
     #[test]
     fn metadata_chapter_tracks_accept_the_documented_count_without_snapshot_growth() {
