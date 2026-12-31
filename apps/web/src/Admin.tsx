@@ -810,7 +810,7 @@ export function AdminPanel({
                   setNotice(null);
                   try {
                     if (await onRescan()) setNotice("Library rescan complete.");
-                    else setError("The library was not rescanned. Try again once the server answers.");
+                    else setError("The library rescan did not finish.");
                   }
                   catch (err) { setError(errorMessage(err, "Rescan failed.")); }
                   finally { setBusyKey(null); }

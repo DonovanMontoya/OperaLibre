@@ -13,7 +13,7 @@ test('a rescan is only called complete when the server did it', async ({ page })
   const complete = page.getByText('Library rescan complete.');
 
   await rescan.click();
-  await expect(page.getByText('The library was not rescanned.', { exact: false })).toBeVisible();
+  await expect(page.getByText('The library rescan did not finish.')).toBeVisible();
   await expect(complete).toHaveCount(0);
 
   answer = { json: library(1) };
@@ -22,6 +22,23 @@ test('a rescan is only called complete when the server did it', async ({ page })
 
   answer = { status: 500, json: { message: 'No' } };
   await rescan.click();
-  await expect(page.getByText('The library was not rescanned.', { exact: false })).toBeVisible();
+  await expect(page.getByText('The library rescan did not finish.')).toBeVisible();
   await expect(complete).toHaveCount(0);
+});
+
+test('a rescan of a large library may take minutes', async ({ page }) => {
+  await page.clock.install();
+  await openAdministration(page, site.url);
+  let finish = () => {};
+  const finished = new Promise<void>(resolve => { finish = resolve; });
+  await page.route('**/api/library/rescan', async route => {
+    await finished;
+    await route.fulfill({ json: library(1) }).catch(() => {});
+  });
+  const asked = page.waitForRequest('**/api/library/rescan');
+  await page.getByRole('region', { name: 'Administration' }).getByRole('button', { name: 'Rescan library' }).click();
+  await asked;
+  await page.clock.runFor(5 * 60_000);
+  finish();
+  await expect(page.getByText('Library rescan complete.')).toBeVisible();
 });
