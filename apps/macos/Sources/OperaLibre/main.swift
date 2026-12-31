@@ -106,6 +106,26 @@ final class BundledWebServer {
 /// How long a page that finished loading has to show the app before it counts as failed.
 private let frontendStartTimeout: TimeInterval = 15
 
+enum PageResponseAction: Equatable {
+    case show
+    case save
+    case refuse(String)
+}
+
+/// What to do with an answer the web view is about to show. A refused download answers with an
+/// error, and showing that would replace the running app and stop the book.
+func pageResponseAction(status: Int, disposition: String?, canShow: Bool, replacesApp: Bool) -> PageResponseAction {
+    if replacesApp && status >= 400 {
+        return .refuse(
+            status == 429
+                ? "Another download is still running. Try again when it is done."
+                : "The server answered with error \(status)."
+        )
+    }
+    let isFile = disposition?.lowercased().hasPrefix("attachment") ?? false
+    return isFile || !canShow ? .save : .show
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate {
     private var window: NSWindow?
     private var webView: WKWebView?
@@ -458,11 +478,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         decidePolicyFor navigationResponse: WKNavigationResponse,
         decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
     ) {
-        let disposition = (navigationResponse.response as? HTTPURLResponse)?
-            .value(forHTTPHeaderField: "Content-Disposition")?
-            .lowercased() ?? ""
-        let isFile = disposition.hasPrefix("attachment") || !navigationResponse.canShowMIMEType
-        decisionHandler(isFile ? .download : .allow)
+        let response = navigationResponse.response as? HTTPURLResponse
+        let action = pageResponseAction(
+            status: response?.statusCode ?? 200,
+            disposition: response?.value(forHTTPHeaderField: "Content-Disposition"),
+            canShow: navigationResponse.canShowMIMEType,
+            replacesApp: navigationResponse.isForMainFrame && !isFrontendPage(navigationResponse.response.url)
+        )
+        switch action {
+        case .show:
+            decisionHandler(.allow)
+        case .save:
+            decisionHandler(.download)
+        case .refuse(let message):
+            decisionHandler(.cancel)
+            showDownloadProblem(message)
+        }
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        // Closing the save panel also ends up here, as a cancellation.
+        guard (error as NSError).code != NSURLErrorCancelled else { return }
+        showDownloadProblem(error.localizedDescription)
+    }
+
+    private func showDownloadProblem(_ message: String) {
+        // Not from inside the web view's own callback: the alert blocks.
+        DispatchQueue.main.async {
+            let alert = NSAlert()
+            alert.messageText = "The download did not finish"
+            alert.informativeText = message
+            alert.runModal()
+        }
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
