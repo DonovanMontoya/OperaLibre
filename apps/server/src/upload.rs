@@ -2,6 +2,10 @@
 //! rename only once the whole upload has been validated.
 
 use crate::*;
+use std::sync::{
+    Weak,
+    atomic::{AtomicU64, Ordering::Relaxed},
+};
 
 pub(crate) const MAX_UPLOAD_FILES: usize = 1_000;
 
@@ -41,9 +45,50 @@ pub(crate) fn sweep_upload_staging_dirs(library_root: &FsPath) -> io::Result<usi
     Ok(removed)
 }
 
+/// The bytes each arriving upload has still to write. An upload owns its count,
+/// so one that ends in any way stops being counted.
+pub(crate) type ArrivingUploads = std::sync::Mutex<Vec<Weak<AtomicU64>>>;
+
+/// Refuse an upload that could take the room of those already arriving. One
+/// that is alone is always tried: some network drives and pools report their
+/// free space wrongly. A volume that cannot report it counts as full, which
+/// protects what is already arriving.
+fn reserve_upload_space(
+    arriving: &ArrivingUploads,
+    size: u64,
+    keep_free: u64,
+    available: impl FnOnce() -> io::Result<u64>,
+) -> Result<Arc<AtomicU64>, ApiError> {
+    let remaining = Arc::new(AtomicU64::new(size));
+    let others: Vec<u64> = {
+        let mut arriving = arriving.lock().unwrap();
+        arriving.retain(|upload| upload.strong_count() > 0);
+        let others = arriving.iter().filter_map(Weak::upgrade);
+        let others = others.map(|upload| upload.load(Relaxed)).collect();
+        arriving.push(Arc::downgrade(&remaining));
+        others
+    };
+    // Free space is read after this upload is counted, so two that start
+    // together cannot both be given the same bytes.
+    let needed = others
+        .iter()
+        .fold(size, |sum, left| sum.saturating_add(*left));
+    if !others.is_empty()
+        && !download_volume_has_capacity(available().unwrap_or(0), needed, keep_free)
+    {
+        return Err(ApiError {
+            status: StatusCode::INSUFFICIENT_STORAGE,
+            message: "Not enough free space for this upload while another one is still arriving. Try again when that one has finished.".into(),
+            retry_after_seconds: RETRY_AFTER_SECONDS,
+        });
+    }
+    Ok(remaining)
+}
+
 pub(crate) async fn upload_audiobook(
     State(state): State<AppState>,
     AdminUser(auth): AdminUser,
+    headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Result<Json<Vec<Book>>, ApiError> {
     // Keeps the library where it is until the book is in it. The upload lock
@@ -52,12 +97,26 @@ pub(crate) async fn upload_audiobook(
     let state = state.current_library();
     fs::create_dir_all(&state.library_root).await?;
 
+    // An upload that does not say how large it is may be as large as allowed.
+    let size = headers
+        .get(CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok()?.parse().ok())
+        .unwrap_or(u64::MAX)
+        .min(state.max_upload_bytes.unwrap_or(u64::MAX));
+    let remaining = reserve_upload_space(
+        &state.arriving_uploads,
+        size,
+        state.min_download_free_bytes,
+        || available_space(&state.library_root),
+    )?;
+
     let staging_name = format!("{UPLOAD_STAGING_PREFIX}{}", generate_session_token());
     let staging_path = state.library_root.join(staging_name);
     fs::create_dir(&staging_path).await?;
     let staging = UploadStaging(Some(staging_path));
 
-    let _upload_guard = stage_and_publish_upload(&state, staging, &mut multipart).await?;
+    let _upload_guard =
+        stage_and_publish_upload(&state, staging, &mut multipart, remaining).await?;
 
     rescan_library(&state).await?;
     Ok(Json(books_with_progress(&state, &auth).await?))
@@ -382,12 +441,14 @@ async fn stage_and_publish_upload(
     state: &AppState,
     staging: UploadStaging,
     multipart: &mut Multipart,
+    remaining: Arc<AtomicU64>,
 ) -> Result<OwnedMutexGuard<()>, ApiError> {
     let received = receive_audiobook_upload(
         staging.path(),
         multipart,
         state.max_upload_bytes,
         &state.library_root,
+        remaining,
     )
     .await;
     let upload = match received {
@@ -453,6 +514,7 @@ async fn receive_audiobook_upload(
     multipart: &mut Multipart,
     max_upload_bytes: Option<u64>,
     library_root: &FsPath,
+    remaining: Arc<AtomicU64>,
 ) -> Result<ReceivedAudiobook, ApiError> {
     let mut book_name = None;
     let mut audio_names = HashMap::new();
@@ -535,6 +597,8 @@ async fn receive_audiobook_upload(
                         )));
                     }
                     output.write_all(&chunk).await?;
+                    let left = remaining.load(Relaxed);
+                    remaining.store(left.saturating_sub(chunk.len() as u64), Relaxed);
                 }
                 if file_bytes == 0 {
                     return Err(ApiError::bad_request(format!(
@@ -602,5 +666,52 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[test]
+    fn an_upload_is_only_refused_the_space_another_one_was_let_in_for() {
+        let arriving = ArrivingUploads::default();
+        let offline = || Err(io::Error::other("offline"));
+        let fits = |size, free| reserve_upload_space(&arriving, size, 0, || Ok(free)).is_ok();
+        // Alone, a volume that reports nothing free, or nothing at all, is tried.
+        assert!(fits(8, 0));
+        assert!(reserve_upload_space(&arriving, 8, 0, offline).is_ok());
+
+        // Twelve free, eight coming, four of them written: a second try at the
+        // same eight does not fit, and a small upload does.
+        let first = reserve_upload_space(&arriving, 8, 0, || Ok(12)).unwrap();
+        first.store(4, Relaxed);
+        assert!(!fits(8, 8));
+        assert!(!fits(5, 8));
+        assert!(fits(4, 8));
+        // The configured reserve stays free.
+        assert!(reserve_upload_space(&arriving, 4, 1, || Ok(8)).is_err());
+        assert!(reserve_upload_space(&arriving, 1, 0, offline).is_err());
+        // Of unknown size, with no limit configured.
+        assert!(!fits(u64::MAX, u64::MAX - 1));
+
+        drop(first);
+        assert!(fits(8, 0));
+    }
+
+    #[test]
+    fn uploads_starting_together_are_not_given_the_same_space() {
+        for _ in 0..200 {
+            let arriving = ArrivingUploads::default();
+            let _first = reserve_upload_space(&arriving, 0, 0, || Ok(0)).unwrap();
+            let start = std::sync::Barrier::new(4);
+            let admitted = std::thread::scope(|scope| {
+                let uploads = [(); 4].map(|()| {
+                    scope.spawn(|| {
+                        start.wait();
+                        reserve_upload_space(&arriving, 6, 0, || Ok(10)).ok()
+                    })
+                });
+                // Kept until all are answered, as arriving uploads are.
+                let answers = uploads.map(|upload| upload.join().unwrap());
+                answers.iter().flatten().count()
+            });
+            assert!(admitted <= 1, "{admitted} were given the same space");
+        }
     }
 }

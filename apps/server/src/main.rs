@@ -764,6 +764,7 @@ fn build_app_state(
         epub_entry_slots: Arc::new(Semaphore::new(EPUB_ENTRY_CONCURRENCY)),
         epub_entry_account_slots: Arc::new(Mutex::new(HashMap::new())),
         upload_lock: Arc::new(Mutex::new(())),
+        arriving_uploads: Default::default(),
         libro: Arc::new(LibroImports::default()),
         relocation: Default::default(),
         backup_lock: Arc::new(Mutex::new(BackupLifecycle::default())),

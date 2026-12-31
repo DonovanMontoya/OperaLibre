@@ -568,6 +568,8 @@ async fn ebook_upload_does_not_follow_a_dangling_destination_symlink() {
     assert!(!target.exists());
 }
 
+const AUDIOBOOK_UPLOAD_END: &[u8] = b"\r\n--operalibre-audiobook-test-boundary--\r\n";
+
 /// An upload whose client has sent the book name and some audio and then gone
 /// quiet, as a phone on a poor connection does.
 struct StalledUpload {
@@ -583,7 +585,10 @@ impl StalledUpload {
             .write_all(&audiobook_upload_head(book_name, audio))
             .await
             .unwrap();
-        let request = audiobook_upload_request(owner, Body::from_stream(ReaderStream::new(body)));
+        let mut request =
+            audiobook_upload_request(owner, Body::from_stream(ReaderStream::new(body)));
+        let size = audiobook_upload_head(book_name, audio).len() + AUDIOBOOK_UPLOAD_END.len();
+        request.headers_mut().insert(CONTENT_LENGTH, size.into());
         let task_server = server.clone();
         let response = tokio::spawn(async move { task_server.send(request).await });
         within_limit(async {
@@ -599,10 +604,7 @@ impl StalledUpload {
     }
 
     async fn send_rest(&mut self) {
-        self.client
-            .write_all(b"\r\n--operalibre-audiobook-test-boundary--\r\n")
-            .await
-            .unwrap();
+        self.client.write_all(AUDIOBOOK_UPLOAD_END).await.unwrap();
         self.client.shutdown().await.unwrap();
     }
 
@@ -621,13 +623,16 @@ async fn within_limit<T>(work: impl Future<Output = T>) -> T {
 
 fn complete_audiobook_upload(owner: &str, book_name: &str) -> Request<Body> {
     let mut body = audiobook_upload_head(book_name, "01 Track.wav");
-    body.extend_from_slice(b"\r\n--operalibre-audiobook-test-boundary--\r\n");
-    audiobook_upload_request(owner, Body::from(body))
+    body.extend_from_slice(AUDIOBOOK_UPLOAD_END);
+    let size = body.len();
+    let mut request = audiobook_upload_request(owner, Body::from(body));
+    request.headers_mut().insert(CONTENT_LENGTH, size.into());
+    request
 }
 
 #[tokio::test]
 async fn a_stalled_audiobook_upload_does_not_hold_up_other_library_changes() {
-    let server = Arc::new(TestServer::start(1).await);
+    let server = Arc::new(TestServer::start_with_download_reserve(1, 0).await);
     let owner = server.setup_owner().await;
     let (id, _) = server.first_book_and_track(&owner).await;
     let slow = StalledUpload::start(&server, &owner, "Slow Book", "01 Track.wav").await;
@@ -661,7 +666,7 @@ async fn a_stalled_audiobook_upload_does_not_hold_up_other_library_changes() {
 
 #[tokio::test]
 async fn only_one_of_two_simultaneous_uploads_gets_the_book_name() {
-    let server = Arc::new(TestServer::start(0).await);
+    let server = Arc::new(TestServer::start_with_download_reserve(0, 0).await);
     let owner = server.setup_owner().await;
     let mut first = StalledUpload::start(&server, &owner, "Same Name", "First.wav").await;
     let mut second = StalledUpload::start(&server, &owner, "Same Name", "Second.wav").await;
@@ -694,26 +699,60 @@ async fn only_one_of_two_simultaneous_uploads_gets_the_book_name() {
     assert!(upload_staging_dirs(&server.library_root).is_empty());
 }
 
+/// The move reads the server's configuration file, so this test runs again in
+/// a process of its own that has one.
 #[tokio::test]
 async fn a_library_move_waits_for_uploads_but_does_not_stop_them_while_it_waits_for_jobs() {
-    let server = Arc::new(TestServer::start(0).await);
+    const CHILD: &str = "OPERALIBRE_TEST_LIBRARY_MOVE";
+    let Some(config) = std::env::var_os(CHILD) else {
+        let folder = tempfile::tempdir().unwrap();
+        let config = folder.path().join("server.config");
+        let result = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "http_tests::uploads::a_library_move_waits_for_uploads_but_does_not_stop_them_while_it_waits_for_jobs",
+                "--nocapture",
+            ])
+            .env_remove("OPERALIBRE_WEB_DIST_DIR")
+            .env("OPERALIBRE_SERVER_CONFIG", &config)
+            .env(CHILD, &config)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return;
+    };
+    let server = Arc::new(TestServer::start_with_download_reserve(0, 0).await);
     let owner = server.setup_owner().await;
+    std::fs::write(
+        &config,
+        format!(
+            "library_root = {}\ndata_dir = {}\n",
+            server.library_root.display(),
+            server.state.database_path.parent().unwrap().display()
+        ),
+    )
+    .unwrap();
     let relocation = &server.state.relocation;
-
-    let slow = StalledUpload::start(&server, &owner, "Slow Book", "01 Track.wav").await;
-    assert!(relocation.uploads.try_write().is_err());
-    assert_eq!(slow.finish().await.status, StatusCode::OK);
-    assert!(relocation.uploads.try_write().is_ok());
-
-    let abandoned = StalledUpload::start(&server, &owner, "Abandoned", "01 Track.wav").await;
-    abandoned.response.abort();
-    assert!(matches!(abandoned.response.await, Err(error) if error.is_cancelled()));
-    assert!(relocation.uploads.try_write().is_ok());
+    let moved_to = server._root.path().join("moved");
+    let move_status = async || server.get("/api/library/migration", &owner).await.json();
 
     // A job that can run for hours, and a move queued behind it.
     let job = relocation.writers.read().await;
-    let state = server.state.clone();
-    let queued_move = tokio::spawn(async move { drop(state.relocation.writers.write().await) });
+    let started = server
+        .send_json(
+            "POST",
+            "/api/library/migration",
+            &owner,
+            serde_json::json!({"destination": moved_to, "confirmed": true}),
+        )
+        .await;
+    assert_eq!(started.status, StatusCode::ACCEPTED, "{}", started.text());
     within_limit(async {
         while relocation.writers.try_read().is_ok() {
             tokio::task::yield_now().await;
@@ -722,8 +761,82 @@ async fn a_library_move_waits_for_uploads_but_does_not_stop_them_while_it_waits_
     .await;
     let uploaded = within_limit(server.send(complete_audiobook_upload(&owner, "Meanwhile"))).await;
     assert_eq!(uploaded.status, StatusCode::OK, "{}", uploaded.text());
+
+    // Without the job, the move is next in line behind an upload in progress.
+    let slow = StalledUpload::start(&server, &owner, "Slow Book", "01 Track.wav").await;
     drop(job);
-    within_limit(queued_move).await.unwrap();
+    within_limit(async {
+        while relocation.uploads.try_read().is_ok() {
+            assert_eq!(move_status().await["state"], "moving");
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(!moved_to.exists());
+    let slow = slow.finish().await;
+    assert_eq!(slow.status, StatusCode::OK, "{}", slow.text());
+
+    within_limit(async {
+        while move_status().await["state"] == "moving" {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert_eq!(move_status().await["state"], "complete");
+    for book in ["Meanwhile", "Slow Book"] {
+        assert_eq!(
+            std::fs::read(moved_to.join(book).join("01 Track.wav")).unwrap(),
+            fixture_wav()
+        );
+    }
+    assert!(upload_staging_dirs(&moved_to).is_empty());
+    let books = server.get("/api/books", &owner).await.json();
+    assert_eq!(books.as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn an_upload_without_room_beside_another_is_refused_before_it_is_read() {
+    // No volume can keep this much free, so only an upload that is alone fits.
+    let server = Arc::new(TestServer::start_with_download_reserve(0, u64::MAX).await);
+    let owner = server.setup_owner().await;
+    let first = StalledUpload::start(&server, &owner, "First Book", "01 Track.wav").await;
+
+    let (_client, silent) = tokio::io::duplex(1);
+    let unread = Body::from_stream(ReaderStream::new(silent));
+    let refused = within_limit(server.send(audiobook_upload_request(&owner, unread))).await;
+    assert_eq!(refused.status, StatusCode::INSUFFICIENT_STORAGE);
+    assert!(refused.text().contains("Not enough free space"));
+    assert_eq!(upload_staging_dirs(&server.library_root).len(), 1);
+
+    assert_eq!(first.finish().await.status, StatusCode::OK);
+    let alone = within_limit(server.send(complete_audiobook_upload(&owner, "Second Book"))).await;
+    assert_eq!(alone.status, StatusCode::OK, "{}", alone.text());
+
+    // A cancelled upload gives its share back.
+    let gone = StalledUpload::start(&server, &owner, "Gone Book", "01 Track.wav").await;
+    gone.response.abort();
+    assert!(matches!(gone.response.await, Err(error) if error.is_cancelled()));
+    let alone = within_limit(server.send(complete_audiobook_upload(&owner, "Third Book"))).await;
+    assert_eq!(alone.status, StatusCode::OK, "{}", alone.text());
+}
+
+#[tokio::test]
+async fn an_upload_of_unknown_size_counts_as_the_largest_allowed() {
+    let mut server = TestServer::start_with_download_reserve(0, 0).await;
+    let owner = server.setup_owner().await;
+    server.state.max_upload_bytes = None;
+    server.router = build_router(server.state.clone(), None, &[]).unwrap();
+    let server = Arc::new(server);
+    let _first = StalledUpload::start(&server, &owner, "First Book", "01 Track.wav").await;
+
+    let mut unknown = complete_audiobook_upload(&owner, "Unknown Book");
+    unknown.headers_mut().remove(CONTENT_LENGTH);
+    let refused = within_limit(server.send(unknown)).await;
+    assert_eq!(refused.status, StatusCode::INSUFFICIENT_STORAGE);
+
+    let known = complete_audiobook_upload(&owner, "Known Book");
+    let known = within_limit(server.send(known)).await;
+    assert_eq!(known.status, StatusCode::OK, "{}", known.text());
 }
 
 #[tokio::test]
