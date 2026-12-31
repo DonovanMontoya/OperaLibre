@@ -463,6 +463,8 @@ for (const reason of ['permission denied', 'older server'] as const) {
 
 for (const sample of [
   { platform: 'ios', width: 320, height: 667 },
+  { platform: 'ios', width: 466, height: 678, insets: { right: 84, top: 0 } },
+  { platform: 'ios', width: 669, height: 951, insets: { right: 0, top: 152 } },
   { platform: 'android', width: 390, height: 844 },
   { platform: 'ios', width: 720, height: 540 },
   { platform: 'web', width: 560, height: 360 },
@@ -500,6 +502,18 @@ for (const sample of [
     const composer = page.getByRole('dialog');
     await expect(composer).toBeVisible();
     await expect(composer.getByRole('checkbox', { name: /audiobook.m4b/ })).toBeChecked();
+    const { insets } = sample;
+    if (insets) {
+      // The Duo clock occupies a side column when folded and a top band when open.
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets });
+      const close = composer.getByRole('button', { name: 'Close gift sharing' });
+      await expect.poll(async () => {
+        const box = (await close.boundingBox())!;
+        return box.x + box.width <= sample.width - insets.right && box.y >= insets.top;
+      }).toBe(true);
+      await cdp.detach();
+    }
     const create = composer.getByRole('button', { name: 'Create gift link', exact: true });
     const createBounds = (await create.boundingBox())!;
     expect(createBounds.x).toBeGreaterThanOrEqual(0);
