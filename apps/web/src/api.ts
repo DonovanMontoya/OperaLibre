@@ -1705,7 +1705,8 @@ export async function rescanLibrary() {
   if (getServerType() === "jellyfin") {
     return getBooks();
   }
-  return request<Book[]>("/api/library/rescan", { method: "POST" });
+  // The server reads every audio file again before it answers.
+  return request<Book[]>("/api/library/rescan", { method: "POST" }, 10 * 60_000);
 }
 
 /** An upload in flight would be cut off by a reload onto a new frontend build. */
