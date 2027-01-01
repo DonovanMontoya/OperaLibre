@@ -130,8 +130,13 @@ async fn write_and_publish<E: From<io::Error>>(
     temp_file.sync_all().await?;
     drop(temp_file);
     secure_file_permissions(temp_path).await?;
+    // A caller may cancel while the final check is pending, skipping the
+    // error path in write_bytes_atomic_checked. Keep the temporary file owned.
+    let mut pending = tempfile::TempPath::try_from_path(temp_path)?;
     before_publish.await?;
-    Ok(replace_file(temp_path, path).await?)
+    replace_file(&pending, path).await?;
+    pending.disable_cleanup(true);
+    Ok(())
 }
 
 async fn ensure_parent_directory(path: &FsPath) -> io::Result<Vec<PathBuf>> {

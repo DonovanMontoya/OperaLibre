@@ -54,6 +54,17 @@ async fn a_pause_before_publication_keeps_the_previous_map() {
     .await
     .unwrap_err();
     assert!(paused.is::<SyncPaused>());
+    let (checking, reached) = tokio::sync::oneshot::channel();
+    {
+        let pending = write_bytes_atomic_checked(&path, b"cancelled", async {
+            checking.send(()).unwrap();
+            std::future::pending::<anyhow::Result<()>>().await
+        });
+        tokio::select! {
+            _ = reached => {}
+            _ = pending => panic!("published without completing the check"),
+        }
+    }
     assert_eq!(std::fs::read_to_string(path).unwrap(), "previous");
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
 }
