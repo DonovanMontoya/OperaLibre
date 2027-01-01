@@ -101,9 +101,11 @@ ffprobe_path =
 | --- | --- | --- |
 | `max_upload_gib` | `20` | Maximum total size of one web-uploaded audiobook or Libation title (including its temporary files). Set to `0` only to delegate storage-exhaustion control to another trusted layer. |
 | `max_book_download_gib` | `25` | Maximum source size of one book ZIP or read-along EPUB download. Set to `0` for no limit, only when disk usage is constrained externally. |
-| `max_concurrent_book_downloads` | `1` | Simultaneous book ZIP and read-along EPUB downloads. Gift senders have a separate pool of the same size, so a waiting recipient does not block normal downloads. Accepted range: `1`–`32`. A book ZIP is sent as it is read and takes no disk space. Each active read-along EPUB or gift can use temporary disk space up to its book size. |
+| `max_concurrent_book_downloads` | `1` | Simultaneous book ZIP and read-along EPUB downloads, from `1` to `32`. Each account can use up to half the slots, rounded up. Requests wait in order for up to five seconds for a server slot. Gift senders have a separate pool of the same size. ZIPs stream directly. An active read-along EPUB or gift can use temporary disk space up to its book size. |
 | `download_temp_dir` | `data/download-temp` | Private staging directory for read-along EPUB downloads, gifts, and clip exports. Put this on a data volume rather than a small operating-system temporary filesystem. Incomplete and completed archives are removed when their response ends. |
 | `min_download_free_gib` | `2` | Free space that must remain on the staging volume after a read-along EPUB or gift is prepared; also protects the library volume during Libation imports. Set to `0` only when the volume is constrained and monitored elsewhere. |
+
+When the account limit is reached or the queue wait expires, the server returns HTTP 429 with `Retry-After`. A ZIP or read-along EPUB transfer allows five minutes for interruptions plus one second per 64 KiB of archive data, up to 24 hours total. A single stall of five minutes also ends the transfer. A client that receives an incomplete archive must start the download again.
 
 When nginx is used, its `client_max_body_size` is an additional upload ceiling. Increase both that directive and `max_upload_gib` when deliberately supporting larger uploads.
 
