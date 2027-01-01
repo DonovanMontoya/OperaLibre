@@ -1,0 +1,60 @@
+.book-highlights {
+  max-width: 40rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.book-highlights h4 {
+  margin: 18px 0 4px;
+  color: var(--ink-soft);
+  font: 500 0.85rem var(--type-text, "Fraunces", serif);
+  text-align: left;
+}
+
+.book-highlights li:first-child h4 { margin-top: 0; }
+
+.book-highlights button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 12px 0;
+  border: 0;
+  border-bottom: 1px solid rgba(var(--ink-rgb), 0.14);
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+}
+
+.book-highlights svg { flex-shrink: 0; color: var(--oxblood); }
+
+.book-highlight-copy { display: grid; gap: 6px; min-width: 0; }
+
+/* The mark the passage has on its page. */
+.book-highlight-text {
+  display: -webkit-box;
+  overflow: hidden;
+  padding-left: 12px;
+  border-left: 3px solid var(--gold);
+  font: 400 1rem/1.5 var(--type-text, "Fraunces", serif);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+}
+
+.book-highlight-note {
+  padding-left: 15px;
+  color: var(--ink-soft);
+  font: 400 0.9rem/1.45 var(--type-text, "Fraunces", serif);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.book-highlights small { padding-left: 15px; color: var(--ink-soft); font-size: 0.75rem; }
+
+.book-clips-empty > svg { flex-shrink: 0; margin-top: 2px; color: var(--oxblood); }
