@@ -126,7 +126,10 @@ export function parseGiftCoverPreview(value: unknown): GiftCoverPreview | null {
 }
 
 /** Produces only an inline raster URL. No input URI is accepted or fetched. */
-export function giftCoverPreviewDataUrl(value: unknown): string | null {
+export function giftCoverPreviewImage(value: unknown) {
   const cover = parseGiftCoverPreview(value);
-  return cover ? `data:${cover.mimeType};base64,${cover.dataBase64}` : null;
+  return cover ? {
+    coverUrl: `data:${cover.mimeType};base64,${cover.dataBase64}`,
+    coverRatio: cover.width / cover.height,
+  } : null;
 }

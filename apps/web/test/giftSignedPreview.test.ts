@@ -17,6 +17,12 @@ async function envelope(value: unknown, badSignature = false) {
   return { envelope: { nonce: b64(nonce), ciphertext: b64(ciphertext) }, key: b64(await crypto.subtle.exportKey("raw", encryption)), publicKey: b64(await crypto.subtle.exportKey("raw", signing.publicKey)) };
 }
 
+test("an audiobook without cover art gets a square gift placeholder", async () => {
+  const input = await envelope({ ...record, assets: [{ ...record.assets[0], kind: "audio", name: "book.m4b" }] });
+  const verified = await verifyEncryptedGiftPreview(input.envelope, input.key, input.publicKey, 100);
+  assert.equal(verified.preview.coverRatio, 1);
+});
+
 test("decrypts and authenticates selected preview without transferring content", async () => {
   const input = await envelope(record);
   const verified = await verifyEncryptedGiftPreview(input.envelope, input.key, input.publicKey, 100);
@@ -25,6 +31,7 @@ test("decrypts and authenticates selected preview without transferring content",
   assert.equal(verified.transfer.sha256, "a".repeat(64));
   assert.equal(verified.transfer.room, record.room);
   assert.deepEqual(verified.preview.formats, ["EPUB"]);
+  assert.equal(verified.preview.coverRatio, 2 / 3);
   assert.equal(verified.preview.sizeBytes, record.archiveSize, "show actual transfer size including archive overhead");
 });
 
