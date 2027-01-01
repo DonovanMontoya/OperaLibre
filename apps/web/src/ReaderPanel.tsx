@@ -256,6 +256,7 @@ export function renderEpubReader({
     activeCompanionUrl,
     loadSyncWords,
     narrationFollowActive,
+    readerPlace,
     readerScope,
     selectedSyncFragments,
     selectedSyncRecoveryGaps,
@@ -281,6 +282,7 @@ export function renderEpubReader({
           title={selectedBook.title}
           author={selectedBook.author}
           companionId={activeCompanionIsBook ? null : activeCompanion.id}
+          place={readerPlace}
           syncHighlights={syncHighlights && selectedBook.source !== "device"}
           loadCover={(signal) => loadCoverImage(selectedBook, signal)}
           loadChapterNotes={selectedBook.source === "device" ? undefined : (signal) => loadChapterNotes(selectedBook.id, signal)}
