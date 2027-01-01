@@ -88,7 +88,9 @@ fn main() {
             continue;
         }
         let ready = start.elapsed() > Duration::from_secs(2);
-        let body = if unavailable {
+        let body = if !new && env::var_os("TEST_SYNCHRONOUS_OLD").is_some() {
+            r#"{"ok":true,"bookCount":0,"version":"0.2.0"}"#.to_string()
+        } else if unavailable {
             "{\"ok\":true,\"ready\":false,\"catalogueError\":true}".to_string()
         } else {
             format!("{{\"ok\":true,\"ready\":{ready}}}")
@@ -158,7 +160,8 @@ def until(check):
 def healthy(port):
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1) as response:
-            return json.load(response).get("ready") is True
+            body = json.load(response)
+            return body.get("ready") is True or body == {"ok": True, "bookCount": 0, "version": "0.2.0"}
     except (OSError, ValueError):
         return False
 
@@ -220,6 +223,7 @@ with tempfile.TemporaryDirectory(prefix="operalibre-handoff-") as scratch:
         env = dict(os.environ, TEST_PORT=str(port), TEST_DATA_HOOK=str(hook))
         if scenario == "startup-failure":
             env["TEST_FAIL_NEW"] = "1"
+            env["TEST_SYNCHRONOUS_OLD"] = "1"
         if scenario == "upgraded-data-rollback":
             env["TEST_UNAVAILABLE_NEW"] = "1"
             env["TEST_UPGRADE_DATA"] = "1"

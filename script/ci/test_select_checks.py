@@ -14,6 +14,9 @@ class SelectionTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(select([path]), CHECKS)
 
+    def test_launcher_changes_run_combined_startup(self):
+        self.assertIn('server', select(['apps/launcher/src/main.rs'], pull_request=True))
+
     def test_server_contract_and_playback(self):
         self.assertTrue({'server', 'server_windows', 'bookplayer', 'playback', 'web'} <= select(['apps/server/src/http.rs']))
 
@@ -107,7 +110,7 @@ class SelectionTests(unittest.TestCase):
                                  {'apple', 'mac_host', 'carplay', 'web'})
 
     def test_mixed_changes_union_coverage(self):
-        self.assertEqual(select(['docs/api.md', 'apps/launcher/src/main.rs', 'apps/web/src/App.tsx']), {'launcher', 'server_windows', 'web', 'web_lifecycle', 'playback', 'android'})
+        self.assertEqual(select(['docs/api.md', 'apps/launcher/src/main.rs', 'apps/web/src/App.tsx']), {'launcher', 'server', 'server_windows', 'web', 'web_lifecycle', 'playback', 'android'})
 
     def test_formal_inputs_match_the_model_coverage_record(self):
         model = (Path(__file__).resolve().parents[2] / 'verification/progress-replay/ProgressReplay.tla').read_text()

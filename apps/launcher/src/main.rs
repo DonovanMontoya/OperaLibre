@@ -183,6 +183,7 @@ fn start_server(
         ));
     }
 
+    // Already-running processes must always authenticate.
     if let Some(outcome) = wait_for_readiness(root, port, open_when_ready, &log_path, None)? {
         return Ok(outcome);
     }
@@ -226,8 +227,14 @@ fn start_server(
         secure_file(&pid_path)?;
     }
 
-    let outcome = wait_for_readiness(root, port, open_when_ready, &log_path, Some(&mut child))?
-        .expect("a started server is polled until it settles, never given up on");
+    let outcome = wait_for_readiness(
+        root,
+        port,
+        open_when_ready,
+        &log_path,
+        Some((&mut child, trial_token.is_some())),
+    )?
+    .expect("a started server is polled until it settles, never given up on");
     if outcome == StartOutcome::StillStarting {
         append_log(
             root,
@@ -242,12 +249,18 @@ fn wait_for_readiness(
     port: u16,
     open_when_ready: bool,
     log_path: &Path,
-    mut child: Option<&mut Child>,
+    child: Option<(&mut Child, bool)>,
 ) -> Result<Option<StartOutcome>, String> {
     let deadline = Instant::now() + STARTUP_CEILING;
+    let format = match (&child, open_when_ready) {
+        (Some((_, true)), false) => HealthFormat::ManagedTrial,
+        (Some((_, false)), false) => HealthFormat::ManagedRecovery,
+        _ => HealthFormat::Authenticated,
+    };
+    let mut child = child.map(|(process, _)| process);
     loop {
         let child_pid = child.as_deref().map(Child::id);
-        match server_readiness(root, port, open_when_ready, child_pid) {
+        match server_readiness(root, port, format, child_pid) {
             ServerReadiness::Unverified => {
                 return Err(format!(
                     "Could not verify this installation's server on port {port}. Check that the launcher and server came from the same release and that the port is free."
@@ -1157,12 +1170,25 @@ fn save_launchers(install_root: &Path, backup_root: &Path) -> Result<(), String>
     let backup = backup_root.join("launchers");
     for name in launcher_names() {
         let installed = install_root.join(name);
-        if installed.is_file() {
-            copy_launcher(&installed, &backup.join(name))?;
-        } else {
-            let absent = backup.join(name).with_extension("absent");
-            fs::create_dir_all(absent.parent().unwrap()).map_err(|error| error.to_string())?;
-            fs::write(absent, []).map_err(|error| error.to_string())?;
+        match fs::symlink_metadata(&installed) {
+            Ok(metadata) if metadata.is_file() => copy_launcher(&installed, &backup.join(name))?,
+            Ok(_) => {
+                return Err(format!(
+                    "Expected a regular launcher at {}.",
+                    installed.display()
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let absent = backup.join(name).with_extension("absent");
+                fs::create_dir_all(absent.parent().unwrap()).map_err(|error| error.to_string())?;
+                fs::write(absent, []).map_err(|error| error.to_string())?;
+            }
+            Err(error) => {
+                return Err(format!(
+                    "Could not inspect {}: {error}",
+                    installed.display()
+                ));
+            }
         }
     }
     Ok(())
@@ -1174,7 +1200,12 @@ fn restore_launchers(install_root: &Path, backup_root: &Path) -> Result<(), Stri
         if saved.is_file() {
             copy_launcher(&saved, &install_root.join(name))?;
         } else if saved.with_extension("absent").is_file() {
-            remove_if_exists(&install_root.join(name))?;
+            let installed = install_root.join(name);
+            if let Err(error) = fs::remove_file(&installed)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(format!("Could not remove {}: {error}", installed.display()));
+            }
         }
     }
     Ok(())
@@ -1526,10 +1557,17 @@ fn connect_to_server(port: u16) -> std::io::Result<TcpStream> {
     TcpStream::connect_timeout(&address, Duration::from_millis(250))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HealthFormat {
+    Authenticated,
+    ManagedTrial,
+    ManagedRecovery,
+}
+
 fn server_readiness(
     root: &Path,
     port: u16,
-    open_browser: bool,
+    format: HealthFormat,
     child: Option<u32>,
 ) -> ServerReadiness {
     let Ok(mut stream) = connect_to_server(port) else {
@@ -1570,9 +1608,6 @@ fn server_readiness(
             Err(_) => return ServerReadiness::Starting,
         }
     }
-    let Some(health) = parse_health_response(&response, !open_browser && child.is_some()) else {
-        return ServerReadiness::Unverified;
-    };
     let Some(pid) = fs::read_to_string(pid_path(root))
         .ok()
         .and_then(|text| text.trim().parse::<u32>().ok())
@@ -1582,9 +1617,14 @@ fn server_readiness(
     if child.is_some_and(|expected| pid != expected) {
         return ServerReadiness::Unverified;
     }
-    // A managed rollback can start an older build without opening a browser.
+    // A managed update can start an older build without opening a browser.
     // Only that launcher's own child may use the old health format.
-    let legacy_child = !open_browser && child == Some(pid) && health.launcher_proof.is_none();
+    let Some(health) = parse_health_response(&response, format) else {
+        return ServerReadiness::Unverified;
+    };
+    let legacy_child = format != HealthFormat::Authenticated
+        && child == Some(pid)
+        && health.launcher_proof.is_none();
     if !legacy_child {
         let Ok(public) = fs::read(data_dir(root).join(launcher_health::PUBLIC_KEY_FILE)) else {
             return ServerReadiness::Unverified;
@@ -1605,14 +1645,38 @@ fn server_readiness(
     ServerReadiness::Ready
 }
 
-fn parse_health_response(response: &[u8], managed_child: bool) -> Option<launcher_health::Health> {
+fn parse_health_response(response: &[u8], format: HealthFormat) -> Option<launcher_health::Health> {
     let (headers, body) = std::str::from_utf8(response).ok()?.split_once("\r\n\r\n")?;
     let mut status = headers.lines().next()?.split_whitespace();
     if !matches!(status.next(), Some("HTTP/1.0" | "HTTP/1.1")) || status.next() != Some("200") {
         return None;
     }
-    let health: launcher_health::Health = serde_json::from_str(body).ok()?;
-    (health.ok && (managed_child || !health.server_id.trim().is_empty())).then_some(health)
+    let health: launcher_health::Health = match serde_json::from_str(body) {
+        Ok(health) => health,
+        Err(_) if format == HealthFormat::ManagedRecovery => {
+            // Older releases served health only after the library loaded.
+            // Recognize their exact response only while restoring a child.
+            let v: serde_json::Value = serde_json::from_str(body).ok()?;
+            if v.as_object()?.len() != 3
+                || v["ok"] != true
+                || !v["bookCount"].is_u64()
+                || v["version"].as_str()?.is_empty()
+            {
+                return None;
+            }
+            launcher_health::Health {
+                ok: true,
+                ready: true,
+                scanning: false,
+                catalogue_error: false,
+                server_id: String::new(),
+                launcher_proof: None,
+            }
+        }
+        Err(_) => return None,
+    };
+    (health.ok && (format != HealthFormat::Authenticated || !health.server_id.trim().is_empty()))
+        .then_some(health)
 }
 
 fn verified_health(
@@ -1871,6 +1935,29 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ))
+    }
+
+    #[test]
+    fn launcher_backup_and_rollback_leave_unexpected_directories_alone() {
+        let root = scratch("unexpected-launcher-directory");
+        let backup = root.join("backup");
+        let path = root.join(super::launcher_names()[0]);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("keep"), "existing").unwrap();
+        assert!(super::save_launchers(&root, &backup).is_err());
+        assert_eq!(fs::read_to_string(path.join("keep")).unwrap(), "existing");
+
+        let install = root.join("install");
+        super::save_launchers(&install, &backup).unwrap();
+        let path = install.join(super::launcher_names()[0]);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("keep"), "added later").unwrap();
+        assert!(super::restore_launchers(&install, &backup).is_err());
+        assert_eq!(
+            fs::read_to_string(path.join("keep")).unwrap(),
+            "added later"
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2462,8 +2549,9 @@ mod tests {
     }
 
     use super::{
-        configured_value_in, data_dir, named_update_argument, optional_named_update_argument,
-        parse_health_response, process_command_matches, verified_health,
+        HealthFormat, configured_value_in, data_dir, named_update_argument,
+        optional_named_update_argument, parse_health_response, process_command_matches,
+        verified_health,
     };
     use std::{ffi::OsString, fs, path::Path};
 
@@ -2595,8 +2683,21 @@ mod tests {
     #[test]
     fn health_response_requires_a_published_catalogue() {
         let legacy = b"HTTP/1.1 200 OK\r\n\r\n{\"ok\":true,\"ready\":true}";
-        assert!(parse_health_response(legacy, false).is_none());
-        assert!(parse_health_response(legacy, true).unwrap().ready);
+        assert!(parse_health_response(legacy, HealthFormat::Authenticated).is_none());
+        assert!(
+            parse_health_response(legacy, HealthFormat::ManagedRecovery)
+                .unwrap()
+                .ready
+        );
+        let synchronous =
+            b"HTTP/1.1 200 OK\r\n\r\n{\"ok\":true,\"bookCount\":0,\"version\":\"0.2.0\"}";
+        assert!(parse_health_response(synchronous, HealthFormat::Authenticated).is_none());
+        assert!(parse_health_response(synchronous, HealthFormat::ManagedTrial).is_none());
+        assert!(
+            parse_health_response(synchronous, HealthFormat::ManagedRecovery)
+                .unwrap()
+                .ready
+        );
         for body in [
             r#"{}"#,
             r#"{"ok":true,"scanning":false}"#,
@@ -2606,10 +2707,20 @@ mod tests {
             r#"{"ok":false,"serverId":"a","catalogueError":false,"scanning":false,"ready":true}"#,
         ] {
             let response = format!("HTTP/1.1 200 OK\r\n\r\n{body}");
-            assert!(parse_health_response(response.as_bytes(), false).is_none());
+            for format in [
+                HealthFormat::Authenticated,
+                HealthFormat::ManagedTrial,
+                HealthFormat::ManagedRecovery,
+            ] {
+                assert!(parse_health_response(response.as_bytes(), format).is_none());
+            }
         }
         assert!(
-            parse_health_response(b"HTTP/1.1 503 Error 200 Fallback\r\n\r\n{}", false).is_none()
+            parse_health_response(
+                b"HTTP/1.1 503 Error 200 Fallback\r\n\r\n{}",
+                HealthFormat::Authenticated
+            )
+            .is_none()
         );
     }
 
@@ -2617,7 +2728,7 @@ mod tests {
     fn only_the_current_signed_health_response_matches_the_launcher() {
         use ed25519_dalek::{Signer, SigningKey};
         let mut health = parse_health_response(
-            b"HTTP/1.1 200 OK\r\n\r\n{\"ok\":true,\"serverId\":\"fixture\",\"scanning\":false,\"ready\":true,\"catalogueError\":false}", false
+            b"HTTP/1.1 200 OK\r\n\r\n{\"ok\":true,\"serverId\":\"fixture\",\"scanning\":false,\"ready\":true,\"catalogueError\":false}", HealthFormat::Authenticated
         ).unwrap();
         let key = SigningKey::from_bytes(&[27; 32]);
         let public = key.verifying_key().to_bytes();
