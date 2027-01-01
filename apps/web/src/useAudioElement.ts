@@ -321,6 +321,8 @@ export function useAudioElement({
       setPlaybackPosition(audio, restoredPosition);
     }
     setPosition(restoredPosition);
+    // A failed file that will not move keeps its place staged until it is loaded again.
+    if (audio.error && Math.abs(audio.currentTime - restoredPosition) > 1) return;
     setPendingSeek(null);
     if (playWhenTrackLoads.current) {
       playWhenTrackLoads.current = false;
