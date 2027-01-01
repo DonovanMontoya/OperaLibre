@@ -567,3 +567,382 @@ async fn ebook_upload_does_not_follow_a_dangling_destination_symlink() {
     assert!(destination.is_symlink());
     assert!(!target.exists());
 }
+
+const AUDIOBOOK_UPLOAD_END: &[u8] = b"\r\n--operalibre-audiobook-test-boundary--\r\n";
+
+/// An upload whose client has sent the book name and some audio and then gone
+/// quiet, as a phone on a poor connection does.
+struct StalledUpload {
+    client: tokio::io::DuplexStream,
+    response: tokio::task::JoinHandle<TestResponse>,
+}
+
+impl StalledUpload {
+    /// Returns once the server has audio from this client on disk.
+    async fn start(server: &Arc<TestServer>, owner: &str, book_name: &str, audio: &str) -> Self {
+        let (mut client, body) = tokio::io::duplex(1024 * 1024);
+        client
+            .write_all(&audiobook_upload_head(book_name, audio))
+            .await
+            .unwrap();
+        let request = audiobook_upload_request(owner, Body::from_stream(ReaderStream::new(body)));
+        let task_server = server.clone();
+        let response = tokio::spawn(async move { task_server.send(request).await });
+        within_limit(async {
+            while !upload_staging_dirs(&server.library_root)
+                .iter()
+                .any(|dir| std::fs::metadata(dir.join(audio)).is_ok_and(|file| file.len() > 0))
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        Self { client, response }
+    }
+
+    async fn send_rest(&mut self) {
+        self.client.write_all(AUDIOBOOK_UPLOAD_END).await.unwrap();
+        self.client.shutdown().await.unwrap();
+    }
+
+    async fn finish(mut self) -> TestResponse {
+        self.send_rest().await;
+        within_limit(self.response).await.unwrap()
+    }
+}
+
+/// A liveness ceiling for slow CI hosts, not a scheduling assertion.
+async fn within_limit<T>(work: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(10), work)
+        .await
+        .expect("held up by something that should not block it")
+}
+
+fn complete_audiobook_upload(owner: &str, book_name: &str) -> Request<Body> {
+    let mut body = audiobook_upload_head(book_name, "01 Track.wav");
+    body.extend_from_slice(AUDIOBOOK_UPLOAD_END);
+    audiobook_upload_request(owner, Body::from(body))
+}
+
+#[tokio::test]
+async fn a_stalled_audiobook_upload_does_not_hold_up_other_library_changes() {
+    let server = Arc::new(TestServer::start(3).await);
+    let owner = server.setup_owner().await;
+    let (id, _) = server.first_book_and_track(&owner).await;
+    let slow = StalledUpload::start(&server, &owner, "Slow Book", "01 Track.wav").await;
+
+    let paired =
+        within_limit(server.upload_ebook(&id, &owner, "book.epub", alignment::build_test_epub()))
+            .await;
+    assert_eq!(paired.status, StatusCode::OK, "{}", paired.text());
+    for uri in [
+        format!("/api/books/{id}/cover"),
+        format!("/api/books/{id}/download"),
+    ] {
+        let changed =
+            within_limit(server.send_json("DELETE", &uri, &owner, serde_json::json!({}))).await;
+        assert_eq!(changed.status, StatusCode::OK, "{uri}: {}", changed.text());
+    }
+    assert!(!server.library_root.join("Book 00").exists());
+    // The scans above met the unfinished book and left it alone.
+    let books = server.get("/api/books", &owner).await.json();
+    let books = books.as_array().unwrap();
+    assert_eq!(books.len(), 2);
+    assert!(books.iter().all(|book| book["id"] != id.as_str()));
+
+    let slow = slow.finish().await;
+    assert_eq!(slow.status, StatusCode::OK, "{}", slow.text());
+    assert_eq!(
+        std::fs::read(server.library_root.join("Slow Book/01 Track.wav")).unwrap(),
+        fixture_wav()
+    );
+    assert!(upload_staging_dirs(&server.library_root).is_empty());
+}
+
+/// Send an upload behind another one, and check that it waits for its turn
+/// without a folder of its own.
+async fn waiting_upload(
+    server: &Arc<TestServer>,
+    request: Request<Body>,
+) -> tokio::task::JoinHandle<TestResponse> {
+    let task_server = server.clone();
+    let mut response = tokio::spawn(async move { task_server.send(request).await });
+    let early = tokio::time::timeout(Duration::from_millis(200), &mut response).await;
+    assert!(early.is_err(), "answered before its turn");
+    assert_eq!(upload_staging_dirs(&server.library_root).len(), 1);
+    response
+}
+
+#[tokio::test]
+async fn a_second_audiobook_upload_waits_for_the_first() {
+    let server = Arc::new(TestServer::start(0).await);
+    let owner = server.setup_owner().await;
+    let first = StalledUpload::start(&server, &owner, "First Book", "01 Track.wav").await;
+    let second = waiting_upload(&server, complete_audiobook_upload(&owner, "Second Book")).await;
+    let same_name = waiting_upload(&server, complete_audiobook_upload(&owner, "First Book")).await;
+
+    assert_eq!(first.finish().await.status, StatusCode::OK);
+    let second = within_limit(second).await.unwrap();
+    assert_eq!(second.status, StatusCode::OK, "{}", second.text());
+    assert_eq!(second.json().as_array().unwrap().len(), 2);
+    let lost = within_limit(same_name).await.unwrap();
+    assert_eq!(lost.status, StatusCode::CONFLICT, "{}", lost.text());
+    assert!(
+        lost.text()
+            .contains("A library folder named 'First Book' already exists"),
+        "{}",
+        lost.text()
+    );
+    assert!(upload_staging_dirs(&server.library_root).is_empty());
+}
+
+#[tokio::test]
+async fn a_waiting_upload_whose_client_left_does_not_block_the_next() {
+    let server = Arc::new(TestServer::start(0).await);
+    let owner = server.setup_owner().await;
+    let first = StalledUpload::start(&server, &owner, "First Book", "01 Track.wav").await;
+    let dropped = waiting_upload(&server, complete_audiobook_upload(&owner, "Dropped")).await;
+    // Nobody reads this body yet, so nobody notices that it was cut short.
+    let cut_short = audiobook_upload_head("Cut Short", "01 Track.wav");
+    let cut_short = audiobook_upload_request(&owner, Body::from(cut_short));
+    let cut_short = waiting_upload(&server, cut_short).await;
+    let next = waiting_upload(&server, complete_audiobook_upload(&owner, "Next Book")).await;
+    dropped.abort();
+    assert!(matches!(dropped.await, Err(error) if error.is_cancelled()));
+
+    assert_eq!(first.finish().await.status, StatusCode::OK);
+    let cut_short = within_limit(cut_short).await.unwrap();
+    assert_eq!(cut_short.status, StatusCode::BAD_REQUEST);
+    let next = within_limit(next).await.unwrap();
+    assert_eq!(next.status, StatusCode::OK, "{}", next.text());
+    assert_eq!(next.json().as_array().unwrap().len(), 2);
+    assert!(upload_staging_dirs(&server.library_root).is_empty());
+}
+
+/// The move reads the server's configuration file, so this test runs again in
+/// a process of its own that has one.
+#[tokio::test]
+async fn a_library_move_waits_for_uploads_but_does_not_stop_them_while_it_waits_for_jobs() {
+    const CHILD: &str = "OPERALIBRE_TEST_LIBRARY_MOVE";
+    let Some(config) = std::env::var_os(CHILD) else {
+        let folder = tempfile::tempdir().unwrap();
+        let config = folder.path().join("server.config");
+        let result = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "http_tests::uploads::a_library_move_waits_for_uploads_but_does_not_stop_them_while_it_waits_for_jobs",
+                "--nocapture",
+            ])
+            .env_remove("OPERALIBRE_WEB_DIST_DIR")
+            .env("OPERALIBRE_SERVER_CONFIG", &config)
+            .env(CHILD, &config)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return;
+    };
+    let server = Arc::new(TestServer::start(0).await);
+    let owner = server.setup_owner().await;
+    std::fs::write(
+        &config,
+        format!(
+            "library_root = {}\ndata_dir = {}\n",
+            server.library_root.display(),
+            server.state.database_path.parent().unwrap().display()
+        ),
+    )
+    .unwrap();
+    let relocation = &server.state.relocation;
+    let moved_to = server._root.path().join("moved");
+    let move_status = async || server.get("/api/library/migration", &owner).await.json();
+
+    // A job that can run for hours, and a move queued behind it.
+    let job = relocation.writers.read().await;
+    let started = server
+        .send_json(
+            "POST",
+            "/api/library/migration",
+            &owner,
+            serde_json::json!({"destination": moved_to, "confirmed": true}),
+        )
+        .await;
+    assert_eq!(started.status, StatusCode::ACCEPTED, "{}", started.text());
+    within_limit(async {
+        while relocation.writers.try_read().is_ok() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let uploaded = within_limit(server.send(complete_audiobook_upload(&owner, "Meanwhile"))).await;
+    assert_eq!(uploaded.status, StatusCode::OK, "{}", uploaded.text());
+
+    // Without the job, the move is next in line behind an upload in progress,
+    // and a later upload is behind the move. A move that did not wait would be
+    // done well before the first one is.
+    let slow = StalledUpload::start(&server, &owner, "Slow Book", "01 Track.wav").await;
+    drop(job);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let later = waiting_upload(&server, complete_audiobook_upload(&owner, "Later Book")).await;
+    assert_eq!(move_status().await["state"], "moving");
+    assert!(!moved_to.exists());
+    let slow = slow.finish().await;
+    assert_eq!(slow.status, StatusCode::OK, "{}", slow.text());
+    let later = within_limit(later).await.unwrap();
+    assert_eq!(later.status, StatusCode::OK, "{}", later.text());
+
+    within_limit(async {
+        while move_status().await["state"] == "moving" {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert_eq!(move_status().await["state"], "complete");
+    for book in ["Meanwhile", "Slow Book", "Later Book"] {
+        assert_eq!(
+            std::fs::read(moved_to.join(book).join("01 Track.wav")).unwrap(),
+            fixture_wav()
+        );
+    }
+    assert!(upload_staging_dirs(&moved_to).is_empty());
+    let books = server.get("/api/books", &owner).await.json();
+    assert_eq!(books.as_array().unwrap().len(), 3);
+}
+
+/// Send the rest of an upload while something else holds the upload lock, and
+/// let its client leave once the server has all of it and waits for that lock.
+async fn arrive_and_leave(server: &Arc<TestServer>, mut upload: StalledUpload) {
+    let users_of_the_lock = Arc::strong_count(&server.state.upload_lock);
+    upload.send_rest().await;
+    within_limit(async {
+        while Arc::strong_count(&server.state.upload_lock) == users_of_the_lock {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    upload.response.abort();
+    assert!(matches!(upload.response.await, Err(error) if error.is_cancelled()));
+}
+
+#[tokio::test]
+async fn an_audiobook_that_arrived_is_published_after_its_client_left() {
+    let server = Arc::new(TestServer::start(1).await);
+    let owner = server.setup_owner().await;
+    let (id, _) = server.first_book_and_track(&owner).await;
+    for (kind, file) in [
+        ("ebook", alignment::build_test_epub()),
+        ("cover", updates_and_covers::cover_fixture([2, 3, 4])),
+    ] {
+        let slow = StalledUpload::start(&server, &owner, kind, "01 Track.wav").await;
+        // An EPUB or cover that started later stalls with the upload lock held.
+        let (mut client, body) = tokio::io::duplex(1024 * 1024);
+        let head = "--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"book.epub\"\r\n\r\n";
+        client.write_all(head.as_bytes()).await.unwrap();
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("/api/books/{id}/{kind}"))
+            .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=test")
+            .body(Body::from_stream(ReaderStream::new(body)))
+            .unwrap();
+        let task_server = server.clone();
+        let stalled = tokio::spawn(async move { task_server.send(request).await });
+        within_limit(async {
+            while server.state.upload_lock.try_lock().is_ok() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+
+        arrive_and_leave(&server, slow).await;
+        assert!(!server.library_root.join(kind).exists());
+        // The next upload and a library move still wait for this one.
+        assert!(server.state.relocation.uploads.try_lock().is_err());
+        client.write_all(&file).await.unwrap();
+        client.write_all(b"\r\n--test--\r\n").await.unwrap();
+        client.shutdown().await.unwrap();
+        let stalled = within_limit(stalled).await.unwrap();
+        assert_eq!(stalled.status, StatusCode::OK, "{}", stalled.text());
+
+        // The owner saw no answer and sends the book again.
+        let again = within_limit(server.send(complete_audiobook_upload(&owner, kind))).await;
+        assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.text());
+        assert_eq!(
+            std::fs::read(server.library_root.join(kind).join("01 Track.wav")).unwrap(),
+            fixture_wav()
+        );
+        assert!(upload_staging_dirs(&server.library_root).is_empty());
+    }
+    let books = server.get("/api/books", &owner).await.json();
+    assert_eq!(books.as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn a_stop_waits_briefly_for_an_arrived_upload_and_for_nothing_else() {
+    let server = Arc::new(TestServer::start(0).await);
+    let owner = server.setup_owner().await;
+    let stop_wait = async || {
+        // The clock jumps to the next timer once nothing else can run.
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+        finish_publishing(&server.state).await;
+        tokio::time::resume();
+        started.elapsed()
+    };
+    // Still being received. A library move holds the same lock.
+    let upload = StalledUpload::start(&server, &owner, "Arrived", "01 Track.wav").await;
+    assert!(server.state.relocation.uploads.try_lock().is_err());
+    assert!(stop_wait().await < Duration::from_secs(1));
+
+    let other_change = within_limit(server.state.upload_lock.lock()).await;
+    arrive_and_leave(&server, upload).await;
+    let waited = stop_wait().await;
+    assert!(waited >= Duration::from_secs(5) && waited < Duration::from_secs(6));
+    assert!(!server.library_root.join("Arrived").exists());
+
+    drop(other_change);
+    within_limit(finish_publishing(&server.state)).await;
+    assert!(server.library_root.join("Arrived/01 Track.wav").is_file());
+    assert!(upload_staging_dirs(&server.library_root).is_empty());
+    assert_eq!(server.state.library.read().await.books.len(), 1);
+}
+
+#[tokio::test]
+async fn an_upload_that_fails_after_its_client_left_leaves_nothing() {
+    let server = Arc::new(TestServer::start(0).await);
+    let owner = server.setup_owner().await;
+    let upload = StalledUpload::start(&server, &owner, "Taken Name", "01 Track.wav").await;
+    let other_change = within_limit(server.state.upload_lock.lock()).await;
+    arrive_and_leave(&server, upload).await;
+    std::fs::create_dir(server.library_root.join("Taken Name")).unwrap();
+    drop(other_change);
+    drop(within_limit(server.state.relocation.uploads.lock()).await);
+    drop(within_limit(server.state.upload_lock.lock()).await);
+    assert!(upload_staging_dirs(&server.library_root).is_empty());
+    let kept = std::fs::read_dir(server.library_root.join("Taken Name")).unwrap();
+    assert_eq!(kept.count(), 0);
+}
+
+#[tokio::test]
+async fn an_audiobook_upload_past_the_size_limit_leaves_nothing() {
+    let mut server = TestServer::start(0).await;
+    let owner = server.setup_owner().await;
+    server.state.max_upload_bytes = Some(fixture_wav().len() as u64 - 1);
+    server.router = build_router(server.state.clone(), None, &[]).unwrap();
+    let response = server
+        .send(complete_audiobook_upload(&owner, "Too Big"))
+        .await;
+    assert_eq!(
+        response.status,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "{}",
+        response.text()
+    );
+    assert!(!server.library_root.join("Too Big").exists());
+    assert!(upload_staging_dirs(&server.library_root).is_empty());
+}

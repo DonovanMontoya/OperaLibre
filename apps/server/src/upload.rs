@@ -46,7 +46,10 @@ pub(crate) async fn upload_audiobook(
     AdminUser(auth): AdminUser,
     mut multipart: Multipart,
 ) -> Result<Json<Vec<Book>>, ApiError> {
-    let _upload_guard = state.upload_lock.lock().await;
+    // One upload arrives at a time, into a library that stays where it is. The
+    // upload lock waits for the whole body: a slow client must not hold up
+    // other changes.
+    let arriving = state.relocation.uploads.clone().lock_owned().await;
     let state = state.current_library();
     fs::create_dir_all(&state.library_root).await?;
 
@@ -55,9 +58,7 @@ pub(crate) async fn upload_audiobook(
     fs::create_dir(&staging_path).await?;
     let staging = UploadStaging(Some(staging_path));
 
-    stage_and_publish_upload(&state, staging, &mut multipart).await?;
-
-    rescan_library(&state).await?;
+    stage_and_publish_upload(&state, arriving, staging, &mut multipart).await?;
     Ok(Json(books_with_progress(&state, &auth).await?))
 }
 
@@ -376,6 +377,7 @@ impl Drop for UploadStaging {
 /// its book name. The staging directory is removed unless it was published.
 async fn stage_and_publish_upload(
     state: &AppState,
+    arriving: OwnedMutexGuard<()>,
     staging: UploadStaging,
     multipart: &mut Multipart,
 ) -> Result<(), ApiError> {
@@ -393,6 +395,40 @@ async fn stage_and_publish_upload(
             return Err(error);
         }
     };
+    // Another change can hold the upload lock for long. What has arrived is
+    // published all the same if its client does not wait for that.
+    let publishing = state.relocation.publishing.clone().lock_owned().await;
+    let state = state.clone();
+    tokio::spawn(async move {
+        let _publishing = publishing;
+        publish_upload(state, arriving, staging, upload)
+            .await
+            .inspect_err(|error| tracing::warn!("upload not finished: {}", error.message))
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("Could not publish the upload: {error}")))?
+}
+
+/// Let an upload whose client may have left finish before the server exits.
+/// Comes after the connections have drained. An update gives those 30 seconds
+/// and its launcher waits 45 for the exit, so 5 more still fit.
+pub(crate) async fn finish_publishing(state: &AppState) {
+    let publishing = state.relocation.publishing.lock();
+    if tokio::time::timeout(Duration::from_secs(5), publishing)
+        .await
+        .is_err()
+    {
+        tracing::warn!("exiting before an upload that had arrived was added to the library");
+    }
+}
+
+async fn publish_upload(
+    state: AppState,
+    _arriving: OwnedMutexGuard<()>,
+    staging: UploadStaging,
+    upload: ReceivedAudiobook,
+) -> Result<(), ApiError> {
+    let upload_guard = state.upload_lock.clone().lock_owned().await;
     let staging = if upload.cue_files.is_empty() {
         staging
     } else {
@@ -411,8 +447,9 @@ async fn stage_and_publish_upload(
     // The rename and the decision to keep the folder run together on the
     // blocking pool, where a dropped request cannot split them. Removing the
     // staging path while a rename is in flight could otherwise delete files
-    // from the book that rename just published.
-    tokio::task::spawn_blocking(move || {
+    // from the book that rename just published. The lock goes along, so another
+    // upload of the same name cannot pass its check before the rename is done.
+    let _upload_guard = tokio::task::spawn_blocking(move || {
         let mut staging = staging;
         #[expect(
             clippy::disallowed_methods,
@@ -420,11 +457,11 @@ async fn stage_and_publish_upload(
         )]
         std::fs::rename(staging.path(), &destination)?;
         staging.0 = None;
-        Ok::<_, io::Error>(())
+        Ok::<_, io::Error>(upload_guard)
     })
     .await
     .map_err(|error| ApiError::internal(format!("Could not publish the upload: {error}")))??;
-    Ok(())
+    Ok(rescan_library(&state).await?)
 }
 
 fn book_name_taken(book_name: &str) -> ApiError {
