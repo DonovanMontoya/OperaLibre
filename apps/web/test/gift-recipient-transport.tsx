@@ -89,4 +89,9 @@ const transport = createExperimentalRecipientTransport(async () => details, {
     close() {}
   }; }
 });
-createRoot(document.getElementById("root")!).render(<ExperimentalGiftRoute link={link} transport={transport} importGift={async () => { if (!window.verifiedArchive) throw new Error("unverified"); window.importCount++; return "imported"; }} onClose={() => {}} />);
+createRoot(document.getElementById("root")!).render(<ExperimentalGiftRoute link={link} transport={transport} importGift={async () => {
+  if (!window.verifiedArchive) throw new Error("unverified");
+  window.importCount++;
+  if (window.importCount === 1 && new URLSearchParams(location.search).has("save-interrupted")) throw new Error("device storage full");
+  return "imported";
+}} onClose={() => {}} />);

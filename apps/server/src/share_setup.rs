@@ -194,6 +194,12 @@ pub(crate) async fn readers_may_send(state: &AppState) -> Option<bool> {
         .map(|config| config.allow_readers)
 }
 
+pub(crate) async fn relay_configured(state: &AppState) -> Result<Option<bool>, ApiError> {
+    Ok(load(state)
+        .await?
+        .map(|config| config.connectivity.has_relay()))
+}
+
 async fn load(state: &AppState) -> Result<Option<StoredConfiguration>, ApiError> {
     let payload = state
         .database
@@ -355,6 +361,8 @@ pub(crate) struct InstallCloudflareBroker {
     account_id: Option<String>,
     #[serde(default)]
     relay_only: bool,
+    #[serde(default)]
+    update_only: bool,
 }
 
 /// Installs the broker in the owner's Cloudflare account and saves the
@@ -386,6 +394,15 @@ pub(crate) async fn install_cloudflare_broker(
     let _gate = SETUP_GATE.lock().await;
     ensure_experiment(&state).await?;
     let previous = load(&state).await?;
+    if input.update_only {
+        if input.relay_only {
+            return Err(ApiError::bad_request("Choose one gift setup action."));
+        }
+        let config =
+            previous.ok_or_else(|| ApiError::bad_request("Set up the gift broker first."))?;
+        crate::share_cloudflare::update(token, account, &config.broker_origin).await?;
+        return Ok(Json(snapshot(Some(&config))?));
+    }
     if input.relay_only {
         let mut config = previous.ok_or_else(|| {
             ApiError::bad_request("Set up the gift broker before enabling the relay.")
@@ -545,6 +562,7 @@ pub(crate) enum RouteCheck {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GiftConnectionCheck {
     broker: crate::share_broker::BrokerCheck,
+    broker_max_gift_seconds: Option<u64>,
     relay: RouteCheck,
     public_address: RouteCheck,
     checked_at: u64,
@@ -593,10 +611,11 @@ pub(crate) async fn check_configuration(
             route("srflx", |probe| probe.reflexive),
         )
     };
-    let (broker, (relay, public_address)) =
+    let ((broker, broker_max_gift_seconds), (relay, public_address)) =
         tokio::join!(broker.check_owner(&config.owner_secret), routes);
     Ok(Json(GiftConnectionCheck {
         broker,
+        broker_max_gift_seconds,
         relay,
         public_address,
         checked_at: unix_now_seconds(),
@@ -670,6 +689,7 @@ pub(crate) async fn abandon_configured_senders(
 pub(crate) struct CreatedGift {
     gift_url: String,
     expires_at: i64,
+    relay_configured: bool,
     /// Returned only to the authenticated sender, never placed in the gift
     /// fragment. Revocation still requires that sender's server session.
     management_token: String,
@@ -720,6 +740,7 @@ pub(crate) fn abandon_handoff_for_test(state: AppState, auth: AuthUser, manageme
         gift: Some(CreatedGift {
             gift_url: String::new(),
             expires_at: 0,
+            relay_configured: false,
             management_token,
         }),
         rollback: Some((state, auth)),
@@ -782,6 +803,7 @@ async fn create_owned(
     }
     let broker = configured_broker(&config.broker_origin)
         .map_err(|_| ApiError::service_unavailable("Gift broker configuration is invalid."))?;
+    crate::share::reclaim_sender_slot(&state, &broker, &config.owner_secret, &auth.id).await?;
     if config.retain_sender_state {
         crate::share::prune_confirmed_recovery(&state).await?;
     }
@@ -836,15 +858,12 @@ async fn create_owned(
     }
     let gift_url = session.gift_url.clone();
     let expires_at = session.expires_at as i64;
-    // The session already owns bounded file/task guards. Observe completion
-    // without logging peer errors that might include SDP or credentials.
-    tokio::spawn(async move {
-        let _ = session.wait().await;
-    });
+    session.observe_delivery(&state, &invitation.token);
     Ok(GiftHandoff {
         gift: Some(CreatedGift {
             gift_url,
             expires_at,
+            relay_configured: config.connectivity.has_relay(),
             management_token: invitation.token,
         }),
         rollback: Some((state, auth)),
