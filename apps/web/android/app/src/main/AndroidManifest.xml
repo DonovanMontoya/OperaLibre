@@ -136,6 +136,17 @@
             tools:node="merge" />
     </application>
 
+    <!-- Dictionaries the ebook reader may open a selected word in. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.DEFINE" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT" />
+            <data android:mimeType="text/plain" />
+        </intent>
+    </queries>
+
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />

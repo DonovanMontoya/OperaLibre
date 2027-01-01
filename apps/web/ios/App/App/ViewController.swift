@@ -86,6 +86,7 @@ class ViewController: CAPBridgeViewController {
                 injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
         bridge?.registerPluginInstance(AppIconPlugin())
+        bridge?.registerPluginInstance(DictionaryPlugin())
         webView?.scrollView.bounces = false
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
@@ -119,6 +120,25 @@ final class AppIconPlugin: CAPPlugin, CAPBridgedPlugin {
                 if let error { call.reject(error.localizedDescription); return }
                 call.resolve(["name": name])
             }
+        }
+    }
+}
+
+/// Shows the system dictionary for a word selected in the ebook reader.
+@objc(DictionaryPlugin)
+final class DictionaryPlugin: CAPPlugin, CAPBridgedPlugin {
+    let identifier = "DictionaryPlugin"
+    let jsName = "Dictionary"
+    let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "lookUp", returnType: CAPPluginReturnPromise)
+    ]
+
+    @objc func lookUp(_ call: CAPPluginCall) {
+        guard let term = call.getString("term"), !term.isEmpty else { call.reject("Missing term"); return }
+        DispatchQueue.main.async { [weak self] in
+            guard var presenter = self?.bridge?.viewController else { call.reject("No view to show it in"); return }
+            while let shown = presenter.presentedViewController { presenter = shown }
+            presenter.present(UIReferenceLibraryViewController(term: term), animated: true) { call.resolve() }
         }
     }
 }

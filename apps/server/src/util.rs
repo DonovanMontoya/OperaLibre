@@ -368,6 +368,22 @@ pub(crate) fn rfc3339_utc(unix_seconds: u64) -> String {
     )
 }
 
+/// Text a reader may leave out, trimmed; blank counts as left out. `name`
+/// says in the refusal what was too long, such as "clip title".
+pub(crate) fn optional_text(
+    value: Option<String>,
+    max_chars: usize,
+    name: &str,
+) -> Result<Option<String>, ApiError> {
+    let value = value.map(|value| value.trim().to_string());
+    match value {
+        Some(value) if value.chars().count() > max_chars => Err(ApiError::bad_request(format!(
+            "The {name} can be at most {max_chars} characters."
+        ))),
+        value => Ok(value.filter(|value| !value.is_empty())),
+    }
+}
+
 pub(crate) fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     if left.len() != right.len() {
         return false;
