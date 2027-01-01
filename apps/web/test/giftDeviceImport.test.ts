@@ -33,6 +33,22 @@ test("a read-along gift passes the check made before downloading, as it does the
   assert.throws(() => buildImportBase(id, assets.filter(asset => asset.kind !== "metadata"), metadata), /alignment dependencies/);
 });
 
+test("an in-place save retry rechecks the same files and cannot replace a pending gift", async () => {
+  const data = new Map<string, string>();
+  const storage = { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => { data.set(key, value); }, removeItem: (key: string) => { data.delete(key); } };
+  let checks = 0;
+  const extract = async () => {
+    if (++checks === 1) throw new Error("not enough space");
+    return { directory: `device-library/gift-${id}` };
+  };
+  await assert.rejects(stageGiftImport(storage, id, [ebook], { title: "Gift" }, extract), /not enough space/);
+  await assert.rejects(stageGiftImport(storage, id, [{ ...ebook, sha256: "b".repeat(64) }], { title: "Gift" }, extract), /pending gift/);
+  await assert.rejects(stageGiftImport(storage, id, [ebook], { title: "Changed" }, extract), /pending gift/);
+  assert.equal(checks, 1);
+  assert.equal(await stageGiftImport(storage, id, [ebook], { title: "Gift" }, extract), "imported");
+  assert.equal(checks, 2);
+});
+
 test("file commit before index survives interruption and retries verification", async () => {
   const data = new Map<string, string>();
   const storage = { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => { data.set(key, value); }, removeItem: (key: string) => { data.delete(key); } };

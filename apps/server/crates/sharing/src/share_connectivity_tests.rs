@@ -20,6 +20,20 @@ fn turn() -> Connectivity {
 }
 
 #[test]
+fn relay_status_requires_a_real_relay_in_addition_to_permission() {
+    assert!(!Connectivity::default().has_relay());
+    let direct = configured(serde_json::json!({
+        "iceServers": [{ "urls": ["stun:stun.example:3478"] }], "relayAllowed": true
+    }));
+    direct.validate().unwrap();
+    assert!(!direct.has_relay());
+    assert!(turn().has_relay());
+    let mut disabled = turn();
+    disabled.relay_allowed = false;
+    assert!(!disabled.has_relay());
+}
+
+#[test]
 fn host_default_has_no_external_servers_or_relay() {
     let rtc = ConnectivityConfig::default().rtc_configuration();
     assert!(rtc.ice_servers().is_empty());
@@ -493,7 +507,10 @@ async fn connection_check_reports_whether_the_relay_answered() -> anyhow::Result
         .check_configuration(now)
         .await?;
     assert_eq!(servers.expected_candidates(), ["relay"]);
-    let found = crate::share_sender::probe_candidates(&servers, Duration::from_secs(10)).await;
+    // The loopback-only TURN fixture cannot always reply to a VPN interface.
+    let found =
+        crate::share_sender::probe_candidates_on(&servers, Duration::from_secs(10), "127.0.0.1:0")
+            .await;
     server.stop().await?;
     assert!(found?.relay);
 
@@ -502,7 +519,9 @@ async fn connection_check_reports_whether_the_relay_answered() -> anyhow::Result
         .check_configuration(now)
         .await?;
     let started = std::time::Instant::now();
-    let found = crate::share_sender::probe_candidates(&servers, Duration::from_secs(2)).await?;
+    let found =
+        crate::share_sender::probe_candidates_on(&servers, Duration::from_secs(2), "127.0.0.1:0")
+            .await?;
     assert!(!found.relay);
     assert!(started.elapsed() < Duration::from_secs(5));
     Ok(())

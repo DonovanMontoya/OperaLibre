@@ -13,11 +13,12 @@ html.native-app.platform-ios.side-rail .epub-reader.immersive .epub-topbar {
 /* Open upright (hinge across), the Duo's clock and Wi-Fi mark sit around the
    camera in the top-right corner, yet the safe area reserves the whole band
    above them. The header moves up into that band, level with the clock, and
-   stops short of it; the page starts right below. The clearance fits a
-   two-digit hour. */
+   stops short of it; the page starts right below. A Live Activity widens the
+   cluster, so the clearance follows the width iOS reports, and never drops
+   below the room a two-digit hour needs. */
 html.native-app.platform-ios[data-fold-axis="horizontal"] .epub-reader.immersive .epub-topbar {
   --status-cluster-rise: 56px;
-  --status-cluster-clearance: 144px;
+  --status-cluster-clearance: max(144px, calc(var(--status-cluster-width, 0px) + 10px));
   padding-top: max(12px, calc(env(safe-area-inset-top) - var(--status-cluster-rise)));
   padding-right: max(16px, env(safe-area-inset-right), var(--status-cluster-clearance));
 }
@@ -2677,6 +2678,9 @@ html.native-app .native-shell.device-ipad.library-book-open .book-action-rail {
   cursor: default;
 }
 
+/* "No ebook" opens the EPUB picker for someone who can add one. */
+button.book-action.is-unavailable:not(:disabled) { cursor: pointer; }
+
 .book-action:is(.is-unavailable, .book-action-more:disabled) {
   color: var(--ink-faded);
 }
@@ -2714,6 +2718,18 @@ html.native-app .native-shell.device-ipad.library-book-open .book-action-rail {
   stroke-width: 2;
   stroke-linecap: round;
   transition: stroke-dasharray 0.25s ease;
+}
+
+/* Read along's ring: turning until the sync reports how far it has got, then
+   filling, and a whole gold ring once the book is synced. */
+.sync-ring .sync-ring-track { stroke: rgba(var(--ink-rgb), 0.14); }
+.sync-ring.is-synced circle { stroke: var(--gold); }
+.sync-ring.is-paused circle:not(.sync-ring-track) { stroke: var(--ink-faded); }
+.sync-ring.is-syncing.is-waiting { animation: sync-ring-turn 1.6s linear infinite; }
+
+@keyframes sync-ring-turn {
+  from { transform: rotate(-90deg); }
+  to { transform: rotate(270deg); }
 }
 
 /* The narrowest phones and columns: trade breathing room for whole words. */
@@ -2816,6 +2832,8 @@ html.native-app.platform-ios .book-action-menu > * + * {
   .book-action-progress circle {
     transition: none;
   }
+
+  .sync-ring.is-syncing.is-waiting { animation: none; }
 }
 
 .book-action-item {

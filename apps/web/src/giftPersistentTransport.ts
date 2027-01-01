@@ -77,7 +77,7 @@ export function createPersistentGiftTransport(verifiedPreview: VerifiedPreviewSo
       cached = { identity: key, details: structuredClone(details) };
       return details;
     },
-    async receive(link, details, signal) {
+    async receive(link, details, signal, onProgress) {
       link = Object.freeze({ ...link });
       const key = identity(link);
       if (!cached || cached.identity !== key || JSON.stringify(details) !== JSON.stringify(cached.details) || signal.aborted) throw new GiftScreenError("unavailable");
@@ -140,7 +140,7 @@ export function createPersistentGiftTransport(verifiedPreview: VerifiedPreviewSo
         const loaded = await options.storage.loadOptional(giftId);
         if (!loaded) throw new GiftScreenError("unavailable"); return loaded;
       }, compareAndSwap: options.storage.compareAndSwap });
-      await receiveRecoveredGift(link, descriptor, signal, options.stages.recover, protocol);
+      await receiveRecoveredGift(link, descriptor, signal, options.stages.recover, protocol, onProgress);
     }
   };
 }

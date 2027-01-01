@@ -1,6 +1,8 @@
 import { useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { GiftAppBoundary } from "../src/GiftAppBoundary";
+import { useImmersiveOverlayOpen } from "../src/immersiveOverlay";
+import type { GiftDownloadProgress } from "../src/GiftScreen";
 import type { NativeGiftApp } from "../src/giftAppLinks";
 import type { GiftTransport } from "../src/ExperimentalGiftRoute";
 import "../src/styles.css";
@@ -20,11 +22,21 @@ const transport: GiftTransport = {
     metrics.lastGiftId = link.giftId ?? null;
     return { giftId: "gift____________", assets: [], metadata: { title: "A private gift" }, preview: { sender: "Alex", title: "A private gift", author: "A. Writer", summary: "A private summary", message: "For you", coverUrl: null, formats: ["EPUB"], sizeBytes: 12 } };
   },
-  async receive() { metrics.receives++; },
+  async receive(_link, _details, signal, onProgress) {
+    metrics.receives++;
+    if (!query.has("progress")) return;
+    window.reportGiftProgress = onProgress;
+    await new Promise<void>((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+  },
 };
+declare global { interface Window { reportGiftProgress?: GiftDownloadProgress } }
 declare global { interface Window { nativeGiftTest: { metrics: typeof metrics; finish(url?: string): void; open(url: string): void } } }
 window.nativeGiftTest = { metrics, finish(url) { resolveLaunch(url ? { url } : undefined); }, open(url) { listener?.({ url }); } };
-function Fallback() { useEffect(() => { metrics.fallbackMounts++; }, []); return <h1>Server onboarding fallback</h1>; }
+function Fallback() {
+  const covered = useImmersiveOverlayOpen();
+  useEffect(() => { metrics.fallbackMounts++; }, []);
+  return <h1 data-native-tabs={covered ? "hidden" : "visible"}>Server onboarding fallback</h1>;
+}
 const query = new URLSearchParams(location.search);
 // `?receiving=off` starts with the device's receiving switch off, as a new install does.
 let receivingOn = false;
