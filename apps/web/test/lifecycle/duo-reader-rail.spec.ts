@@ -25,6 +25,37 @@ test('the Duo Book reader title clears the close target and stays before the cre
   await expect(page.locator('.epub-reader')).toHaveCount(0);
 });
 
+for (const active of [true, false]) {
+  test(`the open upright Duo ${active ? 'half-open' : 'flat'} reader keeps its header clear of the clock and a Live Activity`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.setViewportSize({ width: 669, height: 951 });
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 82 } });
+    await page.goto(`${site.url}test/reader-catch-up.html?immersive&narration&listening=1`);
+    await expect(page.locator('.epub-loading')).toHaveCount(0);
+    await page.evaluate(() => document.documentElement.classList.add('native-app', 'platform-ios'));
+    // The widths iOS reports: the clock alone, a small Live Activity, a wide
+    // one, the clock again once it ends, and an iOS that reports nothing.
+    for (const statusClusterWidth of [134, 183, 226, 134, undefined]) {
+      await page.evaluate(async ({ active, statusClusterWidth }) => {
+        const path = '/src/deviceFold.ts';
+        const { applyDeviceFold } = await import(path);
+        applyDeviceFold(document.documentElement, { posture: active ? 'half-open' : 'flat', statusClusterWidth,
+          fold: { x: 0, y: 460, width: 669, height: 31, axis: 'horizontal', active } });
+      }, { active, statusClusterWidth });
+      const clusterLeft = 669 - (statusClusterWidth ?? 134);
+      const last = (await page.locator('.epub-topbar-actions button:visible').last().boundingBox())!;
+      expect(last.x + last.width).toBeLessThanOrEqual(clusterLeft - 8);
+      expect(last.x + last.width).toBeGreaterThanOrEqual(clusterLeft - 12);
+      const title = (await page.locator('.epub-topbar-title').boundingBox())!;
+      const firstAction = (await page.locator('.epub-topbar-actions').boundingBox())!;
+      expect(title.width).toBeGreaterThanOrEqual(120);
+      expect(title.x + title.width).toBeLessThanOrEqual(firstAction.x);
+    }
+    await cdp.detach();
+  });
+}
+
 for (const edge of ['left', 'right'] as const) {
   for (const posture of ['flat', 'closed'] as const) {
     for (const height of [264, 300]) {

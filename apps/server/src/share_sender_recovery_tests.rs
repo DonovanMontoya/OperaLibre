@@ -949,10 +949,10 @@ async fn reopened_sender_rotates_stale_offer_and_transfers_verified_zip_over_rea
         let (gathered, mut gather) = tokio::sync::mpsc::channel(1);
         let (frames, mut received) = tokio::sync::mpsc::channel(16);
         let peer = RecipientPeer(
-            crate::share_sender::create_configured_peer(
-                &crate::share_connectivity::ConnectivityConfig::default(),
-                Arc::new(RecipientHandler { gathered, frames }),
-            )
+            crate::share_sender::create_loopback_recipient(Arc::new(RecipientHandler {
+                gathered,
+                frames,
+            }))
             .await?,
         );
         peer.0
