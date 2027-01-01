@@ -272,7 +272,7 @@ pub(crate) async fn recover_saved_senders(
         let id = record.id();
         let session =
             crate::share_service::run_authorized(true, record.expires_at, move |stop| async move {
-                let _permit = permit;
+                let _guards = (permit, restored.lease);
                 let result = crate::share_sender::run_authenticated_sender_with_connectivity(
                     peer_broker,
                     peer_room,

@@ -1,10 +1,22 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { deviceStagedGifts, ExperimentalGiftRoute, type GiftTransport } from "./ExperimentalGiftRoute";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { deviceStagedGifts } from "./deviceStagedGifts";
+import type { GiftTransport } from "./ExperimentalGiftRoute";
 import { parseExperimentalGiftFragment, parseGiftAssociatedOrigins, watchNativeGiftLinks, type NativeGiftApp, type NativeGiftLaunch } from "./giftAppLinks";
-import type { GiftReceivingPreference } from "./giftReceiving";
+import { OpenGiftContext, type GiftReceivingPreference } from "./giftReceiving";
+import { GiftLinkForm } from "./GiftLinkForm";
 import { NativeLaunchCover } from "./LaunchCover";
 import { useImmersiveOverlay } from "./immersiveOverlay";
 import "./giftScreen.css";
+
+const GiftRoute = lazy(() => import("./ExperimentalGiftRoute").then(
+  module => ({ default: module.ExperimentalGiftRoute }),
+  () => ({ default: ({ onClose }: { onClose: () => void }) => (
+    <main className="gift-screen"><section className="gift-plain">
+      <p>This gift could not be opened.</p>
+      <button type="button" className="gift-secondary" onClick={onClose}>Close</button>
+    </section></main>
+  ) })
+));
 
 // A Capacitor plugin answers every property, `then` included, so resolving a
 // promise with the plugin itself asks native code for a "then" method and
@@ -14,17 +26,18 @@ const loadNativeApp = async (): Promise<NativeGiftApp> => {
   return { addListener: (event, listener) => App.addListener(event, listener), getLaunchUrl: () => App.getLaunchUrl() };
 };
 const LAUNCH_WAIT_MS = 2000;
-const associatedOrigins = parseGiftAssociatedOrigins(import.meta.env.VITE_GIFT_ASSOCIATED_ORIGINS);
+const buildOrigins = parseGiftAssociatedOrigins(import.meta.env.VITE_GIFT_ASSOCIATED_ORIGINS);
 
 /** A launch boundary, not a login or server-selection hook. With `receiving`,
  * a gift link contacts nothing until this device's owner has turned gifts on. */
-export function GiftAppBoundary({ enabled, native, transport, children, loadApp = loadNativeApp, receiving }: {
+export function GiftAppBoundary({ enabled, native, transport, children, loadApp = loadNativeApp, receiving, associatedOrigins = buildOrigins }: {
   enabled: boolean;
   native: boolean;
-  transport: GiftTransport;
+  transport?: GiftTransport;
   children: ReactNode;
   loadApp?: () => Promise<NativeGiftApp>;
   receiving?: GiftReceivingPreference;
+  associatedOrigins?: readonly string[];
 }) {
   const [gift, setGift] = useState<NativeGiftLaunch | null>(() => {
     if (!enabled || native || window.location.pathname !== "/gift" || window.location.search) return null;
@@ -32,9 +45,10 @@ export function GiftAppBoundary({ enabled, native, transport, children, loadApp 
     return link ? { originalUrl: window.location.href, link } : null;
   });
   const [launchPending, setLaunchPending] = useState(enabled && native);
-  useImmersiveOverlay(enabled && native && gift !== null);
+  const [entering, setEntering] = useState(false);
+  useImmersiveOverlay(enabled && native && (entering || gift !== null));
   // Covers a device whose storage cannot remember the choice.
-  const [consented, setConsented] = useState<string | null>(null);
+  const [consented, setConsented] = useState(false);
   const appMounted = useRef(false);
   useEffect(() => {
     if (!enabled || !native) return;
@@ -42,32 +56,48 @@ export function GiftAppBoundary({ enabled, native, transport, children, loadApp 
     let stop: (() => void) | undefined;
     void deviceStagedGifts.sweep();
     // The app must open even if the native bridge never answers.
-    const giveUp = window.setTimeout(() => setLaunchPending(false), LAUNCH_WAIT_MS);
+    const ready = () => {
+      window.clearTimeout(giveUp);
+      if (active) setLaunchPending(false);
+    };
+    const giveUp = window.setTimeout(ready, LAUNCH_WAIT_MS);
     void loadApp().then(app => {
-      if (active) stop = watchNativeGiftLinks(app, launch => setGift(launch), () => setLaunchPending(false), associatedOrigins);
-    }).catch(() => { if (active) setLaunchPending(false); });
+      if (active) stop = watchNativeGiftLinks(app, launch => {
+        setEntering(false);
+        setConsented(false);
+        setGift(launch);
+      }, ready, associatedOrigins);
+    }).catch(ready);
     return () => { active = false; window.clearTimeout(giveUp); stop?.(); };
-  }, [enabled, native, loadApp]);
+  }, [enabled, native, loadApp, associatedOrigins]);
 
   let screen: ReactNode = null;
   if (enabled && gift) {
     const close = () => {
       if (!native) window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      setConsented(false);
       setGift(null);
     };
     // Read for each link: the Settings switch may have changed since launch.
-    screen = !receiving || receiving.enabled() || consented === gift.originalUrl
-      ? <ExperimentalGiftRoute key={gift.originalUrl} link={gift.link} transport={transport} onClose={close} />
+    screen = !receiving || receiving.enabled() || consented
+      ? <Suspense fallback={<NativeLaunchCover ready={false} />}>
+          <GiftRoute key={gift.originalUrl} link={gift.link} transport={transport} onClose={close} />
+        </Suspense>
       : <main className="gift-screen" aria-labelledby="gift-heading"><section className="gift-plain">
         <h1 id="gift-heading">Someone sent you a book</h1>
         <p>Book gifts are experimental and turned off on this device. Opening this one contacts the sender's gift service at {new URL(gift.link.broker).hostname}. Nothing downloads until you accept the book.</p>
         <p>Only open gifts from people you trust.</p>
         <div className="gift-actions">
-          <button type="button" className="gift-primary" onClick={() => { receiving.set(true); setConsented(gift.originalUrl); }}>Turn on gifts and open</button>
+          <button type="button" className="gift-primary" onClick={() => { receiving.set(true); setConsented(true); }}>Turn on gifts and open</button>
           <button type="button" className="gift-secondary" onClick={close}>Not now</button>
         </div>
         <p className="gift-fineprint">You can turn this off again in Settings.</p>
       </section></main>;
+  } else if (enabled && native && entering) {
+    screen = <GiftLinkForm onClose={() => setEntering(false)} onOpen={launch => {
+      setEntering(false);
+      setGift(launch);
+    }} />;
   } else if (enabled && native && launchPending) {
     // The same cover the app shows while it signs in, so the launch screen
     // hands over to one surface whichever check is still pending.
@@ -78,5 +108,10 @@ export function GiftAppBoundary({ enabled, native, transport, children, loadApp 
   if (screen && !appMounted.current) return screen;
   appMounted.current = true;
   // The layer also covers anything the app rendered outside this tree, such as an open reader.
-  return <>{screen ? <div className="gift-layer">{screen}</div> : null}<div style={{ display: screen ? "none" : "contents" }}>{children}</div></>;
+  return <>
+    {screen ? <div className="gift-layer">{screen}</div> : null}
+    <OpenGiftContext.Provider value={enabled && native ? () => setEntering(true) : null}>
+      <div style={{ display: screen ? "none" : "contents" }}>{children}</div>
+    </OpenGiftContext.Provider>
+  </>;
 }

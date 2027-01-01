@@ -219,3 +219,23 @@ for (const fail of [false, true]) {
     expect(await calls()).toBe(4);
   });
 }
+
+test('managing notes offers each action as its own full-width row', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 700 });
+  await page.route('**/api/experimental-features/chapter-notes', route =>
+    route.fulfill({ json: { enabled: true, canGenerate: true, provider: 'openai', transcriptionAvailable: false } }));
+  await page.route('**/api/books/*/chapter-notes', route => route.fulfill({ json: {
+    bookId: 'fixture', updatedAt: null, generation: null,
+    chapters: [{ index: 0, title: 'Fixture Book 0000', startSeconds: 0, summary: 'A note' }]
+  } }));
+  await page.goto(`${site.url}test/chapter-notes.html`);
+  await page.getByRole('button', { name: 'Manage chapter notes' }).click();
+  const menu = (await page.locator('.chapter-notes-management').boundingBox())!;
+  for (const name of [/^Regenerate all notes/, /^Delete notes and transcripts/]) {
+    const action = page.getByRole('button', { name });
+    await expect(action.locator('svg')).toBeVisible();
+    const box = (await action.boundingBox())!;
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(box.width).toBeGreaterThan(menu.width - 4);
+  }
+});

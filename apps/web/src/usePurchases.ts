@@ -1,4 +1,5 @@
 import { groupAudibleBooks } from "./audibleBooks";
+import { visibleInterval } from "./visibleInterval";
 import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supportsLibroDevice } from "./libroDevice";
 import type {
@@ -275,10 +276,7 @@ export function usePurchases({
     if (!currentUser.isAdmin || !isOperaLibre) {
       return;
     }
-    const timer = window.setInterval(() => {
-      if (!document.hidden) void loadLibationStatus();
-    }, 60_000);
-    return () => window.clearInterval(timer);
+    return visibleInterval(() => void loadLibationStatus(), 60_000);
   }, [currentUser.isAdmin, isOperaLibre, loadLibationStatus]);
 
   useEffect(() => {
@@ -305,7 +303,7 @@ export function usePurchases({
     if (!libationStatus?.autoImportAccountIds?.length && librarySource !== "audible" && librarySource !== "all") return;
     let cancelled = false;
     const refreshJobs = async () => {
-      if (document.hidden || libationJobsRef.current.some(isPendingJob)) return;
+      if (libationJobsRef.current.some(isPendingJob)) return;
       try {
         const generation = libationJobsGenerationRef.current;
         const jobs = await listJobs();
@@ -321,9 +319,8 @@ export function usePurchases({
         }
       } catch { /* The next visible poll retries. */ }
     };
-    const timer = window.setInterval(() => void refreshJobs(), 15_000);
-    document.addEventListener("visibilitychange", refreshJobs);
-    return () => { cancelled = true; window.clearInterval(timer); document.removeEventListener("visibilitychange", refreshJobs); };
+    const stop = visibleInterval(refreshJobs, 15_000, refreshJobs);
+    return () => { cancelled = true; stop(); };
   }, [currentUser.isAdmin, demoMode, isOperaLibre, localMode, librarySource, libationStatus?.autoImportAccountIds?.length, loadBooks, loadLibationBooks]);
 
   useEffect(() => {
@@ -400,12 +397,10 @@ export function usePurchases({
     };
     const onVisible = () => tick(true);
     tick(true);
-    const timer = window.setInterval(() => tick(), 5000);
-    document.addEventListener("visibilitychange", onVisible);
+    const stop = visibleInterval(tick, 5000, onVisible);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisible);
+      stop();
     };
   }, [capabilities.imports, currentUser.id, currentUser.libationAccess, librarySource]);
 
@@ -420,8 +415,8 @@ export function usePurchases({
 
     let cancelled = false;
     let requestInFlight = false;
-    const timer = window.setInterval(() => {
-      if (document.hidden || requestInFlight) {
+    const stop = visibleInterval(() => {
+      if (requestInFlight) {
         return;
       }
       requestInFlight = true;
@@ -487,7 +482,7 @@ export function usePurchases({
 
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      stop();
     };
   }, [currentUser.isAdmin, libationJobsPending, loadBooks, loadLibationBooks]);
 

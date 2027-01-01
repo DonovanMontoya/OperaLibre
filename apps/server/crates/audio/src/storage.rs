@@ -1,12 +1,17 @@
 use std::{io, path::Path as FsPath};
 
-/// Available disk space in bytes for an unprivileged caller on the volume
-/// containing `path`.
 #[cfg(unix)]
-pub fn available_space(path: &FsPath) -> io::Result<u64> {
-    use std::ffi::CString;
+fn c_path(path: &FsPath) -> io::Result<std::ffi::CString> {
     use std::os::unix::ffi::OsStrExt;
 
+    std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte"))
+}
+
+/// Available disk space in bytes for an unprivileged caller on the volume
+/// containing `path`.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn available_space(path: &FsPath) -> io::Result<u64> {
     fn widen<T>(value: T) -> u64
     where
         u64: TryFrom<T>,
@@ -14,8 +19,7 @@ pub fn available_space(path: &FsPath) -> io::Result<u64> {
         u64::try_from(value).unwrap_or(0)
     }
 
-    let c_path = CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte"))?;
+    let c_path = c_path(path)?;
     let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
     // SAFETY: `c_path` is NUL-terminated and `stats` is a valid writable `statvfs` struct.
     if unsafe { libc::statvfs(c_path.as_ptr(), &mut stats) } != 0 {
@@ -28,6 +32,19 @@ pub fn available_space(path: &FsPath) -> io::Result<u64> {
         widen(stats.f_bsize)
     };
     Ok(widen(stats.f_bavail).saturating_mul(unit))
+}
+
+/// `statvfs` counts blocks in 32 bits on a Mac, too few for a disk with more
+/// than 16 TiB free.
+#[cfg(target_os = "macos")]
+pub fn available_space(path: &FsPath) -> io::Result<u64> {
+    let c_path = c_path(path)?;
+    let mut stats: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c_path` is NUL-terminated and `stats` is a valid writable `statfs` struct.
+    if unsafe { libc::statfs(c_path.as_ptr(), &mut stats) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(stats.f_bavail.saturating_mul(u64::from(stats.f_bsize)))
 }
 
 #[cfg(windows)]

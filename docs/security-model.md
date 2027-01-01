@@ -12,8 +12,8 @@ In rough order of how bad a loss would be:
 2. **The update channel.** A release reaches every install. Only a manifest signed with the release key may cause a server binary, web app or add-on to be installed.
 3. **Accounts and credentials.** Passwords, session tokens, media tokens, agent tokens, the first-run setup token, and the third-party secrets an owner stores: Audible (Libation) and Libro.fm sign-ins, the chapter notes and recognition provider keys, the gift broker secret and TURN key.
 4. **The owner role.** Owner is above administrator. Only an owner may change roles, reset an administrator, export or restore a backup, install updates, read metrics, or configure providers and gifts.
-5. **Per-reader book access.** A reader limited to some books must not learn that the others exist on the server: not their audio, text, covers, metadata, sync maps, notes, clips, or presence in feeds and listings.
-6. **Each reader's own data.** Progress, listening history, clips, ratings, linked store accounts and agent tokens belong to one account. Listening progress is also the data users care most about not losing.
+5. **Per-reader book access.** A reader limited to some books must not learn that the others exist on the server: not their audio, text, covers, metadata, sync maps, notes, clips, highlights, or presence in feeds and listings.
+6. **Each reader's own data.** Progress, listening history, clips, highlights, ratings, linked store accounts and agent tokens belong to one account. Listening progress is also the data users care most about not losing.
 7. **Availability for the household.** One signed-in reader, one crafted file, or one anonymous caller must not be able to stop sign-in, playback or downloads for everyone else.
 8. **Privacy.** No telemetry. Outbound connections happen only for features the owner turned on, to hosts the owner chose or that are fixed in the code.
 9. **People who receive a gift.** A gift link must give its holder one book and nothing else, and the broker in the middle must never be able to read it.
@@ -64,16 +64,18 @@ The owner, the machine's own administrator, and anyone with write access to `ser
 - Handlers take `AdminUser` or `OwnerUser` as an argument when the route needs the role, so the check happens before the body is read. Test: `every_privileged_route_is_refused_before_its_body_is_read`, `owner_only_routes_refuse_a_plain_administrator`.
 - Every handler that takes a book id calls `require_book_access`, and a hidden book answers exactly like a missing one. Track, companion and clip ids must belong to that book.
 - Every listing filters by the caller's allow-list: `/api/books`, OPDS, the Audiobookshelf items, search, authors and collections, the finish feed, stats and Wrapped. Tests: `a_page_only_contains_books_the_listener_may_see`, `the_opds_catalogue_lists_only_what_the_reader_may_hear`.
-- Per-reader data is keyed by the session's account id. No handler accepts a user id for progress, clips, sessions, stats or linked store accounts.
+- Per-reader data is keyed by the session's account id. No handler accepts a user id for progress, clips, highlights, sessions, stats or linked store accounts.
 - Role and allow-list are read fresh on every request, for sessions and agent tokens alike. Test: `an_agent_sees_what_its_listener_sees_now_and_no_more`.
 - Anything an approver decides must be described by the server, not by the person asking. A Libation download request stores the title from the Audible library for that product id and refuses ids the library does not list. Test: `approvers_see_the_audible_title_not_the_one_a_requester_sends`.
 - API responses never carry a password hash or a stored secret. Provider and store settings report only whether a secret is set.
 - Backup export and restore are owner-only, and a restore clears agent tokens and every session but the caller's.
+- Restore rejects invalid or duplicate library book and track IDs before changing any state. Sync jobs accept only letters, digits, hyphens and underscores in book IDs and write generated maps directly inside the server's sync folder.
 
 ### Files and archives
 
 - A path sent by a client is never joined onto a folder. Files are found by id in the catalogue the scanner built, then opened through `open_contained_file`, which refuses links, checks the real path against the library roots, and checks the open handle again.
 - The scanner opens each path component without following links and keeps regular files only (`scan_input.rs`, `library/scan.rs`).
+- Sync generation opens the EPUB and audio under the same library root, hashes the bytes it copies, and gives alignment tools private job files. It checks the original file identities and versions again before publishing a map.
 - Uploaded names go through `sanitize_filename`. Uploads are staged and renamed into place, never overwrite, and are limited in size.
 - EPUBs are read one entry at a time with caps on entry count, entry size and total size. Entry names containing `..`, a backslash or a leading slash are refused.
 - Book text and images from an EPUB are served with `Content-Security-Policy: sandbox; default-src 'none'` and `nosniff`, and the reader shows them in an iframe that cannot run scripts. A book must never be able to run code in the app's origin.
@@ -98,6 +100,7 @@ The owner, the machine's own administrator, and anyone with write access to `ser
 - The manifest URL is a constant. No request field or config key changes where updates come from.
 - Installing an update, changing the channel and installing the add-on are owner-only.
 - The update-trial commit route accepts only a loopback caller that knows the launcher's one-time token.
+- Before opening a browser, the combined launcher checks the packaged executable and a signed health response bound to a fresh challenge, the process and both TCP ports. The server publishes its public key in the installation's private data directory after binding. Its signing key lives only for the running process.
 - The signing key lives only in the GitHub `release` environment. Workflows pin every action to a commit, use read-only permissions by default, never use `pull_request_target`, and pass event data to scripts through environment variables. `check_repo_invariants.py` and `check_actions_settings.py` enforce the parts that can be checked.
 - Releases are built and signed by CI, never from a developer machine.
 
@@ -122,7 +125,7 @@ The owner, the machine's own administrator, and anyone with write access to `ser
 ### Availability
 
 - Every route has a body limit, and every route that is not a long transfer has a request timeout.
-- A slot a reader can hold open is reclaimed when the client stops taking data. EPUB entries and book downloads both give theirs back after a stall, and EPUB entries are also limited per account. Tests: `a_stalled_book_download_gives_up_its_slot_and_archive`, `a_stalled_epub_entry_gives_up_its_slot_and_fails_when_the_reader_returns`.
+- EPUB entries and archive downloads have per-account limits and release their slots after a stall. ZIP and read-along EPUB downloads share an ordered queue and a total transfer deadline based on archive size. The tests include `a_waiting_reader_gets_the_next_archive_slot`, `a_book_download_has_a_total_time_limit` and `a_stalled_epub_entry_gives_up_its_slot_and_fails_when_the_reader_returns`.
 - Password hashing runs on a bounded worker pool with a bounded queue.
 - Sessions, sign-in throttle entries, pending download requests and gift invitations all have hard caps.
 

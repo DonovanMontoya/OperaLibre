@@ -522,12 +522,9 @@ html.native-app .native-shell.tab-shelf.library-book-open > .player-pane {
   padding-bottom: calc(var(--tabs-h) + 88px);
 }
 
-/* The pill's padding and border sit outside the page edge, so the round
-   back button lines up with the cover below it. */
 html.native-app .native-shell.tab-shelf.library-book-open .native-player-return {
   min-height: 40px;
   margin-bottom: 2px;
-  margin-left: -5px;
   padding: 3px 12px 3px 4px;
 }
 
@@ -1631,6 +1628,7 @@ html.native-app .profile-shell {
   display: block;
   padding: 0;
   background: var(--paper);
+  animation: none;
 }
 
 html.native-app .profile-page {
@@ -2490,7 +2488,6 @@ html.native-app .admin-shell:not(.admin-overlay) {
   padding: calc(var(--status-h) + 24px) max(20px, env(safe-area-inset-right))
     calc(var(--tabs-h) + 56px) max(20px, env(safe-area-inset-left));
   text-align: left;
-  animation: profile-fade-in 0.2s ease both;
 }
 
 /* Groups the cards for wide layouts; elsewhere it adds no box of its own. */
@@ -5525,12 +5522,13 @@ html.native-app.platform-ios:has(.native-shell.device-ipad) .clip-editor {
 
 .book-contents-tabs {
   display: flex;
+  flex-wrap: wrap;
   margin: 24px 0 16px;
   border-bottom: 1px solid rgba(var(--ink-rgb), 0.18);
   gap: 8px;
 }
 
-/* Two short words do not need half the page each. */
+/* Short words do not need an equal share of the page each. */
 .book-contents-tabs button {
   flex: 0 0 auto;
   min-height: 48px;
@@ -5542,6 +5540,12 @@ html.native-app.platform-ios:has(.native-shell.device-ipad) .clip-editor {
   background: transparent;
   color: var(--ink-soft);
   font: 400 1rem var(--type-text, "Fraunces", serif);
+}
+
+/* All three, with a count, on the narrowest phones. */
+@media (max-width: 380px) {
+  .book-contents-tabs { gap: 4px; }
+  .book-contents-tabs button { padding: 0 10px; }
 }
 
 .book-contents-tabs button[aria-selected="true"] {

@@ -47,6 +47,8 @@ struct BackupData {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     clips: Vec<BackupClip>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    highlights: Vec<BackupHighlight>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     ratings: Vec<StoredRating>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     listening_events: Vec<StoredListeningEvent>,
@@ -92,6 +94,13 @@ fn default_true() -> bool {
 struct BackupClip {
     user_id: String,
     clip: Clip,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BackupHighlight {
+    user_id: String,
+    highlight: Highlight,
 }
 
 #[derive(Debug, Serialize)]
@@ -339,6 +348,26 @@ fn validate_backup_header(backup: &ServerBackup) -> Result<(), ApiError> {
             "The backup has no owner account and would lock the server administration page.",
         ));
     }
+    // Scans reuse these identifiers, including those for absent books. Check
+    // both namespaces before starting a restore or writing a safety copy.
+    let mut books = HashSet::new();
+    let mut tracks = HashSet::new();
+    for book in &backup.library_identities.books {
+        // A backup can move between filesystems. Case-only differences
+        // would name the same generated map on Windows and many Macs.
+        if !is_plain_file_token(&book.book_id) || !books.insert(book.book_id.to_ascii_lowercase()) {
+            return Err(ApiError::bad_request(
+                "The backup contains an invalid or duplicate book ID.",
+            ));
+        }
+        for track in &book.tracks {
+            if !is_plain_file_token(&track.track_id) || !tracks.insert(&track.track_id) {
+                return Err(ApiError::bad_request(
+                    "The backup contains an invalid or duplicate track ID.",
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -428,6 +457,11 @@ fn read_database(path: &FsPath) -> anyhow::Result<BackupData> {
         clips.extend(rows.collect::<rusqlite::Result<Vec<_>>>()?);
     }
 
+    let highlights = read_all_highlights(&transaction)?
+        .into_iter()
+        .map(|(user_id, highlight)| BackupHighlight { user_id, highlight })
+        .collect();
+
     let ratings = read_ratings(&transaction, None)?;
     let listening_events = read_events(&transaction, None)?;
 
@@ -451,6 +485,7 @@ fn read_database(path: &FsPath) -> anyhow::Result<BackupData> {
         progress_backups,
         book_settings,
         clips,
+        highlights,
         ratings,
         listening_events,
         activity,
@@ -477,6 +512,7 @@ fn restore_database(
     transaction.execute("DELETE FROM progress_backups", [])?;
     transaction.execute("DELETE FROM book_settings", [])?;
     transaction.execute("DELETE FROM clips", [])?;
+    transaction.execute("DELETE FROM highlights", [])?;
     transaction.execute("DELETE FROM book_ratings", [])?;
     transaction.execute("DELETE FROM listening_events", [])?;
     transaction.execute("DELETE FROM activity", [])?;
@@ -564,6 +600,9 @@ fn restore_database(
                 row.clip.updated_at,
             ],
         )?;
+    }
+    for row in &data.highlights {
+        write_highlight(&transaction, &row.user_id, &row.highlight)?;
     }
     for row in &data.ratings {
         write_rating_row(&transaction, row)?;

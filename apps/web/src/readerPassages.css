@@ -1,0 +1,495 @@
+/* Selecting, highlighting and quoting passages in the ebook reader. */
+
+.epub-tapzones {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.epub-reader.room .epub-tapzones { cursor: text; }
+
+/* Over the page and the tap catcher; only the handles and the bar take touches. */
+.epub-selection {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.epub-selection-box {
+  position: absolute;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--passage-accent) 26%, transparent);
+}
+
+.epub-reader {
+  --passage-accent: #2f6f9f;
+}
+
+.epub-reader.theme-night {
+  --passage-accent: #8fc3ea;
+}
+
+html[data-color-vision="monochrome"] .epub-reader {
+  --passage-accent: var(--reader-ink);
+}
+
+.epub-selection-handle {
+  position: absolute;
+  width: 0;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: ew-resize;
+}
+
+.epub-selection-handle::before {
+  content: "";
+  position: absolute;
+  inset: 0 -1px;
+  background: var(--passage-accent);
+}
+
+.epub-selection-handle::after {
+  content: "";
+  position: absolute;
+  left: -7px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--passage-accent);
+}
+
+.epub-selection-handle.start::after { top: -12px; }
+.epub-selection-handle.end::after { bottom: -12px; }
+
+/* A fingertip's worth of room around the line and its knob. */
+.epub-selection-handle > i {
+  position: absolute;
+  inset: -20px -22px;
+}
+
+/* Not a grid: WebKit would keep its first width when a button is added. */
+.epub-selection-bar {
+  position: absolute;
+  max-width: calc(100% - 16px);
+  padding: 4px;
+  border: 1px solid var(--reader-line);
+  border-radius: 14px;
+  color: var(--reader-ink);
+  background: var(--reader-surface);
+  box-shadow: 0 10px 30px -12px rgba(0, 0, 0, 0.55);
+  pointer-events: auto;
+  visibility: hidden;
+}
+
+.epub-selection-bar[data-placed] { visibility: visible; }
+/* Keeps its size while a finger is choosing, so it can be placed on release. */
+.epub-selection-bar[hidden] { display: block; visibility: hidden; }
+
+.epub-selection-actions { display: flex; }
+
+/* What the book means by the word. As wide as the buttons under it, whatever its length. */
+.epub-selection-bar .epub-definition {
+  display: block;
+  width: 0;
+  min-width: 100%;
+  margin-bottom: 4px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--reader-line);
+  border-radius: 10px 10px 0 0;
+  text-align: left;
+}
+
+.epub-definition strong { display: block; font-size: 0.92rem; }
+
+.epub-definition span {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  font-size: 0.85rem;
+  line-height: 1.4;
+}
+
+.epub-selection-bar button {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 3px;
+  flex: 1 1 auto;
+  min-width: 46px;
+  min-height: 48px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 10px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  font-size: 0.7rem;
+  line-height: 1.2;
+}
+
+.epub-selection-bar button:is(:hover, :active) {
+  background: color-mix(in srgb, var(--reader-ink) 9%, transparent);
+}
+
+.epub-reader :is(.epub-selection-bar, .epub-passage-layer, .epub-contents-tabs, .epub-highlight-list) :is(button, textarea):focus-visible {
+  outline: 2px solid var(--passage-accent);
+  outline-offset: 1px;
+}
+
+/* The passage sheets cover the whole reader, in the reading room as well. */
+.epub-reader .epub-passage-layer { z-index: 7; }
+
+.epub-reader.room .epub-passage-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  padding: 24px;
+  pointer-events: auto;
+}
+
+.epub-reader.room .epub-passage-layer .epub-sheet-scrim { background: rgba(12, 8, 6, 0.42); }
+.epub-reader.room .epub-passage-layer .epub-sheet { width: min(100%, 480px); max-height: calc(100dvh - 48px); }
+
+.epub-passage-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--reader-line);
+  border-radius: 10px;
+  color: var(--reader-ink);
+  background: transparent;
+  font: inherit;
+  font-size: 0.88rem;
+}
+
+.epub-passage-button.primary {
+  border-color: var(--reader-ink);
+  color: var(--reader-surface);
+  background: var(--reader-ink);
+}
+
+.epub-passage-button:disabled { opacity: 0.55; }
+
+.epub-highlight-heading {
+  position: sticky;
+  top: -10px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 8px;
+  padding: 4px 0;
+  background: var(--reader-surface);
+}
+
+.epub-highlight-heading p {
+  min-width: 0;
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--reader-muted);
+}
+
+.epub-highlight-heading .primary { flex: 0 0 auto; min-width: 84px; }
+
+.epub-highlight-sheet blockquote {
+  max-height: 24dvh;
+  margin: 0 0 16px;
+  overflow-y: auto;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 1.05rem;
+  line-height: 1.55;
+  white-space: pre-line;
+}
+
+.epub-definition-sheet h2 { min-width: 0; margin: 0; font-size: 1.15rem; overflow-wrap: anywhere; }
+.epub-definition-rest {
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: none;
+  font: inherit;
+  text-decoration: underline;
+}
+
+.epub-definition-sheet small { font-size: 0.8rem; color: var(--reader-muted); }
+
+.epub-definition-text {
+  margin: 0 0 12px;
+  font-size: 1rem;
+  line-height: 1.55;
+  white-space: pre-line;
+}
+
+.epub-highlight-note {
+  display: grid;
+  gap: 6px;
+  font-size: 0.8rem;
+  color: var(--reader-muted);
+}
+
+.epub-highlight-note textarea {
+  width: 100%;
+  min-height: 84px;
+  padding: 10px 12px;
+  border: 1px solid var(--reader-line);
+  border-radius: 10px;
+  color: var(--reader-ink);
+  background: color-mix(in srgb, var(--reader-ink) 4%, transparent);
+  font: inherit;
+  /* Smaller type makes iOS zoom the page as the field is focused. */
+  font-size: 16px;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.epub-highlight-note textarea::placeholder { color: var(--reader-muted); }
+
+.epub-highlight-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+/* While a note is typed its card sits above the keyboard: by an ample guess
+   until the keyboard is up, then by its real height. It is focused without
+   scrolling (focusInPlace), so nothing else would bring it into view. */
+html.native-app.platform-ios .epub-reader.immersive {
+  --note-keyboard: 52dvh;
+}
+
+@media (orientation: landscape) and (max-height: 499px) {
+  html.native-app.platform-ios .epub-reader.immersive { --note-keyboard: 62dvh; }
+}
+
+html.native-app.platform-ios.native-keyboard-open .epub-reader.immersive {
+  --note-keyboard: calc(var(--native-layout-height) - var(--native-viewport-height));
+}
+
+html.native-app.platform-ios .epub-reader.immersive .epub-sheet-layer.epub-passage-layer:has(textarea:focus) {
+  padding-top: calc(env(safe-area-inset-top) + 8px);
+  padding-bottom: calc(var(--note-keyboard) + 8px);
+}
+
+html.native-app.platform-ios .epub-reader.immersive .epub-passage-layer .epub-sheet.epub-highlight-sheet:has(textarea:focus) {
+  max-height: 100%;
+  margin-inline: 8px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--reader-line);
+  border-radius: 24px;
+  animation: none;
+
+  & blockquote { max-height: 4.7em; margin-bottom: 10px; }
+}
+
+/* A phone on its side has room for one row above the keyboard: the note and Save. */
+@media (orientation: landscape) and (max-height: 499px) {
+  html.native-app.platform-ios .epub-reader.immersive .epub-passage-layer .epub-sheet.epub-highlight-sheet:has(textarea:focus) {
+    display: flex;
+    flex-direction: row-reverse;
+    align-items: center;
+    gap: 12px;
+    padding-block: 8px;
+
+    & :is(.epub-sheet-grabber, .epub-highlight-heading p, blockquote, .epub-highlight-note > span, .epub-highlight-actions) { display: none; }
+    & .epub-highlight-heading { position: static; margin: 0; }
+    & .epub-highlight-note { flex: 1; }
+    & textarea { min-height: 60px; height: 60px; resize: none; }
+  }
+}
+
+.epub-quote-sheet {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+/* The picture, its looks and the share button fit one screen; the usual sheet is shorter. */
+html .epub-reader:is(.fullscreen, .room) .epub-passage-layer .epub-sheet.epub-quote-sheet,
+html.native-app.platform-ios .epub-reader.immersive .epub-passage-layer .epub-sheet.epub-quote-sheet {
+  max-height: min(100%, calc(100dvh - env(safe-area-inset-top) - 12px));
+}
+
+.epub-quote-sheet > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  align-self: stretch;
+}
+
+.epub-quote-sheet h2 { margin: 0; font-size: 1.1rem; }
+
+.epub-quote-sheet canvas {
+  flex: 0 0 auto;
+  width: auto;
+  max-width: 100%;
+  height: min(52dvh, 480px);
+  border-radius: 6px;
+  box-shadow: 0 12px 34px -18px rgba(0, 0, 0, 0.6);
+}
+
+@media (max-height: 720px) {
+  .epub-quote-sheet { gap: 10px; }
+  .epub-quote-sheet canvas { height: max(200px, calc(100dvh - 400px)); }
+}
+
+.epub-quote-looks { display: flex; gap: 6px; }
+
+.epub-quote-looks button {
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  min-width: 60px;
+  min-height: 44px;
+  padding: 6px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: var(--reader-muted);
+  background: transparent;
+  font: inherit;
+  font-size: 0.75rem;
+}
+
+.epub-quote-looks button[aria-pressed="true"] { border-color: var(--reader-ink); color: var(--reader-ink); }
+
+.epub-quote-looks i {
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--reader-line);
+  border-radius: 50%;
+}
+
+.epub-quote-sheet > .primary { align-self: stretch; flex: 0 0 auto; }
+
+.epub-contents-tabs {
+  display: flex;
+  gap: 4px;
+  margin: 0 0 10px;
+  border-bottom: 1px solid var(--reader-line);
+}
+
+/* The contents open scrolled to the chapter being read; the tabs stay in sight. */
+.epub-sheet .epub-contents-tabs {
+  position: sticky;
+  top: -10px;
+  z-index: 1;
+  background: var(--reader-surface);
+}
+
+/* Under the iPhone sheet's own pinned heading. */
+.epub-sheet-heading ~ .epub-contents-tabs { top: 34px; }
+
+.epub-contents-tabs button {
+  min-height: 44px;
+  margin-bottom: -1px;
+  padding: 0 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--reader-muted);
+  background: transparent;
+  font: inherit;
+  font-size: 0.88rem;
+}
+
+.epub-contents-tabs button[aria-pressed="true"] { border-bottom-color: var(--reader-ink); color: var(--reader-ink); }
+.epub-contents-tabs span { font-variant-numeric: tabular-nums; opacity: 0.75; }
+
+.epub-highlight-list { margin: 0; padding: 0; list-style: none; }
+
+.epub-highlight-list h4 {
+  margin: 14px 0 2px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--reader-muted);
+}
+
+.epub-highlight-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-bottom: 1px solid var(--reader-line);
+}
+
+.epub-highlight-row > .epub-icon-button { flex: 0 0 44px; height: 44px; }
+
+.epub-highlight-row > button:first-child {
+  display: grid;
+  flex: 1 1 auto;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px 0;
+  border: 0;
+  border-radius: 0;
+  color: var(--reader-ink);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+}
+
+.epub-highlight-text,
+.epub-highlight-remark {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+
+.epub-highlight-text { font-family: Georgia, "Times New Roman", serif; font-size: 0.95rem; line-height: 1.45; }
+.epub-highlight-remark { font-size: 0.85rem; line-height: 1.4; color: var(--reader-muted); }
+.epub-highlight-list small { font-size: 0.75rem; color: var(--reader-muted); }
+
+.epub-passage-notice {
+  position: absolute;
+  right: 12px;
+  bottom: max(96px, calc(env(safe-area-inset-bottom) + 84px));
+  left: 12px;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: fit-content;
+  max-width: 480px;
+  margin: 0 auto;
+  padding: 8px 8px 8px 14px;
+  border: 1px solid var(--reader-line);
+  border-radius: 12px;
+  color: var(--reader-ink);
+  background: var(--reader-surface);
+  box-shadow: 0 10px 30px -12px rgba(0, 0, 0, 0.55);
+  font-size: 0.85rem;
+}
+
+.epub-passage-notice button {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  color: inherit;
+  background: transparent;
+}
+
+.epub-passage-notice .epub-passage-undo { width: auto; padding: 0 8px; font: inherit; font-weight: 600; }
+
+@media (prefers-reduced-motion: reduce) {
+  .epub-passage-layer :is(.epub-sheet, .epub-sheet-scrim) { animation: none; }
+}

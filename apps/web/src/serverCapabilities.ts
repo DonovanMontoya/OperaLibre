@@ -19,6 +19,7 @@ export function serverCapabilities(
     statistics: opera,
     sharedActivity: connected && opera,
     clips: connected && opera,
+    highlights: connected && opera,
     imports: connected && opera,
     administration: connected && opera && user.isAdmin,
     metadataEditing: connected && opera && user.isAdmin,

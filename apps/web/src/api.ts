@@ -6,6 +6,7 @@ import { dropRemovedServerConnection } from "./removedServers";
 import { ApiError, isMissingRoute } from "./apiError";
 import { ConditionalCaches } from "./etagCache";
 import type { Clip } from "./clips";
+import type { Highlight } from "./highlights";
 import type { WrappedSummary } from "./wrappedModel";
 import { fetchWithTimeout, type TimeoutMode } from "./fetchWithTimeout";
 import { holdStaleBuildReload } from "./staleBuild";
@@ -47,7 +48,8 @@ import type {
   BookRating
 } from "./types";
 import { jellyfinMediaPath } from "./jellyfinMedia";
-import { progressTimestamp, serverStorageKey, tzOffsetMinutes } from "./reliability";
+import { isProfileStats } from "./profileCache";
+import { progressTimestamp, randomId, serverStorageKey, tzOffsetMinutes } from "./reliability";
 import {
   browserApiBase,
   normalizeServerAddress,
@@ -169,7 +171,7 @@ export function addServerAlias(name: string, rawUrl: string): ServerAlias {
   if (aliases.some((alias) => addressKey(alias.url) === addressKey(url))) {
     throw new Error("That server address is already saved.");
   }
-  const alias = { id: crypto.randomUUID(), name: trimmedName, url };
+  const alias = { id: randomId(), name: trimmedName, url };
   // Existing installs predate the identity key. Pin their current address
   // before an alias can become active so caches remain tied to one server.
   if (typeof window !== "undefined" && !window.localStorage.getItem(SERVER_IDENTITY_URL_STORAGE_KEY)) {
@@ -793,6 +795,14 @@ export function getBookGiftsStatus(): Promise<BookGiftsStatus> {
 
 function forgetBookGiftsStatus() {
   bookGiftsStatus = null;
+  void retryBookGiftsStatus();
+}
+
+/** The network can return before a pending check fails. Only a transient
+ * failure clears the cache, and the first retry fills it synchronously. */
+export async function retryBookGiftsStatus() {
+  if (bookGiftsStatus) await bookGiftsStatus.value;
+  if (bookGiftsStatus) return;
   for (const listener of bookGiftsStatusListeners) listener();
 }
 
@@ -885,6 +895,8 @@ export type ChapterNote = Readonly<{
   summary?: string;
   people?: readonly string[];
   terms?: readonly string[];
+  /** What the chapter's words mean when they first come up, and once it is over. */
+  dictionary?: readonly Readonly<{ name: string; person: boolean; intro: string; known: string }>[];
   model?: string;
   textTruncated?: boolean;
 }>;
@@ -1183,11 +1195,13 @@ export async function getMe() {
   return currentBackend().user();
 }
 
-export async function getProfileStats() {
+export async function getProfileStats(): Promise<ProfileStats> {
   if (isDemoMode()) return getDemoProfileStats();
   // Streaks and the calendar are drawn against the reader's own days, so the
   // server needs to know which day "today" is here rather than in UTC.
-  return requestConditional<ProfileStats>(`/api/profile/stats?tzOffsetMinutes=${tzOffsetMinutes()}`, undefined, undefined, true);
+  const stats = await requestConditional<unknown>(`/api/profile/stats?tzOffsetMinutes=${tzOffsetMinutes()}`, undefined, undefined, true);
+  if (!isProfileStats(stats)) throw new ApiError("The server returned incomplete reading statistics.", 502);
+  return stats;
 }
 
 /** This reader's year in review. Older servers answer 404. */
@@ -1664,6 +1678,38 @@ export async function deleteClip(clip: Pick<Clip, "id" | "bookId">, signal?: Abo
   });
 }
 
+/** A book's highlights, or null when the server is too old to keep them. */
+export async function listHighlights(bookId: string, signal?: AbortSignal): Promise<Highlight[] | null> {
+  try {
+    const list = await requestConditional<{ highlights: Highlight[] } | null>(`/api/books/${encodeURIComponent(bookId)}/highlights`, { signal }, undefined, true);
+    return Array.isArray(list?.highlights) ? list.highlights : null;
+  } catch (error) {
+    if (isMissingRoute(error)) return null;
+    throw error;
+  }
+}
+
+function highlightRoute({ bookId, id }: Pick<Highlight, "bookId" | "id">) {
+  return `/api/books/${encodeURIComponent(bookId)}/highlights/${encodeURIComponent(id)}`;
+}
+
+/**
+ * Creates or replaces the highlight with this id, so it is safe to repeat.
+ * Returns what the server keeps: a later change from another device wins.
+ */
+export async function saveHighlight(highlight: Highlight, signal?: AbortSignal) {
+  const { companionId, cfi, text, chapter, note, updatedAt: editedAt } = highlight;
+  return request<Highlight>(highlightRoute(highlight), {
+    method: "PUT",
+    signal,
+    body: JSON.stringify({ companionId, cfi, text, chapter, note, editedAt })
+  });
+}
+
+export async function deleteHighlight(highlight: Pick<Highlight, "bookId" | "id" | "updatedAt">, signal?: AbortSignal) {
+  return request<void>(`${highlightRoute(highlight)}?editedAt=${encodeURIComponent(highlight.updatedAt)}`, { method: "DELETE", signal });
+}
+
 /** The clip cut into an audio file. The server encodes it on request. */
 export async function downloadClipAudio(clip: Pick<Clip, "id" | "bookId">): Promise<Blob> {
   const path = `/api/books/${encodeURIComponent(clip.bookId)}/clips/${encodeURIComponent(clip.id)}/audio`;
@@ -1705,7 +1751,8 @@ export async function rescanLibrary() {
   if (getServerType() === "jellyfin") {
     return getBooks();
   }
-  return request<Book[]>("/api/library/rescan", { method: "POST" });
+  // The server reads every audio file again before it answers.
+  return request<Book[]>("/api/library/rescan", { method: "POST" }, 10 * 60_000);
 }
 
 /** An upload in flight would be cut off by a reload onto a new frontend build. */
@@ -2127,11 +2174,11 @@ export function usesSameOriginMediaCookie(): boolean {
   );
 }
 
-function appendMediaToken(path: string) {
-  if (usesSameOriginMediaCookie()) {
-    return path;
-  }
-  const token = getStoredMediaToken();
+function mediaUrlToken() {
+  return usesSameOriginMediaCookie() ? null : getStoredMediaToken();
+}
+
+function appendMediaToken(path: string, token: string | null) {
   if (!token) {
     return path;
   }
@@ -2141,7 +2188,16 @@ function appendMediaToken(path: string) {
 
 export function mediaUrl(path: string) {
   if (isDemoMode() && isDemoMediaPath(path)) return demoMediaUrl(path);
-  return `${currentApiBase()}${currentBackend().mediaPath(path)}`;
+  return `${currentApiBase()}${currentBackend().mediaPath(path, mediaUrlToken())}`;
+}
+
+/** Keep the server and sign-in together for all the URLs in one library snapshot. */
+export function snapshotMediaUrl() {
+  if (isDemoMode()) return mediaUrl;
+  const base = currentApiBase();
+  const backend = currentBackend();
+  const token = mediaUrlToken();
+  return (path: string) => `${base}${backend.mediaPath(path, token)}`;
 }
 
 /** A track for the web player, marked as playback so that an update need not
@@ -2159,7 +2215,7 @@ export function bookDownloadUrl(bookId: string) {
   if (getServerType() !== "operalibre") {
     throw new ApiError("This server supports individual track downloads, not book archives.", 400);
   }
-  return `${currentApiBase()}${appendMediaToken(`/api/books/${encodeURIComponent(bookId)}/download`)}`;
+  return `${currentApiBase()}${appendMediaToken(`/api/books/${encodeURIComponent(bookId)}/download`, mediaUrlToken())}`;
 }
 
 export async function deleteDownloadedBook(bookId: string) {
@@ -2273,7 +2329,7 @@ const serverBackends: Record<ServerType, ServerBackend> = {
       return jellyfinPlaybackReporter(base, token).write(() =>
         setJellyfinBookCompletion(base, token, book, finished, progress));
     },
-    mediaPath: (path) => jellyfinMediaPath(path, getStoredMediaToken())
+    mediaPath: jellyfinMediaPath
   }
 };
 

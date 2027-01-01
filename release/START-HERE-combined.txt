@@ -30,9 +30,9 @@ Linux:
 
       ./open-operalibre
 
-Your browser opens automatically. If it does not, open:
-
-  http://localhost:4920
+Your browser opens automatically at the verified server address, usually
+http://127.0.0.1:4920. If verification fails, check the port, then run
+the Open launcher and server from the same release.
 
 The first page asks you to create the administrator account. This is the
 person who can upload books and add other readers.

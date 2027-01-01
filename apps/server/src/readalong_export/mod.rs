@@ -117,7 +117,7 @@ pub(crate) async fn download(
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     require_book_access(&auth, &id)?;
-    let permit = download_slot(&state)?;
+    let permit = download_slot(&state, &auth.id).await?;
     let (title, ebook, map, tracks) = {
         let library = state.library.read().await;
         let book = library.book(&id)?;

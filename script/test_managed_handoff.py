@@ -88,7 +88,9 @@ fn main() {
             continue;
         }
         let ready = start.elapsed() > Duration::from_secs(2);
-        let body = if unavailable {
+        let body = if !new && env::var_os("TEST_SYNCHRONOUS_OLD").is_some() {
+            r#"{"ok":true,"bookCount":0,"version":"0.2.0"}"#.to_string()
+        } else if unavailable {
             "{\"ok\":true,\"ready\":false,\"catalogueError\":true}".to_string()
         } else {
             format!("{{\"ok\":true,\"ready\":{ready}}}")
@@ -158,7 +160,8 @@ def until(check):
 def healthy(port):
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1) as response:
-            return json.load(response).get("ready") is True
+            body = json.load(response)
+            return body.get("ready") is True or body == {"ok": True, "bookCount": 0, "version": "0.2.0"}
     except (OSError, ValueError):
         return False
 
@@ -190,6 +193,9 @@ with tempfile.TemporaryDirectory(prefix="operalibre-handoff-") as scratch:
             shutil.copy2(binary, destination)
         for destination in (root / "operalibre-service", package / "operalibre-updater"):
             shutil.copy2(LAUNCHER, destination)
+        previous_open = root / "open-operalibre"
+        previous_open.write_text("#!/bin/sh\ncat VERSION.txt\n")
+        previous_open.chmod(0o755)
         if scenario == "success":
             backups = root / "data/update-backups"
             for generation in ("1", "2", "1-frontend", "2-frontend", "1-readalong-sync", "2-readalong-sync"):
@@ -217,6 +223,7 @@ with tempfile.TemporaryDirectory(prefix="operalibre-handoff-") as scratch:
         env = dict(os.environ, TEST_PORT=str(port), TEST_DATA_HOOK=str(hook))
         if scenario == "startup-failure":
             env["TEST_FAIL_NEW"] = "1"
+            env["TEST_SYNCHRONOUS_OLD"] = "1"
         if scenario == "upgraded-data-rollback":
             env["TEST_UNAVAILABLE_NEW"] = "1"
             env["TEST_UPGRADE_DATA"] = "1"
@@ -287,6 +294,9 @@ with tempfile.TemporaryDirectory(prefix="operalibre-handoff-") as scratch:
             # An uncertain outcome keeps the new build, which can read its data.
             assert (root / "VERSION.txt").read_text().strip() == ("1.0.0" if fails and not uncertain else "2.0.0")
             until(lambda: healthy(port))
+            if scenario in ("startup-failure", "upgraded-data-rollback"):
+                assert subprocess.check_output([previous_open], cwd=root, timeout=5).strip() == b"1.0.0"
+                assert not (root / "stop-operalibre").exists()
             # Data the old build can read is kept, with what the new build
             # saved; data the new build upgraded goes back to the snapshot.
             if scenario == "upgraded-data-rollback":

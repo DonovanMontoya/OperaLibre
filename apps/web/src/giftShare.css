@@ -2,12 +2,19 @@
    Wider screens: a centered card. Colors come from the app's theme tokens so
    the iOS dark appearance flips them; --paper itself never flips. */
 .gift-share-scrim {
+  --gift-gutter: 0px;
   position: fixed;
   inset: 0;
   z-index: 10000;
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   align-items: end;
   justify-items: center;
+  /* Keep Close clear of the Duo clock on the side or above the sheet.
+     The footer handles the home indicator. */
+  padding: max(var(--gift-gutter), env(safe-area-inset-top))
+    max(var(--gift-gutter), env(safe-area-inset-right)) var(--gift-gutter)
+    max(var(--gift-gutter), env(safe-area-inset-left));
   background: rgba(14, 10, 7, 0.5);
 }
 .gift-share-dialog {
@@ -17,7 +24,7 @@
   grid-template-rows: auto minmax(0, 1fr) auto;
   width: 100%;
   max-height: 92vh;
-  max-height: 92dvh;
+  max-height: min(92dvh, 100%);
   box-sizing: border-box;
   border-radius: 20px 20px 0 0;
   background: rgb(var(--sheet-rgb, 255, 250, 235));
@@ -28,8 +35,8 @@
 }
 .gift-share-dialog:focus { outline: none; }
 @media (min-width: 40rem) {
-  .gift-share-scrim { align-items: center; padding: 24px; }
-  .gift-share-dialog { width: min(34rem, 100%); max-height: 86dvh; border-radius: 18px; box-shadow: 0 20px 60px rgba(14, 10, 7, 0.32); }
+  .gift-share-scrim { --gift-gutter: 24px; align-items: center; }
+  .gift-share-dialog { width: min(34rem, 100%); max-height: min(86dvh, 100%); border-radius: 18px; box-shadow: 0 20px 60px rgba(14, 10, 7, 0.32); }
 }
 @keyframes gift-share-rise { from { transform: translateY(24px); opacity: 0; } }
 

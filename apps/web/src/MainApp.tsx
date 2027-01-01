@@ -1,5 +1,6 @@
 import { readBookPreviewsEnabled, readContinueReadingAutoplay, readRemoveFinishedDownloads, writeBookPreviewsEnabled, writeContinueReadingAutoplay, writeRemoveFinishedDownloads } from "./playbackPreferences";
 import { useDeviceFold } from "./deviceFold";
+import { visibleInterval } from "./visibleInterval";
 import { progressSeekOptions, progressSeekStorage, readProgressSeekIntent } from "./progressSeekIntent";
 import { createPlaybackTransitions, playbackReportPosition } from "./playbackReporting";
 import { serverCapabilities } from "./serverCapabilities";
@@ -126,7 +127,7 @@ import { useChapterEndSleep, useSleepTimer } from "./useSleepTimer";
 import { useShelf } from "./useShelf";
 import { usePurchases } from "./usePurchases";
 import { useCarPlay } from "./useCarPlay";
-import type { LibraryProgressReplay, PendingSeek, QueuedProgressSave } from "./playbackTypes";
+import type { KnownPlace, LibraryProgressReplay, PendingSeek, QueuedProgressSave } from "./playbackTypes";
 import { useReadalong } from "./useReadalong";
 import { useOfflineDownloads } from "./useOfflineDownloads";
 import { useBookCompletion } from "./useBookCompletion";
@@ -272,14 +273,12 @@ export function MainApp({
         .catch(() => undefined);
     };
     const onForeground = () => refreshCurrentUser(10_000);
-    const timer = window.setInterval(() => refreshCurrentUser(), 60_000);
+    const stop = visibleInterval(refreshCurrentUser, 60_000, onForeground);
     window.addEventListener("focus", onForeground);
-    document.addEventListener("visibilitychange", onForeground);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      stop();
       window.removeEventListener("focus", onForeground);
-      document.removeEventListener("visibilitychange", onForeground);
     };
   }, [demoMode, localMode, onCurrentUserChanged]);
   const finishFeedState = useFinishFeed({
@@ -394,7 +393,15 @@ export function MainApp({
     () => clipPreviewFlag(progressSeekStorage(), () => ({ serverKey: getServerStorageKey(), userId: currentUser.id })),
     [currentUser.id]
   );
+  // The last place known for the file in the player, for when its clock cannot
+  // be asked: moves and clock updates write it at once, ahead of any render.
+  const lastPlaceRef = useRef<KnownPlace | null>(null);
+  // The newest play() asked of the web player. Only its refusal ends the wait.
+  const latestPlayRequestRef = useRef<object | null>(null);
   const setPendingSeek = (value: PendingSeek | null) => {
+    // A place is staged when it is chosen and cleared once it has been reached.
+    const place = value ?? pendingSeekRef.current;
+    if (place) lastPlaceRef.current = { ...place, chosen: true };
     pendingSeekRef.current = value;
     setPendingSeekState(value);
   };
@@ -1121,10 +1128,12 @@ export function MainApp({
     clearPlayPendingForBook,
     engageGainChain,
     gainChain,
+    holdFailedPlace,
     jumpToChapter,
     jumpToChapterFromSheet,
     markPlaybackTouched,
     nextChapter,
+    noteHeardPlace,
     onLoadedMetadata,
     onTimeUpdate,
     pausePlayback,
@@ -1162,6 +1171,8 @@ export function MainApp({
     gainSyncRef,
     flushProgressSaveQueue,
     lastKnownProgressFor,
+    lastPlaceRef,
+    latestPlayRequestRef,
     storeCanonicalServerProgress,
     intentionalSeekGenerationRef,
     intentionalSeekTargetRef,
@@ -2129,7 +2140,7 @@ export function MainApp({
     readerPreferences,
     readerSyncActions,
     readerSyncMessages,
-    // A tap on a sentence in the read-along text is its own kind of jump.
+    // A double tap on a sentence in the read-along text is its own kind of jump.
     seekBookPositionInBook: (book: Book, value: number, autoPlay?: boolean) => {
       listeningEvents.skipTo(book.id, value, "readAlong");
       seekBookPositionInBook(book, value, autoPlay);
@@ -2139,6 +2150,7 @@ export function MainApp({
     selectedChapterSegments,
     sleepTimer,
     speed,
+    syncHighlights: capabilities.highlights,
     togglePlayback
   });
   // The native ebook reader is a full-screen layer of its own; everything
@@ -2240,20 +2252,14 @@ export function MainApp({
           // only the control clock and its own errors say nothing about
           // AVPlayer, so it is left alone there.
           const failed = audioRef.current;
-          if (!nativeAudio && failed && !failed.paused) {
-            // If metadata never arrived the clock reads 0; stage the shown
-            // position so the pause save carries something coherent.
-            if (
-              failed.readyState < HTMLMediaElement.HAVE_METADATA &&
-              !pendingSeekRef.current &&
-              currentTrackKey
-            ) {
-              setPendingSeek({ trackId: currentTrackKey, positionSeconds: position });
-            }
-            failed.pause();
+          if (!nativeAudio && failed) {
+            // Before the pause, whose save would read the failed clock.
+            holdFailedPlace(failed);
+            if (!failed.paused) failed.pause();
           }
         }}
         onTimeUpdate={onTimeUpdate}
+        onSeeked={noteHeardPlace}
         onPlay={() => {
           // Playback can also start natively (lock screen, CarPlay) without
           // going through startPlayback; real listening must always count as
@@ -2711,7 +2717,9 @@ export function MainApp({
 
         {capabilities.statistics && profileOpen ? (
           <ProfilePage
+            key={widgetScope}
             books={books}
+            widgetLedger={carPlay.widgetLedger}
             user={currentUser}
             onClose={() => setProfileOpen(false)}
             onOpenBook={(bookId) => {
@@ -2804,7 +2812,9 @@ export function MainApp({
 
         {showLedgerTab && nativeTab === "ledger" ? (
           <ProfilePage
+            key={widgetScope}
             books={books}
+            widgetLedger={carPlay.widgetLedger}
             user={currentUser}
             onClose={() => openNativeTab("reading")}
             onOpenBook={(bookId) => {

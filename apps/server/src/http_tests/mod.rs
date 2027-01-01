@@ -32,6 +32,7 @@ mod backup_and_accounts;
 mod catalogue_and_security;
 mod clips;
 mod companions_and_sync;
+mod highlights;
 mod libro_and_users;
 mod progress_and_rbac;
 mod readalong_export;
