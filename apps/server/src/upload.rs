@@ -397,14 +397,29 @@ async fn stage_and_publish_upload(
     };
     // Another change can hold the upload lock for long. What has arrived is
     // published all the same if its client does not wait for that.
+    let publishing = state.relocation.publishing.clone().lock_owned().await;
     let state = state.clone();
     tokio::spawn(async move {
+        let _publishing = publishing;
         publish_upload(state, arriving, staging, upload)
             .await
             .inspect_err(|error| tracing::warn!("upload not finished: {}", error.message))
     })
     .await
     .map_err(|error| ApiError::internal(format!("Could not publish the upload: {error}")))?
+}
+
+/// Let an upload whose client may have left finish before the server exits.
+/// Comes after the connections have drained. An update gives those 30 seconds
+/// and its launcher waits 45 for the exit, so 5 more still fit.
+pub(crate) async fn finish_publishing(state: &AppState) {
+    let publishing = state.relocation.publishing.lock();
+    if tokio::time::timeout(Duration::from_secs(5), publishing)
+        .await
+        .is_err()
+    {
+        tracing::warn!("exiting before an upload that had arrived was added to the library");
+    }
 }
 
 async fn publish_upload(

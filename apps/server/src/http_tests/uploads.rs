@@ -883,6 +883,36 @@ async fn an_audiobook_that_arrived_is_published_after_its_client_left() {
 }
 
 #[tokio::test]
+async fn a_stop_waits_briefly_for_an_arrived_upload_and_for_nothing_else() {
+    let server = Arc::new(TestServer::start(0).await);
+    let owner = server.setup_owner().await;
+    let stop_wait = async || {
+        // The clock jumps to the next timer once nothing else can run.
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+        finish_publishing(&server.state).await;
+        tokio::time::resume();
+        started.elapsed()
+    };
+    // Still being received. A library move holds the same lock.
+    let upload = StalledUpload::start(&server, &owner, "Arrived", "01 Track.wav").await;
+    assert!(server.state.relocation.uploads.try_lock().is_err());
+    assert!(stop_wait().await < Duration::from_secs(1));
+
+    let other_change = within_limit(server.state.upload_lock.lock()).await;
+    arrive_and_leave(&server, upload).await;
+    let waited = stop_wait().await;
+    assert!(waited >= Duration::from_secs(5) && waited < Duration::from_secs(6));
+    assert!(!server.library_root.join("Arrived").exists());
+
+    drop(other_change);
+    within_limit(finish_publishing(&server.state)).await;
+    assert!(server.library_root.join("Arrived/01 Track.wav").is_file());
+    assert!(upload_staging_dirs(&server.library_root).is_empty());
+    assert_eq!(server.state.library.read().await.books.len(), 1);
+}
+
+#[tokio::test]
 async fn an_upload_that_fails_after_its_client_left_leaves_nothing() {
     let server = Arc::new(TestServer::start(0).await);
     let owner = server.setup_owner().await;

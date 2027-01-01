@@ -615,6 +615,9 @@ pub(crate) struct Relocation {
     /// Held by the one upload being received, which can take hours. Apart from
     /// `writers`, so a move still waiting there for a job does not stop uploads.
     pub(crate) uploads: std::sync::Arc<crate::Mutex<()>>,
+    /// Held only while an upload that has arrived is published. A stop waits for
+    /// this one, not for a move or for an upload still being received.
+    pub(crate) publishing: std::sync::Arc<crate::Mutex<()>>,
 }
 
 struct ActiveLibrary {
