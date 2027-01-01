@@ -205,6 +205,8 @@ async fn checkpoint_detects_replaced_audio_with_unchanged_metadata() {
         .unwrap()
         .set_modified(stamp)
         .unwrap();
+    assert!(inputs.verify(root.path()).await.is_err());
+    assert_eq!(std::fs::read(&inputs.tracks[0].path).unwrap(), b"aaa");
     let inputs = inputs::prepare(root.path(), root.path(), 0, &epub, &tracks)
         .await
         .unwrap();
@@ -212,6 +214,29 @@ async fn checkpoint_detects_replaced_audio_with_unchanged_metadata() {
         .await
         .unwrap();
     assert_ne!(before, after);
+}
+
+#[tokio::test]
+async fn restart_only_removes_abandoned_sync_jobs() {
+    let root = tempfile::tempdir().unwrap();
+    let scratch = root.path().join("scratch");
+    let epub = root.path().join("book.epub");
+    std::fs::write(&epub, alignment::build_test_epub()).unwrap();
+    let left_over = {
+        let inputs = inputs::prepare(root.path(), &scratch, 0, &epub, &[])
+            .await
+            .unwrap();
+        let path = inputs.directory.keep();
+        std::fs::write(path.join("1.wav"), b"audio").unwrap();
+        sweep_input_copies(&scratch).unwrap();
+        assert!(path.is_dir(), "removed a running job");
+        path
+    };
+    let unrelated = scratch.join("operalibre-sync-abcdefghijklmnop");
+    std::fs::create_dir(&unrelated).unwrap();
+    sweep_input_copies(&scratch).unwrap();
+    assert!(!left_over.exists());
+    assert!(unrelated.is_dir());
 }
 
 #[tokio::test]
@@ -420,9 +445,24 @@ async fn manual_pause_interrupts_checkpoint_fingerprinting() {
         .await
         .is_err()
     );
-    file.set_len(16 * 1024 * 1024).unwrap();
+    let length = 64 * 1024 * 1024;
+    file.set_len(length).unwrap();
     let request_pause = async {
-        tokio::task::yield_now().await;
+        // Wait until the worker has actually written a partial track.
+        loop {
+            if let Ok(entries) = std::fs::read_dir(&state.download_temp_dir)
+                && entries.flatten().any(|entry| {
+                    entry
+                        .path()
+                        .join("1.wav")
+                        .metadata()
+                        .is_ok_and(|m| m.len() > 0 && m.len() < length)
+                })
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
         state
             .jobs
             .write()
@@ -441,6 +481,17 @@ async fn manual_pause_interrupts_checkpoint_fingerprinting() {
     let error = result.unwrap_err();
     assert!(error.is::<SyncPaused>(), "{error:#}");
     assert_eq!(state.jobs.read().await[&id].status, "paused");
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while std::fs::read_dir(&state.download_temp_dir)
+            .unwrap()
+            .next()
+            .is_some()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("paused worker kept its snapshot");
 }
 
 #[cfg(unix)]

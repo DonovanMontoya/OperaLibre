@@ -22,6 +22,7 @@ pub(crate) use generation::SyncChapterInput;
 pub(crate) use generation::{
     SyncAlignmentScope, SyncTrackInput, run_sync_generation, scope_audio_seconds, sync_inputs,
 };
+pub(crate) use inputs::sweep_input_copies;
 pub(crate) use planning::{plan_scopes, scope_transcript};
 #[cfg(test)]
 pub(crate) use queue::resume_pending_jobs;

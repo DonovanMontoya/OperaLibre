@@ -156,23 +156,18 @@ pub(crate) async fn run_sync_generation(
 ) -> anyhow::Result<SyncGenerated> {
     // A persisted job may predate validation at the queue boundary.
     let sync_path = generated_map_path(state, book_id)?;
-    let inputs = {
-        let preparing = inputs::prepare(
+    let inputs = while_running(
+        state,
+        job_id,
+        inputs::prepare(
             &state.library_root,
             &state.download_temp_dir,
             state.min_download_free_bytes,
             epub_path,
             tracks,
-        );
-        tokio::pin!(preparing);
-        loop {
-            tokio::select! {
-                biased;
-                _ = wait_for_manual_pause(state, job_id) => pause_at_checkpoint(state, job_id).await?,
-                prepared = &mut preparing => break prepared?,
-            }
-        }
-    };
+        ),
+    )
+    .await?;
     let epub = &inputs.epub;
     let tracks = inputs.tracks.as_slice();
     update_job_progress(
@@ -312,14 +307,7 @@ pub(crate) async fn run_sync_generation(
     let mut done_weight = 0.0f64;
     let checkpoint_path = sync_checkpoint_path(state, job_id);
     let fingerprint = checkpoint_fingerprint(&inputs.fingerprint, &scopes, runtime, &recognition);
-    tokio::pin!(fingerprint);
-    let fingerprint = loop {
-        tokio::select! {
-            biased;
-            _ = wait_for_manual_pause(state, job_id) => pause_at_checkpoint(state, job_id).await?,
-            result = &mut fingerprint => break result?,
-        }
-    };
+    let fingerprint = while_running(state, job_id, fingerprint).await?;
     let mut run = SyncCheckpoint {
         fingerprint,
         completed_scopes: 0,
@@ -592,7 +580,8 @@ pub(crate) async fn run_sync_generation(
     )
     .await;
 
-    inputs.verify(&state.library_root).await?;
+    while_running(state, job_id, inputs.verify(&state.library_root)).await?;
+    pause_at_checkpoint(state, job_id).await?;
     let (sync_map, identity) = match &rerun {
         None => {
             if fragments.is_empty() {
@@ -684,6 +673,21 @@ pub(crate) async fn run_sync_generation(
         fragment_count: sync_map.fragments.len(),
         failed,
     })
+}
+
+async fn while_running<T>(
+    state: &AppState,
+    job_id: &str,
+    work: impl Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            biased;
+            _ = wait_for_manual_pause(state, job_id) => pause_at_checkpoint(state, job_id).await?,
+            result = &mut work => return result,
+        }
+    }
 }
 
 pub(super) async fn align_unless_paused(

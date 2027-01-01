@@ -4,6 +4,54 @@ use super::SyncTrackInput;
 use crate::*;
 use operalibre_audio::storage::FileIdentity;
 use std::io::Seek as _;
+use tokio::sync::oneshot;
+
+const JOB_PREFIX: &str = "operalibre-sync-";
+const JOB_LOCK: &str = ".sync-job";
+const JOB_SUFFIX_LEN: usize = 16;
+
+pub(crate) fn sweep_input_copies(scratch: &FsPath) -> io::Result<()> {
+    for entry in std::fs::read_dir(scratch)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(suffix) = name.to_str().and_then(|name| name.strip_prefix(JOB_PREFIX)) else {
+            continue;
+        };
+        if suffix.len() != JOB_SUFFIX_LEN
+            || !suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+            || !entry.file_type()?.is_dir()
+        {
+            continue;
+        }
+        let marker = entry.path().join(JOB_LOCK);
+        // Only our marked directories, and never a job still running in
+        // another installation that shares the staging volume.
+        let Ok((lease, _)) = ScanRoot::new(scratch).and_then(|root| root.open(&marker)) else {
+            continue;
+        };
+        if lease.try_lock().is_ok() {
+            drop(lease);
+            std::fs::remove_dir_all(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+type Active = oneshot::Sender<()>;
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce(&Active) -> anyhow::Result<T> + Send + 'static,
+) -> anyhow::Result<T> {
+    // A pause, cancellation or timeout drops the receiver. The blocking
+    // worker stops between chunks even if its join handle is already gone.
+    let (active, guard) = oneshot::channel();
+    let task = tokio::task::spawn_blocking(move || work(&active));
+    let result = tokio::time::timeout(PREPARATION_LIMIT, task)
+        .await
+        .map_err(|_| anyhow::anyhow!("Checking sync inputs timed out."))??;
+    drop(guard);
+    result
+}
 
 pub(super) const PREPARATION_LIMIT: Duration = Duration::from_secs(60 * 60);
 pub(super) const MAX_INPUT_BYTES: u64 = 128 * GIBIBYTE_BYTES;
@@ -39,12 +87,40 @@ impl Source {
         );
         Ok(file)
     }
+
+    fn hash_into(
+        &self,
+        root: &ScanRoot,
+        active: &Active,
+        hash: &mut Sha256,
+        buffer: &mut [u8],
+        mut output: impl Write,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(!active.is_closed(), "Sync cancelled");
+        let mut input = self.open(root)?;
+        hash.update(format!(
+            "{:?}:{}:{:?}",
+            self.path, self.length, self.modified
+        ));
+        let mut remaining = self.length;
+        while remaining != 0 {
+            anyhow::ensure!(!active.is_closed(), "Sync cancelled");
+            let count = remaining.min(buffer.len() as u64) as usize;
+            input.read_exact(&mut buffer[..count])?;
+            output.write_all(&buffer[..count])?;
+            hash.update(&buffer[..count]);
+            remaining -= count as u64;
+        }
+        self.open(root)?;
+        Ok(())
+    }
 }
 
 pub(super) struct PreparedInputs {
     pub(super) epub: alignment::EpubDocument,
     pub(super) tracks: Vec<SyncTrackInput>,
     pub(super) fingerprint: String,
+    _lease: std::fs::File,
     pub(super) directory: tempfile::TempDir,
     sources: Arc<Vec<Source>>,
 }
@@ -53,20 +129,24 @@ impl PreparedInputs {
     pub(super) async fn verify(&self, root: &FsPath) -> anyhow::Result<()> {
         let sources = self.sources.clone();
         let root = root.to_owned();
-        tokio::task::spawn_blocking(move || {
+        let expected = self.fingerprint.clone();
+        blocking(move |active| {
+            // An in-place edit can preserve both the length and mtime.
+            // Recheck content as well as identity before publishing.
             let root = ScanRoot::new(&root)?;
+            let mut hash = Sha256::new();
+            let mut buffer = vec![0; 256 * 1024];
             for source in sources.iter() {
-                source.open(&root)?;
+                source.hash_into(&root, active, &mut hash, &mut buffer, io::sink())?;
             }
+            anyhow::ensure!(
+                hex_digest(hash.finalize()) == expected,
+                "A sync input changed. Rescan the book and try again."
+            );
             Ok(())
         })
-        .await?
+        .await
     }
-}
-
-pub(super) fn parse_epub(root: &FsPath, path: &FsPath) -> anyhow::Result<alignment::EpubDocument> {
-    let (file, _) = ScanRoot::new(root)?.open(path)?;
-    alignment::parse_epub_archive(&mut alignment::open_zip_file(file)?)
 }
 
 pub(super) async fn prepare(
@@ -80,10 +160,7 @@ pub(super) async fn prepare(
     let scratch = scratch.to_owned();
     let epub = epub.to_owned();
     let mut tracks = tracks.to_vec();
-    // Dropping this future on pause, update or cancellation closes the
-    // receiver. A blocking file copy then stops at its next chunk.
-    let (active, guard) = tokio::sync::oneshot::channel::<()>();
-    let work = tokio::task::spawn_blocking(move || {
+    blocking(move |active| {
         let root = ScanRoot::new(&root_path)?;
         let mut total = 0u64;
         let mut sources = Vec::with_capacity(tracks.len() + 1);
@@ -101,38 +178,23 @@ pub(super) async fn prepare(
         // thousands of tracks. The snapshots live until the job finishes.
         std::fs::create_dir_all(&scratch)?;
         let mut builder = tempfile::Builder::new();
-        builder.prefix("operalibre-sync-");
+        builder.prefix(JOB_PREFIX).rand_bytes(JOB_SUFFIX_LEN);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
         let directory = builder.tempdir_in(&scratch)?;
+        let lease = std::fs::File::create_new(directory.path().join(JOB_LOCK))?;
+        lease.try_lock()?;
         anyhow::ensure!(
             available_space(directory.path())?.saturating_sub(reserve) >= total,
             "Not enough free space for the sync input copies."
         );
         let mut hash = Sha256::new();
         let mut buffer = vec![0; 256 * 1024];
-        let mut snapshot = |source: &Source, mut output: std::fs::File| -> anyhow::Result<_> {
-            let mut input = source.open(&root)?;
-            hash.update(format!(
-                "{:?}:{}:{:?}",
-                source.path, source.length, source.modified
-            ));
-            let mut remaining = source.length;
-            while remaining != 0 {
-                anyhow::ensure!(!active.is_closed(), "Sync cancelled");
-                let count = remaining.min(buffer.len() as u64) as usize;
-                input.read_exact(&mut buffer[..count])?;
-                output.write_all(&buffer[..count])?;
-                hash.update(&buffer[..count]);
-                remaining -= count as u64;
-            }
-            source.open(&root)?;
-            Ok(output)
-        };
-        let mut file = snapshot(&sources[0], tempfile::tempfile_in(directory.path())?)?;
+        let mut file = tempfile::tempfile_in(directory.path())?;
+        sources[0].hash_into(&root, active, &mut hash, &mut buffer, &mut file)?;
         file.rewind()?;
         let epub = alignment::parse_epub_archive(&mut alignment::open_zip_file(file)?)?;
         anyhow::ensure!(
@@ -148,21 +210,27 @@ pub(super) async fn prepare(
             {
                 path.set_extension(extension);
             }
-            snapshot(source, std::fs::File::create_new(&path)?)?;
+            source.hash_into(
+                &root,
+                active,
+                &mut hash,
+                &mut buffer,
+                std::fs::File::create_new(&path)?,
+            )?;
             track.path = path;
         }
-        Ok::<_, anyhow::Error>(PreparedInputs {
+        for source in &sources {
+            anyhow::ensure!(!active.is_closed(), "Sync cancelled");
+            source.open(&root)?;
+        }
+        Ok(PreparedInputs {
+            _lease: lease,
             epub,
             tracks,
             fingerprint: hex_digest(hash.finalize()),
             directory,
             sources: Arc::new(sources),
         })
-    });
-    let prepared = tokio::time::timeout(PREPARATION_LIMIT, work)
-        .await
-        .map_err(|_| anyhow::anyhow!("Preparing sync inputs timed out."))???;
-    drop(guard);
-    prepared.verify(root).await?;
-    Ok(prepared)
+    })
+    .await
 }

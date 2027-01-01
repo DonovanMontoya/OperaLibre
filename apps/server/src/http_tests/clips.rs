@@ -931,7 +931,7 @@ async fn chapter_reruns_need_a_current_generated_map_and_survive_restarts() {
     let owner = server.setup_owner().await;
     let reader = server.add_reader(&owner, "reader").await;
     let (book_id, _) = server.first_book_and_track(&owner).await;
-    let epub = server._root.path().join("book.epub");
+    let epub = server.state.library_root.join("book.epub");
     std::fs::write(&epub, alignment::build_test_epub()).unwrap();
     let map_path = server
         .state

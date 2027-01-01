@@ -292,17 +292,24 @@ pub(super) async fn rerun_request_chapters(
     chapters: &[usize],
 ) -> Result<Vec<JobChapter>, ApiError> {
     let map_path = rerun_map_path(state, book_id).await?;
-    let (sync_dir, book_id, epub_path, tracks, chapters) = (
+    let prepared = inputs::prepare(
+        &state.library_root,
+        &state.download_temp_dir,
+        state.min_download_free_bytes,
+        epub_path,
+        &[],
+    )
+    .await
+    .map_err(|_| ApiError::conflict(sync_report::BOOK_CHANGED))?;
+    let (sync_dir, book_id, tracks, chapters) = (
         state.sync_dir.clone(),
         book_id.to_string(),
-        epub_path.to_path_buf(),
         tracks.to_vec(),
         chapters.to_vec(),
     );
     let allowed_roots = vec![state.library_root.clone(), state.sync_dir.clone()];
     tokio::task::spawn_blocking(move || {
-        let epub = inputs::parse_epub(&allowed_roots[0], &epub_path)
-            .map_err(|_| sync_report::BOOK_CHANGED)?;
+        let epub = prepared.epub;
         let plan =
             plan_scopes(&epub, &tracks, chapter_slicing).map_err(|_| sync_report::BOOK_CHANGED)?;
         let spans = sync_report::chapter_spans(&epub, &tracks, &plan.scopes);
