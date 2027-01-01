@@ -8,9 +8,14 @@ pub const CHALLENGE: &str = "x-operalibre-launcher-challenge";
 #[serde(rename_all = "camelCase")]
 pub struct Health {
     pub ok: bool,
+    // Managed rollbacks can restart a pre-identity server. The launcher
+    // requires server_id and an authenticated proof for every browser open.
+    #[serde(default)]
     pub server_id: String,
+    #[serde(default)]
     pub scanning: bool,
     pub ready: bool,
+    #[serde(default)]
     pub catalogue_error: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub launcher_proof: Option<Vec<u8>>,

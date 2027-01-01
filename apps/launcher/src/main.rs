@@ -92,7 +92,7 @@ fn run() -> Result<(), String> {
 
     if start_server(&root, true, None)? == StartOutcome::StillStarting {
         let port = configured_port(&root.join("server.config")).unwrap_or(4920);
-        show_message(&format!(
+        return Err(format!(
             "OperaLibre is still starting. Scanning a large library can take a while. Run the launcher again to check port {port}, or check {} for details.",
             server_log_path(&root).display()
         ));
@@ -787,6 +787,7 @@ fn prepare_update(
     remove_if_exists(&trial_commit_record(install_root))
         .and_then(|()| snapshot_data(&data_dir(install_root), &backup_root.join("data")))
         .and_then(|()| prepare_rollback_records(backup_root))
+        .and_then(|()| save_launchers(install_root, backup_root))
         .and_then(|()| stage_installed_files(install_root, backup_root, includes_web))
 }
 
@@ -869,6 +870,7 @@ fn rollback_update(
     if includes_web {
         restore_backed_up(&backup_root.join("web"), &install_root.join("web"))?;
     }
+    restore_launchers(install_root, backup_root)?;
     set_executable(&install_root.join(server_name))?;
     require_ready_start(start_server(install_root, false, None)?)?;
     if !may_restore {
@@ -1129,22 +1131,51 @@ fn refresh_launchers(package_root: &Path, install_root: &Path) -> Result<(), Str
         return Err("The update launcher is missing.".to_string());
     }
 
+    for name in launcher_names() {
+        copy_launcher(&updater, &install_root.join(name))?;
+    }
+    Ok(())
+}
+
+fn launcher_names() -> &'static [&'static str] {
     if cfg!(target_os = "windows") {
-        copy_launcher(&updater, &install_root.join("Open OperaLibre.exe"))?;
-        copy_launcher(&updater, &install_root.join("Stop OperaLibre.exe"))?;
+        &["Open OperaLibre.exe", "Stop OperaLibre.exe"]
     } else if cfg!(target_os = "macos") {
-        copy_launcher(
-            &updater,
-            &install_root.join("Open OperaLibre.app/Contents/MacOS/operalibre-launcher"),
-        )?;
-        copy_launcher(
-            &updater,
-            &install_root.join("Stop OperaLibre.app/Contents/MacOS/operalibre-launcher"),
-        )?;
+        &[
+            "Open OperaLibre.app/Contents/MacOS/operalibre-launcher",
+            "Stop OperaLibre.app/Contents/MacOS/operalibre-launcher",
+        ]
     } else {
-        copy_launcher(&updater, &install_root.join("open-operalibre"))?;
-        copy_launcher(&updater, &install_root.join("stop-operalibre"))?;
-        copy_launcher(&updater, &install_root.join("operalibre-service"))?;
+        &["open-operalibre", "stop-operalibre", "operalibre-service"]
+    }
+}
+
+// A rollback must return the matching launcher too. The previous server
+// may predate authenticated browser startup. Copy the binaries without
+// moving a service executable out from under its supervisor.
+fn save_launchers(install_root: &Path, backup_root: &Path) -> Result<(), String> {
+    let backup = backup_root.join("launchers");
+    for name in launcher_names() {
+        let installed = install_root.join(name);
+        if installed.is_file() {
+            copy_launcher(&installed, &backup.join(name))?;
+        } else {
+            let absent = backup.join(name).with_extension("absent");
+            fs::create_dir_all(absent.parent().unwrap()).map_err(|error| error.to_string())?;
+            fs::write(absent, []).map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+fn restore_launchers(install_root: &Path, backup_root: &Path) -> Result<(), String> {
+    for name in launcher_names() {
+        let saved = backup_root.join("launchers").join(name);
+        if saved.is_file() {
+            copy_launcher(&saved, &install_root.join(name))?;
+        } else if saved.with_extension("absent").is_file() {
+            remove_if_exists(&install_root.join(name))?;
+        }
     }
     Ok(())
 }
@@ -1539,7 +1570,7 @@ fn server_readiness(
             Err(_) => return ServerReadiness::Starting,
         }
     }
-    let Some(health) = parse_health_response(&response) else {
+    let Some(health) = parse_health_response(&response, !open_browser && child.is_some()) else {
         return ServerReadiness::Unverified;
     };
     let Some(pid) = fs::read_to_string(pid_path(root))
@@ -1574,14 +1605,14 @@ fn server_readiness(
     ServerReadiness::Ready
 }
 
-fn parse_health_response(response: &[u8]) -> Option<launcher_health::Health> {
+fn parse_health_response(response: &[u8], managed_child: bool) -> Option<launcher_health::Health> {
     let (headers, body) = std::str::from_utf8(response).ok()?.split_once("\r\n\r\n")?;
     let mut status = headers.lines().next()?.split_whitespace();
     if !matches!(status.next(), Some("HTTP/1.0" | "HTTP/1.1")) || status.next() != Some("200") {
         return None;
     }
     let health: launcher_health::Health = serde_json::from_str(body).ok()?;
-    (health.ok && !health.server_id.trim().is_empty()).then_some(health)
+    (health.ok && (managed_child || !health.server_id.trim().is_empty())).then_some(health)
 }
 
 fn verified_health(
@@ -2563,6 +2594,9 @@ mod tests {
 
     #[test]
     fn health_response_requires_a_published_catalogue() {
+        let legacy = b"HTTP/1.1 200 OK\r\n\r\n{\"ok\":true,\"ready\":true}";
+        assert!(parse_health_response(legacy, false).is_none());
+        assert!(parse_health_response(legacy, true).unwrap().ready);
         for body in [
             r#"{}"#,
             r#"{"ok":true,"scanning":false}"#,
@@ -2572,16 +2606,18 @@ mod tests {
             r#"{"ok":false,"serverId":"a","catalogueError":false,"scanning":false,"ready":true}"#,
         ] {
             let response = format!("HTTP/1.1 200 OK\r\n\r\n{body}");
-            assert!(parse_health_response(response.as_bytes()).is_none());
+            assert!(parse_health_response(response.as_bytes(), false).is_none());
         }
-        assert!(parse_health_response(b"HTTP/1.1 503 Error 200 Fallback\r\n\r\n{}").is_none());
+        assert!(
+            parse_health_response(b"HTTP/1.1 503 Error 200 Fallback\r\n\r\n{}", false).is_none()
+        );
     }
 
     #[test]
     fn only_the_current_signed_health_response_matches_the_launcher() {
         use ed25519_dalek::{Signer, SigningKey};
         let mut health = parse_health_response(
-            b"HTTP/1.1 200 OK\r\n\r\n{\"ok\":true,\"serverId\":\"fixture\",\"scanning\":false,\"ready\":true,\"catalogueError\":false}"
+            b"HTTP/1.1 200 OK\r\n\r\n{\"ok\":true,\"serverId\":\"fixture\",\"scanning\":false,\"ready\":true,\"catalogueError\":false}", false
         ).unwrap();
         let key = SigningKey::from_bytes(&[27; 32]);
         let public = key.verifying_key().to_bytes();

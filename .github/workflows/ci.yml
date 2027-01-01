@@ -110,6 +110,12 @@ jobs:
           node-version: 22
           cache: npm
 
+      - name: Verify combined launcher startup with the packaged server
+        run: |
+          cargo build --locked --bin operalibre-server
+          cargo build --locked --manifest-path ../launcher/Cargo.toml --target-dir target
+          python3 ../../script/test_launcher_readiness.py target/debug/operalibre-launcher target/debug/operalibre-server
+
       - name: Setup Java for server ZIP interoperability
         uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:

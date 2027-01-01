@@ -89,9 +89,9 @@ fn main() {
         }
         let ready = start.elapsed() > Duration::from_secs(2);
         let body = if unavailable {
-            "{\"ok\":true,\"serverId\":\"fixture\",\"scanning\":false,\"ready\":false,\"catalogueError\":true}".to_string()
+            "{\"ok\":true,\"ready\":false,\"catalogueError\":true}".to_string()
         } else {
-            format!("{{\"ok\":true,\"serverId\":\"fixture\",\"scanning\":false,\"ready\":{ready},\"catalogueError\":false}}")
+            format!("{{\"ok\":true,\"ready\":{ready}}}")
         };
         let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
     }
@@ -190,6 +190,9 @@ with tempfile.TemporaryDirectory(prefix="operalibre-handoff-") as scratch:
             shutil.copy2(binary, destination)
         for destination in (root / "operalibre-service", package / "operalibre-updater"):
             shutil.copy2(LAUNCHER, destination)
+        previous_open = root / "open-operalibre"
+        previous_open.write_text("#!/bin/sh\ncat VERSION.txt\n")
+        previous_open.chmod(0o755)
         if scenario == "success":
             backups = root / "data/update-backups"
             for generation in ("1", "2", "1-frontend", "2-frontend", "1-readalong-sync", "2-readalong-sync"):
@@ -287,6 +290,9 @@ with tempfile.TemporaryDirectory(prefix="operalibre-handoff-") as scratch:
             # An uncertain outcome keeps the new build, which can read its data.
             assert (root / "VERSION.txt").read_text().strip() == ("1.0.0" if fails and not uncertain else "2.0.0")
             until(lambda: healthy(port))
+            if scenario in ("startup-failure", "upgraded-data-rollback"):
+                assert subprocess.check_output([previous_open], cwd=root, timeout=5).strip() == b"1.0.0"
+                assert not (root / "stop-operalibre").exists()
             # Data the old build can read is kept, with what the new build
             # saved; data the new build upgraded goes back to the snapshot.
             if scenario == "upgraded-data-rollback":

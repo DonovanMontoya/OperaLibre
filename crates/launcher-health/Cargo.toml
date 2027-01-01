@@ -8,3 +8,7 @@ license-file = "../../LICENSE.md"
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
+
+[lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
