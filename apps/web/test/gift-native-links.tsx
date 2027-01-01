@@ -42,7 +42,7 @@ function Fallback() {
   const noop = () => {};
   switch (query.get("screen")) {
     case "connect": return <ServerSetup onConnected={noop} onLocal={noop} />;
-    case "login": return <AuthGate mode="login" onAuthenticated={noop} onChangeServer={noop} />;
+    case "login": return <AuthGate mode="login" onAuthenticated={noop} />;
     case "settings": return <main className="settings-shell"><BehaviorSettings
       bookPreviewsAvailable={false} bookPreviewsEnabled={false} toggleBookPreviewsEnabled={noop}
       continueReadingAutoplay={false} toggleContinueReadingAutoplay={noop}

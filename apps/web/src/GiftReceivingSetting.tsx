@@ -6,7 +6,7 @@ import { OpenGiftButton } from "./OpenGiftButton";
 export function GiftReceivingSetting() {
   const enabled = useSyncExternalStore(subscribeGiftReceiving, deviceGiftReceiving.enabled, () => false);
   return (
-    <div>
+    <div className="gift-receiving-setting">
       <SettingsToggle
         label="Receive book gifts"
         enabled={enabled}
