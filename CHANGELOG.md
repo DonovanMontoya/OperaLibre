@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - In the ebook reader, press and hold to select text, then highlight it, attach a note, copy it, or share it as a quote on a picture with the book's title, author, and cover. A book's highlights are listed under Contents. They are private to your account, sync between your devices, and can be made offline. If two devices change the same highlight, the last change made wins. ([#931](https://github.com/DonovanMontoya/OperaLibre/pull/931))
+- A book with an ebook lists its highlights and notes on its page, in a Highlights tab beside Chapters and Clips. Pick one to open the reader there. ([#935](https://github.com/DonovanMontoya/OperaLibre/pull/935))
 - Select a word in an ebook to see what it means in that book. The definition comes from your own note on the word, the glossary or character list printed in the book, or its chapter notes. It says only as much as your place in the book allows, and more as you go on. In the iPhone, iPad, and Android apps, **Look up** opens the device's dictionary for any other word. ([#931](https://github.com/DonovanMontoya/OperaLibre/pull/931))
 
 ### Changed
