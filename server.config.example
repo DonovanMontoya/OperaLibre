@@ -17,6 +17,7 @@ port = 4920
 
 # Transfer resource limits. Set a GiB value to 0 only when another layer
 # enforces storage limits. Concurrent book downloads must be between 1 and 32.
+# Each account can use up to half of the archive slots, rounded up.
 max_upload_gib = 20
 max_book_download_gib = 25
 max_concurrent_book_downloads = 1

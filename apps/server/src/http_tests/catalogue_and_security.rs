@@ -586,6 +586,7 @@ async fn polled_and_per_book_reads_answer_an_unchanged_body_with_304() {
         "/api/libation/status".to_string(),
         "/api/profile/stats?tzOffsetMinutes=0".to_string(),
         format!("/api/books/{book}/clips"),
+        format!("/api/books/{book}/highlights"),
         format!("/api/books/{book}/rating"),
         format!("/api/books/{book}/chapter-notes"),
         format!("/api/books/{book}/progress"),
@@ -1392,6 +1393,40 @@ async fn deleting_a_folder_book_never_removes_books_nested_inside_it() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn deleting_a_book_whose_folder_became_a_link_keeps_the_book_it_points_at() {
+    let server = TestServer::start(2).await;
+    let token = server.setup_owner().await;
+    let (id, folder) = {
+        let library = server.state.library.read().await;
+        let (id, path) = library.book_paths.iter().next().unwrap();
+        (id.clone(), path.clone())
+    };
+    let other = {
+        let library = server.state.library.read().await;
+        library
+            .book_paths
+            .values()
+            .find(|path| **path != folder)
+            .unwrap()
+            .clone()
+    };
+    std::fs::remove_dir_all(&folder).unwrap();
+    std::os::unix::fs::symlink(&other, &folder).unwrap();
+
+    let response = server
+        .send_json(
+            "DELETE",
+            &format!("/api/books/{id}/download"),
+            &token,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.text());
+    assert!(std::fs::read_dir(&other).unwrap().next().is_some());
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn book_downloads_preserve_tracks_with_colliding_sanitized_names() {
     use std::io::Read;
 
@@ -1536,8 +1571,135 @@ async fn a_stalled_book_download_gives_up_its_slot_and_archive() {
     a_stalled_download_lets_go(&server, &format!("/api/books/{book}/download"), &token).await;
 }
 
-/// The stall limit times each chunk, not the whole transfer: a client on a
-/// poor link that keeps taking chunks, however slowly, gets the whole book.
+#[tokio::test]
+async fn an_expired_archive_wait_releases_the_account_slot() {
+    let server = TestServer::start(0).await;
+    let owner = server.setup_owner().await;
+    let book = large_book(&server, &owner).await;
+    let held = server.state.download_task_slots.acquire().await.unwrap();
+    let uri = format!("/api/books/{book}/download");
+    tokio::time::pause();
+    let response = server
+        .router
+        .clone()
+        .oneshot(download_request(&uri, &owner))
+        .await
+        .unwrap();
+    tokio::time::resume();
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        response.headers()[header::RETRY_AFTER],
+        RETRY_AFTER_SECONDS.to_string()
+    );
+    drop(held);
+    assert_eq!(server.get(&uri, &owner).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_waiting_reader_gets_the_next_archive_slot() {
+    use crate::media::download_slot;
+    let server = TestServer::start(0).await;
+    let state = &server.state;
+    let held = download_slot(state, "first").await.unwrap();
+    let mut waiting = std::pin::pin!(download_slot(state, "second"));
+    tokio::select! {
+        biased;
+        _ = &mut waiting => panic!("a waiting reader must queue for the only slot"),
+        () = std::future::ready(()) => {}
+    }
+    drop(held);
+    let mut again = std::pin::pin!(download_slot(state, "first"));
+    tokio::select! {
+        biased;
+        _ = &mut again => panic!("the previous reader jumped the queue"),
+        () = std::future::ready(()) => {}
+    }
+    drop(waiting.await.unwrap());
+    drop(again.await.unwrap());
+}
+
+#[tokio::test]
+async fn archive_slots_are_shared_between_readers_and_across_formats() {
+    let server = TestServer::start(0).await;
+    let owner = server.setup_owner().await;
+    let book = large_book(&server, &owner).await;
+    let first = server.add_reader(&owner, "first").await;
+    let second = server.add_reader(&owner, "second").await;
+    server.state.download_task_slots.add_permits(1);
+    let held = start_download(&server, &book, &first).await;
+    for format in ["download", "readalong.epub"] {
+        let response = server
+            .get(&format!("/api/books/{book}/{format}"), &first)
+            .await;
+        assert_eq!(response.status, StatusCode::TOO_MANY_REQUESTS, "{format}");
+    }
+    let other = start_download(&server, &book, &second).await;
+    assert_eq!(server.state.download_task_slots.available_permits(), 0);
+    drop((held, other));
+    let _released = tokio::time::timeout(
+        Duration::from_secs(5),
+        server.state.download_task_slots.acquire_many(2),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+pub(super) async fn occasional_chunks_do_not_renew_an_archive(
+    server: &TestServer,
+    uri: &str,
+    token: &str,
+) {
+    use axum::body::HttpBody;
+    let response = server
+        .router
+        .clone()
+        .oneshot(download_request(uri, token))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body();
+    let take = async |body: &mut Body| {
+        std::future::poll_fn(|context| std::pin::Pin::new(&mut *body).poll_frame(context))
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    take(&mut body).await;
+    tokio::time::pause();
+    // Both pauses are shorter than the per-chunk timeout. The second
+    // exceeds the total time allowed to send these small archives.
+    let pause = crate::media::DOWNLOAD_STALL - Duration::from_secs(5);
+    tokio::time::sleep(pause).await;
+    take(&mut body).await;
+    tokio::time::sleep(pause).await;
+    let permits = server.state.download_task_slots.available_permits();
+    tokio::time::resume();
+    assert_eq!(permits, DEFAULT_MAX_CONCURRENT_BOOK_DOWNLOADS);
+    assert!(axum::body::to_bytes(body, usize::MAX).await.is_err());
+    assert_eq!(
+        std::fs::read_dir(&server.state.download_temp_dir)
+            .unwrap()
+            .count(),
+        0
+    );
+    assert_eq!(server.get(uri, token).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_book_download_has_a_total_time_limit() {
+    let server = TestServer::start(0).await;
+    let token = server.setup_owner().await;
+    let book = large_book(&server, &token).await;
+    occasional_chunks_do_not_renew_an_archive(
+        &server,
+        &format!("/api/books/{book}/download"),
+        &token,
+    )
+    .await;
+}
+
+/// Allow a long network handoff followed by steady progress on a slow link.
 #[tokio::test]
 async fn a_slow_book_download_that_keeps_reading_is_not_cut_off() {
     use axum::body::HttpBody;
@@ -1569,14 +1731,19 @@ async fn a_slow_book_download_that_keeps_reading_is_not_cut_off() {
     while let Some(frame) =
         std::future::poll_fn(|context| std::pin::Pin::new(&mut body).poll_frame(context)).await
     {
+        let pause = if received == 0 {
+            crate::media::DOWNLOAD_STALL - Duration::from_secs(5)
+        } else {
+            Duration::from_secs(4)
+        };
         received += frame.unwrap().into_data().unwrap().len();
-        tokio::time::sleep(crate::media::DOWNLOAD_STALL - Duration::from_secs(1)).await;
+        tokio::time::sleep(pause).await;
     }
     let took = started.elapsed();
     tokio::time::resume();
     assert_eq!(received, size);
     assert!(
-        took > 4 * crate::media::DOWNLOAD_STALL,
+        took > crate::media::DOWNLOAD_STALL,
         "the download took {took:?}, too few chunks to tell"
     );
     assert_eq!(

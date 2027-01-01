@@ -7,7 +7,17 @@ use quick_xml::{
 };
 use std::{fmt::Write as _, ops::Range};
 
-pub(super) fn normalize_xml(xml: String) -> anyhow::Result<String> {
+/// Far deeper than any real book. Parsing recurses once per open element, and
+/// a stack overflow would end the whole server.
+const MAX_XML_DEPTH: usize = 256;
+
+pub(super) fn normalize_xml(mut xml: String) -> anyhow::Result<String> {
+    // The reader below skips a byte order mark without counting it, which would
+    // shift every offset taken from it.
+    if xml.starts_with('\u{feff}') {
+        xml.drain(..'\u{feff}'.len_utf8());
+    }
+    ensure_shallow(&xml)?;
     if !xml.contains("<!DOCTYPE") {
         return Ok(xml);
     }
@@ -22,7 +32,7 @@ pub(super) fn normalize_xml(xml: String) -> anyhow::Result<String> {
         match event {
             Event::Eof => break,
             Event::DocType(dtd) => {
-                ensure!(!dtd.contains(&b'['), "Custom EPUB DTDs are unsupported.");
+                ensure!(!dtd.contains('['), "Custom EPUB DTDs are unsupported.");
             }
             Event::Start(_) | Event::Empty(_) | Event::GeneralRef(_) => {
                 append_xhtml_entities(&mut out, raw, |out, value| {
@@ -33,6 +43,25 @@ pub(super) fn normalize_xml(xml: String) -> anyhow::Result<String> {
         }
     }
     Ok(out)
+}
+
+fn ensure_shallow(xml: &str) -> anyhow::Result<()> {
+    let mut reader = Reader::from_str(xml);
+    let mut depth = 0usize;
+    loop {
+        match reader.read_event()? {
+            Event::Start(_) => {
+                depth += 1;
+                ensure!(
+                    depth <= MAX_XML_DEPTH,
+                    "EPUB elements are nested too deeply."
+                );
+            }
+            Event::End(_) => depth = depth.saturating_sub(1),
+            Event::Eof => return Ok(()),
+            _ => (),
+        }
+    }
 }
 
 pub(super) fn append_xhtml_entities(

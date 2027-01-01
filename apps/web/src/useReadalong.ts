@@ -16,6 +16,7 @@ import {
   usesSameOriginMediaCookie
 } from "./api";
 import { createAlignmentStatusUpdater, readAlignmentPreference, writeAlignmentPreference } from "./alignmentPreference";
+import { visibleInterval } from "./visibleInterval";
 import { offlineSyncMapIsCurrent, syncMapCacheReducer } from "./syncMapCache";
 import { giftLocalSyncCacheKey } from "./giftLocalSync.ts";
 import type { AuthUser, Book, BookInfo, CompanionFile, JobStatus } from "./types";
@@ -29,6 +30,9 @@ import type { ServerCapabilities } from "./serverCapabilities";
 import type { NativeTab } from "./nativeTabs";
 
 export const GALLERY_COMPANION_ID = "__gallery__";
+
+/** Each time a passage is picked is a new one of these, the same passage again included. */
+export type ReaderPlace = { cfi: string };
 
 export function useReadalong({
   capabilities,
@@ -69,6 +73,8 @@ export function useReadalong({
   // The native reader stays up while UIKit brings the tab bar back.
   const [readerClosing, setReaderClosing] = useState(false);
   const [activeCompanionId, setActiveCompanionId] = useState<string | null>(null);
+  // A passage picked on the book page, for the reader to open at.
+  const [readerPlace, setReaderPlace] = useState<ReaderPlace | null>(null);
   const readalongPanelRef = useRef<HTMLElement | null>(null);
   const alignmentScope = getServerStorageKey();
   const cachedAlignmentStatus = useMemo(() => demoMode ? { enabled: true, cliPath: null } : readAlignmentPreference(alignmentScope), [alignmentScope, demoMode]);
@@ -187,8 +193,9 @@ export function useReadalong({
   }
 
   /** Opens the reader for a book and brings it on screen, on every layout. */
-  function openReadalong(book: Book, companionId: string | null = null) {
+  function openReadalong(book: Book, companionId: string | null = null, cfi: string | null = null) {
     setSelectedBookId(book.id);
+    setReaderPlace(cfi ? { cfi } : null);
     setActiveCompanionId(companionId);
     setReadalongOpen(true);
     readerOpenedThisSessionRef.current.add(book.id);
@@ -248,12 +255,18 @@ export function useReadalong({
     return () => screenAwake.dispose();
   }, [ebookReaderOpen]);
 
+  // A reader that comes back by itself returns to the reading place.
+  useEffect(() => {
+    if (!readalongOpen) setReaderPlace(null);
+  }, [readalongOpen]);
+
   useEffect(() => {
     if (!selectedBookIdForReader || !readalongAvailable) {
       setReadalongOpen(false);
       return;
     }
     setActiveCompanionId(null);
+    setReaderPlace(null);
     setSyncNotice(null);
     let remembered = false;
     try {
@@ -280,14 +293,12 @@ export function useReadalong({
     };
     const onForeground = () => refresh(5_000);
     refresh();
-    const timer = window.setInterval(() => refresh(), 120_000);
+    const stop = visibleInterval(refresh, 120_000, onForeground);
     window.addEventListener("focus", onForeground);
-    document.addEventListener("visibilitychange", onForeground);
     return () => {
       alignmentStatusUpdater.invalidate();
-      window.clearInterval(timer);
+      stop();
       window.removeEventListener("focus", onForeground);
-      document.removeEventListener("visibilitychange", onForeground);
     };
   }, [currentUser.id, isOperaLibre, localMode, demoMode, alignmentStatusUpdater]);
 
@@ -366,8 +377,8 @@ export function useReadalong({
     // A slow response must not overlap the next tick, or two polls can both
     // see the completion and reload the library twice.
     let requestInFlight = false;
-    const timer = window.setInterval(() => {
-      if (document.hidden || requestInFlight) return;
+    const stop = visibleInterval(() => {
+      if (requestInFlight) return;
       requestInFlight = true;
       void getJob(syncJobId)
         .then((job) => {
@@ -391,7 +402,7 @@ export function useReadalong({
     }, syncJobPaused ? 15000 : 2000);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      stop();
     };
   }, [loadBooks, syncJobId, syncJobPending, syncJobPaused]);
 
@@ -445,6 +456,7 @@ export function useReadalong({
     readalongOpen,
     readalongPanelRef,
     readerClosing,
+    readerPlace,
     readerScope,
     requestSyncGeneration,
     selectedCompanionGroups,

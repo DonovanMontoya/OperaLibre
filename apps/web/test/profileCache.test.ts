@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   deriveDeviceProfileStats,
+  isProfileStats,
   profileStatsStorageKey,
   readCachedProfileStats,
   writeCachedProfileStats
@@ -59,6 +60,26 @@ test("profile snapshots are scoped to both server and reader", () => {
     profileStatsStorageKey("server-a", "reader-1"),
     "server-a:profileStats:reader-1"
   );
+});
+
+test("Ledger starts with the newer of the widget and the last saved visit", () => {
+  const storage = new MemoryStorage();
+  const widget = { cachedAt: "2026-09-08T12:00:00.000Z", stats };
+  const read = () => readCachedProfileStats(storage, "server-a", "reader-1", widget);
+  assert.equal(read(), widget);
+  assert.equal(storage.values.size, 0);
+  writeCachedProfileStats(storage, "server-a", "reader-1", stats, "2026-09-08T11:59:59Z");
+  assert.equal(read(), widget);
+  const latest = writeCachedProfileStats(storage, "server-a", "reader-1",
+    { ...stats, booksFinished: 4 }, "2026-09-08T12:00:01Z");
+  assert.deepEqual(read(), latest);
+});
+
+test("incomplete widget responses cannot supply a Ledger", () => {
+  assert.equal(isProfileStats(stats), true);
+  assert.equal(isProfileStats([]), false);
+  assert.equal(isProfileStats({ ...stats, streakCalendar: null }), false);
+  assert.equal(isProfileStats({ ...stats, recentBooks: undefined }), false);
 });
 
 test("invalid or unavailable cached data is ignored", () => {

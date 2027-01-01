@@ -21,6 +21,7 @@ interface HookModules {
   useClips: typeof import("../src/useClips.ts");
   useFinishFeed: typeof import("../src/useFinishFeed.ts");
   useLibrary: typeof import("../src/useLibrary.ts");
+  useLibraryRefresh: typeof import("../src/useLibraryRefresh.ts");
   useMetadataEditor: typeof import("../src/useMetadataEditor.ts");
   useNativeChrome: typeof import("../src/useNativeChrome.ts");
   useNowPlaying: typeof import("../src/useNowPlaying.ts");

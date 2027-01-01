@@ -17,7 +17,8 @@ aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys",
 base64 = "0.23"
 bytes = "1"
 ed25519-dalek = "3"
-flate2 = "1"
+# zlib-rs packs replies about twice as fast as the default, at the same size.
+flate2 = { version = "1", features = ["zlib-rs"] }
 getrandom = "0.4.3"
 reqwest = { version = "0.13", default-features = false, features = ["brotli", "gzip", "json", "rustls-no-provider", "stream"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -26,7 +27,7 @@ tempfile = "3"
 tokio = { version = "1.45", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "time"] }
 tokio-util = { version = "0.7", features = ["io"] }
 webrtc = { version = "0.21.1", default-features = false, features = ["runtime-tokio", "crypto-aws-lc-rs"] }
-zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2", "unreserved"] }
 operalibre-alignment = { path = "crates/alignment" }
 operalibre-audio = { path = "crates/audio" }
 operalibre-http-client = { path = "crates/http-client" }
@@ -38,6 +39,7 @@ operalibre-http-client.workspace = true
 operalibre-audio.workspace = true
 operalibre-alignment.workspace = true
 m4b-chapters = { path = "../../crates/m4b-chapters" }
+launcher-health = { path = "../../crates/launcher-health" }
 pdf-inspect = { path = "../../crates/pdf-inspect" }
 anyhow.workspace = true
 bytes.workspace = true
@@ -56,7 +58,7 @@ tempfile.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 roxmltree = "0.20"
-quick-xml = { version = "0.41", features = ["escape-html"] }
+quick-xml = { version = "0.43", features = ["escape-html"] }
 percent-encoding = "2"
 # Session timestamps use checked u64/SQLite INTEGER conversions.
 rusqlite = { version = "0.41.1", features = ["bundled", "fallible_uint"] }

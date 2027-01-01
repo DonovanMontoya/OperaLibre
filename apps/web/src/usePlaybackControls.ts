@@ -17,7 +17,8 @@ import {
   resolveProgressLocation,
   resolveBookPosition,
   shouldResumeSavedPosition,
-  summarizeBookProgress
+  summarizeBookProgress,
+  syncedProgress
 } from "./reliability";
 import { getFreshProgress, getServerStorageKey } from "./api";
 import { progressSeekStorage, recordProgressSeekIntent } from "./progressSeekIntent";
@@ -25,7 +26,7 @@ import { normalizePlaybackSpeed } from "./playbackSpeed";
 import { writeStoredBookGains, writeStoredSpeed } from "./appStorage";
 import type { PreviewPosition } from "./BookPreviewBar";
 import type { ListeningEventReporter, SkipSource } from "./listeningEventsModel";
-import type { PendingSeek } from "./playbackTypes";
+import type { KnownPlace, PendingSeek } from "./playbackTypes";
 import type { NativeTab } from "./nativeTabs";
 import type { NativePlayerSheet } from "./PlayerSheets";
 import type { ChapterSegment } from "./chapters";
@@ -70,6 +71,8 @@ export function usePlaybackControls({
   gainSyncRef,
   flushProgressSaveQueue,
   lastKnownProgressFor,
+  lastPlaceRef,
+  latestPlayRequestRef,
   storeCanonicalServerProgress,
   intentionalSeekGenerationRef,
   intentionalSeekTargetRef,
@@ -146,6 +149,9 @@ export function usePlaybackControls({
   gainSyncRef: RefObject<ReturnType<typeof createBookGainSync> | null>;
   flushProgressSaveQueue: () => Promise<void>;
   lastKnownProgressFor: (book: Book) => Progress | null;
+  /** The last place known for the file in the player, written as it changes. */
+  lastPlaceRef: RefObject<KnownPlace | null>;
+  latestPlayRequestRef: RefObject<object | null>;
   storeCanonicalServerProgress: (book: Book, saved: Progress) => void;
   intentionalSeekGenerationRef: RefObject<Map<string, number>>;
   intentionalSeekTargetRef: RefObject<Map<string, number>>;
@@ -220,9 +226,32 @@ export function usePlaybackControls({
       setDuration(Number.isFinite(audio.duration) ? audio.duration : duration);
       return false;
     }
+    // The clock of a failed file says nothing about the listener's place.
+    if (audio.error) return false;
+    noteHeardPlace();
     setPosition(audio.currentTime);
     setDuration(Number.isFinite(audio.duration) ? audio.duration : 0);
     return true;
+  }
+
+  /**
+   * Take the clock as the last known place. A place the listener chose is only
+   * given up once the clock has been there, or is plainly playing on somewhere
+   * else: right after a move it can still read as the place that was left.
+   */
+  function noteHeardPlace() {
+    const audio = audioRef.current;
+    if (!audio || !currentTrackKey || audio.error || audio.seeking || pendingSeekRef.current) return;
+    const clock = audio.currentTime;
+    const known = lastPlaceRef.current;
+    if (known?.trackId === currentTrackKey && known.chosen && Math.abs(clock - known.positionSeconds) > 1) {
+      const elsewhere = Math.min(known.elsewhere ?? clock, clock);
+      if (clock - elsewhere <= 1) {
+        lastPlaceRef.current = { ...known, elsewhere };
+        return;
+      }
+    }
+    lastPlaceRef.current = { trackId: currentTrackKey, positionSeconds: clock, chosen: false };
   }
 
   function onTimeUpdate() {
@@ -350,6 +379,13 @@ export function usePlaybackControls({
       return;
     }
     markPlaybackTouched(false, undefined, interruptRestore);
+    if (!nativeAudio && interruptRestore && !pendingSeekRef.current && audio.currentTime >= audio.duration
+      && playbackBook && activeTrackIndex < playbackBook.tracks.length - 1) {
+      // Paused right at the end, before it was reported. play() would start
+      // this file again from its beginning. Only a real end finishes a book.
+      playNextTrack();
+      return;
+    }
     const pendingRequest = {
       bookId: playbackBookIdRef.current,
       cancelGeneration: playCancelGenerationRef.current
@@ -361,8 +397,15 @@ export function usePlaybackControls({
     autoResumePlayEventPendingRef.current = !interruptRestore;
     engageGainChain(audio);
     if (!nativeAudio) {
+      if (audio.error) {
+        // A media error is final for the element: play() alone never asks for
+        // the file again. Loading it anew restarts the clock at zero.
+        holdFailedPlace(audio, true);
+        audio.load();
+      }
+      latestPlayRequestRef.current = pendingRequest;
       audio.play().catch(() => {
-        if (!ownsPendingPlay(
+        if (latestPlayRequestRef.current !== pendingRequest || !ownsPendingPlay(
           pendingRequest,
           playCancelGenerationRef.current,
           playPendingBookIdRef.current
@@ -386,6 +429,26 @@ export function usePlaybackControls({
       stageWebAudioFallback(audio, true);
       setPlaybackError(errorMessage(error, "Native audio playback failed."));
     });
+  }
+
+  /**
+   * Stage the place in a file that failed, as for a start that is still
+   * loading, so that it is what is drawn and saved. The element's own clock
+   * serves until the file is loaded again, unless the failure moved it: from a
+   * place that was heard it can only have played on, and a place that was
+   * chosen but never heard stands against any other clock.
+   */
+  function holdFailedPlace(audio: HTMLAudioElement, reloading = false) {
+    if (!currentTrackKey || pendingSeekRef.current?.trackId === currentTrackKey) return;
+    const known = lastPlaceRef.current?.trackId === currentTrackKey ? lastPlaceRef.current : null;
+    const clock = audio.currentTime;
+    const ahead = known ? clock - known.positionSeconds : 0;
+    const honest = !known || (ahead >= -1 && (!known.chosen || ahead <= 1));
+    const positionSeconds = honest ? clock : known.positionSeconds;
+    lastPlaceRef.current = { trackId: currentTrackKey, positionSeconds, chosen: known?.chosen ?? false };
+    if (honest && !reloading) return;
+    setPendingSeek({ trackId: currentTrackKey, positionSeconds });
+    setPosition(positionSeconds);
   }
 
   function pausePlayback(audio: HTMLAudioElement | null | undefined) {
@@ -430,6 +493,10 @@ export function usePlaybackControls({
   function setPlaybackPosition(audio: HTMLAudioElement, value: number, clipPreview = playbackBook !== null && clipPreviewBookIdRef.previewingBookId === playbackBook.id) {
     const nextPosition = Math.max(0, Math.min(value, audio.duration || value));
     audio.currentTime = nextPosition;
+    if (currentTrackKey) lastPlaceRef.current = { trackId: currentTrackKey, positionSeconds: nextPosition, chosen: true };
+    // A place still waiting for the file to load would undo this move once it has.
+    const staged = pendingSeekRef.current;
+    if (staged && staged.trackId === currentTrackKey && staged.positionSeconds !== nextPosition) setPendingSeek({ ...staged, positionSeconds: nextPosition });
     if (nativeAudio) {
       const shouldResume = nativePlaybackPlayingRef.current;
       void seekNativeAudio(nextPosition, clipPreview).catch((error) => {
@@ -694,7 +761,9 @@ export function usePlaybackControls({
         return;
       }
       if (inProgressElsewhere) {
-        updateBookProgress(book.id, inProgressElsewhere);
+        // Marked as the server's own copy: without its revision, every save made
+        // from here on would be refused and the player sent back to this place.
+        updateBookProgress(book.id, syncedProgress(inProgressElsewhere));
         resumeSelectedBook(book);
         return;
       }
@@ -736,7 +805,7 @@ export function usePlaybackControls({
           seekBookPositionInBook(book, saved.bookPositionSeconds, true,
             { ...location, bookPositionSeconds: saved.bookPositionSeconds }, false);
         } else {
-          if (server) updateBookProgress(book.id, server);
+          if (server) updateBookProgress(book.id, syncedProgress(server));
           resumeSelectedBook(book);
         }
       } else {
@@ -959,10 +1028,12 @@ export function usePlaybackControls({
     clearPlayPendingForBook,
     engageGainChain,
     gainChain,
+    holdFailedPlace,
     jumpToChapter,
     jumpToChapterFromSheet,
     markPlaybackTouched,
     nextChapter,
+    noteHeardPlace,
     onLoadedMetadata,
     onTimeUpdate,
     pausePlayback,

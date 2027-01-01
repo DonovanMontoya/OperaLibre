@@ -101,9 +101,11 @@ ffprobe_path =
 | --- | --- | --- |
 | `max_upload_gib` | `20` | Maximum total size of one web-uploaded audiobook or Libation title (including its temporary files). Set to `0` only to delegate storage-exhaustion control to another trusted layer. |
 | `max_book_download_gib` | `25` | Maximum source size of one book ZIP or read-along EPUB download. Set to `0` for no limit, only when disk usage is constrained externally. |
-| `max_concurrent_book_downloads` | `1` | Simultaneous book ZIP and read-along EPUB downloads. Gift senders have a separate pool of the same size, so a waiting recipient does not block normal downloads. Accepted range: `1`–`32`. A book ZIP is sent as it is read and takes no disk space. Each active read-along EPUB or gift can use temporary disk space up to its book size. |
+| `max_concurrent_book_downloads` | `1` | Simultaneous book ZIP and read-along EPUB downloads, from `1` to `32`. Each account can use up to half the slots, rounded up. Requests wait in order for up to five seconds for a server slot. Gift senders have a separate pool of the same size. ZIPs stream directly. An active read-along EPUB or gift can use temporary disk space up to its book size. |
 | `download_temp_dir` | `data/download-temp` | Private staging directory for read-along EPUB downloads, gifts, and clip exports. Put this on a data volume rather than a small operating-system temporary filesystem. Incomplete and completed archives are removed when their response ends. |
 | `min_download_free_gib` | `2` | Free space that must remain on the staging volume after a read-along EPUB or gift is prepared; also protects the library volume during Libation imports. Set to `0` only when the volume is constrained and monitored elsewhere. |
+
+When the account limit is reached or the queue wait expires, the server returns HTTP 429 with `Retry-After`. A ZIP or read-along EPUB transfer allows five minutes for interruptions plus one second per 64 KiB of archive data, up to 24 hours total. A single stall of five minutes also ends the transfer. A client that receives an incomplete archive must start the download again.
 
 When nginx is used, its `client_max_body_size` is an additional upload ceiling. Increase both that directive and `max_upload_gib` when deliberately supporting larger uploads.
 
@@ -156,7 +158,7 @@ The server keeps its state — accounts, sessions, listening progress, the readi
 
 The four legacy `*_file` keys matter only when upgrading an installation that predates the database. On first start the server copies the JSON files into `backup-pre-sqlite/` inside `data_dir`, imports them into `operalibre.db` in a single transaction, and never reads them again. The originals are left in place as the rollback path.
 
-Running the binary with `--export-json` writes the original JSON layout for older releases and exits. It omits saved clips, book ratings, and listening events. For account recovery, see [Resetting a forgotten admin password](users.md#resetting-a-forgotten-admin-password).
+Running the binary with `--export-json` writes the original JSON layout for older releases and exits. It omits saved clips, ebook highlights, book ratings, and listening events. For account recovery, see [Resetting a forgotten admin password](users.md#resetting-a-forgotten-admin-password).
 
 Back up `data_dir` to preserve progress, reading history, and accounts; see [Backups](deployment.md#backups) for a safe copy and the portable export option. The completion records in the database are the only history of a book that has since been deleted from the library.
 
@@ -178,6 +180,8 @@ Libation is available when the server finds its CLI at the configured path or on
 | `libation_reader_refreshes_per_hour` | `3` | Maximum reader-triggered Audible scans per account in a rolling hour. Administrators are not limited. Set to `0` to remove the reader rate limit. |
 
 ### Optional readalong alignment
+
+Sync generation takes a private snapshot of the EPUB and audio under `download_temp_dir`. Allow enough space there for one copy of the book plus `min_download_free_gib`. Input preparation allows up to 128 GiB per book and one hour for the copy. Copies are removed when the job ends or pauses. If the source files change during alignment, rescan the book and start the job again.
 
 Owners of managed release installations can install and enable the generator under **Administration → Experiments**; no configuration entry is needed. Sentence following requires an aligned map, the experiment to be enabled, and the reader to press Follow in the ebook, including for user-provided and previously generated `.sync.json` maps. Disabling it keeps those maps and listening progress; EPUBs stay readable beside the audio. Development and manually managed installations can configure an existing echogarden executable here instead; that explicit configuration takes priority over the managed add-on. See [Library Layout](library-layout.md#sync-maps-following-the-narration) for the sync-map workflow.
 

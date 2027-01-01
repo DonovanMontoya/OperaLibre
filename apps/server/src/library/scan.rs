@@ -838,57 +838,6 @@ pub(crate) struct DiscoveredSyncFile {
     pub(crate) path: PathBuf,
 }
 
-pub(super) fn find_companion_file(
-    group_key: &FsPath,
-    grouped_files: &[PathBuf],
-    book_title: &str,
-    listings: &mut DirectoryFiles,
-    is_candidate: impl Fn(&FsPath) -> bool,
-    match_stem: impl Fn(&FsPath) -> Option<String>,
-) -> Option<PathBuf> {
-    let is_folder_book = group_key.is_dir();
-    let search_dir = if is_folder_book {
-        group_key.to_path_buf()
-    } else {
-        group_key.parent()?.to_path_buf()
-    };
-    let mut candidates = listings
-        .non_audio_files(&search_dir)
-        .iter()
-        .filter(|path| is_candidate(path))
-        .cloned()
-        .collect::<Vec<_>>();
-    if candidates.is_empty() {
-        return None;
-    }
-    candidates.sort_by_key(|a| natural_path_key(a));
-
-    let audio_stems = grouped_files
-        .iter()
-        .filter_map(|path| path.file_stem().and_then(|name| name.to_str()))
-        .map(normalize_match_key)
-        .collect::<Vec<_>>();
-    let group_stem = group_key
-        .file_stem()
-        .and_then(|name| name.to_str())
-        .map(normalize_match_key);
-    let title_key = normalize_match_key(book_title);
-
-    candidates
-        .iter()
-        .find(|path| {
-            let Some(stem) = match_stem(path) else {
-                return false;
-            };
-            let stem_key = normalize_match_key(&stem);
-            Some(&stem_key) == group_stem.as_ref()
-                || stem_key == title_key
-                || audio_stems.iter().any(|audio_stem| audio_stem == &stem_key)
-        })
-        .or_else(|| is_folder_book.then(|| candidates.first()).flatten())
-        .cloned()
-}
-
 pub(crate) fn is_plain_file_token(id: &str) -> bool {
     !id.is_empty()
         && id
@@ -1029,30 +978,38 @@ fn probe_sync_map_cached(
     Some(probe)
 }
 
-/// The sync map lying beside a book, if there is one.
-fn find_sync_sidecar(
+/// The sync map lying beside a book, if there is one. A folder book takes any
+/// map in its folder, a loose book only one that carries its name.
+pub(crate) fn find_sync_sidecar(
     group_key: &FsPath,
     grouped_files: &[PathBuf],
     book_title: &str,
     listings: &mut DirectoryFiles,
 ) -> Option<PathBuf> {
-    find_companion_file(
-        group_key,
-        grouped_files,
-        book_title,
-        listings,
-        |path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .map(has_sync_sidecar_suffix)
-                .unwrap_or(false)
-        },
-        |path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .map(|name| name[..name.len() - SYNC_SIDECAR_SUFFIX.len()].to_string())
-        },
-    )
+    if !group_key.is_dir() {
+        let keys = book_match_keys(group_key, grouped_files, book_title);
+        return listings
+            .loose_side_files(group_key.parent()?)
+            .sync_maps
+            .named(&keys)
+            .next()
+            .cloned();
+    }
+    let mut candidates = listings
+        .non_audio_files(group_key)
+        .iter()
+        .filter_map(|path| Some((path, sync_sidecar_stem(path)?)))
+        .collect::<Vec<_>>();
+    if candidates.is_empty() {
+        return None;
+    }
+    candidates.sort_by_key(|(path, _)| natural_path_key(path));
+    let keys = book_match_keys(group_key, grouped_files, book_title);
+    candidates
+        .iter()
+        .find(|(_, stem)| keys.contains(&normalize_match_key(stem)))
+        .or_else(|| candidates.first())
+        .map(|(path, _)| (*path).clone())
 }
 
 /// Chooses between a book's sidecar and its generated map. Also returns what
@@ -1125,6 +1082,7 @@ pub(crate) struct DirectoryFiles {
     non_audio: HashMap<PathBuf, Vec<PathBuf>>,
     /// Filled only for the folder that loose books share.
     pub(crate) libation_sidecars: HashMap<PathBuf, LibationSidecars>,
+    loose_side_files: HashMap<PathBuf, LooseSideFiles>,
 }
 
 impl DirectoryFiles {
@@ -1147,6 +1105,22 @@ impl DirectoryFiles {
                     .collect()
             })
     }
+
+    pub(crate) fn loose_side_files(&mut self, directory: &FsPath) -> &LooseSideFiles {
+        if !self.loose_side_files.contains_key(directory) {
+            let side_files = LooseSideFiles::new(self.non_audio_files(directory));
+            self.loose_side_files
+                .insert(directory.to_path_buf(), side_files);
+        }
+        &self.loose_side_files[directory]
+    }
+}
+
+/// The part of a sync map's file name that names its book, or `None` for any
+/// other file.
+pub(crate) fn sync_sidecar_stem(path: &FsPath) -> Option<&str> {
+    let name = path.file_name()?.to_str()?;
+    has_sync_sidecar_suffix(name).then(|| &name[..name.len() - SYNC_SIDECAR_SUFFIX.len()])
 }
 
 pub(crate) fn has_sync_sidecar_suffix(name: &str) -> bool {

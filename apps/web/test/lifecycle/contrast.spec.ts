@@ -90,7 +90,17 @@ const describe = (issue: ContrastIssue) =>
 
 type Surface = [name: string, open: (page: Page) => Promise<unknown>, scope?: string];
 const dialog = '[role=dialog]';
-const tab = (name: string) => (page: Page) => page.locator('.spine-tab').filter({ hasText: name }).click();
+const tabContent = {
+  Listening: '.native-now-playing',
+  Games: '.games-head',
+  Ledger: '.profile-headline',
+  Settings: '.settings-head'
+};
+const tab = (name: keyof typeof tabContent) => async (page: Page) => {
+  await page.locator('.spine-tab').filter({ hasText: name }).click();
+  // A first visit can leave the old tab visible. Sample text and backdrop on the same screen.
+  await expect(page.locator(tabContent[name])).toBeVisible();
+};
 
 // Android has one appearance: paper screens with the dark shelf and sheets.
 const walks: [shell: 'ios' | 'android', name: string, dark: boolean, theme: string | null][] = [

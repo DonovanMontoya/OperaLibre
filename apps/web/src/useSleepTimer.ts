@@ -173,6 +173,9 @@ export function useSleepTimer({
   };
 }
 
+/** Too close to the end of a file to stop there. */
+const FILE_ENDING_SECONDS = 0.5;
+
 /**
  * The web player's end-of-chapter stop within a track. The native player
  * watches for the boundary itself, and a chapter that ends with its file is
@@ -220,6 +223,16 @@ export function useChapterEndSleep({
   useEffect(() => {
     const previous = previousRef.current;
     const seekGeneration = bookId ? intentionalSeekGenerationRef.current.get(bookId) ?? 0 : 0;
+    // Positions from another book's chapters say nothing about this one, and
+    // a seek that lands just past a boundary is not the chapter ending. The
+    // chapters themselves are rebuilt by every save, so they cannot tell.
+    const chapterEnded = armed && previous?.bookId === bookId && previous.seekGeneration === seekGeneration
+      && playedPastChapterEnd(chapterSegments, previous.position, bookPosition);
+    // A player paused at the end of its file may never report that end, and
+    // would play the file again from its start. So close to it, the end itself
+    // stops playback for the chapter still waited for, with the next file in place.
+    const audio = audioRef.current;
+    if (chapterEnded && audio && audio.duration - audio.currentTime < FILE_ENDING_SECONDS) return;
     const waiting = waitingRef.current;
     if (timerSet && !waiting) stoppedRef.current = null;
     if (!timerSet) waitingRef.current = null;
@@ -229,16 +242,7 @@ export function useChapterEndSleep({
     previousRef.current = armed
       ? { bookId, position: bookPosition, seekGeneration }
       : null;
-    // Positions from another book's chapters say nothing about this one, and
-    // a seek that lands just past a boundary is not the chapter ending. The
-    // chapters themselves are rebuilt by every save, so they cannot tell.
-    if (
-      !armed
-      || !previous
-      || previous.bookId !== bookId
-      || previous.seekGeneration !== seekGeneration
-    ) return;
-    if (!playedPastChapterEnd(chapterSegments, previous.position, bookPosition)) return;
+    if (!chapterEnded) return;
     stoppedRef.current = { trackId, seekGeneration };
     setSleepAtChapterEnd(false);
     listeningEvents.explainStop("sleepTimer");

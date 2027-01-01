@@ -8,6 +8,9 @@ import { GALLERY_COMPANION_ID } from "./useReadalong";
 import { chapterAtBookPosition, type ChapterSegment } from "./chapters";
 import { getCachedEpubBytes, loadCompanionBytes, loadEpubSource } from "./offline";
 import { FOLLOW_AGGRESSIVENESS_LEAD_SECONDS } from "./readalongPreferences";
+import { loadChapterNotes } from "./chapterNotes";
+import { loadCoverImage } from "./coverPicture";
+import { readingStatus } from "./bookProgress";
 import { formatTime } from "./formatting";
 import { currentAppPrefersDark, readReaderThemeChoice, resolveReaderTheme } from "./readerTheme";
 import type { Book, CompanionFile, JobStatus } from "./types";
@@ -220,6 +223,7 @@ export function renderEpubReader({
   selectedChapterSegments,
   sleepTimer,
   speed,
+  syncHighlights,
   togglePlayback
 }: {
   activeChapter: ChapterSegment | null;
@@ -242,6 +246,8 @@ export function renderEpubReader({
   selectedChapterSegments: ChapterSegment[];
   sleepTimer: ReturnType<typeof useSleepTimer>;
   speed: number;
+  /** The server keeps this account's highlights. */
+  syncHighlights: boolean;
   togglePlayback: () => void;
 }) {
   const {
@@ -250,6 +256,7 @@ export function renderEpubReader({
     activeCompanionUrl,
     loadSyncWords,
     narrationFollowActive,
+    readerPlace,
     readerScope,
     selectedSyncFragments,
     selectedSyncRecoveryGaps,
@@ -273,6 +280,15 @@ export function renderEpubReader({
           bookId={selectedBook.id}
           storageScope={readerScope}
           title={selectedBook.title}
+          author={selectedBook.author}
+          companionId={activeCompanionIsBook ? null : activeCompanion.id}
+          place={readerPlace}
+          syncHighlights={syncHighlights && selectedBook.source !== "device"}
+          loadCover={(signal) => loadCoverImage(selectedBook, signal)}
+          loadChapterNotes={selectedBook.source === "device" ? undefined : (signal) => loadChapterNotes(selectedBook.id, signal)}
+          heardSeconds={readingStatus(selectedBook) === "finished"
+            ? Number.POSITIVE_INFINITY
+            : isViewingPlayingBook ? bookPosition : selectedBook.progress?.bookPositionSeconds ?? 0}
           url={activeCompanionUrl}
           listeningChapter={activeCompanionIsBook
             ? (isViewingPlayingBook ? activeChapter?.title : chapterAtBookPosition(selectedChapterSegments, selectedBook.progress?.bookPositionSeconds ?? 0)?.title) ?? null

@@ -10,6 +10,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(BackgroundDownloadPlugin.class);
         registerPlugin(LibroDevicePlugin.class);
         registerPlugin(AppIconPlugin.class);
+        registerPlugin(DictionaryPlugin.class);
         registerPlugin(GiftImportPlugin.class);
         super.onCreate(savedInstanceState);
     }

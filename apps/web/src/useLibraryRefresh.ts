@@ -1,7 +1,6 @@
-import { getBooks, isNetworkError, isServerNotReadyError, refreshLibroAccount, rescanLibrary } from "./api";
+import { isNetworkError, isServerNotReadyError, refreshLibroAccount, rescanLibrary } from "./api";
 import { getDeviceBooks, mergeDeviceAndServerBooks } from "./localLibrary";
 import { resolveActivePlaybackBookId, resolveBookId } from "./reliability";
-import { readStoredBookId } from "./appStorage";
 import type { AuthUser, Book, LibroAccountSummary } from "./types";
 import { type Dispatch, type RefObject, type SetStateAction, useCallback } from "react";
 import { refreshPurchaseSources } from "./purchaseRefresh";
@@ -76,53 +75,38 @@ export function useLibraryRefresh({
   setPosition: Dispatch<SetStateAction<number>>;
   setSelectedBookId: Dispatch<SetStateAction<string | null>>;
 }) {
-  async function refreshLibrary() {
-    setIsLoading(true);
-    if (localMode) {
+  /**
+   * Answers whether the refresh went through; a rescan that did not says why here.
+   *
+   * The list always comes from loadBooks, where only the newest request may
+   * set the shelf. A rescan answers with the list as well, but a load running
+   * beside it can hold an older or a newer one, and nothing says which.
+   */
+  async function refreshLibrary(): Promise<boolean> {
+    if (localMode || !isOperaLibre || !currentUser.isAdmin) {
       await loadBooks();
-      return;
+      return true;
     }
+    setIsLoading(true);
     try {
-      const nextBooks = isOperaLibre && !currentUser.isAdmin
-        ? await getBooks()
-        : await rescanLibrary();
-      const visibleBooks = native
-        ? mergeDeviceAndServerBooks(nextBooks, getDeviceBooks())
-        : nextBooks;
-      setBooks(visibleBooks);
-      reconcileServerBookGains(nextBooks);
-      setIsOffline(false);
-      setSelectedBookId((existing) =>
-        resolveBookId(visibleBooks, existing ?? readStoredBookId(currentUser.id, "selectedBookId"))
-      );
-      // As in loadBooks: a listing that calls the playing book finished must
-      // not pull the session out from under the listener.
-      const isPlayingNow = nativeAudio
-        ? nativePlaybackPlayingRef.current
-        : !!audioRef.current && !audioRef.current.paused;
-      setPlaybackBookId((existing) =>
-        resolveActivePlaybackBookId(
-          visibleBooks,
-          existing ?? readStoredBookId(currentUser.id, "playbackBookId"),
-          isPlayingNow
-        )
-      );
-      setError(null);
+      await rescanLibrary();
     } catch (refreshError) {
+      setIsLoading(false);
       if (isServerNotReadyError(refreshError)) {
         // Up but still scanning: loadBooks keeps asking until it publishes.
         setIsOffline(false);
         setError("The server is still loading its library. The shelf refreshes once it is ready.");
         void loadBooks();
-        return;
+        return false;
       }
       // A rescan rejected by a reachable server is not "offline" — only
       // mute non-downloaded books when the server can't be reached at all.
       setIsOffline(isNetworkError(refreshError));
       setError("Library rescan failed.");
-    } finally {
-      setIsLoading(false);
+      return false;
     }
+    await loadBooks();
+    return true;
   }
 
   function applyAdminLibraryChange(nextBooks: Book[]) {

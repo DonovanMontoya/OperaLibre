@@ -9,6 +9,7 @@ mod libation_imports_tests;
 mod libation_workflows_tests;
 mod library_identity_tests;
 mod listing_stamp_tests;
+mod loose_companion_tests;
 mod metadata_and_media_tests;
 mod progress_decisions_tests;
 pub(crate) mod property_tests;
