@@ -1,6 +1,7 @@
 import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { renameSync } from 'node:fs';
 import type { Book } from '../../src/types';
 import { test, expect, type AppServer } from './server';
 
@@ -157,14 +158,91 @@ test('an end reported after the end-of-chapter timer stopped the player does not
   await page.getByRole('button', { name: 'End of chapter', exact: true }).click();
   await page.locator('audio').evaluate((audio: HTMLAudioElement) => { audio.currentTime = audio.duration - 3; });
   await expect.poll(() => late.evaluate(events => events.ended()), { timeout: 15_000 }).toBe(true);
-  // The timer has gone off, which is drawn, and only then does the end arrive.
-  await expect(page.getByRole('button', { name: 'Sleep timer', exact: true })).toBeVisible();
   await late.evaluate(events => events.report());
   const second = page.locator(`audio[src*="${book.tracks[1].id}"]`);
   await expect(second).toHaveCount(1);
   await expect.poll(async () => (await server.progress(book.id))?.trackId).toBe(book.tracks[1].id);
   expect(await second.evaluate((audio: HTMLAudioElement) => [audio.paused, audio.currentTime])).toEqual([true, 0]);
 });
+
+test('the end-of-chapter timer never strands the player at the end of a file', async ({ page, server }) => {
+  const book = await setup(page, server);
+  await play(page);
+  // An element paused as it reaches its end may never report that end.
+  const end = await page.evaluateHandle(() => {
+    const audio = document.querySelector('audio')!;
+    const seen = { settled: false };
+    let paused = false;
+    const pause = audio.pause.bind(audio);
+    audio.pause = () => { paused = true; pause(); };
+    const hold = (event: Event) => event.stopImmediatePropagation();
+    document.addEventListener('pause', hold, true);
+    document.addEventListener('ended', event => {
+      hold(event);
+      window.setTimeout(() => {
+        document.removeEventListener('pause', hold, true);
+        audio.dispatchEvent(new Event('pause'));
+        if (!paused) audio.dispatchEvent(new Event('ended'));
+        seen.settled = true;
+      }, 500);
+    }, { capture: true, once: true });
+    return seen;
+  });
+  await page.getByRole('button', { name: 'Sleep timer', exact: true }).click();
+  await page.getByRole('button', { name: 'End of chapter', exact: true }).click();
+  await page.locator('audio').evaluate((audio: HTMLAudioElement) => { audio.currentTime = audio.duration - 3; });
+  await expect.poll(() => end.evaluate(seen => seen.settled), { timeout: 15_000 }).toBe(true);
+  const second = page.locator(`audio[src*="${book.tracks[1].id}"]`);
+  await expect(second).toHaveCount(1);
+  await expect(page.getByRole('button', { name: 'Sleep timer', exact: true })).toBeVisible();
+  expect(await second.evaluate((audio: HTMLAudioElement) => [audio.paused, audio.currentTime])).toEqual([true, 0]);
+  await expect.poll(async () => {
+    const saved = await server.progress(book.id);
+    return [saved?.trackId, saved?.positionSeconds];
+  }).toEqual([book.tracks[1].id, 0]);
+});
+
+for (const { file, unfinished, next } of [
+  { file: 'a file', unfinished: false, next: true },
+  { file: 'a file of a book marked unfinished', unfinished: true, next: true },
+  { file: 'the last file', unfinished: false, next: false },
+  { file: 'the last file of a book marked unfinished', unfinished: true, next: false },
+  { file: 'the only file of a book marked unfinished', unfinished: true, next: false }
+] as const) {
+  test(`Play at the very end of ${file} ${next ? 'goes on to the next' : 'plays it again'}`, async ({ page, server }) => {
+    if (file.startsWith('the only')) {
+      const folder = join(server.directory, 'library', 'First Book');
+      await rm(join(folder, '02 Track.wav'));
+      renameSync(join(folder, '01 Track.wav'), join(folder, 'First Book.wav'));
+      await server.stop();
+      await server.start();
+    }
+    const book = await setup(page, server);
+    if (unfinished) {
+      await server.json(`/api/books/${book.id}/completion`, 'PUT', { finished: false });
+      await page.reload();
+    }
+    const track = book.tracks[file.startsWith('a file') ? 0 : book.tracks.length - 1];
+    await play(page);
+    if (track !== book.tracks[0]) await page.getByRole('button', { name: 'Next chapter', exact: true }).first().click();
+    const player = page.locator(`audio[src*="${track.id}"]`);
+    await expect.poll(() => player.evaluate((audio: HTMLAudioElement) => audio.currentTime)).toBeGreaterThan(1);
+    await page.getByRole('button', { name: 'Pause', exact: true }).first().click();
+    // Paused in the last moment, by the listener, a headset or another app, with no end reported.
+    await player.evaluate((audio: HTMLAudioElement) => {
+      document.addEventListener('ended', event => event.stopImmediatePropagation(), { capture: true });
+      audio.currentTime = audio.duration;
+    });
+    await expect.poll(() => player.evaluate((audio: HTMLAudioElement) => audio.ended && !audio.seeking)).toBe(true);
+    await page.getByRole('button', { name: 'Play', exact: true }).first().click();
+    const heard = next ? page.locator(`audio[src*="${book.tracks[1].id}"]`) : player;
+    await expect.poll(() => heard.evaluate((audio: HTMLAudioElement) => !audio.paused && audio.currentTime < 60 && audio.currentTime > 1)).toBe(true);
+    await expect(page.locator('audio')).toHaveCount(1);
+    const progress = (await server.books()).find(entry => entry.id === book.id)?.progress;
+    expect(progress?.status).toBe('inProgress');
+    if (unfinished) expect(progress?.finishedOverride).toBe(false);
+  });
+}
 
 test('the end-of-chapter timer plays on when the chapter goes on in the next file', async ({ page, server }) => {
   // The second chapter opens just before the first file runs out.
