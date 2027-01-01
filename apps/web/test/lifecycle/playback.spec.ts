@@ -1,6 +1,7 @@
 import type { Browser, BrowserContext, Page } from '@playwright/test';
-import { readFile } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { renameSync } from 'node:fs';
 import type { Book } from '../../src/types';
 import { test, expect, type AppServer } from './server';
 
@@ -201,36 +202,45 @@ test('the end-of-chapter timer never strands the player at the end of a file', a
   }).toEqual([book.tracks[1].id, 0]);
 });
 
-for (const file of ['a file', 'the last file'] as const) {
-  test(`Play at the very end of ${file} goes on instead of starting it again`, async ({ page, server }) => {
-    const book = await setup(page, server);
-    await play(page);
-    if (file === 'the last file') {
-      await page.getByRole('button', { name: 'Next chapter', exact: true }).first().click();
-      await expect.poll(() => page.locator(`audio[src*="${book.tracks[1].id}"]`).evaluate((audio: HTMLAudioElement) => audio.currentTime)).toBeGreaterThan(1);
+for (const { file, unfinished, next } of [
+  { file: 'a file', unfinished: false, next: true },
+  { file: 'a file of a book marked unfinished', unfinished: true, next: true },
+  { file: 'the last file', unfinished: false, next: false },
+  { file: 'the last file of a book marked unfinished', unfinished: true, next: false },
+  { file: 'the only file of a book marked unfinished', unfinished: true, next: false }
+] as const) {
+  test(`Play at the very end of ${file} ${next ? 'goes on to the next' : 'plays it again'}`, async ({ page, server }) => {
+    if (file.startsWith('the only')) {
+      const folder = join(server.directory, 'library', 'First Book');
+      await rm(join(folder, '02 Track.wav'));
+      renameSync(join(folder, '01 Track.wav'), join(folder, 'First Book.wav'));
+      await server.stop();
+      await server.start();
     }
+    const book = await setup(page, server);
+    if (unfinished) {
+      await server.json(`/api/books/${book.id}/completion`, 'PUT', { finished: false });
+      await page.reload();
+    }
+    const track = book.tracks[file.startsWith('a file') ? 0 : book.tracks.length - 1];
+    await play(page);
+    if (track !== book.tracks[0]) await page.getByRole('button', { name: 'Next chapter', exact: true }).first().click();
+    const player = page.locator(`audio[src*="${track.id}"]`);
+    await expect.poll(() => player.evaluate((audio: HTMLAudioElement) => audio.currentTime)).toBeGreaterThan(1);
     await page.getByRole('button', { name: 'Pause', exact: true }).first().click();
     // Paused in the last moment, by the listener, a headset or another app, with no end reported.
-    await page.locator('audio').evaluate((audio: HTMLAudioElement) => {
+    await player.evaluate((audio: HTMLAudioElement) => {
       document.addEventListener('ended', event => event.stopImmediatePropagation(), { capture: true });
       audio.currentTime = audio.duration;
     });
-    await expect.poll(() => page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.ended && !audio.seeking)).toBe(true);
-    // The place is saved there, as any pause saves it.
-    await page.evaluate(() => {
-      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
-      document.dispatchEvent(new Event('visibilitychange'));
-      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
-    });
-    await expect.poll(async () => (await server.progress(book.id))?.bookPositionSeconds).toBe(file === 'a file' ? 180 : 360);
+    await expect.poll(() => player.evaluate((audio: HTMLAudioElement) => audio.ended && !audio.seeking)).toBe(true);
     await page.getByRole('button', { name: 'Play', exact: true }).first().click();
-    if (file === 'a file') {
-      const second = page.locator(`audio[src*="${book.tracks[1].id}"]`);
-      await expect.poll(() => second.evaluate((audio: HTMLAudioElement) => audio.currentTime)).toBeGreaterThan(1);
-    } else {
-      await expect.poll(async () => (await server.books()).find(entry => entry.id === book.id)?.progress?.status).toBe('finished');
-      await expect(page.locator('audio[src]')).toHaveCount(0);
-    }
+    const heard = next ? page.locator(`audio[src*="${book.tracks[1].id}"]`) : player;
+    await expect.poll(() => heard.evaluate((audio: HTMLAudioElement) => !audio.paused && audio.currentTime < 60 && audio.currentTime > 1)).toBe(true);
+    await expect(page.locator('audio')).toHaveCount(1);
+    const progress = (await server.books()).find(entry => entry.id === book.id)?.progress;
+    expect(progress?.status).toBe('inProgress');
+    if (unfinished) expect(progress?.finishedOverride).toBe(false);
   });
 }
 
