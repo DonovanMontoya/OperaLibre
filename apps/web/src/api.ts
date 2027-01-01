@@ -6,6 +6,7 @@ import { dropRemovedServerConnection } from "./removedServers";
 import { ApiError, isMissingRoute } from "./apiError";
 import { ConditionalCaches } from "./etagCache";
 import type { Clip } from "./clips";
+import type { Highlight } from "./highlights";
 import type { WrappedSummary } from "./wrappedModel";
 import { fetchWithTimeout, type TimeoutMode } from "./fetchWithTimeout";
 import { holdStaleBuildReload } from "./staleBuild";
@@ -894,6 +895,8 @@ export type ChapterNote = Readonly<{
   summary?: string;
   people?: readonly string[];
   terms?: readonly string[];
+  /** What the chapter's words mean when they first come up, and once it is over. */
+  dictionary?: readonly Readonly<{ name: string; person: boolean; intro: string; known: string }>[];
   model?: string;
   textTruncated?: boolean;
 }>;
@@ -1673,6 +1676,38 @@ export async function deleteClip(clip: Pick<Clip, "id" | "bookId">, signal?: Abo
     method: "DELETE",
     signal
   });
+}
+
+/** A book's highlights, or null when the server is too old to keep them. */
+export async function listHighlights(bookId: string, signal?: AbortSignal): Promise<Highlight[] | null> {
+  try {
+    const list = await requestConditional<{ highlights: Highlight[] } | null>(`/api/books/${encodeURIComponent(bookId)}/highlights`, { signal }, undefined, true);
+    return Array.isArray(list?.highlights) ? list.highlights : null;
+  } catch (error) {
+    if (isMissingRoute(error)) return null;
+    throw error;
+  }
+}
+
+function highlightRoute({ bookId, id }: Pick<Highlight, "bookId" | "id">) {
+  return `/api/books/${encodeURIComponent(bookId)}/highlights/${encodeURIComponent(id)}`;
+}
+
+/**
+ * Creates or replaces the highlight with this id, so it is safe to repeat.
+ * Returns what the server keeps: a later change from another device wins.
+ */
+export async function saveHighlight(highlight: Highlight, signal?: AbortSignal) {
+  const { companionId, cfi, text, chapter, note, updatedAt: editedAt } = highlight;
+  return request<Highlight>(highlightRoute(highlight), {
+    method: "PUT",
+    signal,
+    body: JSON.stringify({ companionId, cfi, text, chapter, note, editedAt })
+  });
+}
+
+export async function deleteHighlight(highlight: Pick<Highlight, "bookId" | "id" | "updatedAt">, signal?: AbortSignal) {
+  return request<void>(`${highlightRoute(highlight)}?editedAt=${encodeURIComponent(highlight.updatedAt)}`, { method: "DELETE", signal });
 }
 
 /** The clip cut into an audio file. The server encodes it on request. */
