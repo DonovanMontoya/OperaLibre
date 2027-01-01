@@ -42,6 +42,22 @@ async fn invalid_sync_targets_never_enter_the_queue_or_name_a_map() {
     assert!(!config.data_dir.join("sync-jobs.json").exists());
 }
 
+#[tokio::test]
+async fn a_pause_before_publication_keeps_the_previous_map() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("book.sync.json");
+    std::fs::write(&path, "previous").unwrap();
+    let paused = write_bytes_atomic_checked(&path, b"replacement", async {
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
+        Err(anyhow::Error::new(SyncPaused))
+    })
+    .await
+    .unwrap_err();
+    assert!(paused.is::<SyncPaused>());
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "previous");
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn generated_maps_require_the_private_sync_directory() {
@@ -59,10 +75,10 @@ async fn generated_maps_require_the_private_sync_directory() {
         recovery_gaps: vec![],
     };
     std::os::unix::fs::symlink(other.path(), &dir).unwrap();
-    assert!(write_sync_map(&path, &map).await.is_err());
+    assert!(write_sync_map(&path, &map, async { Ok(()) }).await.is_err());
     assert_eq!(std::fs::read_dir(other.path()).unwrap().count(), 0);
     std::fs::remove_file(dir).unwrap();
-    write_sync_map(&path, &map).await.unwrap();
+    write_sync_map(&path, &map, async { Ok(()) }).await.unwrap();
     assert_eq!(
         std::fs::read(path).unwrap(),
         serde_json::to_vec(&map).unwrap()
@@ -197,7 +213,11 @@ async fn checkpoint_detects_replaced_audio_with_unchanged_metadata() {
     let before = checkpoint_fingerprint(&inputs.fingerprint, &scopes, &runtime, &recognition)
         .await
         .unwrap();
+    inputs.verify(root.path()).await.unwrap();
+    inputs.check_revisions(root.path()).await.unwrap();
     let stamp = std::fs::metadata(&audio).unwrap().modified().unwrap();
+    #[cfg(windows)]
+    tokio::time::sleep(Duration::from_millis(40)).await;
     std::fs::write(&audio, b"bbb").unwrap();
     std::fs::File::options()
         .write(true)
@@ -205,6 +225,8 @@ async fn checkpoint_detects_replaced_audio_with_unchanged_metadata() {
         .unwrap()
         .set_modified(stamp)
         .unwrap();
+    #[cfg(windows)]
+    assert!(inputs.check_revisions(root.path()).await.is_err());
     assert!(inputs.verify(root.path()).await.is_err());
     assert_eq!(std::fs::read(&inputs.tracks[0].path).unwrap(), b"aaa");
     let inputs = inputs::prepare(root.path(), root.path(), 0, &epub, &tracks)

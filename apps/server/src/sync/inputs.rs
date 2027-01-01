@@ -56,6 +56,35 @@ async fn blocking<T: Send + 'static>(
 pub(super) const PREPARATION_LIMIT: Duration = Duration::from_secs(60 * 60);
 pub(super) const MAX_INPUT_BYTES: u64 = 128 * GIBIBYTE_BYTES;
 
+#[cfg(not(windows))]
+fn input_revision(_: &std::fs::File, meta: &std::fs::Metadata) -> io::Result<Option<u64>> {
+    Ok(packet_audio::file_revision(meta))
+}
+
+#[cfg(windows)]
+fn input_revision(file: &std::fs::File, _: &std::fs::Metadata) -> io::Result<Option<u64>> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx,
+    };
+    // ChangeTime also advances when someone restores LastWriteTime. Query
+    // the checked handle, including on the short pass before publication.
+    let mut info = FILE_BASIC_INFO::default();
+    // SAFETY: the borrowed file stays open, and the buffer matches FileBasicInfo.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            std::ptr::from_mut(&mut info).cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Some(info.ChangeTime as u64))
+}
+
 struct Source {
     path: PathBuf,
     identity: FileIdentity,
@@ -72,7 +101,7 @@ impl Source {
             identity: FileIdentity::from_file(&file)?,
             length: meta.len(),
             modified: meta.modified()?,
-            revision: packet_audio::file_revision(&meta),
+            revision: input_revision(&file, &meta)?,
         })
     }
 
@@ -82,7 +111,7 @@ impl Source {
             self.identity == FileIdentity::from_file(&file)?
                 && self.length == meta.len()
                 && self.modified == meta.modified()?
-                && self.revision == packet_audio::file_revision(&meta),
+                && self.revision == input_revision(&file, &meta)?,
             "A sync input changed. Rescan the book and try again."
         );
         Ok(file)
@@ -143,8 +172,18 @@ impl PreparedInputs {
                 hex_digest(hash.finalize()) == expected,
                 "A sync input changed. Rescan the book and try again."
             );
-            // Recheck early entries too. A later track may have taken
-            // minutes to hash since we last saw the EPUB or first track.
+            Ok(())
+        })
+        .await
+    }
+
+    // Recheck all entries after the last track has been hashed and the map
+    // has been assembled and flushed, just before replacing the old map.
+    pub(super) async fn check_revisions(&self, root: &FsPath) -> anyhow::Result<()> {
+        let sources = self.sources.clone();
+        let root = root.to_owned();
+        blocking(move |active| {
+            let root = ScanRoot::new(&root)?;
             for source in sources.iter() {
                 anyhow::ensure!(!active.is_closed(), "Sync cancelled");
                 source.open(&root)?;

@@ -582,6 +582,10 @@ pub(crate) async fn run_sync_generation(
 
     while_running(state, job_id, inputs.verify(&state.library_root)).await?;
     pause_at_checkpoint(state, job_id).await?;
+    let before_publish = async {
+        while_running(state, job_id, inputs.check_revisions(&state.library_root)).await?;
+        pause_at_checkpoint(state, job_id).await
+    };
     let (sync_map, identity) = match &rerun {
         None => {
             if fragments.is_empty() {
@@ -606,7 +610,7 @@ pub(crate) async fn run_sync_generation(
                 fragments,
                 recovery_gaps,
             };
-            let identity = write_sync_map(&sync_path, &sync_map).await?;
+            let identity = write_sync_map(&sync_path, &sync_map, before_publish).await?;
             (sync_map, identity)
         }
         Some(base) => {
@@ -628,7 +632,9 @@ pub(crate) async fn run_sync_generation(
                     .fragments
                     .sort_by(|a, b| a.start_seconds.total_cmp(&b.start_seconds));
                 sync_map.generated_at = Some(now_unix_string());
-                identity = write_sync_map(&sync_path, &sync_map).await?;
+                identity = write_sync_map(&sync_path, &sync_map, before_publish).await?;
+            } else {
+                before_publish.await?;
             }
             (sync_map, identity)
         }
@@ -1070,6 +1076,7 @@ pub(super) fn chapter_labels(chapters: &[JobChapter]) -> String {
 pub(super) async fn write_sync_map(
     path: &FsPath,
     map: &alignment::SyncMap,
+    before_publish: impl Future<Output = anyhow::Result<()>>,
 ) -> anyhow::Result<sync_report::MapIdentity> {
     let bytes = serde_json::to_vec(map)?;
     // The sync folder is a direct child of the private data directory. A
@@ -1085,9 +1092,7 @@ pub(super) async fn write_sync_map(
         fs::canonicalize(dir).await? == fs::canonicalize(data).await?.join("sync"),
         "Invalid sync folder."
     );
-    write_bytes_atomic(path, &bytes)
-        .await
-        .map_err(|error| anyhow::anyhow!(error.message))?;
+    write_bytes_atomic_checked(path, &bytes, before_publish).await?;
     Ok(sync_report::MapIdentity::from_bytes(
         map.generated_at.clone(),
         &bytes,
