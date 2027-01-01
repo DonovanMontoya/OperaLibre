@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import type { ReactNode, RefObject } from "react";
 import type { FlattenedTocItem } from "./epubDocumentIndex";
+import { EpubContentsTabs, type HighlightListProps } from "./EpubHighlights";
 import { hrefsMatch } from "./readalong";
 import { READER_FONT_SCALE_MAX, READER_FONT_SCALE_MIN } from "./readerFontScale";
 import { READER_THEME_CHOICES, type ReaderTheme, type ReaderThemeChoice } from "./readerTheme";
@@ -35,6 +36,11 @@ export type EpubPlaybackControls = {
 };
 
 export type EpubSheetKind = "contents" | "appearance" | null;
+
+const withMouse = () => window.matchMedia("(pointer: fine)").matches;
+export const playFromHint = () => `${withMouse() ? "Double-click" : "Double-tap"} a sentence to play from there.`;
+/** In full screen a dragged mouse turns the page, so there it is held like a finger. */
+export const selectHint = (fullscreen: boolean) => `${withMouse() && !fullscreen ? "Select text" : "Press and hold to select text"} to highlight or share it.`;
 
 function EpubTocList({
   toc,
@@ -389,6 +395,7 @@ export function EpubReaderSheet({
   toc,
   selectedTocHref,
   onSelectHref,
+  highlights,
   companionSwitcher,
   readerTheme,
   readerThemeChoice,
@@ -415,6 +422,7 @@ export function EpubReaderSheet({
   toc: FlattenedTocItem[];
   selectedTocHref: string;
   onSelectHref: (href: string) => void;
+  highlights: HighlightListProps;
   companionSwitcher: ReactNode;
   readerTheme: ReaderTheme;
   readerThemeChoice: ReaderThemeChoice;
@@ -455,16 +463,18 @@ export function EpubReaderSheet({
         {sheet === "contents" ? (
           <>
             {!iosReader ? <h3>Contents</h3> : null}
-            {toc.length === 0 ? (
-              <p className="epub-sheet-hint">This book has no table of contents.</p>
-            ) : (
-              <EpubTocList
-                toc={toc}
-                selectedTocHref={selectedTocHref}
-                onSelectHref={onSelectHref}
-                onPicked={onClose}
-              />
-            )}
+            <EpubContentsTabs list={highlights} onPicked={onClose}>
+              {toc.length === 0 ? (
+                <p className="epub-sheet-hint">This book has no table of contents.</p>
+              ) : (
+                <EpubTocList
+                  toc={toc}
+                  selectedTocHref={selectedTocHref}
+                  onSelectHref={onSelectHref}
+                  onPicked={onClose}
+                />
+              )}
+            </EpubContentsTabs>
             {companionSwitcher ? (
               <>
                 <h3>Other files</h3>
@@ -573,6 +583,7 @@ export function EpubReaderRail({
   selectedTocHref,
   isReady,
   onSelectHref,
+  highlights,
   onClose
 }: {
   railRef: RefObject<HTMLElement | null>;
@@ -581,6 +592,7 @@ export function EpubReaderRail({
   selectedTocHref: string;
   isReady: boolean;
   onSelectHref: (href: string) => void;
+  highlights: HighlightListProps;
   onClose?: () => void;
 }) {
   return (
@@ -594,11 +606,13 @@ export function EpubReaderRail({
         <strong className="epub-rail-back">{title}</strong>
       )}
       <h3>Contents</h3>
-      {toc.length === 0 ? (
-        <p className="epub-sheet-hint">{isReady ? "This book has no table of contents." : "Opening the book…"}</p>
-      ) : (
-        <EpubTocList toc={toc} selectedTocHref={selectedTocHref} onSelectHref={onSelectHref} />
-      )}
+      <EpubContentsTabs list={highlights}>
+        {toc.length === 0 ? (
+          <p className="epub-sheet-hint">{isReady ? "This book has no table of contents." : "Opening the book…"}</p>
+        ) : (
+          <EpubTocList toc={toc} selectedTocHref={selectedTocHref} onSelectHref={onSelectHref} />
+        )}
+      </EpubContentsTabs>
     </nav>
   );
 }
@@ -639,8 +653,9 @@ export function EpubReaderAside({
           <h3 role="status">{followState}</h3>
           <p>
             {follow
-              ? "Turning a page pauses following. Tap any sentence to play from there."
-              : "You’re turning pages yourself. Tap any sentence to play from there."}
+              ? "Turning a page pauses following."
+              : "You’re turning pages yourself."}
+            {` ${playFromHint()} ${selectHint(false)}`}
           </p>
           {followButton}
         </section>

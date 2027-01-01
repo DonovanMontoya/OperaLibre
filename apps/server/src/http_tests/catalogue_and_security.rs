@@ -586,6 +586,7 @@ async fn polled_and_per_book_reads_answer_an_unchanged_body_with_304() {
         "/api/libation/status".to_string(),
         "/api/profile/stats?tzOffsetMinutes=0".to_string(),
         format!("/api/books/{book}/clips"),
+        format!("/api/books/{book}/highlights"),
         format!("/api/books/{book}/rating"),
         format!("/api/books/{book}/chapter-notes"),
         format!("/api/books/{book}/progress"),

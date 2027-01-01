@@ -3,6 +3,7 @@
  * font scaling, CFI location reporting, sequential task queue, and SVG highlight overlays. */
 
 import type { EpubBook, EpubSection } from "./book.ts";
+import { rangeTextRects } from "./rangeText.ts";
 import { cfiFromElement, cfiFromRange, isCfiString, rangeFromCfi } from "./cfi.ts";
 
 export interface RenditionOptions {
@@ -38,8 +39,6 @@ export interface EpubContents {
 export interface AnnotationEntry {
   cfiRange: string;
   type: string;
-  data: Record<string, unknown>;
-  cb?: () => void;
   className: string;
   styles: Record<string, string>;
 }
@@ -181,13 +180,13 @@ export class EpubAnnotations {
 
   highlight(
     cfiRange: string,
-    data: Record<string, unknown> = {},
-    cb?: () => void,
-    className = "epubjs-hl",
-    styles: Record<string, string> = {}
+    className: string,
+    styles: Record<string, string> = {},
+    // Marks of different types can cover the very same words.
+    type = "highlight"
   ): AnnotationEntry {
-    const entry: AnnotationEntry = { cfiRange, type: "highlight", data, cb, className, styles };
-    this._annotations[this.key(cfiRange, "highlight")] = entry;
+    const entry: AnnotationEntry = { cfiRange, type, className, styles };
+    this._annotations[this.key(cfiRange, type)] = entry;
     this.onRedraw();
     return entry;
   }
@@ -258,6 +257,8 @@ export class EpubRendition {
   private displaySeq = 0;
   private cancelFrameLoad: (() => void) | null = null;
   private pendingRelocateFrame: number | null = null;
+  private annotationsScheduled = false;
+  private drawnAnnotations = new Map<AnnotationEntry, SVGGElement>();
   private supersedeDisplay: (() => void) | null = null;
 
   constructor(book: EpubBook, host: HTMLElement, options: RenditionOptions = {}) {
@@ -288,7 +289,7 @@ export class EpubRendition {
         this.redrawAnnotations();
       }
     });
-    this.annotations = new EpubAnnotations(() => this.redrawAnnotations());
+    this.annotations = new EpubAnnotations(() => this.scheduleAnnotations());
 
     this.manager = {
       container: this.container,
@@ -533,18 +534,7 @@ export class EpubRendition {
       const anchor = (event.target as Element | null)?.closest?.("a, area");
       if (!anchor) return;
       event.preventDefault();
-      const href = (anchor.getAttribute("href") ?? anchor.getAttribute("xlink:href"))?.trim();
-      if (!href || /^(?:[a-z][a-z0-9+.-]*:|[/\\]{2})/i.test(href)) return;
-      if (href.startsWith("#")) {
-        this.jumpToTargetInCurrentDoc(href);
-        this.scheduleReportLocation();
-      } else {
-        const resolved = this.book.path.relative(
-          new URL(href, new URL(section.url, "https://epub.invalid/")).pathname
-        );
-        const hash = href.includes("#") ? href.slice(href.indexOf("#")) : "";
-        void this.display(`${resolved}${hash}`).catch(() => undefined);
-      }
+      this.followLink(anchor);
     });
 
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -822,19 +812,60 @@ export class EpubRendition {
     };
   }
 
+  /** Go where a link in the chapter points. False when that is not in the book. */
+  followLink(link: Element): boolean {
+    const section = this.currentSection;
+    const href = (link.getAttribute("href") ?? link.getAttribute("xlink:href"))?.trim();
+    if (!section || !href || /^(?:[a-z][a-z0-9+.-]*:|[/\\]{2})/i.test(href)) return false;
+    if (href.startsWith("#")) {
+      this.jumpToTargetInCurrentDoc(href);
+      this.scheduleReportLocation();
+    } else {
+      const resolved = this.book.path.relative(
+        new URL(href, new URL(section.url, "https://epub.invalid/")).pathname
+      );
+      const hash = href.includes("#") ? href.slice(href.indexOf("#")) : "";
+      void this.display(`${resolved}${hash}`).catch(() => undefined);
+    }
+    return true;
+  }
+
+  /** Marks changed together are drawn once, and the others stay as they were measured. */
+  private scheduleAnnotations(): void {
+    if (this.annotationsScheduled) return;
+    this.annotationsScheduled = true;
+    queueMicrotask(() => {
+      this.annotationsScheduled = false;
+      this.drawAnnotations();
+    });
+  }
+
+  /** Measure every mark again, after the page or its layout changed. */
   private redrawAnnotations(): void {
+    this.drawnAnnotations.clear();
+    this.drawAnnotations();
+  }
+
+  private drawAnnotations(): void {
     const svg = this.svgLayer;
     const contents = this.currentContents;
+    const earlier = this.drawnAnnotations;
+    const drawn = this.drawnAnnotations = new Map<AnnotationEntry, SVGGElement>();
     if (!svg) return;
-    while (svg.firstChild) {
-      svg.removeChild(svg.firstChild);
+    if (!contents) {
+      svg.replaceChildren();
+      return;
     }
-    if (!contents) return;
     const doc = contents.document;
     const prefix = `epubcfi(${contents.cfiBase}!`;
 
     for (const entry of Object.values(this.annotations._annotations)) {
       if (!entry.cfiRange.startsWith(prefix)) continue;
+      const kept = earlier.get(entry);
+      if (kept) {
+        drawn.set(entry, kept);
+        continue;
+      }
       let range: Range | null = null;
       try {
         range = rangeFromCfi(entry.cfiRange, doc);
@@ -843,26 +874,17 @@ export class EpubRendition {
       }
       if (!range) continue;
 
-      const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+      const rects = rangeTextRects(range);
       if (rects.length === 0) continue;
 
       const group = document.createElementNS("http://www.w3.org/2000/svg", "g");
       group.setAttribute("class", entry.className);
-      group.style.pointerEvents = "auto";
-      group.style.cursor = "pointer";
       for (const [k, v] of Object.entries(entry.styles)) {
         if (k === "mix-blend-mode") {
           group.style.mixBlendMode = v;
         } else {
           group.setAttribute(k, v);
         }
-      }
-      if (entry.cb) {
-        const callback = entry.cb;
-        group.addEventListener("click", (event) => {
-          event.stopPropagation();
-          callback();
-        });
       }
 
       for (const rect of rects) {
@@ -874,8 +896,9 @@ export class EpubRendition {
         el.setAttribute("rx", "2");
         group.appendChild(el);
       }
-      svg.appendChild(group);
+      drawn.set(entry, group);
     }
+    svg.replaceChildren(...drawn.values());
   }
 
   destroy(): void {
