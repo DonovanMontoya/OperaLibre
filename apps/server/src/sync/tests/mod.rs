@@ -2,6 +2,73 @@ use super::*;
 use crate::updates::SyncAddonRuntime;
 use crate::*;
 
+#[tokio::test]
+async fn invalid_sync_targets_never_enter_the_queue_or_name_a_map() {
+    let root = tempfile::tempdir().unwrap();
+    let config = crate::test_support::test_config(root.path());
+    std::fs::create_dir_all(&config.data_dir).unwrap();
+    let mut state = crate::test_support::test_app_state(&config, "sync-targets".into());
+    let cli = root.path().join("sync-cli");
+    std::fs::write(&cli, "fixture").unwrap();
+    state.alignment_config = AlignmentConfig::Manual(cli);
+    let valid = "a-1_B";
+    assert_eq!(
+        generated_map_path(&state, valid).unwrap(),
+        state.sync_dir.join("a-1_B.sync.json")
+    );
+    for id in [
+        "",
+        "../book",
+        "/absolute",
+        "a\\b",
+        "C:\\book",
+        "a%2Fb",
+        "a.b",
+    ] {
+        assert!(generated_map_path(&state, id).is_err());
+        let single = enqueue_sync_map(state.clone(), id.into())
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(single.status, StatusCode::BAD_REQUEST);
+        assert_eq!(single.message, "Invalid book ID for sync generation.");
+        let batch = enqueue_sync_batch(state.clone(), vec![valid.into(), id.into()])
+            .await
+            .unwrap_err();
+        assert_eq!(batch.status, StatusCode::BAD_REQUEST);
+        assert_eq!(batch.message, single.message);
+    }
+    assert!(state.jobs.read().await.is_empty());
+    assert!(!config.data_dir.join("sync-jobs.json").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn generated_maps_require_the_private_sync_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let dir = root.path().join("sync");
+    let path = dir.join("book.sync.json");
+    let map = alignment::SyncMap {
+        version: alignment::SYNC_MAP_VERSION,
+        mapping_revision: alignment::MAPPING_REVISION,
+        generator: None,
+        generated_at: None,
+        precision: None,
+        fragments: vec![],
+        recovery_gaps: vec![],
+    };
+    std::os::unix::fs::symlink(other.path(), &dir).unwrap();
+    assert!(write_sync_map(&path, &map).await.is_err());
+    assert_eq!(std::fs::read_dir(other.path()).unwrap().count(), 0);
+    std::fs::remove_file(dir).unwrap();
+    write_sync_map(&path, &map).await.unwrap();
+    assert_eq!(
+        std::fs::read(path).unwrap(),
+        serde_json::to_vec(&map).unwrap()
+    );
+}
+
 /// Writes a fake tool for a test to run. Tests spawn children in parallel,
 /// and a child forked while this process holds the file open for writing
 /// keeps that descriptor until it execs, so running the tool can fail with
