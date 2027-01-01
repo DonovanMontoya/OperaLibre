@@ -6,5 +6,5 @@ export default defineConfig({
   reporter: [['list'], ['json', { outputFile: '../../output/follow-along/browser-results.json' }]],
   use: { viewport: { width: 390, height: 844 }, trace: 'retain-on-failure', screenshot: 'only-on-failure' },
   projects: [{ name: 'chromium', use: { browserName: 'chromium' } }, { name: 'webkit', use: { browserName: 'webkit' } }],
-  webServer: { command: 'npm run dev -- --host 127.0.0.1 --port 5187 --strictPort', url: 'http://127.0.0.1:5187/test/follow-along/reader.html', reuseExistingServer: false }
+  webServer: { command: 'npm run dev -- --config test/follow-along/vite.config.ts --host 127.0.0.1 --port 5187 --strictPort', url: 'http://127.0.0.1:5187/test/follow-along/reader.html', reuseExistingServer: false }
 });
