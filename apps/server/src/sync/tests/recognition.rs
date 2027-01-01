@@ -207,7 +207,7 @@ impl SpokenBook {
     async fn run(&self, chapters: Option<&[usize]>) -> (sync_report::SyncReport, String) {
         let job = create_job(&self.state, SYNC_GENERATE_JOB_KIND).await;
         self.run_job(&job, chapters).await.unwrap();
-        let path = generated_map_path(&self.state, "fixture");
+        let path = generated_map_path(&self.state, "fixture").unwrap();
         let identity = probe_sync_map(&path, true).unwrap().identity;
         let report =
             sync_report::read_current_report(&self.state.sync_dir, "fixture", &identity).unwrap();
@@ -215,7 +215,7 @@ impl SpokenBook {
     }
 
     fn map(&self) -> alignment::SyncMap {
-        let path = generated_map_path(&self.state, "fixture");
+        let path = generated_map_path(&self.state, "fixture").unwrap();
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
     }
 }
@@ -489,7 +489,7 @@ async fn language_detection_can_pause_and_resume_without_repeating_alignment() {
     .unwrap();
     assert!(result.unwrap_err().downcast_ref::<SyncPaused>().is_some());
     assert_eq!(book.state.jobs.read().await[&job].status, "paused");
-    assert!(!generated_map_path(&book.state, "fixture").exists());
+    assert!(!generated_map_path(&book.state, "fixture").unwrap().exists());
     let checkpoint: SyncCheckpoint =
         serde_json::from_slice(&std::fs::read(sync_checkpoint_path(&book.state, &job)).unwrap())
             .unwrap();
@@ -533,7 +533,7 @@ async fn unrelated_narration_is_diagnosed_after_three_empty_chapters() {
         .downcast_ref::<sync_report::DiagnosedFailure>()
         .unwrap();
     assert_eq!(failure.cause, Cause::EditionMismatch);
-    assert!(!generated_map_path(&book.state, "fixture").exists());
+    assert!(!generated_map_path(&book.state, "fixture").unwrap().exists());
     assert_eq!(
         book.calls()
             .iter()
@@ -555,7 +555,7 @@ async fn unrelated_narration_is_diagnosed_after_three_empty_chapters() {
 async fn empty_automatic_retries_keep_the_previous_map() {
     let book = SpokenBook::new(&[0, 1, 2], Some("en"));
     book.run(None).await;
-    let map_path = generated_map_path(&book.state, "fixture");
+    let map_path = generated_map_path(&book.state, "fixture").unwrap();
     let before = std::fs::read(&map_path).unwrap();
     book.control("empty-align", "");
     let job = create_job(&book.state, SYNC_GENERATE_JOB_KIND).await;
@@ -615,7 +615,7 @@ async fn a_mislabelled_language_is_suggested_not_applied_and_the_override_fixes_
     assert_eq!(grades(&report), [Some(Grade::Good); 3], "{output}");
     assert!(output.contains("whisper tiny.en, language en"), "{output}");
 
-    let map_path = generated_map_path(&book.state, "fixture");
+    let map_path = generated_map_path(&book.state, "fixture").unwrap();
     let before = std::fs::read(&map_path).unwrap();
     set_language(&book, None).await;
     let job = create_job(&book.state, SYNC_GENERATE_JOB_KIND).await;

@@ -128,7 +128,7 @@ impl ChapterBook {
     }
 
     fn map_path(&self) -> PathBuf {
-        generated_map_path(&self.state, "fixture")
+        generated_map_path(&self.state, "fixture").unwrap()
     }
 
     fn map(&self) -> alignment::SyncMap {
