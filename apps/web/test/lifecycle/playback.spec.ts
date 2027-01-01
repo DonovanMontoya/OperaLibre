@@ -346,6 +346,31 @@ for (const outcome of ['start', 'cancel', 'data saver', 'resume on first track',
   });
 }
 
+test('a book begun on another device since the shelf loaded keeps the place heard here', async ({ page, server }) => {
+  const book = await setup(page, server);
+  await page.locator('.book-row').filter({ hasText: 'First Book' }).click();
+  await server.json(`/api/books/${book.id}/progress`, 'PUT', {
+    trackId: book.tracks[0].id, positionSeconds: 45, bookPositionSeconds: 45, durationSeconds: 360, intentionalSeek: true
+  });
+  const answers: boolean[] = [];
+  page.on('response', async response => {
+    if (response.request().method() !== 'PUT' || !response.url().endsWith('/progress')) return;
+    answers.push((await response.json()).accepted);
+  });
+  const writesSettled = trackProgressWrites(page);
+  await page.getByRole('button', { name: 'Play First Book', exact: true }).first().click();
+  await expect.poll(() => position(page)).toBeGreaterThan(48);
+  await page.getByRole('button', { name: 'Pause', exact: true }).first().click();
+  await expect.poll(() => page.locator('audio').evaluate((audio: HTMLAudioElement) => audio.paused)).toBe(true);
+  const heard = await position(page);
+  expect(heard).toBeGreaterThan(48);
+  // The earlier resume write can be quiet before the pause event starts its own save.
+  await expect.poll(async () => Math.abs((await server.progress(book.id))!.positionSeconds - heard)).toBeLessThan(1);
+  await writesSettled();
+  expect(answers.length).toBeGreaterThan(0);
+  expect(answers).not.toContain(false);
+});
+
 test('a chapter chosen during the progress check wins over the earlier Play', async ({ page, server }) => {
   await page.clock.install();
   const book = await setup(page, server);

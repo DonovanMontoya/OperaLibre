@@ -5,7 +5,7 @@ import * as bookCover from "../src/bookCover.ts";
 import * as carLibrary from "../src/carLibrary.ts";
 
 // Runs the hook's effects once, with the document and window events it listens to.
-function fixture(getProfileStats: () => Promise<unknown>) {
+function fixture(getProfileStats: () => Promise<unknown>, ledgerOpen = false) {
   let now = 1_700_000_000_000;
   const documentEvents = new EventTarget();
   const windowEvents = new EventTarget();
@@ -42,12 +42,16 @@ function fixture(getProfileStats: () => Promise<unknown>) {
   });
   const realNow = Date.now;
   Date.now = () => now;
-  hook({ booksRef: { current: [] }, bookGains: {}, bookIdsKey: "", books: [], currentUser: { id: "owner" },
+  const { widgetLedger } = hook({ booksRef: { current: [] }, bookGains: {}, bookIdsKey: "", books: [], currentUser: { id: "owner" },
     downloadedBookIds: new Set<string>(), speed: 1, syncLedger: true });
+  assert.ok(widgetLedger);
+  // When the signed-in reader changes, the open page runs its effect before the parent.
+  if (ledgerOpen) void widgetLedger.load();
   effects.forEach(effect => effect());
   const settle = async () => { for (let i = 0; i < 5; i += 1) await new Promise(resolve => setImmediate(resolve)); };
   return {
     ledgers,
+    widgetLedger,
     advance(ms: number) { now += ms; },
     async wake() { documentEvents.dispatchEvent(new Event("visibilitychange")); await settle(); },
     async online() { windowEvents.dispatchEvent(new Event("online")); await settle(); },
@@ -55,6 +59,34 @@ function fixture(getProfileStats: () => Promise<unknown>) {
     restore() { Date.now = realNow; }
   };
 }
+
+test("an already open Ledger and the new reader's widget share one refresh", async () => {
+  let requests = 0;
+  const f = fixture(async () => ({ booksFinished: ++requests }), true);
+  try {
+    await f.settle();
+    assert.equal(requests, 1);
+    assert.equal(f.ledgers.length, 1);
+    assert.equal(f.widgetLedger.snapshot?.stats.booksFinished, 1);
+    await f.widgetLedger.load();
+    assert.equal(requests, 2, "an explicit visit still revalidates a completed request");
+    assert.equal(f.widgetLedger.snapshot?.stats.booksFinished, 2);
+  } finally {
+    f.restore();
+  }
+});
+
+test("a late reply cannot update a departed reader's widget or Ledger", async () => {
+  const f = fixture(async () => ({ booksFinished: 4 }));
+  try {
+    f.widgetLedger.detach();
+    await f.settle();
+    assert.equal(f.widgetLedger.snapshot, null);
+    assert.deepEqual(f.ledgers, []);
+  } finally {
+    f.restore();
+  }
+});
 
 test("CarPlay reading stats refresh at most once a minute on app switches", async () => {
   let requests = 0;

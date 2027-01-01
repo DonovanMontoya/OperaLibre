@@ -1316,10 +1316,60 @@ html.native-app.platform-ios .cover-art-frame.large-cover.is-instant > .cover-ar
 
 .chapter-notes-management {
   display: grid;
-  justify-items: start;
-  padding: 4px 12px;
-  border: 1px solid rgba(var(--ink-rgb), 0.16);
-  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid rgba(var(--ink-rgb), 0.14);
+  border-radius: 14px;
+  background: rgba(var(--ink-rgb), 0.06);
+}
+
+.chapter-notes-management button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 9px 14px;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chapter-notes-management button + button {
+  border-top: 1px solid rgba(var(--ink-rgb), 0.12);
+}
+
+.chapter-notes-management button:is(:hover, :active) {
+  background: rgba(var(--ink-rgb), 0.07);
+}
+
+.chapter-notes-management button:focus-visible {
+  outline: 2px solid var(--oxblood);
+  outline-offset: -3px;
+}
+
+.chapter-notes-management button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.chapter-notes-management .danger {
+  color: var(--oxblood);
+}
+
+.chapter-notes-management svg {
+  flex-shrink: 0;
+}
+
+.chapter-notes-management small {
+  display: block;
+  margin-top: 1px;
+  color: var(--ink-faded);
+  font-size: 0.76rem;
+  font-weight: 400;
 }
 
 .chapter-notes-head strong {

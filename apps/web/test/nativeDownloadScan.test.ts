@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mockSourceImports } from "./sourceMocks.mjs";
+import { stubGlobal } from "./globalStub.ts";
 import { library } from "./performance/fixtures.ts";
 import type { Book } from "../src/types.ts";
 
@@ -76,10 +77,11 @@ const state = { disk: new Disk(), scope: "server-a", refused: 0 };
 Reflect.set(globalThis, "__nativeDownloadScan", state);
 const fixture = "globalThis.__nativeDownloadScan";
 mockSourceImports("offline.ts", {
-  "@capacitor/core": "export const Capacitor = { isNativePlatform: () => true, convertFileSrc: value => value };",
+  "@capacitor/core": "export const Capacitor = { isNativePlatform: () => true, getPlatform: () => 'ios', convertFileSrc: value => value };",
   "@capacitor/filesystem": `const refuse = async () => { ${fixture}.refused++; ${fixture}.disk.refuse(); };
     export const Directory = { Data: "DATA" }; export const Filesystem = {
       stat: async ({path}) => ${fixture}.disk.stat(path), readdir: async ({path}) => ${fixture}.disk.readdir(path),
+      getUri: async ({path}) => ({uri: "file:///" + path}),
       mkdir: async ({path}) => ${fixture}.disk.mkdir(path), rename: async ({from, to}) => ${fixture}.disk.rename(from, to),
       deleteFile: refuse, rmdir: refuse, writeFile: refuse
     };`,
@@ -125,6 +127,100 @@ test("a phone with no downloads checks its folders once instead of every book", 
   save(disk, "offline-media", all[8]);
   save(disk, "offline-media/server-b", all[9]);
   assert.deepEqual(await listed.downloadCandidates(all, "server-a"), [all[7], all[8]]);
+});
+
+test("one listing confirms a complete multi-track download, but a gap still checks older copies", async () => {
+  const disk = savedShelf();
+  const [book] = books(1);
+  book.tracks = library(10).flatMap(item => item.tracks);
+  save(disk, scoped, book);
+  const directory = `${scoped}/${book.id}`;
+  assert.equal(await listed.isBookDownloaded(book), true);
+  assert.deepEqual(disk.calls, [`stat ${directory}`, `readdir ${directory}`]);
+  disk.onList = () => { throw new Error("busy"); };
+  assert.equal(await listed.isBookDownloaded(book), true, "failed listing falls back to the files");
+  disk.onList = () => null;
+  const first = book.tracks[0];
+  disk.entries.delete(`${directory}/track-${first.id}.wav`);
+  assert.equal(await listed.isBookDownloaded(book), false, "removals are visible on the next check");
+  save(disk, "offline-media", book, [first]);
+  assert.equal(await listed.isBookDownloaded(book), true);
+});
+
+test("a device import must match the folder as well as the track name", async () => {
+  const disk = savedShelf();
+  const [book] = books(1);
+  book.tracks = ["a.wav", "b.wav", "c.wav"].map((name, i) =>
+    ({ ...book.tracks[0], id: String(i), localFilePath: `device-library/one/${name}` }));
+  for (const track of book.tracks) disk.put(track.localFilePath!, 8);
+  assert.equal(await listed.isBookDownloaded(book), true);
+  assert.deepEqual(disk.calls, ["readdir device-library/one"]);
+  book.tracks[2].localFilePath = "device-library/two/c.wav";
+  assert.equal(await listed.isBookDownloaded(book), false);
+  disk.put(book.tracks[2].localFilePath, 8);
+  assert.equal(await listed.isBookDownloaded(book), true);
+});
+
+test("CarPlay finds saved covers across the whole shelf without probing absent books", async () => {
+  const disk = savedShelf(true);
+  const all = books(500);
+  for (const book of all) book.coverArtUrl = "/cover?v=current";
+  const cache = "cover-cache/server-a";
+  const thumb = `${cache}/${all[0].id}-current-thumb.jpg`;
+  const display = `${cache}/${all[1].id}-current.png`;
+  all[1].coverArtContentType = "image/png";
+  disk.put(thumb.toUpperCase(), 8);
+  disk.put(display, 8);
+  disk.put(`${cache}/${all[2].id}-old-thumb.jpg`, 8);
+  disk.put(`cover-cache/server-b/${all[3].id}-current-thumb.jpg`, 8);
+  const lookup = listed.offlineThumbnailLookup(all);
+  const urls = await Promise.all(all.map(lookup));
+  assert.deepEqual(urls.filter(Boolean), [`file:///${thumb}`, `file:///${display}`]);
+  assert.equal(disk.calls.filter(call => call.startsWith("readdir ")).length, 3);
+  assert.equal(disk.calls.filter(call => call.startsWith("stat ")).length, 3);
+
+  // The next minute's update sees both removals and new files.
+  disk.entries.delete(disk.key(thumb));
+  const added = `${cache}/${all.at(-1)!.id}-current-thumb.jpg`;
+  disk.put(added, 8);
+  const next = listed.offlineThumbnailLookup(all);
+  assert.equal(await next(all[0]), null);
+  assert.equal(await next(all.at(-1)!), `file:///${added}`);
+});
+
+test("CarPlay keeps the per-book migration and offline fallbacks for possible local copies", async t => {
+  const disk = savedShelf();
+  const all = books(5);
+  for (const book of all) book.coverArtUrl = "/cover?v=current";
+  const downloaded = `${scoped}/${all[0].id}/cover-current.jpg`;
+  const older = `${scoped}/${all[1].id}/cover.jpg`;
+  disk.put(downloaded, 8);
+  disk.put(`offline-media/${all[1].id}/cover.jpg`, 8);
+  all[2].localCoverPath = "device-library/book/art.jpg";
+  all[2].coverArtUrl = null;
+  disk.put(all[2].localCoverPath, 8);
+  const online = listed.offlineThumbnailLookup(all);
+  assert.equal(await online(all[0]), `file:///${downloaded}`);
+  assert.equal(await online(all[1]), null, "old revisions stay hidden online");
+  assert.equal(await online(all[2]), "file:///device-library/book/art.jpg");
+  t.after(stubGlobal("navigator", { onLine: false }));
+  const offline = listed.offlineThumbnailLookup(all);
+  assert.equal(await offline(all[1]), `file:///${older}`);
+
+  const saved = `cover-cache/server-a/${all[3].id}-current-thumb.jpg`;
+  disk.put(saved, 8);
+  disk.onList = path => {
+    if (path.startsWith("cover-cache/")) throw new Error("I/O error");
+    return null;
+  };
+  assert.equal(await listed.offlineThumbnailLookup(all)(all[3]), `file:///${saved}`, "failed listing");
+  const pending = listed.offlineThumbnailLookup(all);
+  state.scope = "server-b";
+  try {
+    assert.equal(await pending(all[3]), null, "a server switch invalidates the old lookup");
+  } finally {
+    state.scope = "server-a";
+  }
 });
 
 test("doubtful listings fall back to checking every book", async () => {

@@ -7,7 +7,14 @@ const site = useViteServer();
 const user = { id: 'fit-reader', username: 'Reader', isAdmin: false, isOwner: false,
   allowedBookIds: null, libationAccess: 'none', createdAt: '1700000000' };
 
-async function openShell(page: Page, platform: 'ios' | 'android' | 'web', booksReady?: Promise<void>, scanning = () => false) {
+const profile = { totalHoursRead: 12, booksFinished: 2, totalTracksCompleted: 4,
+  currentStreakDays: 1, longestStreakDays: 2, avgDailyMinutes: 20, lastListenedAt: null,
+  favoriteNarrator: 'A narrator', favoriteGenre: 'Fantasy', daysActive: 2, memberSince: '1700000000',
+  streakCalendar: [], recentBooks: [], measuringSince: null };
+
+async function openShell(page: Page, platform: 'ios' | 'android' | 'web', {
+  booksReady, scanning = () => false, loadProfile = async () => profile
+}: { booksReady?: Promise<void>; scanning?: () => boolean; loadProfile?: () => Promise<typeof profile> } = {}) {
   const books = library(6);
   books.forEach(book => book.tracks.forEach(track => { track.streamUrl = `/fixture-${track.index}.wav`; }));
   books[0].chapters = [{ id: 'fit-chapter', title: 'A beginning', trackId: books[0].tracks[0].id, trackIndex: 0, startSeconds: 0, endSeconds: 240, source: 'embedded' }];
@@ -35,10 +42,7 @@ async function openShell(page: Page, platform: 'ios' | 'android' | 'web', booksR
     else if (path.endsWith('/progress')) {
       body = { bookId: books[0].id, trackId: books[0].tracks[0].id, positionSeconds: 60, bookPositionSeconds: 60, durationSeconds: 240, updatedAt: '2026-10-01T00:00:00Z' };
     }
-    else if (path === '/api/profile/stats') body = { totalHoursRead: 12, booksFinished: 2, totalTracksCompleted: 4,
-      currentStreakDays: 1, longestStreakDays: 2, avgDailyMinutes: 20, lastListenedAt: null,
-      favoriteNarrator: 'A narrator', favoriteGenre: 'Fantasy', daysActive: 2, memberSince: '1700000000',
-      streakCalendar: [], recentBooks: [], measuringSince: null };
+    else if (path === '/api/profile/stats') body = await loadProfile();
     else if (path === '/api/libation/status') body = { accounts: [], configured: false, available: false };
     else if (path === '/api/me/libro') body = { connected: false, accounts: [], books: [], jobs: [] };
     await route.fulfill({ json: body });
@@ -50,7 +54,7 @@ async function openShell(page: Page, platform: 'ios' | 'android' | 'web', booksR
 
 test('the web player says the library is loading, not that the shelf is empty', async ({ page }) => {
   let release!: () => void;
-  await openShell(page, 'web', new Promise<void>(resolve => { release = resolve; }));
+  await openShell(page, 'web', { booksReady: new Promise<void>(resolve => { release = resolve; }) });
   const pane = page.locator('.empty-player');
   await expect(pane).toContainText('Loading library');
   await expect(pane).not.toContainText('An empty shelf');
@@ -60,7 +64,7 @@ test('the web player says the library is loading, not that the shelf is empty', 
 
 test('the web player says the server is still scanning, not that the shelf is empty', async ({ page }) => {
   let scanning = true;
-  await openShell(page, 'web', undefined, () => scanning);
+  await openShell(page, 'web', { scanning: () => scanning });
   const pane = page.locator('.empty-player');
   await expect(pane).toContainText('The server is still loading its library.');
   await expect(pane).not.toContainText('An empty shelf');
@@ -163,6 +167,43 @@ test('a book opened from the open Duo Shelf leaves no loose alphabet beside the 
   const letter = (await page.locator('.book-letter').first().boundingBox())!;
   const row = (await page.locator('.book-row').first().boundingBox())!;
   expect(letter.y + letter.height).toBeLessThanOrEqual(row.y);
+});
+
+test('Ledger opens with the iOS widget totals while the latest numbers are still loading', async ({ page }) => {
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  let requests = 0;
+  const widget = page.waitForResponse(response => new URL(response.url()).pathname === '/api/profile/stats');
+  await openShell(page, 'ios', { loadProfile: async () => {
+    if (++requests === 1) return profile;
+    await delayed;
+    return { ...profile, booksFinished: 3 };
+  } });
+  await (await widget).finished();
+  await page.getByRole('button', { name: 'Ledger', exact: true }).click();
+  const finished = page.locator('.headline-secondary dd').first();
+  await expect(finished).toHaveText('2');
+  release();
+  await expect(finished).toHaveText('3');
+  expect(requests).toBe(2);
+});
+
+test('Ledger joins an outstanding iOS widget request and shows the reader while waiting', async ({ page }) => {
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  let requests = 0;
+  await openShell(page, 'ios', { loadProfile: async () => {
+    requests++;
+    await delayed;
+    return profile;
+  } });
+  await expect.poll(() => requests).toBe(1);
+  await page.getByRole('button', { name: 'Ledger', exact: true }).click();
+  await expect(page.locator('.profile-head')).toContainText('Reader');
+  await expect(page.locator('.profile-status')).toHaveText('Loading…');
+  release();
+  await expect(page.locator('.headline-secondary dd').first()).toHaveText('2');
+  expect(requests).toBe(1);
 });
 
 test('the Ledger falls back to saved positions only without a server snapshot', async ({ page }) => {

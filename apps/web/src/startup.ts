@@ -5,19 +5,9 @@ export const LAUNCH_LIFT_MS = 260;
 
 // How long a ready page waits for the native bar to finish moving it.
 export const LAUNCH_SETTLE_LIMIT_MS = 600;
-/** How much longer the iOS launch cover stays once the restored view is ready. */
+/** Hold a ready page only while the native bar is still moving it. */
 export function launchCoverHoldMs(settled = true) {
   return settled ? 0 : LAUNCH_SETTLE_LIMIT_MS;
-}
-
-/**
- * How much longer the intro's launch cover stays once the restored view is
- * ready. The intro plays once per page load: a later cover (signing in,
- * switching accounts) or a slow restore finds it already over and lifts at once.
- */
-export function launchIntroRemainingMs(elapsedMs: number, reducedMotion: boolean, settled = true) {
-  const intro = reducedMotion ? 0 : Math.max(0, LAUNCH_INTRO_MS - elapsedMs);
-  return settled ? intro : Math.max(intro, LAUNCH_SETTLE_LIMIT_MS);
 }
 
 /**

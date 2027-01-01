@@ -98,6 +98,31 @@ const stored = (page: Page) => page.evaluate(() => ({
   signIns: JSON.parse(localStorage.getItem('operalibre.credentials.v2') ?? '{}') as Record<string, SignIn>
 }));
 
+test('each CarPlay update uses a single server and media credential across its tracks and covers', async ({ page }) => {
+  await page.route(`${site.url}test/media-shell`, route => route.fulfill({ contentType: 'text/html', body: '<html></html>' }));
+  await page.goto(`${site.url}test/media-shell`);
+  const urls = await page.evaluate(async ([home, away]) => {
+    Object.assign(window, { CapacitorCustomPlatform: { name: 'ios' } });
+    const path = '/src/api.ts';
+    const api: typeof import('../../src/api') = await import(path);
+    api.setServerConnection('operalibre', home, null);
+    api.setStoredMediaToken('first +');
+    const first = api.snapshotMediaUrl();
+    const track = first('/track');
+    api.setStoredMediaToken('second');
+    const renewed = api.snapshotMediaUrl();
+    api.setServerConnection('jellyfin', away, null);
+    api.setStoredMediaToken('third +');
+    const third = api.snapshotMediaUrl();
+    api.setStoredToken(null);
+    return [track, first('/cover?v=1'), renewed('/track'), third('/track?part=2'), api.snapshotMediaUrl()('/track')];
+  }, [HOME, AWAY]);
+  expect(urls).toEqual([
+    `${HOME}/track?token=first%20%2B`, `${HOME}/cover?v=1&token=first%20%2B`,
+    `${HOME}/track?token=second`, `${AWAY}/track?part=2&ApiKey=third%20%2B`, `${AWAY}/track`
+  ]);
+});
+
 async function signInAtAway(page: Page) {
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   // "Sign in", not "Use": the address has no sign-in of its own to switch to.

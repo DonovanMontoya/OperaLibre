@@ -239,6 +239,8 @@ def scenario(baseline, candidate, layout, rollback, round_trip, port):
                         "durationSeconds": 120, "intentionalSeek": True}, "PUT")
                     request(f"/api/books/{book_id}/volume", {"volumeGain": 0.8}, "PUT")
                     request(f"/api/books/{book_id}/clips", {"startSeconds": 10, "endSeconds": 50})
+                    request(f"/api/books/{book_id}/highlights/{'0a' * 16}", {
+                        "cfi": "epubcfi(/6/4!/4/2,/1:0,/1:12)", "text": "Marked on nightly"}, "PUT")
                     request(f"/api/books/{book_id}/metadata", {"title": "Changed on nightly", "genres": []}, "PUT")
                     reader = request("/api/users", {"username": "nightly-reader",
                                       "password": secrets.token_urlsafe(24)})
@@ -274,12 +276,14 @@ def scenario(baseline, candidate, layout, rollback, round_trip, port):
                     restored_book = request(f"/api/books/{book_id}")
                     require(restored_book["title"] == "Changed on nightly", "Metadata written on nightly was lost")
                     require(restored_book["volumeGain"] == 0.8, "Settings written on nightly were lost")
-                    # Stable may predate clips and have no route to read them
-                    # back; it must still leave them in place for the return.
+                    # Stable may predate clips and highlights and have no route
+                    # to read them back; it must still leave them in place.
                     database = sqlite3.connect((root / "data/operalibre.db").as_uri() + "?mode=ro", uri=True)
                     try:
                         require(database.execute("SELECT COUNT(*) FROM clips").fetchone()[0] == 1,
                                 "A clip saved on nightly was lost")
+                        require(database.execute("SELECT text FROM highlights").fetchall()
+                                == [("Marked on nightly",)], "A highlight saved on nightly was lost")
                     finally:
                         database.close()
                     require(any(user["id"] == reader["id"] for user in request("/api/users")),
@@ -294,7 +298,7 @@ def scenario(baseline, candidate, layout, rollback, round_trip, port):
                     else:
                         require(not (root / "web").exists(), "Server-only gained a web folder")
                     print(f"PASS: {layout}/round-trip: {old_version} -> {new_version} -> {old_version}; "
-                          "nightly progress, settings, clips, metadata, accounts and files preserved", flush=True)
+                          "nightly progress, settings, clips, highlights, metadata, accounts and files preserved", flush=True)
                 print(f"PASS: {label}: {old_version} -> {expected_version}; "
                       "healthy, account/session, configuration and files preserved", flush=True)
             except Exception:

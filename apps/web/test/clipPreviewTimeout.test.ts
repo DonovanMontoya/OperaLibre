@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadHook } from "./hookHarness.ts";
+import * as apiErrors from "../src/apiError.ts";
 import * as clips from "../src/clips.ts";
 
 test("a preview seek that times out is superseded by a return to the listener's place", () => {
@@ -39,7 +40,7 @@ test("a preview seek that times out is superseded by a return to the listener's 
     const hook = loadHook("useClips", { react, "./clips": clips,
       "./api": { getServerStorageKey: () => "server", getStoredToken: () => "token",
         listClips: async () => ({ clips: [], canExportAudio: true }) },
-      "./clipShare": {}, "./formatting": { errorMessage: String }, "./native": { haptic: noop } });
+      "./apiError": apiErrors, "./clipShare": {}, "./formatting": { errorMessage: String }, "./native": { haptic: noop } });
     const preview = clips.clipPreviewFlag(storage, () => ({ serverKey: "server", userId: "reader" }));
     const seeks: unknown[][] = [];
     let pauses = 0;

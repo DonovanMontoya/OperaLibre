@@ -400,6 +400,10 @@ fn remux_and_swap(
     }
     let after = probe(tools, temp_path);
     verify(before_bytes, after_bytes, before, after.as_ref())?;
+    // The original is deleted once this file has its name, so it has to be on
+    // the disk by then. That can take a while, so look for a replaced original
+    // only afterwards.
+    flush(temp_path)?;
     if !original.still_at(path)? {
         return Err(ConversionError::Verification {
             message: "the file was replaced while it was being converted".to_string(),
@@ -426,6 +430,20 @@ fn remux_and_swap(
             .is_some()
             && after.and_then(|summary| summary.duration_seconds).is_some(),
     })
+}
+
+fn flush(path: &Path) -> io::Result<()> {
+    // Windows only flushes a file opened for writing.
+    let flushed = std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)?
+        .sync_all();
+    match flushed {
+        // Some network shares have no way to do this, above all on a Mac.
+        #[cfg(unix)]
+        Err(error) if error.raw_os_error() == Some(libc::ENOTSUP) => Ok(()),
+        flushed => flushed,
+    }
 }
 
 fn verify(

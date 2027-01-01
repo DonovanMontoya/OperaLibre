@@ -39,7 +39,7 @@ From the web app, open **Administration → Users & access**. Owners can:
 Administrators can:
 
 - Add a new reader (username + initial password of at least 12 characters)
-- Remove a reader (their progress, reading history, clips, ratings, and listening events are also removed)
+- Remove a reader (their progress, reading history, clips, ebook highlights, ratings, and listening events are also removed)
 - Reset a reader's password
 - Choose whether a reader can download Libation titles directly or must request approval for each title
 
@@ -82,4 +82,4 @@ Keep the original account. Deleting it removes its listening data. Reusing the u
 
 **If all owners are locked out**, OperaLibre has no offline password reset command. Stop the server and make a [filesystem backup](deployment.md#backups), including the entire `data_dir` with `operalibre.db` and any `-wal` and `-shm` files. Contact [support](mailto:operalibre@agentmail.to) before replacing any files. Keep your database and backups private.
 
-Do not rebuild the database from `--export-json`. Unlike **Export backup**, that command writes files for older releases and omits saved clips, book ratings, and listening events. Restoring an older backup can also undo listening progress made since the backup.
+Do not rebuild the database from `--export-json`. Unlike **Export backup**, that command writes files for older releases and omits saved clips, ebook highlights, book ratings, and listening events. Restoring an older backup can also undo listening progress made since the backup.
