@@ -250,7 +250,7 @@ pub(crate) async fn install_relay(token: &str, account: Option<&str>) -> Result<
     let account = api.resolve_id(account).await?;
     let key = api.json(reqwest::Method::POST, &format!("/accounts/{account}/calls/turn_keys"),
         serde_json::json!({ "name": "OperaLibre book gifts" })).await
-        .map_err(|_| ApiError::bad_request("Cloudflare could not create the relay key. Check that the account has Realtime TURN enabled and the token can edit Cloudflare Realtime."))?;
+        .map_err(|_| ApiError::bad_request("Cloudflare could not create the relay key. Check the Account ID and give the token Realtime Admin permission under Developer Platform for that account."))?;
     // The API returns the bearer token as `secret` (Terraform calls it `key`).
     let id = key["uid"].as_str().unwrap_or_default();
     let secret = key["secret"]
@@ -269,6 +269,75 @@ pub(crate) async fn install_relay(token: &str, account: Option<&str>) -> Result<
         ));
     }
     Ok(key)
+}
+
+/// Update only the configured Worker. A reinstall rotates both secrets and
+/// requires an empty cleanup queue, which an older Worker may be unable to
+/// clear. Strict inheritance makes missing bindings an upload failure.
+pub(crate) async fn update(
+    token: &str,
+    account: Option<&str>,
+    broker_origin: &str,
+) -> Result<(), ApiError> {
+    let api = Account::new(token)?;
+    let account = api.resolve_id(account).await?;
+    let workers = format!("/accounts/{account}/workers");
+    let domain = api.get(&format!("{workers}/subdomain")).await?;
+    let matches = domain["subdomain"]
+        .as_str()
+        .is_some_and(|name| broker_origin == format!("https://{}.{name}.workers.dev", WORKER.name));
+    if !matches {
+        return Err(ApiError::bad_request(
+            "This Cloudflare account does not host the saved gift broker. Check the Account ID.",
+        ));
+    }
+    let script = format!("{workers}/scripts/{}", WORKER.name);
+    let settings = api.get(&format!("{script}/settings")).await?;
+    let bindings = settings["bindings"].as_array().ok_or_else(|| {
+        ApiError::bad_request("Cloudflare did not return the gift broker settings.")
+    })?;
+    for (name, kind) in [
+        ("ROOMS", "durable_object_namespace"),
+        ("EXPERIMENTAL_ENABLED", "plain_text"),
+        ("OWNER_SECRET_DIGEST_HEX", "secret_text"),
+        ("SIGNING_SECRET", "secret_text"),
+    ] {
+        if !bindings.iter().any(|binding| {
+            binding["name"] == name
+                && binding["type"] == kind
+                && (name != "ROOMS" || binding["class_name"] == "SecureRoom")
+        }) {
+            return Err(ApiError::bad_request(
+                "The saved Worker is missing a required gift setting. No update was made.",
+            ));
+        }
+    }
+    let inherited: Vec<_> = bindings
+        .iter()
+        .map(|binding| {
+            let name = binding["name"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .ok_or_else(|| {
+                    ApiError::bad_request(
+                        "Cannot preserve an unnamed Worker binding. No update was made.",
+                    )
+                })?;
+            Ok(serde_json::json!({"name": name, "type": "inherit"}))
+        })
+        .collect::<Result<_, ApiError>>()?;
+    let metadata = serde_json::json!({
+        "main_module": "index.js",
+        "compatibility_date": WORKER.compatibility_date,
+        "bindings": inherited,
+    });
+    api.call(
+        reqwest::Method::PUT,
+        &format!("{script}?bindings_inherit=strict"),
+        Some(upload(&metadata)),
+    )
+    .await?;
+    Ok(())
 }
 
 /// Installs or replaces the broker and gives it fresh secrets. Replacing it

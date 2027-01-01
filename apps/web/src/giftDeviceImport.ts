@@ -145,19 +145,33 @@ export async function removeGiftImport(storage: JournalStorage, bookId: string, 
 export async function stageGiftImport(storage: JournalStorage, giftId: string, assets: NativeGiftAsset[], metadata: GiftMetadata, extract: NativeGiftPlugin["extract"], readAsset?: GiftAssetReader): Promise<"imported" | "duplicate"> {
   buildImportBase(giftId, assets, metadata);
   return withImportLock(storage, async () => {
-    if (storage.getItem(IMPORT_JOURNAL)) throw new Error("Recover the pending gift before importing another.");
+    const journal = JSON.stringify({ giftId, assets, metadata });
+    const pending = storage.getItem(IMPORT_JOURNAL);
+    // A retry may finish the same verified download, never replace another
+    // pending import or change the receipts that native extraction checks.
+    if (pending !== null && pending !== journal) throw new Error("Recover the pending gift before importing another.");
     // Journal precedes native extraction. If the app dies after the native
     // directory rename, retry checks all committed files before publishing.
-    storage.setItem(IMPORT_JOURNAL, JSON.stringify({ giftId, assets, metadata }));
+    if (pending === null) storage.setItem(IMPORT_JOURNAL, journal);
     const result = await recoverExtraction(storage, extract, readAsset);
     if (!result) throw new Error("Gift journal was lost.");
     return result;
   });
 }
 
+// A warm gift link leaves the shelf and playback mounted. Notify this window
+// after the index commit, since storage events only reach other windows.
+const imports = new EventTarget();
+export function onNativeGiftImported(refresh: () => void): () => void {
+  imports.addEventListener("import", refresh);
+  return () => imports.removeEventListener("import", refresh);
+}
+
 /** Requires verified metadata and a native staged ZIP. */
 export async function importNativeGift(giftId: string, assets: NativeGiftAsset[], metadata: GiftMetadata): Promise<"imported" | "duplicate"> {
-  return stageGiftImport(localStorage, giftId, assets, metadata, input => nativeGift.extract(input));
+  const result = await stageGiftImport(localStorage, giftId, assets, metadata, input => nativeGift.extract(input));
+  imports.dispatchEvent(new Event("import"));
+  return result;
 }
 
 /** Finishes an import the app was closed in the middle of. */

@@ -9,7 +9,7 @@ A book gift sends one book from your server to one person as a private link. The
 
 The book travels over an encrypted connection from your server to their phone. With a relay enabled, it can also cross networks that block a direct connection. Your server makes only outgoing connections, so it does not need a port forwarded or a public address. Book gifts are off until the owner turns them on.
 
-Book gifts are experimental. They have been tested from a Linux server to the iPhone app in the simulator, over a home network and Tailscale. They have not yet been tested on a physical phone, on Android, or between two separate home networks. Expect rough edges and report what you find.
+Book gifts are experimental. Tests cover a Linux sender, an iPhone simulator, and transfers through Cloudflare TURN with direct UDP blocked. Physical phone testing is still needed.
 
 ## What you need
 
@@ -19,14 +19,14 @@ Book gifts are experimental. They have been tested from a Linux server to the iP
 | HTTPS in front of the server | Needed while you set gifts up. Tailscale Serve, Cloudflare Tunnel, or Caddy all work. | Free options exist |
 | A Cloudflare account | Runs the gift broker, which introduces your server and the recipient's phone to each other. OperaLibre installs the broker for you. | Free plan is enough for personal use |
 | A STUN server | Tells each side its public address so they can connect directly. | Free (Cloudflare and others run public ones) |
-| A TURN relay (optional) | Carries the book when a direct connection is impossible. | You host or pay for it |
+| A TURN relay (recommended for other networks) | Carries encrypted audio and other book files when a direct connection fails. | You host it or use a provider such as Cloudflare |
 | The OperaLibre app on the recipient's phone | Receives and stores the book. A browser cannot receive a gift. | |
 
 ### How the pieces fit
 
 1. You choose a book and create a gift. Your server reserves a private room on your broker and stores an encrypted preview there (title, cover thumbnail, your note). The keys to that preview exist only inside the gift link.
 2. The recipient opens the link. Their app reads and decrypts the preview from the broker. Nothing else is downloaded yet.
-3. When they accept, the app and your server exchange connection details through the broker and open a direct, encrypted WebRTC connection. Each side reaches out from behind its own router, which is why no port forwarding is needed.
+3. When they accept, the app and your server exchange connection details through the broker. They open an encrypted WebRTC connection directly or through the configured relay. Neither side needs port forwarding.
 4. The book is sent in pieces over that connection, checked against a signed checksum, and saved on the phone.
 
 The broker never receives the book. It sees the encrypted preview, connection details, and the network addresses of the server and the phone. The recipient's phone learns your server's public address, as with any direct connection. To hide it, use a TURN relay and turn on **Always use the relay**.
@@ -41,7 +41,7 @@ Gift setup handles secrets, so the server accepts it only with `deployment_mode 
 
 See [Deployment](deployment.md) and [Configuration](configuration.md#reference) for the server side of each. If your server already runs this way, there is nothing to change.
 
-Gifts themselves do not travel through this proxy. It is only for you, when you open OperaLibre to manage the server.
+The HTTPS proxy lets you manage the server. You can keep it private to your tailnet. Recipients only need the gift link, the phone app and internet access. They do not need Tailscale or a login on your server.
 
 ## 2. Turn gifts on
 
@@ -50,37 +50,41 @@ Gifts themselves do not travel through this proxy. It is only for you, when you 
 
 ## 3. Set up the broker
 
-The broker is a small Cloudflare Worker that runs in your own Cloudflare account; there is no shared one. OperaLibre installs it for you:
+The broker is a small Cloudflare Worker in your own account. OperaLibre can install it for you.
 
 1. Under **Install the broker**, choose **Create a Cloudflare token**. Cloudflare opens in a new tab. Sign in, or make a free account.
 2. The page is already filled in with the one permission needed, editing Workers. Scroll to the bottom and choose **Continue to summary**, then **Create Token**.
-3. Cloudflare shows the token once. Copy it, go back to OperaLibre, paste it into **Cloudflare API token**, and choose **Set up gifts**.
+3. Cloudflare shows the token once. Copy it, return to OperaLibre and paste it into **Cloudflare API token**. Enter the **Cloudflare Account ID** if you have several accounts or the token cannot list them. You can copy it from the account dashboard URL immediately after `dash.cloudflare.com/`.
+4. Choose **Set up gifts**. For recipients outside your network, [set up the relay](#enable-gifts-across-networks) next.
 
-The status panel at the top of the page says whether gifts should reach phones, with rows for **Broker**, **Relay**, and **Who can send**. **Check connection** asks the broker and relay to answer the way a gift would; it takes up to ten seconds and sends no gift. Once the broker is installed, the settings are tucked away: choose **Update setup** to reach **Connection servers**, **Server restarts**, **Update or reinstall the broker** and **Maintenance**.
+**Check connection** tests the broker and relay from the server without sending a book. The **Broker** row shows the maximum link duration when the Worker reports one. The **Relay** row tells you whether the server could reach the relay. Only a download tests the recipient’s connection.
 
 Your server contacts Cloudflare once, installs the broker, creates its secrets, and saves a STUN server (`stun:stun.cloudflare.com:3478`). The token is used for that one installation and is not stored; you can delete it in Cloudflare afterwards. A brand new broker can take a minute to start answering.
 
-If the token works for more than one Cloudflare account, open **More than one Cloudflare account?** and enter the Account ID of the one to use.
+### Update an older broker
 
-For links longer than 15 minutes, update the server and recipient app, then reinstall the broker so all three support the longer lifetime. Existing shorter links keep their original expiry.
+If 15-minute links work and longer links fail, update the server and recipient app. The Worker is a separate deployment. Under **Update setup → Update or reinstall the broker**, enter a token with permission to edit Workers in the same Cloudflare account. Choose **Update broker**. This updates the standard OperaLibre Worker in place and preserves its keys, rooms, relay and existing link expirations. For a custom broker address, deploy the current Worker through your usual deployment process.
 
-After a server update that changes gifts, open **Update or reinstall the broker** and paste a token again. This also replaces the broker's secrets, so links you have already sent stop working.
+Choose **Check connection** again. The current broker supports up to 24 hours. If previous attempts filled the gift slots, choose **Update setup → Maintenance → Retry broker cleanup**. This asks the broker to confirm cleanup of expired, failed or revoked gifts. If an attempt is still pending, retry when the broker is reachable or after the original expiry.
 
-The Workers free plan allows about 100,000 requests a day, far more than personal gifting uses. Check [Cloudflare's current limits](https://developers.cloudflare.com/workers/platform/limits/) before relying on that; when a free limit is reached, gifts fail until the next day.
+Use **Replace broker keys → Reinstall broker** only when you need new keys. Finish or revoke waiting gifts and run cleanup first. Replacing the keys invalidates earlier links.
+
+Waiting links use Cloudflare requests even before anyone opens them. The server checks less often after the first 20 seconds. One unopened 24-hour link uses up to about 44,000 checks. Several long-lived gifts and other Workers share the account’s [daily request allowance](https://developers.cloudflare.com/workers/platform/limits/). Choose a shorter lifetime when you can and revoke links you no longer need.
 
 ### Enable gifts across networks
 
-Until this is done, a gift only arrives when the phone is on the same network as your server. A phone on cellular or another Wi-Fi network usually needs a relay. It takes a second Cloudflare token with a different permission:
+The cover and note can load even when the book cannot download. The default STUN server helps the two devices try a direct connection. If either network blocks it, the devices need a TURN relay. To add Cloudflare TURN, create a separate setup token.
 
 1. Open [Cloudflare's API tokens page](https://dash.cloudflare.com/profile/api-tokens) and sign in to the account that holds your broker.
 2. Choose **Create Token**. At the bottom of the list, beside **Create Custom Token**, choose **Get started**.
 3. Give it a name, such as "OperaLibre gift relay".
-4. Under **Permissions**, set the three boxes to **Account**, **Cloudflare Realtime** and **Edit**.
-5. Under **Account Resources**, choose **Include** and your account.
+4. Under **Permissions**, search for Realtime and choose **Developer Platform → Realtime → Admin**.
+5. Limit the token to the account that runs your broker.
 6. Choose **Continue to summary**, then **Create Token**, and copy the token.
-7. In OperaLibre, under **Set up the relay**, paste it into **Cloudflare relay setup token** and choose **Enable Cloudflare relay**.
+7. In OperaLibre, under **Set up the relay**, paste it into **Cloudflare relay setup token**, enter the **Relay account ID** and choose **Enable Cloudflare relay**.
+8. Choose **Check connection**. Once both the broker and relay respond, create a **new** gift link and send it privately.
 
-OperaLibre creates a TURN key in that account and keeps the key on your server. Each new gift gets temporary relay credentials that expire with the link. Links made before the relay was on keep their original settings, so create a new gift afterwards.
+OperaLibre creates a TURN key named **OperaLibre book gifts**. Keep that key. You can delete the one-time setup token after setup. Each new gift gets temporary relay credentials that expire with the link. Earlier links keep their original connection settings.
 
 The server needs outbound UDP to the relay. An updated recipient app can use either UDP or TLS on port 443. Earlier gift-capable builds can use the sender’s relay when their network allows UDP. Cloudflare bills relayed bandwidth to the owner after its shared monthly free allowance. [Cloudflare Realtime pricing](https://developers.cloudflare.com/realtime/sfu/platform/pricing/)
 
@@ -131,24 +135,28 @@ Either way, you can check the broker by opening `https://your-broker-address/gif
 3. Add a personal message if you like, choose how long the link works (5 minutes, 15 minutes, 1 hour, 6 hours, or 24 hours), and choose **Create gift link**.
 4. Copy the link and send it privately. Anyone who has the link can claim the gift, and it can be claimed once.
 
-Keep the server running until the gift arrives. **Revoke gift** in the same sheet cancels a link that has not been used. A copy someone has already accepted cannot be taken back.
+Keep the server running until the gift arrives. **Revoke gift** cancels a link. If you have closed the sheet, open **Gift this book** on any book, expand **Your pending gifts** and confirm which link to revoke. Revoking a link stops an unfinished transfer. A copy someone has already accepted cannot be taken back.
 
 The server also revokes a sender's unused gifts and stops any transfer in progress when the sender's account is removed, when a reader loses access to the gifted book, or when an owner is demoted while readers are not allowed to send.
 
 ## 5. Receive a gift
 
-1. Install the OperaLibre app on the phone. Gifts need a build that includes them: a recent nightly or TestFlight build.
+1. Install a recent OperaLibre phone app that includes **Receive book gifts**, such as a nightly or TestFlight build.
 2. Open the gift link. The page that appears offers **Open in OperaLibre**.
 3. The first time, the app says book gifts are turned off on this device and offers **Turn on gifts and open**. To turn receiving off again, use **Settings → Receive book gifts**.
 4. Tap the parcel to unwrap it, read the note, and choose **Accept book**. Nothing is downloaded before that.
 
-The book appears on the shelf as a book on this device.
+Choose **Done** to return to OperaLibre. The book is available on the device’s shelf. On older builds, if a successful download does not appear right away, close and reopen the app.
 
 ## When the two sides cannot connect
 
 The parcel and note come from the broker. After the recipient taps **Accept book**, the phone connects to the sender's server to download the files. If the phone reports that this connection failed, one of the networks may block the direct connection.
 
 On the sender’s server, open the gift setup and choose **Check connection**. The **Relay** row says whether a relay is saved and whether it answered, for example when a Cloudflare key was deleted or outgoing UDP is blocked. If no relay is set up, [enable gifts across networks](#enable-gifts-across-networks) and create a new gift. The recipient can open it on their existing connection.
+
+If creating a link fails, check whether the broker [needs an update](#update-an-older-broker). A full transfer slot means another gift is waiting or transferring. Let it finish or expire, or revoke the waiting link. Cleanup only frees slots for gifts the broker can confirm are no longer active.
+
+If the phone downloaded the book but could not save it, check the available storage and choose **Retry saving**. OperaLibre verifies the downloaded files again and adds them to the library without claiming the link a second time.
 
 Owners who run [coturn](https://github.com/coturn/coturn) can use their own public UDP relay. Under **Connection servers**, enter the TURN URL (for example, `turn:relay.example.com:3478?transport=udp`), the coturn `static-auth-secret` used with `use-auth-secret`, and tick **Allow the TURN relay**. Relayed transfers use that host’s bandwidth.
 
