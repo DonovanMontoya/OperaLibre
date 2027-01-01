@@ -24,6 +24,104 @@ impl Drop for Active {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_day_long_gift_backs_off_until_the_recipient_is_ready() -> anyhow::Result<()> {
+    let (_stop, stopped) = watch::channel(false);
+    let polls = Arc::new(AtomicUsize::new(0));
+    let day = crate::GIFT_MAX_LIFETIME_SECONDS;
+    supervise_sender(
+        archive().await?,
+        expires_in(day),
+        stopped,
+        {
+            let polls = polls.clone();
+            move || {
+                polls.fetch_add(1, Ordering::SeqCst);
+                std::future::ready(Ok(0))
+            }
+        },
+        move |_, _file, _stop, activity| {
+            let polls = polls.clone();
+            async move {
+                let start = tokio::time::Instant::now();
+                assert_eq!(broker_poll_delay(start, false), GENERATION_POLL);
+                tokio::time::sleep(std::time::Duration::from_secs(day - 30)).await;
+                let waiting = polls.load(Ordering::SeqCst);
+                // The ready queue uses the same cadence as the generation
+                // check. Together they must stay under half the free quota.
+                assert!(
+                    (1..50_000).contains(&(2 * waiting)),
+                    "{waiting} polls per loop"
+                );
+                assert_eq!(
+                    broker_poll_delay(start, false),
+                    std::time::Duration::from_secs(4)
+                );
+                activity.send_replace(true);
+                tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+                assert!(polls.load(Ordering::SeqCst) >= waiting + 4);
+                Ok(())
+            }
+        },
+    )
+    .await
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unopened_gift_survives_a_temporary_broker_outage() -> anyhow::Result<()> {
+    let (_stop, stopped) = watch::channel(false);
+    let mut reads = 0;
+    supervise_sender(
+        archive().await?,
+        expires_in(60),
+        stopped,
+        || {
+            reads += 1;
+            std::future::ready(match reads {
+                2 => Err(crate::share_broker::BrokerHttpError(
+                    reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                )
+                .into()),
+                1 | 3 => Ok(0),
+                _ => Ok(1),
+            })
+        },
+        |generation, _file, mut stopped, _activity| async move {
+            if generation == 0 {
+                stopped.changed().await?;
+                anyhow::bail!("rotated");
+            }
+            Ok(())
+        },
+    )
+    .await?;
+    assert!(reads >= 4);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn waiting_retries_are_bounded_and_never_mask_a_revocation_or_active_failure() {
+    use reqwest::StatusCode;
+    for (status, waiting, expected) in [
+        (StatusCode::BAD_GATEWAY, true, 4),
+        (StatusCode::BAD_GATEWAY, false, 1),
+        (StatusCode::FORBIDDEN, true, 1),
+        (StatusCode::CONFLICT, true, 1),
+    ] {
+        let mut calls = 0;
+        let outcome: anyhow::Result<()> = waiting_lookup(
+            || {
+                calls += 1;
+                std::future::ready(Err(crate::share_broker::BrokerHttpError(status).into()))
+            },
+            || waiting,
+        )
+        .await;
+        assert!(outcome.is_err());
+        assert_eq!(calls, expected);
+    }
+}
+
 #[tokio::test]
 async fn sender_reconnect_waits_for_old_reader_and_rewinds_shared_cursor() -> anyhow::Result<()> {
     let current = Arc::new(AtomicU64::new(0));
@@ -43,7 +141,7 @@ async fn sender_reconnect_waits_for_old_reader_and_rewinds_shared_cursor() -> an
         {
             let active = active.clone();
             let release = release_cleanup.clone();
-            move |generation, mut file, mut stopped| {
+            move |generation, mut file, mut stopped, _activity| {
                 let active = active.clone();
                 let events = events.clone();
                 let release = release.clone();
@@ -101,7 +199,7 @@ async fn sender_reconnect_never_retries_failed_generation_and_terminates_on_succ
                 std::future::ready(Ok(current.load(Ordering::SeqCst)))
             }
         },
-        move |generation, _file, _stopped| {
+        move |generation, _file, _stopped, _activity| {
             events.send(generation).unwrap();
             std::future::ready(if generation == 0 {
                 Err(anyhow::anyhow!("connection lost"))
@@ -147,7 +245,7 @@ async fn sender_reconnect_fails_closed_on_revocation_and_generation_rollback() -
                     })
                 }
             },
-            move |generation, _file, mut stopped| {
+            move |generation, _file, mut stopped, _activity| {
                 let events = events.clone();
                 async move {
                     events.send((generation, false))?;
@@ -187,7 +285,7 @@ async fn sender_serves_initial_generation_and_all_sixteen_recipient_rotations() 
         },
         {
             let attempts = attempts.clone();
-            move |generation, _file, _stopped| {
+            move |generation, _file, _stopped, _activity| {
                 attempts.fetch_add(1, Ordering::SeqCst);
                 if generation == 16 {
                     std::future::ready(Ok(()))
@@ -219,7 +317,7 @@ async fn sender_reconnect_has_a_hard_attempt_limit() -> anyhow::Result<()> {
         {
             let current = current.clone();
             let attempts = attempts.clone();
-            move |generation, _file, _stopped| {
+            move |generation, _file, _stopped, _activity| {
                 attempts.fetch_add(1, Ordering::SeqCst);
                 current.store(generation + 1, Ordering::SeqCst);
                 std::future::ready(Err(anyhow::anyhow!("interrupted")))
@@ -245,7 +343,7 @@ async fn sender_reconnect_stops_before_start_when_cancelled_or_expired() -> anyh
             expires_in(90),
             stopped,
             || std::future::ready(Ok(0)),
-            |_, _, _| -> std::future::Ready<anyhow::Result<()>> {
+            |_, _, _, _activity| -> std::future::Ready<anyhow::Result<()>> {
                 panic!("cancelled sender must not start")
             },
         )
@@ -258,7 +356,7 @@ async fn sender_reconnect_stops_before_start_when_cancelled_or_expired() -> anyh
         expires_in(0),
         stopped,
         || std::future::ready(Ok(0)),
-        |_, _, _| -> std::future::Ready<anyhow::Result<()>> {
+        |_, _, _, _activity| -> std::future::Ready<anyhow::Result<()>> {
             panic!("expired sender must not start")
         },
     )
@@ -275,7 +373,7 @@ async fn sender_reconnect_expiry_cancels_active_attempt() -> anyhow::Result<()> 
         expires_in(2),
         stopped,
         || std::future::ready(Ok(0)),
-        |_, _, mut stopped| async move {
+        |_, _, mut stopped, _activity| async move {
             stopped.changed().await?;
             anyhow::ensure!(*stopped.borrow(), "missing cancellation");
             anyhow::bail!("cancelled")
@@ -296,7 +394,7 @@ async fn sender_reconnect_stop_cancels_active_peer_and_blocked_session_lookup() 
         expires_in(90),
         stopped,
         || std::future::ready(Ok(0)),
-        move |_, _file, mut stopped| {
+        move |_, _file, mut stopped, _activity| {
             let entered = entered.clone();
             async move {
                 entered.send(false)?;
@@ -324,7 +422,7 @@ async fn sender_reconnect_stop_cancels_active_peer_and_blocked_session_lookup() 
             }
             std::future::pending::<anyhow::Result<u64>>()
         },
-        |_, _, _| std::future::ready(Err(anyhow::anyhow!("must not start"))),
+        |_, _, _, _activity| std::future::ready(Err(anyhow::anyhow!("must not start"))),
     ));
     waiting.await?;
     stop.send(true)?;
@@ -347,7 +445,7 @@ async fn sender_reconnect_never_reuses_reader_if_cleanup_hangs() -> anyhow::Resu
         },
         {
             let attempts = attempts.clone();
-            move |_, _file, _stopped| {
+            move |_, _file, _stopped, _activity| {
                 attempts.fetch_add(1, Ordering::SeqCst);
                 current.store(1, Ordering::SeqCst);
                 std::future::pending::<anyhow::Result<()>>()
@@ -370,6 +468,7 @@ struct BrokerState {
     generation: u64,
     queues: [Vec<serde_json::Value>; 2],
     producer_sessions: Vec<u64>,
+    first_poll_failed: bool,
 }
 
 struct ReceivingPeer {
@@ -468,6 +567,12 @@ async fn reconnect_loopback() -> anyhow::Result<()> {
                             return StatusCode::CONFLICT.into_response();
                         }
                         if action == "poll" {
+                            // Lose the first ready lookup. Retrying that read
+                            // must not require another claim or a new link.
+                            if role == 0 && !state.first_poll_failed {
+                                state.first_poll_failed = true;
+                                return StatusCode::BAD_GATEWAY.into_response();
+                            }
                             let Some(after) = body["after"].as_u64().filter(|after| *after <= 32)
                             else {
                                 return StatusCode::BAD_REQUEST.into_response();
@@ -625,7 +730,9 @@ async fn reconnect_loopback() -> anyhow::Result<()> {
                 frames,
                 runtime,
             }))
-            .with_udp_addrs(vec!["0.0.0.0:0".to_string()])
+            // Both peers run in this process. Let the sender use its normal
+            // sockets without requiring the host's VPN to route to itself.
+            .with_udp_addrs(vec!["127.0.0.1:0".to_string()])
             .build()
             .await?;
         peer.set_remote_description(serde_json::from_str(description)?)
@@ -708,6 +815,7 @@ async fn reconnect_loopback() -> anyhow::Result<()> {
     }
     (&mut sender.0).await??;
     let state = state.lock().await;
+    assert!(state.first_poll_failed);
     assert!(state.producer_sessions.contains(&0));
     assert!(state.producer_sessions.contains(&1));
     Ok(())

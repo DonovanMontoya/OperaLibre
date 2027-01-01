@@ -19,6 +19,13 @@ test("recipient claims and signals through Worker before verifying received chun
     assert.equal(await page.evaluate(() => window.verifiedArchive), true);
     assert.equal(await page.evaluate(() => window.stagedBytes), 22);
     assert.equal(await page.evaluate(() => window.importCount), 1);
+    await page.goto(`${origin}/test/gift-recipient-transport.html?save-interrupted`);
+    await page.getByRole("button", { name: "Skip animation" }).click();
+    await page.getByRole("button", { name: "Accept book" }).click();
+    await page.getByRole("alert").getByText(/download finished/).waitFor();
+    await page.getByRole("button", { name: "Retry saving" }).click();
+    await page.getByRole("heading", { name: "Your book is in your library" }).waitFor();
+    assert.deepEqual(await page.evaluate(() => [window.claimCalls, window.stagedBytes, window.importCount]), [1, 22, 2]);
     await page.goto(`${origin}/test/gift-recipient-transport.html?unsupported`);
     await page.getByRole("button", { name: "Skip animation" }).click();
     await page.getByRole("button", { name: "Accept book" }).click();
