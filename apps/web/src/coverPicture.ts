@@ -52,6 +52,13 @@ async function coverImage(source: string, signal: AbortSignal): Promise<HTMLImag
   }
 }
 
+/** The book's cover, ready to draw into a picture; null when it has none that can be read. */
+export async function loadCoverImage(book: Book, signal: AbortSignal): Promise<HTMLImageElement | null> {
+  if (!bookHasCover(book)) return null;
+  const made = await makeCoverPicture(book, signal);
+  return made && loadImage(made.picture.image);
+}
+
 function drawSquare(image: HTMLImageElement, size: number): CanvasRenderingContext2D | null {
   const canvas = document.createElement("canvas");
   canvas.width = size;

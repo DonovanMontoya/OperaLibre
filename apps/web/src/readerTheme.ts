@@ -111,6 +111,18 @@ export function sentenceHighlightStyle(theme: ReaderTheme, mode: ColorVision, st
   };
 }
 
+/** A passage the reader marked: a different colour from the narrated sentence, which is outlined as well when colours are hard to tell apart. */
+export function savedHighlightStyle(theme: ReaderTheme, mode: ColorVision): Record<string, string> {
+  const night = theme === "night";
+  const fill = {
+    default: night ? "#4fa3a0" : "#5fb3a8",
+    "red-green": night ? "#e0a030" : "#e3a83a",
+    "blue-yellow": night ? "#4fa3a0" : "#5fb3a8",
+    monochrome: night ? "#8c8c8c" : "#9a9a9a"
+  }[mode];
+  return { fill, "fill-opacity": night ? "0.42" : "0.38", "mix-blend-mode": night ? "screen" : "multiply" };
+}
+
 /**
  * Colours the chapter for `theme` through the custom properties the shared
  * page stylesheet reads. epub.js keeps every stylesheet it has injected, so

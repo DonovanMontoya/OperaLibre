@@ -1,4 +1,5 @@
 import { createServer } from 'vite';
+import { refuseUnmockedApi } from '../unmockedApi';
 
 const ENV_KEY = 'OPERALIBRE_LIFECYCLE_VITE_URL';
 
@@ -12,7 +13,7 @@ export default async function globalSetup() {
   });
   if (projects.length > 0 && !projects.includes('browser')) return;
 
-  const server = await createServer({ server: { host: '127.0.0.1', port: 0, watch: null } });
+  const server = await createServer({ plugins: [refuseUnmockedApi()], server: { host: '127.0.0.1', port: 0, watch: null } });
   await server.listen();
   process.env[ENV_KEY] = server.resolvedUrls!.local[0];
   return async () => {

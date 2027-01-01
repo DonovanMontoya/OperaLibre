@@ -2127,7 +2127,7 @@ export function MainApp({
     readerPreferences,
     readerSyncActions,
     readerSyncMessages,
-    // A tap on a sentence in the read-along text is its own kind of jump.
+    // A double tap on a sentence in the read-along text is its own kind of jump.
     seekBookPositionInBook: (book: Book, value: number, autoPlay?: boolean) => {
       listeningEvents.skipTo(book.id, value, "readAlong");
       seekBookPositionInBook(book, value, autoPlay);
@@ -2137,6 +2137,7 @@ export function MainApp({
     selectedChapterSegments,
     sleepTimer,
     speed,
+    syncHighlights: capabilities.highlights,
     togglePlayback
   });
   // The native ebook reader is a full-screen layer of its own; everything

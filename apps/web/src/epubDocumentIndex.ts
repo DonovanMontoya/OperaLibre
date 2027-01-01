@@ -19,6 +19,34 @@ export function flattenToc(items: NavItem[], book: EpubBook, depth = 0): Flatten
   });
 }
 
+/** The chapter a passage is in: the last one in the contents that starts before it. */
+export function chapterOf(toc: FlattenedTocItem[], book: EpubBook, section: number, range: Range): string | null {
+  const doc = range.startContainer.ownerDocument;
+  let label: string | null = null;
+  for (const item of toc) {
+    const index = book.spine.get(item.href)?.index;
+    if (index === undefined || index > section) continue;
+    if (index === section) {
+      const id = anchorId(item.href);
+      const start = id ? doc?.getElementById(id) : null;
+      if (start && range.comparePoint(start, 0) > -1) continue;
+    }
+    label = item.label.trim() || label;
+  }
+  return label;
+}
+
+/** The id of the element a contents link points at inside its file. */
+export function anchorId(href: string): string | null {
+  const id = href.split("#")[1];
+  if (!id) return null;
+  try {
+    return decodeURIComponent(id);
+  } catch {
+    return id;
+  }
+}
+
 export type DocumentSearchIndex = {
   doc: Document;
   text: string;
