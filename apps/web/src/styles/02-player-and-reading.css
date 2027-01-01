@@ -1,7 +1,8 @@
 /* --------- Player / Reading page --------- */
 .player-pane {
   position: relative;
-  padding: clamp(28px, 5vw, 80px) clamp(28px, 6vw, 96px) 156px;
+  --player-page-inset: clamp(28px, 6vw, 96px);
+  padding: clamp(28px, 5vw, 80px) var(--player-page-inset) 156px;
   overflow-y: auto;
   overflow-x: hidden;
   display: grid;
