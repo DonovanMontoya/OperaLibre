@@ -1422,6 +1422,10 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"]) .na
 }
 
 @media (min-width: 621px) {
+  html:not(.native-app) .web-shell.player-view-details {
+    --player-nav-inset: clamp(14px, 2vw, 28px);
+  }
+
   /* Keep the navigation and folio together so the book starts near the top. */
   html:not(.native-app) .web-shell.player-view-details > .player-pane {
     padding-top: clamp(22px, 2.5vw, 36px);
@@ -1471,7 +1475,30 @@ html.native-app[data-fold-axis="vertical"]:not([data-fold-posture="closed"]) .na
     inset: auto;
     grid-column: -2 / -1;
     grid-row: 2;
-    margin: 16px clamp(14px, 2vw, 28px) clamp(12px, 2vw, 24px);
+    margin: 16px var(--player-nav-inset) clamp(12px, 2vw, 24px);
+  }
+}
+
+/* Let the arrow sit outside the cover edge, clear of display cutouts. */
+html.native-app .native-player-view-details > .native-player-return,
+html:not(.native-app) .web-shell.player-view-details .book-page-masthead .native-player-return {
+  margin-inline-start: clamp(-10px, env(safe-area-inset-left) - 16px, 0px);
+}
+
+@media (orientation: landscape) and (max-height: 499px) {
+  html.native-app .native-player-view-details > .native-player-return {
+    margin-inline-start: clamp(-6px, env(safe-area-inset-left) - 12px, 0px);
+  }
+}
+
+/* On desktop, align the back button and rule with the mini-player. */
+@media (min-width: 961px) {
+  html:not(.native-app) .web-shell.player-view-details .book-page-masthead .native-player-return {
+    margin-inline-start: 0;
+  }
+
+  html:not(.native-app) .web-shell.player-view-details .book-page-masthead:has(.native-player-return) {
+    margin-inline-start: calc(var(--player-nav-inset) - var(--player-page-inset));
   }
 }
 
