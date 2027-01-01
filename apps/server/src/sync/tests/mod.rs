@@ -42,6 +42,33 @@ async fn invalid_sync_targets_never_enter_the_queue_or_name_a_map() {
     assert!(!config.data_dir.join("sync-jobs.json").exists());
 }
 
+#[tokio::test]
+async fn a_pause_before_publication_keeps_the_previous_map() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("book.sync.json");
+    std::fs::write(&path, "previous").unwrap();
+    let paused = write_bytes_atomic_checked(&path, b"replacement", async {
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
+        Err(anyhow::Error::new(SyncPaused))
+    })
+    .await
+    .unwrap_err();
+    assert!(paused.is::<SyncPaused>());
+    let (checking, reached) = tokio::sync::oneshot::channel();
+    {
+        let pending = write_bytes_atomic_checked(&path, b"cancelled", async {
+            checking.send(()).unwrap();
+            std::future::pending::<anyhow::Result<()>>().await
+        });
+        tokio::select! {
+            _ = reached => {}
+            _ = pending => panic!("published without completing the check"),
+        }
+    }
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "previous");
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn generated_maps_require_the_private_sync_directory() {
@@ -59,10 +86,10 @@ async fn generated_maps_require_the_private_sync_directory() {
         recovery_gaps: vec![],
     };
     std::os::unix::fs::symlink(other.path(), &dir).unwrap();
-    assert!(write_sync_map(&path, &map).await.is_err());
+    assert!(write_sync_map(&path, &map, async { Ok(()) }).await.is_err());
     assert_eq!(std::fs::read_dir(other.path()).unwrap().count(), 0);
     std::fs::remove_file(dir).unwrap();
-    write_sync_map(&path, &map).await.unwrap();
+    write_sync_map(&path, &map, async { Ok(()) }).await.unwrap();
     assert_eq!(
         std::fs::read(path).unwrap(),
         serde_json::to_vec(&map).unwrap()
@@ -166,7 +193,8 @@ async fn checkpoint_detects_replaced_audio_with_unchanged_metadata() {
     let epub = root.path().join("book.epub");
     let audio = root.path().join("track.pcm");
     let cli = root.path().join("cli");
-    for path in [&epub, &cli, &audio] {
+    std::fs::write(&epub, alignment::build_test_epub()).unwrap();
+    for path in [&cli, &audio] {
         std::fs::write(path, b"aaa").unwrap();
     }
     let runtime = SyncAddonRuntime {
@@ -190,10 +218,17 @@ async fn checkpoint_detects_replaced_audio_with_unchanged_metadata() {
         time_offset_seconds: 0.0,
         label: "chapter".into(),
     }];
-    let before = checkpoint_fingerprint(&epub, &tracks, &scopes, &runtime, &recognition)
+    let inputs = inputs::prepare(root.path(), root.path(), 0, &epub, &tracks)
         .await
         .unwrap();
+    let before = checkpoint_fingerprint(&inputs.fingerprint, &scopes, &runtime, &recognition)
+        .await
+        .unwrap();
+    inputs.verify(root.path()).await.unwrap();
+    inputs.check_revisions(root.path()).await.unwrap();
     let stamp = std::fs::metadata(&audio).unwrap().modified().unwrap();
+    #[cfg(windows)]
+    tokio::time::sleep(Duration::from_millis(40)).await;
     std::fs::write(&audio, b"bbb").unwrap();
     std::fs::File::options()
         .write(true)
@@ -201,20 +236,49 @@ async fn checkpoint_detects_replaced_audio_with_unchanged_metadata() {
         .unwrap()
         .set_modified(stamp)
         .unwrap();
-    let after = checkpoint_fingerprint(&epub, &tracks, &scopes, &runtime, &recognition)
+    #[cfg(windows)]
+    assert!(inputs.check_revisions(root.path()).await.is_err());
+    assert!(inputs.verify(root.path()).await.is_err());
+    assert_eq!(std::fs::read(&inputs.tracks[0].path).unwrap(), b"aaa");
+    let inputs = inputs::prepare(root.path(), root.path(), 0, &epub, &tracks)
+        .await
+        .unwrap();
+    let after = checkpoint_fingerprint(&inputs.fingerprint, &scopes, &runtime, &recognition)
         .await
         .unwrap();
     assert_ne!(before, after);
 }
 
 #[tokio::test]
+async fn restart_only_removes_abandoned_sync_jobs() {
+    let root = tempfile::tempdir().unwrap();
+    let scratch = root.path().join("scratch");
+    let epub = root.path().join("book.epub");
+    std::fs::write(&epub, alignment::build_test_epub()).unwrap();
+    let left_over = {
+        let inputs = inputs::prepare(root.path(), &scratch, 0, &epub, &[])
+            .await
+            .unwrap();
+        let path = inputs.directory.keep();
+        std::fs::write(path.join("1.wav"), b"audio").unwrap();
+        sweep_input_copies(&scratch).unwrap();
+        assert!(path.is_dir(), "removed a running job");
+        path
+    };
+    let unrelated = scratch.join("operalibre-sync-abcdefghijklmnop");
+    std::fs::create_dir(&unrelated).unwrap();
+    sweep_input_copies(&scratch).unwrap();
+    assert!(!left_over.exists());
+    assert!(unrelated.is_dir());
+}
+
+#[tokio::test]
 async fn checkpoint_rejects_changed_runtime_components_at_the_same_paths() {
     let root = tempfile::tempdir().unwrap();
-    let epub = root.path().join("book.epub");
     let cli = root.path().join("python");
     let script = root.path().join("align.py");
     let ffmpeg = root.path().join("ffmpeg");
-    for path in [&epub, &cli, &script, &ffmpeg] {
+    for path in [&cli, &script, &ffmpeg] {
         fs::write(path, b"original").await.unwrap();
     }
     let runtime = SyncAddonRuntime {
@@ -225,11 +289,11 @@ async fn checkpoint_rejects_changed_runtime_components_at_the_same_paths() {
         quick_alignment: false,
     };
     let recognition = RecognitionSettings::for_language(Some("en"));
-    let original = checkpoint_fingerprint(&epub, &[], &[], &runtime, &recognition)
+    let original = checkpoint_fingerprint("unchanged inputs", &[], &runtime, &recognition)
         .await
         .unwrap();
     assert_eq!(
-        checkpoint_fingerprint(&epub, &[], &[], &runtime, &recognition)
+        checkpoint_fingerprint("unchanged inputs", &[], &runtime, &recognition)
             .await
             .unwrap(),
         original
@@ -237,7 +301,7 @@ async fn checkpoint_rejects_changed_runtime_components_at_the_same_paths() {
     fs::write(&script, b"updated alignment script")
         .await
         .unwrap();
-    let changed_script = checkpoint_fingerprint(&epub, &[], &[], &runtime, &recognition)
+    let changed_script = checkpoint_fingerprint("unchanged inputs", &[], &runtime, &recognition)
         .await
         .unwrap();
     assert_ne!(changed_script, original);
@@ -245,7 +309,7 @@ async fn checkpoint_rejects_changed_runtime_components_at_the_same_paths() {
         .await
         .unwrap();
     assert_ne!(
-        checkpoint_fingerprint(&epub, &[], &[], &runtime, &recognition)
+        checkpoint_fingerprint("unchanged inputs", &[], &runtime, &recognition)
             .await
             .unwrap(),
         changed_script
@@ -358,15 +422,13 @@ async fn a_books_language_override_replaces_the_epub_label_for_recognition() {
 #[cfg(unix)]
 #[tokio::test]
 async fn manual_pause_interrupts_checkpoint_fingerprinting() {
-    use std::os::unix::fs::OpenOptionsExt;
-
     let root = tempfile::tempdir().unwrap();
     let (state, _) = crate::unit_tests::fake_libation_state(root.path());
-    let epub = root.path().join("book.epub");
+    let epub = state.library_root.join("book.epub");
     fs::write(&epub, alignment::build_test_epub())
         .await
         .unwrap();
-    let audio = root.path().join("slow.wav");
+    let audio = state.library_root.join("slow.wav");
     assert!(
         std::process::Command::new("mkfifo")
             .arg(&audio)
@@ -389,21 +451,51 @@ async fn manual_pause_interrupts_checkpoint_fingerprinting() {
     };
     let (id, _) = create_queued_job(&state, SYNC_GENERATE_JOB_KIND, Some("fixture".into())).await;
     update_job_running(&state, &id).await;
+    let fifo = inputs::prepare(
+        &state.library_root,
+        &state.download_temp_dir,
+        0,
+        &epub,
+        &tracks,
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(3), fifo)
+            .await
+            .unwrap()
+            .is_err()
+    );
+    std::fs::remove_file(&audio).unwrap();
+    let file = std::fs::File::create(&audio).unwrap();
+    file.set_len(inputs::MAX_INPUT_BYTES).unwrap();
+    assert!(
+        inputs::prepare(
+            &state.library_root,
+            &state.download_temp_dir,
+            0,
+            &epub,
+            &tracks
+        )
+        .await
+        .is_err()
+    );
+    let length = 64 * 1024 * 1024;
+    file.set_len(length).unwrap();
     let request_pause = async {
-        // The writer opens only once fingerprinting has started reading the track.
-        let writer = loop {
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(&audio)
+        // Wait until the worker has actually written a partial track.
+        loop {
+            if let Ok(entries) = std::fs::read_dir(&state.download_temp_dir)
+                && entries.flatten().any(|entry| {
+                    entry
+                        .path()
+                        .join("1.wav")
+                        .metadata()
+                        .is_ok_and(|m| m.len() > 0 && m.len() < length)
+                })
             {
-                Ok(writer) => break writer,
-                Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
-                    tokio::task::yield_now().await
-                }
-                Err(error) => panic!("{error}"),
+                break;
             }
-        };
+            tokio::task::yield_now().await;
+        }
         state
             .jobs
             .write()
@@ -412,17 +504,27 @@ async fn manual_pause_interrupts_checkpoint_fingerprinting() {
             .unwrap()
             .pause_requested = true;
         state.update_manager.sync_queue_changed.notify_waiters();
-        writer
     };
     let generation = run_sync_generation(&state, &id, "fixture", &runtime, &epub, &tracks, None);
-    let (result, _writer) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(generation, request_pause)
+    let (result, _) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(biased; generation, request_pause)
     })
     .await
-    .expect("pause must complete while the audio reader is waiting for bytes");
+    .expect("pause must interrupt input preparation");
     let error = result.unwrap_err();
     assert!(error.is::<SyncPaused>(), "{error:#}");
     assert_eq!(state.jobs.read().await[&id].status, "paused");
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while std::fs::read_dir(&state.download_temp_dir)
+            .unwrap()
+            .next()
+            .is_some()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("paused worker kept its snapshot");
 }
 
 #[cfg(unix)]
@@ -430,7 +532,7 @@ async fn manual_pause_interrupts_checkpoint_fingerprinting() {
 async fn paused_generation_restores_completed_tracks_after_restart() {
     let root = tempfile::tempdir().unwrap();
     let (mut state, _) = crate::unit_tests::fake_libation_state(root.path());
-    let epub = root.path().join("book.epub");
+    let epub = state.library_root.join("book.epub");
     fs::write(&epub, alignment::build_test_epub())
         .await
         .unwrap();
@@ -440,7 +542,7 @@ async fn paused_generation_restores_completed_tracks_after_restart() {
         r#"#!/bin/sh
 [ "$1" = "align" ] || exit 2
 case "$2" in
-  *second.wav)
+  *2.wav)
 if [ ! -f "$0.release" ]; then
   printf '%s' "$$" > "$0.started.tmp"
   mv "$0.started.tmp" "$0.started"
@@ -449,7 +551,7 @@ fi;;
 esac
 printf '%s\n' "$2" >> "$0.calls"
 case "$2" in
-  *second.wav) text='The river ran fast & cold.';;
+  *2.wav) text='The river ran fast & cold.';;
   *) text='The meadow was quiet.';;
 esac
 printf '[{"type":"sentence","text":"%s","startTime":1,"endTime":3}]' "$text" > "$4"
@@ -464,13 +566,13 @@ printf '[{"type":"sentence","text":"%s","startTime":1,"endTime":3}]' "$text" > "
     };
     let tracks = vec![
         SyncTrackInput {
-            path: root.path().join("first.wav"),
+            path: state.library_root.join("first.wav"),
             title: "Chapter 1: The Meadow".into(),
             duration_seconds: Some(3600.0),
             chapters: Vec::new(),
         },
         SyncTrackInput {
-            path: root.path().join("second.wav"),
+            path: state.library_root.join("second.wav"),
             title: "Chapter 2: The River".into(),
             duration_seconds: Some(3600.0),
             chapters: Vec::new(),
@@ -645,7 +747,7 @@ printf '[{"type":"sentence","text":"%s","startTime":1,"endTime":3}]' "$text" > "
 async fn failed_or_interrupted_generation_preserves_the_map_and_can_retry() {
     let root = tempfile::tempdir().unwrap();
     let (state, _) = crate::unit_tests::fake_libation_state(root.path());
-    let epub = root.path().join("book.epub");
+    let epub = state.library_root.join("book.epub");
     std::fs::write(&epub, alignment::build_test_epub()).unwrap();
     let cli = root.path().join("aligner");
     let runtime = SyncAddonRuntime {
@@ -656,7 +758,7 @@ async fn failed_or_interrupted_generation_preserves_the_map_and_can_retry() {
         quick_alignment: false,
     };
     let tracks = vec![SyncTrackInput {
-        path: root.path().join("audio.wav"),
+        path: state.library_root.join("audio.wav"),
         title: "Book".into(),
         duration_seconds: None,
         chapters: Vec::new(),
