@@ -346,6 +346,9 @@ async fn run_server() -> anyhow::Result<()> {
 /// archives in the download directory and staging folders in the library —
 /// since the guards that would have deleted them died with it.
 fn sweep_leftover_transfers(config: &ServerConfig) {
+    if let Err(error) = sync::sweep_input_copies(&config.download_temp_dir) {
+        tracing::warn!("could not remove leftover sync inputs: {error}");
+    }
     match sweep_download_temp_dir(&config.download_temp_dir) {
         Ok(0) => {}
         Ok(removed) => tracing::info!(

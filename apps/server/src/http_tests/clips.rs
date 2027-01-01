@@ -931,7 +931,7 @@ async fn chapter_reruns_need_a_current_generated_map_and_survive_restarts() {
     let owner = server.setup_owner().await;
     let reader = server.add_reader(&owner, "reader").await;
     let (book_id, _) = server.first_book_and_track(&owner).await;
-    let epub = server._root.path().join("book.epub");
+    let epub = server.state.library_root.join("book.epub");
     std::fs::write(&epub, alignment::build_test_epub()).unwrap();
     let map_path = server
         .state
@@ -1019,6 +1019,26 @@ async fn chapter_reruns_need_a_current_generated_map_and_survive_restarts() {
         rerun(serde_json::json!([])).await.status,
         StatusCode::BAD_REQUEST
     );
+
+    // An update that begins after admission but before rerun planning
+    // must not have to wait for a full EPUB copy or enqueue a new job.
+    let library = server.state.library.write().await;
+    let manager = &server.state.update_manager;
+    let interrupt = async {
+        while manager.sync_lifecycle.try_write().is_ok() {
+            tokio::task::yield_now().await;
+        }
+        manager.sync_update_pause.send_replace(1);
+        drop(library);
+    };
+    let (interrupted, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(rerun(serde_json::json!([1])), interrupt)
+    })
+    .await
+    .unwrap();
+    assert_eq!(interrupted.status, StatusCode::CONFLICT);
+    assert!(interrupted.text().contains("server update"));
+    manager.sync_update_pause.send_replace(0);
 
     let created = rerun(serde_json::json!([1, 1])).await;
     assert_eq!(created.status, StatusCode::OK, "{}", created.text());
