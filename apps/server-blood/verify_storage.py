@@ -283,6 +283,62 @@ if part("libro-recovery"):
     check("disconnecting stays effective after restart", disconnected[0] == 204 and not current.exists() and not staged.exists(), disconnected[0])
     s.stop()
 
+    # A directory that cannot be inspected is different from a missing one.
+    if not WINDOWS and os.name == "posix" and os.geteuid() != 0:
+        current.write_text(connected("new")); staged.write_text(connected("old"))
+        current.parent.chmod(0o300)
+        try:
+            opened = s.start(10)
+            s.stop()
+        finally:
+            current.parent.chmod(0o700)
+        check("unreadable Libro.fm staging blocks startup without changing either file",
+              not opened and "Libro.fm" in s.said() and current.read_text() == connected("new") and staged.read_text() == connected("old"))
+
+if part("libro-cleanup") and not WINDOWS and os.name == "posix" and os.geteuid() != 0:
+    s = Server("blood", "libro-cleanup").setup()
+    target = s.ask("POST", "/api/users", {"username": "reader", "password": PW})[1]["id"]
+    backup = s.ask("GET", "/api/admin/backup")[1]
+    current = s.data / "libro-accounts" / (hashlib.sha256(target.encode()).hexdigest() + ".json")
+    current.parent.mkdir(exist_ok=True); current.write_text('[{"token":"obsolete"}]')
+    # Let the rename finish, then keep SQLite's commit but fail the final unlink.
+    db = sqlite3.connect(s.db); db.execute("BEGIN IMMEDIATE")
+    replies = []
+    request = threading.Thread(target=lambda: replies.append(s.ask("DELETE", f"/api/users/{target}")[0]))
+    request.start()
+    try:
+        held = until(lambda: next(current.parent.glob("*.removing-*"), None), 5)
+        current.parent.chmod(0o500)
+        db.commit(); request.join(15)
+    finally:
+        current.parent.chmod(0o700); db.close(); request.join(20)
+    check("user deletion commits even when the staged file cannot be removed",
+          replies == [200] and held and held.is_file() and not current.exists() and not s.sql("SELECT id FROM users WHERE id=?", target), replies)
+    after = s.ask("GET", "/api/admin/backup")[1]
+    check("a pending cleanup stays local to this installation", held and
+          s.sql("SELECT name FROM documents WHERE name LIKE 'libro-removal:%'") == [("libro-removal:" + held.name,)]
+          and held.name not in json.dumps(after))
+    restored = s.ask("POST", "/api/admin/backup", backup)[0]
+    s.stop(); ready = s.start(); s.stop()
+    check("restoring the user before cleanup never restores a deleted Libro.fm sign-in",
+          restored == 200 and ready and s.sql("SELECT id FROM users WHERE id=?", target) == [(target,)]
+          and not current.exists() and held and not held.exists(), restored)
+    check("startup retires completed cleanup records", not s.sql("SELECT name FROM documents WHERE name LIKE 'libro-removal:%'"))
+
+if part("newer-schema"):
+    s = Server("blood", "newer-schema").setup(); s.stop()
+    s.sql("UPDATE schema_version SET version = 6")
+    download = s.home / "downloads"; download.mkdir()
+    with s.conf.open("a") as cfg: cfg.write(f"download_temp_dir = {download}\n")
+    gone = subprocess.Popen([sys.executable, "-c", ""]); gone.wait()
+    markers = [s.lib / (".operalibre-upload-" + "a" * 43) / ".body", download / "operalibre-temp.zip",
+               s.data / f".server-id.blood-tmp-{gone.pid}-7"]
+    for p in markers:
+        p.parent.mkdir(exist_ok=True); p.write_bytes(b"keep")
+    started = s.start(10); s.stop()
+    check("a newer database prevents startup cleanup", not started and "newer OperaLibre" in s.said()
+          and all(p.exists() and p.read_bytes() == b"keep" for p in markers), [p.name for p in markers if not p.exists()])
+
 if part("accounts") and not WINDOWS:
     s = Server("blood", "accounts").setup(); I = [x["id"] for x in s.books[:2]]; half = []; made = 0
     for i in range(40):

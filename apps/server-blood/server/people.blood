@@ -143,11 +143,17 @@ priv fn delete_account(actor: str, id: str) needs { Libation, Store, std.sys.Fs,
     let file = libro_file(libro_folder(), id)
     let held = set_aside_libro(file)?
     errdefer { if held is .Some(path) { let _ = try std.sys.Fs.rename(path, file) } }
+    if held is .Some(path) {
+        steps.push(put("INSERT INTO documents (name, payload) SELECT ?2, 'true' WHERE $gone", [text(id), text(removal_key(path))]))
+    }
     if Store.write_held(steps)? == 0 {
         if !me.is_owner && is_admin(user_by_id(id)?) { fail stop_with(403, "Only an owner can delete an administrator or owner.") }
         fail stop_with(409, "The final owner cannot be deleted.")
     }
-    if held is .Some(path) { drop_file(path) }
+    // Deletion is committed. If either cleanup step fails, startup finishes it.
+    if held is .Some(path) && (try std.sys.Fs.remove(path)).is_ok() {
+        let _ = try Store.write_held([put("DELETE FROM documents WHERE name = ?1", [text(removal_key(path))])])
+    }
 }
 
 priv fn needs_owner(u: User) -> bool { is_admin(u) || u.libation_access == "direct" }

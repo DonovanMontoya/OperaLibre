@@ -214,7 +214,6 @@ priv fn handler(c: Config, address: str, again: bool, scans: bool, faults: Fault
     }
     let limits = FileLimits { upload: c.max_upload, download: c.max_download, folder: c.download_dir.clone(), reserve: c.download_reserve }
     shut_folder(c.download_dir)?
-    sweep_unfinished(c.library, c.download_dir, c.data, again)
     let tools = find_tools(c.ffmpeg, c.ffprobe)
     let cli = if c.libation is .Some(p) { if is_program(p) { Option<str>.Some(p.clone()) } else { any_on_path(["libationcli", "LibationCli"]) } } else { any_on_path(["libationcli", "LibationCli"]) }
     let audible = LibSettings { cli, files: c.libation_files.clone(), root: c.library.clone(), hours: if c.libation_hours > 0 { .Some(c.libation_hours) } else { .None }, per_hour: c.libation_per_hour, accounts: "${c.data}/libation-accounts", limit: c.max_upload, reserve: c.download_reserve, env: own_environment() }
@@ -244,6 +243,8 @@ priv fn handler(c: Config, address: str, again: bool, scans: bool, faults: Fault
     // Also after a crash: it may have ended an import, and what was not brought in is still only in the old files.
     take_over(c, path)?
     let db = open_ready(path, .None)?
+    // A newer server may still need its unfinished files. Check the schema first.
+    sweep_unfinished(c.library, c.download_dir, c.data, again)
     let d = desk(path, move db)
     provide { Store.Live(move d) } {
     recover_libro_deletions(c.data)?

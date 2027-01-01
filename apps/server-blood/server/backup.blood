@@ -169,7 +169,7 @@ priv fn read_data() -> BackupData needs { Store, History } fails { StoreError } 
         "SELECT id, book_id, start_seconds, end_seconds, title, note, created_at, updated_at, user_id FROM clips ORDER BY user_id, book_id, start_seconds, id",
         "SELECT user_id, book_id, work_id, rating, rated_at FROM book_ratings ORDER BY user_id, book_id",
         "SELECT user_id, id, book_id, at_ms, tz_offset_minutes, detail FROM listening_events ORDER BY user_id, at_ms, id",
-        "SELECT user_id, day, seconds FROM activity", "SELECT name, payload FROM documents ORDER BY name",
+        "SELECT user_id, day, seconds FROM activity", "SELECT name, payload FROM documents WHERE name NOT LIKE '${LIBRO_REMOVAL}%' ORDER BY name",
     ])?
     let documents: Map<str, Raw> = Map.new()
     for i in 0..t[10].len() { documents.insert(cell_text(t[10], i, 0), Raw { json: cell_text(t[10], i, 1) }) }
@@ -257,7 +257,8 @@ priv fn broken(why: str) -> Refused { stop_with(400, "The backup could not be re
 /// deliberate restore signs everyone else out, forgets assistants' tokens and lets devices start
 /// their position records afresh; undoing one keeps them all.
 priv fn replace_all(d: BackupData, sessions: Map<str, BackupSession>, undo: bool) -> Vec<Statement> fails { Refused } {
-    let out: Vec<Statement> = [put("DELETE FROM $t", []) for t in ["book_access", "sessions", "progress", "progress_backups", "book_settings", "clips", "book_ratings", "listening_events", "activity", "users", "documents"]]
+    let out: Vec<Statement> = [put("DELETE FROM $t", []) for t in ["book_access", "sessions", "progress", "progress_backups", "book_settings", "clips", "book_ratings", "listening_events", "activity", "users"]]
+    out.push(put("DELETE FROM documents WHERE name NOT LIKE '${LIBRO_REMOVAL}%'", []))
     let avatars: Map<str, str> = Map.new()
     for u in d.users.users {
         if u.avatar is .Some(a) { avatars.insert(u.id.clone(), a.clone()) }
@@ -306,6 +307,7 @@ priv fn replace_all(d: BackupData, sessions: Map<str, BackupSession>, undo: bool
     if documents.get_view("users-permissions-version") is .None { documents.insert("users-permissions-version", Raw { json: "${d.users.permissions_version}" }) }
     if documents.get_view("users-avatars") is .None { documents.insert("users-avatars", Raw { json: std.json.encode(avatars) }) }
     for name in documents.keys() {
+        if std.text.ascii_lower_str(name).starts_with(LIBRO_REMOVAL) { continue }
         let .Some(doc) = documents.get_cloned(name) else { continue }
         let json = doc.json
         if name == "agent-tokens" && !undo { json = "{\"enabled\":${assistants_on(json)},\"tokens\":[]}" }

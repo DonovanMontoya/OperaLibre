@@ -68,12 +68,34 @@ priv fn set_aside_libro(file: str) -> Option<str> needs { std.sys.Fs, std.sys.Ra
     .Some(held)
 }
 
-/// A handler can stop between the rename and the database commit. Once SQLite
-/// has recovered, only an account still in the database can reclaim a sign-in.
+/// Each committed deletion names the staged file to discard. These records are
+/// local to the data folder and must survive restoring an older user backup.
+priv const LIBRO_REMOVAL: str = "libro-removal:"
+
+priv fn removal_key(path: str) -> str { "$LIBRO_REMOVAL${library.file_name(path)}" }
+
+/// A handler can stop between the rename and the database commit. Resolve
+/// committed deletions before deciding which listeners may reclaim a sign-in.
 priv fn recover_libro_deletions(data: str) needs { Store, std.sys.Fs } fails { StoreError } {
     let dir = "$data/libro-accounts"
-    let entries = std.sys.Fs.list(dir) ?? []
-    let held = ["$dir/${e.name}" for e in entries if e.kind == std.sys.FileKind.File && e.name.contains(".json.removing-")]
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { kind, .. } => {
+        if kind is .NotFound { return }
+        fail StoreError { message: "Listing Libro.fm accounts: ${kind.message()}" }
+    } }
+    let pending = Store.rows("SELECT name FROM documents WHERE name LIKE '${LIBRO_REMOVAL}%'", [])?
+    let committed: Set<str> = Set.new()
+    for i in 0..pending.len() { committed.insert(cell_text(pending, i, 0)) }
+    let held: Vec<str> = []
+    for e in entries {
+        if !e.name.contains(".json.removing-") { continue }
+        let path = "$dir/${e.name}"
+        if committed.contains(removal_key(path)) {
+            if e.kind != std.sys.FileKind.File { fail StoreError { message: "Staged Libro.fm accounts are not a regular file." } }
+            if (try std.sys.Fs.remove(path)) is .Err(e) { fail StoreError { message: "Removing deleted Libro.fm accounts: ${e.kind.message()}" } }
+        } else if e.kind == std.sys.FileKind.File { held.push(path) }
+    }
+    // No requests can stage another deletion until startup finishes.
+    if !pending.is_empty() { let _ = Store.write([put("DELETE FROM documents WHERE name LIKE '${LIBRO_REMOVAL}%'", [])])? }
     if held.len() == 0 { return }
     let rows = Store.rows("SELECT id FROM users", [])?
     for i in 0..rows.len() {
