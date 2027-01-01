@@ -39,12 +39,14 @@ export function buildGiftLandingLinks(pageUrl: string): GiftLandingLinks | null 
 function giftLandingClient(buildLinks: typeof buildGiftLandingLinks) {
   const status = document.getElementById("gift-status");
   const original = document.getElementById("original-gift");
+  const open = document.getElementById("open-app");
   const copy = document.getElementById("copy-gift");
   let links: GiftLandingLinks | null = null;
   const refresh = () => {
     links = buildLinks(window.location.href);
     original?.removeAttribute("href");
     original?.setAttribute("hidden", "");
+    open?.setAttribute("hidden", "");
     copy?.setAttribute("hidden", "");
     if (!links) {
       if (status) status.textContent = "This gift link is incomplete or invalid. Ask the sender for the original private link.";
@@ -55,7 +57,9 @@ function giftLandingClient(buildLinks: typeof buildGiftLandingLinks) {
       original.setAttribute("href", links.originalUrl);
       original.removeAttribute("hidden");
     }
+    open?.removeAttribute("hidden");
     if (typeof navigator.clipboard?.writeText === "function") copy?.removeAttribute("hidden");
+    else if (status) status.textContent = "Press and hold Original gift link and choose Copy Link.";
   };
   refresh();
   window.addEventListener("hashchange", refresh);
@@ -65,9 +69,9 @@ function giftLandingClient(buildLinks: typeof buildGiftLandingLinks) {
       const current = buildLinks(window.location.href);
       if (!current || typeof navigator.clipboard?.writeText !== "function") { refresh(); return; }
       void navigator.clipboard.writeText(current.originalUrl).then(() => {
-        if (status && current.originalUrl === links?.originalUrl) status.textContent = "Gift link copied. Paste it in OperaLibre under Open a gift.";
+        if (status && current.originalUrl === links?.originalUrl) status.textContent = "Gift link copied. Open OperaLibre and paste it to preview your book.";
       }).catch(() => {
-        if (status) status.textContent = "Could not copy. Keep this tab open, or return to the original message after installing OperaLibre.";
+        if (status && current.originalUrl === links?.originalUrl) status.textContent = "Could not copy. Press and hold Original gift link and choose Copy Link.";
       });
     });
   }
@@ -75,7 +79,7 @@ function giftLandingClient(buildLinks: typeof buildGiftLandingLinks) {
 
 // Pass the helper explicitly: module bundlers may rename exported bindings.
 const SCRIPT = `"use strict";\n(${giftLandingClient.toString()})(${buildGiftLandingLinks.toString()});`;
-const STYLE = `:root{color-scheme:light dark;--paper:#f1e7d0;--ink:#1a1410;--faded:#6b5a4c;--accent:#8b2e1f;--on-accent:#f1e7d0;--line:rgba(26,20,16,.16)}@media (prefers-color-scheme:dark){:root{--paper:#17120f;--ink:#efe4cf;--faded:#b3a48f;--accent:#c9684f;--on-accent:#17120f;--line:rgba(239,228,207,.2)}}body{margin:0;padding:3rem 1.25rem;background:var(--paper);color:var(--ink);font-family:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;line-height:1.55}main{max-width:30rem;margin:auto}h1{margin:1.5rem 0 .5rem;font-size:2rem;line-height:1.15}h2{margin:2.5rem 0 .5rem;font-size:1.1rem}p{margin:.75rem 0}a{color:inherit;text-underline-offset:.2em}a,button{touch-action:manipulation}ul{padding-left:1.2rem}li{margin:.6rem 0}.parcel{width:4.5rem;height:6.75rem;border-radius:3px 5px 5px 3px;background:linear-gradient(transparent 58%,#a97b2f 58%,#d9b574 60%,#d9b574 67%,#a97b2f 69%,transparent 69%),linear-gradient(90deg,transparent 44%,#a97b2f 44%,#d9b574 47%,#d9b574 53%,#a97b2f 56%,transparent 56%),#6e2418;box-shadow:0 1rem 2rem -.75rem rgba(40,14,8,.5)}#copy-gift{display:block;box-sizing:border-box;width:100%;cursor:pointer;margin:1.5rem 0 .5rem;padding:.95rem 1.25rem;border-radius:14px;background:var(--accent);color:var(--on-accent);font-weight:600;font-size:1.05rem;text-align:center;text-decoration:none}button{font:inherit;padding:.7rem 1rem;border:1px solid var(--line);border-radius:12px;background:transparent;color:inherit}.quiet{color:var(--faded);font-size:.9rem}.note{margin-top:2.5rem;padding-top:1rem;border-top:1px solid var(--line)}a:focus-visible,button:focus-visible{outline:3px solid var(--accent);outline-offset:4px}[hidden]{display:none!important}`;
+const STYLE = `:root{color-scheme:light dark;--paper:#f1e7d0;--ink:#1a1410;--faded:#6b5a4c;--accent:#8b2e1f;--on-accent:#f1e7d0;--line:rgba(26,20,16,.16)}@media (prefers-color-scheme:dark){:root{--paper:#17120f;--ink:#efe4cf;--faded:#b3a48f;--accent:#c9684f;--on-accent:#17120f;--line:rgba(239,228,207,.2)}}body{margin:0;padding:3rem 1.25rem;background:var(--paper);color:var(--ink);font-family:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;line-height:1.55}main{max-width:30rem;margin:auto}h1{margin:1.5rem 0 .5rem;font-size:2rem;line-height:1.15}h2{margin:2.5rem 0 .5rem;font-size:1.1rem}p{margin:.75rem 0}a{color:inherit;text-underline-offset:.2em}a,button{touch-action:manipulation}ul{padding-left:1.2rem}li{margin:.6rem 0}.parcel{width:4.5rem;height:6.75rem;border-radius:3px 5px 5px 3px;background:linear-gradient(transparent 58%,#a97b2f 58%,#d9b574 60%,#d9b574 67%,#a97b2f 69%,transparent 69%),linear-gradient(90deg,transparent 44%,#a97b2f 44%,#d9b574 47%,#d9b574 53%,#a97b2f 56%,transparent 56%),#6e2418;box-shadow:0 1rem 2rem -.75rem rgba(40,14,8,.5)}#copy-gift,#open-app{display:block;box-sizing:border-box;width:100%;cursor:pointer;margin:1.5rem 0 .5rem;padding:.95rem 1.25rem;border-radius:14px;background:var(--accent);color:var(--on-accent);font-weight:600;font-size:1.05rem;text-align:center;text-decoration:none}#open-app{margin-top:.5rem;background:transparent;color:var(--ink);border:1px solid var(--line)}button{font:inherit;padding:.7rem 1rem;border:1px solid var(--line);border-radius:12px;background:transparent;color:inherit}.quiet{color:var(--faded);font-size:.9rem}.note{margin-top:2.5rem;padding-top:1rem;border-top:1px solid var(--line)}a:focus-visible,button:focus-visible{outline:3px solid var(--accent);outline-offset:4px}[hidden]{display:none!important}`;
 
 const HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -84,11 +88,12 @@ const HTML = `<!doctype html>
 <meta property="og:type" content="website"><meta property="og:title" content="A book gift · OperaLibre"><meta property="og:description" content="Open a private book gift in OperaLibre.">
 <style>${STYLE}</style></head><body><main>
 <div class="parcel" aria-hidden="true"></div><h1>Someone sent you a book</h1>
-<p>Copy the private link, then open OperaLibre. In <strong>Settings → Behavior</strong>, choose <strong>Open a gift</strong> and paste the link.</p>
-<p>You can also open a gift from the sign-in screen. You don’t need an account.</p>
+<p>Copy the link, then open OperaLibre and paste it. Choose <strong>Preview gift</strong> to see the book before you accept it. No account needed.</p>
 <button id="copy-gift" type="button" hidden>Copy private gift link</button>
+<a id="open-app" href="operalibre://open-gift" hidden>Open OperaLibre</a>
 <p id="gift-status" class="quiet" role="status" aria-live="polite">Keep the original message until you open your gift.</p>
 <p><a id="original-gift" hidden rel="noreferrer" referrerpolicy="no-referrer">Original gift link</a></p>
+<p>If the form doesn’t open, choose <strong>Open a gift</strong> on the sign-in screen or in <strong>Settings → Behavior</strong>.</p>
 <h2>Need the app?</h2><ul>
 <li><a href="${GIFT_INSTALL_DESTINATIONS.iphone}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">iPhone and iPad: OperaLibre on the App Store</a></li>
 <li><a href="${GIFT_INSTALL_DESTINATIONS.beta}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Newer iPhone builds in TestFlight</a></li>

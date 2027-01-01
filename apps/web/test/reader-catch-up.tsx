@@ -2,6 +2,7 @@
 // Uses the production reader and a generated EPUB; no server or personal library.
 import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
+import { useNativeTabs } from "../src/useNativeTabs";
 import JSZip from "jszip";
 import { EpubReadalong } from "../src/EpubReadalong";
 import "../src/styles.css";
@@ -80,15 +81,18 @@ const fragments = [
 ];
 
 function Fixture() {
-  const [open, setOpen] = useState(true);
+  const tabs = params.has("tabs");
+  // null keeps the reader unmounted while the initial tab bar is settling.
+  const [open, setOpen] = useState<boolean | null>(tabs ? null : true);
+  const bar = useNativeTabs({ tabs: [], selected: "reading", visible: !open, appearance: "system" }, () => {});
   const [chapter, setChapter] = useState(listening);
   const [position, setPosition] = useState(0);
-  const [playing, setPlaying] = useState(false);
+  const [playing, setPlaying] = useState(tabs);
   return <>
     <button onClick={() => setOpen(!open)}>{open ? "Close ebook" : "Open ebook"}</button>
     <button onClick={() => setChapter(chapter === 2 ? 3 : 2)}>Advance audio ({chapter})</button>
     {narration && <label>Narration position<input type="number" value={position} onChange={event => setPosition(Number(event.target.value))} /></label>}
-    {open && <EpubReadalong bookId="fixture" storageScope="catch-up-fixture" title="Catch-up fixture"
+    {(tabs ? open !== null && bar.ready && !bar.shown : open) && <EpubReadalong bookId="fixture" storageScope="catch-up-fixture" title="Catch-up fixture"
       author="A. Fixture" syncHighlights={params.has("sync-highlights")}
       loadChapterNotes={params.has("chapter-notes") ? async () => chapterNotes : undefined} heardSeconds={position}
       immersive={immersive} onClose={() => setOpen(false)} positionLabel={`${position}s`}

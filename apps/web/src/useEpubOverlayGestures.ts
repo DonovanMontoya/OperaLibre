@@ -57,6 +57,12 @@ export function useEpubOverlayGestures({
     }, HOLD_MS);
   }, [beginSelection, endHold]);
 
+  // A finger that has moved off is not resting, however long it takes to lift.
+  const endHoldOnTravel = useCallback((clientX: number, clientY: number) => {
+    const start = overlaySwipeRef.current;
+    if (start && !selectingRef.current && Math.hypot(clientX - start.x, clientY - start.y) > 12) endHold();
+  }, [endHold]);
+
   // Once the finger is plainly travelling sideways the page lifts and follows
   // it, rather than waiting for the finger to leave before it moves.
   const moveOverlayGesture = useCallback((clientX: number, clientY: number) => {
@@ -76,7 +82,7 @@ export function useEpubOverlayGestures({
       else overlaySwipeRef.current = null;
       return;
     }
-    if (Math.hypot(deltaX, clientY - start.y) > 12) endHold();
+    endHoldOnTravel(clientX, clientY);
     let dragging = overlayDragRef.current;
     if (!dragging) {
       if (Math.abs(deltaX) <= 12 || Math.abs(deltaX) < Math.abs(clientY - start.y) * 1.15) return;
@@ -86,7 +92,7 @@ export function useEpubOverlayGestures({
       dragging = overlayDragRef.current = { direction, drag };
     }
     dragging.drag.move((dragging.direction === "next" ? -deltaX : deltaX) / width);
-  }, [beginPageDrag, beginSelection, endHold, extendSelection, viewerRef]);
+  }, [beginPageDrag, beginSelection, endHold, endHoldOnTravel, extendSelection, viewerRef]);
 
   const endOverlayGesture = useCallback(
     (clientX: number, clientY: number) => {
@@ -207,7 +213,11 @@ export function useEpubOverlayGestures({
       beginOverlayGesture(event.clientX, event.clientY);
     };
     const handlePointerMove = (event: PointerEvent) => {
-      if (!tracking && strayed(event)) moveOverlayGesture(event.clientX, event.clientY);
+      if (!strayed(event)) return;
+      // A swipe made over a running turn is resolved where it lifts, so it
+      // only has to stop counting as a finger at rest.
+      if (tracking) endHoldOnTravel(event.clientX, event.clientY);
+      else moveOverlayGesture(event.clientX, event.clientY);
     };
     const handlePointerUp = (event: PointerEvent) => {
       if (!tracking && !strayed(event)) return;
@@ -232,7 +242,7 @@ export function useEpubOverlayGestures({
       document.removeEventListener("pointercancel", handlePointerCancel, true);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [beginOverlayGesture, endOverlayGesture, letGoOfPage, moveOverlayGesture]);
+  }, [beginOverlayGesture, endHoldOnTravel, endOverlayGesture, letGoOfPage, moveOverlayGesture]);
   useEffect(() => () => { endHold(); }, [endHold]);
 
   return {

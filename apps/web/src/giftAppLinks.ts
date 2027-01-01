@@ -1,9 +1,11 @@
+export const GIFT_APP_ORIGIN = "https://gift.operalibre.com";
+
 export type GiftLink = { broker: string; token: string; previewKey?: string; signingKey?: string; giftId?: string };
 export type NativeGiftLaunch = { originalUrl: string; link: GiftLink };
 
 /** Build-time domain declarations must also exist in the native entitlement /
  * manifest and on that exact domain. This parser cannot verify that ownership.
- * Stock builds default to no HTTPS domains, never a wildcard owner domain. */
+ * These optional owner domains supplement the stock gift host. */
 export function parseGiftAssociatedOrigins(raw: unknown): readonly string[] {
   if (raw === undefined || raw === "") return [];
   try {
@@ -72,8 +74,16 @@ export function parsePastedGiftUrl(value: string): NativeGiftLaunch | null {
   } catch { return null; }
 }
 
+/** Keep the owner's link available. Only change the host of a complete
+ * broker link, without rebuilding the private fragment or making a request. */
+export function directGiftUrl(original: string): string {
+  const launch = parsePastedGiftUrl(original);
+  if (!launch || new URL(original).origin !== launch.link.broker) return original;
+  return GIFT_APP_ORIGIN + original.slice(launch.link.broker.length);
+}
+
 /** Automatic routing requires the exact owner domain declared by the build.
- * Stock apps have no such domain. Custom schemes never carry book gifts. */
+ * Custom schemes never carry book gifts. */
 export function parseNativeGiftUrl(value: string, associatedOrigins: readonly string[] = []): NativeGiftLaunch | null {
   const launch = parsePastedGiftUrl(value);
   return launch && associatedOrigins.includes(new URL(launch.originalUrl).origin) ? launch : null;
@@ -86,12 +96,18 @@ export type NativeGiftApp = {
 
 /** Subscribe before reading cold launch so a newer warm event wins. Cleanup is
  * safe even while the native listener promise is pending (React StrictMode). */
-export function watchNativeGiftLinks(app: NativeGiftApp, onGift: (launch: NativeGiftLaunch) => void, onReady: () => void, associatedOrigins: readonly string[] = []): () => void {
+export function watchNativeGiftLinks(app: NativeGiftApp, onGift: (launch: NativeGiftLaunch) => void, onReady: () => void, associatedOrigins: readonly string[] = [], onOpenForm?: () => void): () => void {
   let active = true;
   let receivedEvent = false;
   let handle: { remove(): Promise<void> } | undefined;
   const receive = (value: string, event: boolean) => {
     if (!active) return;
+    // Any site can request the empty form. Never accept data on this scheme.
+    if (value === "operalibre://open-gift" && onOpenForm) {
+      if (event) receivedEvent = true;
+      onOpenForm();
+      return;
+    }
     const launch = parseNativeGiftUrl(value, associatedOrigins);
     if (!launch) return;
     if (event) receivedEvent = true;

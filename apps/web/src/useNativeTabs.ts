@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { computedHexColor, opaqueRgbHex, type NativeTab, type NativeTabsState } from "./nativeTabs";
 
 interface NativeTabsPlugin {
-  configure(state: NativeTabsState): Promise<void>;
+  configure(state: NativeTabsState): Promise<{ viewportChanged: boolean } | undefined>;
   ground(options: { chrome: string }): Promise<void>;
   launchCoverShown(options: { ground?: string; ink?: string; rule?: string }): Promise<void>;
   hide(): Promise<void>;
@@ -16,22 +16,7 @@ let updates: Promise<unknown> = Promise.resolve();
 
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
-// The page arriving under the native cover can keep it up a little longer
-// while it draws, so it comes up once, finished: the ebook's first page
-// rather than its loading line. Never longer than this.
-const REVEAL_HOLD_MS = 500;
 const BAR_HIDE_SETTLE_MS = 50;
-let revealHold: Promise<unknown> | null = null;
-
-export function holdNativeReveal(ready: Promise<unknown>): void {
-  revealHold = Promise.race([ready, new Promise((resolve) => window.setTimeout(resolve, REVEAL_HOLD_MS))]);
-}
-
-function heldReveal(): Promise<void> {
-  const hold = revealHold;
-  revealHold = null;
-  return hold ? hold.then(nextFrame).then(nextFrame) : Promise.resolve();
-}
 
 // UIKit resizes the web view after it lays out the bar. Wait for that resize
 // (or a short fallback), then a frame for the viewport height to sync.
@@ -167,7 +152,7 @@ export function useNativeTabs(
           await nextFrame();
         }
         if (disposed) return;
-        await NativeTabs.configure(next);
+        const layout = await NativeTabs.configure(next);
         const toggled = next.visible !== shownRef.current;
         shownRef.current = next.visible;
         if (!disposed) {
@@ -178,18 +163,16 @@ export function useNativeTabs(
         if (toggled) {
           // Native covers the page while the bar comes or goes. Lift the
           // cover only after the resized page has rendered and painted.
-          // The iPad's floating bar never resizes the web view, so there is
-          // no resize to wait for: its clearance arrived before configure
-          // answered. Waiting out the fallback under the launch cover (the
-          // bar laid out but not drawn) only held the cover up longer.
-          const launchFloating = next.visible && !!next.blocked
+          // Safe-area changes alone emit no resize. Older shells don't
+          // report the layout, so retain their floating-bar fast paths.
+          const floatingLaunch = next.visible && next.blocked
             && document.documentElement.classList.contains("floating-tabs");
-          void ((floatingHide && next.uncovered) || launchFloating ? nextFrame() : afterViewportSettles())
+          const stable = layout ? !layout.viewportChanged : (floatingHide && next.uncovered) || floatingLaunch;
+          void (stable ? nextFrame() : afterViewportSettles())
             .then(() => {
               if (!disposed) setShown(next.visible);
               return nextFrame().then(nextFrame);
             })
-            .then(heldReveal)
             .then(() => NativeTabs.reveal())
             .catch(() => {});
         } else if (!disposed) {

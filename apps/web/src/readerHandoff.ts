@@ -5,11 +5,12 @@ import { useEffect, useState } from "react";
  * player stays on screen, with the tab bar, while the reader lays out unseen
  * over it; once the book's first page is drawn the reader rises over the
  * whole screen as the bar fades, and the bar is taken away once it has risen.
- * A book that takes longer than this is shown anyway, opening on its own page.
+ * Give a cached page a few frames to appear. Slower loads continue under
+ * the reader's own controls so the listener can close it straight away.
  */
-export const READER_HANDOFF_CAP_MS = 1500;
+export const READER_HANDOFF_CAP_MS = 80;
 /** How long the reader takes to rise (`reader-arrive` in styles.css). */
-export const READER_RISE_MS = 300;
+export const READER_RISE_MS = 200;
 
 export type ReaderHandoff = {
   /** The tab bar stays up. */

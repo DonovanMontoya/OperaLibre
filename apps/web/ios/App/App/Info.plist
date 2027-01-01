@@ -18,7 +18,7 @@
 	<string>$(PRODUCT_NAME)</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
-	<!-- The widget uses this scheme to resume a book. Gift links use HTTPS. -->
+	<!-- Resume a widget book or show the empty gift form. Private links use HTTPS. -->
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

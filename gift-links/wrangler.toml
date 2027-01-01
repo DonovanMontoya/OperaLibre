@@ -1,0 +1,13 @@
+name = "operalibre-gift-links"
+compatibility_date = "2026-01-01"
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "gift.operalibre.com", zone_name = "operalibre.com", custom_domain = true }]
+
+[assets]
+directory = "./public"
+html_handling = "auto-trailing-slash"
+not_found_handling = "none"
+
+[observability]
+enabled = false

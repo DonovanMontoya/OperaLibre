@@ -1,12 +1,28 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { createExperimentalGiftLink, parseGiftAssociatedOrigins, parseNativeGiftUrl, parsePastedGiftUrl, parseExperimentalGiftFragment, watchNativeGiftLinks, type NativeGiftApp } from "../src/giftAppLinks.ts";
+import { directGiftUrl, GIFT_APP_ORIGIN, createExperimentalGiftLink, parseGiftAssociatedOrigins, parseNativeGiftUrl, parsePastedGiftUrl, parseExperimentalGiftFragment, watchNativeGiftLinks, type NativeGiftApp } from "../src/giftAppLinks.ts";
 
 const fragment = `gift=${"a".repeat(64)}&broker=${encodeURIComponent("https://owner.example")}&key=${"b".repeat(43)}&signing=${"c".repeat(43)}`;
 const domains = ["https://owner.example"];
 const uri = `https://owner.example/gift#${fragment}`;
 const custom = `operalibre://gift#${fragment}`;
+
+test("the gift host preserves the exact private fragment and matches the iOS association", async () => {
+  const original = uri.replace("gift=", "g%69ft=") + "&id=gift____________";
+  const direct = directGiftUrl(original);
+  assert.equal(direct, original.replace("owner.example/", "gift.operalibre.com/"));
+  assert.deepEqual(parseNativeGiftUrl(direct, [GIFT_APP_ORIGIN])?.link, parsePastedGiftUrl(original)?.link);
+  for (const other of [custom, uri + "&unknown=value", uri.replace("owner.example/", "custom.example/"), uri.replace("#", "?x=1#")]) {
+    assert.equal(directGiftUrl(other), other);
+  }
+  const entitlement = await readFile(new URL("../ios/App/App/App.entitlements", import.meta.url), "utf8");
+  assert.ok(entitlement.includes(`<string>applinks:${new URL(direct).host}</string>`));
+  const association = JSON.parse(await readFile(new URL("../../../gift-links/public/.well-known/apple-app-site-association", import.meta.url), "utf8"));
+  assert.deepEqual(association.applinks.details, [{
+    appIDs: ["WS7DWR8G56.com.donovanmontoya.operalibre"], components: [{ "/": "/gift" }],
+  }]);
+});
 
 test("HTTPS native routing requires an explicit exact build domain without changing gift authority", () => {
   const domains = parseGiftAssociatedOrigins('["https://gifts.owner.example"]');
@@ -143,8 +159,9 @@ test("unsupported native lookup fails to normal app without logging private URL"
   assert.equal(ready, 1);
 });
 
-test("stock builds have no gift scheme or wildcard association and keep the iOS widget link", async () => {
+test("stock builds register the form shortcut without wildcard HTTPS associations", async () => {
   const manifest = await readFile(new URL("../android/app/src/main/AndroidManifest.xml", import.meta.url), "utf8");
+  assert.match(manifest, /android:scheme="operalibre" android:host="open-gift"/);
   assert.doesNotMatch(manifest, /android:host="gift"/);
   assert.doesNotMatch(manifest, /android:autoVerify|android:scheme="https"/);
   const plist = await readFile(new URL("../ios/App/App/Info.plist", import.meta.url), "utf8");

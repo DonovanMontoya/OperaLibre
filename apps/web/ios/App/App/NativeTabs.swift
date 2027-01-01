@@ -204,10 +204,14 @@ final class NativeTabsController: UIViewController, UITabBarControllerDelegate {
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { content.supportedInterfaceOrientations }
     override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation { content.preferredInterfaceOrientationForPresentation }
 
+    @discardableResult
     func configure(items: [JSObject], selected: String, visible: Bool, blocked: Bool, dim: JSObject? = nil,
                    appearance: String, chrome: String?, bar: String?, accent: String? = nil,
-                   uncovered: Bool = false, statusBarHidden: Bool = false) {
+                   uncovered: Bool = false, statusBarHidden: Bool = false) -> Bool {
         loadViewIfNeeded()
+        // Bottom and floating bars only change safe areas. A sidebar can
+        // move the web view's edges and requires a viewport resize.
+        let previousEdges = contentConstraints.map(\.constant)
         sentTopClearance = -1
         sentFloatingTopBar = nil
         sentHomeInset = -1
@@ -327,6 +331,7 @@ final class NativeTabsController: UIViewController, UITabBarControllerDelegate {
             view.setNeedsLayout()
             DispatchQueue.main.async { [weak self] in self?.updateContentInsets() }
         }
+        return previousEdges != contentConstraints.map(\.constant)
     }
 
     private struct MenuDim {
@@ -958,7 +963,7 @@ public final class NativeTabsPlugin: CAPPlugin, CAPBridgedPlugin {
                 return
             }
             controller.onSelect = { [weak self] id in self?.notifyListeners("select", data: ["id": id]) }
-            controller.configure(items: items, selected: selected,
+            let viewportChanged = controller.configure(items: items, selected: selected,
                                  visible: call.getBool("visible") ?? false,
                                  blocked: call.getBool("blocked") ?? false,
                                  dim: call.getObject("dim"),
@@ -967,7 +972,7 @@ public final class NativeTabsPlugin: CAPPlugin, CAPBridgedPlugin {
                                  accent: call.getString("accent"),
                                  uncovered: call.getBool("uncovered") ?? false,
                                  statusBarHidden: call.getBool("statusBarHidden") ?? false)
-            call.resolve()
+            call.resolve(["viewportChanged": viewportChanged])
         }
     }
 

@@ -4,8 +4,8 @@ import { sentenceHighlightStyle } from "./readerTheme";
 import { isBookPosture, isFlatSidePosture, useDeviceFold } from "./deviceFold";
 import { prepareEpubRead } from "./streamingEpub";
 import { restrictEpubContent } from "./readerContentPolicy";
+import { haptic } from "./native";
 import { Capacitor } from "@capacitor/core";
-import { holdNativeReveal } from "./useNativeTabs";
 import { readerPageDrawn, readerPageReset } from "./readerHandoff";
 import { narrationTextOffset } from "./readerPagination";
 import { chaptersNeedingWords, loadChapterWords, sentenceWithWords, type LoadChapterWords } from "./syncWords";
@@ -232,18 +232,9 @@ export function EpubReadalong({
   // The book is still downloading or unpacking after a while: worth a word
   // to the listener, never a reason to give up on a slow connection.
   const [slowToOpen, setSlowToOpen] = useState(false);
-  // The full-screen reader opens under the native cover. Keep the cover up
-  // until the first page has drawn, so the reader arrives once.
-  const firstPageDrawnRef = useRef(() => {});
   useLayoutEffect(() => {
-    if (!immersive) return;
-    readerPageReset();
-    holdNativeReveal(new Promise<void>((resolve) => { firstPageDrawnRef.current = resolve; }));
+    if (immersive) readerPageReset();
   }, [immersive]);
-  useEffect(() => {
-    if (!isReady && !error) return;
-    firstPageDrawnRef.current();
-  }, [error, isReady]);
   // The iPad shows the reader once its page has a place in the book, so its
   // footer opens on that place rather than on the interim "Ready".
   const placed = !!location;
@@ -1587,11 +1578,42 @@ export function EpubReadalong({
         : recoveringSync ? "Waiting for a reliable match" : "Waiting for narration"
     : "Reading freely";
 
+  // A held touch can also deliver a browser click before or after release.
+  // Only the release activates the button. A fresh press starts immediately,
+  // and keyboard and accessibility clicks (detail zero) still work.
+  const pressedButton = useRef<HTMLButtonElement | null>(null);
+  const releasedButton = useRef<HTMLButtonElement | null>(null);
   const reader = (
     <div
       className={`epub-reader theme-${readerTheme} ${fullscreen ? "fullscreen" : "room"} ${!fullscreen && roomAside ? "has-aside" : ""} ${immersive ? "immersive" : ""} ${fullscreen && chromeHidden ? "chrome-hidden" : ""} ${bookSpread ? "book-spread" : ""}`}
       tabIndex={0}
       onKeyDown={handleReaderKeyDown}
+      onPointerDownCapture={iosReader ? () => { releasedButton.current = null; } : undefined}
+      onClickCapture={iosReader ? event => {
+        if (event.detail === 0 || !(event.target instanceof Node)) return;
+        if (pressedButton.current?.contains(event.target) || releasedButton.current?.contains(event.target)) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      } : undefined}
+      onTouchStart={iosReader ? event => {
+        releasedButton.current = null;
+        pressedButton.current = event.touches.length === 1 && event.target instanceof Element
+          ? event.target.closest<HTMLButtonElement>(".epub-topbar button, .epub-audiobar button")
+          : null;
+      } : undefined}
+      onTouchCancel={() => { pressedButton.current = null; }}
+      onTouchEnd={iosReader ? event => {
+        const button = pressedButton.current;
+        pressedButton.current = null;
+        if (!button || event.defaultPrevented || event.touches.length) return;
+        releasedButton.current = button;
+        if (event.cancelable) event.preventDefault();
+        const finger = event.changedTouches[0];
+        if (finger && !button.closest("[inert]") && button.contains(document.elementFromPoint(finger.clientX, finger.clientY))) {
+          button.click();
+        }
+      } : undefined}
     >
       <EpubReaderHeader
         iosReader={iosReader}
@@ -1611,7 +1633,10 @@ export function EpubReadalong({
           setSheet(null);
           setFocusMode(true);
         }}
-        onCloseFullscreen={closeFullscreen}
+        onCloseFullscreen={() => {
+          if (iosReader) haptic("light");
+          closeFullscreen();
+        }}
         onClose={onClose}
       />
       <div className="epub-stage-wrap">
