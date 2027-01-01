@@ -6,8 +6,7 @@ import { thumbCoverPath } from "./bookCover";
 import { errorMessage } from "./formatting";
 import { Achievements } from "./Achievements";
 import { AvatarFace } from "./Avatar";
-import { syncReadingStreakLedger } from "./carPlay";
-import { isDemoMode } from "./demo";
+import type { WidgetLedger } from "./useCarPlay";
 import { readingStatus } from "./bookProgress";
 import { getOfflineCoverUrl, releaseOfflineMediaUrl } from "./offline";
 import {
@@ -36,6 +35,7 @@ type ProfilePageProps = {
   sharingAvailable: boolean;
   /** A device-only library has no profile endpoint, so its ledger uses local progress. */
   deviceOnly?: boolean;
+  widgetLedger?: WidgetLedger | null;
 };
 
 function relativeTime(value: string | null) {
@@ -98,11 +98,13 @@ export function ProfilePage({
   onUserChanged,
   onSharingChanged,
   sharingAvailable,
-  deviceOnly = false
+  deviceOnly = false,
+  widgetLedger
 }: ProfilePageProps) {
   const serverScope = getServerStorageKey();
+  const widget = widgetLedger?.scope === `${serverScope}:${user.id}` ? widgetLedger : null;
   const [initialSnapshot] = useState(() =>
-    readCachedProfileStats(window.localStorage, serverScope, user.id)
+    deviceOnly ? null : readCachedProfileStats(window.localStorage, serverScope, user.id, widget?.snapshot)
   );
   const [stats, setStats] = useState<ProfileStats | null>(initialSnapshot?.stats ?? null);
   const [cachedAt, setCachedAt] = useState<string | null>(initialSnapshot?.cachedAt ?? null);
@@ -111,7 +113,7 @@ export function ProfilePage({
   );
   const [refreshRequest, setRefreshRequest] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(!initialSnapshot);
+  const [loading, setLoading] = useState(!deviceOnly && !initialSnapshot);
   const [selectedDay, setSelectedDay] = useState<StreakDay | null>(null);
   const [wrappedOpen, setWrappedOpen] = useState(false);
   // Wrapped is offered only during its season, and gone once it ends.
@@ -139,13 +141,12 @@ export function ProfilePage({
         cancelled = true;
       };
     }
-    const cached = readCachedProfileStats(window.localStorage, serverScope, user.id);
+    const cached = readCachedProfileStats(window.localStorage, serverScope, user.id, widget?.snapshot);
     setStats(cached?.stats ?? null);
     setCachedAt(cached?.cachedAt ?? null);
     setLoading(!cached);
     setError(null);
-    const requestedAt = Date.now();
-    getProfileStats()
+    (widget ? widget.load() : getProfileStats())
       .then((next) => {
         if (cancelled) return;
         const snapshot = writeCachedProfileStats(
@@ -154,9 +155,6 @@ export function ProfilePage({
           user.id,
           next
         );
-        if (!isDemoMode()) {
-          void syncReadingStreakLedger(`${serverScope}:${user.id}`, next, requestedAt).catch(console.error);
-        }
         setStats(next);
         setCachedAt(snapshot.cachedAt);
         setOfflineSource(null);
@@ -177,7 +175,7 @@ export function ProfilePage({
     return () => {
       cancelled = true;
     };
-  }, [deviceOnly, refreshRequest, serverScope, user.id]);
+  }, [deviceOnly, refreshRequest, serverScope, user.id, widget]);
 
   const deviceProfile = useMemo(() => {
     if (offlineSource !== "device") return null;
@@ -186,7 +184,7 @@ export function ProfilePage({
       inProgress: books.filter((book) => readingStatus(book) === "inProgress").length
     };
   }, [books, offlineSource]);
-  const displayedStats = deviceProfile?.stats ?? stats;
+  const displayedStats = loading || error ? null : deviceProfile?.stats ?? stats;
 
   const weeks = useMemo<StreakDay[][]>(() => {
     if (!displayedStats) return [];
@@ -215,19 +213,13 @@ export function ProfilePage({
         className={`profile-page ledger-dashboard${offlineSource === "device" ? " ledger-device-only" : ""}`}
         onClick={(event) => event.stopPropagation()}
       >
-      <button type="button" className="profile-back" onClick={onClose}>
-        <ArrowLeft size={14} />
-        <span>Library</span>
-      </button>
+        <button type="button" className="profile-back" onClick={onClose}>
+          <ArrowLeft size={14} />
+          <span>Library</span>
+        </button>
 
-      {loading ? (
-        <p className="profile-status">Loading…</p>
-      ) : error ? (
-        <p className="profile-status error">{error}</p>
-      ) : displayedStats ? (
-        <>
-          <div className="ledger-upper">
-          {offlineSource && !localLedger ? (
+        <div className="ledger-upper">
+          {displayedStats && offlineSource && !localLedger ? (
             <p className="profile-status profile-offline-status" role="status">
               {offlineSource === "cache"
                 ? `Offline · last synced ${relativeTime(cachedAt) ?? "previously"}`
@@ -251,7 +243,12 @@ export function ProfilePage({
             </div>
           </header>
 
-          <section className="profile-headline">
+          {loading ? (
+            <p className="profile-status" role="status">Loading…</p>
+          ) : error ? (
+            <p className="profile-status error">{error}</p>
+          ) : null}
+          {displayedStats && <section className="profile-headline">
             <div className="headline-primary">
               <span className="headline-value">
                 {hours.whole !== "0" || hours.minutes === 0 ? (
@@ -318,9 +315,9 @@ export function ProfilePage({
                 </>
               )}
             </dl>
-          </section>
+          </section>}
 
-          {offlineSource !== "device" ? <section className="profile-calendar">
+          {displayedStats && offlineSource !== "device" ? <section className="profile-calendar">
             <header>
               <h2>Listening habits</h2>
               <span>Last 8 weeks</span>
@@ -370,8 +367,8 @@ export function ProfilePage({
               </div>
             </div>
           </section> : null}
-
-          </div>
+        </div>
+        {displayedStats ? (
           <div className="ledger-lower">
           {wrappedYear !== null && !deviceOnly && offlineSource !== "device" ? (
             <WrappedEntry
@@ -435,8 +432,7 @@ export function ProfilePage({
             />
           ) : null}
           </div>
-        </>
-      ) : null}
+        ) : null}
       </article>
       {wrappedOpen
         ? createPortal(

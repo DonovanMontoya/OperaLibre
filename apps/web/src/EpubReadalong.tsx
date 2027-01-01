@@ -7,7 +7,7 @@ import { restrictEpubContent } from "./readerContentPolicy";
 import { Capacitor } from "@capacitor/core";
 import { holdNativeReveal } from "./useNativeTabs";
 import { readerPageDrawn, readerPageReset } from "./readerHandoff";
-import { classifyPageGesture, narrationTextOffset, pageTurnAtEdge } from "./readerPagination";
+import { narrationTextOffset } from "./readerPagination";
 import { chaptersNeedingWords, loadChapterWords, sentenceWithWords, type LoadChapterWords } from "./syncWords";
 import { beginPageTurnDrag, cancelPageTurn, pageTurnAnimates, runPageTurn, type PageTurnDirection, type PageTurnDrag } from "./readerPageTurn";
 import { LocateFixed } from "lucide-react";
@@ -52,18 +52,16 @@ import { useLandscapeOrientation, useReadingRoomWindow, useWideSpreadWindow } fr
 import { errorMessage } from "./formatting";
 import {
   buildDocumentSearchIndex,
-  caretAtPoint,
+  chapterOf,
   type DocumentSearchIndex,
   findRangeInSearchIndex,
   type FlattenedTocItem,
-  flattenToc,
-  fragmentAtIndexPosition,
-  type FragmentRange,
-  indexPositionForCaret,
-  locateFragments,
-  pointOnText
+  flattenToc
 } from "./epubDocumentIndex";
 import { useEpubOverlayGestures } from "./useEpubOverlayGestures";
+import { type ReaderBookDetails, useReaderPassages } from "./useReaderPassages";
+import { currentContents } from "./useReaderSelection";
+import { chapterHearsPointer, useReaderTaps, useSentenceLookup } from "./useReaderTaps";
 import {
   EpubCatchUpControls,
   type EpubPlaybackControls,
@@ -72,7 +70,9 @@ import {
   EpubReaderHeader,
   EpubReaderRail,
   EpubReaderSheet,
-  type EpubSheetKind
+  type EpubSheetKind,
+  playFromHint,
+  selectHint
 } from "./EpubReadalongChrome";
 
 const EMPTY_ILLUSTRATION_GAPS: IllustrationGap[] = [];
@@ -102,11 +102,15 @@ export function EpubReadalong({
   onListen,
   syncTools = null,
   companionSwitcher = null,
-  fileUrl
-}: {
-  bookId: string;
+  fileUrl,
+  author = null,
+  companionId = null,
+  syncHighlights = false,
+  loadCover,
+  loadChapterNotes,
+  heardSeconds = 0
+}: Pick<ReaderBookDetails, "bookId" | "title"> & Partial<ReaderBookDetails> & {
   storageScope: string;
-  title: string;
   url: string;
   /** Reads the ebook, from the device when a copy is already there. */
   loadSource?: (url: string, signal: AbortSignal) => Promise<ArrayBuffer | string>;
@@ -148,7 +152,6 @@ export function EpubReadalong({
   const epubCfiClassRef = useRef<typeof EpubCFI | null>(null);
   const searchIndexRef = useRef<DocumentSearchIndex | null>(null);
   const searchCursorRef = useRef(0);
-  const fragmentRangesRef = useRef<{ doc: Document; href: string; ranges: FragmentRange[] } | null>(null);
   const highlightCfiRef = useRef<string | null>(null);
   const narratedRangeRef = useRef<{ index: DocumentSearchIndex; start: number; length: number; contents: Contents } | null>(null);
   const highlightStyleRef = useRef("");
@@ -191,11 +194,8 @@ export function EpubReadalong({
   // may have moved to another page.
   const [relayoutTick, setRelayoutTick] = useState(0);
   const handledRelayoutRef = useRef(0);
-  const attachedDocsRef = useRef<WeakSet<Document>>(new WeakSet());
-  const touchStartRef = useRef<{ x: number; y: number; at: number } | null>(null);
-  // When a tap was handled on touchend, the click iOS may still send for it
-  // must not be handled again.
-  const lastTouchTapRef = useRef(0);
+  // Counts chapters put on the page; laying one out again makes a new document.
+  const [chapterRender, setChapterRender] = useState(0);
   const readerUrlRef = useRef(url);
   if (readerUrlRef.current !== url) {
     readerUrlRef.current = url;
@@ -451,10 +451,65 @@ export function EpubReadalong({
     lastKeepRef.current = null;
   }, []);
 
+  const ensureSearchIndex = useCallback((doc: Document) => {
+    if (!searchIndexRef.current || searchIndexRef.current.doc !== doc) {
+      searchIndexRef.current = buildDocumentSearchIndex(doc);
+      searchCursorRef.current = 0;
+    }
+    return searchIndexRef.current;
+  }, []);
+
+  const currentTocItem = useMemo(() => {
+    const href = location?.start?.href;
+    if (!href) {
+      return null;
+    }
+    let match: FlattenedTocItem | null = null;
+    for (const item of toc) {
+      if (hrefsMatch(href, item.href)) {
+        match = item;
+      }
+    }
+    return match;
+  }, [location, toc]);
+  // Of several chapters in one file, the first: taking the page for a later one
+  // would give that chapter away.
+  const pageHref = location?.start?.href;
+  const pageChapter = useMemo(
+    () => (pageHref ? toc.find((item) => hrefsMatch(pageHref, item.href))?.label ?? null : null),
+    [pageHref, toc]
+  );
+  const chapterLabel = chapterTitle ?? currentTocItem?.label?.trim() ?? null;
+  const { sentenceAtText, sentenceAtPoint } = useSentenceLookup({ renditionRef, locationRef, syncFragmentsRef, ensureSearchIndex });
+  const passages = useReaderPassages({
+    book: { bookId, title, author, companionId, syncHighlights, loadCover, loadChapterNotes, heardSeconds },
+    storageScope,
+    viewerRef,
+    epubRef: bookRef,
+    renditionRef,
+    location,
+    relayoutTick,
+    chapterRender,
+    chapterOfRange: (range) => {
+      const book = bookRef.current;
+      const section = location?.start.index;
+      return book && section !== undefined ? chapterOf(toc, book, section, range) : null;
+    },
+    pageChapter,
+    theme: readerTheme,
+    colorVision,
+    ensureSearchIndex,
+    sentenceAtText,
+    onPlaySentence: tapFragment,
+    onGoTo: (cfi) => void moveReaderTo(cfi, "highlight")
+  });
+  const { clear: clearSelection, highlightAt, holdsPage, openHighlight, selectionRef, watchDocument } = passages;
+
   // Turning a page by hand means the listener wants to read ahead (or
   // back); the narration marker must not drag the page away again until they
   // ask to return.
   const navigateByHand = useCallback((action: () => unknown) => {
+    clearSelection();
     readerNavigationVersionRef.current += 1;
     pendingFollowTargetRef.current = null;
     if ((syncFragmentsRef.current?.length ?? 0) > 0) {
@@ -464,7 +519,7 @@ export function EpubReadalong({
     handNavigatedRef.current = true;
     restoringUntilRef.current = 0;
     void action();
-  },[setFollow]);
+  }, [clearSelection, setFollow]);
 
   // epub.js runs its turns from animation frames, which the web view
   // withholds until a page-turn transition has been given its new page. An
@@ -521,79 +576,32 @@ export function EpubReadalong({
     return drag;
   }, [navigateByHand, pageTurns, setFollow, turnWithinTransition]);
 
-  const ensureSearchIndex = useCallback((doc: Document) => {
-    if (!searchIndexRef.current || searchIndexRef.current.doc !== doc) {
-      searchIndexRef.current = buildDocumentSearchIndex(doc);
-      searchCursorRef.current = 0;
-      fragmentRangesRef.current = null;
-    }
-    return searchIndexRef.current;
-  }, []);
-
   // WKWebView does not deliver taps made on the epub iframe's own document to
   // its listeners, so in the full-screen reader an app-layer overlay catches
-  // taps instead (the reader chrome, in this same layer, receives them
-  // reliably). The overlay reports a page-relative x and the tapped point in
-  // window coordinates; this resolves the point to a page turn, a sentence
-  // seek, or a bar toggle.
-  const handleOverlayTap = useCallback(
-    (x: number, clientX: number, clientY: number) => {
-      const rendition = renditionRef.current;
-      const stageWidth = viewerRef.current?.getBoundingClientRect().width ?? 0;
-      // The app-layer catcher can extend into the stage wrapper's safe-area
-      // padding. Clamp that space to the page edge: otherwise a tap just past
-      // the iframe is rejected as an edge turn, then translated into the
-      // EPUB's next hidden column and mistaken for a sentence seek.
-      const stageX = Math.max(0, Math.min(stageWidth, x));
-      const edge = pageTurnAtEdge(stageX, stageWidth);
-      if (edge === "prev") {
-        turnPage("prev");
-        return;
-      }
-      if (edge === "next") {
-        turnPage("next");
-        return;
-      }
-      // Middle: seek to the tapped sentence, if the tap landed on one.
-      const contentsList = ([] as Contents[]).concat(
-        rendition?.getContents() ?? []
-      );
-      const contents = contentsList.find((candidate) => candidate?.document?.body);
-      const doc = contents?.document;
-      const frame = doc?.defaultView?.frameElement as HTMLElement | undefined;
-      const fragments = syncFragmentsRef.current;
-      if (doc && frame && fragments && fragments.length > 0) {
-        const frameBox = frame.getBoundingClientRect();
-        const innerX = clientX - frameBox.left;
-        const innerY = clientY - frameBox.top;
-        const caret = caretAtPoint(doc, innerX, innerY);
-        if (caret && pointOnText(caret.node, innerX, innerY)) {
-          const index = ensureSearchIndex(doc);
-          const position = indexPositionForCaret(index, caret.node, caret.offset);
-          if (position >= 0) {
-            const href = locationRef.current?.start?.href ?? "";
-            if (
-              !fragmentRangesRef.current ||
-              fragmentRangesRef.current.doc !== doc ||
-              fragmentRangesRef.current.href !== href
-            ) {
-              fragmentRangesRef.current = { doc, href, ranges: locateFragments(index, fragments, href) };
-            }
-            const fragmentIndex = fragmentAtIndexPosition(fragmentRangesRef.current.ranges, position);
-            if (fragmentIndex >= 0) {
-              tapFragment(fragments[fragmentIndex]);
-              return;
-            }
-          }
-        }
-      }
-      setChromeHidden((hidden) => !hidden);
-    },
-    [ensureSearchIndex, tapFragment, turnPage]
-  );
-
+  // every touch instead (the reader chrome, in this same layer, receives them
+  // reliably). Elsewhere the chapter's document reports its own.
+  const followLink = useCallback((link: Element) => {
+    if (!renditionRef.current?.followLink(link)) return false;
+    navigateByHand(() => { anchorCfiRef.current = null; });
+    return true;
+  }, [navigateByHand]);
+  const { tapPage, doubleClickPage, attachToDocument } = useReaderTaps({
+    viewerRef,
+    renditionRef,
+    followLink,
+    fullscreenRef,
+    selectionRef,
+    clearSelection,
+    highlightAt,
+    openHighlight,
+    sentenceAtPoint,
+    playSentence: tapFragment,
+    toggleBars: useCallback(() => setChromeHidden((hidden) => !hidden), []),
+    turnPage
+  });
   const {
     tapzonesRef,
+    handleOverlayDoubleClick,
     handleOverlayPointerDown,
     handleOverlayPointerMove,
     handleOverlayPointerUp,
@@ -602,7 +610,12 @@ export function EpubReadalong({
     viewerRef,
     beginPageDrag,
     turnPage,
-    handleOverlayTap
+    tapPage,
+    doubleClickPage,
+    mouseSelects: !fullscreen,
+    beginSelection: passages.begin,
+    extendSelection: passages.extend,
+    finishSelection: passages.finish
   });
 
   useEffect(() => {
@@ -628,12 +641,10 @@ export function EpubReadalong({
     handNavigatedRef.current = false;
     searchIndexRef.current = null;
     searchCursorRef.current = 0;
-    fragmentRangesRef.current = null;
     highlightCfiRef.current = null;
     narratedRangeRef.current = null;
     highlightedFragmentRef.current = -1;
     autoNavHrefRef.current = null;
-    attachedDocsRef.current = new WeakSet();
 
     const abortController = new AbortController();
     let readyTimeout: number | null = null;
@@ -710,145 +721,10 @@ export function EpubReadalong({
       }
     };
 
-    // Tapping a sentence seeks the audio to it and resumes following. The
-    // narrated sentence's own marker has its own click handler (an SVG
-    // overlay), so clicks landing on that overlay are left to it.
-    // The narrated sentence under a tap, if the tap landed on one.
-    const fragmentUnderTap = (doc: Document, clientX: number, clientY: number): SyncFragment | null => {
-      const fragments = syncFragmentsRef.current;
-      if (!fragments || fragments.length === 0) {
-        return null;
-      }
-      const caret = caretAtPoint(doc, clientX, clientY);
-      // Caret lookup snaps to the nearest text; a tap in a margin must not
-      // read as a tap on the closest sentence.
-      if (!caret || !pointOnText(caret.node, clientX, clientY)) {
-        return null;
-      }
-      const index = ensureSearchIndex(doc);
-      const position = indexPositionForCaret(index, caret.node, caret.offset);
-      if (position < 0) {
-        return null;
-      }
-      const href = locationRef.current?.start?.href ?? "";
-      if (
-        !fragmentRangesRef.current ||
-        fragmentRangesRef.current.doc !== doc ||
-        fragmentRangesRef.current.href !== href
-      ) {
-        fragmentRangesRef.current = { doc, href, ranges: locateFragments(index, fragments, href) };
-      }
-      const fragmentIndex = fragmentAtIndexPosition(fragmentRangesRef.current.ranges, position);
-      return fragmentIndex < 0 ? null : fragments[fragmentIndex];
-    };
-    const handleTap = (doc: Document, target: Element | null, clientX: number, clientY: number) => {
-      if (target?.closest?.("a, button, input, textarea, select, svg")) {
-        return;
-      }
-      // Full screen reads like a paper book: narrow outer margins turn it,
-      // the text seeks to the tapped sentence, and a tap on nothing in
-      // particular shows or hides the bars.
-      if (fullscreenRef.current) {
-        // The chapter is one wide, scrolled document; the visible page is
-        // the stage's box in the app's own coordinates.
-        const frame = doc.defaultView?.frameElement;
-        const stage = viewerRef.current?.getBoundingClientRect();
-        if (frame && stage && stage.width > 0) {
-          const rawX = frame.getBoundingClientRect().left + clientX - stage.left;
-          const x = Math.max(0, Math.min(stage.width, rawX));
-          const edge = pageTurnAtEdge(x, stage.width);
-          if (edge === "prev") {
-            turnPage("prev");
-            return;
-          }
-          if (edge === "next") {
-            turnPage("next");
-            return;
-          }
-        }
-      }
-      const fragment = fragmentUnderTap(doc, clientX, clientY);
-      if (fragment) {
-        tapFragment(fragment);
-      } else if (fullscreenRef.current) {
-        setChromeHidden((hidden) => !hidden);
-      }
-    };
-    const handleContentClick = (event: MouseEvent) => {
-      // A tap already handled on touchend; iOS may still send its click.
-      if (performance.now() - lastTouchTapRef.current < 700) {
-        return;
-      }
-      const doc = (event.target as Node | null)?.ownerDocument;
-      if (doc) {
-        handleTap(doc, event.target as Element | null, event.clientX, event.clientY);
-      }
-    };
-    const handleTouchStart = (event: TouchEvent) => {
-      const touch = event.touches[0];
-      touchStartRef.current = touch ? { x: touch.clientX, y: touch.clientY, at: performance.now() } : null;
-    };
-    const handleTouchMove = (event: TouchEvent) => {
-      event.preventDefault();
-    };
-    const handleTouchEnd = (event: TouchEvent) => {
-      const start = touchStartRef.current;
-      const touch = event.changedTouches[0];
-      touchStartRef.current = null;
-      if (!start || !touch) {
-        return;
-      }
-      const deltaX = touch.clientX - start.x;
-      const deltaY = touch.clientY - start.y;
-      const duration = performance.now() - start.at;
-      const gesture = classifyPageGesture(deltaX, deltaY, duration);
-      // iOS withholds the click for a touch whose move was cancelled (the
-      // scroll lock above), and a finger rarely lands perfectly still, so a
-      // tap is recognised here rather than waited for as a click.
-      if (gesture === "tap") {
-        const target = event.target as Element | null;
-        if (target?.closest?.("a, button, input, textarea, select")) {
-          return;
-        }
-        lastTouchTapRef.current = performance.now();
-        const doc = (event.target as Node | null)?.ownerDocument;
-        if (doc) {
-          handleTap(doc, target, touch.clientX, touch.clientY);
-        }
-        return;
-      }
-      if (gesture === null) {
-        return;
-      }
-      turnPage(gesture);
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "ArrowRight" || event.key === "PageDown") {
-        event.preventDefault();
-        turnPage("next");
-      } else if (event.key === "ArrowLeft" || event.key === "PageUp") {
-        event.preventDefault();
-        turnPage("prev");
-      }
-    };
-    const attachToDocument = (doc: Document) => {
-      if (attachedDocsRef.current.has(doc)) {
-        return;
-      }
-      attachedDocsRef.current.add(doc);
-      doc.addEventListener("click", handleContentClick);
-      doc.addEventListener("touchstart", handleTouchStart, { passive: true });
-      // A paginated chapter is one wide, column-laid-out document. iOS lets a
-      // finger drag it sideways (and the page behind it) even with overflow
-      // hidden, which tears the page mid-column whenever the reader isn't
-      // actively snapping back to the narration. Pages turn by swipe or tap.
-      doc.addEventListener("touchmove", handleTouchMove, { passive: false });
-      doc.addEventListener("touchend", handleTouchEnd);
-      doc.addEventListener("keydown", handleKeyDown);
-    };
     const handleRendered = () => {
       debugLog("rendered");
       setIsReady(true);
+      setChapterRender((count) => count + 1);
       if (rendition) {
         // A fold/resize can replace the page view after the resize observer
         // has already requested a marker redraw. Once the new view actually
@@ -864,13 +740,10 @@ export function EpubReadalong({
           setRelayoutTick((tick) => tick + 1);
         }
       }
-      const contentsList = ([] as Contents[]).concat(
-        rendition?.getContents() ?? []
-      );
-      for (const contents of contentsList) {
-        if (contents?.document) {
-          attachToDocument(contents.document);
-        }
+      const contents = currentContents(rendition);
+      if (contents) {
+        attachToDocument(contents);
+        watchDocument(contents);
       }
     };
 
@@ -1212,7 +1085,7 @@ export function EpubReadalong({
       renditionRef.current = null;
       bookRef.current = null;
     };
-  }, [beginRestore, ensureSearchIndex, iosReader, locationStorageKey, returnLocationKey, tapFragment, turnPage, url]);
+  }, [attachToDocument, beginRestore, iosReader, locationStorageKey, returnLocationKey, url, watchDocument]);
 
   useEffect(() => {
     const book = bookRef.current;
@@ -1225,13 +1098,14 @@ export function EpubReadalong({
     return () => { cancelled = true; };
   }, [isReady, toc, listeningChapter]);
 
-  const moveReaderTo = async (target: string, returning: boolean) => {
+  const moveReaderTo = async (target: string, reason: "listening" | "highlight" | "return") => {
     const rendition = renditionRef.current;
     const previous = anchorCfiRef.current;
     if (!rendition || !previous || catchUpBusy) return;
+    clearSelection();
     const navigationVersion = ++readerNavigationVersionRef.current;
     setCatchUpBusy(true);
-    if (!returning) {
+    if (reason !== "return") {
       writeStoredValue(returnLocationKey, previous);
       setReturnLocation(previous);
     }
@@ -1243,8 +1117,8 @@ export function EpubReadalong({
       await rendition.display(target);
       if (renditionRef.current !== rendition || readerNavigationVersionRef.current !== navigationVersion) return;
       writeStoredValue(locationStorageKey, target);
-      setCatchUpNotice(returning ? "" : `Moved to ${listeningChapter}.`);
-      setOfferOpeningPreference(!returning && !openAtListening);
+      setCatchUpNotice(reason === "listening" ? `Moved to ${listeningChapter}.` : "");
+      setOfferOpeningPreference(reason === "listening" && !openAtListening);
     } catch {
       if (renditionRef.current !== rendition || readerNavigationVersionRef.current !== navigationVersion) return;
       anchorCfiRef.current = previous;
@@ -1301,7 +1175,9 @@ export function EpubReadalong({
       if (event.key !== "Escape") {
         return;
       }
-      if (sheetRef.current) {
+      if (selectionRef.current) {
+        clearSelection();
+      } else if (sheetRef.current) {
         setSheet(null);
       } else if (!immersive) {
         setFocusMode(false);
@@ -1313,7 +1189,7 @@ export function EpubReadalong({
       document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", closeOnEscape);
     };
-  }, [fullscreen, immersive]);
+  }, [clearSelection, fullscreen, immersive, selectionRef]);
 
   useEffect(() => {
     const book = bookRef.current;
@@ -1375,6 +1251,9 @@ export function EpubReadalong({
   // Sentence-level readalong: highlight the fragment being narrated and keep
   // it on screen, following page turns and chapter boundaries.
   useEffect(() => {
+    // The page stays while words on it are being selected or written about;
+    // letting go of them runs this again and catches up.
+    if (holdsPage) return;
     const rendition = renditionRef.current;
     const sentenceStyle = sentenceHighlightStyle(readerTheme, colorVision, strongerCues);
     const sentenceStyleKey = `${readerTheme}:${colorVision}:${strongerCues}`;
@@ -1488,8 +1367,6 @@ export function EpubReadalong({
         removeAnnotation(highlightCfiRef.current);
         rendition.annotations.highlight(
           highlightCfiRef.current,
-          {},
-          () => tapFragment(fragment),
           "readalong-highlight",
           sentenceStyle
         );
@@ -1503,10 +1380,7 @@ export function EpubReadalong({
     }
     handledRelayoutRef.current = relayoutTick;
 
-    const contentsList = ([] as Contents[]).concat(
-      rendition.getContents() ?? []
-    );
-    const contents = contentsList.find((candidate) => candidate?.document?.body);
+    const contents = currentContents(rendition);
     const doc = contents?.document;
     if (!contents || !doc) {
       return;
@@ -1536,8 +1410,6 @@ export function EpubReadalong({
     }
     rendition.annotations.highlight(
       cfi,
-      {},
-      () => tapFragment(fragment),
       "readalong-highlight",
       sentenceStyle
     );
@@ -1545,7 +1417,7 @@ export function EpubReadalong({
     highlightCfiRef.current = cfi;
     highlightStyleRef.current = sentenceStyleKey;
     keepOnPage(spokenCfi() ?? cfi);
-  }, [displayFollowed, ensureSearchIndex, follow, followLeadSeconds, followRequest, followTakesPage, syncFragments, fragmentIndex, illustrationGap, isReady, location, positionSeconds, readerTheme, colorVision, strongerCues, relayoutTick, removeAnnotation, tapFragment]);
+  }, [displayFollowed, ensureSearchIndex, follow, followLeadSeconds, followRequest, followTakesPage, syncFragments, fragmentIndex, holdsPage, illustrationGap, isReady, location, positionSeconds, readerTheme, colorVision, strongerCues, relayoutTick, removeAnnotation]);
 
   const percent = location?.start?.percentage;
   const locationLabel = Number.isFinite(percent ?? NaN)
@@ -1553,19 +1425,6 @@ export function EpubReadalong({
     : isReady
       ? "Ready"
       : "Loading";
-  const currentTocItem = useMemo(() => {
-    const href = location?.start?.href;
-    if (!href) {
-      return null;
-    }
-    let match: FlattenedTocItem | null = null;
-    for (const item of toc) {
-      if (hrefsMatch(href, item.href)) {
-        match = item;
-      }
-    }
-    return match;
-  }, [location, toc]);
   const selectedTocHref = currentTocItem?.href ?? activeHref;
   // Without a sentence map there is nothing to follow, so there is no toggle.
   const hasSync = !!syncFragments && syncFragments.length > 0;
@@ -1585,10 +1444,9 @@ export function EpubReadalong({
         displayed && displayed.total > 1 ? `Section page ${displayed.page} of ${displayed.total}` : null
       ].filter(Boolean).join(" · ")
     : pageInfo ?? locationLabel;
-  const chapterLabel = chapterTitle ?? currentTocItem?.label?.trim() ?? null;
   const hint = awayFromNarration
     ? "Reading freely. The narration marker is off while you turn pages yourself."
-    : "Tap any sentence to play from there. Turning a page pauses following.";
+    : `${playFromHint()} Turning a page pauses following. ${selectHint(fullscreen)}`;
   const goToHref = (href: string) => {
     setActiveHref(href);
     if (href) {
@@ -1614,7 +1472,15 @@ export function EpubReadalong({
   };
 
   const followActionLabel = follow ? "Stop following narration" : "Follow narration";
-  const toggleFollow = () => (follow ? setFollow(false) : resumeFollowing());
+  const toggleFollow = () => {
+    if (follow) {
+      setFollow(false);
+      return;
+    }
+    // A selection, perhaps on another page by now, would hold the page.
+    clearSelection();
+    resumeFollowing();
+  };
   const followButton = hasSync ? (
     <button
       type="button"
@@ -1659,10 +1525,10 @@ export function EpubReadalong({
       showCatchUp={showCatchUp}
       catchUpBusy={catchUpBusy}
       listeningChapter={listeningChapter}
-      onCatchUp={() => void moveReaderTo(catchUpCfi!, false)}
+      onCatchUp={() => void moveReaderTo(catchUpCfi!, "listening")}
       returnLocation={returnLocation}
       isReady={isReady}
-      onReturn={() => void moveReaderTo(returnLocation!, true)}
+      onReturn={() => void moveReaderTo(returnLocation!, "return")}
       catchUpNotice={catchUpNotice}
       offerOpeningPreference={offerOpeningPreference}
       onAcceptOpeningPreference={() => changeOpeningPreference(true)}
@@ -1670,16 +1536,18 @@ export function EpubReadalong({
     />
   );
 
-  // The room's appearance popover closes on Escape; full screen has its own
-  // handler, which also leaves focus mode.
+  // In the room Escape puts a selection away, then the appearance popover;
+  // full screen has its own handler, which also leaves focus mode.
   useEffect(() => {
-    if (fullscreen || !sheet) return;
+    if (fullscreen) return;
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setSheet(null);
+      if (event.key !== "Escape") return;
+      if (selectionRef.current) clearSelection();
+      else setSheet(null);
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [fullscreen, sheet]);
+  }, [clearSelection, fullscreen, selectionRef]);
   // The contents rail keeps the chapter being read in view, moving only its
   // own scrollbar.
   useEffect(() => {
@@ -1729,20 +1597,23 @@ export function EpubReadalong({
       />
       <div className="epub-stage-wrap">
         {stage}
-        {fullscreen ? (
+        {fullscreen || !chapterHearsPointer() ? (
           <div
             className="epub-tapzones"
             ref={tapzonesRef}
+            onDoubleClick={handleOverlayDoubleClick}
             onPointerDown={handleOverlayPointerDown}
             onPointerMove={handleOverlayPointerMove}
             onPointerUp={handleOverlayPointerUp}
             onPointerCancel={handleOverlayPointerCancel}
+            onContextMenu={(event) => event.preventDefault()}
             aria-hidden="true"
           >
             <span className="epub-tapzone epub-tapzone-prev" />
             <span className="epub-tapzone epub-tapzone-next" />
           </div>
         ) : null}
+        {passages.layer}
       </div>
       <EpubReaderFooter
         chromeInert={iosReader && (chromeHidden || sheet !== null)}
@@ -1775,6 +1646,7 @@ export function EpubReadalong({
           toc={toc}
           selectedTocHref={selectedTocHref}
           onSelectHref={goToHref}
+          highlights={passages.list}
           companionSwitcher={companionSwitcher}
           readerTheme={readerTheme}
           readerThemeChoice={readerThemeChoice}
@@ -1802,6 +1674,7 @@ export function EpubReadalong({
           selectedTocHref={selectedTocHref}
           isReady={isReady}
           onSelectHref={goToHref}
+          highlights={passages.list}
           onClose={onClose}
         />
       )}
@@ -1822,6 +1695,7 @@ export function EpubReadalong({
           fileUrl={fileUrl}
         />
       ) : null}
+      {passages.sheets}
     </div>
   );
   return immersive ? createPortal(reader, document.body) : reader;

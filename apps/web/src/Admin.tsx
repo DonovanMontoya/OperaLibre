@@ -50,6 +50,7 @@ import {
   startFaststartConversion,
   setSyncAddonEnabled,
   updateUserBookAccess,
+  isServerNotReadyError,
   updateUserLibationApproval,
   updateUserLibationAccess,
   updateUserRole
@@ -98,7 +99,7 @@ export function AdminPanel({
   onClose?: () => void;
   onBack?: () => void;
   onUpload: () => void;
-  onRescan: () => Promise<void>;
+  onRescan: () => Promise<boolean>;
   onOpenBook?: (bookId: string) => void;
   onBeforeLibraryMutation: () => Promise<void>;
   onBooksChanged: (books: Book[]) => void;
@@ -612,7 +613,9 @@ export function AdminPanel({
     try {
       await installServerUpdate(updateStatus.channel, targetVersion);
       setNotice("The server is restarting. This page will reconnect when the update is ready…");
-      const deadline = Date.now() + 120_000;
+      // A new server answers 503 until its first scan is done, for which the updater gives it ten minutes.
+      const latest = Date.now() + 12 * 60_000;
+      let deadline = Date.now() + 120_000;
       while (Date.now() < deadline) {
         await new Promise((resolve) => window.setTimeout(resolve, 2_000));
         try {
@@ -625,8 +628,9 @@ export function AdminPanel({
             window.location.reload();
             return;
           }
-        } catch {
+        } catch (error) {
           // The expected restart window temporarily makes the API unavailable.
+          if (isServerNotReadyError(error)) deadline = Math.min(latest, Date.now() + 120_000);
         }
       }
       setNotice("The server has not confirmed the target version. Check the last update result and update.log before retrying.");
@@ -807,7 +811,11 @@ export function AdminPanel({
                 onClick={async () => {
                   setBusyKey("rescan");
                   setError(null);
-                  try { await onRescan(); setNotice("Library rescan complete."); }
+                  setNotice(null);
+                  try {
+                    if (await onRescan()) setNotice("Library rescan complete.");
+                    else setError("The library rescan did not finish.");
+                  }
                   catch (err) { setError(errorMessage(err, "Rescan failed.")); }
                   finally { setBusyKey(null); }
                 }}

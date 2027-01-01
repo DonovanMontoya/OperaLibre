@@ -144,8 +144,10 @@ const legacyBookDirectory = (bookId: string) => `${MEDIA_ROOT}/${safePathSegment
 // extension, so stored files must carry an extension the platform can type.
 const trackFileName = (track: Track, extension: string) =>
   `track-${safePathSegment(track.id)}.${extension}`;
+const storedTrackFileName = (track: Track) =>
+  trackFileName(track, storedMediaExtension(fileExtension(track.fileName, "mp3")));
 const trackFilePath = (book: Book, track: Track) =>
-  `${bookDirectory(book.id)}/${trackFileName(track, storedMediaExtension(fileExtension(track.fileName, "mp3")))}`;
+  `${bookDirectory(book.id)}/${storedTrackFileName(track)}`;
 // Where a download made before the stored-extension rule landed still sits.
 const legacyTrackFilePath = (book: Book, track: Track) =>
   `${bookDirectory(book.id)}/${trackFileName(track, fileExtension(track.fileName, "mp3"))}`;
@@ -617,11 +619,23 @@ async function nativeDownloadCandidates(books: Book[], scope: string): Promise<B
 export async function isBookDownloaded(book: Book) {
   if (!book.tracks.length) return false;
   if (Capacitor.isNativePlatform()) {
-    if (book.tracks.every((track) => track.localFilePath)) {
+    if (book.tracks.every(track => track.localFilePath)) {
+      if (book.tracks.length >= 3) {
+        const find = await importedTrackFiles(book.tracks).catch(() => null);
+        if (find && book.tracks.every(track => find(track)?.type === "file")) return true;
+      }
       return (await Promise.all(book.tracks.map((track) => fileExists(track.localFilePath!)))).every(Boolean);
     }
     void clearLegacyMediaBlobs();
     await migrateLegacyBookDirectory(book).catch(() => undefined);
+    // A complete set of current filenames needs one listing. Any doubt
+    // still takes the usual path, including partial and renamed downloads.
+    if (book.tracks.length >= 3) {
+      const directory = bookDirectory(book.id);
+      const files = await queueFiles(directory).catch(() => null);
+      if (files && directory === bookDirectory(book.id)
+        && book.tracks.every(track => files.get(storedTrackFileName(track))?.type === "file")) return true;
+    }
     const paths = await Promise.all(book.tracks.map((track) => resolveTrackFilePath(book, track)));
     const checks = await Promise.all(paths.map((path) => fileExists(path)));
     return checks.every(Boolean);
@@ -808,6 +822,18 @@ async function queueFiles(path: string) {
   }
 }
 
+async function importedTrackFiles(tracks: readonly Track[]) {
+  const first = tracks[0].localFilePath!;
+  const slash = first.lastIndexOf("/");
+  if (slash <= 0) return null;
+  const directory = first.slice(0, slash);
+  const files = await queueFiles(directory);
+  return (track: Track) => {
+    const path = track.localFilePath;
+    return path?.startsWith(directory + "/") ? files.get(path.slice(directory.length + 1)) : undefined;
+  };
+}
+
 export async function offlineQueueLookup(book: Book, tracks: readonly Track[]) {
   const lookup = (track: Track) => getOfflineTrackUrl(book, track);
   if (!Capacitor.isNativePlatform() || isDemoMode() || tracks.length < 3) return lookup;
@@ -816,14 +842,11 @@ export async function offlineQueueLookup(book: Book, tracks: readonly Track[]) {
   try {
     // Imported and matched device copies carry explicit paths. Use the
     // directory only for exact hits, preserving the normal per-file fallback.
-    const firstPath = tracks[0].localFilePath;
-    if (firstPath && tracks.every((track) => track.localFilePath)) {
-      const directory = firstPath.slice(0, firstPath.lastIndexOf("/"));
-      if (!directory || !firstPath.includes("/")) return lookup;
-      const files = await queueFiles(directory);
+    if (tracks.every(track => track.localFilePath)) {
+      const find = await importedTrackFiles(tracks);
+      if (!find) return lookup;
       return async (track: Track) => {
-        const path = track.localFilePath;
-        const file = path?.startsWith(directory + "/") && files.get(path.slice(directory.length + 1));
+        const file = find(track);
         return file && file.type === "file" && file.uri ? Capacitor.convertFileSrc(file.uri) : lookup(track);
       };
     }
@@ -910,11 +933,42 @@ export type ShelfCoverVariant = "display" | "thumb";
 // will, so the shelf keeps its own copy, named by the cover's revision.
 const COVER_CACHE_ROOT = "cover-cache";
 const coverCacheDirectory = () => `${COVER_CACHE_ROOT}/${safePathSegment(getServerStorageKey())}`;
-function shelfCoverPath(book: BookInfo, variant: ShelfCoverVariant = "display") {
+function shelfCoverName(book: BookInfo, variant: ShelfCoverVariant) {
   const revision = coverRevision(book);
   if (!revision) return null;
-  const stem = `${coverCacheDirectory()}/${safePathSegment(book.id)}-${safePathSegment(revision)}`;
+  const stem = `${safePathSegment(book.id)}-${safePathSegment(revision)}`;
   return variant === "thumb" ? `${stem}-thumb.jpg` : `${stem}.${coverExtension(book)}`;
+}
+
+function shelfCoverPath(book: BookInfo, variant: ShelfCoverVariant = "display") {
+  const name = shelfCoverName(book, variant);
+  return name && `${coverCacheDirectory()}/${name}`;
+}
+
+// One CarPlay update asks about every book. Use fresh listings to rule out
+// misses, keeping the usual revision, migration and offline rules for hits.
+export function offlineThumbnailLookup(books: Book[]) {
+  const lookup = (book: Book) => getOfflineCoverUrl(book, undefined, "thumb");
+  if (books.length < 3 || Capacitor.getPlatform() !== "ios" || !books.some(book => book.coverArtUrl)) return lookup;
+
+  const scope = getServerStorageKey();
+  const inventory = Promise.all([nativeDownloadCandidates(books, scope), queueFiles(coverCacheDirectory())])
+    .then(([downloads, covers]) => {
+      const names = [...covers.keys()];
+      if (!names.every(name => /^[A-Za-z0-9._-]+$/.test(name))) return null;
+      return { downloads: new Set(downloads.map(book => book.id)), covers: new Set(names.map(name => name.toLowerCase())) };
+    }).catch(() => null);
+  return async (book: Book) => {
+    const files = await inventory;
+    if (files && !files.downloads.has(book.id) && !book.localCoverPath && !book.deviceBookId && book.source !== "device") {
+      const thumb = shelfCoverName(book, "thumb");
+      const display = shelfCoverName(book, "display");
+      if ((!thumb || !files.covers.has(thumb.toLowerCase())) && (!display || !files.covers.has(display.toLowerCase()))) {
+        return null;
+      }
+    }
+    return scope === getServerStorageKey() ? lookup(book) : null;
+  };
 }
 
 const queueShelfCover = createShelfCoverQueue();

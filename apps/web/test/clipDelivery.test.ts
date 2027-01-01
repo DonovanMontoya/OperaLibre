@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadHook } from "./hookHarness.ts";
+import * as apiErrors from "../src/apiError.ts";
 import * as clips from "../src/clips.ts";
 
 for (const stop of ["unmount", "effect restart", "account", "server", "none"] as const) {
@@ -41,8 +42,9 @@ for (const stop of ["unmount", "effect restart", "account", "server", "none"] as
           },
           updateClip: async () => { requests.push("trim"); },
           deleteClip: async () => { requests.push("delete"); },
-          isNetworkError: () => false, ApiError: class extends Error {}
+          isNetworkError: () => false
         },
+        "./apiError": apiErrors,
         "./clips": clips, "./clipShare": {}, "./formatting": { errorMessage: String },
         "./native": { haptic: noop }
       })({ clipPreviewBookIdRef: { current: null }, audioRef: { current: null }, book: { id: "book" },

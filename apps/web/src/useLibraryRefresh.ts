@@ -76,11 +76,12 @@ export function useLibraryRefresh({
   setPosition: Dispatch<SetStateAction<number>>;
   setSelectedBookId: Dispatch<SetStateAction<string | null>>;
 }) {
-  async function refreshLibrary() {
+  /** Answers whether the shelf now shows a fresh scan; the reason it does not is shown here. */
+  async function refreshLibrary(): Promise<boolean> {
     setIsLoading(true);
     if (localMode) {
       await loadBooks();
-      return;
+      return true;
     }
     try {
       const nextBooks = isOperaLibre && !currentUser.isAdmin
@@ -108,18 +109,20 @@ export function useLibraryRefresh({
         )
       );
       setError(null);
+      return true;
     } catch (refreshError) {
       if (isServerNotReadyError(refreshError)) {
         // Up but still scanning: loadBooks keeps asking until it publishes.
         setIsOffline(false);
         setError("The server is still loading its library. The shelf refreshes once it is ready.");
         void loadBooks();
-        return;
+        return false;
       }
       // A rescan rejected by a reachable server is not "offline" — only
       // mute non-downloaded books when the server can't be reached at all.
       setIsOffline(isNetworkError(refreshError));
       setError("Library rescan failed.");
+      return false;
     } finally {
       setIsLoading(false);
     }

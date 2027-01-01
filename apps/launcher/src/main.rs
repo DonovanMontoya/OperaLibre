@@ -26,6 +26,12 @@ const DETACHED_PROCESS: u32 = 0x0000_0008;
 
 const STARTUP_CEILING: Duration = Duration::from_secs(10 * 60);
 const SHUTDOWN_CEILING: Duration = Duration::from_secs(30);
+/// How often a starting server is asked whether it is ready.
+const READINESS_POLL: Duration = Duration::from_millis(50);
+/// How often a stopping process is looked for. Linux reads one small file for
+/// that; the other systems start a program each time.
+const PROCESS_POLL: Duration =
+    Duration::from_millis(if cfg!(target_os = "linux") { 25 } else { 250 });
 
 #[derive(Debug, PartialEq, Eq)]
 enum StartOutcome {
@@ -273,7 +279,7 @@ fn wait_for_readiness(
         if Instant::now() >= deadline {
             return Ok(Some(StartOutcome::StillStarting));
         }
-        thread::sleep(Duration::from_millis(300));
+        thread::sleep(READINESS_POLL);
     }
 }
 
@@ -595,7 +601,7 @@ fn wait_for_server_exit(server_pid: u32, port: u16) -> Result<(), String> {
         if !process_is_running(server_pid) && server_readiness(port) == ServerReadiness::Absent {
             return Ok(());
         }
-        thread::sleep(Duration::from_millis(250));
+        thread::sleep(PROCESS_POLL);
     }
     Err(format!(
         "Server process {server_pid} did not stop before the update timeout."
@@ -1230,7 +1236,7 @@ fn wait_for_process_exit(pid: u32, ceiling: Duration) -> bool {
         if Instant::now() >= deadline {
             return false;
         }
-        thread::sleep(Duration::from_millis(300));
+        thread::sleep(PROCESS_POLL);
     }
 }
 

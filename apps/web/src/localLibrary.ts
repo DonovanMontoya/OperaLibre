@@ -361,7 +361,7 @@ export async function migrateDeviceLibraryFileExtensions() {
   }
 }
 
-let deviceMetadataBackfilled = false;
+let metadataBackfill: Promise<boolean> | undefined;
 /**
  * Books imported before the app could read tags kept only a file name. Read
  * their metadata now so an existing import gains its cover, author and
@@ -370,14 +370,22 @@ let deviceMetadataBackfilled = false;
  * Durations and identifiers are left exactly as they were: they anchor saved
  * progress, and no tag is worth moving a listener's place in a book.
  */
-export async function backfillDeviceLibraryMetadata() {
-  if (!Capacitor.isNativePlatform() || deviceMetadataBackfilled) return;
-  deviceMetadataBackfilled = true;
+export function backfillDeviceLibraryMetadata() {
+  if (!Capacitor.isNativePlatform()) return Promise.resolve(false);
+  // A refresh or a switch to a server can join an in-flight scan. Later
+  // loads already see its results in storage.
+  return metadataBackfill ??= readMissingMetadata().finally(() => {
+    metadataBackfill = Promise.resolve(false);
+  });
+}
+
+async function readMissingMetadata() {
   try {
     const original = localStorage.getItem(LIBRARY_KEY);
-    if (!original) return;
+    if (!original) return false;
     const books = JSON.parse(original) as StoredBook[];
     let changed = false;
+    let foundTags = false;
     for (const book of books) {
       if (/^device:gift:/.test(book.id) || book.tagReaderVersion === TAG_READER_VERSION) continue;
       const untagged =
@@ -395,6 +403,7 @@ export async function backfillDeviceLibraryMetadata() {
         changed = true;
       }
       if (!tagsByTrack.some(Boolean)) continue;
+      foundTags = true;
       book.tracks.forEach((track, index) => {
         const tags = tagsByTrack[index];
         if (!tags) return;
@@ -426,10 +435,14 @@ export async function backfillDeviceLibraryMetadata() {
       changed = true;
     }
     // A concurrent removal or import takes precedence over a tag refresh.
-    if (changed && localStorage.getItem(LIBRARY_KEY) === original) writeJson(LIBRARY_KEY, books);
+    if (changed && localStorage.getItem(LIBRARY_KEY) === original) {
+      writeJson(LIBRARY_KEY, books);
+      return foundTags;
+    }
   } catch {
     // Retried on the next launch.
   }
+  return false;
 }
 
 export async function importAudiobookFromDevice(
