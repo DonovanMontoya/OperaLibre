@@ -77,10 +77,23 @@ public class DeviceFoldPlugin: CAPPlugin, CAPBridgedPlugin {
                 "active": fold.isActive
             ] as [String: Any]
         }
+        if #available(iOS 27.1, *), let probe,
+           let width = Self.statusClusterWidth(probe.reservedRegions(kind: .occlusion).map(\.frame), bounds: probe.bounds) {
+            next["statusClusterWidth"] = width
+        }
         #endif
         guard !NSDictionary(dictionary: next).isEqual(to: state) else { return }
         state = next
         if notify { notifyListeners("change", data: next, retainUntilConsumed: true) }
+    }
+
+    /// How far the clock, Wi-Fi mark and any Live Activity reach in from the
+    /// top trailing corner. A Live Activity widens the region while it runs.
+    static func statusClusterWidth(_ occlusions: [CGRect], bounds: CGRect) -> CGFloat? {
+        occlusions
+            .filter { $0.width > 0 && $0.minY <= bounds.minY + 1 && $0.maxX >= bounds.maxX - 1 }
+            .map { (bounds.maxX - $0.minX).rounded(.up) }
+            .max()
     }
 
     static func dividesViewport(_ frame: CGRect, bounds: CGRect) -> Bool {

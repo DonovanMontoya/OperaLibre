@@ -20,6 +20,7 @@ function Fixture() {
       <button onClick={() => void setBookGiftsEnabled(true)}>Enable gifts</button>
       <button onClick={() => void setBookGiftsEnabled(false)}>Disable gifts</button>
       <button onClick={() => void installGiftBrokerOnCloudflare({ apiToken: "cloudflare-test-token-0123456789abcdef" })}>Install broker</button>
+      <button onClick={() => void installGiftBrokerOnCloudflare({ apiToken: "cloudflare-test-token-0123456789abcdef", updateOnly: true, accountId: "a".repeat(32) })}>Update broker</button>
       <button onClick={() => void deleteGiftOwnerConfiguration()}>Remove setup</button>
     </> : null}
   </main>;

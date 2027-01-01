@@ -1392,6 +1392,40 @@ async fn deleting_a_folder_book_never_removes_books_nested_inside_it() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn deleting_a_book_whose_folder_became_a_link_keeps_the_book_it_points_at() {
+    let server = TestServer::start(2).await;
+    let token = server.setup_owner().await;
+    let (id, folder) = {
+        let library = server.state.library.read().await;
+        let (id, path) = library.book_paths.iter().next().unwrap();
+        (id.clone(), path.clone())
+    };
+    let other = {
+        let library = server.state.library.read().await;
+        library
+            .book_paths
+            .values()
+            .find(|path| **path != folder)
+            .unwrap()
+            .clone()
+    };
+    std::fs::remove_dir_all(&folder).unwrap();
+    std::os::unix::fs::symlink(&other, &folder).unwrap();
+
+    let response = server
+        .send_json(
+            "DELETE",
+            &format!("/api/books/{id}/download"),
+            &token,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.text());
+    assert!(std::fs::read_dir(&other).unwrap().next().is_some());
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn book_downloads_preserve_tracks_with_colliding_sanitized_names() {
     use std::io::Read;
 
