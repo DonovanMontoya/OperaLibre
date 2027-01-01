@@ -359,9 +359,15 @@ pub(crate) fn read_original_cover(
     Ok(bytes)
 }
 
-// Each private cache directory holds one JPEG. Include its digest alongside
-// the source revision so a damaged entry can be rebuilt without changing
-// the public ETag. Older entries with only a revision are cache misses.
+// Each private cache directory holds one JPEG. Bind the bytes to the
+// requested revision in a single digest to keep Windows paths short.
+fn variant_filename(revision: &str, bytes: &[u8]) -> String {
+    let mut digest = Sha256::new();
+    digest.update(revision.as_bytes());
+    digest.update(bytes);
+    format!("{}.jpg", hex_digest(digest.finalize()))
+}
+
 fn cached_variant(
     root: &FsPath,
     directory: &FsPath,
@@ -390,14 +396,12 @@ fn cached_variant(
     for entry in std::fs::read_dir(directory)? {
         let entry = entry?;
         let name = entry.file_name();
-        let Some(digest) = name
+        if !name
             .to_str()
-            .and_then(|name| name.strip_prefix(revision))
-            .and_then(|tail| tail.strip_prefix('-'))
-            .and_then(|tail| tail.strip_suffix(".jpg"))
-        else {
+            .is_some_and(|s| s.len() == 68 && s.ends_with(".jpg"))
+        {
             continue;
-        };
+        }
         let path = entry.path();
         let Ok((file, metadata)) = ScanRoot::new(root)?.open(&path) else {
             continue;
@@ -407,7 +411,9 @@ fn cached_variant(
         }
         let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
         file.take(metadata.len() + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 == metadata.len() && hex_digest(Sha256::digest(&bytes)) == digest {
+        if bytes.len() as u64 == metadata.len()
+            && name == variant_filename(revision, &bytes).as_str()
+        {
             return Ok(Some((
                 CachedCover {
                     path,
@@ -472,10 +478,7 @@ pub(crate) async fn resized_cover(
     .map_err(|error| ApiError::internal(error.to_string()))??;
     let _permit = permit;
     let bytes = encoded.inspect_err(|_| remember_cover_variant_failure(&key))?;
-    let path = directory.join(format!(
-        "{revision}-{}.jpg",
-        hex_digest(Sha256::digest(&bytes))
-    ));
+    let path = directory.join(variant_filename(&revision, &bytes));
     create_private_directory(&directory)?;
     write_bytes_atomic(&path, &bytes).await?;
     // Retain only the current variant revision for this book.
@@ -1023,6 +1026,7 @@ mod tests {
                 CoverVariant::Thumb => thumb_cover(dir, "book", &original).await.unwrap(),
                 CoverVariant::Display => display_cover(dir, "book", &original).await.unwrap(),
             };
+            assert_eq!(first.path.file_name().unwrap().len(), 64 + ".jpg".len());
             let expected = std::fs::read(&first.path).unwrap();
             let mut changed = expected.clone();
             changed[0] ^= 1;
