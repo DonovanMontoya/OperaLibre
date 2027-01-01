@@ -715,7 +715,7 @@ fn build_app_state(
         )),
         reading_history: Arc::new(ReadingHistoryStore::new(
             database.clone(),
-            StoreShape::Document(READING_HISTORY_DOCUMENT),
+            StoreShape::PaddedDocument(READING_HISTORY_DOCUMENT),
             snapshot.reading_history,
         )),
         open_sessions: Arc::new(Mutex::new(OpenSessions::default())),

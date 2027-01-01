@@ -45,6 +45,26 @@ test("old state, expired reservations and revoked rooms cannot be acquired", asy
   assert.equal(await reserveRoom(storage(), { ...a, expiresAt: 100 + 86400 + 1 }, () => 100), false);
 });
 
+test("an expired, rejected reservation is already clean only when the room is untouched", async () => {
+  const db = storage();
+  const input = { reservationId: "A".repeat(43), expiresAt: 100 + 86401 };
+  assert.equal(await reserveRoom(db, input, () => 100), false);
+  assert.equal(await cleanupRoom(db, input, () => input.expiresAt - 1), false);
+  assert.equal(await cleanupRoom(db, input, () => input.expiresAt), true);
+  assert.equal(await reserveRoom(db, input, () => input.expiresAt), false);
+  assert.equal(db.values.size, 0);
+  for (const key of ["revoked", "preview", "claim:producer", "claim:recipient", "queue:producer", "queue:recipient", "recovery:recipient"]) {
+    const legacy = storage();
+    legacy.values.set(key, { present: true });
+    assert.equal(await cleanupRoom(legacy, input, () => input.expiresAt), false, key);
+    assert.equal(legacy.values.size, 1);
+  }
+  const existing = storage();
+  assert.equal(await reserveRoom(existing, input, () => 101), true);
+  assert.equal(await cleanupRoom(existing, { ...input, reservationId: "B".repeat(43) }, () => input.expiresAt), false);
+  assert.equal(existing.values.has("revoked"), false);
+});
+
 test("public endpoints require owner authorization and clean only their room", async () => {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("secret")));
   const objects = new Map();
@@ -54,6 +74,7 @@ test("public endpoints require owner authorization and clean only their room", a
   const body = { reservationId: "A".repeat(43), expiresAt: Math.floor(Date.now() / 1000) + 300 };
   const call = (path, data = body, owner = true) => broker.fetch(new Request(`https://broker/${path}`, { method: "POST", headers: owner ? { authorization: "Bearer secret" } : {}, body: JSON.stringify(data) }), env);
   assert.equal((await call(`reserve/${room}`, body, false)).status, 401);
+  assert.equal((await call(`cleanup/${room}`, { ...body, expiresAt: 1 }, false)).status, 401);
   assert.equal((await call(`reserve/${room}`, { ...body, reservationId: "short" })).status, 400);
   assert.equal((await call(`reserve/${room}`)).status, 204);
   assert.equal((await call(`cleanup/${other}`)).status, 403);
@@ -73,8 +94,12 @@ test("an empty cleanup tells a wrong owner secret apart without touching storage
   const env = { EXPERIMENTAL_ENABLED: "true", OWNER_SECRET_DIGEST_HEX: Array.from(digest, b => b.toString(16).padStart(2, "0")).join(""), SIGNING_SECRET: "s".repeat(32) };
   env.ROOMS = { idFromName: name => name, get(name) { if (!objects.has(name)) objects.set(name, new SecureRoom({ storage: storage() }, env)); return objects.get(name); } };
   const check = owner => broker.fetch(new Request("https://broker/cleanup/check_room_0123456789", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${owner}` }, body: "{}" }), env);
-  assert.equal((await check("secret")).status, 400);
-  assert.equal((await check("wrong")).status, 401);
+  const accepted = await check("secret");
+  assert.equal(accepted.status, 400);
+  assert.equal(accepted.headers.get("x-operalibre-max-gift-seconds"), "86400");
+  const denied = await check("wrong");
+  assert.equal(denied.status, 401);
+  assert.equal(denied.headers.has("x-operalibre-max-gift-seconds"), false);
   for (const room of objects.values()) assert.equal(room.state.storage.values.size, 0);
 });
 

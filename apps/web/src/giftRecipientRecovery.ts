@@ -261,7 +261,8 @@ export async function receiveRecoveredGift(
   descriptor: Omit<RecoveryBinding, keyof GiftStagedPrefix>,
   signal: AbortSignal,
   recover: (giftId: string, maximumSize: number) => Promise<{ prefix: GiftStagedPrefix; staging: Staging }>,
-  protocol: RecipientRecoveryProtocol
+  protocol: RecipientRecoveryProtocol,
+  onProgress?: (saved: number, total: number) => void
 ): Promise<void> {
   if (!link.signingKey || signal.aborted) throw new Error("Recovery unavailable.");
   const { prefix, staging } = await recover(descriptor.giftId, descriptor.size);
@@ -273,6 +274,7 @@ export async function receiveRecoveredGift(
     session = await protocol.open(link, Object.freeze({ ...binding }), signal);
     if (signal.aborted || (Object.keys(binding) as (keyof RecoveryBinding)[]).some(key => session!.binding?.[key] !== binding[key])) throw new Error("Recovery binding mismatch.");
     receiver = new GiftChunkReceiver(staging, descriptor.size, descriptor.sha256, prefix.offset);
+    onProgress?.(prefix.offset, descriptor.size);
     while (!signal.aborted) {
       const frame = await session.next(signal);
       if (signal.aborted || !(frame instanceof Uint8Array)) throw new Error("Recovery interrupted.");
@@ -282,7 +284,9 @@ export async function receiveRecoveredGift(
       if (final) { await session.complete(signal); if (signal.aborted) throw new Error("Recovery interrupted."); return; }
       // receive() validated this archive frame and awaited its native append.
       const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
-      await session.persisted(Number(view.getBigUint64(frame[0] + 1)) + view.getUint32(frame[0] + 10), signal);
+      const saved = Number(view.getBigUint64(frame[0] + 1)) + view.getUint32(frame[0] + 10);
+      await session.persisted(saved, signal);
+      if (!signal.aborted) onProgress?.(saved, descriptor.size);
     }
     throw new Error("Recovery interrupted.");
   } finally {
