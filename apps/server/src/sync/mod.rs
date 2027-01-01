@@ -4,6 +4,7 @@
 mod aligner;
 mod api;
 mod generation;
+mod inputs;
 mod planning;
 mod queue;
 mod runtime;
@@ -21,6 +22,7 @@ pub(crate) use generation::SyncChapterInput;
 pub(crate) use generation::{
     SyncAlignmentScope, SyncTrackInput, run_sync_generation, scope_audio_seconds, sync_inputs,
 };
+pub(crate) use inputs::sweep_input_copies;
 pub(crate) use planning::{plan_scopes, scope_transcript};
 #[cfg(test)]
 pub(crate) use queue::resume_pending_jobs;
@@ -42,6 +44,7 @@ pub(super) const SOURCE_FINGERPRINT_PARTS: &[&str] = &[
     include_str!("queue.rs"),
     include_str!("api.rs"),
     include_str!("generation.rs"),
+    include_str!("inputs.rs"),
     include_str!("planning.rs"),
     include_str!("aligner.rs"),
     include_str!("runtime.rs"),
