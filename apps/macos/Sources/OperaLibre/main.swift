@@ -106,6 +106,27 @@ final class BundledWebServer {
 /// How long a page that finished loading has to show the app before it counts as failed.
 private let frontendStartTimeout: TimeInterval = 15
 
+enum PageResponseAction: Equatable {
+    case show
+    case save
+    case refuse(String)
+}
+
+/// What to do with an answer the web view is about to show. A refused download answers with an
+/// error, and showing that would replace the running app and stop the book.
+func pageResponseAction(status: Int, disposition: String?, canShow: Bool, replacesApp: Bool) -> PageResponseAction {
+    if replacesApp && status >= 400 {
+        switch status {
+        case 413: return .refuse("This book is larger than the server's download limit.")
+        case 429: return .refuse("The server is busy with another download. Try again when it is done.")
+        case 507: return .refuse("The server does not have enough free disk space for this download.")
+        default: return .refuse("The server answered with error \(status).")
+        }
+    }
+    let isFile = disposition?.lowercased().hasPrefix("attachment") ?? false
+    return isFile || !canShow ? .save : .show
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate {
     private var window: NSWindow?
     private var webView: WKWebView?
@@ -206,8 +227,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         window.title = "OperaLibre"
         window.minSize = NSSize(width: 900, height: 620)
         window.contentView = webView
-        window.setFrameAutosaveName("OperaLibreMainWindow")
+        // Setting the name also restores the saved frame, so centre first.
         window.center()
+        window.setFrameAutosaveName("OperaLibreMainWindow")
         window.makeKeyAndOrderFront(nil)
 
         self.window = window
@@ -450,6 +472,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         decisionHandler(navigationAction.shouldPerformDownload ? .download : .allow, preferences)
     }
 
+    // The server marks a file it means to be saved, such as a book's ZIP, as an
+    // attachment. The web view would otherwise try to show it and stop.
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+    ) {
+        let response = navigationResponse.response as? HTTPURLResponse
+        let action = pageResponseAction(
+            status: response?.statusCode ?? 200,
+            disposition: response?.value(forHTTPHeaderField: "Content-Disposition"),
+            canShow: navigationResponse.canShowMIMEType,
+            replacesApp: navigationResponse.isForMainFrame && !isFrontendPage(navigationResponse.response.url)
+        )
+        switch action {
+        case .show:
+            decisionHandler(.allow)
+        case .save:
+            decisionHandler(.download)
+        case .refuse(let message):
+            decisionHandler(.cancel)
+            showDownloadProblem(message)
+        }
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        // Closing the save panel also ends up here, as a cancellation.
+        guard (error as NSError).code != NSURLErrorCancelled else { return }
+        showDownloadProblem(error.localizedDescription)
+    }
+
+    private func showDownloadProblem(_ message: String) {
+        // Not from inside the web view's own callback: the alert blocks.
+        DispatchQueue.main.async {
+            let alert = NSAlert()
+            alert.messageText = "The download did not finish"
+            alert.informativeText = message
+            alert.runModal()
+        }
+    }
+
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
         download.delegate = self
     }
@@ -541,6 +604,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             NSWorkspace.shared.open(url)
         }
         return nil
+    }
+
+    // Without this a web view ignores a click on a file field.
+    func webView(
+        _ webView: WKWebView,
+        runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping ([URL]?) -> Void
+    ) {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.canChooseFiles = true
+        let finish: (NSApplication.ModalResponse) -> Void = { result in
+            completionHandler(result == .OK ? panel.urls : nil)
+        }
+        if let window {
+            panel.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            finish(panel.runModal())
+        }
     }
 
     func webView(
