@@ -621,3 +621,44 @@ for (const platform of ['ios', 'android', 'web'] as const) {
     await expect(page.locator('.book-action-sync')).toHaveCount(0);
   });
 }
+
+test('web back button sits outside the cover and aligns with the desktop mini-player', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await setup(page, 'web');
+  await page.route('**/fixture.wav*', route => route.fulfill({ contentType: 'audio/wav', body: wav() }));
+  await openBook(page, 0);
+  await page.locator('.book-quick-play').click();
+  await expect(page.locator('.native-now-playing')).toBeVisible();
+  await openBook(page, 2);
+  const back = page.getByRole('button', { name: 'Back to Now Playing' });
+  await expect(back).toBeVisible();
+  for (const width of [390, 768, 961, 1280, 1440, 1920]) {
+    await page.setViewportSize({ width, height: 900 });
+    const left = (await back.boundingBox())!.x;
+    if (width >= 961) expect(left).toBeCloseTo((await page.locator('.mini-player').boundingBox())!.x, 0);
+    await checkBackPosition(page);
+  }
+  await back.click();
+  await expect(page.locator('.native-now-playing')).toBeVisible();
+});
+
+async function checkBackPosition(page: Page) {
+  const back = (await page.locator('.native-player-return').boundingBox())!;
+  const arrow = (await page.locator('.native-player-return-icon').boundingBox())!;
+  const cover = (await page.locator('.book-cover-column').boundingBox())!;
+  expect(back.x).toBeGreaterThanOrEqual(0);
+  expect(arrow.x).toBeLessThan(cover.x);
+}
+
+for (const platform of ['ios', 'android'] as const) {
+  test(`${platform} back button sits outside the book cover`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await setup(page, platform);
+    await openBook(page, 0);
+    for (const [width, height] of [[390, 844], [844, 390], [1024, 768]]) {
+      await page.setViewportSize({ width, height });
+      await checkBackPosition(page);
+    }
+  });
+}
