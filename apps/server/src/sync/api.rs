@@ -327,6 +327,10 @@ pub(crate) async fn enqueue_sync_batch(
     if book_ids.is_empty() {
         return Ok((0, 0));
     }
+    // Validate the entire sweep before creating or persisting any jobs.
+    for id in &book_ids {
+        validate_sync_target(id)?;
+    }
     if *state.update_manager.sync_update_pause.borrow() != 0 {
         return Err(ApiError::conflict(
             "Sync generation is paused for a server update.",
@@ -430,6 +434,15 @@ pub(crate) async fn enqueue_sync_batch(
     Ok((count, requested - count))
 }
 
+fn validate_sync_target(id: &str) -> Result<(), ApiError> {
+    if !is_plain_file_token(id) {
+        return Err(ApiError::bad_request(
+            "Invalid book ID for sync generation.",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) async fn enqueue_sync_map_inner(
     state: AppState,
     book_id: String,
@@ -437,6 +450,7 @@ pub(super) async fn enqueue_sync_map_inner(
     resume_id: Option<String>,
     already_persisted: bool,
 ) -> Result<Json<JobCreated>, ApiError> {
+    validate_sync_target(&book_id)?;
     if *state.update_manager.sync_update_pause.borrow() != 0 {
         return Err(ApiError::conflict(
             "Sync generation is paused for a server update.",

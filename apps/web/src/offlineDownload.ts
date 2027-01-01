@@ -1,5 +1,5 @@
 import { coverMediaKind } from "./bookCover.ts";
-import { optionalCompanionDownload } from "./companionCache.ts";
+import { assertWholeBody, optionalCompanionDownload } from "./companionCache.ts";
 import type { Book } from "./types";
 import { offlineCompanions } from "./offlineReadiness.ts";
 import { holdStaleBuildReload } from "./staleBuild.ts";
@@ -53,6 +53,7 @@ async function storeWebBook(
     const response = await fetch(resolveUrl(url), { signal });
     if (!response.ok) throw new Error(`Could not download ${label} (${response.status}).`);
     const blob = await response.blob();
+    assertWholeBody(response, blob.size);
     signal?.throwIfAborted();
     try {
       await save(kind, blob);
