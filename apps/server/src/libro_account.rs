@@ -854,6 +854,9 @@ async fn acquire_book_with_api(
 ) -> Result<(), ApiError> {
     let _lease = state.relocation.writers.read().await;
     let state = &state.current_library();
+    // An upload already arriving goes first: it may need the free space. Not
+    // held, so the download does not stop later uploads.
+    drop(state.relocation.uploads.lock().await);
     let mut publication_guard = Some(state.upload_lock.lock().await);
     let destination = state.library_root.join(destination(book));
     fs::create_dir_all(&state.library_root).await?;
@@ -1053,6 +1056,7 @@ mod tests {
             axum::serve(listener, router).await.unwrap();
         });
         let worker_state = state.clone();
+        let arriving = state.relocation.uploads.lock().await;
         let task = tokio::spawn(async move {
             let api = Api {
                 root: format!("http://{address}/"),
@@ -1068,11 +1072,14 @@ mod tests {
             )
             .await
         });
+        let early = tokio::time::timeout(Duration::from_millis(300), entered.notified()).await;
+        assert!(early.is_err(), "started beside an arriving upload");
+        drop(arriving);
         tokio::time::timeout(Duration::from_secs(5), entered.notified())
             .await
             .unwrap();
         assert!(
-            state.upload_lock.try_lock().is_ok(),
+            state.upload_lock.try_lock().is_ok() && state.relocation.uploads.try_lock().is_ok(),
             "network work blocked unrelated uploads"
         );
         task.abort();

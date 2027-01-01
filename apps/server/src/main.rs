@@ -339,6 +339,7 @@ async fn run_server() -> anyhow::Result<()> {
     let server = library_migration::LiveServer::new(state);
     serve_until_shutdown(serve, shutdown_reason, &connections).await?;
     let state = server.snapshot();
+    finish_publishing(&state).await;
     // Signal shutdown waits for detached restores. Update initiation excludes
     // them before launching the updater, so its exit deadline is not extended.
     let _backup_guard = state.backup_lock.lock().await;

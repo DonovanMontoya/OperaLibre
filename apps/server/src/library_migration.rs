@@ -639,6 +639,12 @@ pub(crate) async fn start(
 pub(crate) struct Relocation {
     active: std::sync::RwLock<Option<ActiveLibrary>>,
     pub(crate) writers: crate::RwLock<()>,
+    /// Held by the one upload being received, which can take hours. Apart from
+    /// `writers`, so a move still waiting there for a job does not stop uploads.
+    pub(crate) uploads: std::sync::Arc<crate::Mutex<()>>,
+    /// Held only while an upload that has arrived is published. A stop waits for
+    /// this one, not for a move or for an upload still being received.
+    pub(crate) publishing: std::sync::Arc<crate::Mutex<()>>,
 }
 
 struct ActiveLibrary {
@@ -699,9 +705,11 @@ fn rebase(path: &mut PathBuf, source: &Path, canonical_source: &Path, dest: &Pat
 }
 
 async fn relocate(state: &AppState, dest: &Path) -> Result<()> {
-    // Background imports can stage outside the upload mutex. Take their lease
-    // first, then the same upload -> scan lock order used by cover/EPUB writes.
+    // Background imports and uploads can stage outside the upload mutex. Wait
+    // for both first, then the same upload -> scan lock order used by
+    // cover/EPUB writes.
     let _jobs = state.relocation.writers.write().await;
+    let _uploads = state.relocation.uploads.lock().await;
     let _upload = state.upload_lock.lock().await;
     let _scan = state.rescan_lock.lock().await;
     let config = ServerConfig::load()?;

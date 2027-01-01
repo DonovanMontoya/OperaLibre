@@ -432,6 +432,8 @@ async fn import_scan(state: &AppState, job: &str) -> anyhow::Result<()> {
                     settings.imported.len() < MAX_ITEMS,
                     "Import history is full. Use manual uploads for additional books."
                 );
+                // The free space is checked once an arriving upload has used its own.
+                let _arrived = state.relocation.uploads.lock().await;
                 let _upload = state.upload_lock.lock().await;
                 let library = state.library_root.clone();
                 let root = settings.folder.clone().unwrap();
@@ -856,7 +858,14 @@ mod tests {
         for observation in state.libro.gate.lock().await.values_mut() {
             observation.1 = Instant::now() - SETTLE_TIME;
         }
-        import_scan(&state, &job).await.unwrap();
+        // An upload still arriving goes first: it may need the free space.
+        let upload = state.relocation.uploads.lock().await;
+        let mut import = Box::pin(import_scan(&state, &job));
+        let early = tokio::time::timeout(Duration::from_millis(300), &mut import).await;
+        assert!(early.is_err());
+        assert!(!state.library_root.join("A book").exists());
+        drop(upload);
+        import.await.unwrap();
         assert_eq!(state.libro.status.read().await.items[0].status, "imported");
         assert!(
             state
