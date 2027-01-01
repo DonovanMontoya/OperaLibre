@@ -1226,7 +1226,20 @@ html.native-app.platform-ios .epub-reader.immersive .epub-loading {
   transition: background 0.2s ease, color 0.2s ease;
 }
 
-.epub-icon-button:hover,
+@media (hover: hover) and (pointer: fine) {
+  .epub-icon-button:hover {
+    background: color-mix(in srgb, var(--reader-ink) 10%, transparent);
+  }
+}
+
+.epub-reader.immersive button {
+  touch-action: manipulation;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.epub-icon-button:active,
 .epub-icon-button.selected {
   background: color-mix(in srgb, var(--reader-ink) 10%, transparent);
 }
@@ -1282,7 +1295,7 @@ html.floating-tabs[data-reader-waiting] :is(.epub-reader.immersive, .epub-reader
    after the page had seemed to land. */
 @media (prefers-reduced-motion: no-preference) {
   html[data-reader-arriving=""] .epub-reader.immersive {
-    animation: reader-arrive 300ms cubic-bezier(0.33, 1, 0.68, 1) both;
+    animation: reader-arrive 200ms cubic-bezier(0.33, 1, 0.68, 1) both;
     box-shadow: 0 -14px 36px -10px rgba(0, 0, 0, 0.4);
   }
 }
