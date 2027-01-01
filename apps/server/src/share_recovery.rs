@@ -305,9 +305,7 @@ pub(crate) async fn recover_saved_senders(
                         &record.room,
                     ),
                 });
-                tokio::spawn(async move {
-                    let _ = session.wait().await;
-                });
+                observe_delivery(state, record.invitation_digest.clone(), session);
                 report.recovered += 1;
             }
             Err(_) => {

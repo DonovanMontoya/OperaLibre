@@ -3,7 +3,7 @@ import { Capacitor } from "@capacitor/core";
 import { Directory, Filesystem } from "@capacitor/filesystem";
 import type { AudioFileTags, EmbeddedCover } from "./audioTags";
 import { isSupportedAudioFileName, storedMediaExtension } from "./mediaFiles";
-import { mergeLibraryBooks } from "./libraryMerge";
+import { libraryAfterUpload, mergeLibraryBooks } from "./libraryMerge";
 import { recoverGiftIndex } from "./giftLibraryIndex";
 import { removeGiftImport } from "./giftDeviceImport";
 import type { AuthUser, Book, Chapter, MetadataSummary, Progress, Track } from "./types";
@@ -634,4 +634,9 @@ export async function addDeviceEpub(bookId: string, file: Pick<PickedFile, "name
 /** Attach a picked-file copy to an equivalent server book and hide the duplicate device row. */
 export function mergeDeviceAndServerBooks(serverBooks: Book[], deviceBooks: Book[]): Book[] {
   return mergeLibraryBooks(serverBooks, deviceBooks);
+}
+
+/** Keep in-memory playback progress when a new local copy joins the shelf. */
+export function libraryAfterDeviceImport(current: Book[], deviceBooks: Book[]): Book[] {
+  return libraryAfterUpload(current, current.filter(book => book.source !== "device"), deviceBooks);
 }

@@ -86,6 +86,19 @@ pub enum BrokerCheck {
     Unreachable,
 }
 
+/// Only a definite refusal can release a pending reservation without a
+/// cleanup round trip. A lost response can mean the room was reserved.
+#[derive(Debug)]
+pub struct BrokerHttpError(pub StatusCode);
+
+impl std::fmt::Display for BrokerHttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "broker returned HTTP {}", self.0)
+    }
+}
+
+impl std::error::Error for BrokerHttpError {}
+
 #[derive(Clone)]
 pub struct BrokerClient {
     client: reqwest::Client,
@@ -146,7 +159,7 @@ impl BrokerClient {
         }
         let mut response = request.send().await?;
         let status = response.status();
-        anyhow::ensure!(status.is_success(), "broker returned HTTP {status}");
+        anyhow::ensure!(status.is_success(), BrokerHttpError(status));
         let headers = response.headers().clone();
         let mut data = Vec::new();
         while let Some(chunk) = response.chunk().await? {
@@ -162,21 +175,30 @@ impl BrokerClient {
     /// without creating a room. A cleanup request for an unused room with an
     /// empty body is refused as malformed (400) only after the owner secret
     /// passes; a wrong secret gets 401. Nothing is written either way.
-    pub async fn check_owner(&self, owner: &str) -> BrokerCheck {
+    pub async fn check_owner(&self, owner: &str) -> (BrokerCheck, Option<u64>) {
         let room = general_purpose::URL_SAFE_NO_PAD.encode(crate::crypto::random_bytes::<24>());
         let Ok(url) = self.base.join(&format!("/cleanup/{room}")) else {
-            return BrokerCheck::Unreachable;
+            return (BrokerCheck::Unreachable, None);
         };
         let request = self
             .client
             .post(url)
             .bearer_auth(owner)
             .json(&serde_json::json!({}));
-        match request.send().await.map(|response| response.status()) {
-            Ok(StatusCode::BAD_REQUEST) => BrokerCheck::Ready,
-            Ok(StatusCode::UNAUTHORIZED) => BrokerCheck::SecretRejected,
-            Ok(_) => BrokerCheck::Unexpected,
-            Err(_) => BrokerCheck::Unreachable,
+        let Ok(response) = request.send().await else {
+            return (BrokerCheck::Unreachable, None);
+        };
+        match response.status() {
+            StatusCode::BAD_REQUEST => {
+                let lifetime = response
+                    .headers()
+                    .get("x-operalibre-max-gift-seconds")
+                    .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
+                    .filter(|v| (60..=crate::GIFT_MAX_LIFETIME_SECONDS).contains(v));
+                (BrokerCheck::Ready, lifetime)
+            }
+            StatusCode::UNAUTHORIZED => (BrokerCheck::SecretRejected, None),
+            _ => (BrokerCheck::Unexpected, None),
         }
     }
     fn room_path(action: &str, room: &str) -> anyhow::Result<String> {

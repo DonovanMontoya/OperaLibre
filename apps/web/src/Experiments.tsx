@@ -211,8 +211,8 @@ export function Experiments({ isOwner, books, onOpenBook, follow, listSlot }: {
           isOwner={isOwner}
           summary="Send a book to someone as a one-time link. They open it in the OperaLibre app, unwrap it, and keep their own copy, with no account on this server."
           facts={[
-            ["How the book travels", "Straight from this server to their device, so nothing needs to be port forwarded."],
-            ["What it needs", <>A small broker that you run yourself introduces the two. It never sees the book. Setting it up is a one-time step: <a href={GIFT_GUIDE} target="_blank" rel="noreferrer">read the setup guide</a>.</>],
+            ["How the book travels", "Your server sends an encrypted copy directly or through a relay. Keep the server online until the download finishes."],
+            ["What it needs", <>A broker handles the link and cover preview. Set up a relay too for phones on cellular or other Wi-Fi networks. <a href={GIFT_GUIDE} target="_blank" rel="noreferrer">Read the setup guide</a>.</>],
             ["Your responsibility", "Only share books you have the right to share."]
           ]}
           error={gifts.error}

@@ -17,7 +17,8 @@ import {
   resolveProgressLocation,
   resolveBookPosition,
   shouldResumeSavedPosition,
-  summarizeBookProgress
+  summarizeBookProgress,
+  syncedProgress
 } from "./reliability";
 import { getFreshProgress, getServerStorageKey } from "./api";
 import { progressSeekStorage, recordProgressSeekIntent } from "./progressSeekIntent";
@@ -694,7 +695,9 @@ export function usePlaybackControls({
         return;
       }
       if (inProgressElsewhere) {
-        updateBookProgress(book.id, inProgressElsewhere);
+        // Marked as the server's own copy: without its revision, every save made
+        // from here on would be refused and the player sent back to this place.
+        updateBookProgress(book.id, syncedProgress(inProgressElsewhere));
         resumeSelectedBook(book);
         return;
       }
@@ -736,7 +739,7 @@ export function usePlaybackControls({
           seekBookPositionInBook(book, saved.bookPositionSeconds, true,
             { ...location, bookPositionSeconds: saved.bookPositionSeconds }, false);
         } else {
-          if (server) updateBookProgress(book.id, server);
+          if (server) updateBookProgress(book.id, syncedProgress(server));
           resumeSelectedBook(book);
         }
       } else {
