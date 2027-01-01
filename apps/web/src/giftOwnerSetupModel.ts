@@ -1,5 +1,6 @@
 import { giftBrokerOrigin } from "./giftBrokerOrigin.ts";
 
+export type GiftCloudflareSetup = { apiToken: string; accountId?: string; relayOnly?: boolean; updateOnly?: boolean };
 export type GiftConnectivity = { iceServers: { urls: string[]; turnRestSecret?: string }[]; relayAllowed: boolean; requireRelay: boolean };
 export type GiftOwnerConfiguration = { configured: boolean; brokerOrigin: string | null; ownerSecretConfigured: boolean; allowReaders: boolean; retainSenderState?: boolean; autoRecoverSenders?: boolean; productionEnabled: false; connectivity: { cloudflareTurnConfigured?: boolean; iceServers: { urls: string[]; usernameConfigured: boolean; credentialConfigured: boolean; turnRestSecretConfigured: boolean }[]; relayAllowed: boolean; requireRelay: boolean } };
 export type GiftOwnerConfigurationRequest = { brokerOrigin: string; ownerSecret?: string; allowReaders: boolean; retainSenderState?: boolean; autoRecoverSenders?: boolean; ownerControlsBroker: true; connectivity?: GiftConnectivity };
@@ -68,7 +69,12 @@ export function giftOwnerConfigurationRequest(input: { brokerInput: string; owne
 }
 
 export type GiftRouteCheck = "working" | "notConfigured" | "refused" | "noAnswer" | "notChecked";
-export type GiftConnectionCheck = { broker: "ready" | "secretRejected" | "unexpected" | "unreachable"; relay: GiftRouteCheck; publicAddress: GiftRouteCheck; checkedAt: number };
+export function hasGiftRelay(connectivity: GiftOwnerConfiguration["connectivity"]): boolean {
+  return connectivity.relayAllowed && (connectivity.cloudflareTurnConfigured === true ||
+    connectivity.iceServers.some(server => server.turnRestSecretConfigured || server.credentialConfigured));
+}
+
+export type GiftConnectionCheck = { broker: "ready" | "secretRejected" | "unexpected" | "unreachable"; brokerMaxGiftSeconds?: number | null; relay: GiftRouteCheck; publicAddress: GiftRouteCheck; checkedAt: number };
 const ROUTE_CHECKS: readonly string[] = ["working", "notConfigured", "refused", "noAnswer", "notChecked"];
 const BROKER_CHECKS: readonly string[] = ["ready", "secretRejected", "unexpected", "unreachable"];
 
@@ -76,5 +82,7 @@ const BROKER_CHECKS: readonly string[] = ["ready", "secretRejected", "unexpected
 export function parseGiftConnectionCheck(value: unknown): GiftConnectionCheck {
   const v = (value ?? {}) as Partial<GiftConnectionCheck>;
   if (!BROKER_CHECKS.includes(v.broker as string) || !ROUTE_CHECKS.includes(v.relay as string) || !ROUTE_CHECKS.includes(v.publicAddress as string) || !Number.isSafeInteger(v.checkedAt) || v.checkedAt! <= 0) throw new Error("The connection check result could not be read.");
-  return { broker: v.broker!, relay: v.relay!, publicAddress: v.publicAddress!, checkedAt: v.checkedAt! };
+  const limit = v.brokerMaxGiftSeconds;
+  if (limit != null && (!Number.isSafeInteger(limit) || limit < 60 || limit > 86400)) throw new Error("The connection check result could not be read.");
+  return { broker: v.broker!, ...(limit !== undefined ? { brokerMaxGiftSeconds: limit } : {}), relay: v.relay!, publicAddress: v.publicAddress!, checkedAt: v.checkedAt! };
 }
