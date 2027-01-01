@@ -7,9 +7,8 @@
  *
  * So the build ships two copies of the entry stylesheet (vite.config.ts). The
  * page links a trimmed copy without those rules, which for a browser is the
- * same stylesheet. The phone apps load the complete copy before the app first
- * renders and then drop the trimmed one, leaving them with exactly the
- * original, in its original order. Splitting the rules into a second sheet
+ * same stylesheet. The phone apps link the complete copy from native.html,
+ * leaving every rule in its original order. Splitting the rules into a second sheet
  * that adds only the native rules would not do: those are interleaved with
  * the shared rules, and moving them to the end changes which rule wins.
  *
@@ -230,6 +229,9 @@ export function findTrimmedStylesheet(doc: Pick<Document, "styleSheets">): Eleme
  * native styling.
  */
 export function adoptCompleteStylesheet(doc: StylesheetDocument, href: string, timeoutMs = 3_000): Promise<void> {
+  // Capacitor normally opens native.html. Keep the swap for shells that
+  // open index.html, and retry if the linked stylesheet failed to load.
+  if (Array.from(doc.styleSheets).some(sheet => sheet.href === href)) return Promise.resolve();
   const trimmed = findTrimmedStylesheet(doc);
   return new Promise((resolve) => {
     const link = doc.createElement("link");

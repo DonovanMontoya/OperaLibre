@@ -29,5 +29,5 @@ export interface ServerBackend {
   freshProgress(book: Book, timeoutMs?: number): Promise<Progress | null>;
   saveProgress(bookId: string, progress: ProgressWrite, options?: ProgressWriteOptions): Promise<Progress>;
   completion(book: Book, finished: boolean, progress?: ProgressWrite): Promise<BookProgress>;
-  mediaPath(path: string): string;
+  mediaPath(path: string, token: string | null): string;
 }

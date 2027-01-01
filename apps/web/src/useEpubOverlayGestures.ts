@@ -1,17 +1,30 @@
 import { type RefObject, useCallback, useEffect, useRef } from "react";
 import { classifyPageGesture } from "./readerPagination";
 import type { PageTurnDirection, PageTurnDrag } from "./readerPageTurn";
+import { HOLD_MS } from "./readerTaps";
 
 export function useEpubOverlayGestures({
   viewerRef,
   beginPageDrag,
   turnPage,
-  handleOverlayTap
+  tapPage,
+  doubleClickPage,
+  mouseSelects,
+  beginSelection,
+  extendSelection,
+  finishSelection
 }: {
   viewerRef: RefObject<HTMLDivElement | null>;
   beginPageDrag: (direction: PageTurnDirection) => PageTurnDrag | null;
   turnPage: (direction: PageTurnDirection) => void;
-  handleOverlayTap: (stageX: number, clientX: number, clientY: number) => void;
+  tapPage: (clientX: number, clientY: number, mouse: boolean) => void;
+  doubleClickPage: (clientX: number, clientY: number) => void;
+  /** Dragging a mouse chooses words, as on any web page, instead of turning the page. */
+  mouseSelects: boolean;
+  /** A finger resting on the page; false when there is nothing under it to select. */
+  beginSelection: (clientX: number, clientY: number) => boolean;
+  extendSelection: (clientX: number, clientY: number) => void;
+  finishSelection: () => void;
 }) {
   // A horizontal swipe on the overlay turns the page as well.
   const overlaySwipeRef = useRef<{ x: number; y: number; at: number } | null>(null);
@@ -20,17 +33,50 @@ export function useEpubOverlayGestures({
   const overlayPointerRef = useRef<number | null>(null);
   const tapzonesRef = useRef<HTMLDivElement | null>(null);
 
+  // A finger that rests on the page selects the word under it, and from then
+  // until it lifts it chooses words instead of turning pages.
+  const holdTimerRef = useRef<number | null>(null);
+  const selectingRef = useRef(false);
+  const mousePressRef = useRef(false);
+  const mouseRef = useRef(false);
+  const endHold = useCallback(() => {
+    if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+    holdTimerRef.current = null;
+    const selecting = selectingRef.current;
+    selectingRef.current = false;
+    if (selecting) finishSelection();
+    return selecting;
+  }, [finishSelection]);
+
   const beginOverlayGesture = useCallback((clientX: number, clientY: number) => {
+    endHold();
     overlaySwipeRef.current = { x: clientX, y: clientY, at: performance.now() };
-  }, []);
+    holdTimerRef.current = window.setTimeout(() => {
+      holdTimerRef.current = null;
+      selectingRef.current = beginSelection(clientX, clientY);
+    }, HOLD_MS);
+  }, [beginSelection, endHold]);
 
   // Once the finger is plainly travelling sideways the page lifts and follows
   // it, rather than waiting for the finger to leave before it moves.
   const moveOverlayGesture = useCallback((clientX: number, clientY: number) => {
+    if (selectingRef.current) {
+      extendSelection(clientX, clientY);
+      return;
+    }
     const start = overlaySwipeRef.current;
     const width = viewerRef.current?.getBoundingClientRect().width ?? 0;
     if (!start || width <= 0) return;
     const deltaX = clientX - start.x;
+    if (mousePressRef.current) {
+      if (Math.hypot(deltaX, clientY - start.y) <= 4) return;
+      endHold();
+      selectingRef.current = beginSelection(start.x, start.y);
+      if (selectingRef.current) extendSelection(clientX, clientY);
+      else overlaySwipeRef.current = null;
+      return;
+    }
+    if (Math.hypot(deltaX, clientY - start.y) > 12) endHold();
     let dragging = overlayDragRef.current;
     if (!dragging) {
       if (Math.abs(deltaX) <= 12 || Math.abs(deltaX) < Math.abs(clientY - start.y) * 1.15) return;
@@ -40,7 +86,7 @@ export function useEpubOverlayGestures({
       dragging = overlayDragRef.current = { direction, drag };
     }
     dragging.drag.move((dragging.direction === "next" ? -deltaX : deltaX) / width);
-  }, [beginPageDrag, viewerRef]);
+  }, [beginPageDrag, beginSelection, endHold, extendSelection, viewerRef]);
 
   const endOverlayGesture = useCallback(
     (clientX: number, clientY: number) => {
@@ -49,6 +95,7 @@ export function useEpubOverlayGestures({
       overlayPointerRef.current = null;
       const dragging = overlayDragRef.current;
       overlayDragRef.current = null;
+      if (endHold()) return;
       const stage = viewerRef.current?.getBoundingClientRect();
       if (dragging) {
         // Far enough, or flicked: the page goes over. Otherwise it is put down.
@@ -70,13 +117,17 @@ export function useEpubOverlayGestures({
         return;
       }
       if (gesture === "tap") {
-        handleOverlayTap(clientX - stage.left, clientX, clientY);
+        tapPage(clientX, clientY, mouseRef.current);
       }
     },
-    [handleOverlayTap, turnPage, viewerRef]
+    [endHold, tapPage, turnPage, viewerRef]
   );
 
   const handleOverlayPointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+    // A second finger landing on the page leaves the selection to the first.
+    if (selectingRef.current || event.button !== 0) return;
+    mouseRef.current = event.pointerType === "mouse";
+    mousePressRef.current = mouseSelects && mouseRef.current;
     overlayPointerRef.current = event.pointerId;
     beginOverlayGesture(event.clientX, event.clientY);
     // Keep the lift on this layer even if the finger ends over the bars.
@@ -85,22 +136,37 @@ export function useEpubOverlayGestures({
     } catch {
       // Capture is a nicety; the gesture still resolves where it lifts.
     }
-  }, [beginOverlayGesture]);
+  }, [beginOverlayGesture, mouseSelects]);
+
+  // Two quick taps of a finger are told from one here; the browser does it for
+  // the mouse, at the speed the reader has chosen.
+  const handleOverlayDoubleClick = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
+    if (mouseRef.current) doubleClickPage(event.clientX, event.clientY);
+  }, [doubleClickPage]);
 
   const handleOverlayPointerMove = useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => moveOverlayGesture(event.clientX, event.clientY),
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      if (!selectingRef.current || event.pointerId === overlayPointerRef.current) moveOverlayGesture(event.clientX, event.clientY);
+    },
     [moveOverlayGesture]
   );
 
-  const handleOverlayPointerCancel = useCallback(() => {
+  const letGoOfPage = useCallback(() => {
+    endHold();
     overlayPointerRef.current = null;
     overlaySwipeRef.current = null;
     overlayDragRef.current?.drag.release(false);
     overlayDragRef.current = null;
-  }, []);
+  }, [endHold]);
+
+  const handleOverlayPointerCancel = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+    if (!selectingRef.current || event.pointerId === overlayPointerRef.current) letGoOfPage();
+  }, [letGoOfPage]);
 
   const handleOverlayPointerUp = useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => endOverlayGesture(event.clientX, event.clientY),
+    (event: React.PointerEvent<HTMLDivElement>) => {
+      if (!selectingRef.current || event.pointerId === overlayPointerRef.current) endOverlayGesture(event.clientX, event.clientY);
+    },
     [endOverlayGesture]
   );
 
@@ -121,7 +187,7 @@ export function useEpubOverlayGestures({
       event.pointerId === overlayPointerRef.current && !tapzonesRef.current?.contains(event.target as Node | null);
     const letGo = () => {
       tracking = false;
-      handleOverlayPointerCancel();
+      letGoOfPage();
     };
     const handlePointerDown = (event: PointerEvent) => {
       // A new first finger means the last one has lifted, even if the web
@@ -136,6 +202,7 @@ export function useEpubOverlayGestures({
         return;
       }
       tracking = true;
+      mouseRef.current = event.pointerType === "mouse";
       overlayPointerRef.current = event.pointerId;
       beginOverlayGesture(event.clientX, event.clientY);
     };
@@ -165,10 +232,12 @@ export function useEpubOverlayGestures({
       document.removeEventListener("pointercancel", handlePointerCancel, true);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [beginOverlayGesture, endOverlayGesture, handleOverlayPointerCancel, moveOverlayGesture]);
+  }, [beginOverlayGesture, endOverlayGesture, letGoOfPage, moveOverlayGesture]);
+  useEffect(() => () => { endHold(); }, [endHold]);
 
   return {
     tapzonesRef,
+    handleOverlayDoubleClick,
     handleOverlayPointerDown,
     handleOverlayPointerMove,
     handleOverlayPointerUp,

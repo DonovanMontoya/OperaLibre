@@ -137,6 +137,40 @@ export function CoverImage({ source, preview = null, className, small, onLoad, o
   );
 }
 
+const shelfObservers = new WeakMap<Element, IntersectionObserver>();
+const waitingCovers = new WeakMap<Element, () => void>();
+
+// An image's loading="lazy" only defers the network request. On a phone,
+// finding its source can already mean several trips to the filesystem.
+export function DeferredShelfCover({ book }: { book: BookInfo }) {
+  const [near, setNear] = useState(false);
+  const observe = useCallback((element: HTMLSpanElement | null) => {
+    if (!element) return;
+    const pane = element.closest(".library-pane");
+    if (!pane || typeof IntersectionObserver === "undefined") {
+      setNear(true);
+      return;
+    }
+    let observer = shelfObservers.get(pane);
+    if (!observer) {
+      observer = new IntersectionObserver(entries => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) waitingCovers.get(entry.target)?.();
+        }
+      }, { root: pane, rootMargin: "1200px 0px" });
+      shelfObservers.set(pane, observer);
+    }
+    waitingCovers.set(element, () => setNear(true));
+    observer.observe(element);
+    return () => {
+      observer.unobserve(element);
+      waitingCovers.delete(element);
+    };
+  }, []);
+  return near ? <CoverArt book={book} size="small" />
+    : <span ref={observe} className="cover-mark cover-art-pending" aria-hidden="true" />;
+}
+
 export function CoverArt({ book, size }: { book: BookInfo; size: "small" | "large" }) {
   const className = size === "small" ? "cover-mark" : "large-cover";
   const variant = size === "small" ? "thumb" : "display";

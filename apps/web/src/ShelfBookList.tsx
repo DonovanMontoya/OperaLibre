@@ -10,7 +10,7 @@ import type { ShelfBook } from "./shelfBooks";
 import { summarizeSharedProgress } from "./sharedProgress";
 import { bookSortGroupCaption, shelfLetterIndex, type SortMode } from "./shelfSort";
 import { bookProgressLabel, bookSubtitle, countLabel, durationFromTracks, formatDurationLabel } from "./formatting";
-import { CoverArt } from "./CoverArt";
+import { CoverArt, DeferredShelfCover } from "./CoverArt";
 import { mediaUrl } from "./api";
 import type { OfflineReadiness } from "./offlineReadiness";
 import { nextRunKeys } from "./shelfRunKeys";
@@ -200,6 +200,7 @@ const ShelfLetterIndex = memo(function ShelfLetterIndex({ headings, reversed }: 
 const BookRow = memo(function BookRow({
   book,
   place,
+  deferCover,
   selected,
   playing,
   downloaded,
@@ -218,6 +219,7 @@ const BookRow = memo(function BookRow({
   book: ShelfBook;
   /** Its number on the shelf, or null when the row shows a cover instead. */
   place: number | null;
+  deferCover: boolean;
   selected: boolean;
   playing: boolean;
   downloaded: boolean;
@@ -291,7 +293,9 @@ const BookRow = memo(function BookRow({
         className={`book-row ${selected ? "active" : ""} ${playing ? "playing" : ""} ${book.progress?.status === "inProgress" ? "in-progress" : ""} ${unavailableOffline ? "offline-unavailable" : ""} ${hasMissingOfflineFiles ? "has-offline-warning" : ""}`}
         onClick={() => onSelectBook(book.id)}
       >
-        {place === null ? (
+        {deferCover ? (
+          <DeferredShelfCover book={book} />
+        ) : place === null ? (
           <CoverArt book={book} size="small" />
         ) : (
           <span className="index">{String(place).padStart(2, "0")}</span>
@@ -526,6 +530,7 @@ export const ShelfBookList = memo(function ShelfBookList({
               key={book.id}
               book={book}
               place={native || isGridView || book.coverArtUrl ? null : index + 1}
+              deferCover={native && index >= SHELF_FIRST_ROWS_PER_LEAF}
               selected={book.id === selectedBookId}
               playing={book.id === playbackBookId}
               downloaded={downloadedBookIds.has(book.id)}
