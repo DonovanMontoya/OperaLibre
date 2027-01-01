@@ -308,6 +308,29 @@ pub(crate) enum TextSource {
     Transcript,
 }
 
+/// What a word or name means at two points of its chapter, so a listener who
+/// looks it up is told no more than they have heard.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct DictionaryEntry {
+    name: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    person: bool,
+    /// Safe where the word first comes up in the chapter; empty when nothing is.
+    #[serde(default, deserialize_with = "null_as_default")]
+    intro: String,
+    /// Everything known of it once the chapter is over.
+    #[serde(default, deserialize_with = "null_as_default")]
+    known: String,
+}
+
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ChapterNote {
@@ -329,6 +352,8 @@ pub(crate) struct ChapterNote {
     pub(crate) people: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) terms: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dictionary: Vec<DictionaryEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) model: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1032,6 +1057,7 @@ async fn generate(
                 summary: None,
                 people: Vec::new(),
                 terms: Vec::new(),
+                dictionary: Vec::new(),
                 model: None,
                 text_truncated: false,
             };
@@ -1042,6 +1068,7 @@ async fn generate(
                 })
                 .await;
                 let (chapter_text, truncated) = head_characters(&text, MAX_CHAPTER_CHARACTERS);
+                let earlier = earlier_definitions(&notes.chapters, plan, chapter_text);
                 let mut request = NoteRequest {
                     book_title: &book.title,
                     author: book.author.as_deref(),
@@ -1051,7 +1078,9 @@ async fn generate(
                     source,
                     text: chapter_text,
                     prior: &prior_summaries,
+                    earlier: &earlier,
                     retry: false,
+                    dictionary: true,
                 };
                 let mut result = write_note(&client, provider, &request).await;
                 if matches!(result, Err(NoteError::Invalid(_))) {
@@ -1062,6 +1091,9 @@ async fn generate(
                     .await;
                     request.prior = &[];
                     request.retry = true;
+                    // The dictionary is the longest part, and the one a
+                    // chapter's note can do without.
+                    request.dictionary = result != Err(TRUNCATED);
                     result = write_note(&client, provider, &request).await;
                 }
                 let written = match result {
@@ -1081,6 +1113,7 @@ async fn generate(
                 note.summary = Some(written.summary);
                 note.people = written.people;
                 note.terms = written.terms;
+                note.dictionary = written.dictionary;
                 note.model = Some(provider.model.clone());
                 note.text_truncated = truncated;
             }
@@ -1125,7 +1158,70 @@ struct NoteRequest<'a> {
     source: TextSource,
     text: &'a str,
     prior: &'a [(String, String)],
+    /// What earlier chapters' notes say about the words in this one.
+    earlier: &'a [(String, String)],
     retry: bool,
+    /// Whether to ask for the dictionary.
+    dictionary: bool,
+}
+
+const MAX_EARLIER_DEFINITION_BYTES: usize = 12 * 1024;
+
+/// Lowercase words with a space around each, so a name is only found whole.
+fn spaced_words(text: &str) -> String {
+    let mut spaced = String::with_capacity(text.len() + 2);
+    spaced.push(' ');
+    for word in text
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+    {
+        spaced.extend(word.chars().flat_map(char::to_lowercase));
+        spaced.push(' ');
+    }
+    spaced
+}
+
+/// The latest meaning that chapters before this one gave each name in its
+/// text, the most recent chapters' first. A person is also found by any one of
+/// their names.
+fn earlier_definitions(
+    chapters: &[ChapterNote],
+    plan: &ChapterPlan,
+    text: &str,
+) -> Vec<(String, String)> {
+    let mut before: Vec<&ChapterNote> = chapters
+        .iter()
+        .filter(|note| note.index < plan.index && note.start_seconds < plan.start_seconds)
+        .collect();
+    before.sort_by_key(|note| std::cmp::Reverse(note.index));
+    if before.iter().all(|note| note.dictionary.is_empty()) {
+        return Vec::new();
+    }
+    let words = spaced_words(text);
+    let mut seen = std::collections::HashSet::new();
+    let mut bytes = 0;
+    let mut found = Vec::new();
+    for entry in before.iter().flat_map(|note| &note.dictionary) {
+        let name = spaced_words(&entry.name);
+        if entry.known.is_empty() || name.trim().is_empty() || !seen.insert(name.clone()) {
+            continue;
+        }
+        let mentioned = words.contains(&name)
+            || words.contains(&format!("{}s ", name.trim_end()))
+            // Scripts that put no spaces between words.
+            || (!entry.name.is_ascii() && text.contains(&entry.name))
+            || (entry.person
+                && name
+                    .split_whitespace()
+                    .filter(|part| part.chars().count() > 2)
+                    .any(|part| words.contains(&format!(" {part} "))));
+        let size = entry.name.len() + entry.known.len();
+        if mentioned && bytes + size <= MAX_EARLIER_DEFINITION_BYTES {
+            bytes += size;
+            found.push((entry.name.clone(), entry.known.clone()));
+        }
+    }
+    found
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -1136,19 +1232,56 @@ struct WrittenNote {
     people: Vec<String>,
     #[serde(default)]
     terms: Vec<String>,
+    /// Read leniently: a model that gets this part wrong still wrote a note.
+    #[serde(default, deserialize_with = "dictionary_entries")]
+    dictionary: Vec<DictionaryEntry>,
+}
+
+const MAX_DICTIONARY_ENTRIES: usize = 25;
+const MAX_DEFINITION_BYTES: usize = 4096;
+
+fn dictionary_entries<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<DictionaryEntry>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| DictionaryEntry::deserialize(item).ok())
+        .map(|entry| DictionaryEntry {
+            name: entry.name.trim().to_string(),
+            person: entry.person,
+            intro: entry.intro.trim().to_string(),
+            known: entry.known.trim().to_string(),
+        })
+        .filter(|entry| {
+            !entry.name.is_empty()
+                && !(entry.intro.is_empty() && entry.known.is_empty())
+                && [&entry.name, &entry.intro, &entry.known]
+                    .iter()
+                    .all(|text| text.len() <= MAX_DEFINITION_BYTES)
+        })
+        .take(MAX_DICTIONARY_ENTRIES)
+        .collect())
 }
 
 const NOTE_INSTRUCTIONS: &str = "You write chapter notes for someone listening to an audiobook. They read them to remember where they are, or to decide whether to revisit a chapter, so accuracy matters more than style.
 
-Write four things about the chapter you are given:
+Write five things about the chapter you are given:
 - synopsis: one or two sentences a listener could read before hearing the chapter without anything being spoiled. Say what the chapter sets up or who it follows. Never reveal outcomes, deaths, twists, reveals, or how a conflict resolves.
 - summary: a full account of what happens in the chapter, in the order it happens, in one to three paragraphs. Spoilers for this chapter are expected here, but say nothing about later chapters.
 - people: the characters who appear or matter in this chapter, each as \"Name: who they are and what they do here\".
 - terms: places, objects, organizations, or invented words the chapter introduces or relies on, each as \"Term: what it is\". Leave it empty when there are none.
+- dictionary: up to 25 names and invented words from this chapter that someone might look up while listening, people included. Leave out ordinary words. Spell each the way the chapter does, and the same way every time. For each give:
+  - name: the word or name alone. Never put another name for it here if the link between the two is a secret or a discovery.
+  - person: true for a character, false for anything else.
+  - intro: one sentence for a listener at the word's first mention in this chapter. Use only what earlier chapters told and what is plain at that mention. Nothing that happens or comes out later in this chapter, not even as a hint. Leave it empty if nothing can be said safely.
+  - known: one to three sentences for a listener who has just finished this chapter: what the word means or who the person is, given everything told so far. It replaces the word's earlier definition, so when one is given, keep what still holds and add what this chapter tells.
 
 Front and back matter, such as credits, a dedication, or acknowledgements, gets a one-line synopsis and summary saying what it is, and empty lists.
 
-Use only what the chapter text and the earlier summaries say; do not draw on outside knowledge of the book, which could spoil later chapters.";
+Use only what the chapter text and the earlier summaries and definitions say; do not draw on outside knowledge of the book, which could spoil later chapters.";
 
 const TRANSCRIPT_CAVEAT: &str = "The chapter text is an automatic transcript of the narration, so it has no paragraphing and may misspell names. Spell each name the way the earlier summaries do, or else the most plausible way.";
 
@@ -1178,11 +1311,21 @@ fn note_prompt(request: &NoteRequest<'_>) -> String {
         }
         prompt.push_str("</earlier_summaries>\n");
     }
+    if request.dictionary && !request.earlier.is_empty() {
+        prompt.push_str("\n<earlier_definitions>\n");
+        for (name, known) in request.earlier {
+            prompt.push_str(&format!("{name}: {known}\n"));
+        }
+        prompt.push_str("</earlier_definitions>\n");
+    }
     prompt.push_str("\n<chapter_text>\n");
     prompt.push_str(request.text);
     prompt.push_str("\n</chapter_text>\n\nWrite the notes for this chapter as JSON.");
     if request.retry {
-        prompt.push_str("\nReturn only one JSON object for the chapter above. Use nonempty strings for synopsis and summary, and arrays of strings for people and terms. Use [] for empty lists. Keep the notes concise.");
+        prompt.push_str("\nReturn only one JSON object for the chapter above. Use nonempty strings for synopsis and summary, arrays of strings for people and terms, and an array of objects for dictionary. Use [] for empty lists. Keep the notes concise.");
+    }
+    if !request.dictionary {
+        prompt.push_str("\nSkip the dictionary this time: return [] for it.");
     }
     prompt
 }
@@ -1195,8 +1338,19 @@ fn note_schema() -> serde_json::Value {
             "summary": { "type": "string" },
             "people": { "type": "array", "items": { "type": "string" } },
             "terms": { "type": "array", "items": { "type": "string" } },
+            "dictionary": { "type": "array", "items": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "person": { "type": "boolean" },
+                    "intro": { "type": "string" },
+                    "known": { "type": "string" },
+                },
+                "required": ["name", "person", "intro", "known"],
+                "additionalProperties": false,
+            } },
         },
-        "required": ["synopsis", "summary", "people", "terms"],
+        "required": ["synopsis", "summary", "people", "terms", "dictionary"],
         "additionalProperties": false,
     })
 }
@@ -1232,7 +1386,7 @@ fn openai_body(model: &str, request: &NoteRequest<'_>) -> serde_json::Value {
     serde_json::json!({
         "model": model,
         "messages": [
-            { "role": "system", "content": format!("{NOTE_INSTRUCTIONS}\n\nReply with a JSON object with exactly these keys: synopsis (string), summary (string), people (array of strings), terms (array of strings).") },
+            { "role": "system", "content": format!("{NOTE_INSTRUCTIONS}\n\nReply with a JSON object with exactly these keys: synopsis (string), summary (string), people (array of strings), terms (array of strings), dictionary (array of objects with name, person, intro, and known).") },
             { "role": "user", "content": note_prompt(request) },
         ],
         "response_format": { "type": "json_object" },
@@ -1329,6 +1483,7 @@ fn parse_note(text: &str) -> Result<WrittenNote, NoteError> {
         summary: note.summary.trim().to_string(),
         people: tidy_list(note.people),
         terms: tidy_list(note.terms),
+        dictionary: note.dictionary,
     })
 }
 
@@ -1696,6 +1851,7 @@ mod tests {
                 summary: "All of it.".into(),
                 people: vec!["Ana: a pilot".into()],
                 terms: vec![],
+                dictionary: vec![],
             }
         );
         assert!(parse_note("{\"synopsis\":\"x\",\"summary\":\" \"}").is_err());
@@ -1728,7 +1884,9 @@ mod tests {
             source: TextSource::Transcript,
             text: "words",
             prior: &prior,
+            earlier: &[],
             retry: false,
+            dictionary: true,
         };
         let prompt = note_prompt(&request);
         assert!(prompt.starts_with("Book: Skyfall by R. Lee\nChapter 2 of 9: Two\n"));
@@ -1742,6 +1900,91 @@ mod tests {
                 .get("fallbacks")
                 .is_none()
         );
+    }
+}
+
+#[cfg(test)]
+mod earlier_definition_tests {
+    use super::*;
+
+    fn note(index: usize, entries: &[(&str, bool, &str)]) -> ChapterNote {
+        serde_json::from_value(serde_json::json!({
+            "index": index, "title": format!("Chapter {index}"),
+            "startSeconds": index as f64 * 60.0, "endSeconds": (index + 1) as f64 * 60.0,
+            "source": "ebook", "charactersOfText": 1,
+            "dictionary": entries.iter().map(|(name, person, known)| serde_json::json!({
+                "name": name, "person": person, "intro": "", "known": known,
+            })).collect::<Vec<_>>(),
+        }))
+        .unwrap()
+    }
+
+    fn plan(index: usize) -> ChapterPlan {
+        ChapterPlan {
+            index,
+            title: "Now".into(),
+            start_seconds: index as f64 * 60.0,
+            end_seconds: None,
+            ebook_text: None,
+        }
+    }
+
+    #[test]
+    fn only_the_latest_earlier_meaning_of_a_mentioned_name_is_given() {
+        let chapters = [
+            note(
+                0,
+                &[
+                    ("Velkarn", false, "First."),
+                    ("Tomas Ostrel", true, "A miller."),
+                ],
+            ),
+            note(
+                1,
+                &[
+                    ("Velkarn", false, "Second."),
+                    ("Ash'Kel", false, "A rite."),
+                    ("Tarn", false, "A river."),
+                ],
+            ),
+            note(
+                2,
+                &[("Velkarn", false, ""), ("Warden", false, "A gatekeeper.")],
+            ),
+            note(3, &[("Velkarn", false, "This chapter's own old note.")]),
+            note(
+                4,
+                &[("Velkarn", false, "Later."), ("Ostrel", true, "Later.")],
+            ),
+        ];
+        let text = "Two wardens left VELKARN’S gate. Ostrel spoke of Ash’Kel and a tarnished cup.";
+        let found = earlier_definitions(&chapters, &plan(3), text);
+        let found: Vec<_> = found
+            .iter()
+            .map(|(name, known)| (&**name, &**known))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("Warden", "A gatekeeper."),
+                ("Velkarn", "Second."),
+                ("Ash'Kel", "A rite."),
+                ("Tomas Ostrel", "A miller."),
+            ]
+        );
+        assert!(earlier_definitions(&chapters, &plan(0), text).is_empty());
+    }
+
+    #[test]
+    fn earlier_meanings_stay_within_their_budget() {
+        let long = "x".repeat(4_000);
+        let names: Vec<String> = (0..9).map(|at| format!("Name{at}")).collect();
+        let entries: Vec<_> = names
+            .iter()
+            .map(|name| (name.as_str(), false, long.as_str()))
+            .collect();
+        let found = earlier_definitions(&[note(0, &entries)], &plan(1), &names.join(" "));
+        assert_eq!(found.len(), 3);
     }
 }
 
@@ -1763,5 +2006,45 @@ mod response_budget_tests {
         note["people"] = serde_json::json!([]);
         note["terms"] = serde_json::json!(vec!["term"; 61]);
         assert!(super::parse_note(&note.to_string()).is_err());
+    }
+
+    #[test]
+    fn keeps_a_note_whose_dictionary_is_partly_unusable() {
+        let entry = |name: &str, known: &str| serde_json::json!({"name": name, "person": false, "intro": "", "known": known});
+        let mut note = serde_json::json!({"synopsis":"Brief", "summary":"Summary", "people":[], "terms":[],
+            "dictionary": [entry(" Velkarn ", "A walled harbor."), "Velkarn: loose text", entry("Empty", " "), entry("Long", &"x".repeat(4097))]});
+        let parsed = super::parse_note(&note.to_string()).unwrap();
+        assert_eq!(parsed.dictionary.len(), 1);
+        assert_eq!(parsed.dictionary[0].name, "Velkarn");
+        note["dictionary"] = "none".into();
+        assert!(
+            super::parse_note(&note.to_string())
+                .unwrap()
+                .dictionary
+                .is_empty()
+        );
+        note["dictionary"] = serde_json::json!(vec![entry("Velkarn", "A walled harbor."); 80]);
+        assert_eq!(
+            super::parse_note(&note.to_string())
+                .unwrap()
+                .dictionary
+                .len(),
+            super::MAX_DICTIONARY_ENTRIES
+        );
+        note["dictionary"] = serde_json::json!([
+            {"name": "Ostrel", "person": null, "intro": "A ferry.", "known": null},
+            {"name": "Tarn", "known": "A river."},
+            {"name": "Nothing", "intro": null},
+            {"intro": "No name.", "known": "No name."},
+        ]);
+        let parsed = super::parse_note(&note.to_string()).unwrap().dictionary;
+        let parts: Vec<_> = parsed
+            .iter()
+            .map(|entry| (&*entry.name, &*entry.intro, &*entry.known))
+            .collect();
+        assert_eq!(
+            parts,
+            [("Ostrel", "A ferry.", ""), ("Tarn", "", "A river.")]
+        );
     }
 }
