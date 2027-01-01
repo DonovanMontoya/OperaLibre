@@ -1,4 +1,4 @@
-//! Experimental sender primitive. No production entry point starts it.
+//! Sender sessions for the opt-in book gift service.
 use crate::share_connectivity::ConnectivityConfig;
 use crate::share_transfer::encode_chunk;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -100,8 +100,16 @@ pub async fn probe_candidates(
     connectivity: &ConnectivityConfig,
     limit: std::time::Duration,
 ) -> anyhow::Result<CandidateProbe> {
+    probe_candidates_on(connectivity, limit, "0.0.0.0:0").await
+}
+
+pub(crate) async fn probe_candidates_on(
+    connectivity: &ConnectivityConfig,
+    limit: std::time::Duration,
+    bind: &str,
+) -> anyhow::Result<CandidateProbe> {
     let (gathered, mut complete) = tokio::sync::mpsc::channel(1);
-    let peer = create_configured_peer(connectivity, Arc::new(GatherHandler(gathered))).await?;
+    let peer = bind_configured_peer(connectivity, Arc::new(GatherHandler(gathered)), bind).await?;
     let mut peer_close = PeerCloseGuard::new(peer.clone());
     let probe = async {
         peer.create_data_channel("operalibre-check", None).await?;
@@ -210,6 +218,47 @@ pub struct PeerAuthentication {
 const MAX_PEER_ATTEMPTS: usize = 17;
 const GENERATION_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 const PEER_CLEANUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+// Both the generation watcher and the ready queue contact the Worker. At
+// 250 ms each, a single unopened gift could exhaust a free account in hours.
+// Keep quick opens and active transfers responsive, then allow up to four
+// seconds to notice a recipient within the phone's 30-second setup window.
+fn broker_poll_delay(start: tokio::time::Instant, active: bool) -> std::time::Duration {
+    if active || start.elapsed() < std::time::Duration::from_secs(20) {
+        GENERATION_POLL
+    } else {
+        std::time::Duration::from_secs(4)
+    }
+}
+
+/// A single failed lookup during hours of waiting should not strand a gift.
+/// Retry only read-only lookups before a peer is active. Never replay a
+/// signal, retry a rejected claim, or relax the transfer authorization check.
+async fn waiting_lookup<T, F: std::future::Future<Output = anyhow::Result<T>>>(
+    mut read: impl FnMut() -> F,
+    waiting: impl Fn() -> bool,
+) -> anyhow::Result<T> {
+    for seconds in [1, 2, 4] {
+        match read().await {
+            Err(error) if waiting() && temporary_lookup_failure(&error) => {
+                tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
+            }
+            outcome => return outcome,
+        }
+    }
+    read().await
+}
+
+fn temporary_lookup_failure(error: &anyhow::Error) -> bool {
+    if let Some(http) = error.downcast_ref::<crate::share_broker::BrokerHttpError>() {
+        return http.0.is_server_error()
+            || http.0 == reqwest::StatusCode::REQUEST_TIMEOUT
+            || http.0 == reqwest::StatusCode::TOO_MANY_REQUESTS;
+    }
+    error.downcast_ref::<reqwest::Error>().is_some_and(|error| {
+        error.is_timeout() || error.is_connect() || error.is_body() || error.is_request()
+    })
+}
 
 /// Own close separately from the transfer future. Aborting a session, including
 /// while its file drain or close join is pending, must not drop the only close
@@ -334,7 +383,7 @@ pub async fn run_authenticated_sender_with_connectivity(
             let capability = monitor_capability.clone();
             async move { broker.session_generation(&room, &capability).await }
         },
-        move |generation, file, stop| {
+        move |generation, file, stop, activity| {
             run_authenticated_peer_with_connectivity(
                 broker.clone(),
                 room.clone(),
@@ -346,6 +395,7 @@ pub async fn run_authenticated_sender_with_connectivity(
                 auth.clone(),
                 connectivity.clone(),
                 stop,
+                Some(activity),
             )
         },
     )
@@ -365,7 +415,12 @@ async fn supervise_sender<G, GF, A, AF>(
 where
     G: FnMut() -> GF,
     GF: std::future::Future<Output = anyhow::Result<u64>>,
-    A: FnMut(u64, tokio::fs::File, tokio::sync::watch::Receiver<bool>) -> AF,
+    A: FnMut(
+        u64,
+        tokio::fs::File,
+        tokio::sync::watch::Receiver<bool>,
+        tokio::sync::watch::Sender<bool>,
+    ) -> AF,
     AF: std::future::Future<Output = anyhow::Result<()>>,
 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
@@ -381,7 +436,7 @@ where
         biased;
         _ = stop.changed() => anyhow::bail!("share cancelled"),
         _ = tokio::time::sleep_until(deadline) => anyhow::bail!("share expired"),
-        result = generation() => result?,
+        result = waiting_lookup(&mut generation, || true) => result?,
     };
     crate::share_broker::validate_generation(current)?;
     for _ in 0..MAX_PEER_ATTEMPTS {
@@ -392,19 +447,25 @@ where
         file.seek(std::io::SeekFrom::Start(0)).await?;
         ensure_sender_active(&stop, expires_at)?;
         let (cancel, cancelled) = tokio::sync::watch::channel(false);
-        let peer = attempt(current, file, cancelled);
+        let (activity, mut active) = tokio::sync::watch::channel(false);
+        let peer = attempt(current, file, cancelled, activity.clone());
         let monitor_stop = stop.clone();
         let previous = current;
         let next = async {
+            let started = tokio::time::Instant::now();
             loop {
                 ensure_sender_active(&monitor_stop, expires_at)?;
-                let observed = generation().await?;
+                let observed = waiting_lookup(&mut generation, || !*active.borrow()).await?;
                 crate::share_broker::validate_generation(observed)?;
                 anyhow::ensure!(observed >= previous, "signaling generation moved backwards");
                 if observed > previous {
                     return Ok::<_, anyhow::Error>(observed);
                 }
-                tokio::time::sleep(GENERATION_POLL).await;
+                let delay = broker_poll_delay(started, *active.borrow_and_update());
+                tokio::select! {
+                    _ = active.changed() => {},
+                    _ = tokio::time::sleep(delay) => {},
+                }
             }
         };
         tokio::pin!(peer, next);
@@ -422,6 +483,7 @@ where
                     if result.is_ok() {
                         return Ok(());
                     }
+                    activity.send_replace(false);
                 }
             }
         };
@@ -658,7 +720,10 @@ impl AuthSignaling {
             .json(&body)
             .send()
             .await?;
-        anyhow::ensure!(response.status().is_success(), "broker signaling failed");
+        anyhow::ensure!(
+            response.status().is_success(),
+            crate::share_broker::BrokerHttpError(response.status())
+        );
         let mut data = Vec::new();
         while let Some(chunk) = response.chunk().await? {
             anyhow::ensure!(
@@ -691,15 +756,17 @@ impl AuthSignaling {
         Ok(signals)
     }
     async fn wait_for(&self, after: u32, sequence: u32, kind: &str) -> anyhow::Result<String> {
+        let started = tokio::time::Instant::now();
         loop {
-            if let Some(signal) = self.poll(after).await?.into_iter().next() {
+            let signals = waiting_lookup(|| self.poll(after), || kind == "ready").await?;
+            if let Some(signal) = signals.into_iter().next() {
                 anyhow::ensure!(
                     signal.sequence == sequence && signal.kind == kind,
                     "unexpected signal"
                 );
                 return Ok(signal.message);
             }
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            tokio::time::sleep(broker_poll_delay(started, kind != "ready")).await;
         }
     }
 }
@@ -732,6 +799,7 @@ pub async fn run_authenticated_peer(
         auth,
         ConnectivityConfig::default(),
         stop,
+        None,
     )
     .await
 }
@@ -751,6 +819,7 @@ async fn run_authenticated_peer_with_connectivity(
     auth: PeerAuthentication,
     connectivity: ConnectivityConfig,
     mut stop: tokio::sync::watch::Receiver<bool>,
+    activity: Option<tokio::sync::watch::Sender<bool>>,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(!*stop.borrow(), "share cancelled");
     connectivity.validate_invitation(
@@ -765,6 +834,9 @@ async fn run_authenticated_peer_with_connectivity(
     };
     let ready: Ready = serde_json::from_str(&ready_message)?;
     decode_32(&ready.challenge)?;
+    if let Some(activity) = activity {
+        activity.send_replace(true);
+    }
     let (mut file, offset, prefix) = if let Some(request) = ready.resume {
         anyhow::ensure!(generation > 0, "resume requires a rotated generation");
         let file = file.into_std().await;
@@ -929,9 +1001,26 @@ pub async fn create_configured_peer(
     connectivity: &ConnectivityConfig,
     handler: Arc<dyn PeerConnectionEventHandler>,
 ) -> anyhow::Result<Arc<dyn PeerConnection>> {
+    bind_configured_peer(connectivity, handler, "0.0.0.0:0").await
+}
+
+/// A local recipient for same-host recovery tests. The sender still uses
+/// the normal interface set, including any configured relay.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub async fn create_loopback_recipient(
+    handler: Arc<dyn PeerConnectionEventHandler>,
+) -> anyhow::Result<Arc<dyn PeerConnection>> {
+    bind_configured_peer(&ConnectivityConfig::default(), handler, "127.0.0.1:0").await
+}
+
+async fn bind_configured_peer(
+    connectivity: &ConnectivityConfig,
+    handler: Arc<dyn PeerConnectionEventHandler>,
+    bind: &str,
+) -> anyhow::Result<Arc<dyn PeerConnection>> {
     Ok(Arc::new(
         configured_peer_builder(connectivity, handler)?
-            .with_udp_addrs(vec!["0.0.0.0:0".to_owned()])
+            .with_udp_addrs(vec![bind.to_owned()])
             .build()
             .await?,
     ))

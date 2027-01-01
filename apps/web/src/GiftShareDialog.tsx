@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AudioLines, BookOpen, Gift, Headphones, ImageIcon, Tag, X, type LucideIcon } from "lucide-react";
-import { captureGiftOwnerSetupGuard as captureGiftServerGuard, createSelectedBookGift, getBookGiftInventory } from "./api";
+import { captureGiftOwnerSetupGuard as captureGiftServerGuard, createSelectedBookGift, getBookGiftInventory, revokePendingGift } from "./api";
+import { ApiError } from "./apiError";
 import { useModalFocus } from "./useModalFocus";
 import { alignmentGiftSelection, defaultGiftSelection, giftAssetDisabledReason, giftSelectionSummary, giftSizeLabel, parseCreatedGift, parseGiftInventory, selectedGiftRequest, type CreatedGift, type GiftInventory, type GiftInventoryAsset, type SelectedGiftRequest, type SenderCreatedGift } from "./giftSelectionModel";
 import "./giftShare.css";
@@ -8,9 +9,10 @@ import "./giftShare.css";
 export type GiftSenderApi = {
   captureGuard?: () => () => boolean;
   inventory(bookId: string, signal: AbortSignal): Promise<GiftInventory>;
+  revokePending?(id: string, signal: AbortSignal): Promise<void>;
   create(input: SelectedGiftRequest, signal: AbortSignal): Promise<SenderCreatedGift>;
 };
-const senderApi: GiftSenderApi = { captureGuard: captureGiftServerGuard, inventory: getBookGiftInventory, create: createSelectedBookGift };
+const senderApi: GiftSenderApi = { captureGuard: captureGiftServerGuard, inventory: getBookGiftInventory, create: createSelectedBookGift, revokePending: revokePendingGift };
 
 // Readers choose parts of a book, not files; the file name stays as a hint.
 const ASSET_NAMES: Record<GiftInventoryAsset["kind"], [string, LucideIcon]> = {
@@ -27,6 +29,32 @@ function expiryLabel(seconds: number) {
   return at.toLocaleString([], sameDay ? { hour: "numeric", minute: "2-digit" } : { weekday: "short", hour: "numeric", minute: "2-digit" });
 }
 
+const DURATION_REFUSED = "This broker declined the longer link. Choose 15 minutes and try again, or ask the server owner to update the gift broker.";
+
+function creationError(failure: unknown, expiry: number) {
+  if (failure instanceof ApiError) {
+    if (failure.status === 409 && failure.message.startsWith("The gift broker rejected this link duration")) {
+      return DURATION_REFUSED;
+    }
+    if (failure.status === 409 && failure.message.startsWith("The gift broker declined the reservation")) {
+      return "The broker declined this gift. No link was created. Ask the server owner to run Check connection in Book gifts.";
+    }
+    if (failure.status === 429 && failure.message.startsWith("Too many retained share invitations")) {
+      return "The gift slots are full. Revoke a waiting gift or ask the owner to choose Retry broker cleanup under Book gifts → Update setup → Maintenance.";
+    }
+    if (failure.status === 429 && failure.message.startsWith("Share transfer capacity is full")) {
+      return "All gift transfers are busy. Revoke a waiting link or try again after a gift finishes or expires.";
+    }
+    if (failure.status === 503 && failure.message.startsWith("Broker room reservation failed") && expiry > 900) {
+      return "The broker couldn’t reserve this link. Older brokers accept up to 15 minutes. Try a shorter link or ask the owner to update the broker and retry cleanup.";
+    }
+    if (failure.status === 400 && failure.message.startsWith("Could not prepare gift connection settings")) {
+      return "The relay couldn’t prepare this gift. Ask the server owner to run Check connection in Book gifts.";
+    }
+  }
+  return "Gift creation could not be confirmed. The server may be offline, or gifts may not be set up on it. An invitation might still exist until it expires, so check before trying again.";
+}
+
 export function GiftShareDialog({ bookId, api = senderApi, alignmentReady = false, onClose }: { bookId: string; api?: GiftSenderApi; alignmentReady?: boolean; onClose(): void }) {
   const [inventory, setInventory] = useState<GiftInventory | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
@@ -35,8 +63,11 @@ export function GiftShareDialog({ bookId, api = senderApi, alignmentReady = fals
   const [phase, setPhase] = useState<"loading" | "ready" | "creating" | "created" | "load-error">("loading");
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
+  const notice = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { if (error || status) notice.current?.scrollIntoView({ block: "start" }); }, [error, status]);
   const [created, setCreated] = useState<CreatedGift | null>(null);
   const [revocation, setRevocation] = useState<"idle" | "pending" | "done">("idle");
+  const [confirmId, setConfirmId] = useState<string | null>(null);
   const revokeGift = useRef<SenderCreatedGift["revoke"]>(undefined);
   const [reload, setReload] = useState(0);
   const controller = useRef<AbortController | null>(null);
@@ -64,7 +95,7 @@ export function GiftShareDialog({ bookId, api = senderApi, alignmentReady = fals
     const active = new AbortController(); controller.current = active;
     const requests = pending.current; requests.add(active);
     const sequence = ++attempt.current;
-    setInventory(null); setPhase("loading"); setError("");
+    setInventory(null); setPhase("loading"); setError(""); setConfirmId(null);
     void api.inventory(bookId, active.signal).then(value => {
       if (active.signal.aborted || sequence !== attempt.current) return;
       const parsed = parseGiftInventory(value, bookId);
@@ -91,28 +122,47 @@ export function GiftShareDialog({ bookId, api = senderApi, alignmentReady = fals
         revokeGift.current = response.revoke;
         // Keep the management token only in the API's private bound callback,
         // never in rendered state, copied gift text or persistent storage.
-        setCreated({ giftUrl: result.giftUrl, expiresAt: result.expiresAt }); setPhase("created"); setMessage("");
+        setCreated({ giftUrl: result.giftUrl, expiresAt: result.expiresAt, relayConfigured: result.relayConfigured }); setPhase("created"); setMessage("");
       }
-    } catch {
+    } catch (failure) {
       if (!active.signal.aborted && sequence === attempt.current) {
         setPhase("ready");
-        setError("Gift creation could not be confirmed. The server may be offline, or gifts may not be set up on it. An invitation might still exist until it expires, so check before trying again.");
+        setError(creationError(failure, expiry));
       }
     } finally { pending.current.delete(active); if (sequence === attempt.current) creating.current = false; }
   }
 
-  async function revoke() {
-    if (!revokeGift.current || revocation !== "idle" || creating.current) return;
+  async function revoke(pendingId?: string) {
+    if (revocation !== "idle" || creating.current) return;
+    if (pendingId && !sameServer.current?.()) { setError("The server or sign-in changed. Reopen this sheet before revoking a gift."); return; }
+    const cancel = pendingId ? api.revokePending?.bind(api, pendingId) : revokeGift.current;
+    if (!cancel) return;
     creating.current = true;
     const active = new AbortController(); controller.current = active; pending.current.add(active);
     setRevocation("pending"); setError(""); setStatus("");
     try {
-      await revokeGift.current(active.signal);
-      if (!active.signal.aborted) { setRevocation("done"); setStatus("Gift revoked. The link no longer opens. Downloaded or offline copies cannot be recalled."); }
-    } catch { if (!active.signal.aborted) { setRevocation("idle"); setError("Revocation could not be confirmed by the original server. It may be offline, or your sign-in there may have expired. Try again before assuming the link has stopped working."); } }
+      await cancel(active.signal);
+      if (active.signal.aborted) return;
+      if (pendingId) {
+        setInventory(current => current && ({ ...current, pendingGifts: current.pendingGifts?.filter(gift => gift.id !== pendingId) }));
+        setConfirmId(null);
+        setRevocation("idle");
+      } else setRevocation("done");
+      setStatus("Gift revoked. The link no longer opens. Downloaded or offline copies cannot be recalled.");
+    } catch (failure) {
+      if (active.signal.aborted) return;
+      setRevocation("idle");
+      setError(failure instanceof ApiError && failure.status === 503 && failure.message.startsWith("Share revoked locally")
+        ? "The server stopped this gift. Ask the owner to retry broker cleanup before sending another."
+        : "Revocation could not be confirmed by the original server. It may be offline, or your sign-in there may have expired. Try again before assuming the link has stopped working.");
+    }
     finally { pending.current.delete(active); creating.current = false; }
   }
 
+  const feedback = <>
+    {error ? <p ref={notice} role="alert" className="gift-share-alert">{error}</p> : null}
+    {!error && status ? <p ref={notice} role="status" className="gift-share-status">{status}</p> : null}
+  </>;
   const busy = phase === "creating" || revocation === "pending";
   const audioCount = inventory?.assets.filter(asset => asset.kind === "audio").length ?? 0;
   return <div className="gift-share-scrim">
@@ -121,7 +171,10 @@ export function GiftShareDialog({ bookId, api = senderApi, alignmentReady = fals
         <h2 id="gift-share-title">{created ? "Your gift link" : "Give this book"}</h2>
         <button type="button" className="gift-share-close" aria-label={busy ? "Stop waiting for gift operation" : "Close gift sharing"} onClick={dismiss}><X size={20} aria-hidden="true" /></button>
       </header>
-      <div className="gift-share-body">
+      <div className="gift-share-body" key={created ? "link" : "selection"}>
+        {(created?.relayConfigured ?? inventory?.relayConfigured) === false && revocation !== "done" ? <p className="gift-share-alert gift-share-network" role="note">
+          <strong>No gift relay.</strong> On cellular or another Wi-Fi network, the cover may load while the download fails. Ask the owner to enable the relay in Administration → Experiments → Book gifts, then create a new link.
+        </p> : null}
         {phase === "loading" ? <p className="gift-share-quiet" role="status">Checking what this book can include…</p> : null}
         {phase === "load-error" ? <button type="button" className="gift-share-secondary" onClick={() => setReload(value => value + 1)}>Reload contents</button> : null}
         {inventory && !created ? <>
@@ -129,6 +182,27 @@ export function GiftShareDialog({ bookId, api = senderApi, alignmentReady = fals
             <span className="gift-share-book-mark" aria-hidden="true"><Gift size={22} /></span>
             <div><h3>{inventory.title}</h3><p>Choose what to send. They keep their own copy on their device.</p></div>
           </div>
+          {feedback}
+          <div className="gift-share-timing">
+            <label className="gift-share-note-label" htmlFor="gift-expiry">Link works for</label>
+            <select id="gift-expiry" className="gift-share-expiry" disabled={busy} value={expiry} onChange={event => {
+              setExpiry(Number(event.currentTarget.value));
+              if (error === DURATION_REFUSED) setError("");
+            }}>
+              {[[300, "5 minutes"], [900, "15 minutes"], [3600, "1 hour"], [21600, "6 hours"], [86400, "24 hours"]].map(([seconds, label]) => <option key={seconds} value={seconds}>{label}</option>)}
+            </select>
+          </div>
+          {api.revokePending && !!inventory.pendingGifts?.length ? <details className="gift-share-pending">
+            <summary>Your pending gifts ({inventory.pendingGifts.length})</summary>
+            <p className="gift-share-quiet">Each link uses a transfer slot. Revoking one stops any download still in progress.</p>
+            {inventory.pendingGifts.map(gift => <div className="gift-share-pending-row" key={gift.id}>
+              <div><strong>{gift.title}</strong><p className="gift-share-quiet">Expires {expiryLabel(gift.expiresAt)}</p></div>
+              {confirmId === gift.id ? <div className="gift-share-actions">
+                <button type="button" className="gift-share-secondary" disabled={busy} onClick={() => setConfirmId(null)}>Keep</button>
+                <button type="button" className="gift-share-secondary gift-share-danger" disabled={busy} onClick={() => void revoke(gift.id)}>{revocation === "pending" ? "Revoking…" : "Confirm revoke"}</button>
+              </div> : <button type="button" className="gift-share-secondary gift-share-danger" disabled={busy} aria-label={`Revoke ${gift.title}`} onClick={() => setConfirmId(gift.id)}>Revoke</button>}
+            </div>)}
+          </details> : null}
           <fieldset className="gift-share-group" disabled={phase === "creating"}>
             <legend>What to include</legend>
             <ul className="gift-share-assets">
@@ -162,13 +236,8 @@ export function GiftShareDialog({ bookId, api = senderApi, alignmentReady = fals
             <small id="gift-message-help" className="gift-share-quiet" data-over={messageLength > 1000 || undefined}>{messageLength}/1000. Only the person who opens the gift sees this.</small>
             {messageLength > 1000 ? <p role="alert" className="gift-share-alert">Shorten the message to 1000 characters or fewer.</p> : null}
           </fieldset>
-          <fieldset className="gift-share-group" disabled={phase === "creating"}>
-            <label className="gift-share-note-label" htmlFor="gift-expiry">Link works for</label>
-            <select id="gift-expiry" className="gift-share-expiry" value={expiry} onChange={event => setExpiry(Number(event.currentTarget.value))}>
-              {[[300, "5 minutes"], [900, "15 minutes"], [3600, "1 hour"], [21600, "6 hours"], [86400, "24 hours"]].map(([seconds, label]) => <option key={seconds} value={seconds}>{label}</option>)}
-            </select>
-          </fieldset>
-          <p className="gift-share-quiet">Share only books you have permission to share. No DRM removal is provided. Protected files are left out when the server recognizes them, but this is not a guarantee of DRM detection. Gifts are experimental and only work in test builds.</p>
+          <p className="gift-share-quiet">The recipient needs a recent OperaLibre phone app with book gifts. They can accept without a server account. Keep your server online until the download finishes.</p>
+          <p className="gift-share-quiet">Share only books you have permission to share. No DRM removal is provided. Protected files are left out when the server recognizes them, but this is not a guarantee of DRM detection.</p>
         </> : null}
         {created ? <section className="gift-share-created" aria-label="Created gift link">
           <p>Send this in a private message. Anyone with the link can open the gift until <strong>{expiryLabel(created.expiresAt)}</strong>.</p>
@@ -184,8 +253,7 @@ export function GiftShareDialog({ bookId, api = senderApi, alignmentReady = fals
             {!revokeGift.current ? <p className="gift-share-quiet">This server can't revoke gifts. The link stops working when it expires.</p> : null}
           </div>
         </section> : null}
-        {error ? <p role="alert" className="gift-share-alert">{error}</p> : null}
-        {status ? <p role="status" className="gift-share-status">{status}</p> : null}
+        {!inventory || created ? feedback : null}
       </div>
       <footer className="gift-share-foot">
         {inventory && !created && summary ? <div className="gift-share-total" aria-live="polite" aria-label="Selected gift contents">
@@ -195,7 +263,7 @@ export function GiftShareDialog({ bookId, api = senderApi, alignmentReady = fals
         </div> : null}
         <div className="gift-share-actions">
           <button type="button" className="gift-share-secondary" onClick={dismiss}>{busy ? "Stop waiting" : created ? "Done" : "Cancel"}</button>
-          {inventory && !created ? <button type="submit" className="gift-share-primary" disabled={phase !== "ready" || !!summary?.errors.length || messageLength > 1000}>{phase === "creating" ? "Creating gift…" : "Create gift link"}</button> : null}
+          {inventory && !created ? <button type="submit" className="gift-share-primary" disabled={busy || phase !== "ready" || !!summary?.errors.length || messageLength > 1000}>{phase === "creating" ? "Creating gift…" : "Create gift link"}</button> : null}
         </div>
       </footer>
     </form>

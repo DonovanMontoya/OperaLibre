@@ -10,6 +10,8 @@ export type DeviceFoldState = {
   angle?: number;
   /** Where the fold crosses the page, in CSS pixels of the layout viewport. */
   fold?: { x: number; y: number; width: number; height: number; axis: FoldAxis; active: boolean };
+  /** How far the clock and any Live Activity reach in from the top right corner, in CSS pixels. */
+  statusClusterWidth?: number;
 };
 
 interface DeviceFoldPlugin {
@@ -120,6 +122,8 @@ function publishDeviceFold(root: HTMLElement, state: DeviceFoldState): void {
   } else {
     root.dataset.foldPosture = state.posture;
   }
+  if (state.statusClusterWidth === undefined) root.style.removeProperty("--status-cluster-width");
+  else root.style.setProperty("--status-cluster-width", `${state.statusClusterWidth}px`);
   if (!fold) {
     delete root.dataset.foldAxis;
     for (const name of ["x", "y", "width", "height"]) root.style.removeProperty(`--fold-${name}`);
@@ -135,8 +139,9 @@ function publishDeviceFold(root: HTMLElement, state: DeviceFoldState): void {
 /**
  * Publish a foldable iPhone's posture on <html> so the stylesheet can split
  * screens across the fold: `data-fold-posture`, `data-fold-active`, `data-fold-axis`, and the
- * fold's rect as `--fold-x/-y/-width/-height`. Phones without a hinge report
- * nothing and keep their ordinary layout.
+ * fold's rect as `--fold-x/-y/-width/-height`. The clock's reach is published as
+ * `--status-cluster-width`. Phones without a hinge report nothing and keep their
+ * ordinary layout.
  */
 export function applyDeviceFold(root: HTMLElement, state: DeviceFoldState): void {
   const previous = current;

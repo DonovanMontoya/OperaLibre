@@ -368,6 +368,312 @@ fn selected_share_capacity_purges_finished_but_retains_expired_cleanup_rooms() {
 }
 
 #[tokio::test]
+async fn long_link_rejections_do_not_use_up_the_senders_slots() {
+    let server = SelectionHttp::start().await;
+    let state = &server.fixture.state;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    let broker = Router::new().fallback(move |request: Request<Body>| {
+        seen.lock().unwrap().push(request.uri().path().to_string());
+        async { StatusCode::CONFLICT }
+    });
+    let task = tokio::spawn(async move { axum::serve(listener, broker).await.unwrap() });
+    let secret = "a-test-only-owner-secret-0123456789abc";
+    let payload = serde_json::json!({"version":1,"brokerOrigin":origin,"ownerSecret":secret,"allowReaders":false,"connectivity":{}}).to_string();
+    state
+        .database
+        .transaction(move |db| write_document(db, "share-owner-configuration-v1", &payload))
+        .await
+        .unwrap();
+    let inventory = server.inventory().await;
+    assert_eq!(inventory["relayConfigured"], false);
+    assert!(!inventory.to_string().contains(secret));
+    let request = serde_json::json!({
+        "bookId": server.book_id, "selectedAssetIds": inventory["defaultSelectedAssetIds"], "expiresInSeconds": 3600
+    });
+    for _ in 0..=SHARE_MAX_INVITATIONS_PER_USER {
+        let response = server
+            .client
+            .post(format!("{}/api/shares/selected", server.base))
+            .bearer_auth(&server.token)
+            .json(&request)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert!(response.text().await.unwrap().contains("15 minutes"));
+    }
+    let invitations = read_invitations(&state.database).await.unwrap();
+    assert!(
+        invitations
+            .iter()
+            .all(|item| item.revoked && item.broker_rooms.is_empty())
+    );
+    assert_eq!(
+        calls.lock().unwrap().len(),
+        SHARE_MAX_INVITATIONS_PER_USER + 1
+    );
+    assert!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|path| path.starts_with("/reserve/"))
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_sender_can_release_a_waiting_link_after_closing_the_original_sheet() {
+    let server = SelectionHttp::start().await;
+    let state = &server.fixture.state;
+    let user = state.users.read().await.users[0].id.clone();
+    let expires_at = share_now().unwrap() + 3600;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let broker = crate::share_broker::BrokerClient::local(&origin).unwrap();
+    let router = Router::new().route(
+        "/cleanup/test_pending_room",
+        post(|| async { StatusCode::NO_CONTENT }),
+    );
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let mut own = capacity_invitation(&user, expires_at);
+    own.token_digest = share_digest_string("private-token");
+    own.manifest.personal_message = Some("private note".into());
+    own.broker_rooms.push(PendingBrokerRoom {
+        origin,
+        room: "test_pending_room".into(),
+        expires_at: expires_at as u64,
+        reservation_version: 1,
+        cleanup_pending: false,
+        last_cleanup_attempt: 0,
+    });
+    let mut other = own.clone();
+    other.sender_user_id = "other-sender".into();
+    other.token_digest = share_digest_string("other-private-token");
+    let mut expired = own.clone();
+    expired.token_digest = share_digest_string("expired");
+    expired.expires_at = 1;
+    let mut revoked = own.clone();
+    revoked.token_digest = share_digest_string("revoked");
+    revoked.revoked = true;
+    write_invitations(
+        &state.database,
+        vec![own.clone(), other.clone(), expired, revoked],
+    )
+    .await
+    .unwrap();
+    let (cancel, cancelled) = tokio::sync::watch::channel(false);
+    let key = invitation_key(state, &own.token_digest);
+    INVITATION_GATE.lock().await.insert(
+        key.clone(),
+        vec![ActiveSender {
+            cancel,
+            broker,
+            owner_secret: "local-owner".into(),
+            room: "test_pending_room".into(),
+            expires_at: expires_at as u64,
+            reservation_id: "r".repeat(43),
+        }],
+    );
+    let inventory = server.inventory().await;
+    let id = pending_gift_id(&own);
+    assert_ne!(id, own.token_digest);
+    assert_eq!(
+        inventory["pendingGifts"],
+        serde_json::json!([{
+            "id": id, "title": "Capacity fixture", "expiresAt": expires_at
+        }])
+    );
+    let url = |id: &str| format!("{}/api/shares/sent/{id}", server.base);
+    let unauthenticated = server.client.delete(url(&id)).send().await.unwrap();
+    assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+    let foreign = server
+        .client
+        .delete(url(&pending_gift_id(&other)))
+        .bearer_auth(&server.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign.status(), StatusCode::NOT_FOUND);
+    assert!(!*cancelled.borrow());
+    let response = server
+        .client
+        .delete(url(&id))
+        .bearer_auth(&server.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(*cancelled.borrow());
+    assert!(!INVITATION_GATE.lock().await.contains_key(&key));
+    assert!(server.inventory().await.get("pendingGifts").is_none());
+    let records = read_invitations(&state.database).await.unwrap();
+    assert!(records[0].revoked && records[0].broker_rooms.is_empty());
+    assert!(!records[1].revoked && !records[1].broker_rooms.is_empty());
+    task.abort();
+}
+
+#[tokio::test]
+async fn only_a_confirmed_delivery_retires_the_matching_waiting_gift() {
+    let server = SelectionHttp::start().await;
+    let state = &server.fixture.state;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let broker = crate::share_broker::BrokerClient::local(&origin).unwrap();
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    let router = Router::new().fallback(move |request: Request<Body>| {
+        let path = request.uri().path().to_owned();
+        seen.lock().unwrap().push(path.clone());
+        async move {
+            if path == "/cleanup/delivered_gift_room" {
+                StatusCode::NO_CONTENT
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
+        }
+    });
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let expires = share_now().unwrap() + 3600;
+    for kind in ["interrupted", "replaced", "unreachable", "delivered"] {
+        let room = format!("{kind}_gift_room");
+        let mut item = capacity_invitation("sender", expires);
+        item.broker_rooms.push(PendingBrokerRoom {
+            origin: origin.clone(),
+            room: room.clone(),
+            expires_at: expires as u64,
+            reservation_version: 1,
+            cleanup_pending: false,
+            last_cleanup_attempt: 0,
+        });
+        let digest = item.token_digest.clone();
+        let key = invitation_key(state, &digest);
+        write_invitations(&state.database, vec![item])
+            .await
+            .unwrap();
+        let session =
+            crate::share_service::run_authorized(true, expires as u64, move |_| async move {
+                anyhow::ensure!(kind != "interrupted", "no receipt");
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let (replacement, mut active) = tokio::sync::watch::channel(false);
+        let cancel = if kind == "replaced" {
+            replacement
+        } else {
+            session.cancellation_handle()
+        };
+        INVITATION_GATE.lock().await.insert(
+            key.clone(),
+            vec![ActiveSender {
+                cancel,
+                broker: broker.clone(),
+                owner_secret: "local-owner".into(),
+                reservation_id: reservation_id("local-owner", &digest, &room),
+                room,
+                expires_at: expires as u64,
+            }],
+        );
+        finish_delivery(state, &digest, session).await.unwrap();
+        let mut remaining = read_invitations(&state.database).await.unwrap();
+        assert_eq!(
+            remaining[0].revoked,
+            matches!(kind, "unreachable" | "delivered")
+        );
+        purge_finished_invitations(&mut remaining, share_now().unwrap());
+        assert_eq!(remaining.is_empty(), kind == "delivered");
+        assert!(!*active.borrow_and_update());
+        INVITATION_GATE.lock().await.remove(&key);
+    }
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [
+            "/cleanup/unreachable_gift_room",
+            "/cleanup/delivered_gift_room"
+        ]
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn at_capacity_only_confirmed_cleanup_of_this_senders_stale_room_frees_a_slot() {
+    let server = SelectionHttp::start().await;
+    let state = &server.fixture.state;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let broker = crate::share_broker::BrokerClient::local(&origin).unwrap();
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    let router = Router::new().fallback(move |request: Request<Body>| {
+        let path = request.uri().path().to_string();
+        seen.lock().unwrap().push(path.clone());
+        async move {
+            if path == "/cleanup/expired_sender_room" {
+                StatusCode::NO_CONTENT
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
+        }
+    });
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let now = share_now().unwrap();
+    let room = |user: &str, name: &str, expiry: i64| {
+        let mut item = capacity_invitation(user, expiry);
+        item.token_digest = name.into();
+        item.broker_rooms.push(PendingBrokerRoom {
+            origin: origin.clone(),
+            room: name.into(),
+            expires_at: expiry as u64,
+            reservation_version: 1,
+            cleanup_pending: false,
+            last_cleanup_attempt: 0,
+        });
+        item
+    };
+    let mut invitations = vec![
+        room("another", "expired_other_room", now - 10),
+        room("sender", "still_waiting_room", now + 600),
+        room("sender", "unreachable_room", now - 10),
+        room("sender", "expired_sender_room", now - 10),
+    ];
+    invitations.extend(
+        (3..SHARE_MAX_INVITATIONS_PER_USER).map(|_| capacity_invitation("sender", now + 600)),
+    );
+    write_invitations(&state.database, invitations)
+        .await
+        .unwrap();
+    for success in [false, true] {
+        reclaim_sender_slot(state, &broker, "local-owner", "sender")
+            .await
+            .unwrap();
+        let mut remaining = read_invitations(&state.database).await.unwrap();
+        purge_finished_invitations(&mut remaining, now);
+        assert_eq!(
+            ensure_invitation_capacity(&remaining, "sender").is_ok(),
+            success
+        );
+        assert!(
+            remaining
+                .iter()
+                .any(|item| item.token_digest == "unreachable_room")
+        );
+    }
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [
+            "/cleanup/unreachable_room",
+            "/reserve/unreachable_room",
+            "/cleanup/expired_sender_room"
+        ]
+    );
+    task.abort();
+}
+
+#[tokio::test]
 async fn selected_share_preparation_keeps_capacity_after_http_waiter_is_cancelled() {
     let slots = Arc::new(Semaphore::new(1));
     let permit = slots.clone().try_acquire_owned().unwrap();

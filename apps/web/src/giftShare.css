@@ -164,8 +164,18 @@
 .gift-share-note + small { display: block; margin-top: 6px; }
 .gift-share-note + small[data-over] { color: var(--oxblood, #8b2e1f); }
 
+.gift-share-timing {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 12px 0 18px;
+}
+.gift-share-timing label { margin: 0; }
 .gift-share-expiry {
-  width: 100%;
+  min-width: 45%;
+  max-width: 100%;
   min-height: 48px;
   padding: 10px 12px;
   box-sizing: border-box;
@@ -185,6 +195,11 @@
   font-size: 0.92rem;
 }
 .gift-share-body .gift-share-status { margin-top: 14px; font-size: 0.92rem; }
+.gift-share-body .gift-share-network { margin: 6px 0 16px; }
+.gift-share-pending { margin-bottom: 16px; border-block: 1px solid var(--gs-line); }
+.gift-share-pending summary { padding: 14px 0; font-weight: 600; cursor: pointer; }
+.gift-share-pending-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 12px 0; overflow-wrap: anywhere; }
+.gift-share-pending-row + .gift-share-pending-row { border-top: 1px solid var(--gs-line); }
 
 .gift-share-body .gift-share-created > p:first-child { margin-bottom: 18px; }
 .gift-share-link {

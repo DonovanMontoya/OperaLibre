@@ -49,7 +49,9 @@ export class SecureRoom implements DurableObject {
       if (text === null) return new Response(null, { status: 413 });
       let body: unknown;
       try { body = JSON.parse(text); } catch { return new Response(null, { status: 400 }); }
-      if (!validReservation(body)) return new Response(null, { status: 400 });
+      // The owner's connection check sends an empty cleanup. Report the
+      // supported lifetime on that response without reserving a room.
+      if (!validReservation(body)) return new Response(null, { status: 400, headers: { "x-operalibre-max-gift-seconds": String(MAX_TTL_SECONDS) } });
       const clock = () => Math.floor(Date.now() / 1000);
       const ok = url.pathname === "/reserve" ? await reserveRoom(this.state.storage, body, clock) : await cleanupRoom(this.state.storage, body, clock);
       return new Response(null, { status: ok ? 204 : url.pathname === "/reserve" ? 409 : 403, headers: { "cache-control": "no-store" } });

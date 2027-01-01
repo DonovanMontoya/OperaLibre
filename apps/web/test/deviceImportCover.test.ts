@@ -14,7 +14,7 @@ mockSourceImports("localLibrary.ts", {
   "@capawesome/capacitor-file-picker": "export const FilePicker = { copyFile: async () => {} };",
   "./giftDeviceImport": "export const removeGiftImport = null;",
   "./giftLibraryIndex": "export const recoverGiftIndex = null;",
-  "./libraryMerge": "export const mergeLibraryBooks = null;",
+  "./libraryMerge": "export const mergeLibraryBooks = null, libraryAfterUpload = null;",
   "./audioTags": `export const rangeSource = path => path;
     export const inspectAudioFileTags = async path => {
       if (path.endsWith("0001.mp3")) return null;
