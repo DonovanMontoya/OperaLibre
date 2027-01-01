@@ -26,6 +26,10 @@ async fn invalid_library_identities_are_rejected_before_restore_begins() {
     duplicate["libraryIdentities"]["books"][1]["bookId"] = books[0]["bookId"].clone();
     invalid.push(duplicate);
     let mut duplicate = backup.clone();
+    duplicate["libraryIdentities"]["books"][0]["bookId"] = "BookA".into();
+    duplicate["libraryIdentities"]["books"][1]["bookId"] = "booka".into();
+    invalid.push(duplicate);
+    let mut duplicate = backup.clone();
     duplicate["libraryIdentities"]["books"][1]["tracks"][0]["trackId"] =
         books[0]["tracks"][0]["trackId"].clone();
     invalid.push(duplicate);
@@ -862,6 +866,41 @@ async fn the_nightly_sweep_counts_only_books_that_still_need_alignment() {
         .await;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST);
     assert!(!book_id.is_empty());
+}
+
+#[tokio::test]
+async fn a_sweep_skips_invalid_legacy_ids_and_still_queues_the_other_books() {
+    let mut server = TestServer::start(2).await;
+    let owner = server.setup_owner().await;
+    let cli = server._root.path().join("sync-cli");
+    std::fs::write(&cli, "fixture").unwrap();
+    server.state.alignment_config = AlignmentConfig::Manual(cli);
+    server.router = build_router(server.state.clone(), None, &[]).unwrap();
+    {
+        let mut library = server.state.library.write().await;
+        library.books[0].id = "old/id".into();
+        for book in library.books.iter_mut() {
+            book.reading_file = Some(ReadingFile {
+                id: "epub".into(),
+                file_name: "book.epub".into(),
+                extension: "epub".into(),
+                content_type: "application/epub+zip".into(),
+                url: "/readalong".into(),
+            });
+        }
+    }
+    let run = server
+        .send_json("POST", "/api/sync-sweep/run", &owner, serde_json::json!({}))
+        .await;
+    assert_eq!(run.status, StatusCode::OK, "{}", run.text());
+    assert_eq!(run.json()["queued"], 1);
+    assert_eq!(run.json()["skipped"], 1);
+    assert!(
+        run.json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("invalid book ID")
+    );
 }
 
 #[tokio::test]
@@ -1856,6 +1895,8 @@ async fn sync_queue_restores_ids_order_and_results_and_retries_interrupted_books
     let (first, _) = create_queued_job(&server.state, "sync-generate", Some(book_id.clone())).await;
     let (second, _) =
         create_queued_job(&server.state, "sync-generate", Some("removed-book".into())).await;
+    let (invalid, _) =
+        create_queued_job(&server.state, "sync-generate", Some("old/id".into())).await;
     let (finished, _) =
         create_queued_job(&server.state, "sync-generate", Some("finished-book".into())).await;
     update_job_running(&server.state, &first).await;
@@ -1865,7 +1906,7 @@ async fn sync_queue_restores_ids_order_and_results_and_retries_interrupted_books
     crate::sync::restore_queue(&server.state).await.unwrap();
     {
         let jobs = server.state.jobs.read().await;
-        assert_eq!(jobs.len(), 3);
+        assert_eq!(jobs.len(), 4);
         assert_eq!(jobs[&first].started_at, original_time);
         assert!(job_started_timestamp(&jobs[&first]) < job_started_timestamp(&jobs[&second]));
         assert_eq!(jobs[&first].status, "queued");
@@ -1886,7 +1927,13 @@ async fn sync_queue_restores_ids_order_and_results_and_retries_interrupted_books
     crate::sync::resume_queue(&server.state).await;
     assert_eq!(server.state.jobs.read().await[&first].status, "failed");
     assert_eq!(server.state.jobs.read().await[&second].status, "failed");
-    assert_eq!(server.state.jobs.read().await.len(), 3);
+    assert_eq!(server.state.jobs.read().await.len(), 4);
+    let invalid_job = server.state.jobs.read().await[&invalid].clone();
+    assert_eq!(invalid_job.status, "failed");
+    assert_eq!(
+        invalid_job.error.as_deref(),
+        Some("Invalid book ID for sync generation.")
+    );
     server.state.jobs = Arc::new(RwLock::new(HashMap::new()));
     crate::sync::restore_queue(&server.state).await.unwrap();
     assert_eq!(server.state.jobs.read().await[&first].status, "failed");

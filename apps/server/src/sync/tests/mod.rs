@@ -7,7 +7,10 @@ async fn invalid_sync_targets_never_enter_the_queue_or_name_a_map() {
     let root = tempfile::tempdir().unwrap();
     let config = crate::test_support::test_config(root.path());
     std::fs::create_dir_all(&config.data_dir).unwrap();
-    let state = crate::test_support::test_app_state(&config, "sync-targets".into());
+    let mut state = crate::test_support::test_app_state(&config, "sync-targets".into());
+    let cli = root.path().join("sync-cli");
+    std::fs::write(&cli, "fixture").unwrap();
+    state.alignment_config = AlignmentConfig::Manual(cli);
     let valid = "a-1_B";
     assert_eq!(
         generated_map_path(&state, valid).unwrap(),
@@ -28,10 +31,12 @@ async fn invalid_sync_targets_never_enter_the_queue_or_name_a_map() {
             .err()
             .unwrap();
         assert_eq!(single.status, StatusCode::BAD_REQUEST);
+        assert_eq!(single.message, "Invalid book ID for sync generation.");
         let batch = enqueue_sync_batch(state.clone(), vec![valid.into(), id.into()])
             .await
             .unwrap_err();
         assert_eq!(batch.status, StatusCode::BAD_REQUEST);
+        assert_eq!(batch.message, single.message);
     }
     assert!(state.jobs.read().await.is_empty());
     assert!(!config.data_dir.join("sync-jobs.json").exists());
