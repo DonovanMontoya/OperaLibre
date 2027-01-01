@@ -59,26 +59,24 @@ export function createExperimentalGiftLink(landing: string, link: GiftLink): str
   return url.toString();
 }
 
-/** Only the exact custom authority is registered. Reject normalization tricks,
- * query credentials, ports, userinfo, alternate hosts and paths before parsing.
- * Keep the original private URI in memory; do not replace it with a server URL. */
-export function parseNativeGiftUrl(value: string, associatedOrigins: readonly string[] = []): NativeGiftLaunch | null {
+/** Accept a complete, canonical HTTPS link pasted by the recipient. Keep it
+ * in memory only. Never interpret it as a login or server configuration. */
+export function parsePastedGiftUrl(value: string): NativeGiftLaunch | null {
   if (typeof value !== "string" || value.length > 16384 || /[^\x21-\x7e]/.test(value)) return null;
-  let fragment: string;
-  if (value.startsWith("operalibre://gift#")) fragment = value.slice("operalibre://gift".length);
-  else {
-    // A configured domain is routing context, never broker authorization. Keep
-    // the original fragment and require exact spelling to reject normalization
-    // tricks (userinfo, path escapes, queries and non-default ports).
-    try {
-      const url = new URL(value);
-      if (url.protocol !== "https:" || !associatedOrigins.includes(url.origin) || value !== `${url.origin}/gift${url.hash}` || url.pathname !== "/gift" || !url.hash) return null;
-      fragment = url.hash;
-    } catch { return null; }
-  }
-  const link = parseExperimentalGiftFragment(fragment);
-  if (!link?.previewKey || !link.signingKey) return null;
-  return { originalUrl: value, link };
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || url.pathname !== "/gift" || !url.hash || value !== `${url.origin}/gift${url.hash}`) return null;
+    const link = parseExperimentalGiftFragment(url.hash);
+    if (!link?.previewKey || !link.signingKey) return null;
+    return { originalUrl: value, link };
+  } catch { return null; }
+}
+
+/** Automatic routing requires the exact owner domain declared by the build.
+ * Stock apps have no such domain. Custom schemes never carry book gifts. */
+export function parseNativeGiftUrl(value: string, associatedOrigins: readonly string[] = []): NativeGiftLaunch | null {
+  const launch = parsePastedGiftUrl(value);
+  return launch && associatedOrigins.includes(new URL(launch.originalUrl).origin) ? launch : null;
 }
 
 export type NativeGiftApp = {
