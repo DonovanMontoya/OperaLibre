@@ -36,11 +36,14 @@ test.describe('the book’s own dictionary', () => {
     await holdAndSelect(page, 0, 'river');
     await expect(definition(page)).toHaveText('RIVERThe long water.');
     await page.keyboard.press('Escape');
-    // The entry is on the page after the glossary's heading.
+    // Opened by its own place: how many pages the glossary takes depends on the fonts.
     await page.evaluate(async () => {
       const { rendition } = window.__operalibreReader!;
       await rendition.display('c1.xhtml#gloss');
-      await rendition.next();
+      const [contents] = rendition.getContents();
+      const entry = contents.document.createRange();
+      entry.selectNodeContents(contents.document.querySelectorAll('p')[33]);
+      await rendition.display(contents.cfiFromRange(entry));
     });
     await holdAndSelect(page, 33, 'RIVER');
     await expect(definition(page)).toContainText('It hides the Tide-Walker.');
