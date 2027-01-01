@@ -453,6 +453,24 @@ final class NativeTabsTests: XCTestCase {
     }
     #endif
 
+    func testReaderDoesNotWaitForResizeWhenTabsOnlyChangeInsets() {
+        let content = ViewController()
+        let controller = NativeTabsController(content: content)
+        controller.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        controller.view.layoutIfNeeded()
+        configure(controller)
+        controller.view.layoutIfNeeded()
+        let size = content.view.bounds.size
+        XCTAssertGreaterThan(size.width, 0)
+        for visible in [false, true] {
+            let changed = controller.configure(items: items, selected: "settings", visible: visible,
+                                               blocked: false, appearance: "system", chrome: nil, bar: nil)
+            controller.view.layoutIfNeeded()
+            XCTAssertEqual(content.view.bounds.size, size)
+            XCTAssertFalse(changed)
+        }
+    }
+
     func testStartupSelectionIsConfiguredBeforeBarIsAttached() async throws {
         let controller = NativeTabsController(content: ViewController())
         let startupItems: [JSObject] = [
