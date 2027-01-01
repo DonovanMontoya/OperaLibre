@@ -256,11 +256,16 @@ pub(crate) async fn update_book_metadata(
     let _lease = state.relocation.writers.read().await;
     let state = state.current_library();
     let mut metadata_override = metadata_override_from_update(payload)?;
-    state.library.read().await.book(&book_id)?;
+    let served = state.library.read().await.book(&book_id)?.clone();
 
     state
         .metadata_overrides
         .mutate(|overrides| {
+            keep_changed_fields(
+                &mut metadata_override,
+                &served,
+                overrides.books.get(&book_id),
+            );
             metadata_override.cover_file_name = overrides
                 .books
                 .get(&book_id)
@@ -366,6 +371,50 @@ pub(crate) fn metadata_override_from_update(
     })
 }
 
+/// The editor submits every field, so a value the book already shows is not an
+/// edit. Storing it would hide later changes to the book's files for good.
+fn keep_changed_fields(
+    update: &mut BookMetadataOverride,
+    served: &Book,
+    stored: Option<&BookMetadataOverride>,
+) {
+    type TextField = fn(&mut BookMetadataOverride) -> &mut Option<String>;
+    let mut stored = stored.cloned().unwrap_or_default();
+    let metadata = &served.metadata;
+    let text_fields: [(TextField, Option<&str>); 9] = [
+        (|entry| &mut entry.title, Some(&served.title)),
+        (|entry| &mut entry.author, served.author.as_deref()),
+        (|entry| &mut entry.narrator, served.narrator.as_deref()),
+        (
+            |entry| &mut entry.description,
+            served.description.as_deref(),
+        ),
+        (
+            |entry| &mut entry.published_date,
+            served.published_date.as_deref(),
+        ),
+        (|entry| &mut entry.publisher, metadata.publisher.as_deref()),
+        (|entry| &mut entry.series, metadata.series.as_deref()),
+        (
+            |entry| &mut entry.series_position,
+            metadata.series_position.as_deref(),
+        ),
+        (|entry| &mut entry.asin, served.asin.as_deref()),
+    ];
+    for (field, shown) in text_fields {
+        let submitted = field(update);
+        if submitted
+            .as_deref()
+            .is_some_and(|value| value == clean_metadata_text(shown.unwrap_or_default()))
+        {
+            *submitted = field(&mut stored).take();
+        }
+    }
+    if update.genres.as_ref() == Some(&clean_genre_list(served.genres.clone())) {
+        update.genres = stored.genres;
+    }
+}
+
 pub(crate) fn clean_genre_list(genres: Vec<String>) -> Vec<String> {
     unique_strings(
         genres
@@ -402,6 +451,17 @@ pub(crate) fn optional_override_value(value: &str) -> Option<String> {
     (!cleaned.is_empty()).then_some(cleaned)
 }
 
+fn names_a_chapter(book: &Book, description: &str) -> bool {
+    let description = description.trim().to_lowercase();
+    !description.is_empty()
+        && book
+            .chapters
+            .iter()
+            .map(|chapter| &chapter.title)
+            .chain(book.tracks.iter().map(|track| &track.title))
+            .any(|title| title.trim().to_lowercase() == description)
+}
+
 pub(crate) fn apply_book_metadata_override(
     book: &mut Book,
     metadata_override: &BookMetadataOverride,
@@ -419,7 +479,13 @@ pub(crate) fn apply_book_metadata_override(
     if let Some(narrator) = metadata_override.narrator.as_deref() {
         book.narrator = optional_override_value(narrator);
     }
-    if let Some(description) = metadata_override.description.as_deref() {
+    // Some files store a chapter name as their comment. Older versions saved
+    // that with any edit, where it hid the book's real description.
+    if let Some(description) = metadata_override
+        .description
+        .as_deref()
+        .filter(|description| !names_a_chapter(book, description))
+    {
         book.description = optional_override_value(description);
         book.metadata.description = book.description.clone();
     }

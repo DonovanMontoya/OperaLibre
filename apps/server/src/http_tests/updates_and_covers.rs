@@ -2074,3 +2074,119 @@ async fn automatic_scans_reuse_parsed_tags_and_the_rescan_button_reads_every_fil
     rescan_library(&server.state).await.unwrap();
     assert_eq!(server.get("/api/books", &owner).await.json(), before);
 }
+
+/// The body the editor sends: every field, edited or not.
+fn editor_payload(book: &serde_json::Value) -> serde_json::Value {
+    let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_string();
+    serde_json::json!({
+        "title": book["title"],
+        "author": text(&book["author"]),
+        "narrator": text(&book["narrator"]),
+        "description": text(&book["description"]),
+        "genres": book["genres"],
+        "publishedDate": text(&book["publishedDate"]),
+        "publisher": text(&book["metadata"]["publisher"]),
+        "series": text(&book["metadata"]["series"]),
+        "seriesPosition": text(&book["metadata"]["seriesPosition"]),
+        "tags": book["tags"],
+        "asin": text(&book["asin"]),
+    })
+}
+
+fn write_sidecar(server: &TestServer, description: &str) {
+    std::fs::write(
+        server.library_root.join("Book 00/book.metadata.json"),
+        serde_json::json!({
+            "title": "Sidecar title",
+            "asin": "B000000001",
+            "publisher_name": "Sidecar Press",
+            "genres": ["Fantasy"],
+            "publisher_summary": description,
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn saving_book_info_does_not_hide_later_file_changes_to_untouched_fields() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let (id, _) = server.first_book_and_track(&owner).await;
+    let book_url = format!("/api/books/{id}");
+    let metadata_url = format!("{book_url}/metadata");
+
+    let mut edit = editor_payload(&server.get(&book_url, &owner).await.json());
+    edit["narrator"] = "Chosen Narrator".into();
+    let saved = server.send_json("PUT", &metadata_url, &owner, edit).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text());
+
+    let listing = server.get("/api/books", &owner).await;
+    write_sidecar(&server, "First paragraph.\n\nSecond paragraph.");
+    let rescanned = server
+        .send_json("POST", "/api/library/rescan", &owner, serde_json::json!({}))
+        .await;
+    assert_eq!(rescanned.status, StatusCode::OK, "{}", rescanned.text());
+    let refreshed = server
+        .send(
+            Request::builder()
+                .uri("/api/books")
+                .header(header::AUTHORIZATION, format!("Bearer {owner}"))
+                .header(header::IF_NONE_MATCH, listing.header(header::ETAG))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(refreshed.status, StatusCode::OK);
+    let book = refreshed.json()[0].clone();
+    assert_eq!(book["title"], "Sidecar title");
+    assert_eq!(book["description"], "First paragraph. Second paragraph.");
+    assert_eq!(book["asin"], "B000000001");
+    assert_eq!(book["metadata"]["publisher"], "Sidecar Press");
+    assert_eq!(book["genres"], serde_json::json!(["Fantasy"]));
+    assert_eq!(book["narrator"], "Chosen Narrator");
+
+    // A second save keeps the earlier edit, and clearing a field is an edit.
+    let mut edit = editor_payload(&book);
+    edit["publisher"] = "".into();
+    let saved = server.send_json("PUT", &metadata_url, &owner, edit).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text());
+    write_sidecar(&server, "Replaced.");
+    rescan_library(&server.state).await.unwrap();
+    let book = server.get(&book_url, &owner).await.json();
+    assert_eq!(book["description"], "Replaced.");
+    assert_eq!(book["narrator"], "Chosen Narrator");
+    assert!(book["metadata"]["publisher"].is_null());
+}
+
+#[tokio::test]
+async fn a_stored_chapter_name_does_not_hide_the_real_description() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let (id, _) = server.first_book_and_track(&owner).await;
+    let book_url = format!("/api/books/{id}");
+    let chapter = server.get(&book_url, &owner).await.json()["tracks"][0]["title"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    write_sidecar(&server, "The real description.");
+    for (stored, shown) in [
+        (chapter.as_str(), "The real description."),
+        ("An edited description.", "An edited description."),
+    ] {
+        server
+            .state
+            .metadata_overrides
+            .mutate(|overrides| {
+                overrides.books.entry(id.clone()).or_default().description =
+                    Some(stored.to_string());
+                Ok(())
+            })
+            .await
+            .unwrap();
+        rescan_library(&server.state).await.unwrap();
+        let book = server.get(&book_url, &owner).await.json();
+        assert_eq!(book["description"], shown);
+        assert_eq!(book["metadata"]["description"], shown);
+    }
+}
