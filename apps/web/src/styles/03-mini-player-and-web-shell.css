@@ -2546,7 +2546,7 @@ html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
   border-top: 1px solid rgba(var(--ink-rgb), 0.1);
 }
 
-.behavior-settings-body > .settings-toggle-row + .settings-toggle-row {
+.behavior-settings-body > :is(.settings-toggle-row, .gift-receiving-setting) + :is(.settings-toggle-row, .gift-receiving-setting) {
   padding-top: 18px;
   border-top: 1px solid rgba(var(--ink-rgb), 0.1);
 }

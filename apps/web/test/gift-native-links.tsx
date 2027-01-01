@@ -1,6 +1,10 @@
 import { useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { GiftAppBoundary } from "../src/GiftAppBoundary";
+import { OpenGiftButton } from "../src/OpenGiftButton";
+import { deviceGiftReceiving } from "../src/giftReceiving";
+import { AuthGate, ServerSetup } from "../src/Auth";
+import { BehaviorSettings } from "../src/SettingsCards";
 import { useImmersiveOverlayOpen } from "../src/immersiveOverlay";
 import type { GiftDownloadProgress } from "../src/GiftScreen";
 import type { NativeGiftApp } from "../src/giftAppLinks";
@@ -35,10 +39,26 @@ window.nativeGiftTest = { metrics, finish(url) { resolveLaunch(url ? { url } : u
 function Fallback() {
   const covered = useImmersiveOverlayOpen();
   useEffect(() => { metrics.fallbackMounts++; }, []);
-  return <h1 data-native-tabs={covered ? "hidden" : "visible"}>Server onboarding fallback</h1>;
+  const noop = () => {};
+  switch (query.get("screen")) {
+    case "connect": return <ServerSetup onConnected={noop} onLocal={noop} />;
+    case "login": return <AuthGate mode="login" onAuthenticated={noop} />;
+    case "settings": return <main className="settings-shell"><BehaviorSettings
+      bookPreviewsAvailable={false} bookPreviewsEnabled={false} toggleBookPreviewsEnabled={noop}
+      continueReadingAutoplay={false} toggleContinueReadingAutoplay={noop}
+      finishedDownloadRemovalAvailable={false} removeFinishedDownloads={false} toggleRemoveFinishedDownloads={noop}
+      followAggressiveness={1} gamesEnabled={false} pageTurnAnimation={false} sentenceFollowAvailable={false}
+      toggleGamesEnabled={noop} togglePageTurnAnimation={noop} updateFollowAggressiveness={noop}
+    /></main>;
+  }
+  return <>
+    <h1 data-native-tabs={covered ? "hidden" : "visible"}>Server onboarding fallback</h1>
+    <OpenGiftButton />
+  </>;
 }
 const query = new URLSearchParams(location.search);
+if (query.has("screen")) document.documentElement.classList.add("native-app", "platform-ios");
 // `?receiving=off` starts with the device's receiving switch off, as a new install does.
 let receivingOn = false;
-const receiving = query.get("receiving") === "off" ? { enabled: () => receivingOn, set(value: boolean) { receivingOn = value; } } : undefined;
-createRoot(document.getElementById("root")!).render(<GiftAppBoundary enabled={query.get("enabled") === "1"} native transport={transport} loadApp={loadApp} receiving={receiving}><Fallback /></GiftAppBoundary>);
+const receiving = query.has("screen") ? deviceGiftReceiving : query.get("receiving") === "off" ? { enabled: () => receivingOn, set(value: boolean) { receivingOn = value; } } : undefined;
+createRoot(document.getElementById("root")!).render(<GiftAppBoundary enabled={query.get("enabled") === "1"} native associatedOrigins={query.has("screen") ? [] : ["https://owner.example"]} transport={transport} loadApp={loadApp} receiving={receiving}><Fallback /></GiftAppBoundary>);

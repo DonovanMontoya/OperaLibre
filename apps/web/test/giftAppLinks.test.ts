@@ -1,18 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { createExperimentalGiftLink, parseGiftAssociatedOrigins, parseNativeGiftUrl, parseExperimentalGiftFragment, watchNativeGiftLinks, type NativeGiftApp } from "../src/giftAppLinks.ts";
+import { createExperimentalGiftLink, parseGiftAssociatedOrigins, parseNativeGiftUrl, parsePastedGiftUrl, parseExperimentalGiftFragment, watchNativeGiftLinks, type NativeGiftApp } from "../src/giftAppLinks.ts";
 
 const fragment = `gift=${"a".repeat(64)}&broker=${encodeURIComponent("https://owner.example")}&key=${"b".repeat(43)}&signing=${"c".repeat(43)}`;
-const uri = `operalibre://gift#${fragment}`;
+const domains = ["https://owner.example"];
+const uri = `https://owner.example/gift#${fragment}`;
+const custom = `operalibre://gift#${fragment}`;
 
 test("HTTPS native routing requires an explicit exact build domain without changing gift authority", () => {
   const domains = parseGiftAssociatedOrigins('["https://gifts.owner.example"]');
   const https = `https://gifts.owner.example/gift#${fragment}`;
   assert.equal(parseNativeGiftUrl(https), null);
+  assert.equal(parsePastedGiftUrl(https)?.originalUrl, https);
+  assert.equal(parsePastedGiftUrl(custom), null);
   const gift = parseNativeGiftUrl(https, domains)!;
   assert.equal(gift.originalUrl, https); assert.equal(gift.link.broker, "https://owner.example");
-  assert.equal(parseNativeGiftUrl(uri, domains)?.originalUrl, uri);
+  assert.equal(parseNativeGiftUrl(custom, domains), null);
+  assert.equal(parseNativeGiftUrl(uri, domains), null);
   for (const value of [https.replace("/gift#", "/%67ift#"), https.replace("/gift#", "/gift?private=x#"), https.replace("gifts.owner", "other.owner"), https.replace("https:", "http:"), https.replace("gifts.owner.example", "user:secret@gifts.owner.example"), https.replace("gifts.owner.example", "gifts.owner.example:443"), https.replace("/gift#", "/other/../gift#"), https + "\n"]) assert.equal(parseNativeGiftUrl(value, domains), null);
   for (const raw of ["not json", '["https://*.example"]', '["https://owner.example/"]', '["http://owner.example"]', '["https://127.0.0.1"]', '["https://localhost"]', '["https://owner.example:8443"]', '["https://owner.example","https://owner.example"]', "x".repeat(2049)]) assert.deepEqual(parseGiftAssociatedOrigins(raw), []);
 });
@@ -24,7 +29,7 @@ test("decoded fields require exact alphabets, including encoded final line termi
       const params = new URLSearchParams(base);
       params.set(field, params.get(field)! + suffix);
       assert.equal(parseExperimentalGiftFragment(params.toString()), null, `${field}: ${JSON.stringify(suffix)}`);
-      assert.equal(parseNativeGiftUrl(`operalibre://gift#${params}`), null);
+      assert.equal(parseNativeGiftUrl(`https://owner.example/gift#${params}`, domains), null);
     }
   }
   for (const suffix of ["\n", "\r", "\r\n", "\t", " "]) {
@@ -39,7 +44,7 @@ test("decoded fields require exact alphabets, including encoded final line termi
   empty.delete("key"); empty.delete("signing");
   assert.notEqual(parseExperimentalGiftFragment(empty.toString()), null);
   const escaped = `${fragment.replace("gift=", "g%69ft=")}&id=%67ift____________`;
-  assert.equal(parseNativeGiftUrl(`operalibre://gift#${escaped}`)?.originalUrl, `operalibre://gift#${escaped}`);
+  assert.equal(parseNativeGiftUrl(`https://owner.example/gift#${escaped}`, domains)?.originalUrl, `https://owner.example/gift#${escaped}`);
   assert.equal(parseExperimentalGiftFragment(escaped)?.giftId, "gift____________");
 });
 
@@ -51,7 +56,7 @@ test("optional opaque gift ID survives HTTPS/native links without recovery secre
     const https = createExperimentalGiftLink("https://owner.example", link);
     assert.equal(new URL(https).search, "");
     assert.deepEqual(parseExperimentalGiftFragment(new URL(https).hash), link);
-    assert.equal(parseNativeGiftUrl(`operalibre://gift${new URL(https).hash}`)?.link.giftId, giftId);
+    assert.equal(parseNativeGiftUrl(https, domains)?.link.giftId, giftId);
     // A runtime caller cannot accidentally serialize private recovery state.
     const withPrivateContext = { ...link, recoverySecret: "MUST_STAY_PRIVATE", currentClaim: "ALSO_PRIVATE" };
     const safe = createExperimentalGiftLink("https://owner.example", withPrivateContext);
@@ -61,23 +66,26 @@ test("optional opaque gift ID survives HTTPS/native links without recovery secre
   assert.equal(parseExperimentalGiftFragment(new URL(createExperimentalGiftLink("https://owner.example", legacy)).hash)?.giftId, undefined);
   for (const id of ["", "a".repeat(15), "a".repeat(129), "invalid/id________", "../gift___________", "gift with spaces_", "gift___________=", "gift___________\n"]) {
     assert.equal(parseExperimentalGiftFragment(`${fragment}&id=${encodeURIComponent(id)}`), null);
-    assert.equal(parseNativeGiftUrl(`${uri}&id=${encodeURIComponent(id)}`), null);
+    assert.equal(parseNativeGiftUrl(`${uri}&id=${encodeURIComponent(id)}`, domains), null);
     assert.throws(() => createExperimentalGiftLink("https://owner.example", { ...legacy, giftId: id }));
   }
   assert.equal(parseExperimentalGiftFragment(`${fragment}&id=gift____________&id=gift____________`), null);
-  assert.equal(parseNativeGiftUrl(uri.replace("gift#", "gift?id=gift____________#")), null);
+  assert.equal(parseNativeGiftUrl(uri.replace("gift#", "gift?id=gift____________#"), domains), null);
 });
 
 test("native gifts accept only the exact registered authority and preserve private URL", () => {
-  const gift = parseNativeGiftUrl(uri);
+  const gift = parseNativeGiftUrl(uri, domains);
   assert.equal(gift?.originalUrl, uri);
   assert.equal(gift?.link.broker, "https://owner.example");
   assert.equal(gift?.link.token, "a".repeat(64));
   assert.equal(gift?.link.previewKey, "b".repeat(43));
   for (const candidate of [
-    uri.replace("operalibre:", "https:"), uri.replace("gift#", "gift/#"), uri.replace("gift#", "gift/../#"), uri.replace("gift#", "gift:443#"), uri.replace("gift#", "user:password@gift#"), uri.replace("gift#", "gift?login=SECRET#"), uri.replace("gift#", "evil#"), uri.replace("gift#", "GIFT#"), uri.replace("operalibre:", "Operalibre:"), uri.replace("//gift", "///gift"),
-    `${uri}&redirect=javascript:alert(1)`, `${uri}&gift=${"d".repeat(32)}`, `${uri}&key=${"d".repeat(43)}`, `${uri}&server=https://other.example`, `${uri}&token=auth`, `${uri}%zz`, `${uri}\n`, `${uri}?token=auth`, uri.replace("signing=", "missing="), uri.replace("https%3A%2F%2Fowner.example", "http%3A%2F%2Fowner.example"), `operalibre://gift#gift=${"a".repeat(9000)}`,
-  ]) assert.equal(parseNativeGiftUrl(candidate), null, candidate.slice(0, 120));
+    custom, uri.replace("https:", "http:"), uri.replace("gift#", "gift/#"), uri.replace("gift#", "gift/../#"), uri.replace("owner.example", "owner.example:443"), uri.replace("owner.example", "user:password@owner.example"), uri.replace("gift#", "gift?login=SECRET#"), uri.replace("gift#", "other#"), uri.replace("gift#", "GIFT#"), uri.replace("https:", "HTTPS:"), uri.replace("//owner", "///owner"),
+    `${uri}&redirect=javascript:alert(1)`, `${uri}&gift=${"d".repeat(32)}`, `${uri}&key=${"d".repeat(43)}`, `${uri}&server=https://other.example`, `${uri}&token=auth`, `${uri}%zz`, `${uri}\n`, `${uri}?token=auth`, uri.replace("signing=", "missing="), uri.replace("https%3A%2F%2Fowner.example", "http%3A%2F%2Fowner.example"), `https://owner.example/gift#gift=${"a".repeat(9000)}`,
+  ]) {
+    assert.equal(parseNativeGiftUrl(candidate, domains), null);
+    assert.equal(parsePastedGiftUrl(candidate), null);
+  }
   assert.equal(parseExperimentalGiftFragment(`#${fragment}`)?.token, gift?.link.token);
 });
 
@@ -96,7 +104,7 @@ function fixture(launch = uri) {
 test("cold gift lookup precedes fallback; newer valid warm event wins over stale launch", async () => {
   const f = fixture();
   const received: string[] = []; let ready = 0;
-  const stop = watchNativeGiftLinks(f.app, gift => received.push(gift.originalUrl), () => ready++);
+  const stop = watchNativeGiftLinks(f.app, gift => received.push(gift.originalUrl), () => ready++, domains);
   await Promise.resolve();
   assert.equal(ready, 0);
   const newer = uri.replace("gift=", "gift=d");
@@ -115,7 +123,7 @@ test("cold gift lookup precedes fallback; newer valid warm event wins over stale
 test("cold launch is validated and cleanup suppresses late pending events", async () => {
   const f = fixture();
   const received: string[] = []; let ready = 0;
-  const stop = watchNativeGiftLinks(f.app, gift => received.push(gift.originalUrl), () => ready++);
+  const stop = watchNativeGiftLinks(f.app, gift => received.push(gift.originalUrl), () => ready++, domains);
   await Promise.resolve(); f.finish();
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(received, [uri]); assert.equal(ready, 1); stop();
@@ -135,10 +143,11 @@ test("unsupported native lookup fails to normal app without logging private URL"
   assert.equal(ready, 1);
 });
 
-test("native gift link registration uses the custom scheme and adds no HTTPS association", async () => {
+test("stock builds have no gift scheme or wildcard association and keep the iOS widget link", async () => {
   const manifest = await readFile(new URL("../android/app/src/main/AndroidManifest.xml", import.meta.url), "utf8");
-  assert.match(manifest, /android:scheme="operalibre" android:host="gift"/);
+  assert.doesNotMatch(manifest, /android:host="gift"/);
   assert.doesNotMatch(manifest, /android:autoVerify|android:scheme="https"/);
   const plist = await readFile(new URL("../ios/App/App/Info.plist", import.meta.url), "utf8");
+  assert.doesNotMatch(plist, /com\.operalibre\.mobile\.gift/);
   assert.match(plist, /<key>CFBundleURLSchemes<\/key>\s*<array><string>operalibre<\/string><\/array>/);
 });

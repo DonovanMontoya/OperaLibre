@@ -22,7 +22,7 @@ try {
   const files = (args.length ? ["giftLocalReader.browser.mjs"] : ["giftRecipient.browser.mjs", "giftRecoveryPeer.browser.mjs", "giftPersistentTransport.browser.mjs", "giftNativeLinks.browser.mjs", "giftSender.browser.mjs", "giftOwnerSetup.browser.mjs", "giftLocalReader.browser.mjs"])
     .map(name => fileURLToPath(new URL(`../apps/web/test/${name}`, import.meta.url)));
   const child = spawn(process.execPath, ["--test", ...files], {
-    env: { ...process.env, OPERALIBRE_GIFT_TEST_ORIGIN: `http://127.0.0.1:${address.port}`, OPERALIBRE_GIFT_SCREENSHOT_DIR: fileURLToPath(new URL("../output/book-gifts", import.meta.url)) },
+    env: { ...process.env, OPERALIBRE_GIFT_TEST_ORIGIN: `http://127.0.0.1:${address.port}`, OPERALIBRE_GIFT_SCREENSHOT_DIR: process.env.OPERALIBRE_GIFT_SCREENSHOT_DIR ?? fileURLToPath(new URL("../output/book-gifts", import.meta.url)) },
     stdio: "inherit",
   });
   process.exitCode = await new Promise((resolve, reject) => {
