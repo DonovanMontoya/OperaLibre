@@ -124,21 +124,14 @@ pub(crate) struct SyncGenerated {
 }
 
 pub(super) const FAIL_FAST_CHAPTERS: usize = 3;
-pub(super) async fn served_map_path(state: &AppState, book_id: &str) -> PathBuf {
-    state
-        .library
-        .read()
-        .await
-        .sync_paths
-        .get(book_id)
-        .cloned()
-        .unwrap_or_else(|| generated_map_path(state, book_id))
-}
-
-pub(super) fn generated_map_path(state: &AppState, book_id: &str) -> PathBuf {
-    state
+pub(super) fn generated_map_path(state: &AppState, book_id: &str) -> anyhow::Result<PathBuf> {
+    anyhow::ensure!(
+        is_plain_file_token(book_id),
+        "Invalid book ID for sync generation."
+    );
+    Ok(state
         .sync_dir
-        .join(format!("{book_id}{SYNC_SIDECAR_SUFFIX}"))
+        .join(format!("{book_id}{SYNC_SIDECAR_SUFFIX}")))
 }
 
 pub(super) async fn read_sync_map(
@@ -161,6 +154,8 @@ pub(crate) async fn run_sync_generation(
     tracks: &[SyncTrackInput],
     chapters: Option<&[usize]>,
 ) -> anyhow::Result<SyncGenerated> {
+    // A persisted job may predate validation at the queue boundary.
+    let sync_path = generated_map_path(state, book_id)?;
     let epub_path_owned = epub_path.to_path_buf();
     let epub =
         tokio::task::spawn_blocking(move || alignment::parse_epub_file(&epub_path_owned)).await??;
@@ -195,7 +190,14 @@ pub(crate) async fn run_sync_generation(
         .iter()
         .map(|span| span.label.clone())
         .collect::<Vec<_>>();
-    let map_path = served_map_path(state, book_id).await;
+    let map_path = state
+        .library
+        .read()
+        .await
+        .sync_paths
+        .get(book_id)
+        .cloned()
+        .unwrap_or_else(|| sync_path.clone());
     let rerun = match chapters {
         Some(chapters) => {
             let (sync_dir, book, path, spans, chapters) = (
@@ -578,7 +580,6 @@ pub(crate) async fn run_sync_generation(
     )
     .await;
 
-    let sync_path = generated_map_path(state, book_id);
     let (sync_map, identity) = match &rerun {
         None => {
             if fragments.is_empty() {
@@ -603,7 +604,6 @@ pub(crate) async fn run_sync_generation(
                 fragments,
                 recovery_gaps,
             };
-            fs::create_dir_all(&state.sync_dir).await?;
             let identity = write_sync_map(&sync_path, &sync_map).await?;
             (sync_map, identity)
         }
@@ -1055,6 +1055,19 @@ pub(super) async fn write_sync_map(
     map: &alignment::SyncMap,
 ) -> anyhow::Result<sync_report::MapIdentity> {
     let bytes = serde_json::to_vec(map)?;
+    // The sync folder is a direct child of the private data directory. A
+    // redirected directory must not turn publication into an external write.
+    let dir = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("Missing sync folder"))?;
+    fs::create_dir_all(dir).await?;
+    let data = dir
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("Missing data folder"))?;
+    anyhow::ensure!(
+        fs::canonicalize(dir).await? == fs::canonicalize(data).await?.join("sync"),
+        "Invalid sync folder."
+    );
     write_bytes_atomic(path, &bytes)
         .await
         .map_err(|error| anyhow::anyhow!(error.message))?;
