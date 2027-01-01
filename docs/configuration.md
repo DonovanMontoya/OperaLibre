@@ -181,6 +181,8 @@ Libation is available when the server finds its CLI at the configured path or on
 
 ### Optional readalong alignment
 
+Sync generation takes a private snapshot of the EPUB and audio under `download_temp_dir`. Allow enough space there for one copy of the book plus `min_download_free_gib`. Input preparation allows up to 128 GiB per book and one hour for the copy. Copies are removed when the job ends or pauses. If the source files change during alignment, rescan the book and start the job again.
+
 Owners of managed release installations can install and enable the generator under **Administration → Experiments**; no configuration entry is needed. Sentence following requires an aligned map, the experiment to be enabled, and the reader to press Follow in the ebook, including for user-provided and previously generated `.sync.json` maps. Disabling it keeps those maps and listening progress; EPUBs stay readable beside the audio. Development and manually managed installations can configure an existing echogarden executable here instead; that explicit configuration takes priority over the managed add-on. See [Library Layout](library-layout.md#sync-maps-following-the-narration) for the sync-map workflow.
 
 | Key | Default | Description |
