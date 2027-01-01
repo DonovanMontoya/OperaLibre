@@ -112,7 +112,7 @@ priv fn add_person(req: Req, me: User) -> Answer needs { Accounts, Store, std.sy
     public_answer(req, id)?
 }
 
-priv fn remove_person(req: Req, me: User, id: str) -> Answer needs { Libation, Store, History, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+priv fn remove_person(req: Req, me: User, id: str) -> Answer needs { Libation, Store, History, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError, std.os.Errno } {
     if id == me.id { fail stop_with(400, "You cannot delete your own account while signed in.") }
     if !hold("libro:$id", 60) { fail stop_with(503, "This account's Libro.fm library is being loaded. Try again shortly.") }
     defer Libation.give("libro:$id")
@@ -123,7 +123,7 @@ priv fn remove_person(req: Req, me: User, id: str) -> Answer needs { Libation, S
 }
 
 /// Recheck both roles after waiting for Libro.fm. Release the write guard before taking History's lock.
-priv fn delete_account(actor: str, id: str) needs { Libation, Store, std.sys.Fs, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+priv fn delete_account(actor: str, id: str) needs { Libation, Store, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError, std.os.Errno } {
     Store.hold()
     defer Store.free()
     let me = user_by_id(actor)?
@@ -151,8 +151,10 @@ priv fn delete_account(actor: str, id: str) needs { Libation, Store, std.sys.Fs,
         fail stop_with(409, "The final owner cannot be deleted.")
     }
     // Deletion is committed. If either cleanup step fails, startup finishes it.
-    if held is .Some(path) && (try std.sys.Fs.remove(path)).is_ok() {
-        let _ = try Store.write_held([put("DELETE FROM documents WHERE name = ?1", [text(removal_key(path))])])
+    if held is .Some(path) {
+        if (try std.sys.Fs.remove(path)) is .Err(_) || (try Store.write_held([put("DELETE FROM documents WHERE name = ?1", [text(removal_key(path))])])) is .Err(_) {
+            std.sys.Stdio.eprintln("operalibre: user deleted, Libro.fm cleanup will resume at startup")
+        }
     }
 }
 
@@ -271,7 +273,7 @@ pub fn change_avatar(req: Req, me: User) -> Answer needs { Store } fails { Refus
 }
 
 /// Everything under `/api/users`. `.None` when no route has this path and method.
-pub fn people_route(req: Req, caller: Caller) -> Option<Answer> needs { Libation, std.sys.Fs, Store, History, Accounts, Catalogue, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno, std.crypto.Argon2Error } {
+pub fn people_route(req: Req, caller: Caller) -> Option<Answer> needs { Libation, std.sys.Fs, Store, History, Accounts, Catalogue, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError, std.os.Errno, std.crypto.Argon2Error } {
     let parts = req.path().split("/")
     let method = req.head.method
     let me = caller.user

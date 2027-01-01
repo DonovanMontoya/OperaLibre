@@ -313,7 +313,8 @@ if part("libro-cleanup") and not WINDOWS and os.name == "posix" and os.geteuid()
     finally:
         current.parent.chmod(0o700); db.close(); request.join(20)
     check("user deletion commits even when the staged file cannot be removed",
-          replies == [200] and held and held.is_file() and not current.exists() and not s.sql("SELECT id FROM users WHERE id=?", target), replies)
+          replies == [200] and held and held.is_file() and not current.exists() and not s.sql("SELECT id FROM users WHERE id=?", target)
+          and "Libro.fm cleanup will resume at startup" in s.said(), replies)
     after = s.ask("GET", "/api/admin/backup")[1]
     check("a pending cleanup stays local to this installation", held and
           s.sql("SELECT name FROM documents WHERE name LIKE 'libro-removal:%'") == [("libro-removal:" + held.name,)]
