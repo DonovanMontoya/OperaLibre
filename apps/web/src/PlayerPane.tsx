@@ -48,6 +48,7 @@ import {
   ScrollText,
   SkipBack,
   SkipForward,
+  Sparkles,
   Square,
   Timer,
   Usb,
@@ -57,6 +58,8 @@ import {
   Scissors
 } from "lucide-react";
 import { CoverArt, DownloadRing } from "./CoverArt";
+import { describeSyncJob } from "./syncJobProgress";
+import { jobProblem } from "./syncQuality";
 import { PlaybackSpeedControl, ScrubSlider } from "./PlaybackControls";
 import { durationFromTracks, formatDurationLabel, formatTime } from "./formatting";
 import { listeningSeconds } from "./playbackSpeed";
@@ -98,10 +101,18 @@ const MAX_CHAPTER_SEGMENTS = 32;
 /** Height the notice above the cover needs: 44px pill, its gap, and the card's rounded corner. A
  * layout can set its own as `--clip-callout-room`. */
 const CLIP_CALLOUT_ROOM = 64;
-/** Cover width the ribbon is drawn for; a smaller landscape cover scales it down. */
+/** Cover width the ribbon is drawn for; a smaller cover scales it down. */
 const CLIP_RIBBON_COVER = 180;
-/** The ribbon's width and its gap from the cover when it hangs beside it. */
-const CLIP_RIBBON_ROOM = 56;
+
+/** Runs round the Read along button: how far its sync has got, or whole once the book is synced. */
+function SyncRing({ percent, state }: { percent: number | null; state: "syncing" | "paused" | "synced" }) {
+  return (
+    <svg className={`book-action-progress sync-ring is-${state}${percent === null ? " is-waiting" : ""}`} viewBox="0 0 56 56" aria-hidden="true">
+      {state !== "synced" ? <circle className="sync-ring-track" cx="28" cy="28" r="27" /> : null}
+      <circle cx="28" cy="28" r="27" pathLength={100} strokeDasharray={`${Math.max(2, percent ?? 22)} 100`} />
+    </svg>
+  );
+}
 
 export function PlayerPane({
   activeChapter,
@@ -353,7 +364,12 @@ export function PlayerPane({
     readalongOpen,
     selectedCompanionGroups,
     selectedHasExtras,
-    selectedReadAlongMode
+    selectedReadAlongMode,
+    selectedSyncPrecise,
+    canGenerateSync,
+    startSyncGeneration,
+    syncJob,
+    syncJobError
   } = readalong;
   const {
     readalongEnabled
@@ -375,51 +391,30 @@ export function PlayerPane({
       // ribbon measures whichever cover is mounted now, never a detached one.
       const cover = artwork.querySelector<HTMLElement>(".large-cover");
       if (!cover) return;
-      const frame = artwork.getBoundingClientRect();
-      const bounds = cover.getBoundingClientRect();
-      // The clip notice sits above the cover so it never covers the
-      // art. A screen too short to leave room for it inside the card scales
-      // the cover down from its bottom edge, which moves nothing else. The
-      // cover's box is worked out unscaled so the result does not feed back.
-      const card = artwork.closest(".native-now-playing")?.getBoundingClientRect() ?? frame;
-      const applied = artwork.classList.contains("has-clips") ? Number(artwork.style.getPropertyValue("--clip-cover-scale")) || 1 : 1;
-      const width = bounds.width / applied;
-      const height = bounds.height / applied;
-      const centre = bounds.left + bounds.width / 2;
-      // A phone in landscape has room beside the cover but none above it: its
-      // stylesheet allows the notice beside the cover, used while the title
-      // sits beside it; the cover keeps its size and the ribbon shrinks to it
-      // on its corner. The iPad's wide page has room to spare, so there the
-      // ribbon itself hangs beside the cover, while the title sits beside or
-      // below it and the ribbon fits. Upright, the cover fills its column,
-      // so it gives up the ribbon's width rather than have the ribbon hide
-      // its art.
-      const copy = artwork.parentElement?.querySelector(".native-now-copy")?.getBoundingClientRect();
-      const ipad = !!artwork.closest(".device-ipad");
-      const placedBeside = getComputedStyle(artwork).getPropertyValue("--clip-placement").trim() === "beside" && !!copy;
-      const copyBelow = !!copy && copy.top >= bounds.bottom;
-      const ribbonFit = ipad && placedBeside && copyBelow && clips.visible && width > 0
-        ? Math.min(1, (2 * (frame.right - CLIP_RIBBON_ROOM - centre)) / width)
-        : 1;
-      const coverRight = centre + (width * ribbonFit) / 2;
-      const beside = placedBeside
-        && (ipad
-          ? (copy.left >= coverRight || copyBelow) && ribbonFit >= 0.75 && frame.right - coverRight >= CLIP_RIBBON_ROOM - 0.5
-          : copy.left >= coverRight);
-      artwork.toggleAttribute("data-clip-beside", beside);
-      const ribbonScale = beside && !ipad ? Math.min(1, Math.max(0.6, width / CLIP_RIBBON_COVER)) : 1;
+      // Layout offsets, unlike client rects, ignore a transform that is still
+      // running, which would leave the ribbon off the cover once it ends.
+      const { offsetLeft: left, offsetTop: top, offsetWidth: width, offsetHeight: height } = cover;
+      const ribbonScale = width > 0 ? Math.min(1, Math.max(0.6, width / CLIP_RIBBON_COVER)) : 1;
+      artwork.toggleAttribute("data-clip-small", ribbonScale < 1);
       artwork.style.setProperty("--clip-ribbon-scale", String(ribbonScale));
-      const room = parseFloat(getComputedStyle(artwork).getPropertyValue("--clip-callout-room")) || CLIP_CALLOUT_ROOM;
-      const shortfall = Math.max(0, Math.ceil(room - (bounds.bottom - height - card.top)));
-      const scale = clips.visible && height > 0 && !beside
-        ? Math.max(0.6, (height - shortfall) / height)
-        : beside ? ribbonFit : 1;
-      artwork.style.setProperty("--clip-cover-scale", String(scale));
-      artwork.style.setProperty("--cover-left", `${centre - (width * scale) / 2 - frame.left}px`);
-      artwork.style.setProperty("--cover-top", `${bounds.bottom - height * scale - frame.top}px`);
-      artwork.style.setProperty("--cover-width", `${width * scale}px`);
-      artwork.style.setProperty("--cover-height", `${height * scale}px`);
+      artwork.style.setProperty("--cover-left", `${left}px`);
+      artwork.style.setProperty("--cover-top", `${top}px`);
+      artwork.style.setProperty("--cover-width", `${width}px`);
+      artwork.style.setProperty("--cover-height", `${height}px`);
+      // The clip notice sits above the cover when the card has room for it
+      // there, and otherwise over the cover's foot; the cover never gives up
+      // size for it. A phone in landscape has its title beside the cover, and
+      // its stylesheet puts the notice at the card's trailing edge.
+      const frame = artwork.getBoundingClientRect();
+      const card = artwork.closest(".native-now-playing")?.getBoundingClientRect() ?? frame;
       artwork.style.setProperty("--card-right", `${card.right - frame.left}px`);
+      const styles = getComputedStyle(artwork);
+      const copy = artwork.parentElement?.querySelector(".native-now-copy")?.getBoundingClientRect();
+      const beside = styles.getPropertyValue("--clip-placement").trim() === "beside"
+        && !!copy && copy.left >= frame.left + left + width;
+      artwork.toggleAttribute("data-clip-beside", beside);
+      const room = parseFloat(styles.getPropertyValue("--clip-callout-room")) || CLIP_CALLOUT_ROOM;
+      artwork.toggleAttribute("data-clip-notice-inside", !beside && frame.top + top - card.top < room);
     };
     const observer = new ResizeObserver(positionRibbon);
     observer.observe(artwork);
@@ -438,7 +433,7 @@ export function PlayerPane({
     swaps.observe(artwork, { childList: true, subtree: true });
     window.addEventListener("resize", positionRibbon);
     return () => { observer.disconnect(); swaps.disconnect(); window.removeEventListener("resize", positionRibbon); };
-  }, [playbackBook?.id, nativePlayerView, isViewingPlayingBook, clips.visible, hasTrack]);
+  }, [playbackBook?.id, nativePlayerView, isViewingPlayingBook, hasTrack]);
   const [contentsTab, setContentsTab] = useState<"chapters" | "clips">("chapters");
   const contentsId = useId();
   /** Chapters and clips share the book's contents area as two tabs. */
@@ -556,6 +551,8 @@ export function PlayerPane({
   let editAction: ReactNode = null;
   let koboExportAction: ReactNode = null;
   let epubAction: ReactNode = null;
+  let syncAction: ReactNode = null;
+  let syncFailure: string | null = null;
   if (selectedBook) {
     const downloaded = downloadedBookIds.has(selectedBook.id);
     const finished = selectedBook.progress?.status === "finished";
@@ -563,6 +560,20 @@ export function PlayerPane({
     const canEdit = capabilities.metadataEditing && selectedBook.source !== "device";
     const canAddEpub = (capabilities.uploads || (native && selectedBook.source === "device"))
       && selectedBook.readingFile?.extension !== "epub";
+    const addEpub = () => {
+      haptic("light");
+      setEbookUploadBook(selectedBook);
+      setEbookUploadFile(null);
+      setEbookUploadError(null);
+    };
+    const { syncJobForBook, syncJobRunning, syncProgressPercent } = describeSyncJob({ selectedBook, syncJob });
+    const syncPaused = syncJobForBook?.status === "paused";
+    const syncState = syncPaused ? "Paused" : syncJobForBook?.status === "queued" ? "Queued" : "Syncing";
+    const syncLabel = syncState !== "Syncing" ? `Sync ${syncState.toLowerCase()}`
+      : syncProgressPercent === null ? "Syncing" : `Syncing ${syncProgressPercent}%`;
+    const synced = !syncJobRunning && selectedReadAlongMode === "sentence";
+    const syncDescription = !selectedBook.readingFile ? "" : syncJobRunning ? `, ${syncLabel.toLowerCase()}` : synced ? ", synced" : "";
+    syncFailure = syncJobError ?? (syncJobForBook ? jobProblem(syncJobForBook)?.title ?? null : null);
 
     readAction = readalongAvailable ? (
       <button
@@ -574,12 +585,29 @@ export function PlayerPane({
           else openReadalong(selectedBook);
         }}
         aria-pressed={readalongOpen}
-        aria-label={`${readalongOpen ? "Close" : "Open"} ${selectedBook.readingFile ? "read along" : "extras"} for ${selectedBook.title}`}
-        title={`${readalongOpen ? "Close" : "Open"} ${selectedBook.readingFile ? "ebook reader" : "extras"}`}
+        aria-label={`${readalongOpen ? "Close" : "Open"} ${selectedBook.readingFile ? "read along" : "extras"} for ${selectedBook.title}${syncDescription}`}
+        title={`${readalongOpen ? "Close" : "Open"} ${selectedBook.readingFile ? "ebook reader" : "extras"}${syncDescription}`}
       >
         {selectedBook.readingFile
-          ? actionFace(<BookOpen size={actionIcon} />, "Read along")
+          ? actionFace(
+            <>
+              {/* The ring fills as the narration is synced and stays whole once it is. */}
+              {compactActions && (syncJobRunning || synced) ? (
+                <SyncRing percent={synced ? 100 : syncProgressPercent} state={synced ? "synced" : syncPaused ? "paused" : "syncing"} />
+              ) : null}
+              {!compactActions && syncJobRunning && !syncPaused
+                ? <LoaderCircle size={actionIcon} className="spin-icon" />
+                : <BookOpen size={actionIcon} />}
+            </>,
+            syncJobRunning ? syncState : "Read along",
+            syncJobRunning ? `Read along · ${syncLabel}` : "Read along"
+          )
           : actionFace(<Images size={actionIcon} />, "Extras")}
+      </button>
+    ) : compactActions && readalongEnabled && canAddEpub ? (
+      <button className="book-action book-action-read is-unavailable" type="button" onClick={addEpub}
+        aria-label={`No ebook. Add an EPUB for ${selectedBook.title}`} title="Add a matching EPUB">
+        {actionFace(<BookOpen size={actionIcon} />, "No ebook")}
       </button>
     ) : compactActions ? (
       <span className="book-action book-action-read is-unavailable">
@@ -725,17 +753,29 @@ export function PlayerPane({
       <button
         className={`${menuItem} book-action-epub`}
         type="button"
-        onClick={() => {
-          haptic("light");
-          setEbookUploadBook(selectedBook);
-          setEbookUploadFile(null);
-          setEbookUploadError(null);
-        }}
+        onClick={addEpub}
         aria-label={`Add matching EPUB for ${selectedBook.title}`}
         title="Add a matching EPUB"
       >
         <BookOpen size={actionIcon} />
         <span>Add EPUB</span>
+      </button>
+    ) : null;
+
+    // The wide chip already says how far a running sync has got.
+    syncAction = readalongEnabled && canGenerateSync && !selectedSyncPrecise && (compactActions || !syncJobRunning) ? (
+      <button
+        className={`${menuItem} book-action-sync`}
+        type="button"
+        disabled={syncJobRunning}
+        onClick={() => {
+          haptic("light");
+          void startSyncGeneration(selectedBook);
+        }}
+        title="Match the narration to the ebook so the text follows along"
+      >
+        {syncJobRunning && !syncPaused ? <LoaderCircle size={actionIcon} className="spin-icon" /> : <Sparkles size={actionIcon} />}
+        <span>{syncJobRunning ? syncLabel : "Sync now"}</span>
       </button>
     ) : null;
   }
@@ -834,7 +874,7 @@ export function PlayerPane({
                   them either side of its fold. Everywhere else they take no
                   box and their children lay out in the card's grid. */}
               <div className="native-now-half native-now-lead">
-                <div className={`native-now-artwork${clips.visible ? " has-clips" : ""}`} ref={nowArtworkRef}>
+                <div className="native-now-artwork" ref={nowArtworkRef}>
                   <CoverArt book={playbackBook} size="large" />
                   {clips.visible ? (
                     <button type="button" className={`native-cover-clip${clips.lastSavedId && !clips.error ? " saved" : ""}`} aria-label="Save a clip of the last 30 seconds and the next 10" title="Save a clip: the last 30 seconds and the next 10" onClick={clips.saveMoment}>
@@ -1162,6 +1202,7 @@ export function PlayerPane({
                           setGiftOpen(true);
                         }} />
                         {koboExportAction}
+                        {syncAction}
                         {completionAction}
                         {resetAction}
                         {epubAction}
@@ -1174,6 +1215,7 @@ export function PlayerPane({
                       {completionAction}
                       {resetAction}
                       {readAction}
+                      {syncAction}
                       {storageAction}
                       {koboExportAction}
                       {giftSending && selectedBook.source !== "device" ? <div className="book-action-overflow">
@@ -1189,6 +1231,7 @@ export function PlayerPane({
                     </>
                   )}
                   {playbackError ? <span className="download-status">{playbackError}</span> : null}
+                  {syncFailure ? <span className="download-status" role="alert">{syncFailure}</span> : null}
                   {completionError?.bookId === selectedBook.id ? (
                     <span className="download-status" role="alert">
                       {completionError.message}

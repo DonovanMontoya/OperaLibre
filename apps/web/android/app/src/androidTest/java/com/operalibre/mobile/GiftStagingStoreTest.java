@@ -21,7 +21,7 @@ import java.util.zip.ZipOutputStream;
 import static org.junit.Assert.*;
 
 /** Requires an Android device/emulator: real OS file locks, no-follow opens,
- * fsync, ownership and cleanup. The disabled production plugin is not enabled. */
+ * fsync, ownership and cleanup. */
 @RunWith(AndroidJUnit4.class)
 public final class GiftStagingStoreTest {
     private static final String ID = "gift____________";

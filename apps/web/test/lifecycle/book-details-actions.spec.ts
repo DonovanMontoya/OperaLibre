@@ -445,3 +445,95 @@ for (const sample of [
     await expect(page.getByRole('button', { name: 'More book actions', exact: true })).toBeFocused();
   });
 }
+
+/** Loads the page again, as a relaunch does, and opens the book from the shelf. */
+async function reopen(page: Page, index: number) {
+  await page.reload();
+  await page.locator('.book-row').first().waitFor({ state: 'attached' });
+  const openLibrary = page.getByRole('button', { name: 'Open library', exact: true });
+  if (await openLibrary.isVisible()) await openLibrary.click();
+  await openBook(page, index);
+}
+
+async function syncServer(page: Page, books: { id: string }[]) {
+  let job: Record<string, unknown> | null = null;
+  let refuse = false;
+  await page.route('**/api/alignment/status', route => route.fulfill({ json: { enabled: true, cliPath: null } }));
+  await page.route('**/api/books/*/sync/generate', route => {
+    if (refuse) return route.fulfill({ status: 409, json: { message: 'The sync add-on is being changed.' } });
+    const targetId = new URL(route.request().url()).pathname.split('/')[3];
+    job = { id: 'sync-1', kind: 'sync-generate', targetId, status: 'queued', startedAt: '1700000000', finishedAt: null,
+      exitCode: null, output: '', error: null, progress: { step: 'Waiting for the sync queue', fraction: null } };
+    return route.fulfill({ json: { jobId: 'sync-1' } });
+  });
+  await page.route('**/api/jobs*', route => route.fulfill({ json: job ? [job] : [] }));
+  await page.route('**/api/jobs/sync-1', route => route.fulfill({ json: job }));
+  return {
+    refuse: (value: boolean) => { refuse = value; },
+    update: (change: Record<string, unknown>) => {
+      job = { ...job, ...change };
+      if (change.status === 'completed') Object.assign(books[1], { syncFile: { source: 'generated', url: '/sync.json' } });
+    }
+  };
+}
+
+for (const platform of ['ios', 'android', 'web'] as const) {
+  test(`${platform} owner starts a sync from More and follows it round the Read along button`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const { books } = await setup(page, platform);
+    // Routes added later answer first; the reload asks for alignment again.
+    const live = await syncServer(page, books);
+    await reopen(page, 1);
+    const actions = page.locator('.book-detail-actions');
+    const more = actions.getByRole('button', { name: 'More book actions' });
+    const read = actions.locator('.book-action-read');
+    const sync = actions.locator('.book-action-sync');
+    await expect(read.locator('.sync-ring')).toHaveCount(0);
+    live.refuse(true);
+    await more.click();
+    await expect(sync).toHaveText('Sync now');
+    await sync.click();
+    await expect(actions.getByRole('alert')).toHaveText('The sync add-on is being changed.');
+    live.refuse(false);
+    await more.click();
+    await sync.click();
+    await expect(actions.getByRole('alert')).toHaveCount(0);
+    await expect(actions.getByRole('group', { name: 'Book actions' })).toBeHidden();
+    await expect(read).toHaveText('Queued');
+    await expect(read.locator('.sync-ring')).toHaveClass(/is-waiting/);
+
+    live.update({ status: 'running', progress: { step: 'Aligning', fraction: 0.4 } });
+    await expect(read).toHaveText('Syncing');
+    await expect(read.locator('.sync-ring circle').last()).toHaveAttribute('stroke-dasharray', '40 100');
+    await expect(read).toBeEnabled();
+    await more.click();
+    await expect(sync).toHaveText('Syncing 40%');
+    await expect(sync).toBeDisabled();
+
+    // The job is the server's: the page finds it again after a relaunch.
+    await reopen(page, 1);
+    await expect(read).toHaveText('Syncing');
+
+    live.update({ status: 'completed', progress: { step: 'Done', fraction: 1 } });
+    await expect(read).toHaveText('Read along');
+    await expect(read.locator('.sync-ring')).toHaveClass(/is-synced/);
+    await expect(sync).toHaveCount(0);
+  });
+
+  test(`${platform} offers an EPUB from No ebook to owners only`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const { books } = await setup(page, platform);
+    await openBook(page, 0);
+    await page.getByRole('button', { name: `No ebook. Add an EPUB for ${books[0].title}`, exact: true }).click();
+    await expect(page.getByRole('dialog').getByText(books[0].title)).toBeVisible();
+  });
+
+  test(`${platform} readers can neither sync nor add an EPUB`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await setup(page, platform, false);
+    await openBook(page, 0);
+    await expect(page.locator('span.book-action-read')).toHaveText('No ebook');
+    await expect(page.locator('button.book-action-read')).toHaveCount(0);
+    await expect(page.locator('.book-action-sync')).toHaveCount(0);
+  });
+}
