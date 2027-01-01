@@ -18,7 +18,8 @@ import android.webkit.RenderProcessGoneDetail;
 
 @CapacitorPlugin(name = "GiftImport")
 public final class GiftImportPlugin extends Plugin {
-    private static final boolean ENABLED = false;
+    // GiftAppBoundary asks the device owner before the first gift. The
+    // native bridge still checks every lease, manifest and archive.
     private final ExecutorService queue = Executors.newSingleThreadExecutor();
     private final GiftDocumentLifecycle documents = new GiftDocumentLifecycle(queue, GiftStagingStore::releaseOwner);
     private final WebViewListener documentListener = new WebViewListener() {
@@ -45,7 +46,6 @@ public final class GiftImportPlugin extends Plugin {
     }
 
     @PluginMethod public void acquireArchive(PluginCall call) {
-        if (!ENABLED) { call.reject("Gift import is not enabled."); return; }
         enqueue(call, owner -> {
             try {
                 Object create = call.getData().get("create");
@@ -57,7 +57,6 @@ public final class GiftImportPlugin extends Plugin {
     }
 
     @PluginMethod public void appendArchive(PluginCall call) {
-        if (!ENABLED) { call.reject("Gift import is not enabled."); return; }
         enqueue(call, owner -> {
             try {
                 long offset = GiftStagingStore.append(getContext().getFilesDir(), owner, call.getString("giftId"), call.getString("lease"), integer(call, "offset"), call.getString("data"));
@@ -67,7 +66,6 @@ public final class GiftImportPlugin extends Plugin {
     }
 
     @PluginMethod public void verifyArchive(PluginCall call) {
-        if (!ENABLED) { call.reject("Gift import is not enabled."); return; }
         enqueue(call, owner -> {
             try {
                 GiftStagingStore.verify(getContext().getFilesDir(), owner, call.getString("giftId"), call.getString("lease"), integer(call, "size"), call.getString("sha256")); call.resolve();
@@ -76,7 +74,6 @@ public final class GiftImportPlugin extends Plugin {
     }
 
     @PluginMethod public void releaseArchive(PluginCall call) {
-        if (!ENABLED) { call.reject("Gift import is not enabled."); return; }
         enqueue(call, owner -> {
             try { GiftStagingStore.release(getContext().getFilesDir(), owner, call.getString("giftId"), call.getString("lease")); call.resolve(); }
             catch (Exception error) { call.reject("Gift staging release failed."); }
@@ -84,7 +81,6 @@ public final class GiftImportPlugin extends Plugin {
     }
 
     @PluginMethod public void cleanupArchive(PluginCall call) {
-        if (!ENABLED) { call.reject("Gift import is not enabled."); return; }
         enqueue(call, owner -> {
             try { GiftStagingStore.cleanup(getContext().getFilesDir(), call.getString("giftId")); call.resolve(); }
             catch (Exception error) { call.reject("Gift staging cleanup unavailable."); }
@@ -98,7 +94,6 @@ public final class GiftImportPlugin extends Plugin {
     }
 
     @PluginMethod public void loadRecoveryState(PluginCall call) {
-        if (!ENABLED) { call.reject("Gift import is not enabled."); return; }
         enqueue(call, owner -> {
             try {
                 String state = GiftRecoveryStore.load(getContext().getFilesDir(), call.getString("giftId"));
@@ -108,7 +103,6 @@ public final class GiftImportPlugin extends Plugin {
     }
 
     @PluginMethod public void compareAndSwapRecoveryState(PluginCall call) {
-        if (!ENABLED) { call.reject("Gift import is not enabled."); return; }
         enqueue(call, owner -> {
             try {
                 if (!call.getData().has("previous") || (!call.getData().isNull("previous") && call.getString("previous") == null)) throw new IllegalArgumentException();
@@ -119,7 +113,6 @@ public final class GiftImportPlugin extends Plugin {
     }
 
     @PluginMethod public void extract(PluginCall call) {
-        if (!ENABLED) { call.reject("Gift import is not enabled."); return; }
         enqueue(call, owner -> {
             try {
                 String id = call.getString("giftId");

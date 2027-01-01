@@ -224,8 +224,10 @@ pub(crate) async fn rescan(
     State(state): State<AppState>,
     AdminUser(auth): AdminUser,
 ) -> Result<Response, ApiError> {
-    let lease = CatalogueLease::acquire(&state, &auth).await?;
     reread_library(&state).await?;
+    // Only now: a scan can take minutes, and the account's other devices
+    // could not load their shelf while this held its slot.
+    let lease = CatalogueLease::acquire(&state, &auth).await?;
     let state = state.current_library();
     let query = ListBooksQuery {
         limit: None,

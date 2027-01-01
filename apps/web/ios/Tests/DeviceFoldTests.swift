@@ -40,4 +40,16 @@ final class DeviceFoldTests: XCTestCase {
         XCTAssertFalse(DeviceFoldPlugin.dividesViewport(
             CGRect(x: 460, y: 0, width: 31, height: 669), bounds: .zero))
     }
+
+    func testStatusClusterWidthFollowsALiveActivityInTheTopTrailingCorner() {
+        // Regions UIKit reported on an open iPhone Duo held upright.
+        let bounds = CGRect(x: 0, y: 0, width: 669, height: 951)
+        let camera = CGRect(x: 21, y: 215, width: 37, height: 57)
+        for (x, width) in [(535, 134), (486, 183), (443, 226)] as [(CGFloat, CGFloat)] {
+            let cluster = CGRect(x: x, y: 0, width: width, height: 82)
+            XCTAssertEqual(DeviceFoldPlugin.statusClusterWidth([camera, cluster], bounds: bounds), width)
+        }
+        XCTAssertNil(DeviceFoldPlugin.statusClusterWidth([camera], bounds: bounds))
+        XCTAssertNil(DeviceFoldPlugin.statusClusterWidth([], bounds: bounds))
+    }
 }

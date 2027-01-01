@@ -1254,6 +1254,16 @@ pub(crate) async fn delete_downloaded_book(
             "The book path is outside the managed library.",
         ));
     }
+    // A scan never follows links, so one on the way was put there since, and
+    // following it would delete whatever it points at: maybe another book.
+    let scanned_path = book_path
+        .strip_prefix(&state.library_root)
+        .map(|relative| library_root.join(relative));
+    if scanned_path.is_ok_and(|scanned| scanned != canonical_book_path) {
+        return Err(ApiError::conflict(
+            "This book's folder now links to another place. Rescan the library first.",
+        ));
+    }
 
     let metadata = fs::metadata(&canonical_book_path).await?;
     let removal = if metadata.is_dir() {

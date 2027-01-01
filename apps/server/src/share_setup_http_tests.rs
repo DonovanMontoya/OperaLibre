@@ -462,6 +462,7 @@ async fn book_gifts_stay_off_until_the_owner_turns_them_on() {
         ("GET", inventory.as_str()),
         ("GET", ROUTE),
         ("POST", "/api/shares/selected"),
+        ("DELETE", "/api/shares/sent/opaque-id"),
         ("POST", "/api/admin/shares/config/recover"),
         ("DELETE", "/api/shares/0123456789abcdef0123456789abcdef"),
     ] {
@@ -603,6 +604,7 @@ async fn turning_gifts_off_stops_startup_recovery_and_requests_already_admitted(
 struct FakeCloudflare {
     subdomain: Option<String>,
     installed: bool,
+    wrong_room_class: bool,
     uploads: Vec<String>,
     enabled: bool,
     relay_keys: usize,
@@ -657,6 +659,7 @@ async fn fake_cloudflare(
     }
     let method = request.method().clone();
     let path = request.uri().path().to_string();
+    let strict = request.uri().query() == Some("bindings_inherit=strict");
     let body = axum::body::to_bytes(request.into_body(), 4 * 1024 * 1024)
         .await
         .unwrap();
@@ -690,7 +693,19 @@ async fn fake_cloudflare(
         } else {
             serde_json::json!([{"id": "another-worker"}])
         }),
+        ("GET", path) if path == format!("{script}/settings") && cloud.installed => {
+            ok(serde_json::json!({
+                "bindings": [
+                    {"name":"ROOMS","type":"durable_object_namespace","class_name": if cloud.wrong_room_class { "OtherRoom" } else { "SecureRoom" }},
+                    {"name":"EXPERIMENTAL_ENABLED","type":"plain_text"},
+                    {"name":"SIGNING_SECRET","type":"secret_text"},
+                    {"name":"OWNER_SECRET_DIGEST_HEX","type":"secret_text"},
+                    {"name":"GIFT_APP_ASSOCIATIONS","type":"json"}
+                ]
+            }))
+        }
         ("PUT", path) if path == script => {
+            assert_eq!(strict, body.contains("\"type\":\"inherit\""));
             if cloud.installed && body.contains("new_sqlite_classes") {
                 return refuse(
                     StatusCode::BAD_REQUEST,
@@ -882,7 +897,49 @@ async fn a_pasted_cloudflare_token_installs_the_broker_and_saves_the_setup() {
         "a refused key is told apart from a network failure"
     );
 
-    // Installing again updates the broker in place and keeps the owner's choices.
+    // A code-only update inherits existing secrets, storage and optional
+    // associations. It must never replace a different account's Worker.
+    let update = || {
+        let mut request = install(CLOUDFLARE_TOKEN, owner.clone(), true);
+        *request.body_mut() = Body::from(
+            serde_json::json!({"apiToken":CLOUDFLARE_TOKEN,"updateOnly":true}).to_string(),
+        );
+        request
+    };
+    let original = stored(&server).await;
+    let original_subdomain = cloud
+        .lock()
+        .unwrap()
+        .subdomain
+        .replace("other-account".into());
+    assert_eq!(server.send(update()).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(cloud.lock().unwrap().uploads.len(), 1);
+    cloud.lock().unwrap().subdomain = original_subdomain;
+    cloud.lock().unwrap().wrong_room_class = true;
+    assert_eq!(server.send(update()).await.status, StatusCode::BAD_REQUEST);
+    cloud.lock().unwrap().wrong_room_class = false;
+    let mut ambiguous = update();
+    *ambiguous.body_mut() = Body::from(
+        serde_json::json!({"apiToken":CLOUDFLARE_TOKEN,"updateOnly":true,"relayOnly":true})
+            .to_string(),
+    );
+    assert_eq!(server.send(ambiguous).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(cloud.lock().unwrap().uploads.len(), 1);
+    assert_eq!(stored(&server).await, original);
+    let upgraded = server.send(update()).await;
+    assert_eq!(upgraded.status, StatusCode::OK, "{}", upgraded.text());
+    assert_eq!(stored(&server).await, original);
+    {
+        let cloud = cloud.lock().unwrap();
+        let upload = &cloud.uploads[1];
+        assert!(upload.contains("\"name\":\"SIGNING_SECRET\",\"type\":\"inherit\""));
+        assert!(upload.contains("\"name\":\"GIFT_APP_ASSOCIATIONS\",\"type\":\"inherit\""));
+        assert!(!upload.contains("new_sqlite_classes"));
+        assert!(!upload.contains(original["ownerSecret"].as_str().unwrap()));
+        assert!(!upload.contains(CLOUDFLARE_TOKEN));
+    }
+
+    // A full reinstall still rotates the keys and keeps the owner's choices.
     let allowed = put(&server, &owner, serde_json::json!({"brokerOrigin": first["brokerOrigin"], "allowReaders": true, "ownerControlsBroker": true}), true).await;
     assert_eq!(allowed.status, StatusCode::OK, "{}", allowed.text());
     let again = server
@@ -893,7 +950,7 @@ async fn a_pasted_cloudflare_token_installs_the_broker_and_saves_the_setup() {
     let second = stored(&server).await;
     assert_ne!(second["ownerSecret"], first["ownerSecret"]);
     assert_eq!(second["brokerOrigin"], first["brokerOrigin"]);
-    assert_eq!(cloud.lock().unwrap().uploads.len(), 2);
+    assert_eq!(cloud.lock().unwrap().uploads.len(), 3);
 
     // Replacing the connection servers drops a relay key Cloudflare no longer
     // accepts, so step 2 can make a new one.
@@ -932,9 +989,13 @@ async fn the_connection_check_reports_the_broker_and_unconfigured_routes() -> an
                 .unwrap()
                 .push((request.uri().path().to_string(), auth.clone()));
             if auth == format!("Bearer {SECRET}") {
-                StatusCode::BAD_REQUEST
+                (
+                    StatusCode::BAD_REQUEST,
+                    [("x-operalibre-max-gift-seconds", "86400")],
+                )
+                    .into_response()
             } else {
-                StatusCode::UNAUTHORIZED
+                StatusCode::UNAUTHORIZED.into_response()
             }
         }
     });
@@ -976,6 +1037,10 @@ async fn the_connection_check_reports_the_broker_and_unconfigured_routes() -> an
         assert_eq!(result.status, StatusCode::OK, "{}", result.text());
         let body = result.json();
         assert_eq!(body["broker"], expected);
+        assert_eq!(
+            body["brokerMaxGiftSeconds"].as_u64(),
+            (expected == "ready").then_some(86400)
+        );
         assert_eq!(body["relay"], "notConfigured");
         assert_eq!(body["publicAddress"], "notConfigured");
         assert!(body["checkedAt"].as_u64().unwrap() > 0);
