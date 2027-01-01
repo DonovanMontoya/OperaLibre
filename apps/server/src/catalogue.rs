@@ -127,15 +127,22 @@ impl Write for CountWriter {
     }
 }
 
-/// Reject a book whose own JSON exceeds the per-book budget. Listings that
-/// write the book into the spool enforce that budget on the bytes they
-/// actually send. This check remains for feeds that omit the book body.
+/// Reject a book before a listing copies its text, when that text alone is
+/// past the per-book budget. Tracks, chapters and raw tag fields grow with the
+/// number of files and do not count: the listings that ask leave them out, and
+/// the spool bounds the bytes they do send.
 pub(crate) fn check_catalogue_book(book: &Book) -> Result<(), ApiError> {
     let mut count = CountWriter {
         bytes: 0,
         limit: CATALOGUE_BOOK_BYTES,
     };
-    serde_json::to_writer(&mut count, book).map_err(|_| catalogue_too_large())
+    let copied = (
+        (&book.title, &book.author, &book.narrator),
+        (&book.description, &book.genres, &book.tags),
+        (&book.published_date, &book.asin, &book.metadata.subtitle),
+        (&book.metadata.series, &book.metadata.series_position),
+    );
+    serde_json::to_writer(&mut count, &copied).map_err(|_| catalogue_too_large())
 }
 
 fn catalogue_too_large() -> ApiError {

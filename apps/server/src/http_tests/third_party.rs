@@ -893,6 +893,82 @@ async fn the_compatibility_layer_honours_book_access() {
     }
 }
 
+/// A book ripped to a thousand files passes the per-book budget with the
+/// tracks, chapters and tag fields that these listings never send.
+#[tokio::test]
+async fn a_book_of_many_files_does_not_hide_the_audiobookshelf_library() {
+    let server = TestServer::start(2).await;
+    let owner = server.setup_owner().await;
+    let id = {
+        let mut library = server.state.library.write().await;
+        let book = &mut library.books[0];
+        book.author = Some("Author".into());
+        let mut track = book.tracks[0].clone();
+        track.chapters = vec![super::Chapter {
+            id: "chapter".into(),
+            title: "Chapter".into(),
+            track_id: track.id.clone(),
+            track_index: 0,
+            start_seconds: 0.0,
+            end_seconds: Some(10.0),
+            source: "tags".into(),
+        }];
+        track.metadata.description = Some("A long comment. ".repeat(128));
+        book.tracks = (0..1000)
+            .map(|index| super::Track {
+                id: format!("track-{index}"),
+                index,
+                ..track.clone()
+            })
+            .collect();
+        book.track_count = book.tracks.len();
+        book.metadata.raw_fields = (0..1000)
+            .map(|index| super::MetadataField {
+                key: "Comment".into(),
+                value: format!("{index} {}", "x".repeat(3000)),
+                description: None,
+            })
+            .collect();
+        assert!(serde_json::to_vec(book).unwrap().len() as u64 > super::CATALOGUE_BOOK_BYTES);
+        book.id.clone()
+    };
+
+    for (route, books) in [
+        ("libraries/operalibre/items", "/results"),
+        ("libraries/operalibre/search?q=book", "/book"),
+        ("libraries/operalibre/filterdata", ""),
+        ("authors/Author", "/libraryItems"),
+    ] {
+        let response = server.get(&format!("/abs/api/{route}"), &owner).await;
+        assert_eq!(
+            response.status,
+            StatusCode::OK,
+            "{route}: {}",
+            response.text()
+        );
+        assert!(response.body.len() < 16 * 1024, "{route} sent file detail");
+        let listed = response.json();
+        match listed.pointer(books).and_then(|books| books.as_array()) {
+            Some(listed) => {
+                let expected = if books == "/libraryItems" { 1 } else { 2 };
+                assert_eq!(listed.len(), expected, "{route}");
+            }
+            None => assert_eq!(listed["authors"][0]["name"], "Author"),
+        }
+    }
+    let items = server
+        .get("/abs/api/libraries/operalibre/items", &owner)
+        .await
+        .json();
+    let big = items["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == id.as_str())
+        .unwrap();
+    assert_eq!(big["media"]["numTracks"], 1000);
+}
+
 #[tokio::test]
 async fn cue_rescans_update_native_and_abs_chapters_and_preserve_reader_progress() {
     let server = TestServer::start(1).await;

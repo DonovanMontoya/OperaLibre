@@ -2399,6 +2399,7 @@ pub(crate) async fn start_invitation_sender_with_recovery(
             .issue(owner_secret, &room, &nonce, expires_at)
             .await?;
         let mut temporary = Some(temp);
+        let mut lease = None;
         if let Some((store, id)) = &retained {
             store.set_producer(id, capability.clone()).await?;
             store.activate_initial(id, broker).await?;
@@ -2421,12 +2422,13 @@ pub(crate) async fn start_invitation_sender_with_recovery(
                 .await?;
             permit = admitted;
             archive = restored.archive;
+            lease = Some(restored.lease);
             drop(temporary.take());
         } else {
             broker.claim(&room, &capability).await?;
         }
         crate::share_service::run_authorized(enabled, expires_at, move |stop| async move {
-            let _guards = (temporary, permit);
+            let _guards = (temporary, permit, lease);
             let result = crate::share_sender::run_authenticated_sender_with_connectivity(
                 peer_broker,
                 peer_room,
