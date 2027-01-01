@@ -52,6 +52,8 @@ The HTTPS proxy lets you manage the server. You can keep it private to your tail
 
 The broker is a small Cloudflare Worker in your own account. OperaLibre can install it for you.
 
+**Already set up?** After upgrading the server, use **Update setup → Update or reinstall the broker → Update broker** to publish the new HTTPS gift page. A server upgrade leaves deployed Workers unchanged. If you manage a custom Worker, redeploy it from the current release. Recipients also need an app version with **Open a gift**.
+
 1. Under **Install the broker**, choose **Create a Cloudflare token**. Cloudflare opens in a new tab. Sign in, or make a free account.
 2. The page is already filled in with the one permission needed, editing Workers. Scroll to the bottom and choose **Continue to summary**, then **Create Token**.
 3. Cloudflare shows the token once. Copy it, return to OperaLibre and paste it into **Cloudflare API token**. Enter the **Cloudflare Account ID** if you have several accounts or the token cannot list them. You can copy it from the account dashboard URL immediately after `dash.cloudflare.com/`.
@@ -141,10 +143,13 @@ The server also revokes a sender's unused gifts and stops any transfer in progre
 
 ## 5. Receive a gift
 
-1. Install a recent OperaLibre phone app that includes **Receive book gifts**, such as a nightly or TestFlight build.
-2. Open the gift link. The page that appears offers **Open in OperaLibre**.
-3. The first time, the app says book gifts are turned off on this device and offers **Turn on gifts and open**. To turn receiving off again, use **Settings → Receive book gifts**.
-4. Tap the parcel to unwrap it, read the note, and choose **Accept book**. Nothing is downloaded before that.
+1. Install a recent OperaLibre phone app that includes **Open a gift**.
+2. Copy the complete private HTTPS link from the sender’s message or choose **Copy private gift link** on the gift page. Keep it private. Anyone with a copy can claim the book.
+3. Open OperaLibre and choose **Settings → Behavior → Open a gift**. You can also choose **Open a gift** before signing in. Paste the link, check the service address and choose **Preview gift**.
+4. The first time, the app asks you to **Turn on gifts and open**. To turn receiving off again, use **Settings → Behavior → Receive book gifts**.
+5. Tap the parcel to unwrap it, read the note, and choose **Accept book** to download the book.
+
+If the link opens OperaLibre directly, start at step 4. This works for builds configured for the sender’s exact HTTPS domain through Android App Links or iOS Universal Links. The standard build uses the copy and paste steps so it can receive gifts from independent servers.
 
 Choose **Done** to return to OperaLibre. The book is available on the device’s shelf. On older builds, if a successful download does not appear right away, close and reopen the app.
 
@@ -165,7 +170,7 @@ Owners who run [coturn](https://github.com/coturn/coturn) can use their own publ
 - A gift link works for at most 24 hours and can be claimed once.
 - A gift can be up to `max_book_download_gib` in size and never more than 25 GiB, but it must finish before the link expires, so very large audiobooks may not make it on a slow connection.
 - Waiting gifts have their own slots, as many as `max_concurrent_book_downloads` allows. With the default of `1`, one gift can wait at a time. A waiting gift does not hold up offline downloads. Raise the setting to let more gifts wait at once.
-- Gift links open the app with an `operalibre://` link. Another app on the phone could register the same kind of link, so recipients should cancel if anything other than OperaLibre offers to open it.
+- Only the original HTTPS gift link works. If a page still offers **Open in OperaLibre**, copy the HTTPS link from the original message instead.
 - Nothing removes copy protection, and protected files the server recognizes are left out. Only share books you have the right to share.
 
 ## Turning it off

@@ -147,7 +147,7 @@ Cloudflare, the STUN provider, and any relay operator handle this information un
 
 The broker stops serving the preview once the link expires, after at most 24 hours. The server asks the broker to clear the preview and any queued connection details when the link is revoked or the gift is no longer waiting. The server keeps a record of each gift link, including the book, the sender, the message, and the selected files, in its database until the link has expired or been revoked and the broker has been cleaned up. The broker's secrets are stored in the server's database and therefore in its backups. If the owner turns on **Keep waiting gifts across restarts**, each waiting gift, including the prepared copy of the book and the keys for its link, is also stored in the server's data folder until it is received or expires. The Cloudflare API token an owner pastes to install the broker is used once and is not stored.
 
-On the recipient's phone, the app asks before opening its first gift, and receiving can be turned off again in **Settings → Receive book gifts**. An accepted book is saved in the App's private storage as a book on that device, and it stays there after the link expires. A book that has been accepted cannot be taken back by the sender.
+If you choose **Copy private gift link**, the complete link goes to the device clipboard. OperaLibre does not read the clipboard automatically. Paste the link into **Open a gift** and check the service address before requesting a preview. The app asks before opening its first gift, and receiving can be turned off again in **Settings → Behavior → Receive book gifts**. An accepted book is saved in the App's private storage as a book on that device, and it stays there after the link expires. A book that has been accepted cannot be taken back by the sender.
 
 ## Disclosure and third parties
 
@@ -175,7 +175,7 @@ You can:
 - decline local-network access in your device settings, although local servers may then be unavailable;
 - sign out or change the selected server;
 - delete downloaded books and imported on-device books in the App;
-- turn off receiving book gifts in **Settings → Receive book gifts**;
+- turn off receiving book gifts in **Settings → Behavior → Receive book gifts**;
 - uninstall the App to remove its locally stored data, subject to normal device backup behavior;
 - ask the operator of an OperaLibre server to delete your reader account, listening progress, and reading log.
 

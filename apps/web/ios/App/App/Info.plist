@@ -18,12 +18,12 @@
 	<string>$(PRODUCT_NAME)</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
-	<!-- Explicit custom scheme only. No owner-domain Universal Links claimed. -->
+	<!-- The widget uses this scheme to resume a book. Gift links use HTTPS. -->
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>com.operalibre.mobile.gift</string>
+			<string>com.operalibre.mobile.widget</string>
 			<key>CFBundleURLSchemes</key>
 			<array><string>operalibre</string></array>
 		</dict>
