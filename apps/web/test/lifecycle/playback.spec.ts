@@ -348,6 +348,18 @@ for (const outcome of ['start', 'cancel', 'data saver', 'resume on first track',
   });
 }
 
+for (const [browser, userAgent] of [
+  ['Firefox', 'Mozilla/5.0 (X11; Linux x86_64; rv:152.0) Gecko/20100101 Firefox/152.0'],
+  ['Firefox on iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/152.0 Mobile/15E148 Safari/605.1.15']
+]) {
+  test(`an update still waits for a listener in ${browser}`, async ({ page, server }) => {
+    await page.addInitScript(value => Object.defineProperty(navigator, 'userAgent', { value }), userAgent);
+    await setup(page, server);
+    await play(page);
+    await expect(page.locator('audio')).not.toHaveAttribute('src', /[?&]play=1(&|$)/);
+  });
+}
+
 test('a chapter chosen during the progress check wins over the earlier Play', async ({ page, server }) => {
   await page.clock.install();
   const book = await setup(page, server);

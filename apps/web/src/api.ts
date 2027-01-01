@@ -2141,9 +2141,12 @@ export function mediaUrl(path: string) {
 }
 
 /** A track for the web player, marked as playback so that an update need not
- * wait for it once it is paused. Never for a download: those are waited for. */
+ * wait for it once it is paused. Never for a download: those are waited for.
+ * Only Chromium is marked. Firefox stops for good when its stream is cut early
+ * and the server stays away long; the wait lets it fill its buffer first. */
 export function playbackUrl(path: string) {
-  const marked = path && getServerType() === "operalibre" && !isDemoMode();
+  const chromium = /(?:Chrome|Chromium)\//i.test(window.navigator?.userAgent ?? "");
+  const marked = chromium && path && getServerType() === "operalibre" && !isDemoMode();
   return mediaUrl(marked ? `${path}${path.includes("?") ? "&" : "?"}play=1` : path);
 }
 
