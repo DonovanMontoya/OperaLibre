@@ -69,6 +69,7 @@ The owner, the machine's own administrator, and anyone with write access to `ser
 - Anything an approver decides must be described by the server, not by the person asking. A Libation download request stores the title from the Audible library for that product id and refuses ids the library does not list. Test: `approvers_see_the_audible_title_not_the_one_a_requester_sends`.
 - API responses never carry a password hash or a stored secret. Provider and store settings report only whether a secret is set.
 - Backup export and restore are owner-only, and a restore clears agent tokens and every session but the caller's.
+- Restore rejects invalid or duplicate library book and track IDs before changing any state. Sync jobs accept only letters, digits, hyphens and underscores in book IDs and write generated maps directly inside the server's sync folder.
 
 ### Files and archives
 
