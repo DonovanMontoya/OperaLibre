@@ -292,16 +292,24 @@ pub(super) async fn rerun_request_chapters(
     chapters: &[usize],
 ) -> Result<Vec<JobChapter>, ApiError> {
     let map_path = rerun_map_path(state, book_id).await?;
-    let (sync_dir, book_id, epub_path, tracks, chapters) = (
+    let prepared = inputs::prepare(
+        &state.library_root,
+        &state.download_temp_dir,
+        state.min_download_free_bytes,
+        epub_path,
+        &[],
+    )
+    .await
+    .map_err(|_| ApiError::conflict(sync_report::BOOK_CHANGED))?;
+    let (sync_dir, book_id, tracks, chapters) = (
         state.sync_dir.clone(),
         book_id.to_string(),
-        epub_path.to_path_buf(),
         tracks.to_vec(),
         chapters.to_vec(),
     );
     let allowed_roots = vec![state.library_root.clone(), state.sync_dir.clone()];
     tokio::task::spawn_blocking(move || {
-        let epub = alignment::parse_epub_file(&epub_path).map_err(|_| sync_report::BOOK_CHANGED)?;
+        let epub = prepared.epub;
         let plan =
             plan_scopes(&epub, &tracks, chapter_slicing).map_err(|_| sync_report::BOOK_CHANGED)?;
         let spans = sync_report::chapter_spans(&epub, &tracks, &plan.scopes);
@@ -326,6 +334,10 @@ pub(crate) async fn enqueue_sync_batch(
 ) -> Result<(usize, usize), ApiError> {
     if book_ids.is_empty() {
         return Ok((0, 0));
+    }
+    // Validate the entire sweep before creating or persisting any jobs.
+    for id in &book_ids {
+        validate_sync_target(id)?;
     }
     if *state.update_manager.sync_update_pause.borrow() != 0 {
         return Err(ApiError::conflict(
@@ -430,6 +442,15 @@ pub(crate) async fn enqueue_sync_batch(
     Ok((count, requested - count))
 }
 
+fn validate_sync_target(id: &str) -> Result<(), ApiError> {
+    if !is_plain_file_token(id) {
+        return Err(ApiError::bad_request(
+            "Invalid book ID for sync generation.",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) async fn enqueue_sync_map_inner(
     state: AppState,
     book_id: String,
@@ -437,6 +458,7 @@ pub(super) async fn enqueue_sync_map_inner(
     resume_id: Option<String>,
     already_persisted: bool,
 ) -> Result<Json<JobCreated>, ApiError> {
+    validate_sync_target(&book_id)?;
     if *state.update_manager.sync_update_pause.borrow() != 0 {
         return Err(ApiError::conflict(
             "Sync generation is paused for a server update.",
@@ -483,17 +505,23 @@ pub(super) async fn enqueue_sync_map_inner(
         chapters.sort_unstable();
         chapters.dedup();
     }
+    let mut update_pause = state.update_manager.sync_update_pause.subscribe();
     let rerun_chapters = match &chapters {
         Some(chapters) if !resuming => {
-            rerun_request_chapters(
-                &state,
-                &book_id,
-                &epub_path,
-                &tracks,
-                runtime.ffmpeg_path.is_some(),
-                chapters,
-            )
-            .await?
+            tokio::select! {
+                biased;
+                _ = wait_for_update(&mut update_pause) => {
+                    return Err(ApiError::conflict("Sync generation is paused for a server update."));
+                }
+                result = rerun_request_chapters(
+                    &state,
+                    &book_id,
+                    &epub_path,
+                    &tracks,
+                    runtime.ffmpeg_path.is_some(),
+                    chapters,
+                ) => result?,
+            }
         }
         _ => Vec::new(),
     };
@@ -544,7 +572,6 @@ pub(super) async fn enqueue_sync_map_inner(
             job.resume_pending = false;
         }
     }
-    let mut update_pause = state.update_manager.sync_update_pause.subscribe();
     let state_for_job = state.clone();
     let job_id_for_task = job_id.clone();
     tokio::spawn(async move {
