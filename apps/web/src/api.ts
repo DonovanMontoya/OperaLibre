@@ -49,7 +49,7 @@ import type {
 } from "./types";
 import { jellyfinMediaPath } from "./jellyfinMedia";
 import { isProfileStats } from "./profileCache";
-import { progressTimestamp, serverStorageKey, tzOffsetMinutes } from "./reliability";
+import { progressTimestamp, randomId, serverStorageKey, tzOffsetMinutes } from "./reliability";
 import {
   browserApiBase,
   normalizeServerAddress,
@@ -171,7 +171,7 @@ export function addServerAlias(name: string, rawUrl: string): ServerAlias {
   if (aliases.some((alias) => addressKey(alias.url) === addressKey(url))) {
     throw new Error("That server address is already saved.");
   }
-  const alias = { id: crypto.randomUUID(), name: trimmedName, url };
+  const alias = { id: randomId(), name: trimmedName, url };
   // Existing installs predate the identity key. Pin their current address
   // before an alias can become active so caches remain tied to one server.
   if (typeof window !== "undefined" && !window.localStorage.getItem(SERVER_IDENTITY_URL_STORAGE_KEY)) {
