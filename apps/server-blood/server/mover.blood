@@ -260,12 +260,16 @@ priv fn pending_copy(data: str) -> Option<PendingCopy> needs { std.sys.Fs } {
     try { std.json.decode<PendingCopy>(std.sys.Fs.read_text(copy_record(data))?)? }
 }
 
+priv fn PendingCopy.identifies(p: PendingCopy, s: std.sys.Stat) -> bool {
+    s.kind == std.sys.FileKind.File && s.file_id() is .Some(_) && s.dev == p.dev && s.inode == p.inode && s.inode_hi == p.inode_hi
+}
+
 /// Only call this on an entry we found in the destination, never on a path supplied by the record.
 priv fn our_copy(path: str, pending: Option<PendingCopy>) -> bool needs { std.sys.Fs } {
     let .Some(p) = pending else { return false }
     if path != p.path || !library.file_name(path).starts_with(".operalibre-move-part-") { return false }
     let .Ok(s) = try std.sys.Fs.lstat(path) else { return false }
-    s.kind == std.sys.FileKind.File && s.file_id() is .Some(_) && s.dev == p.dev && s.inode == p.inode && s.inode_hi == p.inode_hi
+    p.identifies(s)
 }
 
 /// A file number can be reused after a restart. Only discard bytes we can still read
@@ -273,11 +277,15 @@ priv fn our_copy(path: str, pending: Option<PendingCopy>) -> bool needs { std.sy
 priv fn copy_matches(path: str, source: str, record: PendingCopy, all: Vec<MoveEntry>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     // Select a regular file from the scanned library. Never open a path from the journal directly.
     let name = for e in all { if !e.folder && e.path == record.name { break e.path.clone() } } else { return false }
+    matches_prefix(path, "$source/$name", record)?
+}
+
+priv fn matches_prefix(path: str, from: str, record: PendingCopy) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let copy = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
     defer std.sys.close_quiet(move copy)
     let before = std.sys.Fs.stat_fd(copy)?
-    if before.kind != std.sys.FileKind.File || before.dev != record.dev || before.inode != record.inode || before.inode_hi != record.inode_hi { return false }
-    let original = std.sys.Fs.open("$source/$name", .ReadNonBlockNoFollow)?
+    if !record.identifies(before) { return false }
+    let original = std.sys.Fs.open(from, .ReadNonBlockNoFollow)?
     defer std.sys.close_quiet(move original)
     let book = std.sys.Fs.stat_fd(original)?
     if book.kind != std.sys.FileKind.File || before.len > book.len { return false }
@@ -325,10 +333,11 @@ priv fn move_file(from: str, to: str, name: str, there: bool, mut t: MoveCount) 
     let staged = "${folder_of(to) ?? ""}/.operalibre-move-part-$key"
     try {
         let out = std.sys.Fs.open(staged, .CreateNew)?
-        errdefer drop_file(staged)
         defer std.sys.close_quiet(move out)
         let made = std.sys.Fs.stat_fd(out)?
         let record = PendingCopy { path: staged.clone(), dev: made.dev, inode: made.inode, inode_hi: made.inode_hi, name: name.clone() }
+        // A failed verification can mean somebody changed or replaced the partial.
+        errdefer { if matches_prefix(staged, from, record) ?? false { drop_file(staged) } }
         std.sys.Fs.write_durable(copy_record(Mover.settings().data), std.json.encode(record), .Stable)?
         let (a, b) = (std.os.Fd.borrow(source).raw_fd(), std.os.Fd.borrow(out).raw_fd())
         let piece = std.bytes.Bytes.new()
@@ -351,16 +360,21 @@ priv fn move_file(from: str, to: str, name: str, there: bool, mut t: MoveCount) 
             at += n
             t.add(n)
         }
+        let back = std.sys.Fs.open(staged, .ReadNonBlockNoFollow)?
+        defer std.sys.close_quiet(move back)
+        let before = std.sys.Fs.stat_fd(back)?
+        if !record.identifies(before) || !compare_files(source, back, mut t, false)? || std.sys.Fs.lstat(staged)? != before {
+            fail Stuck { why: "Verifying ${shown_path(to)}: File contents differ or the unfinished copy changed" }
+        }
         let s = std.sys.Fs.stat_fd(source)?
         let when = std.os.Timespec { sec: s.modified.ns / 1000000000, nsec: s.modified.ns % 1000000000 }
         give_mode(staged, s.mode.to_u32() & 511)
         give_time(staged, when)
         std.sys.Fs.sync(out, .Stable)?
-        let back = std.sys.Fs.open(staged, .ReadNonBlockNoFollow)?
-        defer std.sys.close_quiet(move back)
-        if !compare_files(source, back, mut t, false)? { fail Stuck { why: "Verifying ${shown_path(to)}: File contents differ" } }
         // Linking fails when something has appeared there meanwhile; renaming would replace it.
+        if !record.identifies(std.sys.Fs.lstat(staged)?) { fail Stuck { why: "The unfinished copy changed before publication." } }
         std.sys.Fs.link_os(std.path.OsPath.from_str(staged), std.path.OsPath.from_str(to))?
+        if !record.identifies(std.sys.Fs.lstat(staged)?) { fail Stuck { why: "The unfinished copy changed during publication." } }
         std.sys.Fs.remove(staged)?
     } catch { std.sys.IoError { kind, .. } => fail Stuck { why: "Copying ${shown_path(name)}: ${system_words(kind)}" }, Stuck { why } => fail Stuck { why } }
 }
