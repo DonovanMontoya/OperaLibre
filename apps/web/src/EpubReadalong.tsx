@@ -23,6 +23,7 @@ import {
   repeatedNarratedPageTurn,
   shouldTurnToIllustration
 } from "./readalong";
+import type { ReaderPlace } from "./useReadalong";
 import {
   applyReaderThemeColors,
   currentAppPrefersDark,
@@ -77,6 +78,8 @@ import {
 
 const EMPTY_ILLUSTRATION_GAPS: IllustrationGap[] = [];
 
+const PLACE_FAILED = "That place could not be opened. Your reading place is saved.";
+
 export function EpubReadalong({
   bookId,
   storageScope,
@@ -105,12 +108,15 @@ export function EpubReadalong({
   fileUrl,
   author = null,
   companionId = null,
+  place = null,
   syncHighlights = false,
   loadCover,
   loadChapterNotes,
   heardSeconds = 0
 }: Pick<ReaderBookDetails, "bookId" | "title"> & Partial<ReaderBookDetails> & {
   storageScope: string;
+  /** A passage to open at, in place of where reading stopped. */
+  place?: ReaderPlace | null;
   url: string;
   /** Reads the ebook, from the device when a copy is already there. */
   loadSource?: (url: string, signal: AbortSignal) => Promise<ArrayBuffer | string>;
@@ -366,6 +372,10 @@ export function EpubReadalong({
   const sheetRef = useRef(sheet);
   sheetRef.current = sheet;
   const locationStorageKey = readerStorageKey(storageScope, bookId, "location");
+  const placeRef = useRef(place);
+  placeRef.current = place;
+  /** The picked passage already turned to, so a reload keeps to what was read since. */
+  const shownPlaceRef = useRef<ReaderPlace | null>(null);
   const openingPreferenceKey = `operalibre.reader.${storageScope}.opening`;
   const returnLocationKey = `${locationStorageKey}.return.${url.split("?")[0]}`;
   const [openAtListening, setOpenAtListening] = useState(() => readStoredValue(openingPreferenceKey) === "listening");
@@ -930,7 +940,16 @@ export function EpubReadalong({
         const openingChoice = openingChoiceRef.current;
         // Consume this once, including failed matches and loads. Reflow never retries it.
         openingChoiceRef.current = { enabled: false, chapter: null, following: false };
-        if (openingChoice.enabled && !openingChoice.following) {
+        const picked = placeRef.current;
+        if (picked && picked !== shownPlaceRef.current) {
+          shownPlaceRef.current = picked;
+          setFollow(false);
+          if (startAt) {
+            writeStoredValue(returnLocationKey, startAt);
+            setReturnLocation(startAt);
+          }
+          startAt = picked.cfi;
+        } else if (openingChoice.enabled && !openingChoice.following) {
           try {
             const navigation = await book.loaded.navigation;
             const target = await resolveListeningCfi(book, flattenToc(navigation.toc, book), openingChoice.chapter);
@@ -962,7 +981,7 @@ export function EpubReadalong({
           }
           console.warn("EPUB remembered place could not be opened", error);
           anchorCfiRef.current = originalLocation;
-          setCatchUpNotice("");
+          setCatchUpNotice(picked ? PLACE_FAILED : "");
           beginRestore();
           try {
             await rendition.display(originalLocation ?? undefined);
@@ -1085,7 +1104,7 @@ export function EpubReadalong({
       renditionRef.current = null;
       bookRef.current = null;
     };
-  }, [attachToDocument, beginRestore, iosReader, locationStorageKey, returnLocationKey, url, watchDocument]);
+  }, [attachToDocument, beginRestore, iosReader, locationStorageKey, returnLocationKey, setFollow, url, watchDocument]);
 
   useEffect(() => {
     const book = bookRef.current;
@@ -1124,7 +1143,7 @@ export function EpubReadalong({
       anchorCfiRef.current = previous;
       beginRestore();
       await rendition.display(previous).catch(() => undefined);
-      setCatchUpNotice("That place could not be opened. Your reading place is saved.");
+      setCatchUpNotice(PLACE_FAILED);
     } finally {
       setCatchUpBusy(false);
     }
