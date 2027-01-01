@@ -9,12 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- In the ebook reader, press and hold to select text, then highlight it, attach a note, copy it, or share it as a quote on a picture with the book's title, author, and cover. A book's highlights are listed under Contents. They are private to your account, sync between your devices, and can be made offline. If two devices change the same highlight, the last change made wins.
-- Select a word in an ebook to see what it means in that book. The definition comes from your own note on the word, the glossary or character list printed in the book, or its chapter notes. It says only as much as your place in the book allows, and more as you go on. In the iPhone, iPad, and Android apps, **Look up** opens the device's dictionary for any other word.
+- In the ebook reader, press and hold to select text, then highlight it, attach a note, copy it, or share it as a quote on a picture with the book's title, author, and cover. A book's highlights are listed under Contents. They are private to your account, sync between your devices, and can be made offline. If two devices change the same highlight, the last change made wins. ([#931](https://github.com/DonovanMontoya/OperaLibre/pull/931))
+- Select a word in an ebook to see what it means in that book. The definition comes from your own note on the word, the glossary or character list printed in the book, or its chapter notes. It says only as much as your place in the book allows, and more as you go on. In the iPhone, iPad, and Android apps, **Look up** opens the device's dictionary for any other word. ([#931](https://github.com/DonovanMontoya/OperaLibre/pull/931))
 
 ### Changed
 
-- In the ebook reader, a single tap on a sentence no longer moves the narration. Double-tap a sentence to play from there; a single tap shows or hides the bars.
+- In the ebook reader, a single tap on a sentence no longer moves the narration. Double-tap a sentence to play from there; a single tap shows or hides the bars. ([#931](https://github.com/DonovanMontoya/OperaLibre/pull/931))
 - The library and player do less work in the background. The server can read its database while it is saving, looks up books faster, and keeps read-along timing maps ready instead of reading them again each time. The web app's first download is about 7% smaller, and the book list in Administration loads small covers as you need them. ([#703](https://github.com/DonovanMontoya/OperaLibre/pull/703))
 - EPUBs open in a new built-in reader. It turns pages in the right direction for right-to-left and vertical books, scales fixed-layout pages to fit the screen, shows pages that are a single image, and returns to your saved place. An offline book over the size limits shows a message that says so. ([#705](https://github.com/DonovanMontoya/OperaLibre/pull/705))
 - The server limits how much of a companion PDF it processes when it checks what the file is. It is also better at telling the book itself from an extra, so a long track list or booklet beside a long audiobook goes under Extras. ([#705](https://github.com/DonovanMontoya/OperaLibre/pull/705))
