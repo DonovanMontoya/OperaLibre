@@ -78,7 +78,8 @@ export function writeProgressCheckpoint(
   }
 }
 
-function randomProgressId(): string {
+/** A random id that, unlike `crypto.randomUUID`, also works on a plain HTTP page. */
+export function randomId(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)),
     value => value.toString(16).padStart(2, "0")).join("");
 }
@@ -86,7 +87,7 @@ function randomProgressId(): string {
 // A reload creates a new writer but can still replay an earlier edit verbatim.
 let writerId: string | undefined;
 function localWriterId(): string {
-  return writerId ??= randomProgressId();
+  return writerId ??= randomId();
 }
 
 export function fromOtherProgressWriter(progress: Progress | null): boolean {
@@ -97,7 +98,7 @@ export function fromOtherProgressWriter(progress: Progress | null): boolean {
 // read in this window forks just like a second window or a cold start.
 let lastIssuedEdit: string | undefined;
 function newProgressRecording(): NonNullable<Progress["recording"]> {
-  const id = randomProgressId();
+  const id = randomId();
   lastIssuedEdit = id;
   return { id, sequence: 1, editId: id, branchId: id };
 }
@@ -274,7 +275,7 @@ export function pendingProgress(
     && previousRecording.sequence < Number.MAX_SAFE_INTEGER ? previousRecording : null;
   let recording: NonNullable<Progress["recording"]>;
   if (inheritedRecording) {
-    const editId = randomProgressId();
+    const editId = randomId();
     const continues = inheritedRecording.editId === lastIssuedEdit && inheritedRecording.branchId;
     let priorBranches = previous?.syncStatus === "pending" ? inheritedRecording.priorBranches : undefined;
     if (!continues && inheritedRecording.branchId) {
