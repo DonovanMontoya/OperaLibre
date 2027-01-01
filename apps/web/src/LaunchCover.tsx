@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { LAUNCH_INTRO_MS, LAUNCH_LIFT_MS, launchCoverHoldMs, launchIntroRemainingMs } from "./startup";
+import { LAUNCH_INTRO_MS, LAUNCH_LIFT_MS, launchCoverHoldMs } from "./startup";
 import { announceLaunchCover } from "./useNativeTabs";
 
 // The cover is mounted first by the sign-in check and again by the shell.
@@ -24,8 +24,8 @@ function handoffElapsedMs() {
 /**
  * The native launch surface. On iOS it takes over from the launch screen with
  * the same ground and still wordmark, and lifts as soon as `ready` arrives.
- * Elsewhere it plays the intro once, and lifts when `ready` and the intro
- * have both arrived. While `settled` is false it holds a little longer for
+ * Elsewhere the intro plays while the page loads and lifts as soon as
+ * the page is ready. While `settled` is false it holds a little longer for
  * the native bar. `onLift` fires as the fade starts, when the page beneath is
  * first visible.
  */
@@ -46,15 +46,12 @@ export function NativeLaunchCover({ ready, settled = true, onLift }: {
   }, []);
   useEffect(() => {
     if (!ready || phase !== "covering") return;
-    const holdMs = intro
-      ? launchIntroRemainingMs(introElapsedMs(), window.matchMedia("(prefers-reduced-motion: reduce)").matches, settled)
-      : launchCoverHoldMs(settled);
     const timer = window.setTimeout(() => {
       setPhase("lifting");
       onLift?.();
-    }, holdMs);
+    }, launchCoverHoldMs(settled));
     return () => window.clearTimeout(timer);
-  }, [intro, onLift, phase, ready, settled]);
+  }, [onLift, phase, ready, settled]);
   useEffect(() => {
     if (phase !== "lifting") return;
     // A timer, not animationend: a cover that never left would block the app.

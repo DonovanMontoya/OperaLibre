@@ -155,7 +155,9 @@ export function useLibrary({
     if (native) {
       await recoverNativeGiftImport().catch(() => undefined);
       await migrateDeviceLibraryFileExtensions();
-      await backfillDeviceLibraryMetadata();
+      // The title and ASIN can change which server book an import matches.
+      // A device-only shelf has no such dependency.
+      if (!localMode) await backfillDeviceLibraryMetadata();
     }
     if (!isCurrentRequest()) return;
     const deviceBooks = native ? getDeviceBooks() : [];
@@ -216,6 +218,15 @@ export function useLibrary({
       if (isCurrentRequest()) {
         setIsOffline(false);
         setIsLoading(false);
+      }
+      if (native && await backfillDeviceLibraryMetadata() && isCurrentRequest()) {
+        // The listener may have selected, played or removed a book during
+        // the scan. Only refresh metadata for books still on this shelf.
+        const tagged = new Map(getDeviceBooks().map(book => [book.id, book]));
+        setBooks(current => current.map(book => {
+          const updated = tagged.get(book.id);
+          return updated ? { ...updated, progress: book.progress } : book;
+        }));
       }
       return;
     }

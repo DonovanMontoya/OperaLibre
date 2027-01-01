@@ -66,11 +66,6 @@
       "reason": "stable ids keep native queue construction off progress-object churn while still rebuilding it for a real track change"
     },
     {
-      "file": "src/useCarPlay.ts",
-      "anchor": "}, [carLibrarySignature, currentUser.id, speed]);",
-      "reason": "rebuilt from the library signature, not the book objects that every progress save replaces"
-    },
-    {
       "file": "src/useLibrary.ts",
       "anchor": "}, [currentUser.id, enrichWithLibation, isOperaLibre, localMode, native, onServerReachable]);",
       "reason": "the helpers it leaves out read only currentUser.id (listed), refs and state setters"

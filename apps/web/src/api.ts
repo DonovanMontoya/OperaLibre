@@ -47,6 +47,7 @@ import type {
   BookRating
 } from "./types";
 import { jellyfinMediaPath } from "./jellyfinMedia";
+import { isProfileStats } from "./profileCache";
 import { progressTimestamp, serverStorageKey, tzOffsetMinutes } from "./reliability";
 import {
   browserApiBase,
@@ -793,6 +794,14 @@ export function getBookGiftsStatus(): Promise<BookGiftsStatus> {
 
 function forgetBookGiftsStatus() {
   bookGiftsStatus = null;
+  void retryBookGiftsStatus();
+}
+
+/** The network can return before a pending check fails. Only a transient
+ * failure clears the cache, and the first retry fills it synchronously. */
+export async function retryBookGiftsStatus() {
+  if (bookGiftsStatus) await bookGiftsStatus.value;
+  if (bookGiftsStatus) return;
   for (const listener of bookGiftsStatusListeners) listener();
 }
 
@@ -1183,11 +1192,13 @@ export async function getMe() {
   return currentBackend().user();
 }
 
-export async function getProfileStats() {
+export async function getProfileStats(): Promise<ProfileStats> {
   if (isDemoMode()) return getDemoProfileStats();
   // Streaks and the calendar are drawn against the reader's own days, so the
   // server needs to know which day "today" is here rather than in UTC.
-  return requestConditional<ProfileStats>(`/api/profile/stats?tzOffsetMinutes=${tzOffsetMinutes()}`, undefined, undefined, true);
+  const stats = await requestConditional<unknown>(`/api/profile/stats?tzOffsetMinutes=${tzOffsetMinutes()}`, undefined, undefined, true);
+  if (!isProfileStats(stats)) throw new ApiError("The server returned incomplete reading statistics.", 502);
+  return stats;
 }
 
 /** This reader's year in review. Older servers answer 404. */
@@ -2128,11 +2139,11 @@ export function usesSameOriginMediaCookie(): boolean {
   );
 }
 
-function appendMediaToken(path: string) {
-  if (usesSameOriginMediaCookie()) {
-    return path;
-  }
-  const token = getStoredMediaToken();
+function mediaUrlToken() {
+  return usesSameOriginMediaCookie() ? null : getStoredMediaToken();
+}
+
+function appendMediaToken(path: string, token: string | null) {
   if (!token) {
     return path;
   }
@@ -2142,7 +2153,16 @@ function appendMediaToken(path: string) {
 
 export function mediaUrl(path: string) {
   if (isDemoMode() && isDemoMediaPath(path)) return demoMediaUrl(path);
-  return `${currentApiBase()}${currentBackend().mediaPath(path)}`;
+  return `${currentApiBase()}${currentBackend().mediaPath(path, mediaUrlToken())}`;
+}
+
+/** Keep the server and sign-in together for all the URLs in one library snapshot. */
+export function snapshotMediaUrl() {
+  if (isDemoMode()) return mediaUrl;
+  const base = currentApiBase();
+  const backend = currentBackend();
+  const token = mediaUrlToken();
+  return (path: string) => `${base}${backend.mediaPath(path, token)}`;
 }
 
 export function bookDownloadUrl(bookId: string) {
@@ -2150,7 +2170,7 @@ export function bookDownloadUrl(bookId: string) {
   if (getServerType() !== "operalibre") {
     throw new ApiError("This server supports individual track downloads, not book archives.", 400);
   }
-  return `${currentApiBase()}${appendMediaToken(`/api/books/${encodeURIComponent(bookId)}/download`)}`;
+  return `${currentApiBase()}${appendMediaToken(`/api/books/${encodeURIComponent(bookId)}/download`, mediaUrlToken())}`;
 }
 
 export async function deleteDownloadedBook(bookId: string) {
@@ -2264,7 +2284,7 @@ const serverBackends: Record<ServerType, ServerBackend> = {
       return jellyfinPlaybackReporter(base, token).write(() =>
         setJellyfinBookCompletion(base, token, book, finished, progress));
     },
-    mediaPath: (path) => jellyfinMediaPath(path, getStoredMediaToken())
+    mediaPath: jellyfinMediaPath
   }
 };
 

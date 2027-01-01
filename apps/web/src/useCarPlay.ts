@@ -12,12 +12,13 @@ import {
   syncReadingStreakLedger
 } from "./carPlay";
 import { BOOK_GAIN_DEFAULT } from "./bookVolume";
-import { getProfileStats, getServerStorageKey, mediaUrl } from "./api";
+import { getProfileStats, getServerStorageKey, snapshotMediaUrl } from "./api";
 import { displayCoverPath, thumbCoverPath } from "./bookCover";
 import { buildCarLibrarySnapshot, type CarPlaybackSession, carSessionIsWorthSaving } from "./carLibrary.ts";
-import { cacheProgress, getCachedProgress, getOfflineCoverUrl, getOfflineTrackUrl, warnCacheFailure } from "./offline";
+import { cacheProgress, getCachedProgress, getOfflineCoverUrl, offlineQueueLookup, offlineThumbnailLookup, warnCacheFailure } from "./offline";
 import type { PluginListenerHandle } from "@capacitor/core";
-import type { AuthUser, Book, Progress } from "./types";
+import type { AuthUser, Book, ProfileStats, Progress } from "./types";
+import type { CachedProfileStats } from "./profileCache";
 import { freshestProgress, pendingProgress, progressTimestamp, readProgressCheckpoint, recordingIncludesBranch } from "./reliability";
 import type { QueuedProgressSave } from "./playbackTypes";
 import { progressSeekOptions, progressSeekStorage, recordProgressSeekIntent } from "./progressSeekIntent";
@@ -28,6 +29,49 @@ type QueuedCarSession = {
   cached: Promise<boolean>;
   answered: () => boolean;
 };
+
+// Either the widget or the open Ledger can start the request on a reader
+// change. Keep a single request and snapshot for that server and reader.
+function createWidgetLedger(scope: string) {
+  let pending: Promise<ProfileStats> | null = null;
+  let snapshot: CachedProfileStats | null = null;
+  let lastRefreshAt: number | null = null;
+
+  function load() {
+    if (pending) return pending;
+    const requestedAt = Date.now();
+    lastRefreshAt = requestedAt;
+    const request = getProfileStats();
+    pending = request;
+    void request.then((stats) => {
+      if (pending !== request) return;
+      pending = null;
+      snapshot = { stats, cachedAt: new Date(requestedAt).toISOString() };
+      return syncReadingStreakLedger(scope, stats, requestedAt);
+    }).catch(() => {
+      // A failed sync should retry on the next wake or network return.
+      if (pending === request) pending = null;
+      if (lastRefreshAt === requestedAt) lastRefreshAt = null;
+    });
+    return request;
+  }
+
+  return {
+    scope,
+    get snapshot() { return snapshot; },
+    load,
+    onWake() {
+      if (!document.hidden && (lastRefreshAt === null || Date.now() - lastRefreshAt >= 60_000)) void load();
+    },
+    detach() {
+      pending = null;
+      snapshot = null;
+      lastRefreshAt = null;
+    }
+  };
+}
+
+export type WidgetLedger = ReturnType<typeof createWidgetLedger>;
 
 /** The device time a stored copy was recorded, comparable with native session times. */
 function localRecordedAt(progress: Progress | null | undefined): number {
@@ -109,75 +153,70 @@ export function useCarPlay({
     : null;
 
   const scope = `${getServerStorageKey()}:${currentUser.id}`;
+  const widgetLedger = useMemo(() => syncLedger && supportsCarPlay()
+    ? createWidgetLedger(scope)
+    : null, [scope, syncLedger]);
   useEffect(() => {
     beginCarLibrarySession(scope);
   }, [scope]);
 
   useEffect(() => {
-    if (!supportsCarPlay() || !syncLedger) return;
-    let active = true;
-    let refreshing = false;
-    let lastRefreshAt = 0;
-    const refresh = async (minGapMs = 0) => {
-      if (document.hidden || refreshing) return;
-      const requestedAt = Date.now();
-      if (minGapMs > 0 && requestedAt - lastRefreshAt < minGapMs) return;
-      refreshing = true;
-      lastRefreshAt = requestedAt;
-      try {
-        const stats = await getProfileStats();
-        if (active) await syncReadingStreakLedger(scope, stats, requestedAt);
-      } catch {
-        // The widget can still use its saved activity when the server is
-        // unavailable. Nothing polls behind this refresh, so a failed one does
-        // not hold off the next wake or the network returning.
-        lastRefreshAt = 0;
-      } finally {
-        refreshing = false;
-      }
-    };
-    // Every app switch fires a wake; the streak only moves with listening.
-    const onWake = () => { void refresh(60_000); };
-    void refresh();
+    if (!widgetLedger) return;
+    const { onWake } = widgetLedger;
+    onWake();
     document.addEventListener("visibilitychange", onWake);
     window.addEventListener("online", onWake);
     return () => {
-      active = false;
+      widgetLedger.detach();
       document.removeEventListener("visibilitychange", onWake);
       window.removeEventListener("online", onWake);
     };
-  }, [scope, syncLedger]);
+  }, [widgetLedger]);
 
+  // Save the latest position when the timer fires, without restarting the
+  // delay for every progress update within the same minute.
+  const libraryRef = useRef({ books, downloadedBookIds, bookGains });
+  libraryRef.current = { books, downloadedBookIds, bookGains };
   useEffect(() => {
     if (!supportsCarPlay() || carLibrarySignature === "") return;
     let active = true;
     const timer = window.setTimeout(() => {
+      const { books, downloadedBookIds, bookGains } = libraryRef.current;
+      const thumbnail = offlineThumbnailLookup(books);
+      const mediaUrl = snapshotMediaUrl();
+      const hasLocalCopy = (book: Book) => book.source === "device" || !!book.deviceBookId || downloadedBookIds.has(book.id);
+      const queues = new Map<Book, ReturnType<typeof offlineQueueLookup>>();
       void buildCarLibrarySnapshot({
-        scopePrefix: `${getServerStorageKey()}:${currentUser.id}`,
+        scopePrefix: scope,
         playbackRate: speed,
         books,
         downloadedBookIds,
         bookGains,
         coverUrl: async (book) => {
-          const local = await getOfflineCoverUrl(book, undefined, "thumb").catch(() => null);
+          const local = await thumbnail(book).catch(() => null);
           return local ?? (book.coverArtUrl ? mediaUrl(thumbCoverPath(book.coverArtUrl)) : null);
         },
         // The lock screen and the car's Now Playing need more than the list
         // thumbnail. Only downloaded books are looked up on disk, so a large
         // library does not probe every book's folder twice.
         nowPlayingCoverUrl: async (book) => {
-          const local = book.source === "device" || book.deviceBookId || downloadedBookIds.has(book.id)
-            ? await getOfflineCoverUrl(book).catch(() => null)
-            : null;
-          return local ?? (book.coverArtUrl ? mediaUrl(displayCoverPath(book.coverArtUrl)) : null);
+          // A device import has one picture. Now Playing already falls
+          // back to the list image when no separate artwork is supplied.
+          if (!book.coverArtUrl) return null;
+          const local = hasLocalCopy(book) ? await getOfflineCoverUrl(book).catch(() => null) : null;
+          return local ?? mediaUrl(displayCoverPath(book.coverArtUrl));
         },
         resolveTrackUrl: async (book, track) => {
-          const local = book.source === "device"
-            || book.deviceBookId
-            || downloadedBookIds.has(book.id)
-            ? await getOfflineTrackUrl(book, track).catch(() => null)
-            : null;
-          return local ?? (track.streamUrl ? mediaUrl(track.streamUrl) : null);
+          if (hasLocalCopy(book)) {
+            let queue = queues.get(book);
+            if (!queue) {
+              queue = offlineQueueLookup(book, book.tracks);
+              queues.set(book, queue);
+            }
+            const local = await queue.then(lookup => lookup(track)).catch(() => null);
+            if (local) return local;
+          }
+          return track.streamUrl ? mediaUrl(track.streamUrl) : null;
         }
       })
         .then((snapshot) => {
@@ -189,10 +228,7 @@ export function useCarPlay({
       active = false;
       window.clearTimeout(timer);
     };
-    // Rebuilt from the signature rather than the book objects, which are
-    // replaced on every progress save.
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- rebuilt from the library signature, not the book objects that every progress save replaces
-  }, [carLibrarySignature, currentUser.id, speed]);
+  }, [carLibrarySignature, scope, speed]);
 
   const carEventHandlersRef = useRef({
     playbackStarted: (_bookId: string) => {},
@@ -405,6 +441,7 @@ export function useCarPlay({
   }
 
   return {
+    widgetLedger,
     adoptCarPlaybackState,
     carEventHandlersRef,
     carPlaybackBook,
