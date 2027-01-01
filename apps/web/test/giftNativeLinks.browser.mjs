@@ -8,6 +8,55 @@ const fragment = `gift=${"a".repeat(64)}&broker=${encodeURIComponent("https://ow
 const uri = `https://owner.example/gift#${fragment}`;
 const base = `${process.env.OPERALIBRE_GIFT_TEST_ORIGIN ?? "http://127.0.0.1:5199"}/test/gift-native-links.html`;
 
+test("stock HTTPS gifts go straight to consent and preview on cold and warm launches", { timeout: 15000 }, async () => {
+  const browser = await chromium.launch({ executablePath: process.env.OPERALIBRE_TEST_CHROMIUM || undefined, headless: true });
+  try {
+    const page = await browser.newPage();
+    const direct = `https://gift.operalibre.com/gift#${fragment}`;
+    await page.goto(`${base}?enabled=1&screen=connect`);
+    await page.waitForFunction(() => window.nativeGiftTest?.metrics.launches === 1);
+    await page.evaluate(url => window.nativeGiftTest.finish(url), direct);
+    await page.getByRole("button", { name: "Not now" }).click();
+    assert.equal(await page.evaluate(() => window.nativeGiftTest.metrics.previews), 0);
+    await page.evaluate(url => window.nativeGiftTest.open(url), direct);
+    await page.getByRole("button", { name: "Turn on gifts and open" }).click();
+    await page.getByRole("heading", { name: "Alex sent you a book" }).waitFor();
+    const metrics = await page.evaluate(() => window.nativeGiftTest.metrics);
+    assert.equal(metrics.lastGiftId, "gift____________");
+    assert.equal(metrics.receives, 0);
+  } finally { await browser.close(); }
+});
+
+test("the stock app opens only the empty gift form on cold and warm shortcuts", { timeout: 15000 }, async () => {
+  const browser = await chromium.launch({ executablePath: process.env.OPERALIBRE_TEST_CHROMIUM || undefined, headless: true });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8000);
+    await page.goto(`${base}?enabled=1&screen=connect&progress`);
+    await page.waitForFunction(() => window.nativeGiftTest?.metrics.launches === 1);
+    await page.evaluate(() => window.nativeGiftTest.finish("operalibre://open-gift"));
+    const input = page.getByLabel("Private gift link");
+    assert.equal(await input.inputValue(), "");
+    await page.getByRole("button", { name: "Cancel" }).click();
+    const open = page.getByRole("button", { name: "Open a gift" });
+    await open.waitFor();
+    await page.evaluate(fragment => {
+      for (const suffix of ["#" + fragment, "?" + fragment, "/other"]) window.nativeGiftTest.open("operalibre://open-gift" + suffix);
+    }, fragment);
+    await open.waitFor();
+    assert.equal(await input.count(), 0);
+    await page.evaluate(() => window.nativeGiftTest.open("operalibre://open-gift"));
+    assert.equal(await input.inputValue(), "");
+    await input.fill(uri);
+    await page.getByRole("button", { name: "Preview gift" }).click();
+    await page.getByRole("button", { name: "Turn on gifts and open" }).click();
+    await page.getByRole("button", { name: "Skip animation" }).click();
+    await page.getByRole("button", { name: "Accept book" }).click();
+    await page.getByText("Connecting to the sender…").waitFor();
+    assert.equal(await page.evaluate(() => window.nativeGiftTest.metrics.receives), 1);
+  } finally { await browser.close(); }
+});
+
 test("the recipient sees connection, saved bytes and verification before success", { timeout: 15000 }, async () => {
   const browser = await chromium.launch({ executablePath: process.env.OPERALIBRE_TEST_CHROMIUM || undefined, headless: true });
   try {

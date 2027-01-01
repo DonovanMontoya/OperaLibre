@@ -19,7 +19,7 @@ test("landing stays generic and does not reflect a query or fragment in HTML / O
   assert.match(og, /A book gift · OperaLibre/);
   assert.doesNotMatch(og, /og:(url|image)/);
   assert.match(html, /return here to copy the link/);
-  assert.doesNotMatch(html, /operalibre:|id="open-app"|nativeUrl/i);
+  assert.deepEqual(html.match(/operalibre:[^"]*/gi), ["operalibre://open-gift"]);
   assert.match(html, /Open a gift/);
   assert.doesNotMatch(html, /<script[^>]+src=|<iframe|<form|<img|document\.write|innerHTML|localStorage|serviceWorker|sendBeacon|fetch\(/);
 });
@@ -118,12 +118,12 @@ test("landing and actual app parser agree on decoded-control and exact-field val
     assert.deepEqual(appResults[rejects.length + index], { valid: true, native: links.originalUrl });
   }
   const html = await (await giftLandingResponse()).text();
-  assert.doesNotMatch(html, /operalibre:|intent:|clipboard\.read/i);
+  assert.doesNotMatch(html, /intent:|clipboard\.read/i);
   assert.match(html, /Copy private gift link/);
 });
 
 function clientEnvironment(href) {
-  const elements = new Map(["gift-status", "original-gift", "copy-gift"].map(id => [id, { attributes: new Map([["hidden", ""]]), textContent: "", listeners: {}, setAttribute(key, value) { this.attributes.set(key, value); }, removeAttribute(key) { this.attributes.delete(key); }, addEventListener(event, action) { this.listeners[event] = action; } }]));
+  const elements = new Map(["gift-status", "original-gift", "copy-gift", "open-app"].map(id => [id, { attributes: new Map([["hidden", ""]]), textContent: "", listeners: {}, setAttribute(key, value) { this.attributes.set(key, value); }, removeAttribute(key) { this.attributes.delete(key); }, addEventListener(event, action) { this.listeners[event] = action; } }]));
   const copied = [];
   const events = {};
   return { elements, copied, events, context: { URL, URLSearchParams, window: { location: { href }, addEventListener(event, action) { events[event] = action; } }, document: { getElementById: id => elements.get(id) }, navigator: { clipboard: { async writeText(value) { copied.push(value); } } } } };
@@ -179,7 +179,8 @@ test("Chromium enforces CSP, sends no gift data, and opens downloads only on act
     page.on("pageerror", error => failures.push(error.message));
     await page.goto(url);
     await page.getByRole("status").filter({ hasText: "Keep the link private" }).waitFor();
-    assert.equal(await page.locator('a[href]:not([href^="https://"])').count(), 0);
+    assert.deepEqual(await page.locator('a[href]:not([href^="https://"])').evaluateAll(links => links.map(link => link.href)), ["operalibre://open-gift"]);
+    await page.getByRole("link", { name: "Open OperaLibre" }).waitFor();
     await page.getByRole("button", { name: "Copy private gift link" }).waitFor();
     assert.equal(await page.getByRole("link", { name: "Original gift link" }).getAttribute("href"), url);
     assert.equal(await page.getByRole("link", { name: "iPhone and iPad: OperaLibre on the App Store" }).getAttribute("href"), GIFT_INSTALL_DESTINATIONS.iphone);
@@ -188,7 +189,7 @@ test("Chromium enforces CSP, sends no gift data, and opens downloads only on act
     assert.equal(page.url(), url);
     await page.goto(`${url}&id=gift____________`);
     assert.equal(await page.getByRole("link", { name: "Original gift link" }).getAttribute("href"), `${url}&id=gift____________`);
-    assert.equal(await page.locator('a[href]:not([href^="https://"])').count(), 0);
+    assert.deepEqual(await page.locator('a[href]:not([href^="https://"])').evaluateAll(links => links.map(link => link.href)), ["operalibre://open-gift"]);
     assert.deepEqual(requests, ["https://owner.example/gift"]);
     const [install] = await Promise.all([
       context.waitForEvent("page"),
@@ -202,6 +203,7 @@ test("Chromium enforces CSP, sends no gift data, and opens downloads only on act
     await install.close();
     await page.goto(`${url}&redirect=javascript:alert(1)`);
     await page.getByRole("status").filter({ hasText: "This gift link is incomplete or invalid" }).waitFor();
+    assert.equal(await page.getByRole("link", { name: "Open OperaLibre" }).count(), 0);
     assert.equal(await page.getByRole("link", { name: "Original gift link" }).count(), 0);
     assert.equal(await page.getByRole("button", { name: "Copy private gift link" }).count(), 0);
     await context.close();

@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { deviceStagedGifts } from "./deviceStagedGifts";
 import type { GiftTransport } from "./ExperimentalGiftRoute";
-import { parseExperimentalGiftFragment, parseGiftAssociatedOrigins, watchNativeGiftLinks, type NativeGiftApp, type NativeGiftLaunch } from "./giftAppLinks";
+import { GIFT_APP_ORIGIN, parseExperimentalGiftFragment, parseGiftAssociatedOrigins, watchNativeGiftLinks, type NativeGiftApp, type NativeGiftLaunch } from "./giftAppLinks";
 import { OpenGiftContext, type GiftReceivingPreference } from "./giftReceiving";
 import { GiftLinkForm } from "./GiftLinkForm";
 import { NativeLaunchCover } from "./LaunchCover";
@@ -26,7 +26,7 @@ const loadNativeApp = async (): Promise<NativeGiftApp> => {
   return { addListener: (event, listener) => App.addListener(event, listener), getLaunchUrl: () => App.getLaunchUrl() };
 };
 const LAUNCH_WAIT_MS = 2000;
-const buildOrigins = parseGiftAssociatedOrigins(import.meta.env.VITE_GIFT_ASSOCIATED_ORIGINS);
+const buildOrigins = [GIFT_APP_ORIGIN, ...parseGiftAssociatedOrigins(import.meta.env.VITE_GIFT_ASSOCIATED_ORIGINS)];
 
 /** A launch boundary, not a login or server-selection hook. With `receiving`,
  * a gift link contacts nothing until this device's owner has turned gifts on. */
@@ -66,7 +66,7 @@ export function GiftAppBoundary({ enabled, native, transport, children, loadApp 
         setEntering(false);
         setConsented(false);
         setGift(launch);
-      }, ready, associatedOrigins);
+      }, ready, associatedOrigins, () => setEntering(true));
     }).catch(ready);
     return () => { active = false; window.clearTimeout(giveUp); stop?.(); };
   }, [enabled, native, loadApp, associatedOrigins]);
@@ -75,6 +75,7 @@ export function GiftAppBoundary({ enabled, native, transport, children, loadApp 
   if (enabled && gift) {
     const close = () => {
       if (!native) window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      setEntering(false);
       setConsented(false);
       setGift(null);
     };
