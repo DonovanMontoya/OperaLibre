@@ -1657,12 +1657,16 @@ fn parse_health_response(response: &[u8], format: HealthFormat) -> Option<launch
             // Older releases served health only after the library loaded.
             // Recognize their exact response only while restoring a child.
             let v: serde_json::Value = serde_json::from_str(body).ok()?;
-            if v.as_object()?.len() != 3
-                || v["ok"] != true
-                || !v["bookCount"].is_u64()
-                || v["version"].as_str()?.is_empty()
-            {
+            if v["ok"] != true {
                 return None;
+            }
+            match v.as_object()?.len() {
+                1 => {} // 0.2.1 through 0.3.5
+                n @ (3 | 4)
+                    if v["bookCount"].is_u64()
+                        && !v["version"].as_str()?.is_empty()
+                        && (n == 3 || v["libraryRoot"].is_string()) => {} // 0.1.2 through 0.2.0
+                _ => return None,
             }
             launcher_health::Health {
                 ok: true,
@@ -2689,16 +2693,24 @@ mod tests {
                 .unwrap()
                 .ready
         );
-        let synchronous =
-            b"HTTP/1.1 200 OK\r\n\r\n{\"ok\":true,\"bookCount\":0,\"version\":\"0.2.0\"}";
-        assert!(parse_health_response(synchronous, HealthFormat::Authenticated).is_none());
-        assert!(parse_health_response(synchronous, HealthFormat::ManagedTrial).is_none());
-        assert!(
-            parse_health_response(synchronous, HealthFormat::ManagedRecovery)
-                .unwrap()
-                .ready
-        );
         for body in [
+            r#"{"ok":true,"libraryRoot":"books","bookCount":2,"version":"0.1.2"}"#,
+            r#"{"ok":true,"bookCount":0,"version":"0.2.0"}"#,
+            r#"{"ok":true}"#,
+        ] {
+            let response = format!("HTTP/1.1 200 OK\r\n\r\n{body}");
+            let synchronous = response.as_bytes();
+            assert!(parse_health_response(synchronous, HealthFormat::Authenticated).is_none());
+            assert!(parse_health_response(synchronous, HealthFormat::ManagedTrial).is_none());
+            assert!(
+                parse_health_response(synchronous, HealthFormat::ManagedRecovery)
+                    .unwrap()
+                    .ready
+            );
+        }
+        for body in [
+            r#"{"ok":false}"#,
+            r#"{"ok":true,"bookCount":0,"version":"0.2.0","other":true}"#,
             r#"{}"#,
             r#"{"ok":true,"scanning":false}"#,
             r#"{"ok":true,"serverId":"a","catalogueError":false,"scanning":false,"nested":{"ready":true}}"#,
