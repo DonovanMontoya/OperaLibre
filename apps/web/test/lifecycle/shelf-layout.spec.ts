@@ -22,6 +22,9 @@ async function openShelf(page: Page, books: number) {
     return route.fulfill({ json: body });
   });
   await page.goto(site.url);
+  // macOS overlays the scrollbar even when Chromium shows it. Give the
+  // fixture a gutter that takes up space so the control exercises layout.
+  await page.addStyleTag({ content: '.library-pane::-webkit-scrollbar { width: 15px; }' });
   await expect(page.locator('.book-row').first()).toBeVisible();
 }
 

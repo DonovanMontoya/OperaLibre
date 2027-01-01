@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, ChevronDown, Ellipsis, Eye, EyeOff, LoaderCircle, NotebookText } from "lucide-react";
+import { Check, ChevronDown, Ellipsis, Eye, EyeOff, LoaderCircle, NotebookText, RefreshCw, Trash2 } from "lucide-react";
 import {
   deleteBookChapterNotes,
   generateBookChapterNotes,
@@ -167,10 +167,14 @@ function BookNotes({ book }: { book: Book }) {
       {managing && status.canGenerate ? (
         <div className="chapter-notes-management">
           {canWrite && count > 0 && !running ? (
-            <button type="button" className="quiet-button" disabled={busy} onClick={() => void generate("regenerate")}>Regenerate all notes…</button>
+            <button type="button" disabled={busy} onClick={() => void generate("regenerate")}>
+              <RefreshCw size={17} />
+              <span>Regenerate all notes… <small>Writes every chapter again</small></span>
+            </button>
           ) : null}
-          <button type="button" className="quiet-button" disabled={busy} onClick={() => void remove()}>
-            {running ? "Stop and delete notes and transcripts…" : "Delete notes and transcripts…"}
+          <button type="button" className="danger" disabled={busy} onClick={() => void remove()}>
+            <Trash2 size={17} />
+            <span>{running ? "Stop and delete notes and transcripts…" : "Delete notes and transcripts…"} <small>Making them again starts from scratch</small></span>
           </button>
         </div>
       ) : null}

@@ -1,5 +1,5 @@
 import { flushSync } from "react-dom";
-import { useLayoutEffect, useRef, useState } from "react";
+import { startTransition, useLayoutEffect, useRef, useState } from "react";
 import type { Book } from "./types";
 import { haptic } from "./native";
 import type { NativePlayerSheet } from "./PlayerSheets";
@@ -398,7 +398,11 @@ export function usePlayerNavigation({
     // as Back to Library does; from Listening it is a plain tab change.
     const leavingBookPage = nativeTab === "shelf" && nativePlayerView === "details";
     const toShelf = (animate = true) => changeShelfLayout("library", animate, update);
-    if (tab === "shelf" && shelfSpread && shelfLayout !== "library") {
+    if (tab === "ledger" || tab === "settings") {
+      // Keep the previous tab visible until the local page module is ready.
+      // Committing the empty Suspense fallback delays the first visit.
+      startTransition(update);
+    } else if (tab === "shelf" && shelfSpread && shelfLayout !== "library") {
       if (!leavingBookPage || (!slideIpadBookPage(() => toShelf(false), true) && !revealIpadBookPage(toShelf, true))) toShelf();
     } else if (tab === "reading" && shelfLayout === "library") showPlayer(update);
     else update();

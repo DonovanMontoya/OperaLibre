@@ -586,6 +586,7 @@ async fn polled_and_per_book_reads_answer_an_unchanged_body_with_304() {
         "/api/libation/status".to_string(),
         "/api/profile/stats?tzOffsetMinutes=0".to_string(),
         format!("/api/books/{book}/clips"),
+        format!("/api/books/{book}/highlights"),
         format!("/api/books/{book}/rating"),
         format!("/api/books/{book}/chapter-notes"),
         format!("/api/books/{book}/progress"),
@@ -1388,6 +1389,40 @@ async fn deleting_a_folder_book_never_removes_books_nested_inside_it() {
     assert_eq!(response.status, StatusCode::CONFLICT);
     assert!(author.join("Book One").join("01.wav").exists());
     assert!(author.join("intro.wav").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn deleting_a_book_whose_folder_became_a_link_keeps_the_book_it_points_at() {
+    let server = TestServer::start(2).await;
+    let token = server.setup_owner().await;
+    let (id, folder) = {
+        let library = server.state.library.read().await;
+        let (id, path) = library.book_paths.iter().next().unwrap();
+        (id.clone(), path.clone())
+    };
+    let other = {
+        let library = server.state.library.read().await;
+        library
+            .book_paths
+            .values()
+            .find(|path| **path != folder)
+            .unwrap()
+            .clone()
+    };
+    std::fs::remove_dir_all(&folder).unwrap();
+    std::os::unix::fs::symlink(&other, &folder).unwrap();
+
+    let response = server
+        .send_json(
+            "DELETE",
+            &format!("/api/books/{id}/download"),
+            &token,
+            serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.text());
+    assert!(std::fs::read_dir(&other).unwrap().next().is_some());
 }
 
 #[cfg(unix)]

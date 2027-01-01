@@ -4,6 +4,7 @@ const config: CapacitorConfig = {
   appId: "com.operalibre.mobile",
   appName: "OperaLibre",
   webDir: "dist",
+  server: { appStartPath: "/native.html" },
   backgroundColor: "#f1e7d0",
   // Bridge payloads now include transient provider passwords and signed URLs.
   // Never emit automatic native bridge payload logging, including debug builds.
