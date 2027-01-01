@@ -266,6 +266,13 @@ async fn server_with_export() -> (TestServer, String, String) {
 /// book, as a book download, so a client that stops taking it must not keep
 /// either.
 #[tokio::test]
+async fn a_readalong_export_has_a_total_time_limit() {
+    let (server, owner, uri) = server_with_export().await;
+    super::catalogue_and_security::occasional_chunks_do_not_renew_an_archive(&server, &uri, &owner)
+        .await;
+}
+
+#[tokio::test]
 async fn a_stalled_readalong_export_gives_up_its_slot_and_archive() {
     let (server, owner, uri) = server_with_export().await;
     super::catalogue_and_security::a_stalled_download_lets_go(&server, &uri, &owner).await;

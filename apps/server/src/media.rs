@@ -338,11 +338,15 @@ pub(crate) async fn get_epub_entry(
     // abandoned mid-read still counts until its archive is closed.
     let unavailable = |_| ApiError::internal("EPUB entry workers are unavailable.");
     let permit = (
-        epub_entry_account_slots(&state, &auth.id)
-            .await
-            .acquire_owned()
-            .await
-            .map_err(unavailable)?,
+        account_slots(
+            &state.epub_entry_account_slots,
+            &auth.id,
+            EPUB_ENTRY_ACCOUNT_CONCURRENCY,
+        )
+        .await
+        .acquire_owned()
+        .await
+        .map_err(unavailable)?,
         state
             .epub_entry_slots
             .clone()
@@ -432,15 +436,18 @@ pub(crate) async fn get_epub_entry(
     )))?)
 }
 
-/// One account's share of the EPUB entry slots. Only accounts with a request
-/// waiting or being served are kept.
-async fn epub_entry_account_slots(state: &AppState, user_id: &str) -> Arc<Semaphore> {
-    let mut accounts = state.epub_entry_account_slots.lock().await;
+/// Only accounts with a request waiting or being served are kept.
+async fn account_slots(
+    accounts: &Mutex<HashMap<String, Arc<Semaphore>>>,
+    user_id: &str,
+    limit: usize,
+) -> Arc<Semaphore> {
+    let mut accounts = accounts.lock().await;
     // Every permit and every waiting request holds a reference of its own.
     accounts.retain(|_, slots| Arc::strong_count(slots) > 1);
     accounts
         .entry(user_id.to_string())
-        .or_insert_with(|| Arc::new(Semaphore::new(EPUB_ENTRY_ACCOUNT_CONCURRENCY)))
+        .or_insert_with(|| Arc::new(Semaphore::new(limit)))
         .clone()
 }
 
@@ -865,7 +872,7 @@ pub(crate) async fn download_book(
     Path(book_id): Path<String>,
 ) -> Result<Response, ApiError> {
     require_book_access(&auth, &book_id)?;
-    let download_permit = download_slot(&state)?;
+    let download_permit = download_slot(&state, &auth.id).await?;
     let (book_title, tracks) = {
         let library = state.library.read().await;
         let book = library.book(&book_id)?;
@@ -931,7 +938,7 @@ pub(crate) async fn download_book(
         Body::empty()
     } else {
         let (chunks, receiver) = tokio::sync::mpsc::channel(1);
-        tokio::spawn(async move {
+        spawn_download(size, async move {
             let chunks = chunks;
             let permit = download_permit;
             match book_zip::send_stored_zip(zip, paths, library_root, &chunks).await {
@@ -945,16 +952,38 @@ pub(crate) async fn download_book(
     attachment_response(body, size, &safe_filename, "zip", "application/zip")
 }
 
-pub(crate) fn download_slot(state: &AppState) -> Result<OwnedSemaphorePermit, ApiError> {
-    state
-        .download_task_slots
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| {
-            ApiError::too_many_requests(
-                "The configured number of book archives are already being prepared or downloaded. Try again shortly.",
-            )
-        })
+pub(crate) struct DownloadPermit {
+    account: OwnedSemaphorePermit,
+    global: OwnedSemaphorePermit,
+}
+
+pub(crate) async fn download_slot(
+    state: &AppState,
+    user_id: &str,
+) -> Result<DownloadPermit, ApiError> {
+    // An account may use half the slots, rounded up. Check it first so
+    // repeated requests cannot fill the server's FIFO wait queue either.
+    let account = account_slots(
+        &state.download_account_slots,
+        user_id,
+        state.download_account_limit,
+    )
+    .await
+    .try_acquire_owned()
+    .map_err(|_| {
+        ApiError::too_many_requests(
+            "Your account already has the maximum number of archive downloads in progress.",
+        )
+    })?;
+    // Give another reader a turn even on the default single-slot server.
+    // Bound the wait so a busy server still responds promptly with Retry-After.
+    let global = tokio::time::timeout(
+        Duration::from_secs(RETRY_AFTER_SECONDS),
+        state.download_task_slots.clone().acquire_owned(),
+    ).await.map_err(|_| ApiError::too_many_requests(
+        "The configured number of book archives are already being prepared or downloaded. Try again shortly.",
+    ))?.map_err(|_| ApiError::service_unavailable("Downloads are shutting down."))?;
+    Ok(DownloadPermit { account, global })
 }
 
 /// Whether the owner's limit allows a download of `source_bytes`.
@@ -995,7 +1024,7 @@ pub(crate) fn check_download_capacity(state: &AppState, source_bytes: u64) -> Re
 
 pub(crate) async fn archive_response(
     zip_path: tempfile::TempPath,
-    download_permit: OwnedSemaphorePermit,
+    download_permit: DownloadPermit,
     book_title: &str,
     extension: &str,
     content_type: &str,
@@ -1006,7 +1035,8 @@ pub(crate) async fn archive_response(
 
     let safe_filename = sanitize_filename(book_title);
     let body = stall_limited_download(
-        RemoveOnDropFile::guarded(file, zip_path, download_permit),
+        RemoveOnDropFile::guarded(file, zip_path, download_permit.global),
+        download_permit.account,
         file_size,
     );
     attachment_response(body, file_size, &safe_filename, extension, content_type)
@@ -1031,25 +1061,32 @@ fn attachment_response(
         .body(body)?)
 }
 
-/// How long a download may leave a chunk untaken before it is ended and its
-/// slot and archive given up. A client keeps its download as long as it takes
-/// one `MEDIA_STREAM_BUFFER_CAPACITY` chunk, 256 KiB, in this time: under
-/// 1 KiB/s, well below even a weak mobile link, and long enough for a phone
-/// to ride out a switch between networks. A client that takes
-/// nothing for this long is not downloading, and with the default of one
-/// slot it would otherwise turn every other listener's download away for as
-/// long as it kept the connection open.
+/// Grace for a phone switching networks, and the longest wait for one chunk.
 pub(crate) const DOWNLOAD_STALL: Duration = Duration::from_secs(5 * 60);
+
+/// The producer owns both permits even when the client stops polling the
+/// response body. Allow one network handoff plus 64 KiB/s for the full
+/// archive, capped at a day even when the download size limit is disabled.
+fn spawn_download(size: u64, produce: impl Future<Output = ()> + Send + 'static) {
+    let budget = DOWNLOAD_STALL + Duration::from_secs(size.div_ceil(64 * 1024));
+    let lease = budget.min(Duration::from_secs(24 * 60 * 60));
+    tokio::spawn(async move {
+        let _ = tokio::time::timeout(lease, produce).await;
+    });
+}
 
 /// Serve an archive so that it lets go of its slot and file once the client
 /// stops taking it. The response body cannot do that itself: a client that
 /// stops reading stops polling the body too. So, as with an EPUB member, a
 /// task of its own owns the archive and reads it a chunk ahead, and gives up
-/// when a chunk has waited `DOWNLOAD_STALL` for the client to take it. The
-/// clock runs per chunk, so a slow download that keeps going is never cut.
-pub(crate) fn stall_limited_download(archive: RemoveOnDropFile, size: u64) -> Body {
+/// when either a chunk stalls or the total transfer time runs out.
+fn stall_limited_download(
+    archive: RemoveOnDropFile,
+    account: OwnedSemaphorePermit,
+    size: u64,
+) -> Body {
     let (chunks, receiver) = tokio::sync::mpsc::channel(1);
-    tokio::spawn(async move {
+    spawn_download(size, async move {
         // Declared in this order so a transfer that ends early lets go of the
         // archive, and with it the slot, before the client is told it is over.
         let chunks = chunks;
@@ -1074,7 +1111,7 @@ pub(crate) fn stall_limited_download(archive: RemoveOnDropFile, size: u64) -> Bo
                 }
             }
             if remaining == 0 {
-                return send_last_chunk(&chunks, archive, chunk.into()).await;
+                return send_last_chunk(&chunks, (archive, account), chunk.into()).await;
             }
             // Gone or stalled: returning drops the archive, which removes
             // the file and frees the slot.
