@@ -4,6 +4,7 @@ import type { GiftTransport } from "./ExperimentalGiftRoute";
 import { parseExperimentalGiftFragment, parseGiftAssociatedOrigins, watchNativeGiftLinks, type NativeGiftApp, type NativeGiftLaunch } from "./giftAppLinks";
 import type { GiftReceivingPreference } from "./giftReceiving";
 import { NativeLaunchCover } from "./LaunchCover";
+import { useImmersiveOverlay } from "./immersiveOverlay";
 import "./giftScreen.css";
 
 const GiftRoute = lazy(() => import("./ExperimentalGiftRoute").then(
@@ -42,6 +43,7 @@ export function GiftAppBoundary({ enabled, native, transport, children, loadApp 
     return link ? { originalUrl: window.location.href, link } : null;
   });
   const [launchPending, setLaunchPending] = useState(enabled && native);
+  useImmersiveOverlay(enabled && native && gift !== null);
   // Covers a device whose storage cannot remember the choice.
   const [consented, setConsented] = useState<string | null>(null);
   const appMounted = useRef(false);

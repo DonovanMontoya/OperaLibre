@@ -98,7 +98,7 @@ export function loadHook<Name extends keyof HookModules, Export extends keyof Ho
     // Gift import is disabled by default; these hook fixtures have no staged
     // gift data. A test can supply its own dependency to exercise recovery.
     if (name === "useLibrary" && id === "./giftDeviceImport" && !(id in dependencies)) {
-      return { recoverNativeGiftImport: async () => {} };
+      return { recoverNativeGiftImport: async () => {}, onNativeGiftImported: () => () => {} };
     }
     if (!(id in dependencies)) throw new Error(`Unmocked dependency: ${id}`);
     return dependencies[id];

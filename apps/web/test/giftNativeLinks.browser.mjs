@@ -8,6 +8,28 @@ const fragment = `gift=${"a".repeat(64)}&broker=${encodeURIComponent("https://ow
 const uri = `operalibre://gift#${fragment}`;
 const base = `${process.env.OPERALIBRE_GIFT_TEST_ORIGIN ?? "http://127.0.0.1:5199"}/test/gift-native-links.html`;
 
+test("the recipient sees connection, saved bytes and verification before success", { timeout: 15000 }, async () => {
+  const browser = await chromium.launch({ executablePath: process.env.OPERALIBRE_TEST_CHROMIUM || undefined, headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 320, height: 568 }, reducedMotion: "reduce" });
+    await page.goto(`${base}?enabled=1&progress`);
+    await page.waitForFunction(() => window.nativeGiftTest?.metrics.launches === 1);
+    await page.evaluate(uri => window.nativeGiftTest.finish(uri), uri);
+    await page.getByRole("button", { name: "Skip animation" }).click();
+    await page.getByRole("button", { name: "Accept book" }).click();
+    await page.getByText("Connecting to the sender…").waitFor();
+    const progress = page.getByRole("progressbar", { name: "Book download" });
+    assert.equal(await progress.getAttribute("value"), null);
+    await page.evaluate(() => window.reportGiftProgress(3, 12));
+    await page.getByText(/Downloading your book · 25%/).waitFor();
+    assert.equal(await progress.getAttribute("value"), "25");
+    await page.evaluate(() => window.reportGiftProgress(12, 12));
+    await page.getByText("Checking and saving your book…").waitFor();
+    assert.equal(await page.getByText("Your book is in your library").count(), 0);
+    assert.equal(await page.evaluate(() => window.nativeGiftTest.metrics.receives), 1);
+  } finally { await browser.close(); }
+});
+
 test("native launch boundary precedes onboarding and never receives content without acceptance", { timeout: 15000 }, async () => {
   const browser = await chromium.launch({ executablePath: process.env.OPERALIBRE_TEST_CHROMIUM || undefined, headless: true });
   try {
@@ -97,6 +119,7 @@ test("a gift link contacts nothing until this device turns receiving on, and a l
     await page.getByRole("heading", { name: "Server onboarding fallback" }).waitFor();
     await page.evaluate(uri => window.nativeGiftTest.open(uri), uri);
     await page.getByRole("heading", { name: "Someone sent you a book" }).waitFor();
+    await page.locator('[data-native-tabs="hidden"]').waitFor({ state: "attached" });
     assert.equal(routeRequests.length, 0, "the app and consent prompt load without the transfer screen");
     assert.match(await page.locator("main").innerText(), /owner\.example/);
     assert.equal(await page.evaluate(() => window.nativeGiftTest.metrics.previews), 0);
@@ -105,11 +128,13 @@ test("a gift link contacts nothing until this device turns receiving on, and a l
       await page.screenshot({ path: path.join(process.env.OPERALIBRE_GIFT_SCREENSHOT_DIR, "gift-receiving-off-mobile.png"), fullPage: true });
     }
     await page.getByRole("button", { name: "Not now" }).click();
+    await page.locator('[data-native-tabs="visible"]').waitFor();
     await page.getByRole("heading", { name: "Server onboarding fallback" }).waitFor();
     assert.equal(await page.evaluate(() => window.nativeGiftTest.metrics.previews), 0);
     await page.evaluate(uri => window.nativeGiftTest.open(uri), uri);
     await page.getByRole("button", { name: "Turn on gifts and open" }).click();
     await page.getByRole("heading", { name: "Alex sent you a book" }).waitFor();
+    await page.locator('[data-native-tabs="hidden"]').waitFor({ state: "attached" });
     assert.equal(routeRequests.length, 1);
     assert.equal(await page.evaluate(() => window.nativeGiftTest.metrics.previews), 1);
     // The app under the gift was never unmounted, so what it was doing carries on.
@@ -118,6 +143,7 @@ test("a gift link contacts nothing until this device turns receiving on, and a l
     await page.getByRole("button", { name: "Decline" }).click();
     await page.getByRole("button", { name: "Done" }).click();
     await page.getByRole("heading", { name: "Server onboarding fallback" }).waitFor();
+    await page.locator('[data-native-tabs="visible"]').waitFor();
     assert.equal(await page.evaluate(() => window.nativeGiftTest.metrics.fallbackMounts), 1);
   } finally { await browser.close(); }
 });

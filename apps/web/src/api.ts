@@ -12,7 +12,7 @@ import { holdStaleBuildReload } from "./staleBuild";
 import { keepSnapshot, loadSnapshot, type ResponseSnapshotStore } from "./responseSnapshots";
 import { giftBrokerTransportSecure } from "./giftBrokerOrigin";
 import { parseCreatedGift, parseGiftInventory, type SelectedGiftRequest } from "./giftSelectionModel";
-import { giftOwnerConfigurationPayload, parseGiftConnectionCheck, parseGiftOwnerConfiguration, type GiftOwnerConfigurationRequest } from "./giftOwnerSetupModel";
+import { giftOwnerConfigurationPayload, parseGiftConnectionCheck, parseGiftOwnerConfiguration, type GiftCloudflareSetup, type GiftOwnerConfigurationRequest } from "./giftOwnerSetupModel";
 import type {
   AlignmentStatus,
   AuthStatus,
@@ -673,6 +673,10 @@ export async function getBookGiftInventory(bookId: string, signal?: AbortSignal)
   return parseGiftInventory(value, bookId);
 }
 
+export function revokePendingGift(id: string, signal: AbortSignal) {
+  return request<void>(`/api/shares/sent/${encodeURIComponent(id)}`, { method: "DELETE", signal, redirect: "error", ignoreUnauthorized: true });
+}
+
 export async function createSelectedBookGift(input: SelectedGiftRequest, signal?: AbortSignal) {
   requireOperaLibreServer();
   // Bind both values before the POST. A later server switch must never send
@@ -712,9 +716,9 @@ export async function saveGiftOwnerConfiguration(input: GiftOwnerConfigurationRe
 }
 
 /** The token goes only to the owner's own server, which uses it once and does not keep it. */
-export async function installGiftBrokerOnCloudflare(input: { apiToken: string; accountId?: string; relayOnly?: boolean }, signal?: AbortSignal) {
+export async function installGiftBrokerOnCloudflare(input: GiftCloudflareSetup, signal?: AbortSignal) {
   requireGiftSetupTransport();
-  const body = { apiToken: input.apiToken, ...(input.relayOnly ? { relayOnly: true } : {}), ...(input.accountId ? { accountId: input.accountId } : {}) };
+  const body = { apiToken: input.apiToken, ...(input.relayOnly ? { relayOnly: true } : {}), ...(input.updateOnly ? { updateOnly: true } : {}), ...(input.accountId ? { accountId: input.accountId } : {}) };
   try {
     return parseGiftOwnerConfiguration(await request<unknown>("/api/admin/shares/config/cloudflare", { method: "POST", signal, redirect: "error", ignoreUnauthorized: true, body: JSON.stringify(body) }, 120_000));
   } finally { forgetBookGiftsStatus(); }

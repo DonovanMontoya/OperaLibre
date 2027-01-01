@@ -1,8 +1,9 @@
-import { type Dispatch, type RefObject, type SetStateAction, useCallback, useRef } from "react";
+import { type Dispatch, type RefObject, type SetStateAction, useCallback, useEffect, useRef } from "react";
 import {
   backfillDeviceLibraryMetadata,
   getDeviceBooks,
   getDeviceProgress,
+  libraryAfterDeviceImport,
   mergeDeviceAndServerBooks,
   migrateDeviceLibraryFileExtensions
 } from "./localLibrary";
@@ -37,7 +38,7 @@ import {
 import { cacheLibrary, getCachedLibrary, getCachedLibrarySnapshot, getCachedProgress, hasCachedLibraryEtag } from "./offline";
 import type { LibraryProgressReplay } from "./playbackTypes";
 import type { NativeTab } from "./nativeTabs";
-import { recoverNativeGiftImport } from "./giftDeviceImport";
+import { onNativeGiftImported, recoverNativeGiftImport } from "./giftDeviceImport";
 import { acknowledgeProgressSeekIntent, progressSeekStorage, progressSeekOptions, readProgressSeekIntent } from "./progressSeekIntent";
 
 /**
@@ -113,6 +114,18 @@ export function useLibrary({
   const unreachableFailuresRef = useRef(0);
   const unreachableSinceRef = useRef(0);
   const libationEnrichScopeRef = useRef<string | null>(null);
+  // A gift can arrive while a server listing or cached shelf is still on
+  // its way. Both must merge against the latest local copy.
+  const deviceBooksRef = useRef<Book[]>([]);
+  useEffect(() => {
+    if (!native) return;
+    return onNativeGiftImported(() => {
+      const deviceBooks = getDeviceBooks();
+      deviceBooksRef.current = deviceBooks;
+      setBooks(current => libraryAfterDeviceImport(current, deviceBooks));
+    });
+  }, [native, setBooks]);
+
   const loadBooks = useCallback(async () => {
     const requestGeneration = ++libraryRequestGenerationRef.current;
     const isCurrentRequest = () => requestGeneration === libraryRequestGenerationRef.current;
@@ -148,6 +161,7 @@ export function useLibrary({
     }
     if (!isCurrentRequest()) return;
     const deviceBooks = native ? getDeviceBooks() : [];
+    deviceBooksRef.current = deviceBooks;
     const applyLoadedBooks = (loadedBooks: Book[], definitive = false, savedShelf = false) => {
       if (!isCurrentRequest()) return;
       // The Libation list is fetched once per session, so its descriptions
@@ -241,7 +255,7 @@ export function useLibrary({
         liveLibraryRequest = startLiveLibraryRequest();
       }
       hydratedServerBooks = withoutCachedBookGains(cachedSnapshot.books);
-      const hydratedBooks = mergeDeviceAndServerBooks(hydratedServerBooks, deviceBooks);
+      const hydratedBooks = mergeDeviceAndServerBooks(hydratedServerBooks, deviceBooksRef.current);
       if (hydratedBooks.length) {
         applyLoadedBooks(hydratedBooks, false, true);
         setIsOffline(false);
@@ -257,6 +271,7 @@ export function useLibrary({
       if (!isCurrentRequest()) return;
       if (!liveLibrary.ok) throw liveLibrary.requestError;
       const serverBooks = enrichWithLibation?.(liveLibrary.serverBooks) ?? liveLibrary.serverBooks;
+      const deviceBooks = deviceBooksRef.current;
       const nextBooks = mergeDeviceAndServerBooks(serverBooks, deviceBooks);
       // Reconcile every durable local copy, not only imported device media.
       // This brings progress recorded while offline back to the server even if
@@ -405,7 +420,7 @@ export function useLibrary({
         ? hydratedServerBooks
         : withoutCachedBookGains(await getCachedLibrary(currentUser.id));
       if (!isCurrentRequest()) return;
-      const cached = mergeDeviceAndServerBooks(cachedServer, deviceBooks);
+      const cached = mergeDeviceAndServerBooks(cachedServer, deviceBooksRef.current);
       applyLoadedBooks(cached, true, true);
       const retryIn = (delayMs: number) => {
         libraryRetryTimerRef.current = window.setTimeout(() => {

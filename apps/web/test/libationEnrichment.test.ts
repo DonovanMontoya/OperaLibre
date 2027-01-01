@@ -28,7 +28,7 @@ function fixture(libationFetches: Array<() => Promise<LibationBook[]>>) {
   const shelves: Book[][] = [];
   let fetches = 0;
   const library = loadHook("useLibrary", {
-    react: { useCallback: (fn: unknown) => fn, useRef: ref },
+    react: { useCallback: (fn: unknown) => fn, useRef: ref, useEffect: noop },
     "./localLibrary": { backfillDeviceLibraryMetadata: noop, getDeviceBooks: () => [], getDeviceProgress: () => null,
       mergeDeviceAndServerBooks: (books: unknown) => books, migrateDeviceLibraryFileExtensions: noop },
     "./reliability": reliability,

@@ -678,6 +678,24 @@ pub(crate) struct ShareInventory {
     pub(crate) max_bytes: u64,
     pub(crate) assets: Vec<ShareInventoryAsset>,
     pub(crate) default_selected_asset_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    relay_configured: Option<bool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pending_gifts: Vec<PendingGift>,
+}
+
+/// An account-scoped reference, unrelated to the link and its capabilities.
+/// Never include a broker room, gift contents, note or management token.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingGift {
+    id: String,
+    title: String,
+    expires_at: i64,
+}
+
+fn pending_gift_id(invitation: &ShareInvitation) -> String {
+    share_digest_string(&format!("pending-gift-v1:{}", invitation.token_digest))
 }
 
 struct SelectionInventory {
@@ -841,6 +859,8 @@ fn selection_inventory(
             max_bytes,
             assets,
             default_selected_asset_ids,
+            relay_configured: None,
+            pending_gifts: Vec::new(),
         },
         candidates,
         alignment,
@@ -856,20 +876,41 @@ pub(crate) async fn gift_inventory(
 ) -> Result<Json<ShareInventory>, ApiError> {
     let state = state.0;
     require_book_access(&auth, &book_id)?;
+    let relay_configured = crate::share_setup::relay_configured(&state).await?;
+    let now = share_now()?;
+    // Slots are shared across books. A sender may need to cancel an earlier
+    // link even after the original sheet was dismissed or the app restarted.
+    let pending_gifts = read_invitations(&state.database)
+        .await?
+        .into_iter()
+        .filter(|item| {
+            item.sender_user_id == auth.id
+                && !item.revoked
+                && item.expires_at > now
+                && !item.broker_rooms.is_empty()
+                && require_book_access(&auth, &item.manifest.book_id).is_ok()
+        })
+        .map(|item| PendingGift {
+            id: pending_gift_id(&item),
+            title: item.manifest.title,
+            expires_at: item.expires_at,
+        })
+        .collect();
     let library = state.library.read().await;
-    Ok(Json(
-        selection_inventory(
-            &library,
-            &book_id,
-            &[
-                state.library_root.as_path(),
-                state.covers_dir.as_path(),
-                state.sync_dir.as_path(),
-            ],
-            selected_share_max_bytes(&state),
-        )?
-        .inventory,
-    ))
+    let mut inventory = selection_inventory(
+        &library,
+        &book_id,
+        &[
+            state.library_root.as_path(),
+            state.covers_dir.as_path(),
+            state.sync_dir.as_path(),
+        ],
+        selected_share_max_bytes(&state),
+    )?
+    .inventory;
+    inventory.relay_configured = relay_configured;
+    inventory.pending_gifts = pending_gifts;
+    Ok(Json(inventory))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1312,6 +1353,16 @@ async fn cleanup_failed_preparation(
     {
         return Ok(()); // Keep the durable record for owner retry.
     }
+    forget_pending_room(state, token_digest, entry).await
+}
+
+/// Only after confirmed cleanup or an explicit refusal of the initial
+/// reservation, before either peer was issued a capability.
+async fn forget_pending_room(
+    state: &AppState,
+    token_digest: &str,
+    entry: &PendingBrokerRoom,
+) -> Result<(), ApiError> {
     let mut invitations = read_invitations(&state.database).await?;
     let invitation = invitations
         .iter_mut()
@@ -1578,11 +1629,36 @@ pub(crate) async fn revoke_share(
     Extension(auth): Extension<AuthUser>,
     Path(token): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    let state = state.0;
+    revoke_target(
+        state.0,
+        auth,
+        RevocationTarget::Digest(share_digest_string(&token)),
+    )
+    .await
+}
+
+pub(crate) async fn revoke_pending_gift(
+    state: State<AppState>,
+    Extension(auth): Extension<AuthUser>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    revoke_target(state.0, auth, RevocationTarget::PendingGift(id)).await
+}
+
+enum RevocationTarget {
+    Digest(String),
+    PendingGift(String),
+}
+
+async fn revoke_target(
+    state: AppState,
+    auth: AuthUser,
+    target: RevocationTarget,
+) -> Result<StatusCode, ApiError> {
     // Admit before detaching: an abandoned HTTP waiter cannot leave a committed
     // database revocation without cancellation, or queue unbounded workers.
     let gate = INVITATION_GATE.lock().await;
-    let worker = tokio::spawn(async move { revoke_owned(state, auth, token, gate).await });
+    let worker = tokio::spawn(async move { revoke_owned(state, auth, target, gate).await });
     #[cfg(test)]
     let _ = REVOCATION_ADMITTED.try_with(|admitted| admitted.notify_one());
     worker
@@ -1593,23 +1669,28 @@ pub(crate) async fn revoke_share(
 async fn revoke_owned(
     state: AppState,
     auth: AuthUser,
-    token: String,
+    target: RevocationTarget,
     mut gate: tokio::sync::MutexGuard<'static, HashMap<String, Vec<ActiveSender>>>,
 ) -> Result<StatusCode, ApiError> {
-    let digest = share_digest_string(&token);
     let mut invitations = read_invitations(&state.database).await?;
-    let invitation = invitations
-        .iter_mut()
-        .find(|item| item.token_digest == digest);
-    match invitation {
-        Some(item) if item.sender_user_id == auth.id => item.revoked = true,
+    let invitation = invitations.iter_mut().find(|item| match &target {
+        RevocationTarget::Digest(digest) => item.token_digest == *digest,
+        RevocationTarget::PendingGift(id) => {
+            item.sender_user_id == auth.id && pending_gift_id(item) == *id
+        }
+    });
+    let digest = match invitation {
+        Some(item) if item.sender_user_id == auth.id => {
+            item.revoked = true;
+            item.token_digest.clone()
+        }
         Some(_) => {
             return Err(ApiError::forbidden(
                 "You can only revoke your own share links.",
             ));
         }
         None => return Err(ApiError::not_found("Share link not found.")),
-    }
+    };
     write_invitations(&state.database, invitations).await?;
     if release_revoked_senders(&state, &mut gate, std::slice::from_ref(&digest)).await? {
         return Err(ApiError::service_unavailable(
@@ -1831,6 +1912,32 @@ pub(crate) async fn retry_revocations_for_owner(
     broker: &crate::share_broker::BrokerClient,
     owner_secret: &str,
 ) -> Result<RetryBrokerRevocationsResponse, ApiError> {
+    retry_room_cleanup(state, broker, owner_secret, None).await
+}
+
+/// At the sender's limit, try one of their own expired or revoked gifts.
+/// The normal capacity check still runs and an unconfirmed cleanup still
+/// counts against the limit. Only the owner can run a full cleanup pass.
+pub(crate) async fn reclaim_sender_slot(
+    state: &AppState,
+    broker: &crate::share_broker::BrokerClient,
+    owner_secret: &str,
+    user_id: &str,
+) -> Result<(), ApiError> {
+    let mut invitations = read_invitations(&state.database).await?;
+    purge_finished_invitations(&mut invitations, share_now()?);
+    if ensure_invitation_capacity(&invitations, user_id).is_err() {
+        retry_room_cleanup(state, broker, owner_secret, Some(user_id)).await?;
+    }
+    Ok(())
+}
+
+async fn retry_room_cleanup(
+    state: &AppState,
+    broker: &crate::share_broker::BrokerClient,
+    owner_secret: &str,
+    sender: Option<&str>,
+) -> Result<RetryBrokerRevocationsResponse, ApiError> {
     let mut gate = INVITATION_GATE.lock().await;
     let recoverable = recovery::recoverable_rooms(state).await?;
     let origin = broker.origin().origin().ascii_serialization();
@@ -1863,7 +1970,15 @@ pub(crate) async fn retry_revocations_for_owner(
     let mut completed = 0;
     let mut pending = 0;
     let mut attempted = 0;
+    let limit = if sender.is_some() { 1 } else { 16 };
+    let now = share_now()?;
     for invitation in invitations.iter_mut() {
+        if let Some(user_id) = sender
+            && (invitation.sender_user_id != user_id
+                || (!invitation.revoked && invitation.expires_at > now))
+        {
+            continue;
+        }
         let mut remaining = Vec::new();
         invitation
             .broker_rooms
@@ -1888,7 +2003,7 @@ pub(crate) async fn retry_revocations_for_owner(
                 remaining.push(entry);
                 continue;
             }
-            if entry.origin == origin && attempted < 16 {
+            if entry.origin == origin && attempted < limit {
                 attempted += 1;
                 attempt_order = attempt_order.saturating_add(1);
                 entry.last_cleanup_attempt = attempt_order;
@@ -1914,8 +2029,54 @@ pub(crate) async fn retry_revocations_for_owner(
     Ok(RetryBrokerRevocationsResponse { completed, pending })
 }
 
-/// Experimental binding of an authenticated invitation to a selected archive
-/// and sender task. Not exposed through the production router.
+/// A receipt-confirmed transfer has used its one claim. Retire it just as
+/// for an explicit revocation, including durable retry if cleanup fails.
+/// A failed, interrupted or replaced peer cannot retire a waiting gift.
+async fn finish_delivery(
+    state: &AppState,
+    digest: &str,
+    session: crate::share_service::ShareSession,
+) -> Result<(), ApiError> {
+    let handle = session.cancellation_handle();
+    if session.wait().await.is_err() {
+        return Ok(());
+    }
+    let mut gate = INVITATION_GATE.lock().await;
+    let Some(senders) = gate.get(&invitation_key(state, digest)) else {
+        return Ok(());
+    };
+    if !senders
+        .iter()
+        .any(|sender| sender.cancel.same_channel(&handle))
+        || senders
+            .iter()
+            .any(|sender| sender.cancel.receiver_count() > 0)
+    {
+        return Ok(());
+    }
+    let mut invitations = read_invitations(&state.database).await?;
+    let Some(record) = invitations
+        .iter_mut()
+        .find(|item| item.token_digest == digest && !item.revoked)
+    else {
+        return Ok(());
+    };
+    record.revoked = true;
+    write_invitations(&state.database, invitations).await?;
+    release_revoked_senders(state, &mut gate, &[digest.to_owned()]).await?;
+    Ok(())
+}
+
+fn observe_delivery(state: &AppState, digest: String, session: crate::share_service::ShareSession) {
+    let state = state.clone();
+    tokio::spawn(async move {
+        if finish_delivery(&state, &digest, session).await.is_err() {
+            tracing::warn!("gift delivery cleanup could not be saved");
+        }
+    });
+}
+
+/// An authenticated invitation bound to a selected archive and sender task.
 pub(crate) struct PreparedShareSession {
     pub(crate) gift_url: String,
     pub(crate) expires_at: u64,
@@ -1923,6 +2084,11 @@ pub(crate) struct PreparedShareSession {
 }
 
 impl PreparedShareSession {
+    pub(crate) fn observe_delivery(self, state: &AppState, token: &str) {
+        observe_delivery(state, share_digest_string(token), self.session);
+    }
+
+    #[cfg(test)]
     pub(crate) async fn wait(self) -> anyhow::Result<()> {
         self.session.wait().await
     }
@@ -2141,11 +2307,23 @@ pub(crate) async fn start_invitation_sender_with_recovery(
         None
     };
     let reservation_id = reservation_id(owner_secret, &invitation.token_digest, &room);
-    if broker
+    if let Err(error) = broker
         .reserve(owner_secret, &room, &reservation_id, expires_at)
         .await
-        .is_err()
     {
+        if error
+            .downcast_ref::<crate::share_broker::BrokerHttpError>()
+            .is_some_and(|error| error.0 == StatusCode::CONFLICT)
+        {
+            // A fresh random room was refused. Never retry a rejected
+            // reservation as cleanup, which can create an unwanted room.
+            forget_pending_room(state, &invitation.token_digest, &pending).await?;
+            return Err(ApiError::conflict(if expires_at > now + 900 {
+                "The gift broker rejected this link duration. Try 15 minutes or update the gift broker for longer links."
+            } else {
+                "The gift broker declined the reservation. No link was created."
+            }));
+        }
         cleanup_failed_preparation(
             state,
             broker,

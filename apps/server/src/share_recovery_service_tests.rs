@@ -290,11 +290,8 @@ async fn receive_zip_from(
     let (gathered, mut gather) = tokio::sync::mpsc::channel(1);
     let (frames, mut received) = tokio::sync::mpsc::channel(16);
     let peer = PeerOwner(
-        crate::share_sender::create_configured_peer(
-            &crate::share_connectivity::ConnectivityConfig::default(),
-            Arc::new(Recipient { gathered, frames }),
-        )
-        .await?,
+        crate::share_sender::create_loopback_recipient(Arc::new(Recipient { gathered, frames }))
+            .await?,
     );
     peer.0
         .set_remote_description(serde_json::from_str(description)?)
@@ -556,13 +553,23 @@ async fn retained_invitation_recovers_with_actual_worker_and_real_recipient_peer
         loop {
             if store.list().await?.is_empty()
                 && server.state.gift_sender_slots.available_permits() == available
+                && crate::share::ensure_no_pending_broker_rooms(&server.state)
+                    .await
+                    .is_ok()
             {
                 break;
             }
             tokio::task::yield_now().await;
         }
         peer.0.close().await?;
-        // Revoke the same invitation through the real authenticated HTTP route.
+        // A verified receipt retires the gift before any manual revocation.
+        assert!(
+            broker
+                .session_generation(&record.room, &current)
+                .await
+                .is_err()
+        );
+        // A concurrent or repeated authenticated revoke remains idempotent.
         assert_eq!(
             server
                 .send_json(
@@ -574,12 +581,6 @@ async fn retained_invitation_recovers_with_actual_worker_and_real_recipient_peer
                 .await
                 .status,
             StatusCode::NO_CONTENT
-        );
-        assert!(
-            broker
-                .session_generation(&record.room, &current)
-                .await
-                .is_err()
         );
         assert_eq!(
             server
