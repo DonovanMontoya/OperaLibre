@@ -123,6 +123,26 @@ test('each CarPlay update uses a single server and media credential across its t
   ]);
 });
 
+test('an address can be saved from the web app on plain HTTP', async ({ page }) => {
+  // `localhost` counts as secure, so the app is served from a made-up LAN name.
+  await page.route(`${HOME}/**`, async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/shell') return route.fulfill({ contentType: 'text/html', body: '<html></html>' });
+    await route.fulfill({ response: await route.fetch({ url: route.request().url().replace(`${HOME}/`, site.url) }) });
+  });
+  await page.goto(`${HOME}/shell`);
+  const result = await page.evaluate(async away => {
+    const path = '/src/api.ts';
+    const api: typeof import('../../src/api') = await import(path);
+    const added = [api.addServerAlias('Away', away), api.addServerAlias('Travel', `${away}/second`)];
+    return { secure: isSecureContext, added, saved: api.getServerAliases() };
+  }, AWAY);
+  expect(result.secure).toBe(false);
+  expect(result.saved).toEqual(result.added);
+  expect(result.saved.map(alias => alias.url)).toEqual([AWAY, `${AWAY}/second`]);
+  expect(new Set(result.saved.map(alias => alias.id)).size).toBe(2);
+});
+
 async function signInAtAway(page: Page) {
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   // "Sign in", not "Use": the address has no sign-in of its own to switch to.
