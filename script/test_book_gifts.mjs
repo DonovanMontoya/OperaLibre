@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawn } from "node:child_process";
+import { refuseUnmockedApi } from "../apps/web/test/unmockedApi.ts";
 
 // Disposable frontend only: every broker, peer and native sink in these
 // fixtures is local/simulated. No real server config or user library is used.
@@ -10,6 +11,7 @@ if (args.length > 1 || args.some(arg => arg !== "--local-reader-only")) throw ne
 const { createServer } = await import(pathToFileURL(requireWeb.resolve("vite")));
 const server = await createServer({
   root: fileURLToPath(new URL("../apps/web", import.meta.url)),
+  plugins: [refuseUnmockedApi()],
   server: { host: "127.0.0.1", port: 0, strictPort: true },
   logLevel: "error", clearScreen: false,
 });

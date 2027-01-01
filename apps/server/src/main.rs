@@ -88,6 +88,7 @@ mod covers;
 mod db;
 mod error;
 mod faststart_jobs;
+mod highlights;
 #[cfg(test)]
 mod http_tests;
 mod jobs;
@@ -159,6 +160,7 @@ use crypto::*;
 use db::*;
 use error::*;
 use faststart_jobs::*;
+use highlights::*;
 use jobs::*;
 use libation::*;
 use libation_setup::*;

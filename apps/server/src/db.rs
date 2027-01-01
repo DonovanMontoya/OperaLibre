@@ -118,6 +118,26 @@ CREATE TABLE IF NOT EXISTS clips (
 );
 CREATE INDEX IF NOT EXISTS clips_book ON clips (user_id, book_id);
 
+-- Also added without a schema bump. Passages of an ebook a reader marked. A
+-- removed one leaves its id and the time (updated_at), so that an older change
+-- from another device cannot bring it back.
+CREATE TABLE IF NOT EXISTS highlights (
+    user_id      TEXT NOT NULL,
+    id           TEXT NOT NULL,
+    book_id      TEXT NOT NULL,
+    -- NULL for the book's own ebook, otherwise the extra file's id.
+    companion_id TEXT,
+    cfi          TEXT NOT NULL,
+    text         TEXT NOT NULL,
+    chapter      TEXT,
+    note         TEXT,
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL,
+    deleted      INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, id)
+);
+CREATE INDEX IF NOT EXISTS highlights_book ON highlights (user_id, book_id);
+
 -- Also added without a schema bump. A listener's rating of a finished book:
 -- loved, liked or "fine" (thumbs down; the word is kept from 0.5.8).
 CREATE TABLE IF NOT EXISTS book_ratings (

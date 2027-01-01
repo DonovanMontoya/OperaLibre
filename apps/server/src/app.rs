@@ -444,6 +444,14 @@ pub(crate) fn build_router(
             get(clip_audio),
         )
         .route(
+            "/api/books/{book_id}/highlights",
+            get(list_highlights).layer(middleware::from_fn(conditional_json)),
+        )
+        .route(
+            "/api/books/{book_id}/highlights/{highlight_id}",
+            put(put_highlight).delete(delete_highlight),
+        )
+        .route(
             "/api/books/{book_id}/auto-volume",
             put(update_book_auto_volume),
         )
