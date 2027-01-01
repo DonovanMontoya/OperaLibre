@@ -156,13 +156,25 @@ pub(crate) async fn run_sync_generation(
 ) -> anyhow::Result<SyncGenerated> {
     // A persisted job may predate validation at the queue boundary.
     let sync_path = generated_map_path(state, book_id)?;
-    let epub_path_owned = epub_path.to_path_buf();
-    let epub =
-        tokio::task::spawn_blocking(move || alignment::parse_epub_file(&epub_path_owned)).await??;
-    anyhow::ensure!(
-        !epub.sections.is_empty(),
-        "No readable text sections were found in the EPUB."
-    );
+    let inputs = {
+        let preparing = inputs::prepare(
+            &state.library_root,
+            &state.download_temp_dir,
+            state.min_download_free_bytes,
+            epub_path,
+            tracks,
+        );
+        tokio::pin!(preparing);
+        loop {
+            tokio::select! {
+                biased;
+                _ = wait_for_manual_pause(state, job_id) => pause_at_checkpoint(state, job_id).await?,
+                prepared = &mut preparing => break prepared?,
+            }
+        }
+    };
+    let epub = &inputs.epub;
+    let tracks = inputs.tracks.as_slice();
     update_job_progress(
         state,
         job_id,
@@ -180,12 +192,12 @@ pub(crate) async fn run_sync_generation(
     )
     .await;
 
-    let plan = plan_scopes(&epub, tracks, runtime.ffmpeg_path.is_some())?;
+    let plan = plan_scopes(epub, tracks, runtime.ffmpeg_path.is_some())?;
     if let Some(note) = &plan.note {
         update_job_output(state, job_id, &format!("{note}\n")).await;
     }
     let scopes = plan.scopes;
-    let spans = sync_report::chapter_spans(&epub, tracks, &scopes);
+    let spans = sync_report::chapter_spans(epub, tracks, &scopes);
     let labels = spans
         .iter()
         .map(|span| span.label.clone())
@@ -230,8 +242,8 @@ pub(crate) async fn run_sync_generation(
     selected.sort_unstable();
     selected.dedup();
 
-    let temp_dir = tempfile::tempdir()?;
-    let mut recognition = book_recognition(state, book_id, &epub).await;
+    let temp_dir = &inputs.directory;
+    let mut recognition = book_recognition(state, book_id, epub).await;
     if recognition.cloud.is_none()
         && let Some(recognizer) = runtime.recognizer.as_deref()
     {
@@ -299,7 +311,7 @@ pub(crate) async fn run_sync_generation(
         .max(f64::MIN_POSITIVE);
     let mut done_weight = 0.0f64;
     let checkpoint_path = sync_checkpoint_path(state, job_id);
-    let fingerprint = checkpoint_fingerprint(epub_path, tracks, &scopes, runtime, &recognition);
+    let fingerprint = checkpoint_fingerprint(&inputs.fingerprint, &scopes, runtime, &recognition);
     tokio::pin!(fingerprint);
     let fingerprint = loop {
         tokio::select! {
@@ -343,7 +355,7 @@ pub(crate) async fn run_sync_generation(
                         Some(range) => range,
                         None => (0.0, track.duration_seconds?),
                     };
-                    (end - start > 0.5 && !scope_transcript(&epub, scope).text.trim().is_empty())
+                    (end - start > 0.5 && !scope_transcript(epub, scope).text.trim().is_empty())
                         .then(|| {
                             let mut pieces = CloudPrefetch::new(
                                 state,
@@ -413,7 +425,7 @@ pub(crate) async fn run_sync_generation(
             total: selected.len(),
         };
         done_weight += scope_weights[scope_number];
-        let transcript = scope_transcript(&epub, scope);
+        let transcript = scope_transcript(epub, scope);
         if transcript.text.trim().is_empty() {
             continue;
         }
@@ -513,7 +525,7 @@ pub(crate) async fn run_sync_generation(
     if !gave_up {
         let fixes = AutomaticFixes {
             aligner: &aligner,
-            epub: &epub,
+            epub,
             tracks,
             scopes: &scopes,
             spans: &spans,
@@ -580,6 +592,7 @@ pub(crate) async fn run_sync_generation(
     )
     .await;
 
+    inputs.verify(&state.library_root).await?;
     let (sync_map, identity) = match &rerun {
         None => {
             if fragments.is_empty() {

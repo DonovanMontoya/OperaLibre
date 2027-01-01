@@ -4,6 +4,7 @@
 mod aligner;
 mod api;
 mod generation;
+mod inputs;
 mod planning;
 mod queue;
 mod runtime;
@@ -42,6 +43,7 @@ pub(super) const SOURCE_FINGERPRINT_PARTS: &[&str] = &[
     include_str!("queue.rs"),
     include_str!("api.rs"),
     include_str!("generation.rs"),
+    include_str!("inputs.rs"),
     include_str!("planning.rs"),
     include_str!("aligner.rs"),
     include_str!("runtime.rs"),

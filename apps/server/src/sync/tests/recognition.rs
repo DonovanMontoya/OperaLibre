@@ -53,7 +53,7 @@ if (t >= s && t < s + d) {
   if (n > 0) printf ","
   printf "{\"type\":\"word\",\"text\":\"%s\",\"startTime\":%.3f,\"endTime\":%.3f}", w, t - s, t - s + 0.3
   n++ } }
-      END { printf "]" }' "$source.words" > "$3" ;;
+      END { printf "]" }' "$(dirname "$0")/library/$track.words" > "$3" ;;
   sparse)
     [ "$7" = "--or-say-why" ] && [ "$5" = "--from=0.000" ] || exit 2
     duration="${6#--to=}"
@@ -118,7 +118,7 @@ impl SpokenBook {
             .zip(&bodies)
             .map(|(title, body)| (title.as_str(), body.as_str()))
             .collect::<Vec<_>>();
-        let epub = root.path().join("book.epub");
+        let epub = state.library_root.join("book.epub");
         std::fs::write(
             &epub,
             alignment::build_test_epub_in_language(&chapters, language),
@@ -128,7 +128,7 @@ impl SpokenBook {
             .iter()
             .enumerate()
             .map(|(index, &chapter)| {
-                let path = root.path().join(format!("{}.wav", index + 1));
+                let path = state.library_root.join(format!("{}.wav", index + 1));
                 std::fs::write(&path, "fixture\n").unwrap();
                 let words = (0..SENTENCES)
                     .flat_map(|sentence_index| {
