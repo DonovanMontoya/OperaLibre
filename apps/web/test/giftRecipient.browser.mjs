@@ -59,3 +59,24 @@ test("recipient claims and signals through Worker before verifying received chun
     assert.equal(await page.evaluate(() => window.importCount), 0);
   } finally { await browser.close(); }
 });
+
+test("the parcel, unwrapped cover and saved book preserve square and portrait artwork", async () => {
+  const browser = await chromium.launch({ executablePath: process.env.OPERALIBRE_TEST_CHROMIUM || undefined, headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    page.setDefaultTimeout(5000);
+    for (const [art, ratio] of [["square", 1], ["portrait", 0.75]]) {
+      await page.goto(`${origin}/test/gift-recipient-transport.html?art=${art}`);
+      const check = async selector => {
+        const size = await page.locator(selector).evaluate(el => [el.offsetWidth, el.offsetHeight]);
+        assert.ok(size[0] > 0 && Math.abs(size[0] - size[1] * ratio) <= 1, `${art} ${selector}: ${size}`);
+      };
+      await check(".gift-parcel");
+      await page.getByRole("button", { name: "Unwrap your book gift" }).click();
+      await check(".gift-parcel-book");
+      await check(".gift-reveal img");
+      await page.getByRole("button", { name: "Accept book" }).click();
+      await check(".gift-cover-small");
+    }
+  } finally { await browser.close(); }
+});

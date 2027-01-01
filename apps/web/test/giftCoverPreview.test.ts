@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { deflateSync, inflateSync } from "node:zlib";
-import { parseGiftCoverPreview, giftCoverPreviewDataUrl } from "../src/giftCoverPreview.ts";
+import { parseGiftCoverPreview, giftCoverPreviewImage } from "../src/giftCoverPreview.ts";
 
 // Generated from a 17x23 RGB raster by the Rust helper's image JPEG encoder.
 const jpeg = {
@@ -44,11 +44,11 @@ function changedJpeg(change: (bytes: Buffer) => Buffer) {
 test("accepts genuine PNG/JPEG raster bytes without paths or extensions", () => {
   for (const cover of [png(), jpeg, png(pngBytes(256, 256), 256, 256)]) {
     assert.deepEqual(parseGiftCoverPreview(cover), cover);
-    assert.equal(giftCoverPreviewDataUrl(cover), `data:${cover.mimeType};base64,${cover.dataBase64}`);
+    assert.deepEqual(giftCoverPreviewImage(cover), { coverUrl: `data:${cover.mimeType};base64,${cover.dataBase64}`, coverRatio: cover.width / cover.height });
     assert.ok(JSON.stringify(cover).length < 48 * 1024);
   }
   assert.equal(parseGiftCoverPreview(undefined), null);
-  assert.equal(giftCoverPreviewDataUrl(null), null);
+  assert.equal(giftCoverPreviewImage(null), null);
 });
 
 test("rejects URLs, SVG, MIME confusion, unknown fields and noncanonical base64", () => {
@@ -100,8 +100,8 @@ test("JPEG rejects truncation, missing scan/tables, metadata, and trailing polyg
 
 test("thumbnail rendering never fetches a URI", t => {
   const fetch = t.mock.method(globalThis, "fetch", () => { throw new Error("unexpected fetch"); });
-  giftCoverPreviewDataUrl(jpeg);
-  assert.throws(() => giftCoverPreviewDataUrl({ ...jpeg, url: "https://outside.invalid" }));
+  giftCoverPreviewImage(jpeg);
+  assert.throws(() => giftCoverPreviewImage({ ...jpeg, url: "https://outside.invalid" }));
   assert.equal(fetch.mock.callCount(), 0);
 });
 
