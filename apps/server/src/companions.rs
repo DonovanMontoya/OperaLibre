@@ -147,7 +147,8 @@ fn has_extension_in(path: &FsPath, extensions: &[&str]) -> bool {
 ///
 /// A folder holds one book, so everything in it belongs to that book. A
 /// single-file book shares `library_root` with every other one, so only
-/// files whose stem matches the audio, the title, or the folder qualify.
+/// documents whose stem matches the audio or the title qualify. A picture
+/// named that way is the book's artwork, so a loose book never has one here.
 pub(crate) fn discover_candidates(
     group_key: &FsPath,
     grouped_files: &[PathBuf],
@@ -156,15 +157,20 @@ pub(crate) fn discover_candidates(
     covers: &mut NormalizedCovers,
     listings: &mut DirectoryFiles,
 ) -> Vec<PathBuf> {
-    let is_folder_book = group_key.is_dir();
-    let Some(search_dir) = (if is_folder_book {
-        Some(group_key.to_path_buf())
-    } else {
-        group_key.parent().map(FsPath::to_path_buf)
-    }) else {
-        return Vec::new();
-    };
-    let files = listings.non_audio_files(&search_dir);
+    if !group_key.is_dir() {
+        let Some(directory) = group_key.parent() else {
+            return Vec::new();
+        };
+        let mut keys = book_match_keys(group_key, grouped_files, book_title);
+        keys.remove("");
+        return listings
+            .loose_side_files(directory)
+            .documents
+            .named(&keys)
+            .cloned()
+            .collect();
+    }
+    let files = listings.non_audio_files(group_key);
     if files.is_empty() {
         return Vec::new();
     }
@@ -173,13 +179,10 @@ pub(crate) fn discover_candidates(
         .filter_map(|path| path.file_stem().and_then(|name| name.to_str()))
         .map(normalize_match_key)
         .collect::<Vec<_>>();
-    let group_stem = (if is_folder_book {
-        group_key.file_name()
-    } else {
-        group_key.file_stem()
-    })
-    .and_then(|name| name.to_str())
-    .map(normalize_match_key);
+    let group_stem = group_key
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(normalize_match_key);
     let title_key = normalize_match_key(book_title);
 
     let mut candidates = files
@@ -194,23 +197,79 @@ pub(crate) fn discover_candidates(
                 && (Some(&stem_key) == group_stem.as_ref()
                     || stem_key == title_key
                     || audio_stems.iter().any(|audio_stem| audio_stem == &stem_key));
-            // A book at the library root only takes files named for it. Decide
-            // that before reading any image: the root is shared by every such
-            // book, so reading each unrelated one would repeat per book.
-            if !is_folder_book && !matches_book {
-                return false;
-            }
             // Exporters commonly name the loose cover after the audio or book.
             // Keep identically named documents: those are reading companions.
-            if is_image(path) && (matches_book || duplicates_cover(path, embedded_cover, covers)) {
-                return false;
-            }
-            true
+            !is_image(path) || !(matches_book || duplicates_cover(path, embedded_cover, covers))
         })
         .cloned()
         .collect::<Vec<_>>();
     candidates.sort_by_key(|path| natural_path_key(path));
     candidates
+}
+
+/// The normalized names a file may carry to belong to this book.
+pub(crate) fn book_match_keys(
+    group_key: &FsPath,
+    grouped_files: &[PathBuf],
+    book_title: &str,
+) -> HashSet<String> {
+    grouped_files
+        .iter()
+        .map(PathBuf::as_path)
+        .chain([group_key])
+        .filter_map(|path| path.file_stem().and_then(|name| name.to_str()))
+        .chain([book_title])
+        .map(normalize_match_key)
+        .collect()
+}
+
+/// The side files of a folder that loose books share, so that each book looks
+/// its own up by name instead of going through its neighbours' files.
+pub(crate) struct LooseSideFiles {
+    documents: FilesByName,
+    pub(crate) sync_maps: FilesByName,
+}
+
+impl LooseSideFiles {
+    pub(crate) fn new(files: &[PathBuf]) -> Self {
+        Self {
+            documents: FilesByName::new(files, |path| {
+                is_document(path)
+                    .then(|| path.file_stem()?.to_str())
+                    .flatten()
+            }),
+            sync_maps: FilesByName::new(files, sync_sidecar_stem),
+        }
+    }
+}
+
+/// Files by normalized name, each with its place in natural order.
+pub(crate) struct FilesByName(HashMap<String, Vec<(usize, PathBuf)>>);
+
+impl FilesByName {
+    fn new(files: &[PathBuf], stem: impl Fn(&FsPath) -> Option<&str>) -> Self {
+        let mut named = files
+            .iter()
+            .filter_map(|path| Some((path, normalize_match_key(stem(path)?))))
+            .collect::<Vec<_>>();
+        named.sort_by_cached_key(|(path, _)| natural_path_key(path));
+        let mut by_name = HashMap::<_, Vec<_>>::new();
+        for (place, (path, key)) in named.into_iter().enumerate() {
+            by_name.entry(key).or_default().push((place, path.clone()));
+        }
+        Self(by_name)
+    }
+
+    /// The files with any of these names, in natural order.
+    pub(crate) fn named(&self, keys: &HashSet<String>) -> impl Iterator<Item = &PathBuf> {
+        let mut found = keys
+            .iter()
+            .filter_map(|key| self.0.get(key))
+            .flatten()
+            .collect::<Vec<_>>();
+        found.sort_unstable();
+        found.into_iter().map(|(_, path)| path)
+    }
 }
 
 /// Recognize an arbitrarily named, byte-identical export of the embedded art.
