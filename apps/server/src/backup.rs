@@ -348,6 +348,26 @@ fn validate_backup_header(backup: &ServerBackup) -> Result<(), ApiError> {
             "The backup has no owner account and would lock the server administration page.",
         ));
     }
+    // Scans reuse these identifiers, including those for absent books. Check
+    // both namespaces before starting a restore or writing a safety copy.
+    let mut books = HashSet::new();
+    let mut tracks = HashSet::new();
+    for book in &backup.library_identities.books {
+        // A backup can move between filesystems. Case-only differences
+        // would name the same generated map on Windows and many Macs.
+        if !is_plain_file_token(&book.book_id) || !books.insert(book.book_id.to_ascii_lowercase()) {
+            return Err(ApiError::bad_request(
+                "The backup contains an invalid or duplicate book ID.",
+            ));
+        }
+        for track in &book.tracks {
+            if !is_plain_file_token(&track.track_id) || !tracks.insert(&track.track_id) {
+                return Err(ApiError::bad_request(
+                    "The backup contains an invalid or duplicate track ID.",
+                ));
+            }
+        }
+    }
     Ok(())
 }
 

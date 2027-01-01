@@ -71,7 +71,7 @@ pub(crate) struct SweepRequest {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SweepRun {
     queued: usize,
-    /// Books the sweep passed over because they were already queued or running.
+    /// Books already scheduled or running, or with invalid legacy IDs.
     skipped: usize,
     error: Option<String>,
 }
@@ -416,9 +416,17 @@ async fn run_sweep(state: &AppState, limit: usize) -> SweepRun {
             };
         }
     };
+    let mut warning = None;
     for book_id in targets {
         if selected.len() >= limit {
             break;
+        }
+        // An old restore may already have supplied an invalid ID. Leave it
+        // out before counting this night's batch so other books can progress.
+        if !is_plain_file_token(&book_id) {
+            skipped += 1;
+            warning = Some("Skipped a book with an invalid book ID.".to_string());
+            continue;
         }
         if scheduled.contains(&book_id) || busy.contains(&book_id) {
             skipped += 1;
@@ -430,7 +438,7 @@ async fn run_sweep(state: &AppState, limit: usize) -> SweepRun {
         Ok((queued, raced)) => SweepRun {
             queued,
             skipped: skipped + raced,
-            error: None,
+            error: warning,
         },
         Err(error) => SweepRun {
             queued: 0,
