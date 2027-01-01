@@ -1705,7 +1705,7 @@ async fn server_update_interrupts_sync_and_recovers_checkpoint_without_unpausing
         r#"#!/bin/sh
 [ "$1" = "align" ] || exit 2
 case "${2##*/}" in
-  02*)
+  2.*)
     if [ ! -f "$0.interrupted" ]; then
       : > "$0.interrupted"
       exec sleep 60

@@ -180,8 +180,7 @@ pub(super) fn sync_checkpoint_path(state: &AppState, id: &str) -> PathBuf {
 }
 
 pub(super) async fn checkpoint_fingerprint(
-    epub: &FsPath,
-    tracks: &[SyncTrackInput],
+    input_fingerprint: &str,
     scopes: &[SyncAlignmentScope],
     runtime: &SyncAddonRuntime,
     recognition: &RecognitionSettings,
@@ -205,10 +204,17 @@ pub(super) async fn checkpoint_fingerprint(
     if runtime.quick_alignment {
         hash.update("quick alignment");
     }
+    hash.update(input_fingerprint);
+    tokio::time::timeout(inputs::PREPARATION_LIMIT, hash_runtime(&mut hash, runtime))
+        .await
+        .map_err(|_| anyhow::anyhow!("Checking the sync runtime timed out."))??;
+    Ok(hex_digest(hash.finalize()))
+}
+
+async fn hash_runtime(hash: &mut Sha256, runtime: &SyncAddonRuntime) -> anyhow::Result<()> {
+    let mut budget = inputs::MAX_INPUT_BYTES;
     let mut buffer = vec![0; 128 * 1024];
-    for path in std::iter::once(epub)
-        .chain(tracks.iter().map(|track| track.path.as_path()))
-        .chain(std::iter::once(runtime.cli_path.as_path()))
+    for path in std::iter::once(runtime.cli_path.as_path())
         .chain(
             runtime
                 .cli_args
@@ -219,22 +225,35 @@ pub(super) async fn checkpoint_fingerprint(
         .chain(runtime.ffmpeg_path.as_deref())
         .chain(runtime.recognizer.as_deref())
     {
-        let mut file = fs::File::open(path).await?;
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        options.custom_flags(libc::O_NONBLOCK);
+        let mut file = options.open(path).await?;
         let metadata = file.metadata().await?;
+        anyhow::ensure!(metadata.is_file(), "Invalid sync runtime file.");
+        budget = budget
+            .checked_sub(metadata.len())
+            .ok_or_else(|| anyhow::anyhow!("Sync runtime is too large."))?;
         hash.update(format!(
             "{path:?}:{}:{:?}",
             metadata.len(),
             metadata.modified()?
         ));
-        loop {
-            let count = file.read(&mut buffer).await?;
-            if count == 0 {
-                break;
-            }
+        let mut remaining = metadata.len();
+        while remaining != 0 {
+            let count = remaining.min(buffer.len() as u64) as usize;
+            file.read_exact(&mut buffer[..count]).await?;
             hash.update(&buffer[..count]);
+            remaining -= count as u64;
         }
+        let after = file.metadata().await?;
+        anyhow::ensure!(
+            metadata.len() == after.len() && metadata.modified()? == after.modified()?,
+            "The sync runtime changed during generation."
+        );
     }
-    Ok(hex_digest(hash.finalize()))
+    Ok(())
 }
 
 #[derive(Debug)]

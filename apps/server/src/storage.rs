@@ -85,6 +85,16 @@ pub(crate) async fn write_json_atomic<T: Serialize>(
 }
 
 pub(crate) async fn write_bytes_atomic(path: &FsPath, contents: &[u8]) -> Result<(), ApiError> {
+    write_bytes_atomic_checked(path, contents, async { Ok(()) }).await
+}
+
+/// Run the caller's final check after the durable temporary write but before
+/// replacing the destination. A failed check leaves the previous file intact.
+pub(crate) async fn write_bytes_atomic_checked<E: From<io::Error>>(
+    path: &FsPath,
+    contents: &[u8],
+    before_publish: impl Future<Output = Result<(), E>>,
+) -> Result<(), E> {
     let created_directories = ensure_parent_directory(path).await?;
     let mut suffix = [0u8; 8];
     fill_random(&mut suffix);
@@ -96,16 +106,21 @@ pub(crate) async fn write_bytes_atomic(path: &FsPath, contents: &[u8]) -> Result
         "{file_name}.{:016x}.tmp",
         u64::from_le_bytes(suffix)
     ));
-    if let Err(error) = write_and_publish(&temp_path, path, contents).await {
+    if let Err(error) = write_and_publish(&temp_path, path, contents, before_publish).await {
         let _ = fs::remove_file(&temp_path).await;
-        return Err(error.into());
+        return Err(error);
     }
     secure_file_permissions(path).await?;
     sync_parent_directories(path, &created_directories).await?;
     Ok(())
 }
 
-async fn write_and_publish(temp_path: &FsPath, path: &FsPath, contents: &[u8]) -> io::Result<()> {
+async fn write_and_publish<E: From<io::Error>>(
+    temp_path: &FsPath,
+    path: &FsPath,
+    contents: &[u8],
+    before_publish: impl Future<Output = Result<(), E>>,
+) -> Result<(), E> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -115,7 +130,13 @@ async fn write_and_publish(temp_path: &FsPath, path: &FsPath, contents: &[u8]) -
     temp_file.sync_all().await?;
     drop(temp_file);
     secure_file_permissions(temp_path).await?;
-    replace_file(temp_path, path).await
+    // A caller may cancel while the final check is pending, skipping the
+    // error path in write_bytes_atomic_checked. Keep the temporary file owned.
+    let mut pending = tempfile::TempPath::try_from_path(temp_path)?;
+    before_publish.await?;
+    replace_file(&pending, path).await?;
+    pending.disable_cleanup(true);
+    Ok(())
 }
 
 async fn ensure_parent_directory(path: &FsPath) -> io::Result<Vec<PathBuf>> {

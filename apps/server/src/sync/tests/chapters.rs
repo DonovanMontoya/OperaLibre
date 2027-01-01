@@ -10,6 +10,11 @@ use sync_report::{ChapterStatus, Grade};
 const FAKE_ALIGNER: &str = r#"#!/bin/sh
 [ "$1" = "align" ] || exit 2
 track=$(basename "$2")
+printf '%s\n' "$2" >> "$0.inputs"
+if [ -f "$0.change" ]; then
+  printf '%s' 'updated after staging' > "$(cat "$0.change")"
+  [ "$(cat "$2")" = fixture ] || exit 4
+fi
 if [ -f "$0.gate" ] && grep -qxF "$track" "$0.gate" && [ ! -f "$0.release" ] \
   && { [ ! -f "$0.gate-repeats" ] || grep -qxF "$track" "$0.calls"; }; then
   printf '%s' "$$" > "$0.started.tmp"
@@ -45,6 +50,47 @@ struct ChapterBook {
     runtime: SyncAddonRuntime,
 }
 
+#[tokio::test]
+async fn sync_tools_read_only_private_job_copies() {
+    let book = ChapterBook::new(2);
+    book.run(None).await.unwrap();
+    let paths = std::fs::read_to_string(book.runtime.cli_path.with_extension("inputs")).unwrap();
+    assert_eq!(paths.lines().count(), 2);
+    for path in paths.lines().map(FsPath::new) {
+        assert!(!path.starts_with(&book.state.library_root));
+        assert!(!path.exists(), "the finished job kept its input copy");
+    }
+}
+
+#[tokio::test]
+async fn a_changed_input_prevents_publication_and_keeps_the_previous_map() {
+    let book = ChapterBook::new(3);
+    let previous = book.seed_previous_map();
+    book.control("change", book.tracks[0].path.to_str().unwrap());
+    let error = book.run(None).await.unwrap_err();
+    assert!(error.to_string().contains("input changed"), "{error:#}");
+    assert_eq!(std::fs::read(book.map_path()).unwrap(), previous);
+    assert_eq!(book.calls().len(), 3);
+}
+
+#[tokio::test]
+async fn sync_rejects_redirected_inputs_before_alignment() {
+    for audio in [false, true] {
+        let book = ChapterBook::new(2);
+        let path = if audio {
+            &book.tracks[1].path
+        } else {
+            &book.epub
+        };
+        let original = path.with_extension("saved");
+        std::fs::rename(path, &original).unwrap();
+        std::os::unix::fs::symlink(original, path).unwrap();
+        assert!(book.run(None).await.is_err());
+        assert!(book.calls().is_empty());
+        assert!(!book.map_path().exists());
+    }
+}
+
 impl ChapterBook {
     fn new(count: usize) -> Self {
         let root = tempfile::tempdir().unwrap();
@@ -60,13 +106,13 @@ impl ChapterBook {
             .zip(&bodies)
             .map(|(title, body)| (title.as_str(), body.as_str()))
             .collect::<Vec<_>>();
-        let epub = root.path().join("book.epub");
+        let epub = state.library_root.join("book.epub");
         std::fs::write(&epub, alignment::build_test_epub_with_chapters(&chapters)).unwrap();
         let tracks = titles
             .iter()
             .enumerate()
             .map(|(index, title)| SyncTrackInput {
-                path: root.path().join(format!("{}.wav", index + 1)),
+                path: state.library_root.join(format!("{}.wav", index + 1)),
                 title: title.clone(),
                 duration_seconds: Some(3600.0),
                 chapters: Vec::new(),
