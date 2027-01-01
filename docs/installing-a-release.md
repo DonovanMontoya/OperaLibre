@@ -128,7 +128,7 @@ Double-click `open-operalibre`. If your file manager does not run executable fil
 ./open-operalibre
 ```
 
-If the browser does not open automatically on any platform, open <http://localhost:4920>.
+The combined launcher verifies the running server and opens the same loopback address that it checked, normally `http://127.0.0.1:4920`. Browsers treat `localhost` as a different site, so you may need to sign in again. If verification fails, check the configured port and use the launcher and server from the same release. Restart a server left running from an older release before trying again.
 
 The launcher exits after OperaLibre is ready. No command or Terminal window needs to remain open, and closing the browser does not stop the server. Use the same Open action whenever you want to return.
 

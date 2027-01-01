@@ -1105,13 +1105,18 @@ stop_launcher=$(launcher_path "$INSTALL_DIR" stop)
 started=0
 if [ "$START_AFTER_INSTALL" -eq 1 ]; then
   say "Starting OperaLibre..."
-  "$open_launcher" >/dev/null 2>&1 || true
-  waited=0
-  while [ "$waited" -lt 30 ]; do
-    server_answers && started=1 && break
-    sleep 1
-    waited=$((waited + 1))
-  done
+  if [ "$KIND" = server ]; then
+    "$open_launcher" >/dev/null 2>&1 || true
+    waited=0
+    while [ "$waited" -lt 30 ]; do
+      server_answers && started=1 && break
+      sleep 1
+      waited=$((waited + 1))
+    done
+  elif "$open_launcher"; then
+    # The combined launcher verifies the running server and waits for readiness.
+    started=1
+  fi
 fi
 
 say ""
@@ -1121,13 +1126,13 @@ if [ "$started" -eq 1 ]; then
   if [ "$KIND" = server ]; then
     say "The OperaLibre API is running at http://localhost:${PORT}"
   else
-    say "OperaLibre is running at http://localhost:${PORT}"
+    say "OperaLibre is running at http://127.0.0.1:${PORT}"
     if [ "$UPGRADE" -eq 0 ]; then
       say "Open that address and create the administrator account."
     fi
   fi
 elif [ "$START_AFTER_INSTALL" -eq 1 ]; then
-  say "OperaLibre was installed, but the server did not answer on port ${PORT}."
+  say "OperaLibre was installed, but startup could not be confirmed on port ${PORT}."
   say "Check $(configured_data_dir)/server.log, then start it again with:"
   say "  \"${open_launcher}\""
 else
