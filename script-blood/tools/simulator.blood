@@ -1,0 +1,270 @@
+/// Runs the iPhone app's own tests in a simulator. For each run it writes an Xcode project around the app's Swift files and the
+/// tests in `apps/web/ios/Tests`. The app itself is neither installed nor touched.
+namespace tools
+
+priv const HOST: str = "TestHost"
+priv const HOST_ID: str = "com.operalibre.tests.host"
+/// Drawing pictures and measuring windows needs a running app with a window. iOS 27 stops apps that know no scenes.
+priv const HOST_SOURCE: str = """
+    import UIKit
+
+    @main
+    final class TestHost: UIResponder, UIApplicationDelegate {
+        func application(_ application: UIApplication,
+                         configurationForConnecting session: UISceneSession,
+                         options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+            let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
+            configuration.delegateClass = TestHostScene.self
+            return configuration
+        }
+    }
+
+    final class TestHostScene: UIResponder, UIWindowSceneDelegate {
+        var window: UIWindow?
+
+        func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
+                   options connectionOptions: UIScene.ConnectionOptions) {
+            guard let scene = scene as? UIWindowScene else { return }
+            let window = UIWindow(windowScene: scene)
+            window.rootViewController = UIViewController()
+            window.makeKeyAndVisible()
+            self.window = window
+        }
+    }
+
+    """
+
+/// One bundle of tests: the files of the app and of the tests it is made of, and what it needs.
+priv struct Bundle { name: str, app: Vec<str>, tests: Vec<str>, capacitor: bool, hosted: bool, stub: Option<(str, str)> }
+
+/// The store and the models as they are. The tests replace only how pictures are fetched.
+priv fn car_artwork() -> Bundle { Bundle { name: "CarArtworkTests", app: ["CarLibrary.swift", "CarLibraryStore.swift", "StoredRecords.swift"], tests: ["CarArtworkTests.swift"], capacitor: false, hosted: true, stub: .None } }
+
+/// With everything the player, its plugin and the car's screens are built with.
+priv fn playing(name: str, tests: Vec<str>) -> Bundle {
+    let all: Vec<str> = ["AudioTestSupport.swift"]
+    for t in tests { all.push(t.clone()) }
+    Bundle {
+        name: name.clone(), tests: all, capacitor: true, hosted: false, stub: .None,
+        app: ["NativeAudio.swift", "AudiobookPlayer.swift", "PacketAudioAsset.swift", "CarLibrary.swift", "CarLibraryStore.swift", "CarPlayCoordinator.swift", "CarPlayBridge.swift", "ResumeWidgetBook.swift", "BackgroundDownloads.swift", "BackgroundDownloadPolicy.swift", "StoredRecords.swift"],
+    }
+}
+
+/// The real tab bar, with a plain view controller in the place of the app's, so that no web app starts. It needs a running
+/// app: without one the web view's process counts as being in the background, and a page may then take more than 45 seconds.
+priv fn native_tabs() -> Bundle {
+    Bundle {
+        name: "NativeTabsTests", app: ["NativeTabs.swift", "DeviceFold.swift"], tests: ["NativeTabsTests.swift", "DeviceFoldTests.swift"], capacitor: true, hosted: true,
+        stub: .Some(("ViewController.swift", "import UIKit\nimport WebKit\nclass ViewController: UIViewController { var webView: WKWebView? }\nextension UIView { func frozenSnapshot() -> UIImageView { UIImageView() } }\n")),
+    }
+}
+
+// The project file. Everything in it is an object with a number, and names others by theirs.
+
+priv struct Project { made: Vec<str>, release: bool }
+
+priv fn Project.add(mut p: Project, kind: str, fields: str) -> str {
+    let digits = ""
+    std.text.push_hex_u64(mut digits, p.made.len() + 1, 24)
+    let id = std.text.upper(digits)
+    p.made.push("$id = {isa = $kind; $fields};\n")
+    id
+}
+priv fn Project.phase(mut p: Project, kind: str, files: Vec<str>) -> str { p.add(kind, "buildActionMask = 2147483647; files = (${std.text.join(files, ",")}); runOnlyForDeploymentPostprocessing = 0;") }
+/// The files, and that they are to be compiled.
+priv fn Project.swift_files(mut p: Project, paths: Vec<str>) -> (Vec<str>, Vec<str>) {
+    let refs: Vec<str> = []
+    for f in paths { refs.push(p.add("PBXFileReference", "lastKnownFileType = sourcecode.swift; path = ${std.json.encode(f)}; sourceTree = \"<absolute>\";")) }
+    let builds: Vec<str> = []
+    for r in refs { builds.push(p.add("PBXBuildFile", "fileRef = $r;")) }
+    (refs, builds)
+}
+priv fn Project.settings(mut p: Project, bundle_id: str, extra: str) -> str {
+    let name = if p.release { "Release" } else { "Debug" }
+    let all = "CLANG_ENABLE_MODULES = YES; GENERATE_INFOPLIST_FILE = YES; SWIFT_VERSION = 5.0;\nIPHONEOS_DEPLOYMENT_TARGET = 15.0; SDKROOT = iphoneos; SUPPORTED_PLATFORMS = \"iphoneos iphonesimulator\";\nTARGETED_DEVICE_FAMILY = \"1,2\"; PRODUCT_BUNDLE_IDENTIFIER = $bundle_id;\nPRODUCT_NAME = \"$$(TARGET_NAME)\"; CODE_SIGNING_ALLOWED = NO;\nLD_RUNPATH_SEARCH_PATHS = \"$$(inherited) @executable_path/Frameworks @loader_path/Frameworks\";\nSWIFT_OPTIMIZATION_LEVEL = \"${if p.release { "-O" } else { "-Onone" }}\";$extra"
+    let one = p.add("XCBuildConfiguration", "name = $name; buildSettings = {$all};")
+    p.add("XCConfigurationList", "buildConfigurations = ($one); defaultConfigurationIsVisible = 0; defaultConfigurationName = $name;")
+}
+
+/// The release of Capacitor the app itself is built with.
+priv fn capacitor_version(root: str) -> str needs { std.sys.Fs } fails { Wrong } {
+    let text = needed_text("$root/apps/web/ios/App/CapApp-SPM/Package.swift")?
+    if find(text, "capacitor-swift-pm.git\",", 0) is .Some(i) { if past(text, i + 24, "exact:") is .Some(j) { if quoted(text, past_spaces(text, j), "\"", "\"", "\"") is .Some(q) { return q.0.clone() } } }
+    fail wrong("capacitor-swift-pm version not found in CapApp-SPM/Package.swift")
+}
+
+/// A product of the project, as the scheme names it.
+priv struct Product { id: str, file: str, name: str, is_test: bool }
+
+/// Writes the project `name` with one scheme that runs the tests of all bundles.
+priv fn write_project(root: str, out: str, name: str, bundles: Vec<Bundle>, release: bool) -> str needs { std.sys.Fs } fails { Wrong } {
+    let (project, ios) = ("$out/$name.xcodeproj", "$root/apps/web/ios")
+    make_folder("$project/xcshareddata/xcschemes")?
+    let p = Project { made: [], release }
+    let (group, products, attributes): (Vec<str>, Vec<Product>, Vec<str>) = ([], [], [])
+    let (package, host) = ("", "")
+
+    if (for b in bundles { if b.hosted { break true } } else { false }) {
+        write_text("$out/$HOST.swift", HOST_SOURCE)?
+        let (refs, builds) = p.swift_files(["$out/$HOST.swift"])
+        let product = p.add("PBXFileReference", "explicitFileType = wrapper.application; path = $HOST.app; sourceTree = BUILT_PRODUCTS_DIR;")
+        for r in refs { group.push(r.clone()) }
+        group.push(product.clone())
+        let settings = p.settings(HOST_ID, "\nINFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;")
+        let (compiles, links) = (p.phase("PBXSourcesBuildPhase", builds), p.phase("PBXFrameworksBuildPhase", []))
+        host = p.add("PBXNativeTarget", "buildConfigurationList = $settings; buildPhases = ($compiles,$links); buildRules = (); dependencies = (); name = $HOST; productName = $HOST; productReference = $product; productType = \"com.apple.product-type.application\"; packageProductDependencies = ();")
+        products.push(Product { id: host.clone(), file: "$HOST.app", name: HOST.clone(), is_test: false })
+    }
+
+    for b in bundles {
+        let files: Vec<str> = ["$ios/App/App/$f" for f in b.app]
+        for f in b.tests { files.push("$ios/Tests/$f") }
+        if b.stub is .Some((file, text)) { make_folder("$out/${b.name}")?; write_text("$out/${b.name}/$file", text)?; files.push("$out/${b.name}/$file") }
+        let (refs, builds) = p.swift_files(files)
+        let (linked, needs_): (Vec<str>, Vec<str>) = ([], [])
+        if b.capacitor {
+            if package == "" { package = p.add("XCRemoteSwiftPackageReference", "repositoryURL = \"https://github.com/ionic-team/capacitor-swift-pm.git\"; requirement = {kind = exactVersion; version = ${std.json.encode(capacitor_version(root)?)};};") }
+            for part in ["Capacitor", "Cordova"] {
+                let d = p.add("XCSwiftPackageProductDependency", "package = $package; productName = $part;")
+                needs_.push(d.clone())
+                linked.push(p.add("PBXBuildFile", "productRef = $d;"))
+            }
+        }
+        let product = p.add("PBXFileReference", "explicitFileType = wrapper.cfbundle; path = ${b.name}.xctest; sourceTree = BUILT_PRODUCTS_DIR;")
+        for r in refs { group.push(r.clone()) }
+        group.push(product.clone())
+        let depends = if b.hosted { p.add("PBXTargetDependency", "target = $host;") } else { "" }
+        let extra = if b.hosted { "\nTEST_HOST = \"$$(BUILT_PRODUCTS_DIR)/$HOST.app/$HOST\"; BUNDLE_LOADER = \"$$(TEST_HOST)\";" } else { "" }
+        // The names of the bundles hold nothing but letters.
+        let settings = p.settings("com.operalibre.tests.${std.text.lower(b.name)}", extra)
+        let (compiles, links) = (p.phase("PBXSourcesBuildPhase", builds), p.phase("PBXFrameworksBuildPhase", linked))
+        let target = p.add("PBXNativeTarget", "buildConfigurationList = $settings; buildPhases = ($compiles,$links); buildRules = (); dependencies = ($depends); name = ${b.name}; productName = ${b.name}; productReference = $product; productType = \"com.apple.product-type.bundle.unit-test\"; packageProductDependencies = (${std.text.join(needs_, ",")});")
+        if b.hosted { attributes.push("$target = {TestTargetID = $host;};") }
+        products.push(Product { id: target, file: "${b.name}.xctest", name: b.name.clone(), is_test: true })
+    }
+
+    let all = p.add("PBXGroup", "children = (${std.text.join(group, ",")}); sourceTree = \"<group>\";")
+    let settings = p.settings("com.operalibre.tests", "")
+    let main = p.add("PBXProject", "attributes = {LastUpgradeCheck = 2600; TargetAttributes = {${std.text.join(attributes, "")}};}; buildConfigurationList = $settings; compatibilityVersion = \"Xcode 14.0\"; developmentRegion = en; knownRegions = (en,Base); mainGroup = $all; projectDirPath = \"\"; projectRoot = \"\"; targets = (${std.text.join([x.id.clone() for x in products], ",")}); packageReferences = ($package);")
+    write_text("$project/project.pbxproj", "// !$$*UTF8*$$!\n{ archiveVersion = 1; classes = {}; objectVersion = 56; objects = {\n${std.text.join(p.made, "")}}; rootObject = $main; }\n")?
+    write_text("$project/xcshareddata/xcschemes/$name.xcscheme", scheme(name, products, release))?
+    project
+}
+
+priv fn Product.mentioned(x: Product, project: str) -> str { "<BuildableReference BuildableIdentifier=\"primary\" BlueprintIdentifier=\"${x.id}\" BuildableName=\"${x.file}\" BlueprintName=\"${x.name}\" ReferencedContainer=\"container:$project.xcodeproj\"/>" }
+
+/// Which targets are built and which are tested.
+priv fn scheme(name: str, products: Vec<Product>, release: bool) -> str {
+    let (built, tested, around) = ("", "", "")
+    for x in products {
+        let it = x.mentioned(name)
+        built.push("<BuildActionEntry buildForTesting=\"YES\" buildForRunning=\"${if x.is_test { "NO" } else { "YES" }}\" buildForProfiling=\"NO\" buildForArchiving=\"NO\" buildForAnalyzing=\"YES\">$it</BuildActionEntry>")
+        if x.is_test { tested.push("<TestableReference skipped=\"NO\">$it</TestableReference>") } else { around = "<MacroExpansion>$it</MacroExpansion>" }
+    }
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Scheme LastUpgradeVersion=\"2600\" version=\"1.3\"><BuildAction><BuildActionEntries>$built</BuildActionEntries></BuildAction><TestAction buildConfiguration=\"${if release { "Release" } else { "Debug" }}\" shouldUseLaunchSchemeArgsEnv=\"YES\">$around<Testables>$tested</Testables></TestAction></Scheme>"
+}
+
+// The simulator.
+
+priv fn parts_of(version: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for p in trimmed(version).split(".") { let n: Option<u64> = try std.num.parse_u64(p); out.push(n ?? 0) }
+    out
+}
+/// Whether `a` is a later version than `b`.
+priv fn is_later(a: Vec<u64>, b: Vec<u64>) -> bool { for i in 0..std.num.min(a.len(), b.len()) { if a[i] != b[i] { return a[i] > b[i] } }; a.len() > b.len() }
+
+/// The newest installed iOS whose first two numbers are those of the kit Xcode builds with.
+priv fn matching_system(systems: Vec<std.json.Value>, kit: str) -> std.json.Value fails { Wrong } {
+    let of = parts_of(kit)
+    let best: Option<(Vec<u64>, std.json.Value)> = .None
+    for s in systems {
+        if (member(s, "isAvailable") ?? .Null).as_bool() != Option<bool>.Some(true) || !(word(s, "identifier") ?? "").starts_with("com.apple.CoreSimulator.SimRuntime.iOS-") { continue }
+        let v = parts_of(word(s, "version") ?? "")
+        if v.len() < 2 || of.len() < 2 || v[0] != of[0] || v[1] != of[1] { continue }
+        if best is .Some(b) { if !is_later(v, b.0) { continue } }
+        best = .Some((v, s.clone()))
+    }
+    let .Some(b) = best else { fail wrong("Install an available iOS ${std.text.join(trimmed(kit).split(".").slice(0, std.num.min(2u64, of.len())), ".")} Simulator runtime for the selected Xcode SDK ${trimmed(kit)}. Or pass the UDID of a booted simulator.") }
+    b.1.clone()
+}
+
+/// A simulator for one run. Who made it takes it away again.
+priv struct Simulator { id: str, ours: bool }
+
+priv fn new_simulator(label: str, device: str) -> Simulator needs { std.sys.Process, std.sys.Random, std.sys.Stdio } fails { Wrong } {
+    let kit = trimmed(run_text("xcrun", ["--sdk", "iphonesimulator", "--show-sdk-version"])?)
+    let system = matching_system(items_of(member(json_in(run_text("xcrun", ["simctl", "list", "runtimes", "-j"])?, "The list of simulators")?, "runtimes") ?? .Null), kit)?
+    let kind = if device != "" { device.clone() } else { for d in items_of(member(system, "supportedDeviceTypes") ?? .Null) { if (word(d, "name") ?? "").starts_with("iPhone") { break word(d, "identifier") ?? "" } } else { "" } }
+    if kind == "" { fail wrong("This iOS runs on no iPhone that Xcode knows.") }
+    say("Using iOS Simulator ${word(system, "version") ?? ""} ($kind) with SDK $kit")
+    Simulator { id: trimmed(run_text("xcrun", ["simctl", "create", "$label-${drawn(4)?}", kind, word(system, "identifier") ?? ""])?), ours: true }
+}
+priv fn drawn(bytes: u64) -> str needs { std.sys.Random } fails { Wrong } { match (try std.sys.Random.bytes(bytes)) { .Ok(b) => hex(b), .Err(_) => fail wrong("This computer gives no random numbers.") } }
+
+/// Runs `command` with a simulator that is ready, whose name takes the place of "SIMULATOR" in it. Afterwards the simulator is
+/// gone, or as it was found, also when the tests fail or somebody presses Ctrl-C.
+priv fn in_simulator(given: str, label: str, device: str, root: str, command: Vec<str>, asked: std.sys.SignalWatcher) needs { std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Signals, std.sys.Stdio } fails { Wrong } {
+    let env = std.sys.inherited_env()
+    let s = if given != "" { Simulator { id: given.clone(), ours: false } } else { new_simulator(label, device)? }
+    let ended = try {
+        if s.ours {
+            run_in(["xcrun", "simctl", "boot", s.id.clone()], root, env)?
+            run_heard(["xcrun", "simctl", "bootstatus", s.id.clone(), "-b"], root, env, asked)?
+        }
+        run_heard([w.replace("SIMULATOR", s.id) for w in command], root, env, asked)?
+    }
+    if s.ours { for what in ["shutdown", "delete"] { let _ = try run_in(["xcrun", "simctl", what.clone(), s.id.clone()], root, env) } } else { let _ = try run_text("xcrun", ["simctl", "uninstall", s.id.clone(), HOST_ID.clone()]) }
+    if ended is .Err(e) { fail wrong(e.why) }
+}
+
+/// What runs the tests of a project, one after the other.
+priv fn test_command(project: str, name: str, out: str, seconds: str, result: str, release: bool, spm: str) -> Vec<str> {
+    let c: Vec<str> = ["xcodebuild", "-project", project.clone(), "-scheme", name.clone(), "-configuration", if release { "Release" } else { "Debug" }, "-destination", "platform=iOS Simulator,id=SIMULATOR", "-derivedDataPath", "$out/DerivedData", "-parallel-testing-enabled", "NO", "-test-timeouts-enabled", "YES", "-maximum-test-execution-time-allowance", seconds.clone()]
+    if spm != "" { c.push("-clonedSourcePackagesDirPath"); c.push(spm.clone()) }
+    if result != "" { c.push("-resultBundlePath"); c.push(result.clone()) }
+    if release { c.push("-quiet") }
+    c.push("test")
+    c
+}
+
+priv const TESTS_USAGE: str = "Usage: tools ios-tests native|tabs|artwork [BOOTED-SIMULATOR] | downloads"
+
+/// The app's own tests. Without a simulator that is given one is made, and taken away again.
+pub fn ios_tests(args: Vec<str>, root: str, asked: std.sys.SignalWatcher) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Signals, std.sys.Stdio } fails { Wrong } {
+    if args.len() == 0 || args.len() > 2 { fail wrong(TESTS_USAGE) }
+    if args[0] == "downloads" { return download_tests(root, asked)? }
+    // Starting the player in a simulator that has just been made can take tens of seconds.
+    let (folder, name, label, seconds, bundles): (str, str, str, str, Vec<Bundle>) = match args[0] {
+        "native" => ("ios-native-tests", "NativeTests", "NativeTests", "120", [car_artwork(), playing("PlaybackTests", ["AudiobookPlayerTests.swift", "CarPlayCoordinatorTests.swift", "NativeAudioPluginTests.swift"]), native_tabs()]),
+        "tabs" => ("native-tabs-tests", "NativeTabs", "NativeTabs", "30", [native_tabs()]),
+        "artwork" => ("car-artwork-tests", "CarArtwork", "CoverTests", "30", [car_artwork()]),
+        _ => fail wrong(TESTS_USAGE),
+    }
+    let out = "$root/output/$folder"
+    let project = write_project(root, out, name, bundles, false)?
+    let result = if name == "NativeTabs" { "" } else { "$out/$name-${drawn(16)?}.xcresult" }
+    in_simulator(if args.len() == 2 { args[1].clone() } else { "" }, label, "", root, test_command(project, name, out, seconds, result, false, set_text("IOS_SIMULATOR_SPM_CACHE")), asked)?
+}
+
+/// The same for how fast the player is. What Xcode measured is left in `out` for `tools performance compare`.
+pub fn ios_performance(args: Vec<str>, root: str, runs: str, asked: std.sys.SignalWatcher) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Signals, std.sys.Stdio } fails { Wrong } {
+    if args.len() > 1 { fail wrong("Usage: tools performance ios [BOOTED-SIMULATOR]") }
+    let out = "$runs/ios"
+    let project = write_project(root, out, "Performance", [playing("PerformanceTests", ["PerformanceTests.swift"])], true)?
+    let result = "$out/run-${drawn(4)?}.xcresult"
+    in_simulator(if args.len() == 1 { args[0].clone() } else { "" }, "Performance", set_text("PERF_IOS_DEVICE_TYPE"), root, test_command(project, "Performance", out, "120", result, true, set_text("IOS_SIMULATOR_SPM_CACHE")), asked)?
+    for kind in ["summary", "metrics"] { write_text("$out/$kind.json", run_text("xcrun", ["xcresulttool", "get", "test-results", kind.clone(), "--path", result.clone()])?)? }
+    say("Native results: $result")
+}
+
+/// The part that fetches books in the background. It is given all it needs, so it runs as a program on the Mac.
+priv fn download_tests(root: str, asked: std.sys.SignalWatcher) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Random, std.sys.Signals, std.sys.Stdio } fails { Wrong } {
+    let (out, ios, env) = (new_folder("operalibre-downloads")?, "$root/apps/web/ios", std.sys.inherited_env())
+    defer { let _ = try std.sys.Fs.remove_tree(out) }
+    let c: Vec<str> = ["swiftc", "-parse-as-library", "-module-cache-path", "$out/cache"]
+    for f in ["BackgroundDownloadPolicy.swift", "StoredRecords.swift", "BackgroundDownloads.swift"] { c.push("$ios/App/App/$f") }
+    for w in ["$ios/Tests/BackgroundDownloadManagerTests.swift", "-o", "$out/tests"] { c.push(w.clone()) }
+    run_heard(c, root, env, asked)?
+    run_heard(["$out/tests"], root, env, asked)?
+}

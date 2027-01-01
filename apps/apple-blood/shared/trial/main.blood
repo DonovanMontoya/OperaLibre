@@ -1,0 +1,55 @@
+/// The archives as a program for this computer: the second half of the Android app's trial, for its own `verify_boxes.py`.
+namespace boxtrial
+
+fn say(s: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$s\n") }
+pub fn main() -> u8 needs { std.sys.Host } { let a = std.os.args(); if a.len() < 1 { return 2 }; provide { links.Calls } { boxes_session(a[0]) } }
+
+/// `ROOM_FILE` again, for archives.
+priv layer boxes.Room.Test(file: str): boxes.Room needs { std.sys.Fs } {
+    fn free() -> Option<u64> {
+        let text: Option<str> = if file.len() == 0 { .None } else { try std.sys.Fs.read_text(file) }
+        if text is .Some(t) { let n: Option<u64> = try std.num.parse_u64(t.trim()); return n }
+        .None
+    }
+}
+
+@derive(std.Json)
+struct Ask { @std.Json(default: true) op: str, @std.Json(default: true) owner: u64, @std.Json(default: true) id: str, @std.Json(default: true) create: bool, @std.Json(default: true) most: u64, @std.Json(default: true) lease: str, @std.Json(default: true) offset: u64, @std.Json(default: true) data: str, @std.Json(default: true) sha: str, @std.Json(default: true) before: Option<str>, @std.Json(default: true) path: str, @std.Json(default: true) assets: Vec<Piece> }
+@derive(std.Json)
+struct Piece { name: str, size: u64, sha: str }
+
+/// Carries out one question per line, so that leases live from one to the next as they do in the app.
+fn boxes_session(root: str) -> u8 needs { std.sys.Host, links.Calls } {
+    let all: Vec<boxes.Lease> = []
+    let input = std.bytes.Bytes.new()
+    let from: u64 = 0
+    while true {
+        let end = std.bytes.find_byte(input.view_of(), from, input.len(), 10)
+        if end == input.len() { let n: Option<u64> = try std.sys.Stdio.read_in(mut input); if (n ?? 0) == 0 { return 0 }; continue }
+        let line = std.text.from_utf8_lossy(input.view_of()[from..end])
+        from = end + 1
+        let q = try { std.json.decode<Ask>(line)? } catch { _ => { say("bad question"); continue } }
+        let r = provide { boxes.Links.Live, boxes.Room.Test(std.sys.Env.var("ROOM_FILE") ?? "") } { try one_box(root, q, mut all) }
+        say(match r { .Ok(s) => s, .Err(e) => "refused: ${e.why}" })
+    }
+    0
+}
+
+fn one_box(root: str, q: Ask, mut all: Vec<boxes.Lease>) -> str needs { std.sys.Fs, std.sys.Random, boxes.Links, boxes.Room } fails { boxes.Bad } {
+    match q.op {
+        "acquire" => { let g = boxes.acquire(mut all, root, q.owner, q.id, q.create, q.most)?; "${g.lease} ${g.offset} ${g.sha256}" }
+        "append" => "${boxes.append(mut all, root, q.owner, q.id, q.lease, q.offset, q.data)?}",
+        "verify" => { boxes.verify(mut all, root, q.owner, q.id, q.lease, q.offset, q.sha)?; "ok" }
+        "release" => { boxes.release(mut all, root, q.owner, q.id, q.lease)?; "ok" }
+        "gone" => { boxes.release_owner(mut all, q.owner); "ok" }
+        "quiet" => { let l = boxes.quiet(all, root, q.id)?; std.sys.close_quiet(move l); "ok" }
+        "forget" => { boxes.forget(root, q.id)?; "ok" }
+        "load" => boxes.load_state(root, q.id)? ?? "none",
+        "swap" => if boxes.swap_state(root, q.id, q.before, q.data)? { "true" } else { "false" },
+        "unpack" => boxes.unpack_gift(q.path, root, q.id, [boxes.Asset { name: x.name.clone(), size: x.size, sha256: x.sha.clone() } for x in q.assets], q.lease)?,
+        "about" => { let x = q.assets[0].clone(); boxes.description(q.path, boxes.Asset { name: x.name, size: x.size, sha256: x.sha })? }
+        "sync" => { boxes.sync_folder(q.path)?; "ok" }
+        "book" => std.text.join([t.name.clone() for t in boxes.unpack_book(q.path, q.most)?], "|"),
+        _ => "unknown",
+    }
+}

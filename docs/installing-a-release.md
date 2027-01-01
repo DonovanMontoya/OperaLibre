@@ -264,3 +264,11 @@ Custom source deployments and system services still show the available version a
 7. Keep the old folder until you know the update works.
 
 Do not extract an update directly over a running installation. Keeping the old folder makes it easy to go back.
+
+### Try the Blood server and go back
+
+OperaLibre also has a server written anew in the Blood language, which does the same as the standard one. No release includes it yet. Once one does for the server computer's platform, the owner finds **Blood server** under **Administration → Experiments**. Turning it on downloads and verifies its package, restarts with that server, and reconnects the page. Turning it off brings the standard server back the same way. Ordinary updates stay with the server that is running.
+
+Both servers work on the same data. What anyone listens to, changes or uploads while the Blood server runs is still there after going back; no older copy of the data is restored. If the other server does not start, the one that ran before comes back by itself, on the data as it is then. To be able to undo what the other server did to the data as well, stop OperaLibre before a first try and copy the whole `data` folder. A backup exported in Administration holds less than that folder; [Backups](deployment.md#backups) lists what it leaves out.
+
+If Administration cannot be reached, put the standard server back by hand, which keeps the data: on macOS or Linux run the [one-line installer](#one-line-install-on-macos-and-linux) again, on Windows or for a nightly follow the manual steps above with the combined package.

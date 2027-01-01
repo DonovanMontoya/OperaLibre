@@ -1,0 +1,145 @@
+/// Places in a book as EPUB writes them: "epubcfi(/6/4[ch1]!/4/2/1:15)". The reader kept them in this form before, so they
+/// must come out letter for letter.
+namespace epub
+
+pub struct Step { pub index: u64, pub id: str = "" }
+struct Way { steps: Vec<Step> = [], offset: Option<u64> = .None }
+pub struct Cfi { pub base: Vec<Step>, path: Way, start: Option<Way>, end: Option<Way> }
+
+priv fn read_way(s: str) -> Way {
+    let (w, end) = (Way {}, s.len())
+    let colon = s.len()
+    while colon > 0 && s.byte(colon - 1) != ':' { colon -= 1 }
+    if colon > 0 {
+        let n = rules.to_number(s[colon..s.len()].clone())
+        if n >= 0.0 && n < 9007199254740992.0 && n == std.f64.floor(n) { w.offset = .Some(n.to_u64()); end = colon - 1 }
+    }
+    let i: u64 = 0
+    while i < end {
+        if s.byte(i) != '/' { i += 1; continue }
+        i += 1
+        let (from, n) = (i, 0u64)
+        while i < end && s.byte(i) >= '0' && s.byte(i) <= '9' { if n < 1000000000000 { n = n * 10 + (s.byte(i) - '0').to_u64() }; i += 1 }
+        if i == from { continue }
+        let step = Step { index: n }
+        if i < end && s.byte(i) == '[' {
+            let (id, k) = (std.bytes.Bytes.new(), i + 1)
+            while k < end && s.byte(k) != ']' { if s.byte(k) == '^' && k + 1 < end { k += 1 }; id.push_byte(s.byte(k)); k += 1 }
+            if k < end { step.id = id.to_str() ?? ""; i = k + 1 }
+        }
+        w.steps.push(step)
+    }
+    w
+}
+
+pub fn is_cfi(s: str) -> bool { s.starts_with("epubcfi(") && s.ends_with(")") }
+
+pub fn read_cfi(s: str) -> Option<Cfi> {
+    if !is_cfi(s) { return .None }
+    let inner = s[8u64..s.len() - 1].clone()
+    let bang = rules.find_text(inner, "!", 0) ?? inner.len()
+    let base = read_way(inner[0u64..bang].clone())
+    if bang == inner.len() { return .Some(Cfi { base: base.steps.clone(), path: Way {}, start: .None, end: .None }) }
+    let rest = inner[bang + 1..inner.len()].clone()
+    let (cuts, i, within) = (Vec.new<u64>(), 0u64, false)
+    while i < rest.len() {
+        let b = rest.byte(i)
+        if b == '^' { i += 2; continue }
+        if b == '[' { within = true } else if b == ']' { within = false } else if b == ',' && !within && cuts.len() < 2 { cuts.push(i) }
+        i += 1
+    }
+    if cuts.len() < 2 { return .Some(Cfi { base: base.steps.clone(), path: read_way(rest), start: .None, end: .None }) }
+    .Some(Cfi { base: base.steps.clone(), path: read_way(rest[0u64..cuts[0]].clone()), start: .Some(read_way(rest[cuts[0] + 1..cuts[1]].clone())), end: .Some(read_way(rest[cuts[1] + 1..rest.len()].clone())) })
+}
+
+/// Which file of the book's order it is in.
+pub fn Cfi.section(c: Cfi) -> Option<u64> { if c.base.len() < 2 { return .None }; let n = c.base[1].index; if n >= 2 && n % 2 == 0 { .Some(n / 2 - 1) } else { .None } }
+
+/// The steps to where it begins, and the letter there.
+fn Cfi.begins(c: Cfi) -> (Vec<Step>, Option<u64>) {
+    let l = c.path.steps.clone()
+    if c.start is .Some(w) { for s in w.steps { l.push(s.clone()) }; return (l, w.offset) }
+    (l, c.path.offset)
+}
+
+priv fn compare_steps(a: [Step], b: [Step]) -> i64 {
+    for i in 0..std.num.min(a.len(), b.len()) { if a[i].index != b[i].index { return if a[i].index < b[i].index { -1 } else { 1 } } }
+    if a.len() == b.len() { 0 } else if a.len() < b.len() { -1 } else { 1 }
+}
+/// Below, at or beyond: -1, 0 or 1. None when one of them is no place.
+pub fn compare_cfi(a: str, b: str) -> Option<i64> {
+    let .Some(x) = read_cfi(a) else { return .None }
+    let .Some(y) = read_cfi(b) else { return .None }
+    let c = compare_steps(x.base, y.base)
+    if c != 0 { return .Some(c) }
+    let (p, q) = (x.begins(), y.begins())
+    c = compare_steps(p.0, q.0)
+    if c != 0 { return .Some(c) }
+    let (m, n) = (p.1 ?? 0, q.1 ?? 0)
+    .Some(if m == n { 0 } else if m < n { -1 } else { 1 })
+}
+
+pub fn escape_id(id: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..id.len() { let b = id.byte(i); if b == '[' || b == ']' || b == ',' || b == '^' || b == '(' || b == ')' || b == ';' || b == '~' || b == '@' { out.push_byte('^') }; out.push_byte(b) }
+    out.to_str() ?? ""
+}
+
+/// The nodes from below the page's root down to `i`.
+priv fn Tree.way_to(t: Tree, i: u64) -> Vec<u64> {
+    let up: Vec<u64> = []
+    let k = i
+    // The document is 0 and its root 1.
+    while k > 1 { up.push(k); k = t.nodes[k].parent.to_u64() }
+    [up[up.len() - 1 - j] for j in 0..up.len()]
+}
+priv fn Tree.write_steps(t: Tree, mut out: str, way: [u64]) {
+    for i in way {
+        out.push("/${t.nodes[i].step}")
+        if t.nodes[i].name.len() > 0 { let id = t.fact(i, "id") ?? ""; if id.len() > 0 { out.push("[${escape_id(id)}]") } }
+    }
+}
+
+/// The place of a letter of a text, or with none of an element.
+pub fn Tree.cfi(t: Tree, base: str, i: u64, letter: Option<u64>) -> str {
+    let out = "epubcfi($base!"
+    t.write_steps(mut out, t.way_to(i))
+    if letter is .Some(n) { out.push(":$n") }
+    out.push(")")
+    out
+}
+
+/// A stretch from one letter to another.
+pub fn Tree.cfi_range(t: Tree, base: str, a: u64, from: u64, b: u64, to: u64) -> str {
+    let (x, y) = (t.way_to(a), t.way_to(b))
+    let n: u64 = 0
+    while n < x.len() && n < y.len() && x[n] == y[n] { n += 1 }
+    // Within one text the part they share ends above it.
+    if n > 0 && a == b { n -= 1 }
+    let out = "epubcfi($base!"
+    t.write_steps(mut out, x[0u64..n])
+    out.push(",")
+    t.write_steps(mut out, x[n..x.len()])
+    out.push(":$from,")
+    t.write_steps(mut out, y[n..y.len()])
+    out.push(":$to)")
+    out
+}
+
+/// Where a place is on a page: the node, and for a text the letter. None when the page has no such place.
+pub fn Tree.find_cfi(t: Tree, s: str) -> Option<(u64, u64)> {
+    let .Some(c) = read_cfi(s) else { return .None }
+    let (steps, offset) = c.begins()
+    let at: u64 = 1
+    if t.nodes.len() < 2 { return .None }
+    for s in steps {
+        let (k, found) = (at + 1, 0u64)
+        while k < t.nodes[at].end.to_u64() { if t.nodes[k].step.to_u64() == s.index { found = k; break }; k = t.nodes[k].end.to_u64() }
+        if s.index % 2 == 1 { return if found == 0 { .None } else { .Some((found, std.num.min(offset ?? 0, rules.units(t.nodes[found].text)))) } }
+        // The name of an element is surer than its number, where an edition has changed a little.
+        if s.id.len() > 0 { if found == 0 || (t.fact(found, "id") ?? "") != s.id { let named = t.with_id(s.id); if named > 0 { found = named } } }
+        if found == 0 { return .None }
+        at = found
+    }
+    .Some((at, 0))
+}

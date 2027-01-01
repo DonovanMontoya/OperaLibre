@@ -1,0 +1,88 @@
+/// Reads the LLVM text that Blood hands to its C compiler, a line at a time. Nothing here understands the language: lines are
+/// held against forms, and what does not fit a form to the letter is left as it is.
+namespace slim
+
+/// How a text lies in memory: where it is, half of a word unused, its length, and its room, which is 0 for a fixed one.
+const WORD: str = "{ ptr, i32, i64, i64 }"
+
+/// What the holes of a form held, by their letters.
+struct Found { all: Vec<str> }
+fn Found.new() -> Found { Found { all: ["" for _ in 0u64..26] } }
+fn Found.of(f: Found, letter: u8) -> str { f.all[(letter - 'a').to_u64()].clone() }
+
+/// Whether a line has this form, in which `~a` to `~z` stand for anything up to the next character of the form, and for the
+/// same thing wherever the letter comes again.
+fn fits(line: str, form: str, mut f: Found) -> bool {
+    let (i, k) = (0u64, 0u64)
+    while k < form.len() {
+        if form.byte(k) != '~' {
+            if i >= line.len() || line.byte(i) != form.byte(k) { return false }
+            i += 1; k += 1
+            continue
+        }
+        let hole = (form.byte(k + 1) - 'a').to_u64()
+        k += 2
+        let known = f.all[hole].clone()
+        if known.len() > 0 {
+            if !line.matches_at(i, known) { return false }
+            i += known.len()
+            continue
+        }
+        let from = i
+        if k < form.len() { while i < line.len() && line.byte(i) != form.byte(k) { i += 1 } } else { i = line.len() }
+        if i == from { return false }
+        f.all[hole] = line[from..i].clone()
+    }
+    i == line.len()
+}
+
+fn is_number(s: str) -> bool {
+    let from = if s.starts_with("-") { 1u64 } else { 0 }
+    s.len() > from && (for i in from..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { break false } } else { true })
+}
+
+priv fn in_name(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.' }
+
+/// The local names in a line, each as often as it is there.
+fn names_in(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < line.len() {
+        if line.byte(i) != '%' { i += 1; continue }
+        let from = i
+        i += 1
+        while i < line.len() && in_name(line.byte(i)) { i += 1 }
+        if i > from + 1 { out.push(line[from..i].clone()) }
+    }
+    out
+}
+
+/// What stands between the brackets that open just before `from`, divided at its own commas. None when they do not close.
+fn arguments(line: str, from: u64) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    let (deep, quoted, start) = (0u64, false, from)
+    for i in from..line.len() {
+        let b = line.byte(i)
+        if b == '"' { quoted = !quoted }
+        if quoted { continue }
+        if b == '(' || b == '[' || b == '{' || b == '<' { deep += 1 }
+        if b == ')' && deep == 0 {
+            if i > start { out.push(line[start..i].trim()) }
+            return .Some(out)
+        }
+        if (b == ')' || b == ']' || b == '}' || b == '>') && deep > 0 { deep -= 1 }
+        if b == ',' && deep == 0 { out.push(line[start..i].trim()); start = i + 1 }
+    }
+    .None
+}
+
+/// The first global name in a line that has brackets right after it, and where what is in them starts.
+fn called(line: str) -> Option<(str, u64)> {
+    let from = for i in 0..line.len() { if line.byte(i) == '@' { break i } } else { return .None }
+    let i = from + 1
+    if i < line.len() && line.byte(i) == '"' { i += 1; while i < line.len() && line.byte(i) != '"' { i += 1 }; i += 1 } else { while i < line.len() && (in_name(line.byte(i)) || line.byte(i) == '$') { i += 1 } }
+    if i < line.len() && line.byte(i) == '(' { .Some((line[from..i].clone(), i + 1)) } else { .None }
+}
+
+/// Without remarks for the optimizer at its end, which say nothing about what a line does.
+fn bare(line: str) -> str { let at = try { line.find(", !")? } catch { std.NotFound => line.len() }; line[..at].clone() }

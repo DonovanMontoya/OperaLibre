@@ -1,0 +1,112 @@
+/// Where Android comes in.
+namespace app
+
+/// Looks names up with Android's C library. Blood's own lookup expects the answer in Linux's order, where Android has
+/// two fields the other way round, and would take a name for an address.
+@repr(C)
+priv struct Hints { flags: i32, family: i32, kind: i32, protocol: i32, length: u64, name: u64, address: u64, next: u64 }
+priv shareable extern service Names {
+    fn getaddrinfo(host: std.ffi.CStr, port: u64, hints: Hints, mut out: u64) -> i32 = "getaddrinfo";
+    fn freeaddrinfo(list: u64) = "freeaddrinfo";
+    /// Copies what the library answered into memory of our own.
+    fn memcpy(@ptr mut out: [u8], from: u64, len: u64) -> u64 = "memcpy";
+}
+
+priv fn word(b: [u8], at: u64) -> u64 { let n: u64 = 0; for i in 0..8u64 { n = n | (b[at + i].to_u64() << (i * 8)) }; n }
+
+pub layer std.sys.Dns.Android: std.sys.Dns needs { Names } {
+    fn resolve(host: str) -> Vec<str> fails { std.sys.DnsError } {
+        std.sys.dns_validate_host(host)?
+        let head: u64 = 0
+        let code = try { provide { std.mem.Arena } { Names.getaddrinfo(std.ffi.CStr.from_str(host)?, 0, Hints { flags: 0, family: 0, kind: 1, protocol: 0, length: 0, name: 0, address: 0, next: 0 }, mut head) } } catch { _ => -1 }
+        let out: Vec<str> = []
+        let at = if code == 0 { head } else { 0u64 }
+        while at != 0 {
+            let info: Vec<u8> = Vec.filled(48, 0u8)
+            let _ = Names.memcpy(mut info, at, 48)
+            let family = info[4]
+            let from = word(info, 32)
+            if from != 0 && (family == 2 || family == 10) {
+                let a: Vec<u8> = Vec.filled(28, 0u8)
+                let _ = Names.memcpy(mut a, from, if family == 2 { 16 } else { 28 })
+                let text = if family == 2 { std.sys.format_ipv4([a[4], a[5], a[6], a[7]]) } else { let six: [u8; 16] = [0u8; 16]; for i in 0..16u64 { six[i] = a[8 + i] }; std.sys.format_ipv6(six) }
+                if !out.contains(text) { out.push(text) }
+            }
+            at = word(info, 40)
+        }
+        if code == 0 && head != 0 { Names.freeaddrinfo(head) }
+        if out.len() == 0 { fail std.sys.DnsError.NotFound { host: host.clone() } }
+        out
+    }
+}
+
+/// The authorities Android trusts, and in a test build one more.
+pub layer std.sys.TlsRoots.More(more: str): std.sys.TlsRoots needs { std.sys.TlsRoots, std.sys.Fs } {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        let all = std.sys.TlsRoots.system_roots()?
+        if more.len() == 0 { return all }
+        let .Pem { bytes } = move all else { fail std.sys.io(.Invalid, more) }
+        bytes.push_str("\n")
+        bytes.push_bytes(std.sys.Fs.read(more)?)
+        std.sys.RootSource.Pem { bytes }
+    }
+}
+
+/// Free bytes where a path is.
+pub shareable service Volume { fn room(path: str) -> Option<u64>; }
+pub layer Volume.Live: Volume needs { links.Calls } { fn room(path: str) -> Option<u64> { links.room(path) } }
+
+pub bundle Inside = { Java, Mem, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns, Volume, links.Calls }
+
+// Java gets to these two through the guard in toolchain/support.c.
+@export("opera_start")
+pub fn start(env: u64, cls: u64) -> u64 { std.hot.box_new_shared<Memory>(Memory.new()) }
+
+@export("opera_on")
+pub fn on(env: u64, cls: u64, state: u64, what: i32, host: u64, a: u64, b: u64, c: u64, n: i64) -> u64 {
+    provide { std.Unsafe } { provide { jni.JniCall, links.Calls, Names } {
+        provide { Java.Live(jni.JniEnv.from_raw(env)), Mem.At(state), std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live, std.sys.Dns.Android, Volume.Live } {
+            provide { std.sys.TlsRoots.More(if TEST_ROOT.len() > 0 { "/data/user/0/com.operalibre.mobile/files/$TEST_ROOT" } else { "" }) } { try { come_in(what, Obj { raw: host }, Obj { raw: a }, Obj { raw: b }, Obj { raw: c }, n)?.raw } catch { JavaError { .. } => 0u64 } }
+        }
+    } }
+}
+
+fn come_in(what: i32, host: Obj, a: Obj, b: Obj, c: Obj, n: i64) -> Obj needs { Inside } fails { JavaError } {
+    match what {
+        1 => { open_window(host, a)?; Obj.none() }
+        2 => { arrived(a); Obj.none() }
+        3 => { stage(host, n); Obj.none() }
+        4 => { turned(n); Obj.none() }
+        5 => { came_back(n >> 32, n & 4294967295, a); Obj.none() }
+        6 => { permitted(n); Obj.none() }
+        10 => requested(a)?,
+        11 => if elsewhere(b)? { host } else { Obj.none() },
+        12 => { new_page(); Obj.none() }
+        13 => { on_main(17, Obj.none()); Obj.none() }
+        14 => { posted(Java.text(a), b); Obj.none() }
+        15 => { asked(Java.text(a)); Obj.none() }
+        16 => { let _ = Java.call(mem { mut m => m.web }, "evaluateJavascript", "(Ljava/lang/String;Landroid/webkit/ValueCallback;)V", [o(a), o(Obj.none())])?; Obj.none() }
+        17 => { if TRIPS { let nothing: Vec<u8> = []; let _ = nothing[n.to_u64()] }; page_shown()?; Obj.none() }
+        18 => insets(a, b)?,
+        19 => { bars(Java.text(a))?; Obj.none() }
+        20 => { page_permission(a)?; Obj.none() }
+        21 => { ask_person(Java.text(a), b, n)?; Obj.none() }
+        22 => { choose_files(a, b)?; Obj.none() }
+        23 => { person_said(a, b, n)?; Obj.none() }
+        30 => if start_job(host, a, n) { host } else { Obj.none() },
+        31 => { end_job(host, a, n, .None)?; Obj.none() }
+        32 => { in_front(host, n, Java.int(a, "intValue", "()I", [])?); Obj.none() }
+        33 => { timed_out(host, n, Java.int(a, "intValue", "()I", [])?); Obj.none() }
+        34 => if work(host, n) is .Again { host } else { Obj.none() },
+        35 => { let _ = try schedule(false); Obj.none() }
+        36 => { gift_page_gone(); Obj.none() }
+        37 => { end_job(host, a, n, .Some(!b.is_none()))?; Obj.none() }
+        38 => { progress(n, a)?; Obj.none() }
+        40 => { news(a, b); Obj.none() }
+        // The app that a file is shared with may ask long after this one was closed.
+        50 => { wake(c)?; file_row(a, b)? }
+        51 => Java.string(file_type(told(a, "getLastPathSegment"))),
+        52 => { wake(c)?; open_shared(a)? }
+        _ => Obj.none(),
+    }
+}

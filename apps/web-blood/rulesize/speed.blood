@@ -1,0 +1,27 @@
+/// The same work as the TypeScript's, to time both in one engine. See verify/speed.mjs.
+namespace rulesize.speed
+
+struct Held { books: Vec<rules.Book>, texts: Vec<str> }
+
+@export("use_open")
+pub fn use_open(text: [u8]) -> u64 { let books = rules.read_library(text) ?? []; let texts: Vec<str> = if text.len() > 0 && text[0] == ' ' { [b.search_text() for b in books] } else { [] }; std.hot.box_new<Held>(Held { books, texts }) }
+
+@export("use_job")
+pub fn use_job(held: u64, what: u32, text: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<Held>(held) else { return 0 }
+    defer { std.hot.box_put<Held>(held, move h) }
+    let t = std.text.from_utf8_lossy(text)
+    match what {
+        0 => { let (n, words) = (0u32, rules.search_words(t)); for x in h.texts { if rules.matches_search(x, words) { n += 1 } }; n },
+        1 => rules.count_facets(h.books, .Tags).len().to_u32() + rules.count_facets(h.books, .Genres).len().to_u32(),
+        2 => rules.order_of(h.books.len(), { a, b => rules.compare_labels(h.books[a].title, h.books[b].title) })[0].to_u32(),
+        3 => { let r = rules.Reader.new(text); let m = if rules.read_progress(mut r) is .Some(p) { p.updated_at.len() } else { 0 }; m.to_u32() },
+        4 => { let c = rules.Chance { seed: 7 }; let n: u64 = 0; for _ in 0..20u64 { n += rules.deal_stacks(7, mut c).count }; n.to_u32() },
+        5 => { let c = rules.Chance { seed: 7 }; let o = rules.Orrery.new(0.0, 0.0, mut c); for i in 0..60u64 { let _ = o.drop((i * 61 % 360).to_f64() + 20.0, mut c); for _ in 0..30u64 { let _ = o.step(0.016666666666666666) } }; o.score.to_u32() },
+        6 => { let n: u64 = 0; for b in h.books { if b.shown_description() is .Some(s) { n += s.len() } }; n.to_u32() },
+        _ => rules.merge_library(h.books.clone(), h.books).len().to_u32(),
+    }
+}
+
+@export("use_close")
+pub fn use_close(held: u64) { let _ = std.hot.try_box_take<Held>(held) }

@@ -1,0 +1,13 @@
+/// The door to Apple's frameworks: objects, texts, data, classes and blocks made at run time, the main queue, threads.
+/// Everything goes through typed messages and C functions; there is no Objective-C or Swift here.
+///
+/// `names.py` reads what is asked of Apple from the declarations and writes `names.txt`; `roll.blood` checks the same
+/// list on a real Mac or phone.
+Package {
+    name: "kit"
+    caps: []
+    ffi: Ffi {
+        symbols: ["*", "@indirect"]
+        macos: Link { frameworks: ["Foundation", "CoreFoundation"] }
+    }
+}

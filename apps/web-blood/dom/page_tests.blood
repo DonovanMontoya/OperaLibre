@@ -1,0 +1,163 @@
+namespace dom
+
+/// A browser's page, as far as these tests need one.
+priv struct Fake { name: Vec<str>, text: Vec<bool>, attrs: Vec<Map<str, str>>, kids: Vec<Vec<u32>>, parent: Vec<u32>, live: Vec<bool>, moves: u64 = 0 }
+
+priv fn Fake.room(mut f: Fake, id: u32) {
+    while f.name.len() <= id.to_u64() { f.name.push(""); f.text.push(false); f.attrs.push(Map.new<str, str>()); f.kids.push([]); f.parent.push(NEW); f.live.push(false) }
+}
+priv fn Fake.leave(mut f: Fake, id: u32) {
+    let p = f.parent[id.to_u64()]
+    if p != NEW { f.kids[p.to_u64()] = [k for k in f.kids[p.to_u64()] if k != id] }
+}
+
+priv struct Said { b: std.bytes.Bytes, at: u64 = 0 }
+priv fn Said.num(mut s: Said) -> u32 {
+    let (x, up) = (0u32, 0u32)
+    loop { let c = s.b.view_of()[s.at]; s.at += 1; x = x | ((c.to_u32() & 127) << up); up += 7; if c < 128 { return x } }
+}
+priv fn Said.text(mut s: Said) -> str { let n = s.num().to_u64(); s.at += n; std.text.from_utf8_lossy(s.b.view_of()[s.at - n..s.at]) }
+
+priv fn Fake.apply(mut f: Fake, move b: std.bytes.Bytes) {
+    let s = Said { b: move b }
+    while s.at < s.b.len() {
+        let what = s.b.view_of()[s.at]
+        s.at += 1
+        if what == DO_CREATE || what == DO_TEXT {
+            let id = s.num()
+            f.room(id)
+            let i = id.to_u64()
+            assert !f.live[i]
+            f.name[i] = s.text(); f.text[i] = what == DO_TEXT; f.attrs[i] = Map.new<str, str>(); f.kids[i] = []; f.parent[i] = NEW; f.live[i] = true
+        } else if what == DO_SAY { let i = s.num().to_u64(); assert f.live[i] && f.text[i]; f.name[i] = s.text() } else if what == DO_ATTR || what == DO_PROP {
+            let i = s.num().to_u64()
+            assert f.live[i]
+            let n = s.text()
+            let v = s.text()
+            f.attrs[i].insert(n, v)
+        } else if what == DO_DROP_ATTR { let i = s.num().to_u64(); let n = s.text(); let _ = f.attrs[i].remove(n) } else if what == DO_LISTEN { let _ = s.num(); let _ = s.text() } else if what == DO_PUT {
+            let (p, id, next) = (s.num(), s.num(), s.num())
+            assert id != next
+            f.leave(id)
+            f.moves += 1
+            let out: Vec<u32> = []
+            for k in f.kids[p.to_u64()] { if k == next && next != 0 { out.push(id) }; out.push(k) }
+            if next == 0 { out.push(id) }
+            assert out.len() == f.kids[p.to_u64()].len() + 1
+            f.kids[p.to_u64()] = out
+            f.parent[id.to_u64()] = p
+        } else if what == DO_REMOVE {
+            let (id, n) = (s.num(), s.num())
+            f.leave(id)
+            f.live[id.to_u64()] = false
+            for _ in 1..n { let k = s.num().to_u64(); assert f.live[k]; f.live[k] = false }
+        } else { assert false }
+    }
+}
+
+priv fn Fake.write(f: Fake, id: u32, mut out: str) {
+    for k in f.kids[id.to_u64()] {
+        let i = k.to_u64()
+        assert f.live[i]
+        if f.text[i] { out.push(f.name[i]); continue }
+        out.push("<${f.name[i]}")
+        for n in ["class", "a", "b", "value"] { if f.attrs[i].get_cloned(n) is .Some(v) { if n != "value" || v.len() > 0 { out.push(" $n=\"$v\"") } } }
+        out.push(">")
+        f.write(k, mut out)
+        out.push("</${f.name[i]}>")
+    }
+}
+
+priv struct Dice { s: u64 }
+priv fn Dice.roll(mut d: Dice, n: u64) -> u64 { d.s = d.s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (d.s >> 33) % n }
+
+priv fn some_node(mut v: View<u32>, mut d: Dice, deep: u64) {
+    if d.roll(3) == 0 { v.attr("a", "${d.roll(3)}") }
+    if d.roll(3) == 0 { v.attr("b", "x") }
+    if d.roll(6) == 0 { v.value("${d.roll(3)}") }
+    if d.roll(3) == 0 { v.on("click", d.roll(100).to_u32()) }
+    if deep > 0 { some_tree(mut v, mut d, deep - 1) }
+}
+
+/// The same tree for the same number.
+priv fn some_tree(mut v: View<u32>, mut d: Dice, deep: u64) {
+    let path = v.tree.nodes.len()
+    let keyed = d.roll(2) == 0
+    let names: Vec<u64> = [i for i in 0..d.roll(9)]
+    if keyed { for i in 0..names.len() { let j = d.roll(names.len()); let x = names[i]; names[i] = names[j]; names[j] = x } }
+    for n in names {
+        if d.roll(5) == 0 { continue }
+        if !keyed && d.roll(3) == 0 { v.text("t${d.roll(4)}"); continue }
+        let tag = if d.roll(4) == 0 { "p" } else { "div" }
+        let class = if d.roll(2) == 0 { "" } else { "c${d.roll(3)}" }
+        // A part's inside depends on nothing but its stamp.
+        if keyed && deep == 2 && n % 2 == 0 { let x = d.roll(4); v.part("p$path/$n", x) { mut v => v.el("div", "part") { mut v => v.attr("a", "$x"); v.on("click", x.to_u32()); if x > 0 { v.words("p", "", "t$x") }; if x > 2 { v.text("more") } } }; continue }
+        if keyed { v.one_of(tag, class, "k$n") { mut v => some_node(mut v, mut d, deep) } } else { v.el(tag, class) { mut v => some_node(mut v, mut d, deep) } }
+    }
+}
+
+test "after any change the page is what was drawn" {
+    for seed in 0..400u64 {
+        let p = Page.new<u32>()
+        let f = Fake { name: [], text: [], attrs: [], kids: [], parent: [], live: [] }
+        f.room(0)
+        for turn in 0..6u64 {
+            let d = Dice { s: seed * 1000 + turn / 2 }
+            p.draw { mut v => some_tree(mut v, mut d, 3) }
+            let b = std.bytes.Bytes.new()
+            b.push_bytes(p.asks.out.view_of())
+            p.asks.out.clear()
+            let same = turn % 2 == 1
+            let before = f.moves
+            f.apply(move b)
+            if same { assert f.moves == before }
+            let again = blank<u32>()
+            let d2 = Dice { s: seed * 1000 + turn / 2 }
+            some_tree(mut again, mut d2, 3)
+            let shown: str = ""
+            f.write(0, mut shown)
+            assert shown == html(move again)
+        }
+    }
+}
+
+priv fn draw_all(mut v: View<u32>, order: Vec<u64>) { for n in order { v.one_of("li", "", "$n") { mut v => v.text("$n") } } }
+
+test "moving one of many moves only that one" {
+    let p = Page.new<u32>()
+    let order: Vec<u64> = [i for i in 0..100u64]
+    p.draw { mut v => draw_all(mut v, order) }
+    p.asks.out.clear()
+    let moved: Vec<u64> = [99]
+    for i in 0..99u64 { moved.push(i) }
+    p.draw { mut v => draw_all(mut v, moved) }
+    // One change: what to do, where, what and in front of what, whose number takes two bytes.
+    assert p.asks.out.len() == 5
+}
+
+test "text is made safe" {
+    let v = blank<u32>()
+    v.el("a", "x\"y") { mut v => v.attr("href", "?a&b"); v.text("1 < 2 & \"3\"") }
+    v.bare("br", "")
+    assert html(move v) == "<a class=\"x&quot;y\" href=\"?a&amp;b\">1 &lt; 2 &amp; \"3\"</a><br>"
+}
+
+priv fn draw_twins(mut v: View<u32>, names: Vec<str>) { for n in names { v.part(n, 1) { mut v => v.words("p", "", n) } } }
+
+test "two parts of one name are both there, and one can go" {
+    let p = Page.new<u32>()
+    let f = Fake { name: [], text: [], attrs: [], kids: [], parent: [], live: [] }
+    f.room(0)
+    for names in ["aba", "ab", "baaa", "a"] {
+        let l: Vec<str> = [names[i..i + 1].clone() for i in 0..names.len()]
+        p.draw { mut v => draw_twins(mut v, l) }
+        let b = std.bytes.Bytes.new()
+        b.push_bytes(p.asks.out.view_of())
+        p.asks.out.clear()
+        f.apply(move b)
+        let (shown, wanted) = ("", "")
+        f.write(0, mut shown)
+        for n in l { wanted.push("<p>$n</p>") }
+        assert shown == wanted
+    }
+}

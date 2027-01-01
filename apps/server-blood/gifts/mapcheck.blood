@@ -1,0 +1,136 @@
+/// Whether a read-along map fits the book it is sent with. A map is a file anyone could have put beside a book, so it
+/// is read strictly: a field nobody knows could be a private note.
+namespace gifts
+
+priv const MOST_SENTENCES: u64 = 100000
+priv const MOST_WORDS: u64 = 1000000
+/// What rounding to milliseconds and the ends of audio files may add.
+priv const SLACK: f64 = 0.05
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct MapGap { @std.Json(rename_all: "camelCase") start_seconds: f64, end_seconds: f64 }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct MapSentence { @std.Json(rename_all: "camelCase") start_seconds: f64, end_seconds: f64, href: str, text: str, @std.Json(default: true) words: Vec<Vec<f64>> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct SentMap {
+    @std.Json(rename_all: "camelCase") version: u32
+    @std.Json(default: true) mapping_revision: u32
+    @std.Json(default: true) generator: Option<str>
+    @std.Json(default: true) generated_at: Option<str>
+    @std.Json(default: true) precision: Option<str>
+    fragments: Vec<MapSentence>
+    @std.Json(default: true) recovery_gaps: Vec<MapGap>
+}
+
+/// The blanks JavaScript's `\s` knows.
+priv fn is_blank(c: u32) -> bool { (c >= 9 && c <= 13) || c == 32 || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 || c == 0xfeff }
+
+/// Lower case, one space between words, no soft hyphens.
+priv fn plain_text(s: str) -> str {
+    let out = ""
+    let space = false
+    for c in s.chars() {
+        if c == 0xad { continue }
+        if is_blank(c) { space = out.len() > 0; continue }
+        if space { out.push(" "); space = false }
+        std.text.push_char(mut out, c)
+    }
+    std.text.lower(out)
+}
+
+priv fn is_near_href(s: str) -> bool {
+    let n: u64 = 0
+    for c in s.chars() { n += if c > 0xffff { 2u64 } else { 1 }; if c <= 32 || c == 127 || c == '\\' || c == ':' || c == '?' { return false } }
+    if s.len() == 0 || n > 2048 || s.starts_with("/") { return false }
+    let end = std.text.find_byte_in(s, 0, s.len(), '#')
+    let b = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < end {
+        if s.byte(i) != '%' { b.push_byte(s.byte(i)); i += 1; continue }
+        if i + 2 >= end + 0 && i + 3 > end { return false }
+        let (.Some(h), .Some(l)) = (std.enc.hex_nibble(s.byte(i + 1)), std.enc.hex_nibble(s.byte(i + 2))) else { return false }
+        b.push_byte(h * 16 + l)
+        i += 3
+    }
+    let whole = try { b.to_str()? } catch { _ => return false }
+    for c in whole.chars() { if c < 32 || (c >= 127 && c < 160) || c == '\\' || c == ':' { return false } }
+    for part in whole.split("/") { if part.len() == 0 || part == "." || part == ".." { return false } }
+    true
+}
+
+priv fn is_real(x: f64) -> bool { x - x == 0.0 }
+
+/// `sections` are the book's pages in reading order, each with its address and text, and `length` is all its audio.
+pub fn map_fits(json: str, sections: Vec<(str, str)>, length: f64) -> bool {
+    let m = try { std.json.decode<SentMap>(json)? } catch { std.json.Bad { .. } => return false }
+    let by_sentence = m.precision == Option<str>.Some("sentence") || (m.version == 1 && m.precision is .None)
+    if m.version == 0 || m.version > 2 || !by_sentence || m.fragments.len() == 0 || m.fragments.len() > MOST_SENTENCES || m.recovery_gaps.len() > MOST_SENTENCES { return false }
+    let pages: Map<str, u64> = Map.new()
+    let (texts, reached): (Vec<str>, Vec<u64>) = ([], [])
+    for s in sections {
+        let t = plain_text(s.1)
+        if t.len() == 0 { continue }
+        if pages.get_cloned(s.0) is .Some(i) { texts[i].push(" "); texts[i].push(t) } else { pages.insert(s.0.clone(), texts.len()); texts.push(t); reached.push(0) }
+    }
+    let (last_start, last_end, words) = (0.0f64, 0.0f64, 0u64)
+    for f in m.fragments {
+        if !is_real(f.start_seconds) || !is_real(f.end_seconds) || f.start_seconds < last_start || f.start_seconds + SLACK < last_end || f.end_seconds <= f.start_seconds || f.end_seconds > length + SLACK || !is_near_href(f.href) { return false }
+        last_start = f.start_seconds
+        if f.end_seconds > last_end { last_end = f.end_seconds }
+        let .Some(i) = pages.get_cloned(f.href) else { return false }
+        let want = plain_text(f.text)
+        if want.len() == 0 || f.text.len() > 65536 || f.text.contains("\0") { return false }
+        // In reading order: each sentence after the one before it.
+        let at = std.bytes.find(texts[i], reached[i], texts[i].len(), want)
+        if at == texts[i].len() { return false }
+        reached[i] = at + want.len()
+        words += f.words.len()
+        if words > MOST_WORDS || !words_fit(f) { return false }
+    }
+    gaps_leave_some(m)  && (for g in m.recovery_gaps { if g.end_seconds > length + SLACK { break false } } else { true })
+}
+
+/// A word's place is counted as JavaScript counts, and never cuts a character in two.
+priv fn words_fit(f: MapSentence) -> bool {
+    if f.words.len() == 0 { return true }
+    let edges: Vec<bool> = [true]
+    for c in f.text.chars() { if c > 0xffff { edges.push(false) }; edges.push(true) }
+    let when = if f.start_seconds > SLACK { f.start_seconds - SLACK } else { 0.0 }
+    let from: u64 = 0
+    for w in f.words {
+        if w.len() != 4 { return false }
+        for x in w { if !is_real(x) || x < 0.0 { return false } }
+        let (a, b) = (w[2], w[3])
+        if a > 4294967295.0 || b > 4294967295.0 || a.to_u64().to_f64() != a || b.to_u64().to_f64() != b { return false }
+        let (at, end) = (a.to_u64(), a.to_u64() + b.to_u64())
+        if w[0] < when || w[1] <= w[0] || w[1] > f.end_seconds + SLACK || at < from || at == end || end >= edges.len() { return false }
+        if !edges[at] || !edges[end] { return false }
+        when = w[0]
+        from = end
+    }
+    true
+}
+
+/// Whether some sentence is not wholly inside the gaps, once those are joined.
+priv fn gaps_leave_some(m: SentMap) -> bool {
+    let all: Vec<(f64, f64)> = []
+    for g in m.recovery_gaps { if !is_real(g.start_seconds) || !is_real(g.end_seconds) || g.start_seconds < 0.0 || g.end_seconds <= g.start_seconds { return false }; all.push((g.start_seconds, g.end_seconds)) }
+    all.sort_by { a, b => if a.0 < b.0 { std.Ordering.Less } else if a.0 > b.0 { std.Ordering.Greater } else { std.Ordering.Equal } }
+    let joined: Vec<(f64, f64)> = []
+    for g in all {
+        let n = joined.len()
+        if n > 0 && g.0 <= joined[n - 1].1 { if g.1 > joined[n - 1].1 { joined[n - 1].1 = g.1 } } else { joined.push((g.0, g.1)) }
+    }
+    let k: u64 = 0
+    for f in m.fragments {
+        // Both are in order, so this never has to look back.
+        while k < joined.len() && joined[k].1 <= f.start_seconds { k += 1 }
+        if k == joined.len() || joined[k].0 > f.start_seconds || joined[k].1 < f.end_seconds { return true }
+    }
+    false
+}

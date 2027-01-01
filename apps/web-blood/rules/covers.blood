@@ -1,0 +1,85 @@
+/// Pictures of people and books.
+namespace rules
+
+/// The pictures to choose from: id, name and colour. The server stores only the id, so one may be added but never
+/// renamed or used again.
+pub const AVATARS: [(str, str, str); 12] = [
+    ("owl", "Owl", "#58703f"), ("fox", "Fox", "#b4532a"), ("cat", "Cat", "#6d3b5e"), ("hare", "Hare", "#2f6660"), ("bear", "Bear", "#6a4a32"), ("moon", "Moon", "#2c3a63"),
+    ("teacup", "Teacup", "#8b2e1f"), ("candle", "Candle", "#a06c22"), ("key", "Key", "#4b5560"), ("quill", "Quill", "#3a5a80"), ("sailboat", "Sailboat", "#2a6b83"), ("mountain", "Mountain", "#3d6b4d"),
+]
+
+/// Which picture to draw, or none for the initial: nothing chosen, or one only a newer app knows.
+pub fn avatar_of(id: Option<str>) -> Option<u64> { if id is .Some(s) { for i in 0..12u64 { if AVATARS[i].0 == s { return .Some(i) } } }; .None }
+
+pub fn initial_of(name: str) -> str { if name.len() == 0 { "" } else { upper(name[0u64..std.text.decode_char(name, 0).len].clone()) } }
+
+/// The query of one of the server's own cover addresses begins here; none for other servers' and strangers' pictures.
+priv fn cover_query(path: str, catalog: bool) -> Option<u64> {
+    let end: u64 = 0
+    while end < path.len() && path.byte(end) != '?' { if path.byte(end) == '#' { return .None }; end += 1 }
+    let p = path[0u64..end].clone()
+    let from: u64 = if p.starts_with("/api/books/") { 11 } else if catalog && p.starts_with("/api/libation/covers/") { 21 } else { return .None }
+    let to = from
+    while to < p.len() && p.byte(to) != '/' { to += 1 }
+    let tail: view str = p[to..p.len()]
+    if to > from && tail == (if from == 11 { "/cover" } else { "" }) { .Some(end) } else { .None }
+}
+
+priv fn sized(path: str, at: u64, sizes: [str]) -> str {
+    let hash = at
+    while hash < path.len() && path.byte(hash) != '#' { hash += 1 }
+    "${plain_path(path[0u64..at].clone())}${with_query(path[at..hash].clone(), "size", sizes)}${if hash + 1 < path.len() { path[hash..path.len()].clone() } else { "" }}"
+}
+
+pub fn display_cover(path: str) -> str { if cover_query(path, false) is .Some(at) { sized(path, at, ["display"]) } else { path.clone() } }
+
+/// The small picture for shelves. Older servers know only `size=display`; newer ones take the first size given.
+pub fn thumb_cover(path: str) -> str { if cover_query(path, true) is .Some(at) { sized(path, at, ["thumb", "display"]) } else { path.clone() } }
+
+pub fn cover_file_error(name: str, size: f64, kind: str) -> Option<str> {
+    if size == 0.0 { return .Some("Choose an image that is not empty.") }
+    if size > 8388608.0 { return .Some("The cover must be 8 MiB or smaller.") }
+    let (k, n) = (plain_lower(kind), plain_lower(name))
+    let good = if k.len() > 0 { k == "image/jpeg" || k == "image/png" || k == "image/webp" } else { n.ends_with(".jpg") || n.ends_with(".jpeg") || n.ends_with(".png") || n.ends_with(".webp") }
+    if good { .None } else { .Some("Choose a JPEG, PNG, or WebP image.") }
+}
+
+/// Which picture this is, so that a new cover replaces the stored one and never the stored sound.
+pub fn cover_revision(url: Option<str>) -> Option<str> {
+    let .Some(u) = url else { return .None }
+    let from = (find_text(u, "?", 0) ?? u.len()) + 1
+    let to = from
+    while to < u.len() && u.byte(to) != '?' && u.byte(to) != '#' { to += 1 }
+    if from >= to { return .None }
+    let .Some(v) = query_value(u[from..to].clone(), "v") else { return .None }
+    if v.len() == 0 || v.len() > 128 { return .None }
+    for i in 0..v.len() { let b = v.byte(i); if !((b >= '0' && b <= '9') || ((b | 32) >= 'a' && (b | 32) <= 'z') || b == '_' || b == '-') { return .None } }
+    .Some(v)
+}
+
+pub fn cover_media_kind(url: Option<str>) -> str { if cover_revision(url) is .Some(v) { "cover:$v" } else { "cover" } }
+
+/// Takes over an edit's answer, but not what was heard or stored here while it was on its way.
+pub fn Book.take_edit(mut b: Book, updated: Book, cover: bool) {
+    if cover { b.cover_art_url = updated.cover_art_url.clone(); b.cover_art_content_type = updated.cover_art_content_type.clone(); b.has_cover_override = updated.has_cover_override; return }
+    b.title = updated.title.clone(); b.author = updated.author.clone(); b.narrator = updated.narrator.clone(); b.description = updated.description.clone(); b.genres = updated.genres.clone(); b.tags = updated.tags.clone()
+    b.published_date = updated.published_date.clone(); b.asin = updated.asin.clone(); b.metadata = updated.metadata.clone()
+}
+
+/// Where to look for a cover, best first: the stored copy, so that it is there offline, unless the original is wanted or
+/// the copy is only the shelf's small one and the server can still be asked.
+pub fn cover_sources(local: Option<str>, original: Option<str>, prefer_original: bool, online: bool) -> Vec<str> {
+    let (own, theirs) = (or_empty(local), or_empty(original))
+    let at = find_text(own, "-thumb.jpg", 0)
+    let small = false
+    while at is .Some(i) { let end = i + 10; if end == own.len() || own.byte(end) == '?' || own.byte(end) == '#' { small = true; break }; at = find_text(own, "-thumb.jpg", end) }
+    let all = if prefer_original || (small && online) { [theirs, own] } else { [own, theirs] }
+    [s.clone() for s in all if s.len() > 0]
+}
+
+/// How long to wait before trying a cover again that failed so many times; none after the third, until the network or
+/// the app comes back. `chance` from 0 to 1 spreads the tries of a whole shelf, which tends to fail at once.
+pub fn cover_retry_ms(failures: u64, chance: f64) -> Option<f64> {
+    let wait = match failures { 1 => 2000.0f64, 2 => 8000.0, 3 => 30000.0, _ => return .None }
+    .Some(round(wait * (1.0 + 0.5 * between(0.0, chance, 1.0))))
+}

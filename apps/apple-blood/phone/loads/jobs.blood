@@ -1,0 +1,59 @@
+/// The list of books in the app's settings, in the form today's app keeps it. Records of another version are kept as they are.
+namespace loads
+
+@derive(std.Json)
+pub struct Item {
+    @std.Json(rename_all: "camelCase") pub job_id: str
+    @std.Json(omit_empty: true) pub attempt_id: Option<str>
+    /// Holds the listener's token, so it goes once the file is there.
+    @std.Json(omit_empty: true) pub source: Option<str>
+    @std.Json(omit_empty: true) pub allowed_origin: Option<str>
+    @std.Json(omit_empty: true) pub allowed_base_path: Option<str>
+    pub destination: str
+    pub label: str
+    pub required: bool
+}
+@derive(std.Json)
+pub struct Job {
+    @std.Json(rename_all: "camelCase") pub title: str
+    @std.Json(omit_empty: true) pub attempt_id: Option<str>
+    @std.Json(omit_empty: true) pub byte_budget: Option<Budget>
+    @std.Json(omit_empty: true) pub byte_budget_exceeded: Option<bool>
+    pub state: str
+    pub total: i64
+    pub required_total: i64
+    pub completed: i64
+    pub completed_required: i64
+    pub handled_task_ids: Vec<i64>
+    pub errors: Vec<str>
+    @std.Json(omit_empty: true) pub enqueued_at: Option<f64>
+    @std.Json(omit_empty: true) pub files: Option<Vec<Item>>
+    @std.Json(omit_empty: true) pub precounted_destinations: Option<Vec<str>>
+}
+pub fn Item.allowed(i: Item) -> Option<Allowed> { if i.allowed_origin is .Some(o) { .Some(Allowed { origin: o.clone(), base: (i.allowed_base_path ?? "").clone() }) } else { .None } }
+pub fn Item.is_libro(i: Item) -> bool { i.allowed_origin == Option<str>.Some(LIBRO.clone()) }
+pub fn Job.waits(j: Job) -> bool { j.state == "queued" || j.state == "running" }
+pub fn Job.too_large(j: Job) -> bool { j.byte_budget_exceeded == Option<bool>.Some(true) }
+pub fn Job.items(j: Job) -> Vec<Item> { if j.files is .Some(f) { f.clone() } else { [] } }
+
+pub struct Jobs { pub all: Vec<(str, Job)>, strange: Vec<(str, str)> }
+pub fn Jobs.read(text: Option<str>) -> Jobs {
+    let out = Jobs { all: [], strange: [] }
+    let v: Option<std.json.Value> = if text is .Some(t) { try std.json.decode_value_bytes(t, 32) } else { .None }
+    if v is .Some(.Object { keys, values }) {
+        for i in 0..std.buf.view_of(keys).len() {
+            let raw = std.json.encode(std.buf.view_of(values)[i])
+            let j: Option<Job> = try std.json.decode<Job>(raw)
+            if j is .Some(x) { out.all.push((std.buf.view_of(keys)[i].clone(), x.clone())) } else { out.strange.push((std.buf.view_of(keys)[i].clone(), raw)) }
+        }
+    }
+    out
+}
+pub fn Jobs.text(j: Jobs) -> str {
+    let all = ["${std.json.encode(x.0)}:${std.json.encode(x.1)}" for x in j.all]
+    for s in j.strange { if j.find(s.0) is .None { all.push("${std.json.encode(s.0)}:${s.1}") } }
+    "{${std.text.join(all, ",")}}"
+}
+pub fn Jobs.find(j: Jobs, id: str) -> Option<Job> { for x in j.all { if x.0 == id { return .Some(x.1.clone()) } }; .None }
+pub fn Jobs.put(mut j: Jobs, id: str, job: Job) { for i in 0..j.all.len() { if j.all[i].0 == id { j.all[i].1 = job.clone(); return } }; j.all.push((id.clone(), job.clone())) }
+pub fn Jobs.drop_job(mut j: Jobs, id: str) { j.all = [(x.0.clone(), x.1.clone()) for x in j.all if x.0 != id] }

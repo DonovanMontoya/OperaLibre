@@ -1,0 +1,40 @@
+namespace phoneapp
+
+priv fn track(loader: u64, turn: u64) -> Window {
+    Window { packets: sound.Packets.new("https://example.com/track", AHEAD), loader, turn, asks: [] }
+}
+
+test "a delayed end cancels the old requests and leaves the next deck playing" {
+    let w = Windows { all: [track(11, 1)], todo: [], fetches: [] }
+    let out: Vec<sound.PacketDo> = []
+    assert w.all[0].packets.asked(100, 0, 1, false, true, true, mut out)
+    assert w.schedule(1, .Pace(0.5))
+    assert w.schedule(1, .End) && w.schedule(1, .End)
+    w.all.push(track(22, 2))
+    assert w.schedule(2, .Pace(0.0))
+    let jobs = w.take_jobs()
+    assert jobs.len() == 4 && w.todo.is_empty()
+    assert jobs[0].loader == 11 && jobs[0].action is .Pace(_) && w.act(jobs[0]) is .Some(_)
+    let .Some(orders) = w.act(jobs[1]) else { assert false; return }
+    assert jobs[1].loader == 11 && jobs[1].action is .End
+    assert orders.len() == 2 && orders[0] is .Cancel { .. } && orders[1] is .Refuse { ask: 100, .. }
+    w.finished(jobs[1])
+    assert w.act(jobs[2]) is .None
+    assert jobs[3].loader == 22 && jobs[3].action is .Pace(_) && w.act(jobs[3]) is .Some(_)
+    assert w.all.len() == 1 && w.all[0].packets.asked(101, 0, 1, false, true, true, mut out)
+}
+
+test "an old order cannot end a later turn at a reused loader address" {
+    let w = Windows { all: [track(11, 1), track(12, 1)], todo: [], fetches: [] }
+    assert w.schedule(1, .End) && w.schedule(1, .End)
+    let jobs = w.take_jobs()
+    assert jobs.len() == 4
+    for i in 0..2u64 {
+        let j = jobs[i]
+        assert j.loader == 11 + i && j.turn == 1 && w.act(j) is .Some(_)
+        w.finished(j)
+        w.all.push(track(j.loader, 2))
+    }
+    assert w.act(jobs[2]) is .None && w.act(jobs[3]) is .None && w.all.len() == 2
+    assert !w.schedule(1, .End)
+}

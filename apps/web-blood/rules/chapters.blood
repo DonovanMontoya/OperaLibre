@@ -1,0 +1,48 @@
+/// The stretches of a book its chapters cover.
+namespace rules
+
+/// A chapter with its end worked out. `at` is its place in the book's own list.
+@derive(Copy, Eq, std.Json)
+pub struct Segment { pub at: u64, pub start: f64, pub end: f64, pub seconds: f64 }
+
+/// One stretch for each chapter, in their order.
+pub fn chapter_segments(chapters: [Chapter], book_seconds: f64) -> Vec<Segment> {
+    let limit = book_seconds
+    if !(limit.is_finite() && limit > 0.0) {
+        limit = 0.0
+        for c in chapters { limit = most(limit, c.end_seconds ?? c.start_seconds) }
+        limit = most(1.0, limit)
+    }
+    let out = Vec.with_capacity<Segment>(chapters.len())
+    for i in 0..chapters.len() {
+        let c = chapters[i]
+        let end = c.end_seconds ?? (if i + 1 < chapters.len() { chapters[i + 1].start_seconds } else { limit })
+        end = most(c.start_seconds, least(end, limit))
+        out.push(Segment { at: i, start: c.start_seconds, end, seconds: most(1.0, end - c.start_seconds) })
+    }
+    out
+}
+
+/// The chapter a place falls in: the last one begun, so that a gap between two belongs to the first of them.
+/// None before the first mark; calling that the closing chapter would let one drag throw the listener to the end.
+pub fn chapter_at(segments: [Segment], position: f64) -> Option<Segment> {
+    let found: Option<Segment> = .None
+    for s in segments {
+        if s.start > position { break }
+        found = .Some(s)
+    }
+    found
+}
+
+/// The longest stretch one update of the clock covers while a book just plays.
+priv const PLAYING_STEP: f64 = 4.0
+
+/// Whether playback ran on into the next chapter. A larger step is the listener choosing where to be.
+pub fn played_past_chapter(segments: [Segment], before: f64, now: f64) -> bool {
+    let step = now - before
+    if step < 0.0 || step > PLAYING_STEP { return false }
+    let (a, b) = (chapter_at(segments, before), chapter_at(segments, now))
+    let was: Option<u64> = if a is .Some(s) { .Some(s.at) } else { .None }
+    let is: Option<u64> = if b is .Some(s) { .Some(s.at) } else { .None }
+    was != is
+}

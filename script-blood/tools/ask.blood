@@ -1,0 +1,45 @@
+/// Asks the server on this machine, one question to a connection.
+namespace tools
+
+pub struct Server { host: str, port: u16 }
+pub struct Reply { status: u64, body: str }
+
+pub fn Server.address(s: Server) -> str { if s.host.contains(":") { "[${s.host}]:${s.port}" } else { "${s.host}:${s.port}" } }
+
+/// A connection to the server. Its host is this machine, or an address written in numbers.
+pub fn Server.reach(s: Server) -> std.os.Fd from {} needs { std.sys.Net } fails { std.sys.IoError } {
+    let wait: Option<std.os.Timespec> = .Some(std.os.Timespec { sec: 5, nsec: 0 })
+    let named: Option<std.sys.SocketAddr> = if s.host == "localhost" { .None } else { try std.sys.SocketAddr.parse(s.address()) }
+    std.sys.Net.connect(named ?? std.sys.SocketAddr.localhost(s.port), wait)?
+}
+
+pub fn Server.ask(s: Server, method: str, route: str, token: Option<str>, body: str) -> Reply needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = s.reach()?
+    defer std.sys.Net.close_quiet(move fd)
+    let signed = if token is .Some(t) { "Authorization: Bearer $t\r\n" } else { "" }
+    std.sys.Net.send(fd, "$method $route HTTP/1.1\r\nHost: ${s.address()}\r\n${signed}Content-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body")?
+    let got = std.bytes.Bytes.new()
+    while std.sys.Net.recv_upto(fd, mut got, 262144)? > 0 {}
+    let whole = std.text.from_utf8_lossy(got)
+    let cut: Option<std.text.Pair> = try std.text.split_once(whole, "\r\n\r\n")
+    let .Some(p) = cut else { return Reply { status: 0, body: "" } }
+    let words = p.before.split_whitespace()
+    let status: Option<u64> = if words.len() > 1 { try std.num.parse_u64(words[1]) } else { .None }
+    Reply { status: status ?? 0, body: if std.text.lower(p.before).contains("transfer-encoding: chunked") { unchunked(p.after) } else { p.after.clone() } }
+}
+
+/// Puts a body together that came in pieces.
+pub fn unchunked(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let rest = std.bytes.of_str(s)
+    let i: u64 = 0
+    loop {
+        let n: u64 = 0
+        while i < rest.len() && rest[i] != 13 { let d = hex_digit(rest[i]); if d is .Some(x) { n = n * 16 + x }; i += 1 }
+        i += 2
+        if n == 0 || i + n > rest.len() { return std.text.from_utf8_lossy(out) }
+        out.push_bytes(rest[i..i + n])
+        i += n + 2
+    }
+}
+priv fn hex_digit(b: u8) -> Option<u64> { if b >= '0' && b <= '9' { .Some((b - '0').to_u64()) } else if (b | 32) >= 'a' && (b | 32) <= 'f' { .Some(((b | 32) - 'a').to_u64() + 10) } else { .None } }

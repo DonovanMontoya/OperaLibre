@@ -1,0 +1,20 @@
+namespace page
+
+priv layer sound.Protect.Record: sound.Protect needs { std.sys.Fs } {
+    fn keep_out_of_backups(path: str) { let _ = try std.sys.write_text("$path/.excluded", "") }
+    fn open_after_first_unlock(path: str) {}
+}
+
+test "only offline media is excluded from backups and moved downloads stay inside it" {
+    provide { std.sys.MemFs } { provide { sound.Protect.Record } {
+        let h = Homes { documents: "/new/Documents", caches: "/new/Caches", library: "/new/Library", temporary: "/new/tmp" }
+        let l = h.downloads()
+        let root = "/new/Documents/offline-media"
+        assert std.sys.Fs.exists("$root/.excluded")? && !std.sys.Fs.exists("/new/Documents/.excluded")?
+        let book = "server/book%201/a.m4b"
+        let here = Option<str>.Some("$root/server/book 1/a.m4b")
+        assert l.place("file://$root/$book") == here
+        assert l.place("file:///var/mobile/Containers/Data/Application/OLD/Documents/offline-media/$book") == here
+        assert l.place("file:///new/Documents/device-library/a.m4b") is .None
+    } }
+}

@@ -1,0 +1,118 @@
+/// Android keeps small settings of an app as an XML file of names and texts. The app before this one kept its queue
+/// there, so the same file is read and written here, and either app can go on where the other stopped.
+namespace downloads
+
+pub struct Prefs { pub entries: Vec<(str, str)>, others: str }
+
+priv fn entity(mut out: std.bytes.Bytes, s: str) -> bool {
+    match s {
+        "amp" => out.push_byte('&'), "lt" => out.push_byte('<'), "gt" => out.push_byte('>'), "quot" => out.push_byte('"'), "apos" => out.push_byte('\''),
+        _ => {
+            if s.len() < 2 || s.byte(0) != '#' { return false }
+            let hex = s.byte(1) == 'x'
+            let n: u64 = 0
+            let from: u64 = if hex { 2 } else { 1 }
+            for i in from..s.len() {
+                let .Some(d) = std.enc.hex_nibble(s.byte(i)) else { return false }
+                if !hex && d > 9 { return false }
+                n = n * (if hex { 16 } else { 10 }) + d.to_u64()
+                if n > 1114111 { return false }
+            }
+            push_char(mut out, n)
+        }
+    }
+    true
+}
+
+priv fn push_char(mut out: std.bytes.Bytes, n: u64) {
+    if n < 128 { out.push_byte(n.to_u8()) }
+    else if n < 2048 { out.push_byte((192 + (n >> 6)).to_u8()); out.push_byte((128 + (n & 63)).to_u8()) }
+    else if n < 65536 { out.push_byte((224 + (n >> 12)).to_u8()); out.push_byte((128 + ((n >> 6) & 63)).to_u8()); out.push_byte((128 + (n & 63)).to_u8()) }
+    else { out.push_byte((240 + (n >> 18)).to_u8()); out.push_byte((128 + ((n >> 12) & 63)).to_u8()); out.push_byte((128 + ((n >> 6) & 63)).to_u8()); out.push_byte((128 + (n & 63)).to_u8()) }
+}
+
+priv fn unwritten(s: str) -> Option<str> {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b != '&' { out.push_byte(b); i += 1; continue }
+        let end = std.text.find_byte_in(s, i, s.len(), ';')
+        if end == s.len() || !entity(mut out, s[i + 1..end].clone()) { return .None }
+        i = end + 1
+    }
+    let r: Option<str> = try out.to_str()
+    r
+}
+
+priv fn written(mut out: std.bytes.Bytes, s: str) {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '&' { out.push_str("&amp;") } else if b == '<' { out.push_str("&lt;") } else if b == '>' { out.push_str("&gt;") } else if b == '"' { out.push_str("&quot;") }
+        else if b < 32 { out.push_str("&#${b.to_u64()};") } else { out.push_byte(b) }
+    }
+}
+
+/// Reads the file. Nothing when it is not one.
+pub fn Prefs.read(text: str) -> Option<Prefs> {
+    let open: Option<u64> = try text.find("<map")
+    let .Some(o) = open else { return .None }
+    let out = Prefs { entries: [], others: "" }
+    let i = std.text.find_byte_in(text, o, text.len(), '>') + 1
+    if i > text.len() { return .None }
+    if text.byte(i - 2) == '/' { return .Some(out) }
+    while true {
+        let start = std.text.find_byte_in(text, i, text.len(), '<')
+        if start == text.len() { return .None }
+        if text[start..].starts_with("</map>") { return .Some(out) }
+        let close = std.text.find_byte_in(text, start, text.len(), '>')
+        if close == text.len() { return .None }
+        let tag = text[start..close + 1].clone()
+        let end = close + 1
+        if !tag.ends_with("/>") {
+            // Only a set of texts holds elements of its own; this app never writes one.
+            let word = tag[1..std.num.min(std.text.find_byte_in(tag, 0, tag.len(), ' '), tag.len() - 1)].clone()
+            let tail = "</$word>"
+            let at: Option<u64> = try text.find_from(tail, end)
+            let .Some(t) = at else { return .None }
+            let named: Option<u64> = try tag.find("name=\"")
+            if word == "string" { if named is .Some(n) {
+                let from = n + 6
+                let q = std.text.find_byte_in(tag, from, tag.len(), '"')
+                if q == tag.len() { return .None }
+                let .Some(key) = unwritten(tag[from..q].clone()) else { return .None }
+                let .Some(value) = unwritten(text[end..t].clone()) else { return .None }
+                out.entries.push((key, value))
+            } } else { out.others.push("    ${text[start..t + tail.len()]}\n") }
+            end = t + tail.len()
+        } else {
+            let named: Option<u64> = try tag.find("name=\"")
+            let key: Option<str> = .None
+            if named is .Some(n) { if tag.starts_with("<string ") {
+                let q = std.text.find_byte_in(tag, n + 6, tag.len(), '"')
+                if q < tag.len() { key = unwritten(tag[n + 6..q].clone()) }
+            } }
+            if key is .Some(k) { out.entries.push((k, "")) } else { out.others.push("    $tag\n") }
+        }
+        i = end
+    }
+    .None
+}
+
+pub fn Prefs.write(p: Prefs) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n")
+    for e in p.entries { out.push_str("    <string name=\""); written(mut out, e.0); out.push_str("\">"); written(mut out, e.1); out.push_str("</string>\n") }
+    out.push_str(p.others)
+    out.push_str("</map>\n")
+    out
+}
+
+pub fn Prefs.get(p: Prefs, key: str) -> Option<str> { for e in p.entries { if e.0 == key { return .Some(e.1.clone()) } }; .None }
+
+pub fn Prefs.put(mut p: Prefs, key: str, value: str) {
+    for i in 0..p.entries.len() { if p.entries[i].0 == key { p.entries[i].1 = value.clone(); return } }
+    p.entries.push((key.clone(), value.clone()))
+}
+
+pub fn Prefs.drop_entry(mut p: Prefs, key: str) { p.entries.retain { e => e.0 != key } }

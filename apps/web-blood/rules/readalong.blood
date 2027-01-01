@@ -1,0 +1,347 @@
+/// Following the narrator in a book's text: chapter names, the map of sentences and what a book offers.
+namespace rules
+
+pub struct Label { pub number: Option<f64>, pub series: str, pub key: str }
+
+/// Letters that look like others with an accent but are letters of their own when taken apart.
+priv const WHOLE_LETTERS: str = "æœøßðđħłıŋŧþ"
+
+/// The plain letters and digits a character is made of, in small ones; empty when there are none.
+priv fn push_plain(mut out: str, c: std.text.Char) {
+    if c < 128 { let b = plain_byte(c.to_u8()); if b > 0 { std.text.push_byte(mut out, b) } else { out.push(" ") }; return }
+    if c >= 0x300 && c < 0x370 { return }
+    let small = std.text.lower_char(c)
+    let one = ""
+    std.text.push_char(mut one, small)
+    if c == 0x130 { out.push("i"); return }
+    if has_text(WHOLE_LETTERS, one) || small == 0x1FD || small == 0x1E3 || small == 0x1FF { out.push(" "); return }
+    // What the order of names knows of letters serves here too: base and accent.
+    if small == 0x1E9A { out.push("a "); return }
+    if (small >= 0xC0 && small < 0x250) || (small >= 0x1E00 && small < 0x1F00) {
+        if small == 0x149 { out.push(" n"); return }
+        if small == 0x140 { out.push("l "); return }
+        out.push(plain_parts(small))
+        return
+    }
+    if c >= 0xFF01 && c <= 0xFF5E { push_plain(mut out, std.text.Char(c - 0xFEE0)); return }
+    if c >= 0x1D400 && c < 0x1D6A4 { let k = ((c - 0x1D400) % 52).to_u8(); if k < 26 { out.push(" ") } else { std.text.push_byte(mut out, 'a' + k - 26) }; return }
+    if c >= 0x1D7CE && c < 0x1D800 { std.text.push_byte(mut out, '0' + ((c - 0x1D7CE) % 10).to_u8()); return }
+    if c >= 0xFB00 && c <= 0xFB06 { out.push(match c { 0xFB00 => "ff", 0xFB01 => "fi", 0xFB02 => "fl", 0xFB03 => "ffi", 0xFB04 => "ffl", _ => "st" }); return }
+    if c >= 0x2170 && c <= 0x217B || c >= 0x2160 && c <= 0x216B { out.push(ROMAN_SIGNS[(c & 15).to_u64()]); return }
+    out.push(match c { 0xB2 => "2", 0xB3 => "3", 0xB9 => "1", 0xAA => "a", 0xBA => "o", 0xBC => "1 4", 0xBD => "1 2", 0xBE => "3 4", 0x212A => "k", 0x212B => "a", 0x2116 => " o", 0x2070 => "0", _ => if c >= 0x2074 && c <= 0x2079 { ["4", "5", "6", "7", "8", "9"][(c - 0x2074).to_u64()] } else { " " } })
+}
+priv fn plain_byte(b: u8) -> u8 { if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') { b } else if b >= 'A' && b <= 'Z' { b + 32 } else { 0 } }
+
+/// Only small letters and digits in words one space apart, accents gone and "&" as "and".
+pub fn plain_words(s: str) -> str {
+    let all = ""
+    for c in s.chars() { if c == '\'' || c == 0x2019 { continue }; if c == '&' { all.push(" and ") } else { push_plain(mut all, c) } }
+    let (out, gap) = (std.bytes.Bytes.with_capacity(all.len()), false)
+    let bytes: [u8] = all
+    for b in bytes { if b == ' ' { gap = true } else { if gap && out.len() > 0 { out.push_byte(' ') }; gap = false; out.push_byte(b) } }
+    out.to_str() ?? ""
+}
+
+priv const UNITS: [str; 20] = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+priv const TENS: [str; 8] = ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+
+/// "one" to "ninety-nine".
+priv fn spelled(w: str) -> Option<f64> {
+    for i in 0..20u64 { if UNITS[i] == w { return .Some(i.to_f64()) } }
+    for i in 0..8u64 {
+        if !w.starts_with(TENS[i]) { continue }
+        let ten = (i + 2).to_f64() * 10.0
+        let at = TENS[i].len()
+        if at == w.len() { return .Some(ten) }
+        if w.byte(at) != '-' { return .None }
+        for k in 1..10u64 { if UNITS[k] == w[at + 1..w.len()].clone() { return .Some(ten + k.to_f64()) } }
+        return .None
+    }
+    .None
+}
+
+priv const ROMAN: [(u64, str); 13] = [(1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")]
+
+/// Capitals only and up to 200: longer and mixed ones are likelier words, such as Mix.
+priv fn roman(s: str) -> Option<f64> {
+    let (at, total) = (0u64, 0u64)
+    for r in ROMAN { while at + r.1.len() <= s.len() && s[at..at + r.1.len()].clone() == r.1 { total += r.0; at += r.1.len(); if total > 200 { return .None } } }
+    if at < s.len() || total == 0 { return .None }
+    let (again, left) = ("", total)
+    for r in ROMAN { while left >= r.0 { again.push(r.1); left -= r.0 } }
+    if again == s { .Some(total.to_f64()) } else { .None }
+}
+
+priv fn letters_end(s: str, from: u64) -> u64 { let i = from; while i < s.len() && (s.byte(i) | 32) >= 'a' && (s.byte(i) | 32) <= 'z' { i += 1 }; i }
+priv fn digits_end(s: str, from: u64) -> u64 { let i = from; while i < s.len() && s.byte(i) >= '0' && s.byte(i) <= '9' { i += 1 }; i }
+
+/// Digits as a number, or none when they are too many for a chapter: a time stamp or an ISBN.
+priv fn few_digits(s: str) -> Option<f64> {
+    let (n, count) = (0.0f64, 0u64)
+    for i in 0..s.len() { n = n * 10.0 + (s.byte(i) - '0').to_f64(); if n > 0.0 { count += 1 } }
+    if count > 9 { .None } else { .Some(n) }
+}
+
+/// A chapter's number at `at` in digits, Roman or English, and where it ends.
+priv fn number_at(s: str, at: u64) -> Option<(f64, u64)> {
+    let end = digits_end(s, at)
+    if end > at { return if few_digits(s[at..end].clone()) is .Some(n) { .Some((n, end)) } else { .None } }
+    end = letters_end(s, at)
+    if end == at { return .None }
+    if end < s.len() && s.byte(end) == '-' && letters_end(s, end + 1) > end + 1 { end = letters_end(s, end + 1) }
+    let word = s[at..end].clone()
+    if roman(word) is .Some(n) { return .Some((n, end)) }
+    if end < s.len() && s.byte(end) == ' ' {
+        let to = letters_end(s, end + 1)
+        if to > end + 1 { if spelled("${plain_lower(word)}-${plain_lower(s[end + 1..to].clone())}") is .Some(n) { return .Some((n, to)) } }
+    }
+    if spelled(plain_lower(word)) is .Some(n) { .Some((n, end)) } else { .None }
+}
+
+/// The length of a point, colon, bracket or dash at `at`, or 0.
+priv fn mark_at(s: str, at: u64) -> u64 {
+    if at >= s.len() { return 0 }
+    let b = s.byte(at)
+    if b == '.' || b == ':' || b == ')' || b == '-' { return 1 }
+    if at + 3 <= s.len() && b == 226 && s.byte(at + 1) == 128 && (s.byte(at + 2) == 147 || s.byte(at + 2) == 148) { 3 } else { 0 }
+}
+priv fn past_marks(s: str, from: u64) -> u64 { let i = from; while mark_at(s, i) > 0 { i += mark_at(s, i) }; i }
+priv fn past_blanks(s: str, from: u64) -> u64 { let i = from; while blank_at(s, i) > 0 { i += blank_at(s, i) }; i }
+
+priv fn is_word(b: u8) -> bool { (b >= '0' && b <= '9') || ((b | 32) >= 'a' && (b | 32) <= 'z') }
+
+/// "I-3" standing alone: where it begins, its dash and its end.
+priv fn series_at(s: str) -> Option<(u64, u64, u64)> {
+    for i in 0..s.len() {
+        if !is_word(s.byte(i)) || (i > 0 && is_word(s.byte(i - 1))) { continue }
+        let dash = letters_end(s, i)
+        if dash == i || dash - i > 3 || dash >= s.len() || s.byte(dash) != '-' { continue }
+        let end = digits_end(s, dash + 1)
+        if end > dash + 1 && (end == s.len() || !is_word(s.byte(end))) { return .Some((i, dash, end)) }
+    }
+    .None
+}
+
+/// Reads a chapter's label in any of the ways publishers and narrators write them: "Chapter 12", "Chapter Twelve",
+/// "Ch. XII", "12. The Long Road", "Interlude I-3: Kaza". The server reads them the same way when it aligns a book.
+pub fn read_label(s: str) -> Label {
+    let chapter = find_text(plain_lower(s), "chapter ", 0)
+    if chapter is .None {
+        if series_at(s) is .Some(m) {
+            if few_digits(s[m.1 + 1..m.2].clone()) is .Some(n) { return Label { number: .Some(n), series: plain_lower(s[m.0..m.1].clone()), key: plain_words("${s[0u64..m.0]} ${s[m.2..s.len()]}") } }
+        }
+    }
+    let low = plain_lower(s[0u64..s.floor_char_boundary(std.num.min(s.len(), 4))].clone())
+    let after: Option<u64> = if chapter is .Some(at) { .Some(at + 8) } else if low.starts_with("ch. ") { .Some(4) } else if low.starts_with("ch ") { .Some(3) } else { .None }
+    if after is .Some(at) {
+        if number_at(s, at) is .Some(n) { let from = past_blanks(s, past_marks(s, past_blanks(s, n.1))); return Label { number: .Some(n.0), series: "", key: plain_words(s[from..s.len()].clone()) } }
+        return Label { number: .None, series: "", key: plain_words(s) }
+    }
+    let start = past_blanks(s, 0)
+    if number_at(s, start) is .Some(n) {
+        let next = past_blanks(s, n.1)
+        let digits = digits_end(s, start) > start
+        // "12 The Road" is a number and a title; "Seven Pillars" is only a title.
+        let from: Option<u64> = if next == s.len() || (digits && next > n.1) { .Some(past_blanks(s, past_marks(s, next))) } else if mark_at(s, next) > 0 { .Some(past_blanks(s, next + mark_at(s, next))) } else { .None }
+        if from is .Some(f) { return Label { number: .Some(n.0), series: "", key: plain_words(s[f..s.len()].clone()) } }
+    }
+    Label { number: .None, series: "", key: plain_words(s) }
+}
+
+/// Labels scoring at least this are the same chapter.
+pub const LABEL_MATCH: f64 = 70.0
+
+pub fn label_score(a: Label, b: Label) -> f64 {
+    let score = 0.0f64
+    if a.number is .Some(_) && a.number == b.number && a.series == b.series { score = 100.0 }
+    if a.key.len() == 0 || b.key.len() == 0 { return score }
+    if a.key == b.key { return score + 80.0 }
+    if has_text(a.key, b.key) || has_text(b.key, a.key) { return score + 45.0 }
+    let (shared, own) = (0u64, pieces(a.key, ' '))
+    for w in pieces(b.key, ' ') { if w.len() > 3 && own.contains(w) { shared += 1 } }
+    score + least(35.0, shared.to_f64() * 10.0)
+}
+
+/// One narrated sentence. Words are start, end, place in the text and length, the last two as JavaScript counts letters.
+pub struct Sentence { pub start: f64, pub end: f64, pub href: str, pub text: str, pub words: Vec<[f64; 4]> }
+@derive(Copy)
+pub struct Gap { pub start: f64, pub end: f64 }
+pub struct SyncMap { pub precision: Option<str>, pub sentences: Vec<Sentence>, pub gaps: Vec<Gap> }
+
+priv fn read_sentence(mut r: Reader) -> Sentence {
+    let f = Sentence { start: 0.0, end: 0.0, href: "", text: "", words: [] }
+    if r.object() { while r.key() is .Some(k) { match k {
+        "startSeconds" => f.start = r.number(), "endSeconds" => f.end = r.number(), "href" => f.href = r.text(), "text" => f.text = r.text(),
+        "words" => { if r.list() { while r.more() { let (w, n) = ([NAN; 4], 0u64); if r.list() { while r.more() { let x = r.maybe_number() ?? NAN; if n < 4 { w[n] = x; n += 1 } } }; f.words.push(w) } } }, _ => r.skip(),
+    } } }
+    f
+}
+
+pub fn read_sync_map(text: [u8]) -> Option<SyncMap> {
+    let r = Reader.new(text)
+    let m = SyncMap { precision: .None, sentences: [], gaps: [] }
+    if !r.object() { return .None }
+    while r.key() is .Some(k) { match k {
+        "precision" => m.precision = r.maybe_text(), "fragments" => { if r.list() { while r.more() { m.sentences.push(read_sentence(mut r)) } } },
+        "recoveryGaps" => { if r.list() { while r.more() { let g = Gap { start: NAN, end: NAN }; if r.object() { while r.key() is .Some(e) { match e { "startSeconds" => g.start = r.maybe_number() ?? NAN, "endSeconds" => g.end = r.maybe_number() ?? NAN, _ => r.skip() } } }; m.gaps.push(g) } } },
+        _ => r.skip(),
+    } }
+    if r.ends() { .Some(m) } else { .None }
+}
+
+/// `decodeURIComponent(s)`, or s itself where that fails.
+pub fn decoded(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let b: [u8] = s
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] != '%' { out.push_byte(b[i]); i += 1; continue }
+        if i + 2 >= b.len() || hex_value(b[i + 1]) > 15 || hex_value(b[i + 2]) > 15 { return s.clone() }
+        out.push_byte(hex_value(b[i + 1]) * 16 + hex_value(b[i + 2]))
+        i += 3
+    }
+    let read: Option<str> = try { .Some(out.to_str()?) } catch { _ => .None }
+    if read is .Some(t) { t } else { s.clone() }
+}
+
+priv fn bare_href(href: str) -> str {
+    let s = decoded(href)
+    let end: u64 = 0
+    while end < s.len() && s.byte(end) != '#' && s.byte(end) != '?' { end += 1 }
+    let from: u64 = if s.starts_with("./") { 2 } else if s.starts_with("/") { 1 } else { 0 }
+    if from > end { "" } else { s[from..end].clone() }
+}
+
+/// Whether two addresses mean the same page of a book, one of them perhaps from a folder further up.
+pub fn same_page(a: str, b: str) -> bool {
+    let (x, y) = (bare_href(a), bare_href(b))
+    x == y || x.ends_with("/$y") || y.ends_with("/$x")
+}
+
+/// Whether the narrator is in a stretch where the map lost them.
+pub fn in_gap(gaps: [Gap], seconds: f64) -> bool { for g in gaps { if g.start.is_finite() && g.end.is_finite() && g.start >= 0.0 && g.end > g.start && seconds >= g.start && seconds < g.end { return true } }; false }
+
+/// The sentence being read, or none. `lead` turns to it a little early. It stays through the short silence after it, but
+/// not through a long stretch without text, which may be a picture being described.
+pub fn sentence_at(all: [Sentence], seconds: f64, lead: f64, gaps: [Gap]) -> Option<u64> {
+    if in_gap(gaps, seconds) { return .None }
+    let ahead = if lead.is_finite() { most(0.0, lead) } else { 0.0 }
+    let at = seconds + ahead
+    let (low, high) = (0u64, all.len())
+    while low < high { let mid = (low + high) / 2; if all[mid].start <= at { low = mid + 1 } else { high = mid } }
+    if low == 0 { return .None }
+    let until = all[low - 1].end + ahead
+    if low < all.len() { until = least(all[low].start, until + 5.0) }
+    if at < until { .Some(low - 1) } else { .None }
+}
+
+/// Whether to turn to a picture. One that heads a chapter can be out of sight though its page is open.
+pub fn turns_to_picture(href: str, has_place: bool, heading: bool, shown: str, page: Option<f64>, in_sight: bool) -> bool {
+    if in_sight { return false }
+    if heading { return !same_page(shown, href) || page != Option<f64>.Some(1.0) }
+    has_place || !same_page(shown, href)
+}
+
+/// Whether the page shown has been turned to this sentence before, in this layout: turning again would not help.
+@derive(Eq)
+pub struct PageTurn { pub to: str, pub from: str, pub layout: f64 }
+
+@derive(Copy, Eq)
+pub enum FollowMode { Sentence, Unsynced, Text }
+
+/// Only a real alignment is followed. Old files say nothing of how they were made and always were one.
+pub fn SyncMap.is_followed(m: SyncMap) -> bool { m.sentences.len() > 0 && (if m.precision is .Some(p) { p == "sentence" } else { true }) }
+
+/// How closely a book's text can follow: what its answer promises until the map is there, then what the map holds.
+/// `followed` is the map's word, if it is loaded.
+pub fn Book.follow_mode(b: Book, followed: Option<bool>, can_follow: bool) -> Option<FollowMode> {
+    let .Some(f) = b.reading_file else { return .None }
+    if plain_lower(f.extension) != "epub" { return .Some(.Text) }
+    let good = can_follow && (followed ?? (b.reading_kind(true) == Option<ReadingFilter>.Some(.FollowAlong)))
+    .Some(if good { .Sentence } else { .Unsynced })
+}
+
+/// A title and a sentence for it.
+pub fn FollowMode.words(m: FollowMode) -> (str, str) {
+    match m {
+        .Sentence => ("Sentence sync", "The narrated sentence is highlighted, and the page turns with the audio."),
+        .Unsynced => ("Not synced", "Read beside the audio. Following the narration needs a sync map for this book."),
+        .Text => ("Companion text", "Read beside the audio. This format cannot follow playback."),
+    }
+}
+
+/// A book's documents: its text, extras and pictures, by their places in the list. A server from before they were told
+/// apart names only the one to read; then `only_file` is set.
+pub struct Companions { pub text: Vec<u64>, pub extras: Vec<u64>, pub pictures: Vec<u64>, pub only_file: bool }
+
+pub fn Book.companion_groups(b: Book) -> Companions {
+    let g = Companions { text: [], extras: [], pictures: [], only_file: false }
+    if b.companions is .Some(all) { for i in 0..all.len() { if all[i].kind == "image" { g.pictures.push(i) } else if all[i].kind == "supplement" { g.extras.push(i) } else { g.text.push(i) } }; if all.len() > 0 { return g } }
+    g.only_file = b.reading_file is .Some(_)
+    g
+}
+pub fn Book.has_extras(b: Book) -> bool { let g = b.companion_groups(); g.extras.len() + g.pictures.len() > 0 }
+
+/// An address in three parts: scheme, host with port, and path.
+priv fn address_parts(s: str) -> Option<(str, str, str)> {
+    let at = find_text(s, "://", 0) ?? 0
+    if at == 0 { return .None }
+    let scheme = plain_lower(s[0u64..at].clone())
+    if scheme == "http" || scheme == "https" { return if web_url(s, "") is .Some(u) { .Some((scheme, "${u.host}:${u.port}", u.path.clone())) } else { .None } }
+    let end = at + 3
+    while end < s.len() && s.byte(end) != '/' && s.byte(end) != '?' && s.byte(end) != '#' { end += 1 }
+    .Some((scheme, s[at + 3..end].clone(), s[end..s.len()].clone()))
+}
+
+/// Whether to offer a document as a page of its own. In the phone apps a downloaded one comes from the app's own address
+/// with none of the server's fences, so opening it would run it as the app; it stays in the fenced preview.
+pub fn may_open(url: str, native: bool, app: str) -> bool {
+    if !native { return true }
+    let .Some(own) = address_parts(app) else { return false }
+    let s = trim(url).to_owned()
+    if plain_lower(s[0u64..s.floor_char_boundary(std.num.min(5, s.len()))].clone()) == "blob:" { s = s[5u64..s.len()].clone() } else if is_slash(s, 0) && is_slash(s, 1) { s = "${own.0}:$s" } else if find_text(s, ":", 0) is .None || is_slash(s, 0) { return false }
+    let .Some(u) = address_parts(s) else { return false }
+    !(u.0 == own.0 && u.1 == own.1) && !u.2.starts_with("/_capacitor_file_")
+}
+
+/// A whole number with commas: "12,345".
+pub fn grouped(n: f64) -> str {
+    let s = number(n.abs())
+    let out = if n < 0.0 { "-" } else { "" }
+    for i in 0..s.len() { if i > 0 && (s.len() - i) % 3 == 0 { out.push(",") }; out.push(s[i..i + 1]) }
+    out
+}
+priv fn grouped_label(n: f64, one: str) -> str { "${grouped(n)} $one${if n == 1.0 { "" } else { "s" }}" }
+
+pub fn CompanionFile.kind_label(c: CompanionFile) -> str { if c.kind == "image" { "Picture" } else if c.kind == "supplement" { "Extras" } else if plain_lower(c.extension) == "epub" { "Ebook" } else { "Text" } }
+
+/// Its format and what it holds, in one line.
+pub fn CompanionFile.describe(c: CompanionFile) -> str {
+    let out = upper(c.extension)
+    if c.kind == "image" { out.push(" picture"); return out }
+    let (letters, pictures, pages) = (c.text_characters ?? 0.0, c.image_count ?? 0.0, c.page_count ?? 0.0)
+    if c.unreadable ?? false { out.push(" · could not be inspected") } else if c.kind == "book" {
+        // About 5.6 characters to an English word, its space included.
+        if letters != 0.0 { out.push(" · "); out.push(grouped_label(round(letters / 5.6), "word")) }
+    } else if pictures != 0.0 { out.push(" · "); out.push(grouped_label(pictures, "picture")) } else { out.push(" · mostly pictures") }
+    if pages != 0.0 { out.push(" · "); out.push(grouped_label(pages, "page")) }
+    out
+}
+
+/// Where a reader's place ("location") or whether it was open ("open") is kept.
+pub fn reader_key(scope: str, book: str, field: str) -> str { "operalibre.reader.$scope.$book.$field" }
+
+/// Whether the remembered place is on the page shown: `to_start` and `to_end` are how it compares with the page's ends,
+/// none when that cannot be told.
+pub fn on_page(to_start: Option<i64>, to_end: Option<i64>) -> bool { (to_start ?? -1) >= 0 && (to_end ?? 1) <= 0 }
+
+/// What to remember after a page is shown, and whether the reader has settled there. A place still on the page stays:
+/// taking each page's start would walk it backwards with every new layout. While a book is being laid out it passes
+/// through pages nobody went to; those are never remembered.
+pub fn place_after_page(place: Option<str>, start: Option<str>, end: Option<str>, shown: bool, restoring: bool) -> (Option<str>, bool) {
+    if !said(start) { return (place.clone(), false) }
+    if !said(place) || !said(end) { return (start.clone(), true) }
+    if shown { return (place.clone(), true) }
+    if restoring { return (place.clone(), false) }
+    (start.clone(), true)
+}

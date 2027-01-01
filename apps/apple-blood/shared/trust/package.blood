@@ -1,0 +1,6 @@
+/// Who may give this app a new version. `manifest` and `semver` are the server's own (apps/server-blood/core), unchanged
+/// but for their namespace; `frontend` holds what the Mac app asks differently.
+Package {
+    name: "trust"
+    caps: [.Fs]
+}

@@ -1,0 +1,179 @@
+/// Sign-in throttling. A failure counts against three keys: this address on this account (tight),
+/// this address on any account, and this account from any address.
+///
+/// An attempt is charged before the password is checked, so a dropped request cannot buy an
+/// uncounted guess, and refunded once the password proves right.
+namespace operalibre
+
+pub const ACCOUNT_LIMIT: u32 = 5
+pub const ADDRESS_LIMIT: u32 = 25
+pub const USERNAME_LIMIT: u32 = 50
+pub const LOCKOUT_SECONDS: u64 = 60
+priv const KEY_CHARS: u64 = 64
+/// Past this many entries a new one evicts the weakest entry that holds no lock.
+priv const MAX_ENTRIES: u64 = 10000
+/// Entries that hold a lock are never evicted. Past this many, new sign-ins wait instead.
+priv const MAX_LOCKED_ENTRIES: u64 = 50000
+
+@derive(Copy)
+pub struct Failures {
+    count: u32
+    last: u64
+    /// Tells this run of failures from one rebuilt after it expired.
+    run: u64
+}
+
+pub struct Throttle {
+    entries: std.SecureMap<str, Failures>
+    next_run: u64
+}
+
+pub struct ThrottleKeys {
+    account: str
+    address: str
+    username: str
+}
+
+/// What an attempt was charged, for [[Throttle.settle]].
+pub struct Charge {
+    address_run: u64
+    username_run: u64
+}
+
+pub enum Admission {
+    Charged(Charge)
+    /// Too many failures; the text is what the client is told.
+    Refused(str)
+}
+
+pub fn Throttle.new(key: std.crypto.SipKey) -> Throttle {
+    Throttle { entries: std.SecureMap.with_key(key), next_run: 1 }
+}
+
+/// An address in its one usual spelling. An IPv4 address inside an IPv6 one is that IPv4 address.
+pub fn plain_address(s: str) -> str {
+    let parsed: Option<std.sys.IpAddr> = try std.sys.IpAddr.parse(s)
+    match parsed {
+        .Some(.V6(ip)) => {
+            let b = ip.octets()
+            let mapped = for i in 0..12 { if b[i] != (if i < 10 { 0u8 } else { 255u8 }) { break false } } else { true }
+            if mapped { "${b[12]}.${b[13]}.${b[14]}.${b[15]}" } else { ip.text() }
+        },
+        .Some(found) => found.text(),
+        .None => s.clone(),
+    }
+}
+
+/// What failures from an address count against. A machine on a public IPv6 network can usually pick any
+/// address in its /64, so all of them share one count. Other IPv6 addresses are each a device of their own.
+pub fn address_network(address: str) -> str {
+    let parsed: Option<std.sys.IpAddr> = try std.sys.IpAddr.parse(address)
+    match parsed {
+        .Some(.V6(ip)) => {
+            let b = ip.octets()
+            if b[0] & 224 != 32 { return address.clone() }
+            for i in 8..16 { b[i] = 0 }
+            "${std.sys.Ipv6Addr.from_octets(b).text()}/64"
+        },
+        _ => address.clone(),
+    }
+}
+
+pub fn ThrottleKeys.new(given: str, username: str) -> ThrottleKeys {
+    let address = plain_address(given)
+    let name = "user:"
+    let taken: u64 = 0
+    let lowered = std.text.lower(username)
+    for c in lowered.chars() {
+        if taken == KEY_CHARS { break }
+        name.push_char(c)
+        taken += 1
+    }
+    ThrottleKeys { account: "ip:$address:$name", address: "ip:${address_network(address)}", username: name }
+}
+
+priv fn stale(f: Failures, now: u64) -> bool { now >= f.last + LOCKOUT_SECONDS }
+
+priv fn locked(f: Failures, now: u64, limit: u32) -> bool { f.count >= limit && !stale(f, now) }
+
+priv fn Throttle.is_over(t: Throttle, key: str, now: u64, limit: u32) -> bool {
+    if t.entries.get_view(key) is .Some(f) { locked(f, now, limit) } else { false }
+}
+
+/// Whether an attempt must wait. A name under attack from everywhere only holds back addresses
+/// that already failed on it, so its owner can still get in from a clean one.
+priv fn Throttle.is_locked(t: Throttle, k: ThrottleKeys, now: u64) -> bool {
+    let failed_here = if t.entries.get_view(k.account) is .Some(f) { !stale(f, now) } else { false }
+    t.is_over(k.account, now, ACCOUNT_LIMIT) || t.is_over(k.address, now, ADDRESS_LIMIT)
+        || (failed_here && t.is_over(k.username, now, USERNAME_LIMIT))
+}
+
+priv fn Throttle.count(mut t: Throttle, key: str, now: u64) -> u64 {
+    let f = t.entries.get_cloned(key) ?? Failures { count: 0, last: 0, run: 0 }
+    if f.count == 0 || stale(f, now) {
+        f.count = 0
+        f.run = t.next_run
+        t.next_run += 1
+    }
+    f.count += 1
+    f.last = now
+    t.entries.insert(key.clone(), f)
+    f.run
+}
+
+priv fn Throttle.absent(t: Throttle, key: str) -> u64 { if t.entries.contains(key) { 0 } else { 1 } }
+
+pub fn Throttle.charge(mut t: Throttle, k: ThrottleKeys, now: u64) -> Admission {
+    t.entries.retain { _, f => !stale(f, now) }
+    if t.is_locked(k, now) { return .Refused("Too many failed sign-in attempts. Try again in a minute.") }
+    let missing = t.absent(k.account) + t.absent(k.address) + t.absent(k.username)
+    for _ in 0..missing {
+        if t.entries.len() + missing <= MAX_ENTRIES || !t.evict_weakest(k, now) { break }
+    }
+    if t.entries.len() + missing > MAX_LOCKED_ENTRIES { return .Refused("Too many sign-in attempts. Try again in a minute.") }
+    let _ = t.count(k.account, now)
+    let address_run = t.count(k.address, now)
+    let username_run = t.count(k.username, now)
+    .Charged(Charge { address_run, username_run })
+}
+
+/// Whether dropping this entry would let some address past a refusal it is under now.
+priv fn Throttle.holds_lock(t: Throttle, key: str, f: Failures, now: u64) -> bool {
+    if key.starts_with("user:") { return locked(f, now, USERNAME_LIMIT) }
+    let at = std.text.find(key, ":user:") ?? key.len()
+    if at == key.len() { return !stale(f, now) }
+    let name = key[at + 1..].clone()
+    locked(f, now, ACCOUNT_LIMIT) || (!stale(f, now) && t.is_over(name, now, USERNAME_LIMIT))
+}
+
+/// Drops the entry with the fewest, then oldest, failures. False when every entry must stay.
+priv fn Throttle.evict_weakest(mut t: Throttle, keep: ThrottleKeys, now: u64) -> bool {
+    let weakest: Option<str> = .None
+    let count: u32 = 0
+    let last: u64 = 0
+    t.entries.for_each { key, f =>
+        let spare = key != keep.account && key != keep.address && key != keep.username && !t.holds_lock(key, f, now)
+        if spare && (weakest is .None || f.count < count || (f.count == count && f.last < last)) {
+            weakest = .Some(key.clone())
+            count = f.count
+            last = f.last
+        }
+    }
+    let .Some(key) = weakest else { return false }
+    t.entries.remove(key) is .Some(_)
+}
+
+/// After a right password: clears this address on this account and takes back the other two
+/// charges. Clearing those instead would give a guesser fresh attempts with every sign-in.
+pub fn Throttle.settle(mut t: Throttle, k: ThrottleKeys, c: Charge) {
+    let _ = t.entries.remove(k.account)
+    t.refund(k.address, c.address_run)
+    t.refund(k.username, c.username_run)
+}
+
+priv fn Throttle.refund(mut t: Throttle, key: str, run: u64) {
+    let .Some(f) = t.entries.get_cloned(key) else { return }
+    if f.run != run || f.count == 0 { return }
+    f.count -= 1
+    t.entries.insert(key.clone(), f)
+}

@@ -1,0 +1,95 @@
+/// Opens files below a folder without following a link anywhere on the way. Someone who may write in the library can put
+/// a link in a folder's place between two looks at it, so a path that was checked is not good to be opened later.
+namespace library
+
+/// Asks Windows where something that is open lies.
+pub shareable extern service Whereabouts {
+    @target(os: "windows") priv fn GetFinalPathNameByHandleW(it: u64, @ptr mut out: [u16], size: u32, how: u32) -> u32 = "GetFinalPathNameByHandleW";
+}
+
+/// What was opened on Windows lies in another place than it was asked for. Linux says the same of a link by itself.
+priv const ELSEWHERE: std.sys.IoKind = std.sys.IoKind.Other { code: std.os.ELOOP }
+
+/// Opens the file at `path`, which lies below `root`. Windows has nothing that opens only what is reached without links, so
+/// there the path is opened, and then what was opened has to lie at just that place.
+pub fn open_inside(root: str, path: str) -> std.os.Fd needs { Whereabouts, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let Opened { fd, .. } = move open_looked(root, path)?
+    move fd
+}
+
+/// A file that was opened, and what is known of it.
+priv linear struct Opened { fd: std.os.Fd, stat: std.sys.Stat }
+
+priv fn open_looked(root: str, path: str) -> Opened needs { Whereabouts, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let nothing = std.sys.IoError { kind: std.sys.IoKind.NotFound, path: path.clone() }
+    let above = operalibre.below(root, "")
+    if path.len() <= above.len() || !path.starts_with(above) { fail nothing }
+    let rest = path[above.len()..].clone()
+    let parts = rest.split("/")
+    for p in parts { if p.len() == 0 || p == "." || p == ".." { fail nothing } }
+    let fd = if std.os.windows() { std.sys.Fs.open(path, .ReadNonBlockNoFollow)? } else { by_parts(root, path, rest, parts)? }
+    errdefer std.sys.close_quiet(move fd)
+    let found = std.sys.Fs.stat_fd(fd)?
+    if found.kind != std.sys.FileKind.File { fail nothing }
+    if std.os.windows() { if !lies_at(fd, found, root, path, rest)? { fail std.sys.IoError { kind: ELSEWHERE, path: path.clone() } } }
+    Opened { fd: move fd, stat: found }
+}
+
+/// Whether what is open as `fd` lies at `path`, which is `rest` below `root`, with no link on the way there.
+priv fn lies_at(fd: std.os.Fd, found: std.sys.Stat, root: str, path: str, rest: str) -> bool needs { Whereabouts, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    if name_of(fd) is .Some(own) {
+        // As it was asked for: then there was no link at all, and nobody need ask where the library itself lies.
+        if same(own, path) { return true }
+        if (try top_of(root)).ok() is .Some(.Some(top)) { return same(own, operalibre.below(top, rest)) }
+    }
+    // Some disks do not say. Then the path is looked at before and after the file it names.
+    let plain = operalibre.below(real(root)?, rest)
+    real(path)? == plain && std.sys.Fs.lstat(path)?.file_id() == found.file_id() && real(path)? == plain
+}
+/// Windows takes letters of any case for the same.
+priv fn same(a: str, b: str) -> bool { std.text.lower(a) == std.text.lower(b) }
+priv fn real(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { operalibre.plain_path(std.sys.Fs.resolve(path)?) }
+
+priv fn top_of(root: str) -> Option<str> needs { Whereabouts, std.os.Libc, std.sys.Fs } fails { std.os.Errno } {
+    let fd = std.os.open(root, std.os.O_RDONLY | std.os.o_directory(), 0)?
+    defer std.sys.close_quiet(move fd)
+    name_of(fd)
+}
+/// The path of something open as the disk has it.
+priv fn name_of(fd: std.os.Fd) -> Option<str> needs { Whereabouts } {
+    if std.os.target() is .Windows {
+        for size in [1024u32, 32768] {
+            let name: Vec<u16> = std.Vec.filled(size.to_u64(), 0)
+            let n = std.os.with_win32_handle(std.os.Fd.borrow(fd)) { it => Whereabouts.GetFinalPathNameByHandleW(it, mut name[..], size, 0) } ?? 0
+            if n == 0 { return .None }
+            if n < size { return .Some(operalibre.plain_path(std.utf16.utf16_to_utf8_lossy(name[..n.to_u64()]))) }
+        }
+    }
+    .None
+}
+
+/// `openat` would say this more plainly, but to use it a build for Windows would have to be given more rights.
+priv fn by_parts(root: str, path: str, rest: str, parts: Vec<str>) -> std.os.Fd needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    try {
+        // The library itself may be a link. A Mac opens a path only if no part of it is one, with `O_NOFOLLOW_ANY`.
+        if std.os.target() is .MacOs { return std.os.open(operalibre.below(std.sys.Fs.resolve(root)?, rest), std.os.O_RDONLY | std.os.O_NONBLOCK | 536870912, 0)? }
+        let at = std.os.open(root, std.os.O_RDONLY | std.os.o_directory(), 0)?
+        errdefer std.sys.close_quiet(move at)
+        for i in 0..parts.len() {
+            let next = std.os.open("/proc/self/fd/${std.os.Fd.borrow(at).raw_fd()}/${parts[i]}", std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow() | (if i + 1 < parts.len() { std.os.o_directory() } else { 0 }), 0)?
+            std.sys.close_quiet(move std.mem.replace(mut at, move next))
+        }
+        move at
+    } catch { std.os.Errno { code } => fail std.sys.io_of(code, path), _ => ? }
+}
+
+/// The text of a small file below `root`. `.None` when it is longer than `most` or cannot be read.
+pub fn text_inside(root: str, path: str, most: u64) -> Option<str> needs { Whereabouts, std.os.Libc, std.sys.Fs } {
+    try {
+        let fd = open_inside(root, path)?
+        defer std.sys.close_quiet(move fd)
+        let size = std.sys.Fs.size(fd)?
+        if size > most { return .None }
+        .Some(bytes_at(fd, 0, size)?.to_str()?)
+    } catch { _ => .None }
+}

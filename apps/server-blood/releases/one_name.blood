@@ -1,0 +1,53 @@
+/// Blood's HTTP client writes "User-Agent: blood" into every request, also when the request has a name of its own. Two
+/// names in one request are an error to some servers, and Libro.fm only answers its own app. This takes Blood's line out.
+namespace operalibre
+
+priv const BLOODS: [u8] = b"\r\nUser-Agent: blood\r\n"
+
+/// Where Blood's line is in `data`, when that begins a request that has another name too. Only the head is looked at:
+/// what follows it is somebody's text or file and goes out as it is.
+pub fn second_name(data: [u8]) -> Option<u64> {
+    let end = std.bytes.find(data, 0, data.len(), b"\r\n\r\n")
+    let line = std.bytes.find(data, 0, data.len(), b"\r\n")
+    if end >= data.len() || line < 9 || !std.bytes.eq(data[line - 9..line], b" HTTP/1.1") { return .None }
+    let at = std.bytes.find(data, 0, end, BLOODS)
+    if at >= end { return .None }
+    if std.bytes.find(data, at + BLOODS.len() - 2, end, b"\r\nuser-agent: ") >= end { return .None }
+    .Some(at)
+}
+
+pub layer OneName: http.Tls needs { http.Tls } {
+    fn connect(fd: u64, config: http.TlsConnectConfig) -> http.TlsOpened fails { http.ClientError } { http.Tls.connect(fd, config)? }
+    fn connect_start(fd: u64, config: http.TlsConnectConfig) -> http.TlsStream fails { http.ClientError } { http.Tls.connect_start(fd, config)? }
+    fn handshake_within(s: http.TlsStream, timeout_ns: Option<u64>) -> Option<http.TlsAlpn> fails { http.ClientError } { http.Tls.handshake_within(s, timeout_ns)? }
+    fn read_within(s: http.TlsStream, max_bytes: u64, timeout_ns: Option<u64>) -> Option<Vec<u8>> fails { http.ClientError } { http.Tls.read_within(s, max_bytes, timeout_ns)? }
+    fn write_some_within(s: http.TlsStream, data: [u8], timeout_ns: Option<u64>) -> Option<u64> fails { http.ClientError } {
+        let .Some(at) = second_name(data) else { return http.Tls.write_some_within(s, data, timeout_ns)? }
+        // Up to the end of the head. The client sends the rest itself, as after any write that took only a part.
+        let end = std.bytes.find(data, 0, data.len(), b"\r\n\r\n") + 4
+        let head = std.bytes.Bytes.new()
+        head.push_bytes(data[..at])
+        head.push_bytes(data[at + BLOODS.len() - 2..end])
+        let sent: u64 = 0
+        while sent < head.len() {
+            match http.Tls.write_some_within(s, head.view_of()[sent..], timeout_ns)? {
+                .Some(n) => sent += n,
+                // Nothing went out yet, so the client may try again. Later it may not, for it knows nothing of this head.
+                .None => { if sent == 0 { return .None }; fail http.ClientError.Request { method: .Get, url: "", kind: http.RequestError.Timeout { phase: http.TimeoutPhase.Header } } },
+            }
+        }
+        .Some(end)
+    }
+    fn peer_info(s: http.TlsStream) -> http.TlsPeerInfo fails { http.ClientError } { http.Tls.peer_info(s)? }
+    fn close(move s: http.TlsStream) { http.Tls.close(move s) }
+}
+
+test "only Blood's name in a head with another one is taken out" {
+    let two = b"POST /x HTTP/1.1\r\nHost: a\r\nUser-Agent: blood\r\nuser-agent: okhttp/5\r\n\r\nbody"
+    assert second_name(two) == Option<u64>.Some(25)
+    assert second_name(b"GET / HTTP/1.1\r\nHost: a\r\nUser-Agent: blood\r\nAccept: */*\r\n\r\n") is .None
+    // The same words in what is sent stay.
+    assert second_name(b"POST /x HTTP/1.1\r\nHost: a\r\nuser-agent: me\r\n\r\n\r\nUser-Agent: blood\r\nuser-agent: b\r\n\r\n") is .None
+    assert second_name(b"text\r\nUser-Agent: blood\r\nuser-agent: b\r\n\r\n") is .None
+    assert second_name(b"") is .None && second_name(b"\r\n\r\n") is .None
+}

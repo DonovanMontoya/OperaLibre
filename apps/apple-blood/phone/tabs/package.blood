@@ -1,0 +1,4 @@
+/// Where the tab bar is, what the page is told about it, and what a fold or a turn of the screen means. `NativeTabs.swift`,
+/// `DeviceFold.swift` and `DisplayTransition.swift` without UIKit: what is on the screen is handed in, what to do is
+/// handed back.
+Package { name: "tabs", caps: [.Fs], test_caps: [.Env, .Fs], deps: [Dep { name: "sound", caps: [.Fs] }, Dep { name: "car", caps: [.Fs] }], test_deps: [Dep { name: "unkind", caps: [.Fs] }] }

@@ -1,0 +1,259 @@
+/// A phone that is not kind: its AVPlayer says 0 after it changed its item, lets seeks fail, runs on after a pause, says
+/// twice that it is ready, and tells of players that are gone. Its disk refuses at times. What was really heard is known.
+namespace unkind
+
+pub struct Dice { s: u64 }
+pub fn Dice.next(mut d: Dice) -> u64 { d.s = d.s ^ (d.s << 13); d.s = d.s ^ (d.s >> 7); d.s = d.s ^ (d.s << 17); d.s >> 3 }
+
+pub struct FakeItem { id: u64, url: str, length: f64, ready: sound.Readiness, remote: bool }
+pub struct FakeSeek { ticket: u64, to: f64, item: u64, due: f64, works: bool }
+pub struct Fake {
+    pub dice: Dice
+    /// 0: perfectly kind. Otherwise one time in so many something is odd.
+    pub odd: u64 = 0
+    pub wall: f64 = 700000000.0
+    pub up: f64 = 5000.0
+    pub stage: sound.Stage = sound.Stage.Active
+    pub turn: u64 = 0
+    pub ids: u64 = 100
+    pub items: Vec<FakeItem> = []
+    pub at: u64 = 0
+    /// What is in the way of the present item: it plays when nothing is.
+    pub loading: f64 = 0.0
+    pub stuck: bool = false
+    pub wants: bool = false
+    pub running_on: f64 = 0.0
+    pub rate: f64 = 1.0
+    pub volume: f64 = 1.0
+    pub clock: f64 = 0.0
+    pub hold: bool = false
+    pub stopped_at_end: bool = false
+    pub seek: Option<FakeSeek> = .None
+    /// Items whose file is not there.
+    pub gone: Vec<str> = []
+    /// No server answers.
+    pub offline: bool = false
+    pub packets: bool = false
+    pub due: Vec<(f64, sound.Event)> = []
+    pub works: Vec<u64> = []
+    pub sound_taken: bool = false
+    pub note: Option<sound.Checkpoint> = .None
+    pub refuses: bool = false
+    pub refused: bool = false
+    pub shown: Option<sound.Shown> = .None
+    pub covers: Vec<str> = []
+    pub heard: f64 = 0.0
+    pub log: Vec<str> = []
+    /// Every place that may be noted: where the sound was, and where somebody wanted it.
+    pub real: Vec<(str, f64)> = []
+    pub wrong: Vec<str> = []
+    pub opened: u64 = 0
+    pub hold_seeks: bool = false
+    /// It runs on for a moment after a pause, as a busy phone does.
+    pub drifts: bool = false
+    pub fail_seeks: u64 = 0
+    pub gains: Vec<(u64, f64)> = []
+    /// It loads one item after the other, and goes on at once from what it cannot load, as AVQueuePlayer does.
+    pub leaves: bool = false
+}
+pub fn fake<R>(id: u64, f: |mut Fake| -> R from { f }) -> R { std.hot.with_box_mut<Fake, R>(id, f) }
+pub fn Fake.chance(mut f: Fake) -> bool { f.odd > 0 && f.dice.next() % f.odd == 0 }
+pub fn Fake.later(mut f: Fake, after: f64, e: sound.Event) { f.due.push((f.up + after, e.clone())) }
+pub fn Fake.moves(f: Fake) -> bool { f.at < f.items.len() && f.wants && !f.stuck && f.loading <= 0.0 && f.items[f.at].ready == .Ready && !f.stopped_at_end && f.seek is .None }
+pub fn Fake.motion(f: Fake) -> sound.Motion { if !f.wants || f.at >= f.items.len() || f.stopped_at_end { .Paused } else if f.moves() { .Playing } else { .Waiting } }
+pub fn Fake.tell_motion(mut f: Fake) { let t = f.turn; f.later(0.0, .Motion { turn: t }) }
+
+pub layer sound.Deck.Odd(id: u64): sound.Deck {
+    fn open(items: Vec<sound.Spec>, turn: u64) -> Vec<u64> { fake(id, { mut f => f.open(items, turn) }) }
+    fn close() { fake(id, { mut f => { f.items = []; f.wants = false; f.seek = .None; f.packets = false } }) }
+    fn current() -> u64 { fake(id, { mut f => if f.at < f.items.len() { f.items[f.at].id } else { 0u64 } }) }
+    fn motion() -> sound.Motion { fake(id, { mut f => f.motion() }) }
+    fn time() -> Option<f64> { fake(id, { mut f => f.time() }) }
+    fn time_of(item: u64) -> Option<f64> { fake(id, { mut f => if f.at < f.items.len() && f.items[f.at].id == item { f.time() } else { Option<f64>.Some(0.0) } }) }
+    fn length_of(item: u64) -> Option<f64> { fake(id, { mut f => { for x in f.items { if x.id == item && x.ready == .Ready { return .Some(x.length) } }; Option<f64>.None } }) }
+    fn clock_of(item: u64) -> Option<f64> { fake(id, { mut f => Option<f64>.Some(if f.moves() || f.running_on > 0.0 { f.rate } else { 0.0 }) }) }
+    fn readiness(item: u64) -> sound.Readiness { fake(id, { mut f => { for x in f.items { if x.id == item { return x.ready } }; sound.Readiness.Unknown } }) }
+    fn trouble_of(item: u64) -> Option<str> { .None }
+    fn rate() -> f64 { fake(id, { mut f => f.rate }) }
+    fn set_rate(rate: f64) { fake(id, { mut f => f.begin(rate) }) }
+    fn play_now(rate: f64) { fake(id, { mut f => f.begin(rate) }) }
+    fn pause() { fake(id, { mut f => { if f.moves() && (f.odd > 0 || f.drifts) { f.running_on = 0.15 }; if f.wants { f.wants = false; f.tell_motion() } } }) }
+    fn volume() -> f64 { fake(id, { mut f => f.volume }) }
+    fn set_volume(v: f64) { fake(id, { mut f => f.volume = v }) }
+    fn seek(to: f64, ticket: u64) { fake(id, { mut f => f.go(to, ticket) }) }
+    fn hold_at_end(yes: bool) { fake(id, { mut f => f.hold = yes }) }
+    fn set_gain(item: u64, gain: f64) { fake(id, { mut f => f.gains.push((item, gain)) }) }
+    fn learn_length(item: u64) { fake(id, { mut f => { let t = f.turn; f.later(0.05, .Length { turn: t, item }) } }) }
+    fn pace(fraction: f64) {}
+    fn end_packets() { fake(id, { mut f => f.packets = false }) }
+}
+pub fn Fake.open(mut f: Fake, items: Vec<sound.Spec>, turn: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    f.items = []
+    f.opened += 1
+    f.packets = items[0].packets is .Some(_)
+    for s in items {
+        f.ids += 1
+        out.push(f.ids)
+        f.items.push(FakeItem { id: f.ids, url: s.url.clone(), length: length_in(s.url), ready: .Unknown, remote: sound.is_web(s.url) })
+    }
+    f.turn = turn
+    f.at = 0
+    f.clock = 0.0
+    f.running_on = 0.0
+    f.wants = false
+    f.stopped_at_end = false
+    f.seek = .None
+    f.loading = if f.odd > 0 { (f.dice.next() % 20).to_f64() / 10.0 } else { 0.1 }
+    out
+}
+/// The files of the tests carry their length in their name.
+pub fn length_in(url: str) -> f64 { let at = std.text.find_byte_in(url, 0, url.len(), '~'); let end = std.text.find_byte_in(url, std.num.min(at + 1, url.len()), url.len(), '.'); if at >= url.len() { return 10.0 }; let n: Option<u64> = try std.num.parse_u64(url[at + 1..end].clone()); (n ?? 10).to_f64() }
+pub fn Fake.time(mut f: Fake) -> Option<f64> {
+    if f.at >= f.items.len() { return .None }
+    // Before it is ready, and while it seeks, it says what it likes.
+    if f.items[f.at].ready != .Ready { return if f.chance() { Option<f64>.None } else { .Some(0.0) } }
+    if f.seek is .Some(s) { return if f.chance() { .Some(0.0) } else if f.chance() { .None } else { .Some(f.clock) } }
+    .Some(f.clock)
+}
+pub fn Fake.begin(mut f: Fake, rate: f64) { f.rate = rate; f.running_on = 0.0; if !f.wants { f.wants = true; if f.at < f.items.len() && f.clock < f.items[f.at].length { f.stopped_at_end = false }; f.tell_motion() } }
+pub fn Fake.go(mut f: Fake, to: f64, ticket: u64) {
+    if f.seek is .Some(old) { let t = old.ticket; f.later(0.0, .Sought { ticket: t, reached: false }) }
+    if f.at >= f.items.len() { return }
+    let works = if f.fail_seeks > 0 { f.fail_seeks -= 1; false } else { !f.chance() }
+    let wait = if f.hold_seeks { 1.0e9 } else if f.odd > 0 { (f.dice.next() % 8).to_f64() / 10.0 } else { 0.05 }
+    f.seek = .Some(FakeSeek { ticket, to, item: f.items[f.at].id, due: f.up + wait, works })
+}
+
+pub layer sound.Phone.Odd(id: u64): sound.Phone {
+    fn stage() -> sound.Stage { fake(id, { mut f => f.stage }) }
+    fn wall() -> f64 { fake(id, { mut f => f.wall }) }
+    fn uptime() -> f64 { fake(id, { mut f => f.up }) }
+    fn begin_work(name: str) -> u64 { fake(id, { mut f => { f.ids += 1; f.works.push(f.ids); f.ids } }) }
+    fn end_work(w: u64) { fake(id, { mut f => f.end_one(w) }) }
+    fn take_sound(ticket: u64) { fake(id, { mut f => { let bad = f.sound_taken || (f.stage != .Active && f.chance()); f.later(if f.odd > 0 { (f.dice.next() % 5).to_f64() / 10.0 } else { 0.0 }, .Activated { ticket, trouble: if bad { .Some("the sound is taken") } else { .None } }) } }) }
+    fn give_sound() { fake(id, { mut f => f.log.push("gives the sound") }) }
+    fn others_play() -> bool { fake(id, { mut f => f.sound_taken }) }
+    fn remind(after: f64, ticket: u64) { fake(id, { mut f => f.later(after, .Due { ticket }) }) }
+    fn note(s: str) {}
+}
+pub fn Fake.end_one(mut f: Fake, w: u64) { if !f.works.contains(w) { f.wrong.push("work $w was ended twice") }; f.works.retain { x => x != w } }
+pub layer sound.Shade.Odd(id: u64): sound.Shade {
+    fn show(s: sound.Shown) { fake(id, { mut f => f.shown = .Some(s.clone()) }) }
+    fn clear() { fake(id, { mut f => f.shown = .None }) }
+    fn cover(source: Option<str>) { let name = source ?? "none"; fake(id, { mut f => f.covers.push(name.clone()) }) }
+}
+pub layer sound.Days.Odd(id: u64): sound.Days { fn heard(s: f64, scope: str) { fake(id, { mut f => f.heard += s }) } }
+pub layer sound.Notes.Odd(id: u64): sound.Notes {
+    fn write(c: sound.Checkpoint) -> Option<str> { fake(id, { mut f => f.written(c) }) }
+    fn read() -> Option<sound.Checkpoint> { fake(id, { mut f => f.note.clone() }) }
+}
+/// Only what was really heard or wanted may be written down.
+pub fn Fake.written(mut f: Fake, c: sound.Checkpoint) -> Option<str> {
+    if f.refuses || f.chance() && f.chance() { f.refused = true; return .Some("no room") }
+    f.refused = false
+    let known = false
+    let i = f.real.len()
+    while i > 0 && !known { i -= 1; known = f.real[i].0 == c.track_id && (f.real[i].1 - c.position_seconds).abs() < 0.06 }
+    if !known { f.wrong.push("noted ${c.track_id} at ${c.position_seconds}") }
+    f.note = .Some(c.clone())
+    .None
+}
+
+/// A phone and the player on it, with what the page was told.
+pub struct Stage1 { pub id: u64, pub p: sound.Player, pub events: Vec<(str, str)>, pub words: Vec<sound.Word>, pub names: Vec<str> }
+pub fn a_phone(odd: u64, seed: u64) -> Stage1 { Stage1 { id: std.hot.box_new_shared<Fake>(Fake { dice: Dice { s: seed * 2654435761 + 88172645463325252 }, odd }), p: sound.Player.new(), events: [], words: [], names: [] } }
+/// The track an item stands for: the tests name a file after its track.
+pub fn track_name(url: str) -> str { let from = url.len(); while from > 0 && url.byte(from - 1) != '/' { from -= 1 }; url[from..std.text.find_byte_in(url, from, url.len(), '~')].clone() }
+
+pub fn Stage1.collect(mut s: Stage1) { for w in s.p.words() { if w is .Page { event, json } { s.events.push((event.clone(), json.clone())) }; s.words.push(w.clone()) } }
+/// Hears what is due. What that causes comes in its turn.
+pub fn Stage1.settle(mut s: Stage1) needs { sound.World } {
+    for _ in 0..2000u64 {
+        let e = fake(s.id, { mut f => {
+            let at = for i in 0..f.due.len() { if f.due[i].0 <= f.up { break i } } else { return Option<sound.Event>.None }
+            let x: Option<(f64, sound.Event)> = try f.due.remove(at)
+            if x is .Some(y) { .Some(y.1.clone()) } else { Option<sound.Event>.None }
+        } })
+        let .Some(x) = e else { return }
+        s.p.hear(x)
+        s.collect()
+    }
+    fake(s.id, { mut f => f.wrong.push("it never comes to rest") })
+}
+pub fn Stage1.pass(mut s: Stage1, time: f64) needs { sound.World } {
+    let left = (time * 20.0).to_i64()
+    for _ in 0..left { fake(s.id, { mut f => f.step() }); s.settle() }
+}
+
+/// A twentieth of a second.
+pub fn Fake.step(mut f: Fake) {
+    f.up += 0.05
+    f.wall += 0.05
+    let turn = f.turn
+    if f.seek is .Some(k) { if k.due <= f.up {
+        let s = k.clone()
+        f.seek = .None
+        if s.works { f.clock = if s.to < f.items[f.at].length { s.to } else { f.items[f.at].length }; f.stopped_at_end = false; f.real.push((track_name(f.items[f.at].url), f.clock)) }
+        f.later(0.0, .Sought { ticket: s.ticket, reached: s.works })
+        f.tell_motion()
+    } }
+    if f.at >= f.items.len() { return }
+    if f.loading > 0.0 { f.loading -= 0.05 }
+    // Everything loads ahead, in no order.
+    for i in 0..f.items.len() {
+        if f.items[i].ready != .Unknown || (f.leaves && i != f.at) || (i == f.at && f.loading > 0.0) || (f.odd > 0 && f.dice.next() % 5 != 0) || f.stuck { continue }
+        f.items[i].ready = if f.gone.contains(f.items[i].url) || (f.offline && f.items[i].remote) { .Failed } else { .Ready }
+        let item = f.items[i].id
+        f.later(0.0, .Ready { turn, item })
+        if f.chance() { f.later(0.0, .Ready { turn, item }) }
+        if i == f.at && f.items[i].ready == .Ready { f.real.push((track_name(f.items[i].url), f.clock)) }
+        f.tell_motion()
+    }
+    if f.items[f.at].ready == .Failed && (f.leaves || f.chance()) { f.pass_on(false); return }
+    let running = f.moves()
+    if running || f.running_on > 0.0 {
+        if !running { f.running_on -= 0.05 }
+        f.clock += 0.05 * f.rate
+        if f.clock > f.items[f.at].length { f.clock = f.items[f.at].length }
+        f.real.push((track_name(f.items[f.at].url), f.clock))
+        if f.clock >= f.items[f.at].length {
+            let item = f.items[f.at].id
+            f.later(0.0, .Ended { turn, item })
+            f.running_on = 0.0
+            // AVPlayer has gone on before anybody hears of the end.
+            if f.hold || f.at + 1 >= f.items.len() { f.stopped_at_end = true; f.wants = false; f.tell_motion() } else { f.pass_on(true) }
+            return
+        }
+        if f.running_on <= 0.0 && !running { f.later(0.0, .Tick { turn }) }
+        if running && (f.up * 20.0).round() % 5.0 == 0.0 { f.later(0.0, .Tick { turn }) }
+    } else if f.odd > 0 && f.chance() { f.later(0.0, .Tick { turn }) }
+    if f.chance() && f.chance() && turn > 1 { f.later(0.3, .Tick { turn: turn - 1 }); f.later(0.3, .Ended { turn: turn - 1, item: 101 }); f.later(0.2, .Moved { turn: turn - 1 }) }
+    if f.packets && f.odd > 0 && f.dice.next() % 400 == 0 { f.later(0.0, .PacketsBroke { turn }) }
+    if f.odd > 0 && f.items[f.at].remote && f.dice.next() % 700 == 0 { let item = f.items[f.at].id; f.later(0.0, .Broke { turn, item, why: .Some("the network went away") }) }
+}
+pub fn Fake.pass_on(mut f: Fake, ended: bool) {
+    f.at += 1
+    f.clock = 0.0
+    f.stopped_at_end = false
+    f.loading = if f.odd > 0 { (f.dice.next() % 10).to_f64() / 10.0 } else { 0.0 }
+    // What cannot be loaded is passed over.
+    while f.at < f.items.len() && f.items[f.at].ready == .Failed { f.at += 1 }
+    if ended && f.at < f.items.len() { f.real.push((track_name(f.items[f.at].url), 0.0)) }
+    let t = f.turn
+    f.later(if f.odd > 0 { (f.dice.next() % 4).to_f64() / 20.0 } else { 0.0 }, .Moved { turn: t })
+    f.tell_motion()
+}
+/// Somebody wants to be there.
+pub fn Stage1.may(s: Stage1, track: str, at: f64) { fake(s.id, { mut f => f.real.push((track.clone(), at)) }) }
+pub fn Stage1.seen(s: Stage1, event: str) -> u64 { let n: u64 = 0; for e in s.events { if e.0 == event { n += 1 } }; n }
+pub fn Stage1.last(s: Stage1, event: str) -> str { let r = ""; for e in s.events { if e.0 == event { r = e.1.clone() } }; r }
+pub fn Stage1.trouble(s: Stage1) -> str { fake(s.id, { mut f => if f.wrong.len() > 0 { f.wrong[0].clone() } else { "" } }) }
+pub fn Stage1.noted(s: Stage1) -> f64 { fake(s.id, { mut f => if f.note is .Some(c) { c.position_seconds } else { -1.0 } }) }
+pub fn Stage1.noted_track(s: Stage1) -> str { fake(s.id, { mut f => if f.note is .Some(c) { c.track_id.clone() } else { "" } }) }
+pub fn Stage1.clock(s: Stage1) -> f64 { fake(s.id, { mut f => f.clock }) }
+pub fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.06 }
+
+pub fn a_track(name: str, i: u64, length: u64) -> sound.Track { sound.Track { url: "file:///books/$name~$length.m4b", id: name.clone(), offset: (i * length).to_f64(), title: "Title $name", artist: "A", album: "B", chapters: [] } }
+pub fn a_load(name: str, at: f64, play: bool) -> sound.Load { sound.Load { url: "file:///books/$name~10.m4b", position: at, rate: 1.0, autoplay: play, scope: .Some("me:book"), track: .Some(name.clone()) } }
+pub fn far(name: str, length: u64) -> str { "https://h/api/books/b/tracks/x/stream?name=/$name~$length.m4b" }

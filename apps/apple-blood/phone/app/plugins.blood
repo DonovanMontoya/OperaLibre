@@ -1,0 +1,163 @@
+/// The page's calls that need the screen, in the words of the plugins it knows.
+namespace phoneapp
+
+const ON_ICON: i64 = 40
+const ON_SHARED: i64 = 41
+const ON_MAY: i64 = 42
+const ON_ASKED: i64 = 43
+const ON_NOTHING: i64 = 44
+
+fn json(all: Vec<(str, str)>) -> page.Reply { let j = sound.Json.new(); for x in all { j.put(x.0, x.1) }; page.Reply.Done(j.done()) }
+fn about(key: str) -> str needs { Door } { kit.words(Ui.about(kit.Apple.main_bundle(kit.Apple.c_bundle()), kit.text(key))) }
+/// Keeps a call until its answer comes, and names it by a number.
+fn await(q: page.Asked) -> u64 needs { Door } { let n = next_number(); mem({ mut m => m.waiting_answers.push((n, q.clone())) }); n }
+
+fn screen_call(q: page.Asked) -> page.Reply needs { Door, car.Settings } {
+    match q.plugin {
+        "NativeTabs" => match q.method {
+            "configure" => configure(q),
+            "ground" => { drop_launch(); let id = mem({ mut m => m.tabs }); let t = std.hot.box_take<tabs.Tabs>(id); let p = t.ground(q.text("chrome")); std.hot.box_put(id, move t); if thing("root") is .Some(_) { paint(p) }; .Done("") }
+            "launchCoverShown" => { drop_launch(); tabs.launch_cover_shown(q.text("ground"), q.text("ink"), q.text("rule")); .Done("") }
+            "hide" => { tab({ mut t => t.hide() }); if thing("root") is .Some(_) { hide_bar() }; .Done("") }
+            "reveal" => { reveal(); .Done("") }
+            _ => page.no("not implemented"),
+        },
+        "DeviceFold" => { look_at_fold(false); .Done(mem({ mut m => m.screen.fold.clone() })) }
+        "AppIcon" => {
+            let app = Ui.app(Ui.c_app())
+            if q.method == "current" { return if Ui.has_icons(app) { json([("name", kit.some_words(Ui.icon(app)) ?? "Classic")]) } else { .Done("") } }
+            let .Some(name) = q.text("name") else { return page.no("Missing icon name") }
+            Ui.set_icon(app, if name == "Classic" { .None } else { kit.text(name) }, block(ON_ICON, await(q), 0))
+            .Later
+        }
+        "App" => match q.method {
+            "getInfo" => json([("name", about("CFBundleDisplayName")), ("id", about("CFBundleIdentifier")), ("build", about("CFBundleVersion")), ("version", about("CFBundleShortVersionString"))])
+            "getState" => .Done("{\"isActive\":${if Ui.app_state(Ui.app(Ui.c_app())) == 0 { "true" } else { "false" }}}"),
+            "minimizeApp" | "exitApp" | "toggleBackButtonHandler" => page.Reply.No { why: "not implemented on ios", code: "UNIMPLEMENTED" },
+            _ => page.no("not implemented"),
+        },
+        "Haptics" => {
+            match q.method {
+                "impact" => { let g = kit.made(Ui.knock(kit.Apple.alloc(.Some(Ui.c_knock())), match q.text("style") ?? "" { "LIGHT" => 0, "MEDIUM" => 1, _ => 2 })); Ui.knocks(g) }
+                "selectionStart" => { let g = kit.new_object(.Some(Ui.c_tick())); Ui.ready(g); hold("ticker", g) }
+                "selectionChanged" => { let g = thing("ticker"); if g is .Some(_) { Ui.ticks(g); Ui.ready(g) } }
+                "selectionEnd" => hold("ticker", .None),
+                _ => return page.no("not implemented"),
+            }
+            .Done("")
+        }
+        "StatusBar" => {
+            if q.method == "setStyle" { let n: i64 = match q.text("style") ?? "" { "DARK" => 1, "LIGHT" => 3, _ => 0 }; mem({ mut m => m.screen.status_style = n }); Ui.renew_status_bar(thing("root")) }
+            .Done("")
+        }
+        "ScreenOrientation" => turn_call(q),
+        "LocalNotifications" => match q.method {
+            // Android's; an iPhone has none.
+            "createChannel" => page.Reply.No { why: "not implemented on ios", code: "UNIMPLEMENTED" },
+            "requestPermissions" => { Ui.ask_notify(Ui.notices(Ui.c_notices()), 7, block(ON_ASKED, await(q), 0)); .Later }
+            "checkPermissions" | "schedule" => { Ui.may_notify(Ui.notices(Ui.c_notices()), block(ON_MAY, await(q), 0)); .Later }
+            _ => page.no("not implemented"),
+        },
+        "Share" => if q.method == "canShare" { .Done("{\"value\":true}") } else { share(q) },
+        "FilePicker" => {
+            if q.method != "pickFiles" { return page.no("not implemented") }
+            let c = top_controller()
+            if c is .None { return page.no("pickFiles canceled.") }
+            let p = kit.made(Ui.picker(kit.Apple.alloc(.Some(Ui.c_picker())), kit.list([Ui.kind(Ui.c_kind(), kit.text("public.data"))]), true))
+            if thing("picker ear") is .None { hold("picker ear", kit.new_object(kit.class("OperaPicker"))) }
+            Ui.set_picker_delegate(p, thing("picker ear"))
+            Ui.set_many(p, (q.whole("limit") ?? 0) == 0)
+            Ui.set_presented(p, 0)
+            // One at a time: whoever asked before is answered as if it had been put away.
+            let before = mem({ mut m => { let x = for w in m.waiting_answers { if w.1.plugin == "FilePicker" { break w.0 } } else { 0u64 }; x } })
+            if before != 0 { if waiting(before) is .Some(o) { reply(o, page.no("pickFiles canceled.")) } }
+            let _ = await(q)
+            Ui.present(c, p, true, .None)
+            .Later
+        }
+        _ => page.no("\"${q.plugin}\" plugin is not implemented on ios"),
+    }
+}
+
+// Turns. A lock names the phone's own position, whose left is the window's right.
+
+fn turn_name() -> str needs { Door } { match Ui.held(Ui.device(Ui.c_device())) { 3 => "landscape-primary", 4 => "landscape-secondary", 2 => "portrait-secondary", _ => "portrait-primary" } }
+fn turned() needs { Door } { let n = Ui.held(Ui.device(Ui.c_device())); if n >= 1 && n <= 4 { let j = sound.Json.new(); j.put("type", turn_name()); hear(.In(.Event { plugin: "ScreenOrientation", event: "screenOrientationChange", json: j.done(), hold: false })) } }
+/// 2 upright, 4 upside down, 8 and 16 on a side.
+fn turns_allowed() -> u64 needs { Door } { let n = mem({ mut m => m.screen.turns }); if n != 0 { n } else if on_pad() { 30 } else { 26 } }
+fn turn_call(q: page.Asked) -> page.Reply needs { Door } {
+    if q.method == "orientation" { return json([("type", turn_name())]) }
+    let to = 30u64
+    if q.method == "lock" {
+        let .Some(name) = q.text("orientation") else { return page.no("Input option 'orientation' must be provided.") }
+        to = match name { "any" => 30, "landscape" | "landscape-primary" => 8, "landscape-secondary" => 16, "portrait-secondary" => 4, _ => 2 }
+        mem({ mut m => m.screen.turns = to })
+    } else { mem({ mut m => m.screen.turns = 0 }) }
+    let r = thing("root")
+    let w = thing("window")
+    if r is .None || w is .None { return .Done("") }
+    Ui.renew_turns(r)
+    Ui.turn_scene(Ui.scene(w), kit.made(Ui.turned_to(kit.Apple.alloc(.Some(Ui.c_geometry())), to)), block(ON_NOTHING, 0, 0))
+    .Done("")
+}
+
+// Notices.
+
+fn may_notify(n: u64, settings: Option<kit.Obj>) needs { Door } {
+    // 0 not asked yet, 1 no, 2 to 4 yes.
+    let s = Ui.may(settings)
+    let q = mem({ mut m => for w in m.waiting_answers { if w.0 == n { break Option<page.Asked>.Some(w.1.clone()) } } else { Option<page.Asked>.None } })
+    let .Some(x) = q else { return }
+    if x.method == "checkPermissions" { let _ = waiting(n); reply(x, json([("display", match s { 0 => "prompt", 1 => "denied", _ => "granted" })])); return }
+    if s == 0 { Ui.ask_notify(Ui.notices(Ui.c_notices()), 7, block(ON_ASKED, n, 0)) } else { notify(n) }
+}
+fn asked_notify(n: u64, yes: bool, error: Option<kit.Obj>) needs { Door } {
+    let q = mem({ mut m => for w in m.waiting_answers { if w.0 == n { break w.1.method.clone() } } else { "" } })
+    if q == "schedule" { notify(n); return }
+    let .Some(x) = waiting(n) else { return }
+    reply(x, if error is .Some(_) { page.no("Failed to request notification permission.") } else { json([("display", if yes { "granted" } else { "denied" })]) })
+}
+/// With or without leave: the system decides whether anything is shown.
+fn notify(n: u64) needs { Door } {
+    let .Some(q) = waiting(n) else { return }
+    let ids: Vec<str> = []
+    for x in q.list("notifications") {
+        let .Some(id) = x.whole("id") else { reply(q, page.no("Notification missing identifier.")); return }
+        let c = kit.new_object(.Some(Ui.c_notice()))
+        Ui.set_notice_title(c, kit.text(x.text("title") ?? ""))
+        Ui.set_notice_text(c, kit.text(x.text("body") ?? ""))
+        Ui.notify(Ui.notices(Ui.c_notices()), Ui.notice(Ui.c_notice_request(), kit.text("$id"), c, .None), .None)
+        ids.push("{\"id\":\"$id\"}")
+    }
+    reply(q, .Done("{\"notifications\":[${std.text.join(ids, ",")}]}"))
+}
+
+// Sharing.
+
+fn share(q: page.Asked) -> page.Reply needs { Door } {
+    let items: Vec<Option<kit.Obj>> = []
+    if q.text("text") is .Some(t) { items.push(kit.text(t)) }
+    if q.text("url") is .Some(u) { let x = kit.url(u); if x is .Some(_) { items.push(x) } }
+    let files: Option<Vec<str>> = if q.raw("files") is .Some(raw) { try std.json.decode<Vec<str>>(raw) } else { .None }
+    if files is .Some(all) { for f in all { let x = kit.url(f); if x is .Some(_) { items.push(x) } } }
+    if items.len() == 0 { return page.no("Must provide at least url, text or files") }
+    let c = top_controller()
+    if c is .None { return page.no("Share canceled") }
+    if kit.Apple.is_a(c, .Some(Ui.c_share())) { return page.no("Can't share while sharing is in progress") }
+    let s = kit.made(Ui.share(kit.Apple.alloc(.Some(Ui.c_share())), kit.list(items), .None))
+    if q.text("title") is .Some(t) { Ui.set_key(s, kit.text(t), kit.text("subject")) }
+    Ui.set_shared(s, block(ON_SHARED, await(q), 0))
+    // An iPad shows it beside something: the middle of the window, without an arrow.
+    let p = Ui.popover(s)
+    if p is .Some(_) { let v = Ui.view(c); let b = Ui.bounds(v); Ui.set_popover_view(p, v); Ui.set_popover_at(p, rect(b.x + b.w / 2.0, b.y + b.h / 2.0, 0.0, 0.0)); Ui.set_popover_arrows(p, 0) }
+    Ui.present(c, s, true, .None)
+    .Later
+}
+fn shared(n: u64, how: Option<kit.Obj>, done: bool) needs { Door } { if waiting(n) is .Some(q) { reply(q, if done { json([("activityType", kit.words(how))]) } else { page.no("Share canceled") }) } }
+fn icon_set(n: u64, error: Option<kit.Obj>) needs { Door } { if waiting(n) is .Some(q) { reply(q, if error is .Some(_) { page.no(kit.reason(error)) } else { json([("name", q.text("name") ?? "")]) }) } }
+fn picked(urls: Option<kit.Obj>) needs { Door } {
+    let n = mem({ mut m => for w in m.waiting_answers { if w.1.plugin == "FilePicker" { break w.0 } } else { 0u64 } })
+    let .Some(q) = waiting(n) else { return }
+    if urls is .None { reply(q, page.no("pickFiles canceled.")); return }
+    reply(q, page.picked([kit.words(kit.Apple.url_path(kit.Apple.item(urls, i))) for i in 0..kit.Apple.count(urls)]))
+}

@@ -1,0 +1,151 @@
+/// The audio that is measured, in the form it has now and in the one that is tried, and the app that plays both.
+namespace streaming
+
+pub struct Wish { pub out: str, pub duration: u64, pub pairs: u64, pub cover: bool, pub baseline: Option<str>, pub rate: f64, pub gain: f64, pub source: Option<str>, pub continuous: bool, pub transport: str }
+
+priv fn ffmpeg(args: Vec<str>) needs { std.sys.Process } fails { follow.Wrong } { let all: Vec<str> = ["-v", "error"]; for a in args { all.push(a.clone()) }; follow.run("ffmpeg", all, .None, 7200)? }
+priv fn noise(seconds: u64) -> str { "anoisesrc=color=pink:sample_rate=44100:duration=$seconds:seed=47" }
+/// The digest of the sound in a file: as it is packed, or as it is heard.
+priv fn sound_digest(file: str, heard: bool) -> str needs { std.sys.Process } fails { follow.Wrong } {
+    let args: Vec<str> = ["-v", "error", "-i", file.clone(), "-map", "0:a"]
+    if !heard { args.push("-c"); args.push("copy") }
+    for a in ["-f", "hash", "-hash", "sha256", "-"] { args.push(a.clone()) }
+    library.trimmed(follow.told("ffmpeg", args)?)
+}
+/// A whole number without its `.0`, as the settings have always been written.
+priv fn short(x: f64) -> std.json.Value { if std.f64.floor(x) == x { follow.count(x.to_u64()) } else { follow.real(x) } }
+priv fn size_of(p: str) -> u64 needs { std.sys.Fs } { match (try std.sys.Fs.stat(p)) { .Ok(s) => s.len, .Err(_) => 0 } }
+priv fn rename(from: str, to: str) needs { std.sys.Fs } fails { follow.Wrong } { if (try std.sys.Fs.rename(from, to)) is .Err(e) { fail follow.wrong("$to: ${e.kind.message()}") } }
+
+/// A file with the server's smaller index, or as the packets the phone app reads.
+pub fn write_small(from: str, to: str, kind: str) needs { std.sys.Fs } fails { follow.Wrong } {
+    try {
+        let fd = std.sys.Fs.open(from, .Read)?
+        defer std.sys.close_quiet(move fd)
+        let size = std.sys.Fs.size(fd)?
+        let out = std.sys.Fs.open(to, .CreateNew)?
+        defer std.sys.close_quiet(move out)
+        let some = std.bytes.Bytes.with_capacity(1048576)
+        if kind == "compact" {
+            let .Some(f) = operalibre.make_front(fd, size) else { fail follow.wrong("$from cannot be made smaller.") }
+            std.sys.Fs.write_all(out, f.bytes.view_of())?
+            let at = f.bytes.len() + f.removed
+            while at < size { some.clear(); let n = std.sys.Fs.read_at(fd, at, 1048576, mut some)?; if n == 0 { break }; std.sys.Fs.write_all(out, some.view_of())?; at += n }
+        } else {
+            let .Some(p) = operalibre.make_view(fd, size) else { fail follow.wrong("$from cannot be made into packets.") }
+            let at: u64 = 0
+            while at < p.length {
+                some.clear()
+                let n = std.num.min(65536u64, p.length - at)
+                if !(operalibre.read_view(p, fd, at, n, mut some) is .Length(_)) { fail follow.wrong("$from could not be read.") }
+                std.sys.Fs.write_all(out, some.view_of())?
+                at += n
+            }
+        }
+    } catch { std.sys.IoError { kind, .. } => fail follow.wrong("$from: ${kind.message()}"), _ => ? }
+}
+
+pub fn prepare(w: Wish) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { follow.Wrong } {
+    follow.new_folder(w.out)?
+    let root = follow.whole(w.out)
+    follow.new_folder("$root/hls")?
+    let flat = "$root/flat.m4a"
+    let duration = w.duration.to_f64()
+    if w.source is .Some(s) {
+        follow.copy_file(s, flat)?
+        let said: Option<f64> = try std.num.parse_f64(library.trimmed(follow.told("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", flat.clone()])?))
+        let .Some(d) = said else { fail follow.wrong("ffprobe does not say how long $s is.") }
+        duration = d
+    } else if w.continuous { ffmpeg(["-f", "lavfi", "-i", noise(w.duration), "-ac", "1", "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", flat.clone()])? } else {
+        ffmpeg(["-f", "lavfi", "-i", noise(30), "-ac", "1", "-c:a", "aac", "-b:a", "64k", "$root/seed.m4a"])?
+        ffmpeg(["-stream_loop", "${w.duration / 30 - 1}", "-i", "$root/seed.m4a", "-map", "0:a", "-c", "copy", "-t", "${w.duration}", "-movflags", "+faststart", flat.clone()])?
+    }
+    if w.cover {
+        ffmpeg(["-f", "lavfi", "-i", "color=c=black:s=1200x1200,noise=alls=100:allf=u:all_seed=47", "-frames:v", "1", "-q:v", "3", "$root/cover.jpg"])?
+        ffmpeg(["-i", flat.clone(), "-i", "$root/cover.jpg", "-map", "0:a", "-map", "1:v", "-c", "copy", "-disposition:v", "attached_pic", "-movflags", "+faststart", "$root/covered.m4a"])?
+        rename("$root/covered.m4a", flat)?
+    }
+    let sum = sound_digest(flat, false)?
+    if w.transport == "bootstrap" {
+        ffmpeg(["-i", flat.clone(), "-map", "0:a", "-c", "copy", "-f", "hls", "-hls_time", "1", "-hls_playlist_type", "vod", "-hls_segment_type", "fmp4", "$root/hls/book.m3u8"])?
+        if sound_digest("$root/hls/book.m3u8", false)? != sum { fail follow.wrong("Encoded audio payloads differ") }
+    } else { follow.write_text("$root/hls/book.m3u8", "#EXTM3U\n#EXTINF:${std.json.encode(short(duration))},\nbook0.m4s\n")? }
+    let (heard, older, me): (std.json.Value, std.json.Value, std.json.Value) = (.Null, .Null, .Null)
+    if w.transport != "bootstrap" {
+        me = follow.member(follow.made_with()?, "follow") ?? .Null
+        write_small(flat, "$root/compact.m4a", w.transport)?
+        let same = sound_digest(flat, true)?
+        if sound_digest("$root/compact.m4a", true)? != same { fail follow.wrong("Decoded compact audio differs") }
+        heard = follow.text(same)
+        if w.baseline is .Some(program) {
+            follow.run(program, ["compact", flat.clone(), "$root/baseline.m4a"], .None, 600)?
+            if sound_digest("$root/baseline.m4a", true)? != same { fail follow.wrong("Decoded baseline audio differs") }
+            older = follow.text(follow.digest_of(program)?)
+            rename(flat, "$root/source.m4a")?
+            rename("$root/baseline.m4a", flat)?
+        }
+    }
+    let half = if w.source is .Some(_) { std.f64.floor(duration / 2.0) } else { (w.duration / 2).to_f64() }
+    let config: Vec<(str, std.json.Value)> = [
+        ("pairs", follow.count(w.pairs)), ("positions", follow.list_of([follow.count(0), follow.count(half.to_u64())])), ("speeds", follow.list_of([follow.count(40), follow.count(4)])),
+        ("latencyMs", follow.count(40)), ("duration", short(duration)), ("encodedAudioHash", follow.text(sum)), ("candidate", follow.text(w.transport)), ("rate", short(w.rate)), ("gain", short(w.gain)),
+        ("baseline", follow.text(if w.baseline is .Some(_) { "previous compact index" } else { "original faststart" })), ("baselineCompactorSHA256", older), ("compactorSHA256", me),
+        ("embeddedCoverBytes", follow.count(if w.cover { size_of("$root/cover.jpg") } else { 0 })), ("decodedAudioHash", heard), ("ffmpeg", follow.text(follow.told("ffmpeg", ["-version"])?.split("\n")[0])),
+    ]
+    follow.save("$root/fixture.json", follow.object_of(config))?
+    follow.say(root)
+}
+
+// The app.
+
+priv fn plist(v: std.json.Value) -> str {
+    match v {
+        .Str { value } => "<string>${xml.escape(value)}</string>",
+        .Bool { value } => if value { "<true/>" } else { "<false/>" },
+        .List { .. } => "<array>${std.text.join([plist(x) for x in follow.items_of(v)], "")}</array>",
+        _ => if v.is_number() { let n = std.json.encode(v); if n.contains(".") { "<real>$n</real>" } else { "<integer>$n</integer>" } } else { "<dict></dict>" },
+    }
+}
+
+priv const PLAYER_FOLDER: str = "apps/web/ios/App/App"
+/// The player, and what it is built with: it names Now Playing's artwork as the car's library does.
+priv const PLAYER: [str; 5] = ["AudiobookPlayer.swift", "PacketAudioAsset.swift", "CarLibrary.swift", "CarLibraryStore.swift", "StoredRecords.swift"]
+priv const HARNESS: str = "script/performance/streaming"
+
+priv fn setting(config: std.json.Value, key: str, other: std.json.Value) -> std.json.Value { follow.member(config, key) ?? other.clone() }
+priv fn digest_in(checkout: str, file: str) -> std.json.Value needs { std.sys.Fs } { let d: Option<str> = try follow.digest_of("$checkout/$file"); if d is .Some(x) { follow.text(x) } else { .Null } }
+
+/// Builds the app for a simulator, with the address of the fixture's server in it.
+pub fn build(folder: str, checkout: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { follow.Wrong } {
+    let root = follow.whole(folder)
+    let config = follow.json_in("$root/fixture.json")?
+    let base = follow.needed(follow.json_in("$root/server.json")?, "base")?
+    let app = "$root/StreamingBench.app"
+    follow.new_folder(app)?
+    let yes = std.json.Value.Bool { value: true }
+    let half = follow.list_at(config, "positions")[1].as_f64() ?? 0.0
+    let about: Vec<(str, str)> = [
+        ("CFBundleIdentifier", plist(follow.text("com.operalibre.streamingbench"))), ("CFBundleName", plist(follow.text("StreamingBench"))), ("CFBundleExecutable", plist(follow.text("StreamingBench"))), ("CFBundlePackageType", plist(follow.text("APPL"))),
+        ("CFBundleVersion", plist(follow.text("1"))), ("CFBundleShortVersionString", plist(follow.text("1.0"))), ("MinimumOSVersion", plist(follow.text("17.0"))), ("UIDeviceFamily", plist(follow.list_of([follow.count(1), follow.count(2)]))),
+        ("UILaunchScreen", "<dict></dict>"), ("UIBackgroundModes", plist(follow.list_of([follow.text("audio")]))), ("NSAppTransportSecurity", "<dict><key>NSAllowsArbitraryLoads</key>${plist(yes)}</dict>"),
+        ("UIApplicationSceneManifest", "<dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>"), ("BenchmarkBase", plist(follow.text(base))), ("BenchmarkPairs", plist(setting(config, "pairs", .Null))),
+        ("BenchmarkCandidate", plist(setting(config, "candidate", follow.text("bootstrap")))), ("BenchmarkBaseline", plist(setting(config, "baseline", follow.text("original faststart")))), ("BenchmarkSpeeds", plist(setting(config, "speeds", .Null))),
+        ("BenchmarkRate", plist(setting(config, "rate", follow.count(1)))), ("BenchmarkGain", plist(setting(config, "gain", follow.count(1)))), ("BenchmarkMidpoint", "<real>${std.text.fmt_f64_fixed(half, 1)}</real>"),
+    ]
+    follow.write_text("$app/Info.plist", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n${std.text.join(["\t<key>${k.0}</key>\n\t${k.1}\n" for k in about], "")}</dict>\n</plist>\n")?
+    if follow.is_there("$root/cover.jpg") { follow.copy_file("$root/cover.jpg", "$app/cover.jpg")? }
+    let sdk = library.trimmed(follow.told("xcrun", ["--sdk", "iphonesimulator", "--show-sdk-path"])?)
+    let args: Vec<str> = ["swiftc", "-O", "-swift-version", "5", "-target", "arm64-apple-ios17.0-simulator", "-sdk", sdk, "$checkout/$HARNESS/main.swift", "$checkout/$HARNESS/Bootstrap.swift"]
+    for f in PLAYER { args.push("$checkout/$PLAYER_FOLDER/$f") }
+    args.push("-o")
+    args.push("$app/StreamingBench")
+    follow.run("xcrun", args, .None, 1800)?
+    follow.run("codesign", ["--force", "--sign", "-", app.clone()], .None, 600)?
+    let me = follow.member(follow.made_with()?, "follow") ?? .Null
+    follow.save("$root/build.json", follow.object_of([
+        ("playerSHA256", digest_in(checkout, "$PLAYER_FOLDER/${PLAYER[0]}")), ("packetClientSHA256", digest_in(checkout, "$PLAYER_FOLDER/${PLAYER[1]}")), ("packetServerSHA256", me.clone()), ("compactorSHA256", me.clone()),
+        ("commit", follow.text(library.trimmed(follow.told("git", ["-C", checkout.clone(), "rev-parse", "HEAD"])?))), ("xcode", follow.text(library.trimmed(follow.told("xcodebuild", ["-version"])?))),
+        ("harnessSHA256", follow.object_of([("main.swift", digest_in(checkout, "$HARNESS/main.swift")), ("Bootstrap.swift", digest_in(checkout, "$HARNESS/Bootstrap.swift")), ("streaming", me)])),
+    ]))?
+    follow.say(app)
+}

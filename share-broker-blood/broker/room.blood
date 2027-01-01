@@ -1,0 +1,246 @@
+/// One room: who is in it, what they left for each other, and what was used up. All of it happens in one transaction of the
+/// room's storage, and what stands there has the shapes the broker in TypeScript gave it, so that either can go on.
+namespace broker
+
+/// What the host says about a request.
+pub struct Ask { m: Members, now: i64 }
+
+/// What the host has to do. `need`: ask again with what the storage has under these keys. `read`: ask again with the body, of
+/// at most so many bytes. `pass`: ask this room.
+pub struct Answer { status: u64, head: Vec<(str, str)>, body: Option<str>, puts: Vec<(str, str)>, need: Vec<str>, read: u64, pass: Option<Pass> }
+pub struct Pass { room: str, path: str, named: bool, body: bool, again: bool }
+
+pub fn plain(status: u64) -> Answer { Answer { status, head: [], body: .None, puts: [], need: [], read: 0, pass: .None } }
+pub fn Answer.with(move a: Answer, name: str, value: str) -> Answer { a.head.push((name.clone(), value.clone())); a }
+pub fn unkept(status: u64) -> Answer { plain(status).with("cache-control", "no-store") }
+pub fn json(move body: str) -> Answer { let a = unkept(200).with("content-type", "application/json"); a.body = .Some(move body); a }
+priv fn needs_of(move keys: Vec<str>) -> Answer { let a = plain(0); a.need = move keys; a }
+pub fn reading(most: u64) -> Answer { let a = plain(0); a.read = most; a }
+priv fn Answer.put(move a: Answer, key: str, value: str) -> Answer { a.puts.push((key.clone(), value.clone())); a }
+
+/// A list as JSON, of parts that are JSON already.
+pub fn list(parts: Vec<str>) -> str { let out = "["; for p in parts { if out.len() > 1 { out.push(",") }; out.push(p) }; out.push("]"); out }
+
+/// Refuses a body that is longer than it may be. A host that has not read it yet is told how long that is.
+pub fn measured(a: Ask, most: u64) fails { Answer } {
+    let length = a.m.text("length") ?? ""
+    let wrong = false
+    for i in 0..length.len() { if length.byte(i) < '0' || length.byte(i) > '9' { wrong = true } }
+    if wrong || length.len() > 0 && (std.num.parse_f64(length) ?? 1.0e300) > most.to_f64() { fail plain(413) }
+    let .Some(size) = a.m.whole("size") else { fail reading(most) }
+    if size > most.to_i64() { fail plain(413) }
+}
+pub fn body_of(a: Ask, most: u64) -> str fails { Answer } { measured(a, most)?; a.m.text("body") ?? "" }
+
+/// What the storage has, once the host has told.
+priv fn stored(a: Ask, move keys: Vec<str>) -> Members fails { Answer } {
+    let .Some(v) = a.m.get("stored") else { fail needs_of(move keys) }
+    let .Some(s) = members_of(a.m.t, v) else { fail plain(500) }
+    s
+}
+
+/// Somebody who is in the room.
+priv struct Member { nonce: str, expires: i64 }
+priv fn member_in(s: Members, key: str) -> Option<Member> { let m = s.inner(key)?; .Some(Member { nonce: m.text("nonce")?, expires: m.whole("expiresAt")? }) }
+priv fn member(nonce: str, expires: i64) -> str { "{\"nonce\":${std.json.encode(nonce)},\"expiresAt\":$expires}" }
+
+/// The recipient's own secret and, once asked for, who follows after it.
+priv struct Recovery { digest: Vec<u8>, expires: i64, first: str, next: Option<str> }
+priv const RECOVERY: str = "recovery:recipient"
+priv fn digest_in(m: Members) -> Vec<u8> { let out: Vec<u8> = []; if m.get("digest") is .Some(v) { for x in parts(m.t, v) { out.push(std.num.clamp(whole_of(m.t, x) ?? 0, 0, 255).to_u8()) } }; out }
+priv fn numbers(d: [u8]) -> str { list(["$b" for b in d]) }
+priv fn recovery_in(s: Members) -> Option<Recovery> {
+    let m = s.inner(RECOVERY)?
+    .Some(Recovery { digest: digest_in(m), expires: m.whole("expiresAt") ?? -1, first: m.text("initialNonce") ?? "", next: if m.truthy("successor") { .Some((m.raw("successor") ?? "").to_owned()) } else { .None } })
+}
+priv fn Recovery.text(r: Recovery) -> str { "{\"digest\":${numbers(r.digest)},\"expiresAt\":${r.expires},\"initialNonce\":${std.json.encode(r.first)}${if r.next is .Some(n) { ",\"successor\":$n" } else { "" }}}" }
+priv fn Recovery.opened_by(r: Recovery, secret: str) -> bool { is_recovery_secret(secret) && is_secret(secret, r.digest) }
+/// The number in the claim that is to follow.
+priv fn Recovery.promised(r: Recovery) -> Option<str> { members(members(r.next.clone()?)?.text("payload")?)?.text("nonce") }
+
+/// A recipient who gave the room a secret of their own has to show it, the link alone is not enough from then on.
+priv fn recipient_may(s: Members, c: Claim, secret: str, now: i64) -> bool {
+    if c.role != "recipient" || !s.truthy(RECOVERY) { return true }
+    let .Some(r) = recovery_in(s) else { return false }
+    r.expires == c.expires && c.expires > now && r.opened_by(secret)
+}
+
+priv const QUEUES: [str; 2] = ["queue:producer", "queue:recipient"]
+priv fn Answer.emptied(move a: Answer) -> Answer { for q in QUEUES { a = (move a).put(q, "[]") }; a }
+/// Nothing is left that a link could open.
+priv fn Answer.closed(move a: Answer) -> Answer { (move a).emptied().put("preview", "null").put(RECOVERY, "null") }
+
+/// What those in a room may ask of it.
+pub fn is_action(name: str) -> bool {
+    match name { "claim" | "recovery-claim" | "recovery-successor" | "resume" | "session" | "send" | "poll" | "preview-put" | "preview-read" => true, _ => false }
+}
+
+pub fn room(a: Ask) -> Answer { settled(try asked(a)) }
+pub fn settled(move r: Result<Answer, Answer>) -> Answer { match move r { .Ok(b) => move b, .Err(b) => move b } }
+
+priv fn asked(a: Ask) -> Answer fails { Answer } {
+    if (a.m.text("method") ?? "") != "POST" { return plain(405) }
+    let path = a.m.text("path") ?? ""
+    let now = a.now / 1000
+    if path == "/rate" {
+        let s = stored(a, ["rate"])?
+        let minute = a.now / 60000
+        let count = if s.inner("rate") is .Some(x) { if (x.whole("minute") ?? -1) == minute { (x.whole("count") ?? 0) + 1 } else { 1 } } else { 1 }
+        return if count > 30 { plain(429) } else { plain(204).put("rate", "{\"minute\":$minute,\"count\":$count}") }
+    }
+    if path == "/revoke" { let _ = stored(a, ["revoked"])?; return plain(204).put("revoked", "true").closed() }
+    if path == "/reserve" || path == "/cleanup" { return hold(a, path == "/reserve", now)? }
+    if !is_action(if path == "" { "" } else { path[1..] }) { return plain(404) }
+    let .Some(b) = members(body_of(a, if path == "/preview-put" { LONGEST_PREVIEW } else { 8192 })?) else { return plain(400) }
+    let .Some(name) = if a.m.has("room") { a.m.text("room") } else { b.text("room") } else { return plain(400) }
+    if path == "/preview-put" { return keep_preview(a, b, now)? }
+    let .Some(present) = signed(b, "payload", "signature") else { return plain(400) }
+    let secret = a.m.text("secret") ?? ""
+    let c = believed(name, present, secret, now)
+    if path == "/claim" { return if c is .Some(c) { enter(a, c)? } else { plain(403) } }
+    let .Some(c) = c else { return plain(403) }
+    let own = b.text("recoverySecret") ?? ""
+    match path {
+        "/recovery-claim" => enroll(a, c, own, now)?,
+        "/recovery-successor" => follow(a, c, own, secret, now)?,
+        "/resume" => {
+            let (.Some(next), .Some(generation)) = (signed(b, "nextPayload", "nextSignature"), b.whole("generation")) else { return plain(400) }
+            if generation < 0 || generation >= MOST { return plain(400) }
+            let .Some(next) = believed(name, next, secret, now) else { return plain(403) }
+            rotate(a, c, next, generation, own, now)?
+        },
+        "/preview-read" => {
+            if c.role != "recipient" { return plain(403) }
+            let s = stored(a, ["revoked", RECOVERY, "preview", "claim:recipient"])?
+            if s.truthy("revoked") || !recipient_may(s, c, own, now) { return plain(403) }
+            let .Some(p) = s.inner("preview") else { return plain(404) }
+            let expires = p.whole("expiresAt") ?? -1
+            if expires != c.expires || expires <= now { return plain(404) }
+            if member_in(s, "claim:recipient") is .Some(m) { if m.nonce != c.nonce { return plain(403) } }
+            json("{\"nonce\":${p.raw("nonce") ?? "null"},\"ciphertext\":${p.raw("ciphertext") ?? "null"}}")
+        },
+        _ => talk(a, b, c, path, own, now)?,
+    }
+}
+
+/// A room is set aside for one gift, or given up by whoever set it aside. Its name is never used again.
+priv fn hold(a: Ask, reserve: bool, now: i64) -> Answer fails { Answer } {
+    let no = if reserve { 409u64 } else { 403u64 }
+    let .Some(b) = members(body_of(a, 4096)?) else { return plain(400) }
+    let (.Some(id), .Some(expires)) = (b.text("reservationId"), b.whole("expiresAt")) else { return plain(400) }
+    if id.len() != 43 || !is_url_text(id) { return plain(400) }
+    let s = stored(a, ["reservation", "reservation:cleaned", "revoked", "preview", "claim:producer", "claim:recipient", "queue:producer", "queue:recipient"])?
+    let old = s.inner("reservation")
+    let same = if old is .Some(o) { (o.whole("expiresAt") ?? -1) == expires && is_secret(id, digest_in(o)) } else { false }
+    if !reserve {
+        if !same { return unkept(no) }
+        if s.truthy("revoked") { return unkept(if s.truthy("reservation:cleaned") { 204 } else { no }) }
+        return unkept(204).put("revoked", "true").put("reservation:cleaned", "true").closed()
+    }
+    if expires <= now || expires > now + LONGEST || s.truthy("revoked") { return unkept(no) }
+    if old is .Some(_) { return unkept(if same { 204 } else { no }) }
+    for k in ["preview", "claim:producer", "claim:recipient", "queue:producer", "queue:recipient"] { if s.truthy(k) { return unkept(no) } }
+    unkept(204).put("reservation", "{\"digest\":${numbers(std.crypto.sha256(id))},\"expiresAt\":$expires}")
+}
+
+pub const LONGEST_PREVIEW: u64 = 180 * 1024
+
+/// The sealed picture of the gift, which the sender leaves once.
+priv fn keep_preview(a: Ask, b: Members, now: i64) -> Answer fails { Answer } {
+    let (.Some(nonce), .Some(sealed), .Some(expires)) = (b.text("nonce"), b.text("ciphertext"), b.whole("expiresAt")) else { return plain(400) }
+    if nonce.len() != 16 || !is_url_text(nonce) || sealed.len() < 22 || sealed.len() > 174784 || !is_url_text(sealed) || expires <= now || expires > now + LONGEST { return plain(400) }
+    let s = stored(a, ["revoked", "preview"])?
+    if s.truthy("revoked") || s.truthy("preview") { return plain(409) }
+    plain(204).put("preview", "{\"nonce\":\"$nonce\",\"ciphertext\":\"$sealed\",\"expiresAt\":$expires}")
+}
+
+/// The first use of a link, which is its only one.
+priv fn enter(a: Ask, c: Claim) -> Answer fails { Answer } {
+    if c.nonce == "" || c.previous is .Some(_) { return plain(403) }
+    let key = "claim:${c.role}"
+    let s = stored(a, ["revoked", key.clone()])?
+    if s.truthy("revoked") || s.truthy(key) { return plain(403) }
+    plain(204).put(key, member(c.nonce, c.expires)).put("used:${c.role}:${c.nonce}", "true")
+}
+
+/// The recipient's first use of a link together with a secret of their own. The same again is no fault: the answer may have been lost.
+priv fn enroll(a: Ask, c: Claim, own: str, now: i64) -> Answer fails { Answer } {
+    if c.role != "recipient" || c.previous is .Some(_) || !is_recovery_secret(own) { return unkept(403) }
+    let s = stored(a, ["revoked", "claim:recipient", RECOVERY])?
+    if c.expires > now + LONGEST || s.truthy("revoked") { return unkept(403) }
+    if s.truthy("claim:recipient") || s.truthy(RECOVERY) {
+        let (.Some(m), .Some(r)) = (member_in(s, "claim:recipient"), recovery_in(s)) else { return unkept(403) }
+        let same = m.nonce == c.nonce && m.expires == c.expires && r.first == c.nonce && r.expires == c.expires && r.opened_by(own)
+        return unkept(if same { 204 } else { 403 })
+    }
+    let r = Recovery { digest: std.crypto.sha256(own).to_vec(), expires: c.expires, first: c.nonce.clone(), next: .None }
+    unkept(204).put("claim:recipient", member(c.nonce, c.expires)).put("used:recipient:${c.nonce}", "true").put(RECOVERY, r.text())
+}
+
+/// The claim that will follow the recipient's present one, the same one however often it is asked for.
+priv fn follow(a: Ask, c: Claim, own: str, secret: str, now: i64) -> Answer fails { Answer } {
+    if c.role != "recipient" || !is_recovery_secret(own) { return plain(403) }
+    let s = stored(a, ["claim:recipient", RECOVERY, "revoked", "rotations:recipient"])?
+    let (.Some(m), .Some(r)) = (member_in(s, "claim:recipient"), recovery_in(s)) else { return plain(403) }
+    if s.truthy("revoked") || m.nonce != c.nonce || m.expires != c.expires || r.expires != c.expires || (s.whole("rotations:recipient") ?? 0) >= 16 || !r.opened_by(own) { return plain(403) }
+    if r.next is .Some(n) { return json(n.clone()) }
+    let payload = "{\"room\":${std.json.encode(c.room)},\"role\":\"recipient\",\"nonce\":\"${a.m.text("random") ?? ""}\",\"previousNonce\":${std.json.encode(c.nonce)},\"expiresAt\":${c.expires}}"
+    let next = "{\"payload\":${std.json.encode(payload)},\"signature\":\"${signature(payload, secret)}\"}"
+    r.next = .Some(next.clone())
+    json(move next).put(RECOVERY, r.text())
+}
+
+/// The next claim takes the place of the present one, and what lay in the room is thrown away.
+priv fn rotate(a: Ask, c: Claim, next: Claim, generation: i64, own: str, now: i64) -> Answer fails { Answer } {
+    let follows = if next.previous is .Some(p) { p == .Some(c.nonce.clone()) } else { false }
+    if c.role != next.role || c.nonce == "" || next.nonce == "" || c.nonce == next.nonce || !follows || c.expires != next.expires { return unkept(403) }
+    let (key, times, used) = ("claim:${c.role}", "rotations:${c.role}", "used:${c.role}:${next.nonce}")
+    let s = stored(a, ["revoked", "generation", key.clone(), times.clone(), used.clone(), RECOVERY])?
+    if s.truthy("revoked") || (s.whole("generation") ?? 0) != generation { return unkept(403) }
+    let .Some(m) = member_in(s, key) else { return unkept(403) }
+    let rotations = s.whole(times) ?? 0
+    if m.nonce != c.nonce || m.expires != c.expires || rotations >= 16 || s.truthy(used) { return unkept(403) }
+    let out = unkept(204).with("x-signaling-generation", "${generation + 1}")
+    if c.role == "recipient" && s.truthy(RECOVERY) {
+        let .Some(r) = recovery_in(s) else { return unkept(403) }
+        if r.expires != c.expires || r.promised() != .Some(next.nonce.clone()) || !r.opened_by(own) { return unkept(403) }
+        r.next = .None
+        out = (move out).put(RECOVERY, r.text())
+    }
+    (move out).put("used:${c.role}:${c.nonce}", "true").put(used, "true").put(times, "${rotations + 1}").put(key, member(next.nonce, next.expires)).emptied().put("generation", "${generation + 1}")
+}
+
+/// Leaving something for the other one, looking what the other one left, or only whether one is still in.
+priv fn talk(a: Ask, b: Members, c: Claim, path: str, own: str, now: i64) -> Answer fails { Answer } {
+    let sender = c.role == "producer"
+    let generation = b.whole("generation") ?? -1
+    if b.has("generation") && generation < 0 { return plain(400) }
+    if !b.has("generation") { generation = 0 }
+    let (number, kind) = (b.whole("sequence") ?? 0, b.text("kind") ?? "")
+    if path == "/send" {
+        let .Some(message) = b.text("message") else { return plain(400) }
+        if number < 1 || number > 32 || message.len() > 7168 { return plain(400) }
+        let fits = match kind { "offer" => sender && number == 1, "ready" => !sender && number == 1, "answer" => !sender && number == 2, "ice" => number >= (if sender { 2 } else { 3 }), _ => false }
+        if !fits { return plain(400) }
+    }
+    let after = b.whole("after") ?? -1
+    if path == "/poll" && (after < 0 || after > 32) { return plain(400) }
+    let (key, queue) = ("claim:${c.role}", if sender == (path == "/send") { QUEUES[0].clone() } else { QUEUES[1].clone() })
+    let s = stored(a, ["revoked", RECOVERY, key.clone(), "generation", queue.clone()])?
+    if s.truthy("revoked") || !recipient_may(s, c, own, now) { return plain(403) }
+    let .Some(m) = member_in(s, key) else { return plain(403) }
+    if m.nonce != c.nonce || m.expires != c.expires { return plain(403) }
+    let present = s.whole("generation") ?? 0
+    if path == "/session" { return json("{\"generation\":$present}") }
+    if present != generation { return plain(409) }
+    let there = if s.get(queue) is .Some(v) { parts(s.t, v) } else { [] }
+    if path == "/send" {
+        if number.to_u64() != there.len() + 1 { return plain(409) }
+        let all = [s.t[v.from..v.to].clone() for v in there]
+        all.push("{\"sequence\":$number,\"kind\":\"$kind\",\"message\":${b.raw("message") ?? "\"\""}}")
+        return plain(204).put(queue, list(all))
+    }
+    let new: Vec<str> = []
+    for v in there { if members_of(s.t, v) is .Some(x) { if (x.whole("sequence") ?? 0) > after { new.push(s.t[v.from..v.to].clone()) } } }
+    json(list(new))
+}

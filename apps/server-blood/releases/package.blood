@@ -1,0 +1,5 @@
+/// Fetching from the project's releases, for the server's updates and for the installer.
+Package {
+    name: "releases"
+    deps: [Dep { name: "core", caps: [.Random] }, Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+}

@@ -1,0 +1,179 @@
+/// How Orrery looks: a glass vessel, the bodies in it, and what a merger leaves in the air for a moment.
+namespace rules
+
+priv const STARS: [(f64, f64, f64); 12] = [(54.0, 118.0, 1.1), (118.0, 148.0, 0.85), (282.0, 124.0, 1.2), (346.0, 172.0, 0.9), (84.0, 214.0, 0.8), (208.0, 142.0, 1.0), (322.0, 240.0, 1.1), (148.0, 266.0, 0.85), (254.0, 206.0, 0.9), (68.0, 298.0, 0.95), (344.0, 304.0, 0.85), (196.0, 236.0, 0.75)]
+priv const TURN: f64 = 6.283185307179586
+
+@derive(Copy)
+pub struct Ring { pub x: f64, pub y: f64, pub radius: f64, pub most: f64, pub alpha: f64, pub nova: bool, pub tier: u64 }
+@derive(Copy)
+pub struct Spark { pub x: f64, pub y: f64, pub vx: f64, pub vy: f64, pub life: f64, pub tier: u64 }
+pub struct Words { pub x: f64, pub y: f64, pub text: str, pub alpha: f64, pub big: bool }
+
+pub struct Sky {
+    pub rings: Vec<Ring> = []
+    pub sparks: Vec<Spark> = []
+    pub words: Vec<Words> = []
+    pub aim: f64 = 200.0
+    /// A finger is on the glass, and the next body may fall.
+    pub aiming: bool = false
+    pub ready: bool = true
+    pub calm: bool = false
+    /// The moment in milliseconds, for the warning to beat.
+    pub now: f64 = 0.0
+}
+
+pub fn Sky.is_clear(s: Sky) -> bool { s.rings.len() == 0 && s.sparks.len() == 0 && s.words.len() == 0 }
+
+/// What a merger leaves.
+pub fn Sky.celebrate(mut s: Sky, m: Merge, mut c: Chance) {
+    let r = BODIES[m.tier].1
+    s.rings.push(Ring { x: m.x, y: m.y, radius: r * 0.65, most: r * (if m.nova { 2.8 } else { 1.75 }), alpha: 0.92, nova: m.nova, tier: m.tier })
+    s.words.push(Words { x: m.x, y: most(RIM_Y + 18.0, m.y - 10.0), text: "${if m.combo > 1.0 { "×${number(m.combo)} " } else { "" }}+${number(m.points)}", alpha: 1.0, big: m.combo > 1.0 || m.nova })
+    if s.calm { return }
+    let count: u64 = if m.nova { 18 } else { 7 }
+    for i in 0..count {
+        let angle = TURN * i.to_f64() / count.to_f64() + c.next() * 0.4
+        let speed = (if m.nova { 140.0 } else { 75.0 }) + c.next() * 65.0
+        s.sparks.push(Spark { x: m.x, y: m.y, vx: std.f64.cos(angle) * speed, vy: std.f64.sin(angle) * speed - 20.0, life: 1.0, tier: m.tier })
+    }
+}
+
+pub fn Sky.pass(mut s: Sky, seconds: f64) {
+    for i in 0..s.rings.len() { let r = s.rings[i]; r.radius += (r.most - r.radius) * least(1.0, seconds * 8.0); r.alpha -= seconds * 2.4; s.rings[i] = r }
+    s.rings = [r for r in s.rings if r.alpha > 0.02]
+    for i in 0..s.words.len() { s.words[i].y -= seconds * 36.0; s.words[i].alpha -= seconds * 1.15 }
+    s.words = [w.clone() for w in s.words if w.alpha > 0.02]
+    for i in 0..s.sparks.len() { let k = s.sparks[i]; k.x += k.vx * seconds; k.y += k.vy * seconds; k.vy += 180.0 * seconds; k.life -= seconds * 2.1; s.sparks[i] = k }
+    s.sparks = [k for k in s.sparks if k.life > 0.02]
+}
+
+// Short names for what is drawn again and again.
+@inline(never)
+priv fn Pen.outline(mut p: Pen, style: str, width: f64) { p.set("strokeStyle", style); p.number("lineWidth", width); p.act("stroke", []) }
+@inline(never)
+priv fn Pen.fill(mut p: Pen, style: str) { p.set("fillStyle", style); p.act("fill", []) }
+@inline(never)
+priv fn Pen.disc(mut p: Pen, x: f64, y: f64, r: f64) { p.act("beginPath", []); p.act("arc", [x, y, r, 0.0, TURN]) }
+priv fn Pen.oval(mut p: Pen, x: f64, y: f64, turn: f64) { p.act("beginPath", []); p.act("ellipse", [0.0, 0.0, x, y, turn, 0.0, TURN]) }
+@inline(never)
+priv fn Pen.path(mut p: Pen, points: [f64]) { for i in 0..points.len / 2 { p.act(if i == 0 { "moveTo" } else { "lineTo" }, [points[i * 2], points[i * 2 + 1]]) } }
+/// A list for one argument, such as the lengths of dashes.
+@inline(never)
+priv fn Pen.act_list(mut p: Pen, name: str, first: [f64], list: [f64]) { p.o.open('['); p.o.text(name); for x in first { p.o.number(x) }; p.o.open('['); for x in list { p.o.number(x) }; p.o.close(']'); p.o.close(']') }
+
+priv fn Pen.emblem(mut p: Pen, tier: u64, r: f64) {
+    let (_, _, _, _, light, rim, sign) = BODIES[tier]
+    p.act("save", [])
+    p.set("strokeStyle", light); p.set("fillStyle", light)
+    p.number("globalAlpha", 0.9); p.number("lineWidth", most(1.4, r * 0.072)); p.set("lineCap", "round"); p.set("shadowColor", "rgba(0, 0, 0, 0.28)"); p.number("shadowBlur", 2.0)
+    match sign {
+        "dot" => { p.disc(0.0, 0.0, r * 0.24); p.act("fill", []) }
+        "spark" => {
+            let k = r * 0.46
+            p.act("beginPath", []); p.act("moveTo", [0.0, -k])
+            for to in [(k, 0.0f64), (0.0f64, k), (-k, 0.0f64), (0.0f64, -k)] { p.act("quadraticCurveTo", [0.0, 0.0, to.0, to.1]) }
+            p.act("fill", [])
+        }
+        "band" => { p.oval(r * 0.7, r * 0.24, -0.32); p.act("stroke", []) }
+        "crescent" => { p.act("beginPath", []); p.act("arc", [-r * 0.06, 0.0, r * 0.42, 0.45, TURN - 0.45]); p.act("arc", [r * 0.16, 0.0, r * 0.32, TURN - 0.65, 0.65, 1.0]); p.act("closePath", []); p.act("fill", []) }
+        "cross" => { let k = r * 0.46; p.disc(0.0, 0.0, k * 0.54); p.path([-k, 0.0, k, 0.0]); p.path([0.0, -k, 0.0, k]); p.act("stroke", []) }
+        "crater" => {
+            p.set("strokeStyle", rim); p.number("shadowBlur", 0.0); p.number("globalAlpha", 0.55)
+            for x in [(-0.24f64, -0.14f64, 0.2f64), (0.22, 0.18, 0.14), (0.14, -0.28, 0.09)] { p.disc(r * x.0, r * x.1, r * x.2); p.act("stroke", []) }
+        }
+        "stripes" => {
+            p.act("beginPath", [])
+            for x in [(0.68f64, -0.18f64, -0.02f64), (0.66, 0.2, 0.34)] { p.act("moveTo", [-r * x.0, r * x.1]); p.act("quadraticCurveTo", [0.0, r * x.2, r * x.0, r * x.1]) }
+            p.act("stroke", [])
+        }
+        "compass" => {
+            p.act("beginPath", [])
+            for i in 0..8u64 { let angle = i.to_f64() * TURN / 8.0 - TURN / 4.0; let far = r * (if i % 2 == 0 { 0.52 } else { 0.16 }); p.act(if i == 0 { "moveTo" } else { "lineTo" }, [std.f64.cos(angle) * far, std.f64.sin(angle) * far]) }
+            p.act("closePath", []); p.act("stroke", [])
+        }
+        "ring" => { p.number("lineWidth", most(2.2, r * 0.085)); p.oval(r * 0.84, r * 0.26, -0.28); p.act("stroke", []); p.disc(0.0, 0.0, r * 0.16); p.act("fill", []) }
+        _ => {
+            let (core, tip) = (r * 0.32, r * 0.64)
+            p.disc(0.0, 0.0, core); p.act("stroke", [])
+            for i in 0..12u64 { let angle = i.to_f64() * TURN / 12.0; let (x, y) = (std.f64.cos(angle), std.f64.sin(angle)); p.act("beginPath", []); p.path([x * (core + 5.0), y * (core + 5.0), x * tip, y * tip]); p.act("stroke", []) }
+        }
+    }
+    p.act("restore", [])
+}
+
+priv fn Pen.orb(mut p: Pen, tier: u64, x: f64, y: f64, scale: f64, alpha: f64, angle: f64) {
+    let (_, size, _, colour, light, rim, _) = BODIES[tier]
+    let r = size * scale
+    p.act("save", []); p.act("translate", [x, y]); p.number("globalAlpha", alpha)
+    if tier == 9 { p.disc(0.0, 0.0, r * 1.24); p.gradient([0.0, 0.0, r * 0.78, 0.0, 0.0, r * 1.24], [(0.0, "rgba(255, 240, 178, 0.34)"), (1.0, "rgba(255, 210, 100, 0)")]); p.act("fill", []) }
+    // Its shadow, then the ball itself, lit from above however it turns.
+    p.disc(0.0, r * 0.08, r * 0.99); p.fill("rgba(0, 0, 0, 0.3)")
+    p.disc(0.0, 0.0, r); p.gradient([-r * 0.32, -r * 0.34, r * 0.08, 0.0, 0.0, r], [(0.0, light.clone()), (0.36, colour.clone()), (0.88, rim.clone()), (1.0, colour.clone())]); p.act("fill", [])
+    p.act("save", []); p.act("translate", [-r * 0.3, -r * 0.34]); p.act("rotate", [-0.65]); p.oval(r * 0.24, r * 0.11, 0.0); p.fill("rgba(255, 255, 255, 0.32)"); p.act("restore", [])
+    p.disc(0.0, 0.0, r - 0.6); p.outline("rgba(14, 10, 8, 0.42)", 1.4)
+    p.disc(0.0, 0.0, r - 1.8); p.outline("rgba(255, 244, 214, 0.28)", 0.9)
+    p.act("rotate", [angle])
+    p.emblem(tier, r)
+    p.act("restore", [])
+}
+
+/// The whole picture for a canvas of this many dots.
+pub fn Orrery.paint(o: Orrery, s: Sky, w: f64, h: f64, mut p: Pen) -> str {
+    let scale = least(w / WORLD_WIDTH, h / WORLD_HEIGHT)
+    let (left, right, bottom) = (WELL_LEFT, WELL_RIGHT, WELL_BOTTOM)
+    p.start()
+    p.act("save", []); p.act("clearRect", [0.0, 0.0, w, h]); p.act("translate", [(w - WORLD_WIDTH * scale) * 0.5, (h - WORLD_HEIGHT * scale) * 0.5]); p.act("scale", [scale, scale])
+    p.act("beginPath", []); p.act_list("roundRect", [left, RIM_Y, right - left, bottom - RIM_Y], [6.0, 6.0, 22.0, 22.0])
+    p.gradient([0.0, RIM_Y, 0.0, bottom], [(0.0, "rgba(255, 240, 204, 0.035)"), (0.65, "rgba(14, 12, 22, 0.34)"), (1.0, "rgba(8, 6, 14, 0.56)")]); p.act("fill", [])
+    p.set("fillStyle", "rgba(245, 228, 186, 0.24)")
+    for x in STARS { p.disc(x.0, x.1, x.2); p.act("fill", []) }
+    let y = RIM_Y + 48.0
+    while y < bottom - 28.0 { p.act("beginPath", []); p.path([left + 2.0, y, left + 11.0, y]); p.path([right - 2.0, y, right - 11.0, y]); p.outline("rgba(229, 198, 134, 0.18)", 1.0); y += 48.0 }
+    p.act("beginPath", []); p.path([left + 6.0, DROP_Y, right - 6.0, DROP_Y]); p.outline("rgba(229, 198, 134, 0.16)", 1.5)
+    p.act("beginPath", []); p.path([left, RIM_Y - 6.0, left, bottom - 22.0]); p.act("quadraticCurveTo", [left, bottom, left + 22.0, bottom]); p.act("lineTo", [right - 22.0, bottom]); p.act("quadraticCurveTo", [right, bottom, right, bottom - 22.0]); p.act("lineTo", [right, RIM_Y - 6.0])
+    p.set("lineCap", "round"); p.outline("rgba(229, 198, 134, 0.56)", 2.2)
+    // The rim, and how near the vessel is to being full.
+    let full = least(1.0, o.overflow / OVERFLOW_LIMIT)
+    p.act("save", []); p.act_list("setLineDash", [], [5.0, 6.0]); p.act("beginPath", []); p.path([left + 6.0, RIM_Y, right - 6.0, RIM_Y]); p.outline(if full > 0.02 { "rgba(224, 114, 92, 0.4)" } else { "rgba(229, 198, 134, 0.24)" }, 1.3)
+    if full > 0.02 {
+        let span = (right - left - 12.0) * full
+        let middle = (left + right) * 0.5
+        p.act_list("setLineDash", [], []); p.act("beginPath", []); p.path([middle - span * 0.5, RIM_Y, middle + span * 0.5, RIM_Y]); p.outline("rgba(235, 112, 88, ${fixed(0.72 + 0.28 * std.f64.sin(s.now * 0.014), 2)})", 3.0)
+    }
+    p.act("restore", [])
+    if !o.over {
+        let (light, r) = (BODIES[o.current].4, BODIES[o.current].1)
+        let (x, y) = (s.aim, o.landing(s.aim, o.current))
+        p.act("save", []); p.act_list("setLineDash", [], [3.0, 5.0]); p.act("beginPath", []); p.path([x, DROP_Y + r + 4.0, x, most(DROP_Y + r + 4.0, y - r)])
+        p.number("globalAlpha", if s.aiming { 0.52 } else { 1.0 }); p.outline(if s.aiming { light.clone() } else { "rgba(240, 215, 156, 0.24)" }, if s.aiming { 1.6 } else { 1.15 })
+        if s.aiming && y > RIM_Y { p.act_list("setLineDash", [], [4.0, 4.0]); p.disc(x, y, r); p.number("globalAlpha", 0.38); p.outline(light, 1.5) }
+        p.act("restore", [])
+        p.orb(o.current, x, DROP_Y, if s.ready { 1.0 } else { 0.84 }, if s.ready { 1.0 } else { 0.45 }, 0.0)
+    }
+    for b in o.orbs { p.orb(b.tier, b.x, b.y, if s.calm || b.pop <= 0.0 { 1.0 } else { 1.0 + std.f64.sin(b.pop * TURN / 2.0) * 0.12 }, 1.0, b.angle) }
+    for r in s.rings { p.act("save", []); p.disc(r.x, r.y, r.radius); p.number("globalAlpha", most(0.0, r.alpha)); p.outline(if r.nova { "#fff2bd" } else { BODIES[r.tier].4.clone() }, 2.6); p.act("restore", []) }
+    for k in s.sparks { p.act("save", []); p.number("globalAlpha", most(0.0, k.life)); p.disc(k.x, k.y, 2.2 * k.life); p.fill(BODIES[k.tier].4); p.act("restore", []) }
+    for t in s.words {
+        p.act("save", []); p.number("globalAlpha", least(1.0, most(0.0, t.alpha * 1.4))); p.font(if t.big { "700 15px \"JetBrains Mono\", monospace" } else { "700 13px \"JetBrains Mono\", monospace" }); p.set("textAlign", "center")
+        p.set("fillStyle", if t.big { "#fff3c4" } else { "#f0d79c" }); p.set("shadowColor", "rgba(0, 0, 0, 0.72)"); p.number("shadowBlur", 6.0); p.write(t.text, t.x, t.y); p.act("restore", [])
+    }
+    p.act("restore", [])
+    p.finish()
+}
+
+/// A plate of our own for a library without a readable cover: a bound board with a ruled frame and letters, so that every
+/// piece has something on it.
+pub fn plate() -> str {
+    let p = Pen.new()
+    p.start()
+    p.gradient([0.0, 0.0, 480.0, 480.0], [(0.0, "#7d2f2a"), (1.0, "#3d1512")]); p.act("fillRect", [0.0, 0.0, 480.0, 480.0])
+    p.set("strokeStyle", "#d9b574")
+    p.number("lineWidth", 6.0); p.act("strokeRect", [28.0, 28.0, 424.0, 424.0]); p.number("lineWidth", 2.0); p.act("strokeRect", [44.0, 44.0, 392.0, 392.0])
+    for x in [(44.0f64, 44.0f64), (436.0, 44.0), (44.0, 436.0), (436.0, 436.0)] { p.disc(x.0, x.1, 14.0); p.fill("#d9b574") }
+    p.set("fillStyle", "#f0dcae"); p.set("textAlign", "center"); p.set("textBaseline", "middle")
+    p.font("600 150px Fraunces, Georgia, serif"); p.write("O", 240.0, 480.0 * 0.38)
+    p.font("600 56px Fraunces, Georgia, serif"); p.write("OperaLibre", 240.0, 480.0 * 0.66)
+    p.font("italic 28px Fraunces, Georgia, serif"); p.write("the parlour edition", 240.0, 480.0 * 0.78)
+    p.finish()
+}

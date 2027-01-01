@@ -1,0 +1,139 @@
+/// The bridge between the page and the plugins. The page speaks to it exactly as it spoke to Capacitor's.
+namespace app
+
+pub struct Asked { pub id: str, pub plugin: str, pub method: str, pub given: str }
+
+pub enum Reply {
+    /// JSON, or nothing.
+    Done(str),
+    /// The answer comes later, from somewhere else.
+    Later,
+    No { why: str, code: str },
+}
+pub fn no(why: str) -> Reply { Reply.No { why: why.clone(), code: "" } }
+
+pub fn Asked.text(a: Asked, name: str) -> Option<str> { let r: Option<Option<str>> = try std.json.Cursor.new(a.given).opt_str(name); if r is .Some(x) { x.clone() } else { .None } }
+pub fn Asked.flag(a: Asked, name: str) -> Option<bool> { let r: Option<Option<bool>> = try std.json.Cursor.new(a.given).opt_bool(name); if r is .Some(x) { x } else { .None } }
+pub fn Asked.whole(a: Asked, name: str) -> Option<i64> { let r: Option<Option<i64>> = try std.json.Cursor.new(a.given).opt_i64(name); if r is .Some(x) { x } else { .None } }
+/// The JSON of one member, as it was sent.
+pub fn Asked.raw(a: Asked, name: str) -> Option<str> {
+    try { let c = std.json.Cursor.new(a.given).field(name)?; Option.Some(std.text.from_utf8_lossy(c.raw()?)) } catch { _ => .None }
+}
+pub fn Asked.texts(a: Asked, name: str) -> Vec<str> {
+    let .Some(raw) = a.raw(name) else { return [] }
+    let r: Option<Vec<str>> = try std.json.decode<Vec<str>>(raw)
+    r ?? []
+}
+
+/// Writes `{"name":value,...}` one member at a time.
+pub struct Json { text: str }
+pub fn Json.new() -> Json { Json { text: "{" } }
+priv fn quoted(s: str) -> str { std.json.encode(s) }
+pub fn Json.raw(mut j: Json, name: str, value: str) { if j.text.len() > 1 { j.text.push(",") }; j.text.push(quoted(name)); j.text.push(":"); j.text.push(value) }
+pub fn Json.put(mut j: Json, name: str, value: str) { j.raw(name, quoted(value)) }
+pub fn Json.num(mut j: Json, name: str, value: i64) { j.raw(name, "$value") }
+pub fn Json.flag(mut j: Json, name: str, value: bool) { j.raw(name, if value { "true" } else { "false" }) }
+pub fn Json.done(j: Json) -> str { "${j.text}}" }
+
+pub fn answer(a: Asked, r: Reply, keep: bool) needs { Java, Mem, std.sys.Clock } {
+    if r is .Later { return }
+    let j = Json.new()
+    j.flag("save", keep)
+    j.put("callbackId", a.id)
+    j.put("pluginId", a.plugin)
+    j.put("methodName", a.method)
+    match r {
+        .Done(data) => { j.flag("success", true); if data.len() > 0 { j.raw("data", data) } }
+        .No { why, code } => {
+            j.flag("success", false)
+            let e = Json.new()
+            e.put("message", why)
+            if code.len() > 0 { e.put("code", code) }
+            j.raw("error", e.done())
+        }
+        .Later => {}
+    }
+    run_script("window.Capacitor.fromNative(${j.done()})")
+}
+
+pub fn run_script(s: str) needs { Java, Mem, std.sys.Clock } { on_main(16, Java.string(s)) }
+
+/// Tells everyone listening. With `hold`, an event nobody hears yet waits for the first listener.
+pub fn tell(plugin: str, event: str, data: str, hold: bool) needs { Java, Mem, std.sys.Clock } {
+    let to = mem { mut m => {
+        let found: Vec<Asked> = []
+        for l in m.listeners { if l.plugin == plugin && l.event == event { found.push(Asked { id: l.id.clone(), plugin: plugin.clone(), method: "addListener", given: "" }) } }
+        if found.len() == 0 && hold { m.retained.push((plugin.clone(), event.clone(), data.clone())) }
+        found
+    } }
+    for a in to { answer(a, .Done(data.clone()), true) }
+}
+
+priv fn listen(a: Asked) needs { Java, Mem, std.sys.Clock } {
+    let event = a.text("eventName") ?? ""
+    let old = mem { mut m => {
+        m.listeners.push(Listener { plugin: a.plugin.clone(), event: event.clone(), id: a.id.clone() })
+        let mine: Vec<str> = []
+        let rest: Vec<(str, str, str)> = []
+        for r in m.retained { if r.0 == a.plugin && r.1 == event { mine.push(r.2.clone()) } else { rest.push((r.0.clone(), r.1.clone(), r.2.clone())) } }
+        m.retained = move rest
+        mine
+    } }
+    for d in old { tell(a.plugin, event, d, false) }
+}
+
+priv fn unlisten(a: Asked) needs { Mem, std.sys.Clock } {
+    let id = a.text("callbackId") ?? ""
+    mem { mut m => { let rest: Vec<Listener> = []; for l in m.listeners { if !(l.plugin == a.plugin && l.id == id) { rest.push(l.clone()) } }; m.listeners = move rest } }
+}
+
+/// A fresh page starts with no listeners and a new word. Held events stay, because a launch link may be among them.
+pub fn new_page() needs { Java, Mem, std.sys.Clock } {
+    let slow = mem { mut m => { m.listeners = []; m.waits = []; m.page += 1; m.slow } }
+    if GIFTS_ON { later(slow, 36, Obj.none()) }
+}
+
+/// Keeps a call until its answer comes back from another screen. Answers the number to ask Android with.
+pub fn wait_for(a: Asked, note: str) -> i64 needs { Mem, std.sys.Clock } {
+    mem { mut m => {
+        m.codes = if m.codes >= 60000 { 100 } else { m.codes + 1 }
+        m.waits.push(Wait { code: m.codes, asked: a.clone(), note: note.clone() })
+        m.codes
+    } }
+}
+pub fn waited(code: i64) -> Option<Wait> needs { Mem, std.sys.Clock } {
+    mem { mut m => {
+        for i in 0..m.waits.len() { if m.waits[i].code == code { let w: Option<Wait> = try m.waits.remove(i); return w } }
+        .None
+    } }
+}
+
+/// A call from the page. Runs on the thread the page's messages come in on, so it only sorts.
+pub fn posted(key: str, message: Obj) needs { Java, Mem, std.sys.Clock } {
+    let cut = std.text.find_byte_in(key, 0, key.len(), '/')
+    let word = key[..cut].clone()
+    let plugin = if cut < key.len() { key[cut + 1..].clone() } else { "" }
+    let pool = mem { mut m => if m.key.len() == 0 || m.key != word { Obj.none() } else {
+        match plugin { "Filesystem" | "FilePicker" => m.disk, "LibroDevice" | "GiftImport" => m.slow, _ => m.quick }
+    } }
+    if !pool.is_none() { later(pool, 15, message) }
+}
+
+priv fn read_call(message: str) -> Asked fails { std.json.Bad } {
+    let c = std.json.Cursor.new(message)
+    let given = c.opt_field("options")?
+    Asked { id: c.str_or("callbackId", "-1")?, plugin: c.str_or("pluginId", "")?, method: c.str_or("methodName", "")?, given: if given is .Some(g) { std.text.from_utf8_lossy(g.raw()?) } else { "{}" } }
+}
+
+pub fn asked(message: str) needs { Inside } {
+    let a: Option<Asked> = try read_call(message)
+    let .Some(q) = a else { return }
+    match q.method { "addListener" => { listen(q); return }, "removeListener" => { unlisten(q); return }, _ => {} }
+    answer(q, plugin_call(q), false)
+}
+
+/// The script every page of the app starts with: the parts of Capacitor's bridge the app and its plugins use.
+pub fn bridge_script(key: str) -> str {
+    "(function(w){\"use strict\";var N=w.operalibre,K=\"$key\";if(!N||w!==w.top)return;$BRIDGE})(window);"
+}
+priv const BRIDGE: str = "var c=w.Capacitor||{},cb=new Map(),n=Math.floor(Math.random()*134217728),S=w.WEBVIEW_SERVER_URL='https://localhost';w.androidBridge={postMessage:function(s){N.post(K+'/'+JSON.parse(s).pluginId,s)}};c.DEBUG=false;c.isLoggingEnabled=false;c.Plugins=c.Plugins||{};c.getServerUrl=function(){return S};c.convertFileSrc=function(p){if(typeof p==='string'){if(p[0]==='/')return S+'/_capacitor_file_'+p;if(p.startsWith('file://'))return S+p.replace('file://','/_capacitor_file_');if(p.startsWith('content://'))return S+p.replace('content:/','/_capacitor_content_')}return p};c.getPlatform=function(){return 'android'};c.isNativePlatform=function(){return true};c.isPluginAvailable=function(p){return Object.prototype.hasOwnProperty.call(c.Plugins,p)};c.handleError=function(e){console.error(e)};c.Exception=class extends Error{constructor(m,code,data){super(m);this.message=m;this.code=code;this.data=data}};c.toNative=function(p,m,o,s){var id='-1';if(s&&(typeof s.callback==='function'||typeof s.resolve==='function')){id=String(++n);cb.set(id,s)}N.post(K+'/'+p,JSON.stringify({callbackId:id,pluginId:p,methodName:m,options:o||{}}));return id};c.fromNative=function(r){var s=cb.get(r.callbackId);if(!s)return;var e=r.error;if(e)e=Object.assign(new c.Exception(''),e);if(r.save===false)cb.delete(r.callbackId);try{if(typeof s.callback==='function'){if(r.success)s.callback(r.data);else s.callback(null,e)}else if(r.success)s.resolve(r.data);else s.reject(e)}catch(x){console.error(x)}};c.nativeCallback=function(p,m,o,f){if(typeof o==='function'){f=o;o=null}return c.toNative(p,m,o,{callback:f})};c.nativePromise=function(p,m,o){return new Promise(function(a,b){c.toNative(p,m,o,{resolve:a,reject:b})})};c.addListener=function(p,e,f){var id=c.nativeCallback(p,'addListener',{eventName:e},f);return{remove:async function(){c.removeListener(p,id,e,f)}}};c.removeListener=function(p,id,e,f){c.nativeCallback(p,'removeListener',{callbackId:id,eventName:e},f);cb.delete(id)};c.triggerEvent=function(e,t,d){var v=new Event(e);Object.assign(v,d||{});return(t==='window'?w:document).dispatchEvent(v)};c.PluginHeaders=[{'name':'App','methods':[{'name':'addListener'},{'name':'removeListener'},{'name':'exitApp','rtype':'promise'},{'name':'getInfo','rtype':'promise'},{'name':'getLaunchUrl','rtype':'promise'},{'name':'getState','rtype':'promise'},{'name':'minimizeApp','rtype':'promise'}]},{'name':'Filesystem','methods':[{'name':'addListener'},{'name':'removeListener'},{'name':'readFile','rtype':'promise'},{'name':'writeFile','rtype':'promise'},{'name':'appendFile','rtype':'promise'},{'name':'deleteFile','rtype':'promise'},{'name':'mkdir','rtype':'promise'},{'name':'rmdir','rtype':'promise'},{'name':'readdir','rtype':'promise'},{'name':'getUri','rtype':'promise'},{'name':'stat','rtype':'promise'},{'name':'rename','rtype':'promise'},{'name':'copy','rtype':'promise'},{'name':'downloadFile','rtype':'promise'},{'name':'checkPermissions','rtype':'promise'},{'name':'requestPermissions','rtype':'promise'}]},{'name':'Haptics','methods':[{'name':'addListener'},{'name':'removeListener'},{'name':'vibrate','rtype':'promise'},{'name':'impact','rtype':'promise'},{'name':'notification','rtype':'promise'},{'name':'selectionStart','rtype':'promise'},{'name':'selectionChanged','rtype':'promise'},{'name':'selectionEnd','rtype':'promise'}]},{'name':'LocalNotifications','methods':[{'name':'addListener'},{'name':'removeListener'},{'name':'schedule','rtype':'promise'},{'name':'createChannel','rtype':'promise'},{'name':'checkPermissions','rtype':'promise'},{'name':'requestPermissions','rtype':'promise'},{'name':'areEnabled','rtype':'promise'}]},{'name':'ScreenOrientation','methods':[{'name':'addListener'},{'name':'removeListener'},{'name':'orientation','rtype':'promise'},{'name':'lock','rtype':'promise'},{'name':'unlock','rtype':'promise'}]},{'name':'Share','methods':[{'name':'addListener'},{'name':'removeListener'},{'name':'canShare','rtype':'promise'},{'name':'share','rtype':'promise'}]},{'name':'StatusBar','methods':[{'name':'addListener'},{'name':'removeListener'},{'name':'setStyle','rtype':'promise'},{'name':'show','rtype':'promise'},{'name':'hide','rtype':'promise'}]},{'name':'FilePicker','methods':[{'name':'addListener'},{'name':'removeListener'},{'name':'pickFiles','rtype':'promise'},{'name':'copyFile','rtype':'promise'}]},{'name':'BackgroundDownloads','methods':[{'name':'addListener'},{'name':'removeListener'},{'name':'enqueueBook','rtype':'promise'},{'name':'getStatus','rtype':'promise'},{'name':'getActiveJobIds','rtype':'promise'},{'name':'cancelBook','rtype':'promise'}]},{'name':'LibroDevice','methods':[{'name':'addListener'},{'name':'removeListener'},{'name':'request','rtype':'promise'}]},{'name':'AppIcon','methods':[{'name':'addListener'},{'name':'removeListener'},{'name':'current','rtype':'promise'},{'name':'select','rtype':'promise'}]},{'name':'GiftImport','methods':[{'name':'addListener'},{'name':'removeListener'},{'name':'acquireArchive','rtype':'promise'},{'name':'appendArchive','rtype':'promise'},{'name':'verifyArchive','rtype':'promise'},{'name':'releaseArchive','rtype':'promise'},{'name':'cleanupArchive','rtype':'promise'},{'name':'loadRecoveryState','rtype':'promise'},{'name':'compareAndSwapRecoveryState','rtype':'promise'},{'name':'extract','rtype':'promise'}]}];c.PluginHeaders.forEach(function(h){var p=c.Plugins[h.name]={addListener:function(e,f){return c.addListener(h.name,e,f)}};h.methods.forEach(function(m){if(!m.rtype)return;p[m.name]=function(o){return c.nativePromise(h.name,m.name,o)}})});w.Capacitor=c;"

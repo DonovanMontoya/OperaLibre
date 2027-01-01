@@ -1,0 +1,8 @@
+/// The books being downloaded on an iPhone. Apple's background session carries the files, also while the app is not
+/// running; what is wanted, what has arrived and what may be put where is decided here.
+Package {
+    name: "loads"
+    caps: [.Fs, .Random]
+    test_caps: [.Env, .Fs, .Random]
+    deps: [Dep { name: "downloads", caps: [.Fs] }, Dep { name: "car", caps: [.Fs] }]
+}

@@ -1,0 +1,195 @@
+/// What the car shows. The lists are `car.Library`'s; here they only become CarPlay's objects.
+namespace phoneapp
+
+pub shareable extern service Car {
+    @objc_class("CPListTemplate") fn c_list() -> kit.Obj;
+    @objc_class("CPListSection") fn c_section() -> kit.Obj;
+    @objc_class("CPListItem") fn c_item() -> kit.Obj;
+    @objc_class("CPTabBarTemplate") fn c_tabs() -> kit.Obj;
+    @objc_class("CPNowPlayingTemplate") fn c_playing() -> kit.Obj;
+    @objc_class("CPNowPlayingImageButton") fn c_button() -> kit.Obj;
+    @objc_class("CPAlertTemplate") fn c_alert() -> kit.Obj;
+    @objc_class("CPAlertAction") fn c_choice() -> kit.Obj;
+
+    @objc("setRootTemplate:animated:completion:") fn set_root(o: Option<kit.Obj>, t: Option<kit.Obj>, moving: bool, done: Option<kit.Obj>); // CPInterfaceController
+    @objc("pushTemplate:animated:completion:") fn push(o: Option<kit.Obj>, t: Option<kit.Obj>, moving: bool, done: Option<kit.Obj>); // CPInterfaceController
+    @objc("popToTemplate:animated:completion:") fn pop_to(o: Option<kit.Obj>, t: Option<kit.Obj>, moving: bool, done: Option<kit.Obj>); // CPInterfaceController
+    @objc("templates") fn stack(o: Option<kit.Obj>) -> Option<kit.Obj>; // CPInterfaceController
+    @objc("topTemplate") fn top(o: Option<kit.Obj>) -> Option<kit.Obj>; // CPInterfaceController
+    @objc("containsObject:") fn has(o: Option<kit.Obj>, x: Option<kit.Obj>) -> bool; // NSArray
+    @objc("presentTemplate:animated:completion:") fn present(o: Option<kit.Obj>, t: Option<kit.Obj>, moving: bool, done: Option<kit.Obj>); // CPInterfaceController
+    @objc("dismissTemplateAnimated:completion:") fn dismiss(o: Option<kit.Obj>, moving: bool, done: Option<kit.Obj>); // CPInterfaceController
+    @objc("maximumItemCount") fn most(cls: kit.Obj) -> u64; // +CPListTemplate
+    @objc("initWithTitle:sections:") fn list(o: Option<kit.Obj>, t: Option<kit.Obj>, s: Option<kit.Obj>) -> Option<kit.Obj>; // CPListTemplate
+    @objc("updateSections:") fn renew(o: Option<kit.Obj>, s: Option<kit.Obj>); // CPListTemplate
+    @objc("setEmptyViewTitleVariants:") fn set_empty(o: Option<kit.Obj>, a: Option<kit.Obj>); // CPListTemplate
+    @objc("setEmptyViewSubtitleVariants:") fn set_empty_more(o: Option<kit.Obj>, a: Option<kit.Obj>); // CPListTemplate
+    @objc("setTabImage:") fn set_tab_image(o: Option<kit.Obj>, i: Option<kit.Obj>); // CPTemplate
+    @objc("setTabTitle:") fn set_tab_title(o: Option<kit.Obj>, s: Option<kit.Obj>); // CPTemplate
+    @objc("initWithItems:") fn section(o: Option<kit.Obj>, items: Option<kit.Obj>) -> Option<kit.Obj>; // CPListSection
+    @objc("initWithItems:header:sectionIndexTitle:") fn headed(o: Option<kit.Obj>, items: Option<kit.Obj>, head: Option<kit.Obj>, letter: Option<kit.Obj>) -> Option<kit.Obj>; // CPListSection
+    @objc("initWithText:detailText:") fn line(o: Option<kit.Obj>, a: Option<kit.Obj>, b: Option<kit.Obj>) -> Option<kit.Obj>; // CPListItem
+    @objc("initWithText:detailText:image:accessoryImage:accessoryType:") fn item(o: Option<kit.Obj>, a: Option<kit.Obj>, b: Option<kit.Obj>, i: Option<kit.Obj>, mark: Option<kit.Obj>, kind: i64) -> Option<kit.Obj>; // CPListItem
+    @objc("setPlaying:") fn set_playing(o: Option<kit.Obj>, yes: bool); // CPListItem
+    @objc("setPlayingIndicatorLocation:") fn set_playing_at(o: Option<kit.Obj>, n: i64); // CPListItem
+    @objc("setPlaybackProgress:") fn set_share(o: Option<kit.Obj>, x: f64); // CPListItem
+    @objc("setHandler:") fn set_tapped(o: Option<kit.Obj>, b: Option<kit.Obj>); // CPListItem
+    @objc("initWithTemplates:") fn tabs(o: Option<kit.Obj>, a: Option<kit.Obj>) -> Option<kit.Obj>; // CPTabBarTemplate
+    @objc("sharedTemplate") fn playing(cls: kit.Obj) -> Option<kit.Obj>; // +CPNowPlayingTemplate
+    @objc("addObserver:") fn watch(o: Option<kit.Obj>, w: Option<kit.Obj>); // CPNowPlayingTemplate
+    @objc("removeObserver:") fn unwatch(o: Option<kit.Obj>, w: Option<kit.Obj>); // CPNowPlayingTemplate
+    @objc("updateNowPlayingButtons:") fn set_buttons(o: Option<kit.Obj>, a: Option<kit.Obj>); // CPNowPlayingTemplate
+    @objc("setUpNextButtonEnabled:") fn set_next(o: Option<kit.Obj>, yes: bool); // CPNowPlayingTemplate
+    @objc("setUpNextTitle:") fn set_next_title(o: Option<kit.Obj>, s: Option<kit.Obj>); // CPNowPlayingTemplate
+    @objc("initWithImage:handler:") fn button(o: Option<kit.Obj>, i: Option<kit.Obj>, b: Option<kit.Obj>) -> Option<kit.Obj>; // CPNowPlayingImageButton
+    @c_symbol("CPNowPlayingButtonMaximumImageSize") fn button_size() -> std.ffi.Ptr<kit.Size>;
+    @objc("initWithTitleVariants:actions:") fn alert(o: Option<kit.Obj>, t: Option<kit.Obj>, a: Option<kit.Obj>) -> Option<kit.Obj>; // CPAlertTemplate
+    @objc("initWithTitle:style:handler:") fn choice(o: Option<kit.Obj>, t: Option<kit.Obj>, how: u64, b: Option<kit.Obj>) -> Option<kit.Obj>; // CPAlertAction
+}
+
+const ON_CAR_BOOK: i64 = 50
+const ON_CAR_CHAPTER: i64 = 51
+const ON_CAR_SPEED: i64 = 52
+const ON_CAR_DRAW: i64 = 53
+const ON_CAR_PUSHED: i64 = 54
+const ON_CAR_OK: i64 = 55
+
+/// Its title, its picture and what it says when it is empty.
+const LISTS: [(str, str, str, str); 3] = [
+    ("Listening", "headphones", "Nothing started yet", "Books you are part-way through appear here."),
+    ("Downloaded", "arrow.down.circle", "No downloads", "Download books in OperaLibre to listen without your server."),
+    ("Library", "books.vertical", "No books yet", "Open OperaLibre on your phone to sync your library."),
+]
+
+fn car_begins() needs { Door } {
+    let c = thing("car")
+    let ear = kit.new_object(kit.class("OperaCar"))
+    hold("car ear", ear)
+    mem({ mut m => m.screen.pushing = false })
+    let p = Car.playing(Car.c_playing())
+    Car.watch(p, ear)
+    let all: Vec<Option<kit.Obj>> = []
+    for l in LISTS {
+        let t = kit.made(Car.list(kit.Apple.alloc(.Some(Car.c_list())), kit.text(l.0), kit.list([])))
+        Car.set_tab_image(t, Ui.symbol_as(Ui.c_image(), kit.text(l.1), Ui.symbol_look(Ui.c_symbol_look(), 24.0, 3)))
+        Car.set_tab_title(t, kit.text(l.0))
+        Car.set_empty(t, kit.list([kit.text(l.2)]))
+        Car.set_empty_more(t, kit.list([kit.text(l.3)]))
+        hold("car ${l.0}", t)
+        all.push(t)
+    }
+    Car.set_root(c, kit.made(Car.tabs(kit.Apple.alloc(.Some(Car.c_tabs())), kit.list(all))), false, .None)
+}
+fn car_ends() needs { Door } {
+    Car.unwatch(Car.playing(Car.c_playing()), thing("car ear"))
+    for k in ["car", "car ear", "car Listening", "car Downloaded", "car Library", "car speed", "car speed drawn"] { hold(k, .None) }
+}
+
+fn car_item(b: car.Book, playing: bool) -> Option<kit.Obj> needs { Door } {
+    // 2: a cloud, for what is not on the phone.
+    let i = kit.made(Car.item(kit.Apple.alloc(.Some(Car.c_item())), kit.text(b.title), kit.text(b.line()), cover_of(b), .None, if b.downloaded { 0 } else { 2 }))
+    Car.set_playing(i, playing)
+    Car.set_playing_at(i, 1)
+    if b.share() is .Some(s) { Car.set_share(i, s) }
+    let id = kit.text(b.id)
+    Car.set_tapped(i, block(ON_CAR_BOOK, kit.raw(id), 0))
+    Av.tie(i, 1, id, 1)
+    i
+}
+fn rows(books: Vec<car.Book>, on: str, most: u64) -> Option<kit.Obj> needs { Door } { kit.list([car_item(books[i], books[i].id == on) for i in 0..std.num.min(books.len(), most)]) }
+fn draw_car(mut a: page.App) needs { Door, page.All } {
+    if thing("car") is .None { return }
+    let shelf = a.car.shelf()
+    let on = if a.car.playing(a.player) is .Some(b) { b.id.clone() } else { "" }
+    let most = Car.most(Car.c_list())
+    let down = [b.clone() for b in shelf.books if b.downloaded]
+    for l in [("car Listening", shelf.begun()), ("car Downloaded", down)] {
+        Car.renew(thing(l.0), if l.1.len() == 0 { kit.list([]) } else { kit.list([kit.made(Car.section(kit.Apple.alloc(.Some(Car.c_section())), rows(l.1, on, most)))]) })
+    }
+    let groups: Vec<Option<kit.Obj>> = []
+    for g in shelf.groups(most) { if g.1.len() > 0 { groups.push(kit.made(Car.headed(kit.Apple.alloc(.Some(Car.c_section())), rows(g.1, on, most), kit.text(g.0), .None))) } }
+    Car.renew(thing("car Library"), kit.list(groups))
+    show_speed(a.player.usual_rate())
+}
+fn show_playing(mut a: page.App) needs { Door, page.All } {
+    let c = thing("car")
+    if c is .None { return }
+    draw_car(mut a)
+    let p = Car.playing(Car.c_playing())
+    let stack = Car.stack(c)
+    // Pushing what is on the stack already is an error, and the list of chapters may lie over it.
+    if stack is .Some(_) && Car.has(stack, p) { if kit.raw(Car.top(c)) != kit.raw(p) { Car.pop_to(c, p, true, .None) }; return }
+    if mem({ mut m => { let was = m.screen.pushing; m.screen.pushing = true; was } }) { return }
+    Car.push(c, p, true, block(ON_CAR_PUSHED, 0, 0))
+}
+fn show_speed(rate: f64) needs { Door } {
+    if thing("car") is .None { return }
+    let words = car.rate_words(rate)
+    let same = { let t = thing("car speed"); t is .Some(_) && kit.words(t) == words }
+    let p = Car.playing(Car.c_playing())
+    if same && thing("car speed drawn") is .Some(_) { return }
+    let w = kit.text(words)
+    hold("car speed", w)
+    let size = Car.button_size().read()
+    let r = kit.made(Ui.drawing(kit.Apple.alloc(.Some(Ui.c_drawing())), rect(0.0, 0.0, size.w, size.h)))
+    let i = Ui.drawn(r, block(ON_CAR_DRAW, kit.raw(w), 0))
+    hold("car speed drawn", i)
+    Car.set_buttons(p, kit.list([kit.made(Car.button(kit.Apple.alloc(.Some(Car.c_button())), i, block(ON_CAR_SPEED, 0, 0)))]))
+    Car.set_next(p, true)
+    Car.set_next_title(p, kit.text("Chapters"))
+}
+fn draw_speed(words: Option<kit.Obj>) needs { Door } {
+    let base = Ui.font(Ui.c_font(), 17.0, Ui.w_strong().read())
+    let serif = Ui.font_design(Ui.font_look(base), kit.constant(Ui.d_serif()))
+    let d = inked(Ui.colour(Ui.c_colour(), 0.0, 0.0, 0.0, 1.0))
+    kit.Apple.put(d, if serif is .Some(_) { Ui.font_by(Ui.c_font(), serif, 17.0) } else { base }, kit.constant(Ui.a_font()))
+    let (all, own) = (Car.button_size().read(), Ui.text_size(words, d))
+    Ui.draw_text(words, kit.Point { x: (all.w - own.w) / 2.0, y: (all.h - own.h) / 2.0 }, d)
+}
+fn show_chapters(mut a: page.App) needs { Door, page.All } {
+    let c = thing("car")
+    let .Some(b) = a.car.playing(a.player) else { return }
+    if c is .None || b.chapters.len() == 0 { return }
+    let id = kit.text(b.id)
+    let items: Vec<Option<kit.Obj>> = []
+    for x in b.chapters {
+        if items.len() >= Car.most(Car.c_list()) { break }
+        let i = kit.made(Car.line(kit.Apple.alloc(.Some(Car.c_item())), kit.text(x.title), kit.text(car.clock_words(x.start_seconds))))
+        Car.set_tapped(i, block(ON_CAR_CHAPTER, kit.raw(id), bits(x.start_seconds)))
+        Av.tie(i, 1, id, 1)
+        items.push(i)
+    }
+    let t = kit.made(Car.list(kit.Apple.alloc(.Some(Car.c_list())), kit.text("Chapters"), kit.list([kit.made(Car.section(kit.Apple.alloc(.Some(Car.c_section())), kit.list(items)))])))
+    Car.push(c, t, true, .None)
+}
+fn explain_in_car(why: str) needs { Door } {
+    let c = thing("car")
+    if c is .None { return }
+    let ok = kit.made(Car.choice(kit.Apple.alloc(.Some(Car.c_choice())), kit.text("OK"), 1, block(ON_CAR_OK, 0, 0)))
+    Car.present(c, kit.made(Car.alert(kit.Apple.alloc(.Some(Car.c_alert())), kit.list([kit.text(why)]), kit.list([ok]))), true, .None)
+}
+/// A closed book on red leather, for books without a cover.
+fn draw_spine() -> Option<kit.Obj> needs { Door } { let r = kit.made(Ui.drawing(kit.Apple.alloc(.Some(Ui.c_drawing())), rect(0.0, 0.0, 108.0, 160.0))); Ui.drawn(r, block(ON_SPINE, 0, 0)) }
+fn rgb(r: f64, g: f64, b: f64, a: f64) -> Option<kit.Obj> needs { Door } { Ui.colour(Ui.c_colour(), r, g, b, a) }
+fn draw_spine_on(context: Option<kit.Obj>) needs { Door } {
+    let c = Ui.canvas(context)
+    // 2 and 8: the right corners.
+    let board = Ui.round(Ui.c_path(), rect(0.0, 0.0, 108.0, 160.0), 10, kit.Size { w: 4.0, h: 4.0 })
+    Ui.save(c)
+    Ui.clip(board)
+    let g = kit.made(Ui.blend(.None, kit.list([Ui.core_colour(rgb(0.545, 0.180, 0.122, 1.0)), Ui.core_colour(rgb(0.369, 0.118, 0.075, 1.0)), Ui.core_colour(rgb(0.165, 0.059, 0.031, 1.0))]), [0.0f64, 0.6f64, 1.0f64]))
+    if g is .Some(_) { Ui.paint(c, g, kit.Point { x: 0.0, y: 0.0 }, kit.Point { x: 108.0, y: 160.0 }, 0) }
+    let stripes: Vec<(f64, f64, Option<kit.Obj>)> = [(0.0, 6.0, rgb(0.0, 0.0, 0.0, 0.3)), (6.0, 2.0, rgb(0.722, 0.537, 0.227, 0.4)), (8.0, 2.0, rgb(0.0, 0.0, 0.0, 0.3))]
+    for s in stripes { Ui.fill_with(s.2); Ui.fill(c, rect(s.0, 0.0, s.1, 160.0)) }
+    Ui.restore(c)
+    Ui.draw_with(rgb(0.851, 0.710, 0.455, 0.4))
+    let rule = Ui.square(Ui.c_path(), rect(16.0, 10.0, 84.0, 140.0))
+    Ui.set_line(rule, 1.0)
+    Ui.stroke(rule)
+    let glyph = Ui.symbol_as(Ui.c_image(), kit.text("book.closed"), Ui.symbol_look(Ui.c_symbol_look(), 34.0, 3))
+    if glyph is .None { return }
+    // 1: in this colour, wherever it is drawn.
+    let gilt = Ui.tinted(glyph, rgb(0.851, 0.710, 0.455, 1.0), 1)
+    let s = Ui.image_size(gilt)
+    Ui.draw_image(gilt, kit.Point { x: (108.0 - s.w) / 2.0 + 4.0, y: (160.0 - s.h) / 2.0 })
+}

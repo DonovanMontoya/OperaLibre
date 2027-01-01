@@ -1,0 +1,85 @@
+/// Gifts, as the page receives them. From the Android app; on the iPhone they are switched on, as they are today.
+namespace page
+
+priv fn bounded(a: Asked, name: str) -> u64 fails { boxes.Bad } {
+    let n = a.whole(name) ?? -1
+    if n < 0 || n > boxes.MOST.to_i64() { fail boxes.Bad { why: "" } }
+    n.to_u64()
+}
+priv fn must(a: Asked, name: str) -> str fails { boxes.Bad } { a.text(name) ?? fail boxes.Bad { why: "" } }
+
+@derive(std.Json)
+priv struct Sent { name: str, size: i64, sha256: str, @std.Json(default: true) kind: Option<str> }
+
+/// The leases of the pages. They live with the thread that does this work, one call after another.
+pub struct Gifts { leases: Vec<boxes.Lease> }
+pub fn Gifts.new() -> Gifts { Gifts { leases: [] } }
+
+/// `page` counts the pages this app has shown, so that what one of them took is never another's.
+pub fn Gifts.call(mut g: Gifts, a: Asked, documents: str, page: u64) -> Reply needs { boxes.Links, boxes.Room, std.sys.Fs, std.sys.Random } {
+    let why = match a.method {
+        "acquireArchive" => "Gift staging lease unavailable.", "appendArchive" => "Gift staging append failed.", "verifyArchive" => "Gift archive integrity check failed.",
+        "releaseArchive" => "Gift staging release failed.", "cleanupArchive" => "Gift staging cleanup unavailable.", "extract" => "Gift import could not be completed.", _ => "Gift recovery storage unavailable.",
+    }
+    match (try gift_step(a, documents, page, mut g.leases)) { .Ok(s) => .Done(s.clone()), .Err(_) => no(why) }
+}
+/// Every page but this one is gone, and its leases with it.
+pub fn Gifts.only(mut g: Gifts, page: u64) needs { std.sys.Fs } {
+    let old: Vec<u64> = []
+    for l in g.leases { if l.owner_page() != page && !old.contains(l.owner_page()) { old.push(l.owner_page()) } }
+    for o in old { boxes.release_owner(mut g.leases, o) }
+}
+
+fn gift_step(a: Asked, data: str, page: u64, mut mine: Vec<boxes.Lease>) -> str needs { std.sys.Fs, std.sys.Random, boxes.Links, boxes.Room } fails { boxes.Bad } {
+    let id = must(a, "giftId")?
+    match a.method {
+        "acquireArchive" => {
+            let g = boxes.acquire(mut mine, data, page, id, a.flag("create") ?? fail boxes.Bad { why: "" }, bounded(a, "maximumSize")?)?
+            let j = sound.Json.new()
+            j.put("lease", g.lease)
+            j.whole("offset", g.offset.to_i64())
+            j.put("prefixSha256", g.sha256)
+            j.done()
+        }
+        "appendArchive" => { let n = boxes.append(mut mine, data, page, id, must(a, "lease")?, bounded(a, "offset")?, must(a, "data")?)?; "{\"offset\":$n}" }
+        "verifyArchive" => { boxes.verify(mut mine, data, page, id, must(a, "lease")?, bounded(a, "size")?, must(a, "sha256")?)?; "" }
+        "releaseArchive" => { boxes.release(mut mine, data, page, id, must(a, "lease")?)?; "" }
+        "cleanupArchive" => {
+            let lock = boxes.quiet(mine, data, id)?
+            defer std.sys.close_quiet(move lock)
+            boxes.forget(data, id)?
+            ""
+        }
+        "loadRecoveryState" => { let s = boxes.load_state(data, id)?; if s is .Some(t) { let j = sound.Json.new(); j.put("state", t); j.done() } else { "{\"state\":null}" } }
+        "compareAndSwapRecoveryState" => {
+            let .Some(raw) = a.raw("previous") else { fail boxes.Bad { why: "" } }
+            let before = a.text("previous")
+            if before is .None && raw != "null" { fail boxes.Bad { why: "" } }
+            if boxes.swap_state(data, id, before, must(a, "next")?)? { "{\"swapped\":true}" } else { "{\"swapped\":false}" }
+        }
+        _ => {
+            let sent = try { std.json.decode<Vec<Sent>>(a.raw("assets") ?? "")? } catch { std.json.Bad { .. } => fail boxes.Bad { why: "" } }
+            let assets: Vec<boxes.Asset> = []
+            let about: Option<boxes.Asset> = .None
+            for s in sent {
+                if s.size < 0 { fail boxes.Bad { why: "" } }
+                let x = boxes.Asset { name: s.name.clone(), size: s.size.to_u64(), sha256: s.sha256.clone() }
+                if s.kind is .Some("metadata") { if about is .Some(_) || x.size < 1 || x.size > boxes.MOST_METADATA { fail boxes.Bad { why: "" } }; about = .Some(x.clone()) }
+                assets.push(x)
+            }
+            let lock = boxes.quiet(mine, data, id)?
+            defer std.sys.close_quiet(move lock)
+            let root = "$data/device-library"
+            try { std.sys.Fs.make_dir_all(root)?; root = std.sys.Fs.resolve(root)? } catch { std.sys.IoError { .. } => fail boxes.Bad { why: "" } }
+            let mark = try { std.enc.hex_str(std.sys.Random.bytes(16)?) } catch { _ => fail boxes.Bad { why: "" } }
+            let done = boxes.unpack_gift("$data/gift-incoming/$id.zip", root, id, assets, mark)?
+            for f in [done.clone(), root.clone()] { boxes.sync_folder(f)? }
+            let j = sound.Json.new()
+            j.put("directory", "device-library/gift-$id")
+            if about is .Some(x) { j.put("metadataJson", boxes.description(done, x)?) }
+            // Only now, when the book is safe, may what it came from go.
+            boxes.forget(data, id)?
+            j.done()
+        }
+    }
+}

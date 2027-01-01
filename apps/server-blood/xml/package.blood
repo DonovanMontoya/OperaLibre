@@ -1,0 +1,5 @@
+/// A strict XML reader that knows where in the source everything stands, so a page can be edited in place.
+Package {
+    name: "xml"
+    caps: []
+}

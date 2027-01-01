@@ -1,0 +1,15 @@
+/// See main.blood.
+Package {
+    name: "phonetrial"
+    entry: "phonetrial.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "sound", caps: [.Fs] }
+        Dep { name: "car", caps: [.Fs] }
+        Dep { name: "loads", caps: [.Fs, .Random] }
+        Dep { name: "page", caps: [.Fs, .Random] }
+        Dep { name: "boxes", caps: [.Fs, .Random] }
+        Dep { name: "links", caps: [.Fs, .Random], allow_ffi: true }
+        Dep { name: "unkind", caps: [.Fs] }
+    ]
+}

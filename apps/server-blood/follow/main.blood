@@ -1,0 +1,171 @@
+/// `follow COMMAND ...`: checks read-along maps against real books, which stay on this computer.
+namespace follow
+
+priv const USAGE: str = """
+    follow inventory --library FOLDER --output FILE
+        lists the e-books of a library and the audiobook that goes with each
+    follow plan --catalog FILE --output FOLDER [--books ID ...] [--seed TEXT] [--scopes N] [--max-seconds N] [--sample-seconds N]
+        freezes which chapters, or stretches of them, will be checked
+    follow run --plan FILE --output FOLDER --cli PROGRAM [--books ID ...] [--labels FILE]
+        times them and holds the maps against marks made by ear
+    follow reference --plan FILE --output FOLDER --cli PROGRAM [--books ID ...]
+    follow compare --plan FILE --reference FOLDER --run FOLDER --output FILE
+        has a stronger model write down what is said, and holds the maps against that
+    follow verify --plan FILE --output FOLDER --cli PROGRAM [--reference FOLDER] [--workers N]
+        all of this for a whole library
+    follow worker --config FILE
+        the same every week, for a timer
+    follow bundle --plan FILE --output FOLDER           follow relocate --plan FILE --output FILE
+        carries a plan to another computer, without whole audiobooks
+    follow recognize --cli PROGRAM --identity FILE --cache FOLDER [--mode record|replay] -- ARGUMENTS
+        stands in for the add-on's program and keeps what it heard
+    follow audio-faults --output FOLDER [--tts PROGRAM] [--cli PROGRAM]
+        makes speech with known sentences, noise and silence, and times it
+
+    PROGRAM is the read-along add-on's. --ffmpeg and --ffprobe name those two when they are not on the path.
+    It ends with 0 when all passed, 1 when something failed, and 2 when nothing says whether it is right.
+    """
+
+priv struct Given { values: Map<str, Vec<str>>, rest: Vec<str> }
+priv fn read_given(args: Vec<str>, known: Vec<str>) -> Given fails { Wrong } {
+    let g = Given { values: Map.new(), rest: [] }
+    let now = ""
+    for i in 0..args.len() {
+        let a = args[i]
+        if a == "--" { g.rest = args.slice(i + 1, args.len()); break }
+        if a.starts_with("--") {
+            let cut = std.text.find_byte_in(a, 0, a.len(), '=')
+            now = a[2..cut].clone()
+            if !known.contains(now) { fail wrong("There is no option --$now.") }
+            g.values.insert(now.clone(), if cut < a.len() { [a[cut + 1..].clone()] } else { [] })
+        } else {
+            if now == "" { fail wrong("`$a` belongs to no option.") }
+            let all = g.values.get_cloned(now) ?? []
+            if all.len() > 0 && now != "books" { fail wrong("--$now takes one value.") }
+            all.push(a.clone())
+            g.values.insert(now.clone(), all)
+        }
+    }
+    g
+}
+priv fn Given.maybe(g: Given, name: str) -> Option<str> { if g.values.get_cloned(name) is .Some(v) { if v.len() > 0 { return .Some(v[0].clone()) } }; .None }
+priv fn Given.get(g: Given, name: str) -> str fails { Wrong } { let .Some(v) = g.maybe(name) else { fail wrong("--$name is missing.") }; v }
+priv fn Given.number(g: Given, name: str) -> Option<f64> fails { Wrong } {
+    let .Some(v) = g.maybe(name) else { return .None }
+    let n: Option<f64> = try std.num.parse_f64(v)
+    if n is .Some(x) { if x.is_finite() { return .Some(x) } }
+    fail wrong("--$name takes a number.")
+}
+priv fn Given.books(g: Given) -> Vec<str> { g.values.get_cloned("books") ?? [] }
+
+priv const NOT_OVER: i32 = -1
+
+pub fn main() -> u8 needs { std.sys.Signals, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() == 0 { std.sys.Stdio.eprintln(USAGE); return 2 }
+    let g = match (try read_given(args.slice(1, args.len()), ["library", "output", "catalog", "books", "seed", "scopes", "max-seconds", "sample-seconds", "plan", "cli", "labels", "reference", "run", "workers", "config", "identity", "cache", "mode", "tts", "ffmpeg", "ffprobe"])) { .Ok(g) => g.clone(), .Err(e) => { std.sys.Stdio.eprintln(e.why); return 2 } }
+    // What a server is told by its surroundings is not for a check.
+    let env = [e.clone() for e in operalibre.own_environment() if !e.starts_with("OPERALIBRE_") && !e.starts_with("LIBATION_")]
+    let t = Tools { cli: on_path(g.maybe("cli") ?? ""), ffmpeg: on_path(g.maybe("ffmpeg") ?? "ffmpeg"), env }
+    let ffprobe = on_path(g.maybe("ffprobe") ?? "ffprobe")
+    let me = (try std.sys.Process.self_path()).ok() ?? ""
+    let asked = match move (try std.sys.Signals.open([std.sys.Signal.Int, .Term])) { .Ok(a) => move a, .Err(e) => { std.sys.Stdio.eprintln("Ctrl-C cannot be heard: ${e.kind.message()}"); return 1 } }
+    defer { let _ = try std.sys.SignalWatcher.close(move asked) }
+    let stopping: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    provide { std.tasks.PoolTasks, operalibre.VolumeSys } { at_work(args[0], g, t, ffprobe, me, asked, stopping) }
+}
+
+priv fn at_work(command: str, g: Given, t: Tools, ffprobe: str, me: str, asked: std.sys.SignalWatcher, stopping: std.sync.Atomic<bool>) -> u8 needs { std.tasks.Tasks, operalibre.VolumeSys, std.sys.Signals, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    let over: std.sync.Atomic<i32> = std.sync.Atomic.new(NOT_OVER)
+    provide { Alone(stopping), NoCloud } { provide { operalibre.Voices.Live() } {
+        scope {
+            let work = fork {
+                over.store(done(command, g, t, ffprobe, me), std.sync.Ordering.Release)
+                // The main thread waits for signals, and only that one may end the program.
+                let _ = try std.sys.Process.kill(std.sys.Process.pid().to_u64(), 15)
+            }
+            std.sys.Process.exit(end_code(asked, over, stopping))
+            std.tasks.Task.cancel(move work)
+        }
+    } }
+    0
+}
+
+priv fn on_path(p: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if p == "" { return "" }
+    if p.contains("/") { return whole(p) }
+    for folder in operalibre.search_path() { let file = "$folder/$p"; if folder.starts_with("/") && is_there(file) { return file } }
+    p.clone()
+}
+
+/// Waits until the work is over, or is told to stop: then what runs is ended first.
+priv fn end_code(asked: std.sys.SignalWatcher, over: std.sync.Atomic<i32>, stopping: std.sync.Atomic<bool>) -> u8 needs { std.sys.Signals, std.sys.Clock, operalibre.Syncs } {
+    loop {
+        let heard = (try std.sys.Signals.wait(asked, .Some(1000000000))) is .Ok(.Some(_))
+        let code = over.load(std.sync.Ordering.Acquire)
+        if code != NOT_OVER { return code.to_u8() }
+        if heard { stopping.store(true, std.sync.Ordering.Release); operalibre.Syncs.stop(); return 130 }
+    }
+}
+
+priv fn done(command: str, g: Given, t: Tools, ffprobe: str, me: str) -> i32 needs { operalibre.VolumeSys, operalibre.Cloud, operalibre.Voices, operalibre.Syncs, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    match (try ordered(command, g, t, ffprobe, me)) { .Ok(n) => n.to_i32(), .Err(e) => { std.sys.Stdio.eprintln(e.why); 1 } }
+}
+
+/// 0 when every book passed, 1 when one failed, 2 when nothing says whether it is right.
+priv fn verdict(report: std.json.Value) -> u8 {
+    let open = false
+    for b in list_at(report, "books") { let s = word(b, "status") ?? ""; if s == "failed" { return 1 }; if s != "passed" { open = true } }
+    if open { 2 } else { 0 }
+}
+priv fn all_are(report: std.json.Value, state: str) -> u8 { for b in list_at(report, "books") { if word(b, "status") != Option<str>.Some(state.clone()) { return 1 } }; 0 }
+
+priv fn ordered(command: str, g: Given, t: Tools, ffprobe: str, me: str) -> u8 needs { operalibre.VolumeSys, operalibre.Cloud, operalibre.Voices, operalibre.Syncs, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { Wrong } {
+    match command {
+        "inventory" => {
+            let (from, out) = (g.get("library")?, g.get("output")?)
+            if is_there(out) { fail wrong("Catalog already exists; choose a fresh output") }
+            open_folder(folder_of(out))?
+            let c = inventory(from)
+            save(out, c)?
+            let states = [word(b, "status") ?? "" for b in list_at(c, "books")]
+            let tally: Vec<(str, std.json.Value)> = []
+            for s in ["ambiguous", "invalid-epub", "missing-audio", "ready"] { let n = [1u64 for x in states if x == s].len(); if n > 0 { tally.push((s.clone(), count(n))) } }
+            say(std.json.encode(object_of(tally)))
+        },
+        "plan" => {
+            let (some, longest, seconds) = (g.number("scopes")? ?? 3.0, g.number("max-seconds")? ?? 1800.0, g.number("sample-seconds")?)
+            if some < 1.0 || some != std.f64.floor(some) || longest < 30.0 { fail wrong("Invalid sampling limits") }
+            if seconds is .Some(s) { if s < 30.0 { fail wrong("Invalid audio window length") } }
+            return all_are(prepare(json_in(g.get("catalog")?)?, g.get("output")?, g.books(), Sampling { seed: g.maybe("seed") ?? "follow-along-v1", scopes: some.to_u64(), longest, seconds })?, "planned")
+        },
+        "run" => { let _ = g.get("cli")?; return verdict(run_plan(g.get("plan")?, g.get("output")?, t, g.books(), g.maybe("labels"))?) },
+        "reference" => { let _ = g.get("cli")?; reference(g.get("plan")?, g.get("output")?, t, g.books())? },
+        "compare" => return all_are(compare(g.get("plan")?, g.get("reference")?, g.get("run")?, g.get("output")?)?, "passed"),
+        "verify" => {
+            let _ = g.get("cli")?
+            let workers = g.number("workers")? ?? 2.0
+            if workers != 1.0 && workers != 2.0 && workers != 3.0 && workers != 4.0 { fail wrong("--workers takes 1, 2, 3 or 4.") }
+            return if verify(g.get("plan")?, g.get("output")?, t, g.maybe("reference"), workers.to_u64())? { 0 } else { 1 }
+        },
+        "worker" => return weekly(g.get("config")?, t.env, me)?,
+        "bundle" => pack_up(g.get("plan")?, g.get("output")?, t.ffmpeg, ffprobe)?,
+        "relocate" => settle_in(g.get("plan")?, g.get("output")?)?,
+        "recognize" => {
+            let mode = g.maybe("mode") ?? "record"
+            if mode != "record" && mode != "replay" { fail wrong("--mode takes record or replay.") }
+            let _ = g.get("cli")?
+            return recognize(t.cli, g.get("identity")?, g.get("cache")?, mode == "replay", g.rest)?
+        },
+        "audio-faults" => {
+            let out = g.get("output")?
+            let catalog = make_books(out, g.maybe("tts") ?? "espeak-ng", t.ffmpeg)?
+            if t.cli == "" { return 0 }
+            let _ = prepare(catalog, "$out/plan", [], Sampling { seed: "synthetic-audio-v1", scopes: 2, longest: 1800.0, seconds: .None })?
+            return all_are(run_plan("$out/plan/plan.json", "$out/run", t, [], .Some("$out/labels.json"))?, "passed")
+        },
+        "help" | "--help" => say(USAGE),
+        _ => { std.sys.Stdio.eprintln(USAGE); return 2 },
+    }
+    0
+}

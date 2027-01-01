@@ -1,0 +1,344 @@
+/// Takes markup apart into tags and text, as a browser does, and notes whether it would also pass as XML. Nothing here
+/// goes down into nested elements, so depth costs nothing.
+namespace epub
+
+@derive(Copy, Eq)
+pub enum Sort { End, Text, Open, Close, Note, Literal, Kind }
+
+@derive(Copy)
+struct Span { from: u64 = 0, to: u64 = 0 }
+struct Attribute { name: Span, value: Span }
+
+/// `whole` is the piece for text, notes and literal text (CDATA), and the name for tags.
+struct Scan {
+    d: [u8]
+    at: u64 = 0
+    /// Read by XML's rules: `<a/>` is a whole element, and literal text and instructions exist.
+    xml: bool
+    sort: Sort = .End
+    whole: Span = Span {}
+    all: Vec<Attribute> = []
+    /// `<a/>`.
+    empty: bool = false
+    /// Something came that XML does not allow.
+    faulty: bool = false
+    /// The kind of document brings names for letters along, as XHTML's do.
+    named: bool = false
+}
+fn Scan.new(d: [u8], xml: bool) -> Scan { Scan { d, xml } }
+
+fn is_space(b: u8) -> bool { b == 32 || (b >= 9 && b <= 13 && b != 11) }
+priv fn is_letter(b: u8) -> bool { (b | 32) >= 'a' && (b | 32) <= 'z' }
+priv fn Scan.has(s: Scan, at: u64, what: str) -> bool {
+    if at + what.len() > s.d.len() { return false }
+    for i in 0..what.len() { if s.d[at + i] != what.byte(i) { return false } }
+    true
+}
+/// Where `what` begins from `at` on, or the end.
+@inline(never)
+priv fn Scan.find(s: Scan, at: u64, what: str) -> u64 {
+    let i = at
+    while i + what.len() <= s.d.len() { if s.d[i] == what.byte(0) && s.has(i, what) { return i }; i += 1 }
+    s.d.len()
+}
+priv fn Scan.to_after(mut s: Scan, what: str) { let i = s.find(s.at, what); if i == s.d.len() { s.faulty = true }; s.at = std.num.min(i + what.len(), s.d.len()) }
+
+/// Goes on to the next piece.
+fn Scan.next(mut s: Scan) -> Sort {
+    s.sort = s.step()
+    s.sort
+}
+
+priv fn Scan.step(mut s: Scan) -> Sort {
+    let n = s.d.len()
+    if s.at >= n { return .End }
+    let from = s.at
+    if s.d[from] != '<' { return s.plain(from) }
+    if from + 1 == n { return s.stray(from) }
+    let b = s.d[from + 1]
+    if b == '!' {
+        if s.has(from, "<!--") {
+            // `<!-->` and `<!--->` are over at once.
+            let end = if s.has(from, "<!-->") { from + 5 } else if s.has(from, "<!--->") { from + 6 } else { 0u64 }
+            if end > 0 { s.faulty = true; s.at = end; return .Note }
+            let (i, over) = (from + 4, n)
+            while i + 1 < n {
+                if s.d[i] == '-' && s.d[i + 1] == '-' {
+                    if i + 2 < n && s.d[i + 2] == '>' { over = i + 3; break }
+                    s.faulty = true
+                    if i + 3 < n && s.d[i + 2] == '!' && s.d[i + 3] == '>' { over = i + 4; break }
+                }
+                i += 1
+            }
+            if over == n && !(n >= 3 && s.has(n - 3, "-->")) { s.faulty = true }
+            s.at = over
+            return .Note
+        }
+        if s.xml && s.has(from, "<![CDATA[") {
+            let end = s.find(from + 9, "]]>")
+            if end == n { s.faulty = true }
+            s.whole = Span { from: from + 9, to: end }
+            s.at = std.num.min(end + 3, n)
+            return .Literal
+        }
+        if from + 9 <= n && rules.plain_lower(words(s.d[from + 2..from + 9])) == "doctype" { return s.kind(from) }
+        s.faulty = true
+        s.to_after(">")
+        return .Note
+    }
+    if b == '?' {
+        let start = s.has(from, "<?xml ") && from > 0
+        if start { s.faulty = true }
+        s.to_after(if s.xml { "?>" } else { ">" })
+        return .Note
+    }
+    if b == '/' {
+        if from + 2 >= n { return s.stray(from) }
+        if !is_letter(s.d[from + 2]) && s.d[from + 2] != '_' {
+            s.faulty = true
+            let nothing = s.d[from + 2] == '>'
+            s.to_after(">")
+            return if nothing { s.next_of_nothing() } else { .Note }
+        }
+        s.at = from + 2
+        s.name_and_all()
+        if s.all.len() > 0 || s.empty { s.faulty = true }
+        return if s.at > n { s.at = n; .End } else { .Close }
+    }
+    if !is_letter(b) && b != '_' { return s.stray(from) }
+    s.at = from + 1
+    s.name_and_all()
+    // A tag that the file ends in is no tag.
+    if s.at > n { s.at = n; return .End }
+    .Open
+}
+
+/// "</>" is nothing at all; an empty text stands for it.
+priv fn Scan.next_of_nothing(mut s: Scan) -> Sort { s.whole = Span { from: s.at, to: s.at }; .Text }
+
+/// A "<" that begins nothing is text.
+priv fn Scan.stray(mut s: Scan, from: u64) -> Sort { s.faulty = true; s.at = from + 1; s.whole = Span { from, to: from + 1 }; .Text }
+
+priv fn Scan.plain(mut s: Scan, from: u64) -> Sort {
+    let i = from
+    while i < s.d.len() && s.d[i] != '<' { i += 1 }
+    s.at = i
+    s.whole = Span { from, to: i }
+    .Text
+}
+
+/// The document's kind, with whatever it declares inside brackets, which nobody here believes.
+priv fn Scan.kind(mut s: Scan, from: u64) -> Sort {
+    let (i, deep, quote) = (from + 9, false, 0u8)
+    while i < s.d.len() {
+        let b = s.d[i]
+        if quote != 0 { if b == quote { quote = 0 } } else if b == '"' || b == '\'' { if s.xml { quote = b } } else if b == '[' && s.xml { deep = true } else if b == ']' { deep = false } else if b == '>' && !deep { break }
+        i += 1
+    }
+    if i >= s.d.len() { s.faulty = true }
+    s.whole = Span { from: from + 9, to: std.num.min(i, s.d.len()) }
+    s.named = rules.has_text(words(s.d[s.whole.from..s.whole.to]), "//DTD XHTML ")
+    s.at = std.num.min(i + 1, s.d.len())
+    .Kind
+}
+
+/// A tag from its name to its end. `at` is beyond the end when the file ends first.
+priv fn Scan.name_and_all(mut s: Scan) {
+    let n = s.d.len()
+    let i = s.at
+    while i < n && !is_space(s.d[i]) && s.d[i] != '>' && s.d[i] != '/' { i += 1 }
+    s.whole = Span { from: s.at, to: i }
+    s.all.clear()
+    s.empty = false
+    while true {
+        let before = i
+        while i < n && (is_space(s.d[i]) || s.d[i] == '/') { if s.d[i] == '/' && !(i + 1 < n && s.d[i + 1] == '>') { s.faulty = true }; i += 1 }
+        if i >= n { s.at = n + 1; s.faulty = true; return }
+        if s.d[i] == '>' { s.empty = s.d[i - 1] == '/' && i > before; s.at = i + 1; return }
+        if i == before { s.faulty = true }
+        let from = i
+        // A name may even begin with "=".
+        i += 1
+        while i < n && !is_space(s.d[i]) && s.d[i] != '>' && s.d[i] != '/' && s.d[i] != '=' { i += 1 }
+        let name = Span { from, to: i }
+        while i < n && is_space(s.d[i]) { i += 1 }
+        let value = Span { from: i, to: i }
+        if i < n && s.d[i] == '=' {
+            i += 1
+            while i < n && is_space(s.d[i]) { i += 1 }
+            if i >= n { s.at = n + 1; s.faulty = true; return }
+            let q = s.d[i]
+            if q == '"' || q == '\'' {
+                i += 1
+                let start = i
+                while i < n && s.d[i] != q { if s.d[i] == '<' { s.faulty = true }; i += 1 }
+                if i >= n { s.at = n + 1; s.faulty = true; return }
+                value = Span { from: start, to: i }
+                i += 1
+            } else {
+                s.faulty = true
+                let start = i
+                while i < n && !is_space(s.d[i]) && s.d[i] != '>' { i += 1 }
+                value = Span { from: start, to: i }
+            }
+        } else { s.faulty = true }
+        // The first of two with one name counts, and no tag needs more than this.
+        let known = for a in s.all { if s.same(a.name, name) { break true } } else { false }
+        if known || s.all.len() >= 512 { s.faulty = true } else { s.all.push(Attribute { name, value }) }
+    }
+}
+priv fn low(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32 } else { b } }
+priv fn Scan.same(s: Scan, a: Span, b: Span) -> bool {
+    if a.to - a.from != b.to - b.from { return false }
+    for i in 0..a.to - a.from { if low(s.d[a.from + i]) != low(s.d[b.from + i]) { return false } }
+    true
+}
+
+fn Scan.text(s: Scan, x: Span) -> [u8] from { s } { s.d[x.from..x.to] }
+/// The tag's name in small letters, with what stands before a colon, and without.
+@inline(never)
+fn Scan.name(s: Scan) -> str { rules.plain_lower(words(s.text(s.whole))) }
+@inline(never)
+fn local(name: str) -> str { let i = name.len(); while i > 0 { if name.byte(i - 1) == ':' { return name[i..name.len()].clone() }; i -= 1 }; name.clone() }
+@inline(never)
+fn Scan.attribute(s: Scan, name: str) -> Option<str> { for a in s.all { if rules.plain_lower(words(s.text(a.name))) == name { return .Some(decode(s.text(a.value))) } }; .None }
+
+/// Elements whose content a browser takes as text whatever it looks like.
+fn is_raw(name: str) -> bool { among(" script style title textarea xmp iframe noembed noframes plaintext ", name) }
+/// Whether a name is one of those in a list with blanks around each. One list is far smaller in the program than a
+/// comparison for every name.
+@inline(never)
+fn among(all: str, name: str) -> bool {
+    let i: u64 = 0
+    while i + name.len() + 2 <= all.len() {
+        if all.byte(i) == ' ' && all.byte(i + name.len() + 1) == ' ' { let k: u64 = 0; while k < name.len() && all.byte(i + 1 + k) == name.byte(k) { k += 1 }; if k == name.len() && k > 0 { return true } }
+        i += 1
+    }
+    false
+}
+
+/// Steps over the content of such an element to its end tag, which is left to come. In XML it is markup like any other,
+/// so only text is expected.
+fn Scan.raw_text(mut s: Scan, name: str) -> Span {
+    let from = s.at
+    let n = s.d.len()
+    let i = from
+    while i < n {
+        if s.d[i] == '<' && i + 2 + name.len() <= n && s.d[i + 1] == '/' {
+            let k: u64 = 0
+            while k < name.len() && low(s.d[i + 2 + k]) == name.byte(k) { k += 1 }
+            let end = i + 2 + k
+            if k == name.len() && (end == n || is_space(s.d[end]) || s.d[end] == '>' || s.d[end] == '/') { break }
+        }
+        i += 1
+    }
+    s.at = i
+    Span { from, to: i }
+}
+
+/// Elements that have no end tag.
+fn is_void(name: str) -> bool { among(" area base br col embed hr img input link meta param source track wbr basefont bgsound frame keygen ", name) }
+
+/// Letters by name: those of Latin-1 in their order from 160 on, and signs that books are full of.
+const LATIN: str = "nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml"
+const SIGNS: [(str, u32); 20] = [("amp", 38), ("lt", 60), ("gt", 62), ("quot", 34), ("apos", 39), ("ndash", 8211), ("mdash", 8212), ("lsquo", 8216), ("rsquo", 8217), ("sbquo", 8218), ("ldquo", 8220), ("rdquo", 8221), ("bdquo", 8222), ("hellip", 8230), ("bull", 8226), ("trade", 8482), ("OElig", 338), ("oelig", 339), ("Tab", 9), ("NewLine", 10)]
+priv fn letter_named(name: str) -> u32 {
+    for s in SIGNS { if s.0 == name { return s.1 } }
+    let all = rules.pieces(LATIN, ' ')
+    for i in 0..all.len() { if all[i] == name { return 160 + i.to_u32() } }
+    0
+}
+
+/// The end of a reference such as "&amp;" or "&#x41;" at `at`, or `at` when there is none.
+fn reference_end(d: [u8], at: u64) -> u64 {
+    let i = at + 1
+    if i < d.len() && d[i] == '#' {
+        i += 1
+        let hex = i < d.len() && (d[i] | 32) == 'x'
+        if hex { i += 1 }
+        let from = i
+        while i < d.len() && ((d[i] >= '0' && d[i] <= '9') || (hex && (d[i] | 32) >= 'a' && (d[i] | 32) <= 'f')) { i += 1 }
+        return if i > from && i < d.len() && d[i] == ';' { i + 1 } else { at }
+    }
+    let from = i
+    while i < d.len() && i < from + 32 && (is_letter(d[i]) || (i > from && d[i] >= '0' && d[i] <= '9')) { i += 1 }
+    if i > from && i < d.len() && d[i] == ';' { i + 1 } else { at }
+}
+
+/// Text with its references worked out. One that is not known stays as it is written.
+pub fn decode(d: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(d.len())
+    let i: u64 = 0
+    while i < d.len() {
+        if d[i] != '&' { out.push_byte(d[i]); i += 1; continue }
+        let end = reference_end(d, i)
+        let c: u32 = 0
+        if end > i {
+            if d[i + 1] == '#' {
+                let hex = (d[i + 2] | 32) == 'x'
+                for k in i + (if hex { 3u64 } else { 2 })..end - 1 { let b = d[k]; if c < 0x110000 { c = if hex { c * 16 + (if b <= '9' { b - '0' } else { (b | 32) - 'a' + 10 }).to_u32() } else { c * 10 + (b - '0').to_u32() } } }
+                if c == 0 || c > 0x10FFFF || (c >= 0xD800 && c < 0xE000) { c = 0xFFFD }
+            } else { c = letter_named(words(d[i + 1..end - 1])) }
+        }
+        if c == 0 { out.push_byte('&'); i += 1; continue }
+        let s = ""
+        std.text.push_char(mut s, std.text.Char(c))
+        out.push_str(s)
+        i = end
+    }
+    words(out.view_of())
+}
+
+/// Whether a browser would take this as XML: one root, every tag closed, only known names for letters and prefixes.
+fn well_formed(d: [u8]) -> bool {
+    let s = Scan.new(d, true)
+    let open: Vec<Span> = []
+    let prefixes: Vec<str> = ["xml", "xmlns"]
+    let used: Vec<str> = []
+    let roots: u64 = 0
+    while true {
+        match s.next() {
+            .End => break
+            .Open => {
+                if s.faulty { return false }
+                if open.len() == 0 { roots += 1; if roots > 1 { return false } }
+                if prefix_of(s, s.whole) is .Some(x) { if !used.contains(x) { used.push(x) } }
+                for a in s.all {
+                    if prefix_of(s, a.name) is .Some(x) { if x == "xmlns" { prefixes.push(words(s.d[a.name.from + 6..a.name.to])) } else if !used.contains(x) { used.push(x) } }
+                    if !s.names_known(a.value) { return false }
+                }
+                // Where a prefix is declared further down, all of the document may use it: near enough, and never unsafe.
+                if !s.empty { open.push(s.whole) }
+            }
+            .Close => {
+                if s.faulty || open.len() == 0 { return false }
+                let was = open[open.len() - 1]
+                if was.to - was.from != s.whole.to - s.whole.from { return false }
+                for i in 0..was.to - was.from { if s.d[was.from + i] != s.d[s.whole.from + i] { return false } }
+                open.truncate(open.len() - 1)
+            }
+            .Text => {
+                if s.faulty { return false }
+                if open.len() == 0 { for b in s.text(s.whole) { if !is_space(b) && b != 0xEF && b != 0xBB && b != 0xBF { return false } } } else if !s.names_known(s.whole) { return false }
+            }
+            .Literal => if s.faulty || open.len() == 0 { return false }
+            .Note | .Kind => if s.faulty { return false }
+        }
+    }
+    if open.len() > 0 || roots != 1 { return false }
+    for x in used { if !prefixes.contains(x) { return false } }
+    true
+}
+priv fn prefix_of(s: Scan, x: Span) -> Option<str> { for i in x.from..x.to { if s.d[i] == ':' { return .Some(words(s.d[x.from..i])) } }; .None }
+priv fn Scan.names_known(s: Scan, x: Span) -> bool {
+    let d = s.text(x)
+    for i in 0..d.len() {
+        if d[i] < 32 && !is_space(d[i]) { return false }
+        if d[i] != '&' { continue }
+        let end = reference_end(d, i)
+        if end == i { return false }
+        if d[i + 1] == '#' || s.named { continue }
+        if !among(" amp lt gt quot apos ", words(d[i + 1..end - 1])) { return false }
+    }
+    true
+}

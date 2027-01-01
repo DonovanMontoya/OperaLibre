@@ -1,0 +1,30 @@
+namespace installer
+
+priv fn wished(args: Vec<str>) -> Wish fails { Stop } { read_wish(args, |n: str| if n == "OPERALIBRE_MODE" { .Some("lan") } else { Option<str>.None })? }
+priv fn refused(args: Vec<str>) -> str { match (try wished(args)) { .Ok(_) => "", .Err(e) => e.why.clone() } }
+
+test "options come after what the environment says" {
+    let w = wished(["--dir", "a b", "--library=/x=y", "-y", "--no-start"])?
+    assert w.dir == "a b" && w.library == "/x=y" && w.yes && !w.start && w.mode == "lan" && w.audible is .None
+    assert wished(["--mode", "local"])?.mode == "local"
+    assert wished(["--no-libation", "--libation-path", "/x"])?.libation == ""
+    assert wished(["--libation-path", "/x"])?.audible == Option<bool>.Some(true)
+    assert refused(["--dir"]) == "--dir needs a path."
+    assert refused(["--mode=proxy"]) == "--mode accepts local or lan, not 'proxy'."
+    assert refused(["--yes=1"]) == "Unknown option: --yes=1"
+}
+
+test "paths are written in one way" {
+    assert whole("a/./b//c/", "/x") == "/x/a/b/c"
+    assert whole("/", "/x") == "/" && whole(".", "/x") == "/x" && whole("/a/../b", "/x") == "/a/../b"
+    assert from_home("~/b", "/h") == "/h/b" && from_home("~", "/h") == "/h" && from_home("~b", "/h") == "~b"
+}
+
+test "a setting is changed where it stands" {
+    let text = "# port = 1\nPort = 5\n\n  data-dir=  \"a b\"  \nport = 6"
+    assert value_of(text, "port") == "6" && value_of(text, "data_dir") == "a b" && value_of(text, "host") == ""
+    assert with_setting(text, "port", "7") == "# port = 1\nport = 7\n\n  data-dir=  \"a b\"  \n"
+    assert with_setting("a = 1\r\nb = 2\r\n", "a", "3") == "a = 3\r\nb = 2\r\n"
+    assert with_setting("a = 1\r\n", "c", "3") == "a = 1\r\nc = 3\r\n"
+    assert with_setting("", "c", "3") == "c = 3\n" && !is_set("#c = 1", "c") && is_set("c=", "c")
+}

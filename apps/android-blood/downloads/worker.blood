@@ -1,0 +1,257 @@
+/// Drains the queue, one book at a time.
+namespace downloads
+
+priv const TRIES: i64 = 5
+
+pub enum Outcome { Finished, Again }
+
+/// What the page asks to be downloaded.
+@derive(std.Json)
+pub struct Wish {
+    @std.Json(rename_all: "camelCase", default: true)
+    pub job_id: Option<str>
+    @std.Json(default: true)
+    pub title: Option<str>
+    @std.Json(default: true)
+    pub provider: Option<str>
+    @std.Json(default: true)
+    pub server_origin: Option<str>
+    @std.Json(default: true)
+    pub files: Option<Vec<Item>>
+}
+
+priv fn new_id() -> str needs { std.sys.Random } fails { StoreFail } {
+    try { std.Uuid.v4()?.text() } catch { _ => fail unkept() }
+}
+
+/// Checks a wish and puts it in the queue. Answers whether anything is waiting that a worker must be started for.
+pub fn enqueue(p: Places, w: Wish, now_ms: i64) needs { Phone, std.sys.Fs, std.sys.Random } fails { StoreFail } {
+    let .Some(id) = w.job_id else { fail StoreFail { why: "A job ID, title, and at least one file are required." } }
+    let .Some(title) = w.title else { fail StoreFail { why: "A job ID, title, and at least one file are required." } }
+    let files = w.files ?? []
+    if files.len() == 0 { fail StoreFail { why: "A job ID, title, and at least one file are required." } }
+    let libro = (w.provider ?? "") == "libro"
+    let server = Server.of(w.server_origin ?? "")
+    let allowed = if libro { Allowed.Libro } else if server is .Some(s) { Allowed.At(s.clone()) } else { fail StoreFail { why: "The server address for the download is not valid." } }
+    let needed: i64 = 0
+    for f in files {
+        let a = address(f.url)
+        let good = if a is .Some(x) { may_ask(allowed, x) } else { false }
+        if !good { fail StoreFail { why: "A download file is not from the connected server." } }
+        let _ = try { destination(p, f.path)? } catch { Refused { why } => fail StoreFail { why } }
+        if f.needed() { needed += 1 }
+    }
+    let attempt = new_id()?
+    alone(p) {
+        // A record that cannot be read any more is replaced.
+        let old: Option<Job> = try { load(p, id)? } catch { StoreFail { .. } => .None }
+        if old is .Some(o) { if o.waiting() { return () } }
+        save(p, id, Job {
+            attempt_id: attempt.clone(), provider: if libro { "libro" } else { "server" }, title: title.clone(),
+            server_origin: if allowed is .At(s) { s.text() } else { "" }, state: "queued", files: .Some(files.clone()),
+            completed_files: 0, completed_required: 0, required_total: .Some(needed), attempts: 0, queued_at: now_ms, fraction: 0.0,
+            error: .None, prepared_file_index: .None,
+        })?
+    }?
+}
+
+pub fn status(p: Places, id: str) -> Option<Job> needs { std.sys.Fs } fails { StoreFail } { alone(p) { load(p, id)? }? }
+
+pub fn waiting_ids(p: Places) -> Vec<str> needs { std.sys.Fs } fails { StoreFail } { [e.0.clone() for e in alone(p) { pending(p)? }?] }
+
+/// Takes a book out of the queue with everything it left on disk.
+pub fn cancel(p: Places, id: str) needs { std.sys.Fs } fails { StoreFail } {
+    alone(p) {
+        let old: Option<Job> = try { load(p, id)? } catch { StoreFail { .. } => .None }
+        remove(p, id)?
+        if old is .Some(j) { for f in j.items() {
+            let there: Option<str> = try destination(p, f.path)
+            if there is .Some(d) { drop_file(d); drop_part(part_of(d, j.attempt_id)) }
+        } }
+    }?
+}
+
+/// Runs until the queue is empty. A busy worker may already have been stopped while blocked on the network.
+/// Its replacement must ask for another turn if it cannot take the lock.
+pub fn drain(p: Places) -> Outcome needs { Phone, http.Tls, http.HostLookup, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let lock = try { std.sys.Fs.open(worker_lock(p), .ReadWriteCreateNoFollow)? } catch { std.sys.IoError { .. } => return .Again }
+    // Taken while the queue is held, because `worker_busy` tries the same lock there.
+    let mine: Result<bool, StoreFail> = try alone(p) { (try std.sys.Fs.lock(lock, .ExclusiveNonBlocking)) is .Ok(_) }
+    if !(mine is .Ok(true)) { std.sys.close_quiet(move lock); return .Again }
+    let out: Outcome = .Finished
+    let idle = false
+    while true {
+        if Phone.stopped() { out = .Again; break }
+        let next: Result<Option<(str, Job)>, StoreFail> = try alone(p) {
+            let all = pending(p)?
+            if all.len() > 0 { return Option.Some((all[0].0.clone(), all[0].1.clone())) }
+            if idle { let _ = try std.sys.Fs.lock(lock, .Unlock) }
+            .None
+        }
+        match next {
+            .Err(_) => { out = .Again; break }
+            .Ok(.None) => { if idle { break }; idle = true; std.sys.Clock.sleep(std.time.millis(500)) }
+            .Ok(.Some(n)) => { idle = false; if run(p, n.0, n.1) is .Again { out = .Again; break } }
+        }
+    }
+    std.sys.close_quiet(move lock)
+    out
+}
+
+/// Whether a worker still holds the lock. Asked while the queue is held.
+pub fn worker_busy(p: Places) -> bool needs { std.sys.Fs } {
+    let fd = try { std.sys.Fs.open(worker_lock(p), .ReadWriteCreateNoFollow)? } catch { std.sys.IoError { .. } => return false }
+    let free = try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)
+    std.sys.close_quiet(move fd)
+    free is .Err(_)
+}
+
+priv layer Progress.Of(p: Places, id: str, attempt: str, title: str, before: i64, total: i64): Progress needs { Phone, std.sys.Fs } {
+    fn seen(done: u64, whole: Option<u64>) -> bool {
+        let part = if whole is .Some(w) { std.num.min(1.0, done.to_f64() / std.num.max(w, 1u64).to_f64()) } else { 0.0 }
+        let fraction = std.num.min(0.999, (before.to_f64() + part) / total.to_f64())
+        let there: Result<bool, StoreFail> = try alone(p) {
+            let now = load(p, id)?
+            let .Some(j) = now else { return false }
+            if j.attempt_id != attempt { return false }
+            let k = j.clone()
+            k.fraction = fraction
+            save(p, id, k)?
+            true
+        }
+        Phone.show(title, fraction)
+        // A disk too full for this note may still have room for the book, or fails there with a clear message.
+        if there is .Ok(t) { t } else { true }
+    }
+}
+
+/// Saves the job unless it was cancelled in the meantime.
+priv fn keep(p: Places, id: str, j: Job) needs { std.sys.Fs } fails { Trouble } {
+    let there = try { alone(p) { if !current(p, id, j)? { return false }; save(p, id, j)?; true }? } catch { StoreFail { why } => fail Trouble.Failed { why } }
+    if !there { fail Trouble.Gone }
+}
+
+priv fn place(p: Places, raw: str) -> str needs { std.sys.Fs } fails { Trouble } { try { destination(p, raw)? } catch { Refused { why } => fail Trouble.Failed { why } } }
+
+priv fn run(p: Places, id: str, start: Job) -> Outcome needs { Phone, http.Tls, http.HostLookup, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let j = start.clone()
+    let r = try work(p, id, mut j)
+    let .Err(t) = r else { return .Finished }
+    match t {
+        .Gone => sweep(p, start),
+        .Stopped => { j.state = "queued"; let _ = try keep(p, id, j); return .Again }
+        .TooLarge => {
+            sweep(p, j)
+            for f in j.items() { let d: Option<str> = try destination(p, f.path); if d is .Some(x) { drop_file(x) } }
+            j.state = "failed"
+            j.error = .Some("The book exceeds the 25 GiB download limit.")
+            let _ = try keep(p, id, j)
+        }
+        .Failed { why } => {
+            j.attempts += 1
+            let more = j.attempts < TRIES
+            j.state = if more { "queued" } else { "failed" }
+            j.error = .Some(if more { "Waiting to retry the download." } else { why.clone() })
+            let kept = try keep(p, id, j)
+            if kept is .Ok(_) && more { return .Again }
+            if !more { sweep(p, j) }
+            // The list itself cannot be written, so the disk is full: later is better than never.
+            if kept is .Err(.Failed { .. }) { return .Again }
+        }
+    }
+    .Finished
+}
+
+/// Removes what a finished, failed or cancelled attempt left half done.
+priv fn sweep(p: Places, j: Job) needs { std.sys.Fs } { for f in j.items() { let d: Option<str> = try destination(p, f.path); if d is .Some(x) { drop_part(part_of(x, j.attempt_id)) } } }
+
+priv fn work(p: Places, id: str, mut j: Job) needs { Phone, http.Tls, http.HostLookup, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+    let .Some(files) = j.files.clone() else { fail failed("The download is missing its file list.") }
+    j.state = "running"
+    j.error = .None
+    keep(p, id, j)?
+    Phone.show(j.named(), j.fraction)
+    let first = std.num.clamp(j.completed_files, 0i64, files.len().to_i64()).to_u64()
+    let needed: i64 = 0
+    for i in 0..first {
+        if !files[i].needed() { continue }
+        // A file that was finished and is gone or shortened now starts the work again from there.
+        if !usable(place(p, files[i].path)?, files[i].downloaded_bytes) { first = i; j.prepared_file_index = .None; break }
+        needed += 1
+    }
+    let total = std.num.max(1i64, j.required_total ?? files.len().to_i64())
+    for i in first..files.len() {
+        let f = files[i].clone()
+        let dest = place(p, f.path)?
+        let part = part_of(dest, j.attempt_id)
+        let got = try one(p, id, mut j, i, f, dest, part, needed, total)
+        if got is .Err(e) {
+            // What is only nice to have, like a cover, never stops a book.
+            if f.needed() || !(e is .Failed { .. }) { fail e.clone() }
+            drop_part(part)
+        }
+        j.completed_files = i.to_i64() + 1
+        if f.needed() { needed += 1 }
+        j.completed_required = needed
+        j.fraction = std.num.min(1.0, needed.to_f64() / total.to_f64())
+        keep(p, id, j)?
+        Phone.show(j.named(), j.fraction)
+    }
+    for f in j.items() { if f.needed() && !usable(place(p, f.path)?, f.downloaded_bytes) { fail failed(TORN) } }
+    j.files = .None
+    j.state = "completed"
+    j.fraction = 1.0
+    keep(p, id, j)?
+}
+
+priv fn one(p: Places, id: str, mut j: Job, i: u64, f: Item, dest: str, part: str, needed: i64, total: i64) needs { Phone, http.Tls, http.HostLookup, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+    if Phone.stopped() { fail Trouble.Stopped }
+    let ours = (j.prepared_file_index ?? -1) == i.to_i64()
+    if ours && usable(dest, f.downloaded_bytes) {
+        // Finished just before the app was killed: only a whole file ever gets this name.
+        let files = j.items()
+        files[i].downloaded_bytes = .Some((length(dest) ?? 0).to_i64())
+        j.files = .Some(files)
+        return
+    }
+    let .Some(source) = address(f.url) else { fail failed("The download is not from the connected server.") }
+    let allowed = if j.libro() { Allowed.Libro } else if j.server_origin.len() == 0 { Allowed.At(Server.at_origin(source)) } else {
+        let .Some(s) = Server.of(j.server_origin) else { fail failed("The download is not from the connected server.") }
+        Allowed.At(s.clone())
+    }
+    try { std.sys.Fs.make_dir_all(std.path.parent(dest)?)? } catch { _ => fail failed("Could not create the download folder.") }
+    if !ours {
+        let gone = try { alone(p) {
+            if !current(p, id, j)? { return true }
+            // Even a failed attempt saves j for the retry. Claim the name only after the old file is gone.
+            if (try std.sys.Fs.remove(dest)) is .Err(e) {
+                if !(e.kind is .NotFound) { fail StoreFail { why: "Could not replace an earlier download." } }
+            }
+            j.prepared_file_index = .Some(i.to_i64())
+            save(p, id, j)?
+            false
+        }? } catch { StoreFail { why } => fail Trouble.Failed { why } }
+        if gone { fail Trouble.Gone }
+    }
+    let kept: u64 = if j.libro() {
+        let paths: Vec<str> = []
+        for x in j.items() { paths.push(place(p, x.path)?) }
+        let .Some(k) = kept_bytes(paths, MOST) else { fail Trouble.TooLarge }
+        k
+    } else { 0 }
+    let fetched = provide { Progress.Of(p, id, j.attempt_id, j.named(), needed, total) } { try fetch(source, allowed, part, kept, if j.libro() { MOST } else { std.u64.MAX }) }
+    // The system can stop us while a request is blocked. Its late answer must not spend a retry or publish a file.
+    if Phone.stopped() { fail Trouble.Stopped }
+    let n = match fetched { .Ok(n) => n, .Err(e) => fail e.clone() }
+    let files = j.items()
+    files[i].downloaded_bytes = .Some(n.to_i64())
+    j.files = .Some(files)
+    let gone = try { alone(p) {
+        if !current(p, id, j)? { return true }
+        try { std.sys.Fs.rename(part, dest)? } catch { std.sys.IoError { .. } => fail StoreFail { why: "Could not finish writing the downloaded file." } }
+        drop_part(part)
+        save(p, id, j)?
+        false
+    }? } catch { StoreFail { why } => fail Trouble.Failed { why } }
+    if gone { fail Trouble.Gone }
+}

@@ -1,0 +1,133 @@
+/// The first seconds of the app, and what it keeps of the server's answers.
+namespace rules
+
+/// How long the opening runs and fades; the stylesheet says the same.
+pub const INTRO_MS: f64 = 980.0
+pub const LIFT_MS: f64 = 260.0
+/// How long a ready page waits for the phone's own bar to move it.
+pub const SETTLE_MS: f64 = 600.0
+
+pub fn cover_hold_ms(settled: bool) -> f64 { if settled { 0.0 } else { SETTLE_MS } }
+
+/// How much longer the opening covers a page that is ready. It plays once, so a late page finds it over.
+pub fn intro_left_ms(elapsed: f64, still: bool, settled: bool) -> f64 {
+    let intro = if still { 0.0 } else { most(0.0, INTRO_MS - elapsed) }
+    if settled { intro } else { most(intro, SETTLE_MS) }
+}
+
+/// Whether a phone without a server opens on its own library. After a server of a dropped kind it shows the choice of
+/// servers, so that the reader learns where the books went.
+pub fn starts_local(native: bool, dropped: bool) -> bool { native && !dropped }
+
+/// Whether to open on the last account while the server confirms it. A phone keeps the token itself; a browser's is a
+/// cookie no script sees, so there the kept account is the only sign.
+pub fn restores_session(native: bool, token: Option<str>, has_user: bool) -> bool { has_user && (!native || said(token)) }
+
+pub fn needs_media_token(native: bool, token: Option<str>, media: Option<str>, has_server: bool, local: bool, demo: bool) -> bool { native && said(token) && !said(media) && has_server && !local && !demo }
+
+/// Whether enough is known to choose the first page. A kept shelf decides when no book was playing: waiting for the
+/// server would only hide it.
+pub fn can_choose_page(restored: Option<str>, preferred: Option<str>, present: bool, definitive: bool) -> bool { said(restored) || present || definitive || !said(preferred) }
+
+/// The phone's player reports a paused change of track while it is rebuilt; only a real one counts.
+pub fn takes_track_change(ready: bool, playing: bool) -> bool { ready || playing }
+
+@derive(Copy, Eq)
+pub enum FirstPage { Stay, Reading, Shelf }
+
+/// Where a load of the library sends the opening. The reading page is shown by the restore once it knows its place, the
+/// shelf at once. If a later listing drops the book being restored, nobody else would lift the cover.
+pub fn first_page(chosen: bool, ready: bool, restored: Option<str>, preferred: Option<str>, present: bool, definitive: bool) -> FirstPage {
+    if ready { return .Stay }
+    if chosen { return if said(restored) { .Stay } else { .Shelf } }
+    if !can_choose_page(restored, preferred, present, definitive) { return .Stay }
+    if said(restored) { .Reading } else { .Shelf }
+}
+
+/// The wait before asking again: a second, doubled up to half a minute. Networks often wake just after the app does.
+pub fn reconnect_ms(failures: f64) -> f64 {
+    let wait = 1000.0f64
+    let n = failures - 1.0
+    while n >= 1.0 && wait < 30000.0 { wait = wait * 2.0; n -= 1.0 }
+    least(30000.0, wait)
+}
+
+/// Offline after three failures, ten seconds of them, or at once when the device has no network.
+pub fn is_offline(failures: f64, online: bool, failing_ms: f64) -> bool { !online || failures >= 3.0 || failing_ms >= 10000.0 }
+
+/// An answer kept with the server's mark for it, to ask "still so?" instead of fetching it again.
+@derive(Eq)
+pub struct Kept { pub key: str, pub etag: str, pub value: str }
+
+/// The last answers used, so many at most; the oldest gives way.
+pub struct EtagCache { all: Vec<Kept>, room: u64 }
+
+pub fn EtagCache.new(room: u64) -> EtagCache { EtagCache { all: [], room: std.num.max(room, 1) } }
+
+priv fn EtagCache.at(c: EtagCache, scope: str, path: str) -> Option<u64> { let k = "$scope\n$path"; for i in 0..c.all.len() { if c.all[i].key == k { return .Some(i) } }; .None }
+
+/// The answer for a path. Its text stays in the cache; the result is where it stands until the next call.
+pub fn EtagCache.get(mut c: EtagCache, scope: str, path: str) -> Option<u64> {
+    let .Some(i) = c.at(scope, path) else { return .None }
+    let last = c.all.len() - 1
+    if i < last { if c.all.try_remove(i) is .Some(k) { c.all.push(move k) } }
+    .Some(last)
+}
+pub fn EtagCache.etag(c: EtagCache, i: u64) -> view str { c.all[i].etag }
+pub fn EtagCache.value(c: EtagCache, i: u64) -> view str { c.all[i].value }
+
+pub fn EtagCache.set(mut c: EtagCache, scope: str, path: str, etag: str, move value: str) {
+    let mark = trim(etag).to_owned()
+    if mark.len() == 0 { return }
+    if c.at(scope, path) is .Some(i) { let _ = c.all.try_remove(i) }
+    c.all.push(Kept { key: "$scope\n$path", etag: mark, value: move value })
+    if c.all.len() > c.room { let _ = c.all.try_remove(0) }
+}
+
+/// Puts in what storage held, unless there is a newer one.
+pub fn EtagCache.seed(mut c: EtagCache, scope: str, path: str, etag: str, move value: str) { if c.at(scope, path) is .None { c.set(scope, path, etag, move value) } }
+pub fn EtagCache.forget(mut c: EtagCache, scope: str, path: str) { if c.at(scope, path) is .Some(i) { let _ = c.all.try_remove(i) } }
+pub fn EtagCache.clear(mut c: EtagCache) { c.all.clear() }
+
+/// Three caches by size of answer: a read-along map runs to megabytes, so two are kept; the small answers for each book
+/// or job have 64 places of their own, or a tour of the library would push out its listing.
+pub struct AnswerCaches { pub general: EtagCache, pub maps: EtagCache, pub items: EtagCache }
+pub fn AnswerCaches.new() -> AnswerCaches { AnswerCaches { general: EtagCache.new(32), maps: EtagCache.new(2), items: EtagCache.new(64) } }
+
+@derive(Copy, Eq)
+pub enum AnswerKind { General, Map, Item }
+
+pub fn answer_kind(path: str) -> AnswerKind {
+    let from: u64 = if path.starts_with("/api/books/") { 11 } else if path.starts_with("/api/jobs/") { 10 } else { return .General }
+    let to = from
+    while to < path.len() && path.byte(to) != '/' { if from == 10 && path.byte(to) == '?' { return .General }; to += 1 }
+    if to == from { return .General }
+    let tail = path[to..path.len()].clone()
+    if from == 10 { return if tail.len() == 0 { .Item } else { .General } }
+    match tail { "/sync" => .Map, "/clips" | "/rating" | "/chapter-notes" => .Item, _ => .General }
+}
+
+/// Where an answer worth keeping from one launch to the next is stored, or none. Read when a request starts, so that one
+/// which lands after a change of account is never filed under the new one.
+pub fn snapshot_key(scope: str, user: Option<str>, path: str) -> Option<str> {
+    if path != "/api/activity/finishes" && path != "/api/libation/books" { return .None }
+    if user is .Some(u) { if u.len() > 0 { return .Some("${snapshot_prefix(scope)}$u:$path") } }
+    .None
+}
+pub fn snapshot_prefix(scope: str) -> str { "$scope:response:" }
+/// How long the first request waits for storage.
+pub const SNAPSHOT_WAIT_MS: u64 = 1000
+/// The longest answer kept, in characters as JavaScript counts them.
+pub const SNAPSHOT_ROOM: u64 = 4194304
+
+@derive(Copy, Eq)
+pub enum SnapshotStep { Leave, Save, Remove }
+
+/// What to do with an answer. `kept` is the mark of the stored one: `.Set`, `.Clear` for nothing stored, `.Unchanged` when
+/// that is not known. Without a mark an answer cannot be asked about, and a huge one is not worth its room.
+pub fn snapshot_step(etag: Option<str>, length: u64, kept: std.FieldPatch<str>) -> SnapshotStep {
+    let mark = trim(or_empty(etag)).to_owned()
+    if kept is .Set(k) { if mark.len() > 0 && k == mark { return .Leave } }
+    if mark.len() > 0 && length <= SNAPSHOT_ROOM { return .Save }
+    if kept is .Clear { .Leave } else { .Remove }
+}

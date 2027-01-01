@@ -1,0 +1,6 @@
+/// Sends a file over `rtc` to whoever answers, for tests with other peers: see `rtctest/`.
+Package {
+    name: "rtcprobe"
+    entry: "rtcprobe.main"
+    deps: [Dep { name: "rtc", caps: [.Fs, .Net, .Clock, .Random] }, Dep { name: "tls", source: .Blood, caps: [.Fs] }]
+}

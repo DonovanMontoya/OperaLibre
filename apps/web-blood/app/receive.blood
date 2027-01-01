@@ -1,0 +1,629 @@
+/// A book as a gift from somebody else's server: its link opens the app, the preview is fetched and opened with the keys
+/// that only the link has, and once it is accepted the files come straight from the sender's machine. It is a part of its
+/// own that loads when such a link does. What a stranger sends is checked in rules/gift_receive.blood; here is the order of
+/// things. The browser's side (host/gift.js) opens, verifies, connects and hands over, and the phone's own code writes the
+/// files, so that no byte of them and no key ever lies in the page's storage.
+namespace app
+
+const RECEIVING: str = "operalibre.giftReceiving.v1"
+const STAGED: str = "operalibre.giftStaged.v1"
+const UNPACKING: str = "operalibre.giftExtractionJournal.v1"
+const NOTHING_SHA: str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+/// As long as an invitation can last, and a minute.
+const KEPT_FOR: f64 = 86460000.0
+
+@derive(Copy, Eq)
+enum GiftScene { Asks, Loading, Wrapped, Opening, Revealed, Accepting, Accepted, Declined, Failed }
+@derive(Copy, Eq)
+enum Sorry { Unavailable, Expired, Offline, Unsupported, Connection }
+
+/// What is waited for. One thing follows the other, so one word says how far it is.
+@derive(Copy, Eq)
+enum GiftStep {
+    None
+    // The preview.
+    Known, Sealed, Opens, Signed
+    // Taking it: the note about it that the phone's code keeps, the place for the file, and the broker's leave.
+    Note, Room, Secret, Seeded, Vacated, Claimed, Leased, Noted
+    Probe, Base, Heir, HeirKept, Resumed, Again, Taken, Challenge, Ready
+    // The connection.
+    Offer, OfferSigned, Answer, Gathers, Hashes, Proof, Answered
+    // The file, and the receipt.
+    Files, Verified, LastLook, Receipt, Released
+    // Into the library.
+    Unpacked, Words, MapRead, Pending, Shelved, Cleaned
+}
+
+@derive(Copy)
+enum TakeMsg { Link, TurnOn, Close, Retry, Unwrap, Seen, Skip, Accept, Decline, Late(u32), Next(u32), Patience(u32), Peer(u32), Look(u32), Looked(u32), Orphan, Swept, Sweeps, Recovers, Ignore, Wait(u32), MapFile, Parcel }
+
+struct Lease { word: str = "", at: f64 = 0.0, prefix: str = "" }
+/// A piece that arrived and waits to be written: how long it is, and where it says it belongs.
+struct Crate { long: u64, head: str }
+
+struct Present {
+    link: rules.GiftLink = rules.GiftLink { broker: "", token: "", preview_key: "", signing_key: "", gift_id: "" }
+    url: str = ""
+    scene: GiftScene = .Loading
+    sorry: Sorry = .Unavailable
+    consented: str = ""
+    /// Counts the attempts, so that nothing of an earlier one is taken for this one's.
+    turn: u32 = 0
+    step: GiftStep = .None
+    /// The preview as it was opened, for which link, and the note of an earlier try that has to fit it.
+    sealed: str = ""
+    sealed_for: str = ""
+    gift: Option<rules.GiftPreview> = .None
+    note: Option<rules.GiftRecovery> = .None
+    tries: Vec<rules.Claim> = []
+    /// What the last request said, for the step after it.
+    held: str = ""
+    lease: Lease = Lease {}
+    fresh: bool = false
+    base: f64 = 0.0
+    room_turn: f64 = 0.0
+    challenge: str = ""
+    offer: str = ""
+    answer: str = ""
+    late: u32 = 0
+    patience: u32 = 0
+    peer: u32 = 0
+    open: bool = false
+    broken: bool = false
+    gathering: f64 = 0.0
+    crates: Vec<Crate> = []
+    waiting: u64 = 0
+    at: f64 = 0.0
+    writing: u64 = 0
+    completing: bool = false
+    receipt: bool = false
+    /// The one that is being taken into the library, or was when the app was closed.
+    note_gift: str = ""
+    note_assets: Vec<rules.GiftAsset> = []
+    note_words: rules.GiftWords = rules.GiftWords {}
+    recovers: bool = false
+    unfinished: str = ""
+    sweeping: Vec<str> = []
+    leaving: bool = false
+    /// A map that the reader asks for, with what it has to be like.
+    map_long: f64 = 0.0
+}
+
+@inline(never)
+fn App.at_present(mut a: App, mut p: dom.Page<Msg>, m: TakeMsg, h: dom.Heard) {
+    if a.receiving.box == 0 { a.receiving.box = std.hot.box_new<Present>(Present {}) }
+    let .Some(x) = std.hot.try_box_take<Present>(a.receiving.box) else { return }
+    x.hear(mut a, mut p, m, h)
+    std.hot.box_put<Present>(a.receiving.box, move x)
+}
+
+@inline(never)
+priv fn wish(mut p: dom.Page<Msg>, act: str, rest_: str, then: TakeMsg) -> u32 { p.ask("gift", "{\"act\":\"$act\"${if rest_.len() > 0 { "," } else { "" }}$rest_}", .Some(.Take(then))) }
+@inline(never)
+priv fn native_gift(mut p: dom.Page<Msg>, method: str, with_: str, then: TakeMsg) { let _ = p.ask("plugin", "{\"name\":\"GiftImport\",\"method\":\"$method\",\"with\":$with_}", .Some(.Take(then))) }
+
+priv fn Present.hear(mut x: Present, mut a: App, mut p: dom.Page<Msg>, m: TakeMsg, h: dom.Heard) {
+    match m {
+        .Link => { let .Some(l) = rules.read_gift_link(a.receiving.url) else { a.receiving.url = if a.receiving.shown { x.url.clone() } else { "" }; let _ = after(mut p, 0.0, .Phone(.Link(.Begin))); return }
+            // The library waits for a gift that is being finished, and must not wait for ever.
+            if x.recovers { x.recovers = false; let _ = after(mut p, 0.0, .Phone(.Link(.Recovered))) }
+            x.stops(mut a, mut p); x.link = l; x.url = a.receiving.url.clone(); a.receiving.shown = true; if a.stored(RECEIVING) == Option<str>.Some("on") || x.consented == x.url { x.opens(mut a, mut p) } else { x.scene = .Asks } }
+        .TurnOn => { a.keep(mut p, RECEIVING, "on"); x.consented = x.url.clone(); x.opens(mut a, mut p) }
+        .Close => { x.stops(mut a, mut p); let g = std.mem.replace(mut x.unfinished, ""); if g.len() > 0 { x.clean(mut a, mut p, g) }; a.receiving.url = ""; a.receiving.shown = false; x.leaving = true; x.leaves(mut p) }
+        .Retry => x.opens(mut a, mut p)
+        .Unwrap => if x.scene == GiftScene.Wrapped { x.scene = if a.shell.calm || a.receiving.calm { .Revealed } else { .Opening }; if x.scene == GiftScene.Opening { let _ = after(mut p, 1400.0, .Take(.Seen)) } }
+        .Seen => if x.scene == GiftScene.Opening { x.scene = .Revealed }
+        .Skip => if x.scene is .Wrapped | .Opening { x.scene = .Revealed }
+        .Decline => if x.scene == GiftScene.Revealed { x.scene = .Declined }
+        .Accept => if x.scene == GiftScene.Revealed { x.accepts(mut a, mut p) }
+        .Late(n) => if n == x.turn && x.step != GiftStep.None { x.late = 0; x.fails(mut a, mut p, .Unavailable) }
+        .Patience(n) => if n == x.turn && !x.open { x.patience = 0; x.broken = true; x.fails(mut a, mut p, .Connection) }
+        .Next(n) => if n == x.turn { x.goes_on(mut a, mut p, h) } else { x.orphan(mut p, h) }
+        .Wait(n) => if n == x.turn { x.asks_again(mut a, mut p) }
+        .Peer(n) => if n == x.turn { x.told(mut a, mut p, h) }
+        .Look(n) => if n == x.turn && x.peer != 0 { x.post(mut p, "session", x.claim_now(), "", 15000.0, .Looked(n)) }
+        .Looked(n) => if n == x.turn && x.peer != 0 { if h.status == 200 && rules.gift_turn(h.text) == Option<f64>.Some(x.room_turn) { let _ = after(mut p, 1000.0, .Take(.Look(n))) } else { x.fails(mut a, mut p, .Unavailable) } }
+        .Swept => x.swept(mut a, mut p, h)
+        .Sweeps => x.sweep(mut a, mut p)
+        .Recovers => x.recover(mut a, mut p)
+        .Parcel => x.read_map(mut a, mut p)
+        .MapFile => { let good = h.status == 1 && rules.is_gift_map(h.text, x.map_long); if a.has(.Reader) { a.at_reader(mut p, .Kept, dom.Heard { status: if good { 200 } else { 404 }, text: if good { h.text.clone() } else { "" }, now: a.now }) } }
+        .Orphan | .Ignore => ()
+    }
+}
+
+/// The app goes on, or begins, once what was left of the gift is cleared: beginning ends all that is waited for.
+priv fn Present.leaves(mut x: Present, mut p: dom.Page<Msg>) { if x.leaving && x.sweeping.len() == 0 { x.leaving = false; let _ = after(mut p, 0.0, .Phone(.Link(.Begin))) } }
+
+/// Everything that is on its way ends here, and the place for the file is given back.
+priv fn Present.stops(mut x: Present, mut a: App, mut p: dom.Page<Msg>) {
+    let _ = a
+    for t in [x.late, x.patience, x.peer] { if t != 0 { p.stop(t) } }
+    x.late = 0; x.patience = 0; x.peer = 0
+    // A place that was asked for may still be given, and is handed back then: see `orphan`.
+    p.stop_where { m => m is .Take(.Wait(_)) | .Take(.Look(_)) | .Take(.Looked(_)) | .Take(.Seen) }
+    x.release(mut p, .Ignore)
+    x.turn += 1
+    x.step = .None
+    x.crates = []; x.waiting = 0; x.writing = 0; x.open = false; x.broken = false; x.completing = false; x.receipt = false
+    x.tries = []; x.held = ""; x.offer = ""; x.answer = ""; x.challenge = ""; x.note = .None
+}
+priv fn Present.release(mut x: Present, mut p: dom.Page<Msg>, then: TakeMsg) -> bool {
+    if x.lease.word.len() == 0 { return false }
+    if x.gift is .Some(g) { native_gift(mut p, "releaseArchive", "{\"giftId\":${quoted(g.gift)},\"lease\":${quoted(x.lease.word)}}", then) }
+    x.lease = Lease {}
+    true
+}
+/// An answer to an earlier try. Only a place that was given matters.
+priv fn Present.orphan(x: Present, mut p: dom.Page<Msg>, h: dom.Heard) {
+    if h.status != 1 { return }
+    let (word, gift) = (text_in(h.text, "lease"), if x.gift is .Some(g) { g.gift.clone() } else { "" })
+    if word.len() > 0 && gift.len() > 0 { native_gift(mut p, "releaseArchive", "{\"giftId\":${quoted(gift)},\"lease\":${quoted(word)}}", .Ignore) }
+}
+priv fn Present.fails(mut x: Present, mut a: App, mut p: dom.Page<Msg>, why: Sorry) {
+    // Once there is a connection to speak of, its end says why.
+    let far = x.peer != 0 || x.step is .Offer | .OfferSigned
+    let over = if x.gift is .Some(g) { a.now >= g.expires * 1000.0 } else { false }
+    let is_ = if far && over { Sorry.Expired } else if far && x.broken { Sorry.Connection } else { why }
+    let recovers = x.recovers
+    x.stops(mut a, mut p)
+    x.recovers = false
+    if recovers { a.gift_recovered(mut p); return }
+    x.sorry = is_
+    x.scene = .Failed
+}
+@inline(never)
+priv fn Present.next(mut x: Present, step: GiftStep) -> TakeMsg { x.step = step; .Next(x.turn) }
+
+// The preview.
+
+priv fn Present.opens(mut x: Present, mut a: App, mut p: dom.Page<Msg>) {
+    x.stops(mut a, mut p)
+    x.scene = .Loading
+    let l = x.link
+    let name = "${l.broker} ${l.token} ${l.signing_key} ${l.preview_key} ${l.gift_id}"
+    if !rules.is_gift_key(l.preview_key) || !rules.is_gift_key(l.signing_key) { x.fails(mut a, mut p, .Unavailable); return }
+    // What was opened once is not fetched again.
+    if x.sealed_for == name { if x.gift is .Some(g) { if g.expires <= std.f64.floor(a.now / 1000.0) { x.fails(mut a, mut p, .Expired) } else { x.scene = .Wrapped }; return } }
+    x.gift = .None
+    x.sealed_for = name
+    if l.gift_id.len() > 0 { x.late = after(mut p, 15000.0, .Take(.Late(x.turn))); let t = x.next(.Known); native_gift(mut p, "loadRecoveryState", "{\"giftId\":${quoted(l.gift_id)}}", t) } else { x.fetch(mut a, mut p) }
+}
+/// Fetches the sealed preview. Only the claim goes to the broker, never the keys.
+priv fn Present.fetch(mut x: Present, mut a: App, mut p: dom.Page<Msg>) {
+    let .Some(c) = rules.link_claim(x.link.token) else { x.fails(mut a, mut p, .Unavailable); return }
+    if c.expires <= std.f64.floor(a.now / 1000.0) { x.fails(mut a, mut p, .Expired); return }
+    let (shows, secret) = if x.note is .Some(n) { if x.tries.len() == 0 { x.fails(mut a, mut p, .Unavailable); return }; (x.tries[0].clone(), n.secret.clone()) } else { (c.clone(), "") }
+    let o = rules.Out.new()
+    o.open('{'); shows.fields(mut o); if secret.len() > 0 { o.field("recoverySecret", secret) }; o.close('}')
+    let t = x.next(.Sealed)
+    let _ = wish(mut p, "post", "\"url\":${quoted("${x.link.broker}/preview-read/${c.room}")},\"body\":${quoted(o.done())},\"most\":184320,\"ms\":0", t)
+}
+priv fn Present.preview_failed(mut x: Present, mut a: App, mut p: dom.Page<Msg>, why: Sorry) {
+    // After a lost answer either of the two claims may be the one that holds.
+    if x.note is .Some { if x.tries.len() > 0 { let _ = x.tries.try_remove(0) }; if x.tries.len() > 0 { x.fetch(mut a, mut p) } else { x.fails(mut a, mut p, .Unavailable) }; return }
+    x.fails(mut a, mut p, why)
+}
+
+// Taking it.
+
+priv fn Present.accepts(mut x: Present, mut a: App, mut p: dom.Page<Msg>) {
+    let .Some(g) = x.gift.clone() else { return }
+    x.stops(mut a, mut p)
+    x.scene = .Accepting
+    x.unfinished = g.gift.clone()
+    let begun = rules.gifts_begun(a.stored(STAGED) ?? "{}")
+    begun = [y.clone() for y in begun if y.0 != g.gift]
+    begun.push((g.gift.clone(), .Number(a.now)))
+    x.keep_begun(mut a, mut p, move begun)
+    let fits = { rules.gift_fits(g.gift, g.assets, g.words)?; true } catch { _ => false }
+    if !fits { x.fails(mut a, mut p, .Unsupported); return }
+    if g.expires <= std.f64.floor(a.now / 1000.0) { x.fails(mut a, mut p, .Expired); return }
+    x.late = after(mut p, rules.least(30000.0, g.expires * 1000.0 - a.now), .Take(.Late(x.turn)))
+    let t = x.next(.Note)
+    x.load_note(mut p, t)
+}
+priv fn Present.load_note(x: Present, mut p: dom.Page<Msg>, then: TakeMsg) { if x.gift is .Some(g) { native_gift(mut p, "loadRecoveryState", "{\"giftId\":${quoted(g.gift)}}", then) } }
+/// Writes the note, but only over the one it was made from.
+priv fn Present.save_note(mut x: Present, mut p: dom.Page<Msg>, was: str, now: rules.GiftRecovery, step: GiftStep) {
+    let t = x.next(step)
+    native_gift(mut p, "compareAndSwapRecoveryState", "{\"giftId\":${quoted(now.gift)},\"previous\":${if was.len() > 0 { quoted(was) } else { "null" }},\"next\":${quoted(now.said())}}", t)
+    x.note = .Some(now.clone())
+}
+priv fn Present.lease_place(mut x: Present, mut p: dom.Page<Msg>, fresh: bool, step: GiftStep) {
+    let .Some(g) = x.gift else { return }
+    let t = x.next(step)
+    native_gift(mut p, "acquireArchive", "{\"giftId\":${quoted(g.gift)},\"create\":${yes_no(fresh)},\"maximumSize\":${rules.number(if fresh { rules.GIFT_MOST } else { g.size })}}", t)
+}
+/// The place for the file, and how much of it is there already.
+priv fn Present.placed_in(mut x: Present, h: dom.Heard, most: f64) -> bool {
+    let r = rules.read_json(h.text) ?? rules.Json.Null
+    let l = Lease { word: r.at("lease").words() ?? "", at: r.at("offset").amount() ?? -1.0, prefix: r.at("prefixSha256").words() ?? "" }
+    if h.status != 1 || !rules.is_gift_key(l.word) { return false }
+    x.lease = l.clone()
+    rules.is_whole(l.at) && l.at >= 0.0 && l.at <= most && rules.is_sha(l.prefix)
+}
+priv fn Present.post(x: Present, mut p: dom.Page<Msg>, route: str, c: rules.Claim, more: str, ms: f64, then: TakeMsg) {
+    let .Some(g) = x.gift else { return }
+    let o = rules.Out.new()
+    o.open('{'); c.fields(mut o); if x.note is .Some(n) { if n.secret.len() > 0 { o.field("recoverySecret", n.secret) } }
+    let body = o.done()
+    if more.len() > 0 { body.push(","); body.push(more) }
+    body.push("}")
+    let _ = wish(mut p, "post", "\"url\":${quoted("${x.link.broker}/$route/${g.room}")},\"body\":${quoted(body)},\"most\":163840,\"ms\":${rules.number(ms)}", then)
+}
+priv fn Present.claim_now(x: Present) -> rules.Claim { if x.note is .Some(n) { n.current.clone() } else { rules.Claim { payload: "", signature: "", room: "", expires: 0.0, nonce: "", before: "" } } }
+priv fn Present.heir(x: Present) -> Option<rules.Claim> { if x.note is .Some(n) { n.next.clone() } else { .None } }
+priv fn Present.binding(x: Present) -> rules.GiftBinding { let .Some(g) = x.gift else { return rules.GiftBinding { gift: "", room: "", expires: 0.0, size: 0.0, sha: "", turn: 0.0, from: 0.0, prefix: "", challenge: "" } }; rules.GiftBinding { gift: g.gift.clone(), room: g.room.clone(), expires: g.expires, size: g.size, sha: g.sha.clone(), turn: x.room_turn, from: x.lease.at, prefix: x.lease.prefix.clone(), challenge: x.challenge.clone() } }
+priv fn Present.fits_note(x: Present, n: rules.GiftRecovery) -> bool { let .Some(g) = x.gift else { return false }; n.broker == x.link.broker && n.token == x.link.token && n.signing_key == x.link.signing_key && n.secret.len() > 0 && n.gift == g.gift && n.room == g.room && n.size == g.size && n.sha == g.sha && n.expires == g.expires }
+
+/// The answer to the last step, and what comes after it.
+priv fn Present.goes_on(mut x: Present, mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    try { x.advance(mut a, mut p, h)? } catch { _ => if x.step == GiftStep.Sealed || x.step == GiftStep.Opens || x.step == GiftStep.Signed { x.preview_failed(mut a, mut p, .Unavailable) } else { x.fails(mut a, mut p, .Unavailable) } }
+}
+priv fn need(on: bool) fails { rules.NoGift } { if !on { fail rules.NoGift {} } }
+priv fn read_gift_state(h: dom.Heard, gift: str) -> Option<rules.GiftRecovery> fails { rules.NoGift } {
+    need(h.status == 1)?
+    let s = (rules.read_json(h.text) ?? { fail rules.NoGift {} }).at("state")
+    if s is .Null { return .None }
+    .Some(rules.read_recovery(s.words() ?? { fail rules.NoGift {} }, gift)?)
+}
+priv fn swapped(h: dom.Heard) -> bool { h.status == 1 && flag_in(h.text, "swapped") == Option<bool>.Some(true) }
+
+priv fn Present.advance(mut x: Present, mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) fails { rules.NoGift } {
+    let now = std.f64.floor(a.now / 1000.0)
+    match x.step {
+        .Known => {
+            p.stop(x.late); x.late = 0
+            let n = read_gift_state(h, x.link.gift_id)?
+            if n is .Some(r) {
+                need(r.broker == x.link.broker && r.token == x.link.token && r.signing_key == x.link.signing_key && r.secret.len() > 0)?
+                if r.next is .Some(c) { x.tries.push(c.clone()) }
+                x.tries.push(r.current.clone())
+                x.note = .Some(r)
+            }
+            x.fetch(mut a, mut p)
+        }
+        .Sealed => {
+            if h.status == 0 { x.preview_failed(mut a, mut p, if a.env.online { .Unavailable } else { .Offline }); return }
+            if h.status < 200 || h.status > 299 { x.preview_failed(mut a, mut p, if h.status == 410 { .Expired } else { .Unavailable }); return }
+            let y = rules.read_json(h.text) ?? { fail rules.NoGift {} }
+            let (nonce, data) = (y.at("nonce").words() ?? "", y.at("ciphertext").words() ?? "")
+            need(rules.gift_bytes(nonce, 12) is .Some(b) && b.len() == 12 && rules.gift_bytes(data, 131072) is .Some)?
+            let t = x.next(.Opens)
+            let _ = wish(mut p, "open", "\"key\":${quoted(x.link.preview_key)},\"nonce\":${quoted(nonce)},\"data\":${quoted(data)},\"most\":131072", t)
+        }
+        .Opens => { need(h.status == 1)?; x.verify(mut p, h.text, "", 131072, .Signed)? }
+        .Signed => {
+            need(h.status == 1)?
+            let g = rules.read_gift_preview(h.text, now)?
+            let c = rules.link_claim(x.link.token) ?? { fail rules.NoGift {} }
+            need(g.room == c.room && g.expires == c.expires && (x.link.gift_id.len() == 0 || x.link.gift_id == g.gift))?
+            if x.note is .Some(n) { need(n.room == g.room && n.size == g.size && n.sha == g.sha && n.expires == g.expires && n.gift == g.gift)? }
+            x.gift = .Some(move g)
+            x.note = .None
+            x.tries = []
+            x.step = .None
+            x.scene = .Wrapped
+        }
+        .Note => {
+            let .Some(g) = x.gift.clone() else { return }
+            x.note = read_gift_state(h, g.gift)?
+            let own = rules.link_claim(x.link.token) ?? { fail rules.NoGift {} }
+            need(own.room == g.room && own.expires == g.expires)?
+            if x.note is .Some(n) { x.claims(mut p, n.clone())? } else { x.lease_place(mut p, true, .Room) }
+        }
+        .Room => { need(x.placed_in(h, rules.GIFT_MOST) && x.lease.at == 0.0 && x.lease.prefix == NOTHING_SHA)?; let t = x.next(.Secret); let _ = wish(mut p, "dice", "", t) }
+        .Secret => {
+            need(h.status == 1 && rules.is_gift_key(h.text))?
+            let .Some(g) = x.gift.clone() else { return }
+            let own = rules.link_claim(x.link.token) ?? { fail rules.NoGift {} }
+            let n = rules.GiftRecovery { broker: x.link.broker.clone(), token: x.link.token.clone(), signing_key: x.link.signing_key.clone(), gift: g.gift.clone(), room: g.room.clone(), size: g.size, sha: g.sha.clone(), expires: g.expires, current: own, secret: h.text.clone(), next: .None, turn: 0.0 }
+            // It is kept before the broker hears of it, and read back as strictly as it will be later.
+            let _ = rules.read_recovery(n.said(), g.gift)?
+            x.save_note(mut p, "", n, .Seeded)
+        }
+        .Seeded => { need(swapped(h))?; let t = x.next(.Vacated); if !x.release(mut p, t) { fail rules.NoGift {} } }
+        .Vacated => { need(h.status == 1)?; if x.note.clone() is .Some(n) { x.claims(mut p, n)? } }
+        .Claimed => { need(h.status == 204)?; if x.gift is .Some { x.lease_place(mut p, false, .Leased) } }
+        .Leased => {
+            let most = if x.gift is .Some(g) { g.size } else { 0.0 }
+            need(x.placed_in(h, most))?
+            x.at = x.lease.at
+            p.stop(x.late)
+            // From here on it has to come to a connection.
+            let left = if x.gift is .Some(g) { g.expires * 1000.0 - a.now } else { 0.0 }
+            x.late = after(mut p, rules.most(1.0, rules.least(30000.0, left)), .Take(.Late(x.turn)))
+            let t = x.next(.Noted)
+            x.load_note(mut p, t)
+        }
+        .Noted => {
+            let n = read_gift_state(h, if x.gift is .Some(g) { g.gift } else { "" })? ?? { fail rules.NoGift {} }
+            need(x.fits_note(n))?
+            x.note = .Some(n)
+            if x.heir() is .Some(c) { let t = x.next(.Probe); x.post(mut p, "session", c, "", 15000.0, t) } else { let t = x.next(.Base); x.post(mut p, "session", x.claim_now(), "", 15000.0, t) }
+        }
+        .Probe | .Again => {
+            if h.status == 403 && x.step == GiftStep.Probe { let t = x.next(.Base); x.post(mut p, "session", x.claim_now(), "", 15000.0, t); return }
+            let n = rules.gift_turn(h.text) ?? { fail rules.NoGift {} }
+            let before = if x.note is .Some(r) { r.turn } else { 0.0 }
+            need(h.status == 200 && n > before)?
+            x.room_turn = n
+            let r = x.note.clone() ?? { fail rules.NoGift {} }
+            let was = r.said()
+            r.current = r.next.clone() ?? { fail rules.NoGift {} }
+            r.next = .None
+            x.save_note(mut p, was, r, .Taken)
+        }
+        .Base => {
+            need(h.status == 200)?
+            x.base = rules.gift_turn(h.text) ?? { fail rules.NoGift {} }
+            if x.heir() is .Some { x.keep_heir(mut p, x.heir() ?? x.claim_now())? } else { let t = x.next(.Heir); x.post(mut p, "recovery-successor", x.claim_now(), "", 15000.0, t) }
+        }
+        .Heir => { need(h.status == 200)?; let n = x.note.clone() ?? { fail rules.NoGift {} }; x.keep_heir(mut p, rules.next_claim(h.text, n)?)? }
+        // The answer to this one may be lost, so the next question asks whether it held.
+        .HeirKept => { need(swapped(h))?; let c = x.heir() ?? { fail rules.NoGift {} }; let t = x.next(.Resumed); x.post(mut p, "resume", x.claim_now(), "\"nextPayload\":${quoted(c.payload)},\"nextSignature\":${quoted(c.signature)},\"generation\":${rules.number(x.base)}", 15000.0, t) }
+        .Resumed => { let c = x.heir() ?? { fail rules.NoGift {} }; let t = x.next(.Again); x.post(mut p, "session", c, "", 15000.0, t) }
+        .Taken => { need(swapped(h))?; let t = x.next(.Challenge); let _ = wish(mut p, "dice", "", t) }
+        .Challenge => {
+            need(h.status == 1 && rules.is_gift_key(h.text))?
+            x.challenge = h.text.clone()
+            let said = "{\"challenge\":${quoted(x.challenge)},\"resume\":{\"offset\":${rules.number(x.lease.at)},\"prefixSha256\":${quoted(x.lease.prefix)}}}"
+            let t = x.next(.Ready)
+            x.post(mut p, "send", x.claim_now(), "\"generation\":${rules.number(x.room_turn)},\"sequence\":1,\"kind\":\"ready\",\"message\":${quoted(said)}", 15000.0, t)
+        }
+        .Ready => {
+            need(h.status == 204)?
+            let g = x.gift.clone() ?? { fail rules.NoGift {} }
+            x.peer = p.watch("gift", "{\"act\":\"peer\",\"with\":${if g.ice.len() > 0 { g.ice.clone() } else { "{\"iceServers\":[],\"iceTransportPolicy\":\"all\"}" }}}", .Take(.Peer(x.turn)))
+            x.step = .Offer
+            x.asks_again(mut a, mut p)
+        }
+        .Offer => {
+            need(h.status == 200)?
+            let .Some(o) = rules.sent_offer(h.text)? else { let _ = after(mut p, 250.0, .Take(.Wait(x.turn))); return }
+            need(rules.gift_bytes(o.0, 409600) is .Some && rules.gift_bytes(o.1, 64) is .Some(b) && b.len() == 64)?
+            let t = x.next(.OfferSigned)
+            let _ = wish(mut p, "signed", "\"key\":${quoted(x.link.signing_key)},\"payload\":${quoted(o.0)},\"signature\":${quoted(o.1)},\"context\":\"operalibre-gift-peer-offer-v1\\u0000\"", t)
+        }
+        .OfferSigned => { need(h.status == 1)?; x.offer = rules.signed_offer(h.text, x.binding(), now)?; let t = x.next(.Answer); let _ = wish(mut p, "remote", "\"sdp\":${quoted(x.offer)}", t) }
+        .Answer => { need(h.status == 1)?; x.gathering = a.now; x.gathers(mut p, h)? }
+        .Gathers => { need(h.status == 1)?; x.gathers(mut p, h)? }
+        .Hashes => {
+            let l = h.text.split("\n")
+            need(h.status == 1 && l.len() == 2)?
+            let t = x.next(.Proof)
+            let _ = wish(mut p, "mac", "\"key\":${quoted(x.link.preview_key)},\"label\":\"operalibre-peer-proof-key-v1\",\"text\":${quoted(x.binding().transcript(l[0], l[1]))}", t)
+        }
+        .Proof => {
+            need(h.status == 1 && h.text.len() == 43)?
+            let said = "{\"descriptionJson\":${quoted(x.answer)},\"proof\":${quoted(h.text)}}"
+            let t = x.next(.Answered)
+            x.post(mut p, "send", x.claim_now(), "\"generation\":${rules.number(x.room_turn)},\"sequence\":2,\"kind\":\"answer\",\"message\":${quoted(said)}", 15000.0, t)
+        }
+        .Answered => {
+            need(h.status == 204)?
+            p.stop(x.late)
+            let left = if x.gift is .Some(g) { g.expires * 1000.0 - a.now } else { 0.0 }
+            x.late = after(mut p, rules.most(1.0, left), .Take(.Late(x.turn)))
+            // The broker can take the answer and still the two may never meet.
+            if !x.open { x.patience = after(mut p, 30000.0, .Take(.Patience(x.turn))) }
+            let _ = after(mut p, 1000.0, .Take(.Look(x.turn)))
+            x.step = .Files
+            x.unload(mut p)?
+        }
+        .Files => {
+            // A piece is written, and only now the sender hears that it is.
+            let to = x.lease.at + x.writing.to_f64()
+            need(h.status == 1 && (rules.read_json(h.text) ?? { fail rules.NoGift {} }).at("offset").amount() == Option<f64>.Some(to))?
+            x.lease.at = to
+            x.writing = 0
+            let _ = wish(mut p, "say", "\"text\":${quoted("{\"type\":\"persisted\",\"offset\":${rules.number(to)}}")}", .Ignore)
+            x.unload(mut p)?
+        }
+        .Verified => { need(h.status == 1 && x.crates.len() == 0 && x.open)?; x.completing = true; let t = x.next(.LastLook); x.post(mut p, "session", x.claim_now(), "", 15000.0, t) }
+        .LastLook => {
+            need(h.status == 200 && rules.gift_turn(h.text) == Option<f64>.Some(x.room_turn))?
+            x.step = .Receipt
+            if x.gift is .Some(g) { let _ = wish(mut p, "say", "\"text\":${quoted("{\"type\":\"verified\",\"size\":${rules.number(g.size)},\"sha256\":\"${g.sha}\"}")}", .Ignore) }
+        }
+        .Released => { let g = x.gift.clone() ?? { fail rules.NoGift {} }; x.unpack(mut a, mut p, g.gift.clone(), g.assets.clone(), g.words.clone())? }
+        _ => x.shelve(mut a, mut p, h)?
+    }
+}
+/// Verifies what was signed. The text says itself what its signature is.
+priv fn Present.verify(mut x: Present, mut p: dom.Page<Msg>, text: str, context: str, most: u64, step: GiftStep) fails { rules.NoGift } {
+    let y = rules.read_json(text) ?? { fail rules.NoGift {} }
+    let (payload, signature) = (y.at("payload").words() ?? "", y.at("signature").words() ?? "")
+    need(rules.gift_bytes(payload, most) is .Some && rules.gift_bytes(signature, 64) is .Some(b) && b.len() == 64)?
+    let t = x.next(step)
+    let _ = wish(mut p, "signed", "\"key\":${quoted(x.link.signing_key)},\"payload\":${quoted(payload)},\"signature\":${quoted(signature)},\"context\":${quoted(context)}", t)
+}
+/// The first claim is told once, with the secret that proves later that this phone is the same.
+priv fn Present.claims(mut x: Present, mut p: dom.Page<Msg>, n: rules.GiftRecovery) fails { rules.NoGift } {
+    need(x.fits_note(n))?
+    let own = rules.link_claim(x.link.token) ?? { fail rules.NoGift {} }
+    if n.next is .None && n.current.payload == own.payload && n.current.signature == own.signature { let t = x.next(.Claimed); x.post(mut p, "recovery-claim", own, "", 15000.0, t) } else { x.lease_place(mut p, false, .Leased) }
+}
+priv fn Present.keep_heir(mut x: Present, mut p: dom.Page<Msg>, c: rules.Claim) fails { rules.NoGift } {
+    let r = x.note.clone() ?? { fail rules.NoGift {} }
+    let was = r.said()
+    r.next = .Some(c.clone())
+    r.turn = x.base
+    x.save_note(mut p, was, r, .HeirKept)
+}
+priv fn Present.asks_again(mut x: Present, mut _a: App, mut p: dom.Page<Msg>) { if x.step == GiftStep.Offer { x.post(mut p, "poll", x.claim_now(), "\"generation\":${rules.number(x.room_turn)},\"after\":0", 15000.0, .Next(x.turn)) } else if x.step == GiftStep.Gathers { let _ = wish(mut p, "local", "", .Next(x.turn)) } }
+/// The answer is sent once, so it waits until the ways to this phone are known, and longer for one through a relay.
+priv fn Present.gathers(mut x: Present, mut p: dom.Page<Msg>, h: dom.Heard) fails { rules.NoGift } {
+    x.step = .Gathers
+    let some = rules.has_text(h.text, "a=candidate:")
+    let relays = if x.gift is .Some(g) { g.relays } else { false }
+    let waited = h.now - x.gathering
+    if h.tag != "complete" && !(some && waited >= 2500.0 && (!relays || rules.has_text(h.text, " typ relay") || waited >= 12000.0)) { let _ = after(mut p, 50.0, .Take(.Wait(x.turn))); return }
+    x.answer = h.text.clone()
+    need(x.answer.len() > 0 && x.answer.len() <= 4096 && x.offer.len() <= 4096)?
+    let t = x.next(.Hashes)
+    let _ = wish(mut p, "hash", "\"texts\":[${quoted(x.offer)},${quoted(x.answer)}]", t)
+}
+
+/// What comes over the connection.
+priv fn Present.told(mut x: Present, mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    let n = h.text.split(" ")
+    match n[0] {
+        "open" => { x.open = true; if x.patience != 0 { p.stop(x.patience); x.patience = 0 } }
+        "failed" => { x.broken = true; x.fails(mut a, mut p, .Connection) }
+        "said" => if x.step == GiftStep.Receipt && !x.receipt && x.gift is .Some(g) && rules.is_gift_receipt(h.tag, g.size, g.sha) {
+            x.receipt = true
+            p.stop(x.peer); x.peer = 0
+            p.stop(x.late); x.late = 0
+            let t = x.next(.Released)
+            let _ = x.release(mut p, t)
+        } else { x.fails(mut a, mut p, .Unavailable) }
+        "crate" => {
+            let long = if n.len() == 3 { rules.to_number(n[1]) } else { 0.0 }
+            if x.completing || !(long >= 21.0 && long <= 65557.0) || x.crates.len() >= 32 || x.waiting.to_f64() + long > 262144.0 { x.fails(mut a, mut p, .Unavailable); return }
+            x.crates.push(Crate { long: long.to_u64(), head: n[2].clone() })
+            x.waiting += long.to_u64()
+            if x.step == GiftStep.Files && x.writing == 0 { let good = { x.unload(mut p)?; true } catch { _ => false }; if !good { x.fails(mut a, mut p, .Unavailable) } }
+        }
+        _ => x.fails(mut a, mut p, .Unavailable)
+    }
+}
+/// Writes the next piece, when the one before it is on the disk. Each says of what it is a piece and where it belongs, and
+/// that has to be exactly the next place.
+priv fn Present.unload(mut x: Present, mut p: dom.Page<Msg>) fails { rules.NoGift } {
+    if x.crates.len() == 0 || x.writing > 0 || x.step != GiftStep.Files { return }
+    let g = x.gift.clone() ?? { fail rules.NoGift {} }
+    let c = Crate { long: x.crates[0].long, head: x.crates[0].head.clone() }
+    let _ = x.crates.try_remove(0)
+    x.waiting -= c.long
+    let b: Vec<u8> = []
+    if c.head.len() == 42 { for i in 0..21u64 { b.push(rules.hex_byte(c.head, i * 2)) } }
+    need(b.len() == 21 && b[0] == 7 && std.text.from_utf8_lossy(b[1u64..8u64]) == "archive")?
+    let (at, long) = (0u64, 0u64)
+    for i in 8..16u64 { if at >= 1 << 53 { fail rules.NoGift {} }; at = at << 8 | b[i].to_u64() }
+    for i in 17..21u64 { long = long << 8 | b[i].to_u64() }
+    need(at.to_f64() == x.lease.at && b[16] <= 1 && long <= 65536 && c.long == 21 + long)?
+    if b[16] == 1 {
+        need(long == 0 && x.lease.at == g.size)?
+        let t = x.next(.Verified)
+        native_gift(mut p, "verifyArchive", "{\"giftId\":${quoted(g.gift)},\"lease\":${quoted(x.lease.word)},\"size\":${rules.number(g.size)},\"sha256\":\"${g.sha}\"}", t)
+        return
+    }
+    need(long > 0 && x.lease.at + long.to_f64() <= g.size)?
+    x.writing = long
+    let _ = wish(mut p, "stow", "\"with\":{\"giftId\":${quoted(g.gift)},\"lease\":${quoted(x.lease.word)},\"offset\":${rules.number(x.lease.at)}}", .Next(x.turn))
+}
+
+// Into the library. A note is kept from before the files are unpacked until the book is on the shelf, so that this can be
+// finished after the app was closed in the middle.
+
+priv fn Present.unpack(mut x: Present, mut a: App, mut p: dom.Page<Msg>, gift: str, assets: Vec<rules.GiftAsset>, w: rules.GiftWords) fails { rules.NoGift } {
+    need(a.stored(UNPACKING) is .None)?
+    a.keep(mut p, UNPACKING, rules.gift_note(gift, assets, w))
+    x.take_out(mut p, gift, assets, w)
+}
+priv fn Present.take_out(mut x: Present, mut p: dom.Page<Msg>, gift: str, assets: Vec<rules.GiftAsset>, w: rules.GiftWords) {
+    x.note_gift = gift.clone(); x.note_assets = assets.clone(); x.note_words = w.clone()
+    let o = rules.Out.new()
+    o.open('{'); o.field("giftId", gift); o.key("assets"); rules.put_assets(mut o, assets); o.close('}')
+    let t = x.next(.Unpacked)
+    native_gift(mut p, "extract", o.done(), t)
+}
+/// After the app was closed while a gift was unpacked.
+priv fn Present.recover(mut x: Present, mut a: App, mut p: dom.Page<Msg>) {
+    if x.step != GiftStep.None { a.gift_recovered(mut p); return }
+    let .Some(note) = a.stored(UNPACKING) else { a.gift_recovered(mut p); return }
+    x.recovers = true
+    try { let (g, l, w) = rules.read_gift_note(note)?; x.take_out(mut p, g, l, w) } catch { _ => { x.recovers = false; a.gift_recovered(mut p) } }
+}
+priv fn Present.shelve(mut x: Present, mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) fails { rules.NoGift } {
+    let folder = "device-library/gift-${x.note_gift}"
+    match x.step {
+        .Unpacked => {
+            let y = rules.read_json(h.text) ?? { fail rules.NoGift {} }
+            need(h.status == 1 && y.at("directory").words() == Option<str>.Some(folder))?
+            if rules.gift_asset(x.note_assets, "metadata") is .Some(m) {
+                // The phone's code read it while it held the files; that it is the file that was signed for is seen here.
+                let s = y.at("metadataJson").words() ?? { fail rules.NoGift {} }
+                need(s.len() <= 262144 && s.len().to_f64() == m.size)?
+                x.held = s.clone()
+                let t = x.next(.Words)
+                let _ = wish(mut p, "hash", "\"texts\":[${quoted(s)}]", t)
+            } else { need(rules.gift_asset(x.note_assets, "alignment") is .None)?; x.shelves(mut a, mut p, false)? }
+        }
+        .Words => {
+            let m = rules.gift_asset(x.note_assets, "metadata") ?? { fail rules.NoGift {} }
+            need(h.status == 1 && h.text == m.sha)?
+            let full = rules.read_gift_file(x.held, x.note_assets.clone(), x.note_words)?
+            rules.gift_fits(x.note_gift, x.note_assets, full)?
+            x.note_words = full
+            if rules.gift_asset(x.note_assets, "alignment") is .Some(m) { need(x.note_words.has("alignment"))?; let t = x.next(.MapRead); let _ = wish(mut p, "file", "\"path\":${quoted("$folder/${m.name}")},\"size\":${rules.number(m.size)},\"sha\":\"${m.sha}\"", t) } else { x.shelves(mut a, mut p, false)? }
+        }
+        .MapRead => { need(h.status == 1 && rules.is_gift_map(h.text, x.note_words.length()))?; x.shelves(mut a, mut p, true)? }
+        .Pending => { need(h.status == 1)?; let t = x.next(.Shelved); let _ = p.ask("keep", "{\"key\":\"$OWN_LIBRARY\",\"value\":${quoted(rules.raw_list(a.phone.own.raws))}}", .Some(.Take(t))) }
+        .Shelved => {
+            need(h.status == 1)?
+            a.env.store.insert(OWN_LIBRARY.clone(), rules.raw_list(a.phone.own.raws))
+            a.forget(mut p, GIFT_PENDING)
+            x.shelved(mut a, mut p)
+        }
+        .Cleaned => { x.step = .None; if h.status == 1 { x.forget_begun(mut a, mut p, x.note_gift.clone()) }; if x.recovers { x.recovers = false; a.gift_recovered(mut p) } else { x.scene = .Accepted } }
+        _ => ()
+    }
+}
+priv fn Present.shelves(mut x: Present, mut a: App, mut p: dom.Page<Msg>, map: bool) fails { rules.NoGift } {
+    let id = quoted("device:gift:${x.note_gift}")
+    let all = rules.trim(a.stored(OWN_LIBRARY) ?? "[]").to_owned()
+    a.phone.own.raws = rules.raw_items(all)
+    // A list that cannot be read is left as it is.
+    need(a.phone.own.raws.len() > 0 || all == "[]")?
+    for y in a.phone.own.raws { if rules.raw_field(y, "id") == id { x.shelved(mut a, mut p); return } }
+    let book = rules.gift_book(x.note_gift, x.note_assets, x.note_words, rules.iso_date(a.now), map)
+    a.phone.own.raws.push(book.clone())
+    let t = x.next(.Pending)
+    a.env.store.insert(GIFT_PENDING.clone(), book.clone())
+    let _ = p.ask("keep", "{\"key\":\"$GIFT_PENDING\",\"value\":${quoted(book)}}", .Some(.Take(t)))
+}
+priv fn Present.shelved(mut x: Present, mut a: App, mut p: dom.Page<Msg>) {
+    a.forget(mut p, UNPACKING)
+    x.unfinished = ""
+    if x.recovers { x.step = .None; x.recovers = false; a.gift_recovered(mut p); return }
+    let t = x.next(.Cleaned)
+    native_gift(mut p, "cleanupArchive", "{\"giftId\":${quoted(x.note_gift)}}", t)
+}
+
+// Files of gifts that never came to an end do not stay on the phone for good.
+
+priv fn Present.keep_begun(x: Present, mut a: App, mut p: dom.Page<Msg>, move l: Vec<(str, rules.Json)>) {
+    let _ = x
+    if l.len() == 0 { a.forget(mut p, STAGED); return }
+    a.keep(mut p, STAGED, rules.Json.Object(move l).said())
+}
+priv fn Present.forget_begun(x: Present, mut a: App, mut p: dom.Page<Msg>, gift: str) { let l = rules.gifts_begun(a.stored(STAGED) ?? "{}"); x.keep_begun(mut a, mut p, [y.clone() for y in l if y.0 != gift]) }
+priv fn Present.is_unpacking(x: Present, a: App, gift: str) -> bool { let _ = x; if a.stored(UNPACKING) is .Some(s) { rules.raw_field(s, "giftId") == quoted(gift) } else { false } }
+priv fn Present.clean(mut x: Present, mut a: App, mut p: dom.Page<Msg>, gift: str) { if x.is_unpacking(a, gift) || !rules.is_gift_id(gift) { return }; x.sweeping.push(gift.clone()); native_gift(mut p, "cleanupArchive", "{\"giftId\":${quoted(gift)}}", .Swept) }
+priv fn Present.swept(mut x: Present, mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) { if x.sweeping.len() == 0 { return }; let g = x.sweeping[0].clone(); let _ = x.sweeping.try_remove(0); if h.status == 1 { x.forget_begun(mut a, mut p, g) }; x.leaves(mut p) }
+priv fn Present.sweep(mut x: Present, mut a: App, mut p: dom.Page<Msg>) {
+    for y in rules.gifts_begun(a.stored(STAGED) ?? "{}") {
+        let old = if y.1 is .Number(at) { a.now - at >= KEPT_FOR } else { true }
+        if old { x.clean(mut a, mut p, y.0.clone()) }
+    }
+}
+
+/// The map of a book that was a gift, for the reader. It is looked at anew each time, since files can change.
+priv fn Present.read_map(mut x: Present, mut a: App, mut p: dom.Page<Msg>) {
+    let .Some(i) = a.selected_at() else { return }
+    let b = a.library.books[i]
+    let y = rules.read_json(b.local_sync_map) ?? rules.Json.Null
+    let (gift, asset, ebook, audio) = (if rules.is_gift(b.id) { b.id[12u64..b.id.len()].clone() } else { "" }, y.at("asset"), y.at("ebook"), y.at("audio").items() ?? [])
+    let folder = "device-library/gift-$gift"
+    let good = rules.is_gift_id(gift) && audio.len() == b.tracks.len() && audio.len() > 0
+    let long = 0.0f64
+    if good { for k in 0..audio.len() { let n = audio[k].at("durationSeconds").amount() ?? 0.0; long += n; if n <= 0.0 || b.tracks[k].duration_seconds != Option<f64>.Some(n) || b.tracks[k].local_file_path != Option<str>.Some("$folder/${audio[k].at("name").words() ?? ""}") { good = false } } }
+    let text = if b.reading_file is .Some(f) { let l: Vec<rules.CompanionFile> = b.companions ?? []; let found = for c in l { if c.id == f.id { break c.local_file_path == Option<str>.Some("$folder/${ebook.at("name").words() ?? ""}") && ebook.at("size").amount() == Option<f64>.Some(c.size_bytes) } } else { false }; found } else { false }
+    let (name, size, sha) = (asset.at("name").words() ?? "", asset.at("size").amount() ?? 0.0, asset.at("sha256").words() ?? "")
+    if !good || !text || !rules.is_sha(sha) || size < 1.0 || size > 16777216.0 || name.len() == 0 || rules.has_text(name, "/") || rules.has_text(name, "\\") { a.at_reader(mut p, .Kept, dom.Heard { status: 404, now: a.now }); return }
+    x.map_long = long
+    let _ = wish(mut p, "file", "\"path\":${quoted("$folder/$name")},\"size\":${rules.number(size)},\"sha\":\"$sha\"", .MapFile)
+}

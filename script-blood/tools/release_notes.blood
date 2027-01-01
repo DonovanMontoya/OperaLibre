@@ -1,0 +1,177 @@
+/// Writes what is new in a release: from the commits, and where there is a key for it, in words of a language model.
+namespace tools
+
+priv const STABLE_MODEL: str = "claude-sonnet-5-5"
+priv const NIGHTLY_MODEL: str = "claude-haiku-5-5"
+priv const API: str = "https://api.anthropic.com"
+priv const API_VERSION: str = "2023-06-01"
+priv const MOST_PULLS: u64 = 40
+priv const MOST_PULL_TEXT: u64 = 1200
+priv const MOST_COMMIT_TEXT: u64 = 500
+priv const MOST_ANSWER: u64 = 1048576
+
+priv struct Change { hash: str, subject: str, body: str }
+priv struct Pull { number: u64, title: str, body: str, labels: Vec<str> }
+
+priv fn since(from: str) -> str { if from == "" { "HEAD" } else { "$from..HEAD" } }
+
+priv fn changes(from: str) -> Vec<Change> needs { std.sys.Process } fails { Wrong } {
+    let out: Vec<Change> = []
+    for entry in git(["log", "--reverse", "--no-merges", "--format=%h%x1f%s%x1f%b%x1e", since(from)])?.split("\u{1e}") {
+        let parts: Vec<str> = [trimmed(p) for p in entry.split("\u{1f}")]
+        if parts.len() > 1 && parts[0] != "" && parts[1] != "" { out.push(Change { hash: parts[0].clone(), subject: parts[1].clone(), body: if parts.len() > 2 { parts[2].clone() } else { "" } }) }
+    }
+    out
+}
+
+/// The numbers after `mark` in `text`, where `end` follows them.
+priv fn numbers_after(text: str, mark: str, end: str, mut seen: Vec<u64>) {
+    let i: u64 = 0
+    while find(text, mark, i) is .Some(k) {
+        let from = k + mark.len()
+        i = from
+        while i < text.len() && is_digit(text.byte(i)) { i += 1 }
+        let n: Option<u64> = if at(text, i, end) { try std.num.parse_u64(text[from..i]) } else { .None }
+        if n is .Some(x) { if !seen.contains(x) { seen.push(x) } }
+    }
+}
+/// The pull requests behind the changes, each once.
+priv fn pull_numbers(all: Vec<Change>, merges: str) -> Vec<u64> {
+    let seen: Vec<u64> = []
+    for line in merges.split("\n") {
+        numbers_after(line, "Merge pull request #", "", mut seen)
+        numbers_after(line, "(#", "", mut seen)
+    }
+    for c in all { numbers_after("${c.subject}\n${c.body}", "(#", ")", mut seen) }
+    seen
+}
+/// What GitHub knows about them. The commits say enough where it does not answer.
+priv fn pulls(numbers: Vec<u64>, repository: str) -> Vec<Pull> needs { std.sys.Process } {
+    let out: Vec<Pull> = []
+    if repository == "" { return out }
+    for n in numbers[..std.num.min(numbers.len(), MOST_PULLS)] {
+        let text: Option<str> = try run_text("gh", ["api", "repos/$repository/pulls/$n"])
+        let v: Option<std.json.Value> = try std.json.Value.parse(text ?? "")
+        let .Some(p) = v else { continue }
+        let labels: Vec<str> = []
+        for l in items_of(member(p, "labels") ?? .Null) { let name = trimmed(word(l, "name") ?? ""); if name != "" { labels.push(name) } }
+        out.push(Pull { number: n, title: trimmed(word(p, "title") ?? ""), body: first_units(trimmed(word(p, "body") ?? ""), MOST_PULL_TEXT), labels })
+    }
+    out
+}
+
+priv const FOR_STABLE: str = """
+    Write polished, user-facing release notes for an OperaLibre stable release.
+    If there are several notable changes, open with a brief 1-2 sentence overview paragraph.
+    Group items under `### Added`, `### Changed`, `### Fixed` (omit empty sections), and add `### Upgrade notes` only if there are breaking changes, migrations, or new configuration requirements.
+    """
+priv const FOR_NIGHTLY: str = """
+    Write a concise, scannable summary of what changed in this OperaLibre nightly build.
+    Prefer a short bullet list; only add `### Added` / `### Changed` / `### Fixed` subheadings if there are more than 8 user-facing items.
+    """
+priv const RULES: str = """
+    Write in plain English for OperaLibre users and server owners — describe what people can do or what was fixed, not internal refactors.
+    Strict grounding rules:
+    - Only mention changes directly backed by the commits or pull requests provided below. Never invent features, settings, or PR numbers.
+    - End each bullet with its PR reference `(#123)` when known, or `` (`shortsha`) `` when there is no PR number.
+    - Omit pure CI, lint, formatting, dependency-lock, or test-only commits unless nothing user-facing changed (in which case include one brief maintenance bullet).
+    - Do NOT include a top-level `## What's changed` heading, download links, or full changelog links; the caller adds those.
+    - Keep the entire response under 6,000 characters.
+
+    Match OperaLibre's CHANGELOG.md voice — concrete, plain-English sentences written from the user's or server owner's perspective:
+    - Settings → Display offers eight Home Screen icons on iOS and Android. The choice applies to the device, and Classic restores the original icon. (#570)
+    - Library rescans are faster on large libraries and on folders that hold many loose audiobooks. (#598)
+    - Cover Grid goes through every cover in your library before it reuses one, remembers its place between sessions, and skips covers that fail to load. (#616)
+    """
+
+/// Line ends in a row as one, with the next line set in.
+priv fn set_in(s: str) -> str { std.text.join([l.clone() for l in s.split("\n") if l != ""], "\n  ") }
+
+priv fn question(channel: str, tag: str, from: str, all: Vec<Change>, asked: Vec<Pull>) -> str {
+    let out = "Release tag: $tag\nChannel: $channel"
+    if from != "" { out.push("\nPrevious release: $from") }
+    out.push("\n\nCommits:")
+    for c in all {
+        out.push("\n- ${c.subject} (${c.hash})")
+        if c.body != "" { out.push("\n  ${set_in(first_units(c.body, MOST_COMMIT_TEXT))}") }
+    }
+    if asked.len() > 0 { out.push("\n\nPull request context:") }
+    for p in asked {
+        out.push("\n### #${p.number}: ${p.title}")
+        if p.labels.len() > 0 { out.push(" [${std.text.join(p.labels, ", ")}]") }
+        if p.body != "" { out.push("\n${p.body}") }
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct Said { role: str, content: str }
+@derive(std.Json)
+priv struct Request { model: str, max_tokens: u64, system: str, messages: Vec<Said> }
+
+/// Asks the model. What fails here is told, without the key.
+priv fn written(key: str, model: str, system: str, user: str) -> str needs { http.Tls, http.HostLookup, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll } fails { Wrong } {
+    let base = set_text("ANTHROPIC_BASE_URL")
+    // The key is only ever sent in the open to a stand-in on this computer.
+    let stand_in = base.starts_with("http://127.0.0.1:")
+    let body = std.json.encode(Request { model: model.clone(), max_tokens: 2048, system: system.clone(), messages: [Said { role: "user", content: user.clone() }] })
+    let (status, text): (u16, str) = try {
+        let r = http.ClientRequest.new(.Post, "${if base == "" { API } else { base }}/v1/messages")
+        r = http.ClientRequest.with_header(move r, "content-type", "application/json")?
+        r = http.ClientRequest.with_header(move r, "x-api-key", key)?
+        r = http.ClientRequest.with_header(move r, "anthropic-version", API_VERSION)?
+        r = http.ClientRequest.with_text_body(move r, body)
+        r = http.ClientRequest.with_timeout(move r, http.ClientTimeout { connect_ms: 20000, headers_ms: 60000, total_ms: 60000, idle_ms: 60000 })
+        let stream = http.HttpStream.open(r, http.StreamConfig { allow_http: stand_in, allow_private_ips: stand_in })?
+        defer http.HttpStream.close(move stream)
+        let got = std.bytes.Bytes.new()
+        while stream.next_chunk()? is .Some(c) { got.push_bytes(c.view_of()); if got.len() > MOST_ANSWER { break } }
+        (stream.status(), std.text.from_utf8_lossy(got))
+    } catch {
+        http.ClientError.Request { kind, .. } => fail wrong("the API could not be reached: $kind"),
+        _ => fail wrong("the API could not be reached"),
+    }
+    if status < 200 || status > 299 { fail wrong("Anthropic API returned HTTP $status${if text != "" { ": ${first_units(text, 300)}" } else { "" }}") }
+    let v: Option<std.json.Value> = try std.json.Value.parse(text)
+    let parts: Vec<str> = []
+    if v is .Some(answer) { for b in items_of(member(answer, "content") ?? .Null) { if says(b, "type", "text") { if word(b, "text") is .Some(t) { parts.push(t.clone()) } } } }
+    let all = trimmed(std.text.join(parts, "\n"))
+    if all == "" { fail wrong("Anthropic API returned an empty release notes response.") }
+    all
+}
+
+priv fn layout(summary: str, all: Vec<Change>, from: str, repository: str, tag: str, footer: str) -> str {
+    let out = "## What's changed\n"
+    let list = std.text.join(["- ${c.subject} (`${c.hash}`)" for c in all], "\n")
+    if summary != "" {
+        out.push("\n$summary\n")
+        if all.len() > 0 { out.push("\n<details>\n<summary>Commits (${all.len()})</summary>\n\n$list\n</details>") }
+    } else if all.len() > 0 { out.push("\n$list") }
+    if from != "" && repository != "" && tag != "" { out.push("\n\n**Full changelog:** https://github.com/$repository/compare/$from...$tag") }
+    if footer.trim() != "" { out.push("\n\n${trimmed_end(footer)}") }
+    out.push("\n")
+    out
+}
+
+pub fn release_notes() needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } fails { Wrong } {
+    let channel = if set_text("RELEASE_CHANNEL") != "" { set_text("RELEASE_CHANNEL") } else { "stable" }
+    let (tag, repository) = (set_text("RELEASE_TAG"), set_text("GITHUB_REPOSITORY"))
+    let from = changes_from(previous_tag(all_tags()?, channel, tag, set_text("STABLE_TAG"))?)?
+    let all = changes(from)?
+    let summary = trimmed(set_text("RELEASE_DESCRIPTION"))
+    let key = trimmed(set_text("ANTHROPIC_API_KEY"))
+    if summary == "" && key != "" && all.len() > 0 {
+        let merges = git(["log", "--reverse", "--merges", "--format=%s", since(from)])?
+        let stable = channel == "stable"
+        let model = [set_text(if stable { "ANTHROPIC_STABLE_MODEL" } else { "ANTHROPIC_NIGHTLY_MODEL" }), set_text("ANTHROPIC_MODEL"), if stable { STABLE_MODEL.clone() } else { NIGHTLY_MODEL.clone() }]
+        let chosen_model = for m in model { if m != "" { break trimmed(m) } } else { "" }
+        let system = "${(if stable { FOR_STABLE } else { FOR_NIGHTLY }).trim()}\n${RULES.trim()}"
+        let user = question(channel, tag, from, all, pulls(pull_numbers(all, merges), repository))
+        let said = provide { http.DnsLookup, http.tls.Live } { try written(key, chosen_model, system, user) }
+        match said {
+            .Ok(text) => { summary = text },
+            .Err(e) => std.sys.Stdio.eprintln("::warning::Claude release notes generation failed (${e.why}); falling back to commit list."),
+        }
+    }
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str(layout(summary, all, from, repository, tag, text_of("release/RELEASE_NOTES.md") ?? "")))
+}

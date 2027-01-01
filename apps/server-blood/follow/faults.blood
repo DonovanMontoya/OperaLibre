@@ -1,0 +1,154 @@
+/// Speech made here, whose sentences begin where we know they do: clean, with noise or silence in it, and with passages that
+/// only the book or only the narrator has. Needs espeak-ng and ffmpeg, and no library.
+namespace follow
+
+priv const SENTENCES: [str; 24] = [
+    "The lantern keeper opened the eastern gate before the travelers reached the quiet courtyard.",
+    "A silver heron landed beside the wooden bridge and watched the river in silence.",
+    "Beyond the northern mountains an observatory recorded a different constellation every winter night.",
+    "The gardener carried a basket of yellow flowers through the narrow passage behind the kitchen.",
+    "Under the old clock tower a musician practiced the melody that her grandmother remembered.",
+    "Warm sunlight reached the workshop where a carpenter repaired the broken wheel of a wagon.",
+    "Several children followed the winding path until they discovered a small fountain among the trees.",
+    "The librarian found a folded letter between the final pages of an unfamiliar travel journal.",
+    "Along the southern coast the fishing boats returned with bright flags fluttering above their sails.",
+    "An engineer carefully measured the distance between the water channel and the foundations of the mill.",
+    "The baker left a fresh loaf near the window while the market slowly filled with visitors.",
+    "Outside the village a shepherd counted the animals resting beneath the branches of an ancient oak.",
+    "A messenger arrived at the station carrying a sealed envelope and a small parcel wrapped in cloth.",
+    "The astronomer adjusted the brass telescope until the distant planet became a clear circle of light.",
+    "Behind the theater the actors gathered around a table to discuss the final scene of their play.",
+    "The captain studied the coastal map before asking the crew to prepare for the morning departure.",
+    "Deep inside the forest a narrow stream flowed over smooth stones and disappeared beneath a fallen tree.",
+    "The painter mixed a little blue into the silver pigment and returned to the unfinished portrait.",
+    "At the edge of the meadow a farmer repaired the fence while swallows circled overhead.",
+    "The clockmaker opened the wooden case and listened carefully to the uneven rhythm of the mechanism.",
+    "A quiet conversation continued in the greenhouse as rain began to fall against the glass roof.",
+    "The young apprentice placed the finished bowl beside the others and waited for the teacher to speak.",
+    "Near the western entrance a pair of travelers compared their notes about the road ahead.",
+    "When the evening bells rang the last visitors crossed the square and walked toward their homes.",
+]
+priv const ADDED_AUDIO: str = "This older recording includes a separate account of the harbor festival that the revised printed edition omits entirely."
+priv const ADDED_TEXT: str = "A later printed edition adds an explanation of the mountain railway which the original narrator never recorded."
+priv const KINDS: [str; 6] = ["clean", "silence-opening", "noise-opening", "different-editions", "repeated-noise", "silence-ending"]
+priv const OPF: str = r#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="id">original-recovery-fixture</dc:identifier><dc:title>River Observatory</dc:title><dc:creator>Fixture</dc:creator><dc:language>en</dc:language></metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="one" href="one.xhtml" media-type="application/xhtml+xml"/><item id="two" href="two.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="one"/><itemref idref="two"/></spine></package>"#
+priv const NAV: str = r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol><li><a href="one.xhtml">Chapter 1</a></li><li><a href="two.xhtml">Chapter 2</a></li></ol></nav></body></html>"#
+priv const PAGE: str = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body>"
+
+priv fn make_book(path: str, sections: Vec<Vec<str>>) needs { std.sys.Fs, std.sys.Random } fails { Wrong } {
+    try {
+        let fd = std.sys.Fs.open(path, .CreateNew)?
+        defer std.sys.close_quiet(move fd)
+        let z = operalibre.new_book(fd, std.crypto.SipKey.random()?)
+        z.add("mimetype", "application/epub+zip", 0)?
+        z.add("META-INF/container.xml", "<container><rootfile full-path=\"book.opf\"/></container>", 0)?
+        z.add("book.opf", OPF, 0)?
+        z.add("nav.xhtml", NAV, 0)?
+        for i in 0..2u64 { z.add(if i == 0 { "one.xhtml" } else { "two.xhtml" }, "$PAGE${std.text.join(["<p>${xml.escape(s)}</p>" for s in sections[i]], "")}</body></html>", 0)? }
+        let _ = z.finish()?
+    } catch { std.sys.IoError { kind, .. } => fail wrong("$path: ${kind.message()}"), operalibre.Unfit { why, .. } => fail wrong("$path: $why"), std.os.Errno { .. } => fail wrong("The system gave no random numbers.") }
+}
+
+priv fn number_at(b: [u8], at: u64, size: u64) -> u64 { let n: u64 = 0; for k in 0..size { if at + k < b.len() { n |= b[at + k].to_u64() << (8 * k) } }; n }
+/// The samples of a WAV file with one channel of 16 bits, and how many there are in a second.
+priv fn samples_of(path: str) -> (Vec<u8>, u64) needs { std.sys.Fs } fails { Wrong } {
+    let b: Vec<u8> = match (try std.sys.Fs.read(path)) { .Ok(x) => x, .Err(e) => fail wrong("$path: ${e.kind.message()}") }
+    let (at, rate, sound): (u64, u64, bool) = (12, 0, false)
+    while at + 8 <= b.len() {
+        let size = number_at(b, at + 4, 4)
+        let name = std.text.from_utf8_lossy(b[at..at + 4])
+        if name == "fmt " { rate = number_at(b, at + 12, 4); sound = number_at(b, at + 10, 2) == 1 && number_at(b, at + 22, 2) == 16 }
+        if name == "data" && sound { let end = std.num.min(at + 8 + size, b.len()); return ([b[i] for i in at + 8..end - (end - at) % 2], rate) }
+        at += 8 + size + size % 2
+    }
+    fail wrong("$path is not speech with one channel of 16 bits.")
+}
+priv fn put_number(mut out: std.bytes.Bytes, n: u64, size: u64) { for k in 0..size { out.push_byte((n >> (8 * k) & 255).to_u8()) } }
+priv fn write_sound(path: str, samples: std.bytes.Bytes, rate: u64) needs { std.sys.Fs } fails { Wrong } {
+    let out = std.bytes.Bytes.with_capacity(samples.len() + 44)
+    out.push_str("RIFF"); put_number(mut out, samples.len() + 36, 4)
+    out.push_str("WAVEfmt "); put_number(mut out, 16, 4); put_number(mut out, 1, 2); put_number(mut out, 1, 2); put_number(mut out, rate, 4); put_number(mut out, rate * 2, 4); put_number(mut out, 2, 2); put_number(mut out, 16, 2)
+    out.push_str("data"); put_number(mut out, samples.len(), 4); out.push_bytes(samples.view_of())
+    if (try std.sys.Fs.write_atomic(path, out.view_of())) is .Err(e) { fail wrong("$path: ${e.kind.message()}") }
+}
+
+/// Which sentences of a kind cannot be understood.
+priv fn is_spoiled(kind: str, i: u64) -> bool {
+    if kind == "silence-opening" || kind == "noise-opening" { return i < 8 }
+    if kind == "silence-ending" { return i >= 4 && i < 12 }
+    kind == "repeated-noise" && (i == 2 || i == 3 || i == 8 || i == 9 || i == 16 || i == 17)
+}
+priv fn thousandths(s: f64) -> u64 { std.f64.round_ties_even(s * 1000.0).to_u64() }
+
+priv fn make_kind(kind: str, out: str, chunks: Vec<Vec<u8>>, rate: u64, ffmpeg: str) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let folder = "$out/library/$kind"
+    open_folder(folder)?
+    let printed: Vec<Vec<str>> = [[SENTENCES[i].clone() for i in 0..12u64], []]
+    for i in 12..24u64 { if kind == "different-editions" && i == 15 { printed[1].push(ADDED_TEXT.clone()) }; printed[1].push(SENTENCES[i].clone()) }
+    make_book("$folder/book.epub", printed)?
+    let sound = std.bytes.Bytes.new()
+    let marks: Vec<Vec<std.json.Value>> = [[], []]
+    let (at, second, extra) = (0.0f64, 0.0f64, Option<f64>.None)
+    let d = Dice.of_number(47)
+    for i in 0..24u64 {
+        if i == 12 { second = at }
+        let half = i / 12
+        let long = chunks[i].len().to_f64() / (2 * rate).to_f64()
+        let middle = real(at + long / 2.0)
+        if is_spoiled(kind, i) {
+            if kind.starts_with("silence") { for _ in 0..chunks[i].len() { sound.push_byte(0) } } else { for _ in 0..chunks[i].len() / 2 { put_number(mut sound, d.below(10001) + 65536 - 5000, 2) } }
+            marks[half].push(object_of([("kind", text(if kind == "repeated-noise" { "unmatched" } else { "hold" })), ("at", middle), ("reason", text("Known synthesized sentence replaced entirely by noise or silence"))]))
+        } else {
+            sound.push_bytes(chunks[i])
+            marks[half].push(object_of([("kind", text("prose")), ("at", middle), ("href", text(if half == 0 { "one.xhtml" } else { "two.xhtml" })), ("text", text(SENTENCES[i])), ("startSeconds", real(at)), ("toleranceSeconds", real(0.75))]))
+        }
+        at += long
+        if kind == "different-editions" && i == 5 {
+            extra = .Some(at)
+            let more = chunks[24].len().to_f64() / (2 * rate).to_f64()
+            sound.push_bytes(chunks[24])
+            marks[half].push(object_of([("kind", text("unmatched")), ("at", real(at + more / 2.0)), ("reason", text("Original synthetic narration contains a passage absent from the synthetic EPUB"))]))
+            at += more
+        }
+    }
+    // The sound as it was made stays outside the folder of the book, where it would be taken for a second audiobook.
+    let wav = "$out/speech/$kind.wav"
+    write_sound(wav, sound, rate)?
+    let chapters: Vec<(f64, str)> = [(0.0, "Chapter 1")]
+    if extra is .Some(x) { chapters.push((x, "An extra recollection")) }
+    chapters.push((second, "Chapter 2"))
+    let about = ";FFMETADATA1\n"
+    for n in 0..chapters.len() { about.push("[CHAPTER]\nTIMEBASE=1/1000\nSTART=${thousandths(chapters[n].0)}\nEND=${thousandths(if n + 1 < chapters.len() { chapters[n + 1].0 } else { at })}\ntitle=${chapters[n].1}\n") }
+    write_text("$folder/chapters.txt", about)?
+    run(ffmpeg, ["-nostdin", "-v", "error", "-i", wav, "-i", "$folder/chapters.txt", "-map_metadata", "1", "-map_chapters", "1", "-c:a", "aac", "-b:a", "96k", "$folder/book.m4b"], .None, 600)?
+    object_of([("0", list_of(marks[0])), ("1", list_of(marks[1]))])
+}
+
+/// Makes six small books, and says where each sentence is.
+pub fn make_books(out: str, voice: str, ffmpeg: str) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    new_folder(out)?
+    new_folder("$out/speech")?
+    let chunks: Vec<Vec<u8>> = []
+    let rate: u64 = 0
+    for i in 0..25u64 {
+        let path = "$out/speech/$i.wav"
+        run(voice, ["-v", "en-us", "-s", "145", "-w", path.clone(), if i < 24 { SENTENCES[i].clone() } else { ADDED_AUDIO.clone() }], .None, 600)?
+        let (samples, own) = samples_of(path)?
+        if i > 0 && own != rate { fail wrong("$path does not go at the speed of the others.") }
+        rate = own
+        chunks.push(samples)
+    }
+    let marks: Vec<(str, std.json.Value)> = []
+    for k in KINDS { marks.push((k.clone(), make_kind(k, out, chunks, rate, ffmpeg)?)) }
+    let catalog = inventory("$out/library")
+    let (books, truth): (Vec<std.json.Value>, Vec<(str, std.json.Value)>) = ([], [])
+    for b in list_at(catalog, "books") {
+        books.push(with(b, [("role", text("synthetic"))]))
+        let kind = library.file_name(folder_of(needed(b, "epub")?))
+        for m in marks { if m.0 == kind { truth.push((needed(b, "id")?, m.1.clone())) } }
+    }
+    catalog = with(catalog, [("books", list_of(books))])
+    save("$out/catalog.json", catalog)?
+    save("$out/labels.json", object_of(truth))?
+    catalog
+}

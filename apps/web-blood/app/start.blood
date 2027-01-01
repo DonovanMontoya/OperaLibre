@@ -1,0 +1,205 @@
+/// Opening the app: which server, and whether someone is signed in.
+namespace app
+
+const SERVER_URL: str = "operalibre.serverUrl"
+const SERVER_IDENTITY: str = "operalibre.serverIdentityUrl"
+const SERVER_ID: str = "operalibre.serverId"
+const SERVER_TYPE: str = "operalibre.serverType"
+const CREDENTIALS: str = "operalibre.credentials.v2"
+const JELLYFIN_DEVICE: str = "operalibre.jellyfinDeviceId"
+const DEMO_MODE: str = "operalibre.demoMode"
+const ALIASES: str = "operalibre.serverAliases"
+const CACHED_USER: str = "operalibre.offlineUser"
+
+/// The address the app talks to.
+fn App.server_url(a: App) -> str { if a.is_local() { return "This device" }; if a.stored(SERVER_URL) is .Some(u) { if u.len() > 0 { return u.clone() } }; a.default_url() }
+/// Where the server most likely is: a page comes from it, except in development.
+fn App.default_url(a: App) -> str {
+    if a.env.is_native() { return "" }
+    if a.env.port == "5173" { return "${if a.env.protocol == "https:" { "https:" } else { "http:" }}//${if a.env.hostname.len() > 0 { a.env.hostname.clone() } else { "localhost" }}:4920" }
+    a.env.origin.clone()
+}
+fn App.token(a: App) -> Option<str> {
+    if a.session is .Some || !a.env.keeps_tokens() { return a.session.clone() }
+    let t = a.vault().get(a.server_url()).token.clone()
+    if t.len() > 0 { .Some(t) } else { .None }
+}
+
+/// Names this server in the keys of what is kept for it.
+fn App.server_key(a: App) -> str {
+    if a.is_local() { return "device-local" }
+    // An address is ASCII once it is normal, so its bytes are what JavaScript counts too.
+    let kind = if a.is_jelly() { "jellyfin" } else { "operalibre" }
+    let value = "$kind:${std.text.ascii_lower_str(a.stored(SERVER_IDENTITY) ?? a.server_url())}"
+    let h: u32 = 0x811c9dc5
+    for i in 0..value.len() { h = (h ^ value.byte(i).to_u32()).wrapping_mul(0x01000193) }
+    "$kind-${std.text.fmt_hex_u64(h.to_u64(), 8)}"
+}
+fn App.scoped(a: App, key: str) -> str { "${a.server_key()}:$key" }
+/// Keeps who is signed in, in the server's own words, and answers who that is.
+fn App.remember_user(mut a: App, mut p: dom.Page<Msg>, text: str) -> Option<User> {
+    let u = read_user(text)
+    if u is .Some { let k = a.scoped(CACHED_USER); a.keep(mut p, k, text) }
+    u
+}
+fn App.cached_user(a: App) -> Option<User> {
+    let .Some(s) = a.stored(a.scoped(CACHED_USER)) else { return .None }
+    read_user(s)
+}
+
+fn start(mut a: App, mut p: dom.Page<Msg>) {
+    // In a phone's shell its own part and stylesheet come first; see phone.blood.
+    if a.env.is_native() && !a.phone.dressed { a.fetch_part(mut p, .Phone, false); return }
+    if a.is_jelly() && !a.has(.Jelly) { a.fetch_part(mut p, .Jelly, false); return }
+    a.apply_colors(mut p)
+    a.start_settings(mut p)
+    a.drop_unknown(mut p)
+    if a.env.keeps_tokens() {
+        // The phone's startup code lives in a separate part, which the Mac shell never loads.
+        if a.env.is_native() { a.mend_address(mut p) } else { a.secure_address(mut p, SERVER_URL) }
+        a.secure_address(mut p, SERVER_IDENTITY)
+    }
+    a.restore_sign_ins(mut p)
+    if a.is_demo() { a.open_demo(mut p); return }
+    if a.env.is_native() && a.opens_local(mut p) { return }
+    if (a.stored(SERVER_URL) ?? "").len() == 0 { a.phase = .Server; a.door = a.fresh_door(); a.settle_door(mut p); return }
+    // A launch should not sit behind a request. The answer still comes, and ends this when the server says so.
+    if a.cached_user() is .Some(u) { if !a.env.is_native() || a.token() is .Some { a.user = .Some(u); a.phase = .Ready; a.open_home(mut p) } }
+    a.check(mut p)
+}
+
+/// A server of a kind this app does not talk to is no server of ours: what was kept for it goes, and the page that asks for
+/// a server says why. Its own kind is written anew on connecting.
+priv fn App.drop_unknown(mut a: App, mut p: dom.Page<Msg>) {
+    let kind = a.stored(SERVER_TYPE)
+    if kind == Option<str>.Some("jellyfin") && a.is_ios() { return }
+    a.forget(mut p, SERVER_TYPE); a.forget(mut p, JELLYFIN_DEVICE)
+    if kind is .None || kind == Option<str>.Some("operalibre") { return }
+    a.phone.dropped = true
+    for k in [SERVER_URL, SERVER_IDENTITY, SERVER_ID, ALIASES] { a.forget(mut p, k) }
+}
+
+priv fn App.secure_address(mut a: App, mut p: dom.Page<Msg>, key: str) {
+    if a.stored(key) is .Some(url) { a.keep(mut p, key, rules.upgraded_address(url)) }
+}
+
+/// A sign-in that predates per-address credentials belongs to the original server, even if an alias was active.
+priv fn App.restore_sign_ins(mut a: App, mut p: dom.Page<Msg>) {
+    let saved = rules.StoredSignIns {
+        current: a.stored(CREDENTIALS)
+        folded: a.stored(rules.FOLDED_SIGN_INS_KEY)
+        old_token: a.stored(rules.OLD_TOKEN_KEY)
+        old_media_token: a.stored(rules.OLD_MEDIA_TOKEN_KEY)
+    }
+    let active = a.stored(SERVER_URL) ?? a.default_url()
+    let original = a.stored(SERVER_IDENTITY) ?? active.clone()
+    let vault = rules.Vault.open(saved, a.env.keeps_tokens(), original)
+    if a.phone.dropped { vault.forget_all() } else if vault.migrated && rules.server_address(active) != rules.server_address(original) {
+        a.keep(mut p, SERVER_URL, rules.server_address(original))
+    }
+    let value = vault.write(a.env.keeps_tokens())
+    if saved.folded is .Some || saved.old_token is .Some || saved.old_media_token is .Some {
+        // If storage is full or unavailable the next launch can still try the old keys.
+        a.keep_then(mut p, CREDENTIALS, value, .Some(.SignInsKept))
+    } else { a.keep(mut p, CREDENTIALS, value) }
+}
+
+fn App.forget_old_sign_ins(mut a: App, mut p: dom.Page<Msg>) {
+    for key in [rules.FOLDED_SIGN_INS_KEY, rules.OLD_TOKEN_KEY, rules.OLD_MEDIA_TOKEN_KEY] { a.forget(mut p, key) }
+}
+
+fn App.check(a: App, mut p: dom.Page<Msg>) { a.ask_within(mut p, "GET", "/api/auth/status", .None, 8000, .Status) }
+
+fn App.got_status(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    let got: Option<Status> = if went_well(h) { read_status(h.text) } else { .None }
+    let .Some(s) = got else {
+        if a.env.is_native() && no_server(h) && a.try_others(mut p) { return }
+        a.no_answer(mut p)
+        return
+    }
+    if s.setup_required {
+        a.leave_home(mut p)
+        a.keep_media_token(mut p, "")
+        a.go(.Setup)
+        a.door.token_required = s.token_required
+        a.door.local_only = s.local_only
+    } else if s.user.len() > 0 && s.user != "null" {
+        a.keep_media_token(mut p, if s.media_token.len() > 0 { s.media_token.clone() } else { a.session.clone() ?? "" })
+        a.enter(mut p, s.user)
+        if a.stored(SERVER_ID) is .None { a.pin(mut p) }
+    } else if a.env.is_native() && a.token() is .Some { a.ask_within(mut p, "GET", "/api/auth/me", .None, 8000, .Phone(.Known)) } else { a.to_the_door(mut p) }
+}
+
+/// No answer, or none that makes sense: what was there last time is better than a closed door.
+fn App.no_answer(mut a: App, mut p: dom.Page<Msg>) {
+    if a.phase == Phase.Ready { return }
+    a.user = a.cached_user()
+    if a.user is .Some { a.go(.Ready); a.open_home(mut p) } else { a.go(.Login) }
+}
+
+fn App.enter(mut a: App, mut p: dom.Page<Msg>, text: str) {
+    let .Some(u) = a.remember_user(mut p, text) else { a.signed_out(mut p); return }
+    let same = a.phase == Phase.Ready && a.user is .Some(old) && old.id == u.id
+    if !same { a.leave_home(mut p) }
+    let asks = same && a.user is .Some(old) && old.is_admin != u.is_admin
+    a.user = .Some(u)
+    if same { a.user_changed(mut p, asks); return }
+    a.go(.Ready)
+    a.open_home(mut p)
+}
+
+/// Keeps the word that stands in for the sign-in in addresses, "" for none, under the address that gave it.
+fn App.keep_media_token(mut a: App, mut p: dom.Page<Msg>, t: str) {
+    let v = a.vault()
+    v.update(a.server_url(), .None, .Some(t.clone()))
+    a.keep(mut p, CREDENTIALS, v.write(a.env.keeps_tokens()))
+}
+/// Where a sign-in is kept as a token, it is kept under the address that gave it; "" takes it away.
+fn App.keep_token(mut a: App, mut p: dom.Page<Msg>, t: str) {
+    if !a.env.keeps_tokens() { return }
+    let v = a.vault()
+    v.update(a.server_url(), .Some(t.clone()), .None)
+    a.keep(mut p, CREDENTIALS, v.write(true))
+}
+fn App.vault(a: App) -> rules.Vault { rules.Vault.read(a.stored(CREDENTIALS) ?? "{}") }
+fn App.media_token(a: App) -> str { a.vault().get(a.server_url()).media_token.clone() }
+
+/// The sign-in is over: nothing of the account stays on the screen or is still asked for.
+fn App.signed_out(mut a: App, mut p: dom.Page<Msg>) { a.keep_token(mut p, ""); a.keep_media_token(mut p, ""); a.to_the_door(mut p) }
+fn App.to_the_door(mut a: App, mut p: dom.Page<Msg>) {
+    a.leave_home(mut p)
+    a.session = .None
+    // The phone apps go by the token, and keep the account for listening without a server.
+    if !a.env.is_native() { let k = a.scoped(CACHED_USER); a.forget(mut p, k) }
+    a.user = .None
+    a.go(.Login)
+}
+
+/// Asks the server its name, so that another one at the same address is never taken for it.
+/// The sign-in stays out of it: who it is, is what is asked.
+fn App.pin(a: App, mut p: dom.Page<Msg>) { if a.is_demo() || a.ask_inside(mut p, "GET", "/api/health", "", 8000, .Pinned) is .Some { return }; let r = Request { method: "GET", url: "${a.base()}/api/health", timeout: 8000, credentials: a.cookies() }; let _ = p.ask("fetch", r.write(), .Some(.Pinned)) }
+fn App.got_pin(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    if !went_well(h) { return }
+    let id = std.text.trim(text_in(h.text, "serverId")).clone()
+    if id.len() > 0 { a.keep(mut p, SERVER_ID, id) }
+}
+
+fn App.go(mut a: App, to: Phase) {
+    if a.phase == to { return }
+    a.phase = to
+    a.door = a.fresh_door()
+}
+
+fn opening(mut v: dom.View<Msg>) {
+    v.el("main", "auth-shell startup-shell") { mut v => v.el("div", "startup-loader") { mut v =>
+        v.attrs("role=status|aria-live=polite|aria-label=Opening OperaLibre")
+        v.el("div", "startup-mark") { mut v =>
+            v.attr("aria-hidden", "true")
+            for side in ["left", "center", "right"] { v.el("span", "startup-book startup-book-$side") { mut v => v.bare("i", "") } }
+            v.bare("span", "startup-sweep")
+        }
+        v.el("div", "startup-title") { mut v => v.attr("aria-hidden", "true"); v.words("span", "", "Opera"); v.words("em", "", "Libre") }
+        v.words("span", "startup-caption", "Opening the library")
+        v.el("span", "startup-progress") { mut v => v.attr("aria-hidden", "true"); v.bare("i", "") }
+    } }
+}

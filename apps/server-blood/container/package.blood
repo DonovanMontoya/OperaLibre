@@ -1,0 +1,7 @@
+/// Starts the server in a container as the user who owns the audiobooks. See `release/docker-entrypoint.sh`, which it replaces.
+Package {
+    name: "container"
+    version: "0.1.0"
+    entry: "container.main"
+    ffi: Ffi { symbols: ["fchown", "geteuid", "lchown", "setgid", "setgroups", "setuid"] }
+}

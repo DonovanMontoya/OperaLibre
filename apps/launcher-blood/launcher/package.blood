@@ -1,0 +1,7 @@
+/// Starts, stops and updates the server. Works with the Rust server and the Blood one.
+Package {
+    name: "launcher"
+    version: "0.1.0"
+    entry: "launcher.main"
+    ffi: Ffi { symbols: ["kill", "chdir", "chmod"] }
+}

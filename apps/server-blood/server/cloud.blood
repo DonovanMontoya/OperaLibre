@@ -1,0 +1,205 @@
+/// Speech recognition by OpenAI instead of on this machine. It sends a book's audio away, so it is off until the
+/// owner saves a key and confirms that. The key is never shown again. Aligning stays here either way.
+namespace operalibre
+
+priv const CLOUD_DOC: str = "readalong-cloud-recognition-v1"
+pub const CLOUD_MODEL: str = "whisper-1"
+priv const MOST_AUDIO: u64 = 26214400
+priv const CLOUD_TRIES: u64 = 3
+/// Audio is sent in pieces of about this long, with a little of its neighbours for context.
+priv const PIECE_SECONDS: f64 = 240.0
+priv const PIECE_EDGE: f64 = 15.0
+/// How many pieces are asked for together. Most of the wait is for the answer, not for this machine.
+priv const PIECES_AT_ONCE: u64 = 7
+
+@derive(std.Json)
+priv struct CloudKey { @std.Json(rename_all: "camelCase") api_key: str }
+
+pub shareable service Cloud {
+    /// The owner's key, while there is one.
+    fn key() -> Option<str>;
+    /// Has one file recognized.
+    fn hear(job: str, key: str, path: str, language: Option<str>) -> Vec<readalong.HeardWord> fails { Trouble, Paused };
+}
+
+/// `address` is OpenAI's, or in tests a stand-in on this machine.
+pub layer Cloud.Live(address: str, stand_in: bool): Cloud needs { shield.Lib, Store, Syncs, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    fn key() -> Option<str> { cloud_key() }
+    fn hear(job: str, key: str, path: str, language: Option<str>) -> Vec<readalong.HeardWord> fails { Trouble, Paused } { provide { http.DnsLookup, shield.Live } { provide { OneName } { ask_cloud(address, stand_in, job, key, path, language)? } } }
+}
+
+priv fn cloud_key() -> Option<str> needs { Store } {
+    let k = try { document<CloudKey>(CLOUD_DOC)? } catch { _ => return .None }
+    if k is .Some(x) { .Some(x.api_key.clone()) } else { .None }
+}
+
+/// The service goes by the name to tell what kind of audio it is.
+priv fn upload_name(path: str) -> str {
+    let e = b_ext(path)
+    if e == "mp3" { "audio.mp3" } else if e == "m4a" || e == "m4b" || e == "aac" { "audio.m4a" } else if e == "mp4" { "audio.mp4" } else if e == "ogg" || e == "oga" || e == "opus" { "audio.ogg" } else if e == "flac" { "audio.flac" } else if e == "webm" { "audio.webm" } else { "audio.wav" }
+}
+
+priv fn cloud_form(path: str, language: Option<str>, boundary: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { Trouble } {
+    let out = std.bytes.Bytes.new()
+    let fields: Vec<(str, str)> = [("model", CLOUD_MODEL.clone()), ("response_format", "verbose_json"), ("timestamp_granularities[]", "word")]
+    if language is .Some(l) { fields.push(("language", l.clone())) }
+    for f in fields { out.push_str("--$boundary\r\nContent-Disposition: form-data; name=\"${f.0}\"\r\n\r\n${f.1}\r\n") }
+    out.push_str("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"${upload_name(path)}\"\r\nContent-Type: application/octet-stream\r\n\r\n")
+    let fd = match move (try std.sys.Fs.open(path, .ReadNonBlockNoFollow)) { .Ok(f) => move f, .Err(_) => fail Trouble { why: "The audio to transcribe cannot be opened." } }
+    defer std.sys.close_quiet(move fd)
+    let size = (try std.sys.Fs.size(fd)).ok() ?? 0u64
+    if size > MOST_AUDIO { fail Trouble { why: "OpenAI transcription accepts at most 25 MB of audio at a time." } }
+    let at: u64 = 0
+    while at < size {
+        let got = (try std.sys.Fs.read_at(fd, at, size - at, mut out)).ok() ?? 0u64
+        if got == 0 { fail Trouble { why: "The audio to transcribe cannot be read." } }
+        at += got
+    }
+    out.push_str("\r\n--$boundary--\r\n")
+    out
+}
+
+priv enum CloudReply { Unreached, Told { status: u16, body: str }, Broken(str) }
+
+priv fn send_audio(address: str, stand_in: bool, key: str, form: std.bytes.Bytes, boundary: str) -> CloudReply needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let stream = try {
+        let r = http.ClientRequest.with_bearer(http.ClientRequest.post(address), key)?
+        r = http.ClientRequest.with_header(move r, "content-type", "multipart/form-data; boundary=$boundary")?
+        r = http.ClientRequest.with_header(move r, "user-agent", "operalibre")?
+        r = http.ClientRequest.with_bytes_body(move r, std.slice.to_vec(form.view_of()))
+        r = http.ClientRequest.with_timeout(move r, http.ClientTimeout { connect_ms: 30000, headers_ms: 300000, total_ms: 300000, idle_ms: 300000 })
+        http.HttpStream.open(r, http.StreamConfig { allow_http: stand_in, allow_private_ips: stand_in })?
+    } catch { _ => return .Unreached }
+    let status = stream.status()
+    let body = try read_whole(mut stream, 8388608)
+    http.HttpStream.close(move stream)
+    match body { .Ok(b) => CloudReply.Told { status, body: b.clone() }, .Err(_) => .Broken("OpenAI's answer broke off or was too long.") }
+}
+
+@derive(std.Json)
+priv struct CloudWord { word: str, start: f64, end: f64 }
+@derive(std.Json)
+priv struct CloudWords { @std.Json(default: true) words: Vec<CloudWord> }
+@derive(std.Json)
+priv struct CloudFault { message: str }
+@derive(std.Json)
+priv struct CloudFaults { error: CloudFault }
+
+/// The service's own explanation, which never repeats the key.
+priv fn cloud_fault(status: u16, body: str) -> str {
+    if status == 401 { return "OpenAI did not accept the API key. An owner can replace it under Administration → Experiments." }
+    let said: Option<str> = try { .Some(std.json.decode<CloudFaults>(body)?.error.message) } catch { std.json.Bad { .. } => .None }
+    let words = said ?? "$status ${http.reason(status)}"
+    if status == 429 { "OpenAI is rate limiting this key or its quota is used up ($words)." } else { words }
+}
+
+priv fn ask_cloud(address: str, stand_in: bool, job: str, key: str, path: str, language: Option<str>) -> Vec<readalong.HeardWord> needs { Syncs, http.Tls, http.HostLookup, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Trouble, Paused } {
+    let boundary = "operalibre-${new_job_id() ?? "0f1e2d3c4b5a6978"}"
+    let form = cloud_form(path, language, boundary)?
+    let (status, body) = (0u16, "")
+    for n in 0..CLOUD_TRIES {
+        let r = send_audio(address, stand_in, key, form, boundary)
+        let last = n + 1 == CLOUD_TRIES
+        match r {
+            .Unreached => if last { fail Trouble { why: "Could not reach OpenAI for transcription: the connection failed or timed out" } },
+            .Broken(why) => fail Trouble { why },
+            .Told { status: s, body: b } => if last || (s != 429 && s < 500) { status = s; body = b.clone(); break },
+        }
+        // Longer each time, and never past a pause.
+        let ms: u64 = if stand_in { 50 } else if n == 0 { 5000 } else { 20000 }
+        for _ in 0..ms / 50 { if Syncs.wants_pause(job) { fail Paused {} }; std.sys.Clock.sleep(std.time.millis(50)) }
+    }
+    if Syncs.wants_pause(job) { fail Paused {} }
+    if status < 200 || status >= 300 { fail Trouble { why: "OpenAI transcription failed: ${cloud_fault(status, body)}" } }
+    let w = try { std.json.decode<CloudWords>(body)?.words } catch { std.json.Bad { .. } => fail Trouble { why: "OpenAI returned a transcription OperaLibre could not read." } }
+    if w.len() > 100000 || (for x in w { if x.word.len() > 4096 { break true } } else { false }) { fail Trouble { why: "OpenAI transcription exceeds the word limits." } }
+    readalong.heard_words([readalong.Entry { kind: "word", text: x.word.clone(), from: x.start, to: x.end, starts: .None, ends: .None, parts: [] } for x in w])
+}
+
+// Pieces of a book, recognized ahead of the walk.
+
+/// One piece of one stretch. Words belong to the piece their middle is in.
+pub struct Piece { pub n: u64, source: str, from: f64, to: f64, low: f64, high: f64, last: bool, words: Option<Vec<readalong.HeardWord>>, why: Option<str> }
+
+/// The pieces of a stretch between two moments of its file.
+pub fn pieces_of(n: u64, source: str, low: f64, high: f64) -> Vec<Piece> {
+    let length = std.num.max(high - low, 0.0)
+    let count = std.num.max((length / PIECE_SECONDS).ceil().to_u64(), 1)
+    let each = length / count.to_f64()
+    [Piece { n, source: source.clone(), from: low + each * i.to_f64(), to: if i + 1 == count { high } else { low + each * i.to_f64() + each }, low, high, last: i + 1 == count, words: .None, why: .None } for i in 0..count]
+}
+
+priv fn hear_piece(b: Bench, h: Hearing, ffmpeg: str, p: Piece, at: u64) -> Piece needs { Cloud, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let out = p.clone()
+    let (from, to) = (std.num.max(p.from - PIECE_EDGE, p.low), std.num.min(p.to + PIECE_EDGE, p.high))
+    try {
+        let audio = b.cut(ffmpeg, p.source, from, to, "piece-$at")?
+        defer drop_file(audio)
+        let key = still_cloud()?
+        let kept: Vec<readalong.HeardWord> = []
+        for w in Cloud.hear(b.job, key, audio, h.language)? {
+            let middle = from + (w.from + w.to) / 2.0
+            if middle >= p.from && (middle < p.to || p.last) { kept.push(readalong.HeardWord { text: w.text.clone(), from: w.from + from, to: w.to + from }) }
+        }
+        out.words = .Some(kept)
+    } catch { Trouble { why } => { out.why = .Some(why.clone()) }, Paused {} => () }
+    out
+}
+
+/// The key, or why there is none any more: turning it off stops the next request, not the next book.
+pub fn still_cloud() -> str needs { Cloud } fails { Trouble } {
+    let .Some(k) = Cloud.key() else { fail Trouble { why: "OpenAI transcription was turned off while this book was syncing. Sync it again to use on-device recognition." } }
+    k
+}
+
+priv fn hear_pieces(b: Bench, h: Hearing, ffmpeg: str, some: Vec<(u64, Piece)>) -> Vec<Piece> needs { Cloud, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let out: Vec<Piece> = []
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<Piece, std.tasks.NoError>>()
+        for k in 0..some.len() { tasks.push_linear(fork { hear_piece(b, h, ffmpeg, some[k].1, some[k].0) }) }
+        Vec.drain_with(move tasks) { move t => out.push(std.tasks.Task.join_ok(move t)) }
+    }
+    out
+}
+
+/// What is said between two moments of stretch `n`, counted from the first.
+pub fn Ear.from_pieces(mut e: Ear, ffmpeg: str, n: u64, from: f64, to: f64) -> Vec<readalong.HeardWord> needs { Cloud, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Trouble, Paused } {
+    let out: Vec<readalong.HeardWord> = []
+    for i in 0..e.pieces.len() {
+        if e.pieces[i].n != n || e.pieces[i].to <= from || (e.pieces[i].from >= to && e.pieces[i].from > from) { continue }
+        if e.pieces[i].words is .None && e.pieces[i].why is .None {
+            // This one and those the walk will want next, also of later chapters.
+            let some: Vec<(u64, Piece)> = []
+            for k in i..std.num.min(i + PIECES_AT_ONCE, e.pieces.len()) { if e.pieces[k].words is .None && e.pieces[k].why is .None { some.push((k, e.pieces[k].clone())) } }
+            let got = hear_pieces(e.b, e.h, ffmpeg, some)
+            for k in 0..some.len() { e.pieces[some[k].0] = got[k].clone() }
+        }
+        if e.pieces[i].why is .Some(why) { fail Trouble { why: why.clone() } }
+        let .Some(words) = e.pieces[i].words else { fail Paused {} }
+        for w in words { let middle = (w.from + w.to) / 2.0; if middle >= from && middle < to { out.push(readalong.HeardWord { text: w.text.clone(), from: w.from - from, to: w.to - from }) } }
+    }
+    out
+}
+
+// The owner's switch.
+
+@derive(std.Json)
+priv struct CloudWish { @std.Json(rename_all: "camelCase") api_key: str, @std.Json(default: true) acknowledge_privacy: bool }
+
+pub fn cloud_route(req: Req, me: User) -> Option<Answer> needs { Store } fails { Refused, StoreError } {
+    let m = req.head.method
+    let get = m == http.Method.Get || m == http.Method.Head
+    if !get && m != http.Method.Put && m != http.Method.Delete { return .None }
+    if get { require_admin(me)?; return .Some(json_answer(200, "{\"enabled\":${cloud_key() is .Some(_)}}", req)) }
+    if !me.is_owner { fail stop_with(403, "Owner access is required.") }
+    if m == http.Method.Delete {
+        let _ = Store.write([Statement { text: "DELETE FROM documents WHERE name = ?1", values: [text(CLOUD_DOC)] }])?
+        return .Some(json_answer(200, "{\"enabled\":false}", req))
+    }
+    let w = read_body<CloudWish>(req)?
+    if !w.acknowledge_privacy { fail stop_with(400, "Confirm that book audio will be sent to OpenAI before turning this on.") }
+    let key = library.trimmed(w.api_key)
+    if key.len() == 0 || key.len() > 512 || (for c in std.text.chars(key) { if std.text.is_whitespace(std.text.Char(c)) { break true } } else { false }) { fail stop_with(400, "Enter an OpenAI API key.") }
+    let _ = Store.write([Statement { text: "INSERT INTO documents (name, payload) VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET payload = excluded.payload", values: [text(CLOUD_DOC), text(std.json.encode(CloudKey { api_key: key }))] }])?
+    .Some(json_answer(200, "{\"enabled\":true}", req))
+}

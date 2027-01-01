@@ -1,0 +1,258 @@
+/// `NativeTabsTests.swift`, `DeviceFoldTests.swift` and `DisplayTransitionTests.swift`, as far as they ask for decisions and
+/// not for UIKit, and layouts at random.
+namespace tabs
+
+priv const COLUMN: Rect = Rect { x: 0.0, y: 0.0, w: 84.0, h: 466.0 }
+priv const COVER: Rect = Rect { x: 0.0, y: 0.0, w: 678.0, h: 466.0 }
+priv fn seen(up: i64, frame: Rect, control: bool) -> Seen { Seen { up, frame, control } }
+/// As UIKit's cover screen bar is built: an empty UITabBar along the column, and a platter that draws each tab twice.
+priv fn cover_tabs(tabs: u64, x: f64, y: f64, lifted: bool) -> Vec<Seen> {
+    let v = [seen(-1, COVER, false), seen(0, at(0.0, 0.0, 132.0, 466.0), false), seen(-1, COVER, false), seen(2, at(x, y, 48.0, 262.0), false), seen(3, if lifted { at(x - 12.0, y - 25.33, 72.0, 291.33) } else { at(x, y, 48.0, 262.0) }, false)]
+    for _ in 0..2u64 { let copy = v.len().to_i64(); v.push(seen(4, at(x, y, 48.0, 262.0), false)); for i in 0..tabs { v.push(seen(copy, at(x + 2.0, y + 2.0 + i.to_f64() * 50.0, 44.0, 58.0), true)) } }
+    v
+}
+priv fn a_tab(id: str) -> Tab { Tab { id: id.clone(), title: id.clone(), symbol: "circle", badge: .None } }
+priv fn wish(selected: str, visible: bool) -> Wish { Wish { tabs: [a_tab("shelf"), a_tab("reading")], selected: selected.clone(), visible } }
+priv fn set(mut t: Tabs, w: Wish) -> Set needs { car.Settings } { t.configure(w, t.visible, COVER, t.ground_of_tabs(), 100.0) }
+
+test "a fold parts the page only where it crosses it" {
+    let v = at(460.0, 0.0, 31.0, 669.0)
+    let h = at(0.0, 460.0, 669.0, 31.0)
+    assert divides(v, at(0.0, 0.0, 951.0, 669.0)) && !divides(v, at(0.0, 0.0, 466.0, 669.0)) && !divides(v, at(491.0, 0.0, 460.0, 669.0))
+    assert divides(h, at(0.0, 0.0, 669.0, 951.0)) && !divides(h, at(0.0, 0.0, 669.0, 466.0)) && !divides(h, at(0.0, 491.0, 669.0, 460.0))
+    assert divides(at(475.0, 0.0, 0.0, 669.0), at(0.0, 0.0, 951.0, 669.0)) && divides(at(0.0, 475.0, 669.0, 0.0), at(0.0, 0.0, 669.0, 951.0))
+    let b = at(0.0, 0.0, 951.0, 669.0)
+    let inf = 1.0e308 * 10.0
+    for f in [at(inf, inf, 0.0, 0.0), at(0.0 - 1.0e308, 0.0 - 1.0e308, 1.7e308, 1.7e308), at(475.0, 334.0, 0.0, 0.0), at(460.0, 700.0, 31.0, 669.0), at(1000.0, 320.0, 951.0, 24.0)] { assert !divides(f, b) }
+    assert !divides(v, at(0.0, 0.0, 0.0, 0.0))
+    assert fold_words("half-open", .Some(89.6), [Fold { frame: v, active: true }], b) == "{\"posture\":\"half-open\",\"angle\":90.0,\"fold\":{\"x\":460.0,\"y\":0.0,\"width\":31.0,\"height\":669.0,\"axis\":\"vertical\",\"active\":true}}"
+    assert fold_words("unknown", .None, [], b) == "{\"posture\":\"unknown\"}"
+}
+
+test "a turn, a resized window and another screen are told apart" {
+    let s = Size { w: 1024.0, h: 1366.0 }
+    let (cover, inner, tall) = (Size { w: 466.0, h: 678.0 }, Size { w: 951.0, h: 669.0 }, Size { w: 669.0, h: 951.0 })
+    let half = Size { w: 466.0, h: 669.0 }
+    let (wide, narrow) = (Size { w: 520.0, h: 900.0 }, Size { w: 480.0, h: 900.0 })
+    let none: Option<Size> = .None
+    assert !is_other_screen(wide, narrow, false, .Some(s), .Some(s)) && !is_other_screen(narrow, wide, false, .Some(s), .Some(s)) && !is_other_screen(s, Size { w: 320.0, h: 1366.0 }, false, .Some(s), .Some(s))
+    assert !is_other_screen(inner, half, false, .Some(inner), .Some(inner)) && !is_other_screen(half, inner, false, .Some(inner), .Some(inner)) && !is_other_screen(cover, inner, false, none, none)
+    assert is_other_screen(cover, inner, false, .Some(cover), .Some(inner)) && is_other_screen(inner, cover, false, .Some(inner), .Some(cover)) && is_other_screen(cover, tall, false, .Some(cover), .Some(tall)) && is_other_screen(tall, cover, false, .Some(tall), .Some(cover))
+    assert is_other_screen(cover, inner, false, .Some(cover), .Some(cover)) && !is_other_screen(inner, cover, false, .Some(inner), .Some(inner))
+    assert !is_other_screen(wide, narrow, false, .Some(s), .Some(Size { w: s.h, h: s.w }))
+    let (p, l) = (Size { w: 402.0, h: 874.0 }, Size { w: 874.0, h: 402.0 })
+    assert is_turn(p, l, true) && is_turn(p, p, true) && !is_turn(p, l, false) && !is_turn(cover, inner, true) && !is_other_screen(cover, Size { w: 678.0, h: 466.0 }, true, .Some(cover), .Some(cover))
+}
+
+test "colours are read as the page writes them" {
+    assert colour("#ff0080") == Option<Colour>.Some(Colour { r: 1.0, g: 0.0, b: 128.0 / 255.0 }) && colour(" 00000033 ") == Option<Colour>.Some(Colour { r: 0.0, g: 0.0, b: 0.0, a: 0.2 })
+    for s in ["", "#fff", "#gg0000", "red", "#ff00800", "##ff0080"] { assert colour(s) is .None }
+    assert is_dark(SPINE) && !is_dark(PARCHMENT)
+}
+
+test "a side column outside the safe area is kept for the page" {
+    let split = Insets { bottom: 21.0 }
+    assert side_reserve(84.0, true, split) == Insets { left: 84.0 } && side_reserve(84.0, false, split) == Insets { right: 84.0 } && side_reserve(84.0, false, Insets { bottom: 21.0, right: 84.0 }) == Insets {}
+    let b = at(0.0, 0.0, 1000.0, 600.0)
+    let s = Insets { top: 24.0, left: 90.0, bottom: 20.0, right: 110.0 }
+    assert hidden_column(b, s, .Some(true)) == Option<Rect>.Some(at(0.0, 0.0, 90.0, 600.0)) && hidden_column(b, s, .Some(false)) == Option<Rect>.Some(at(890.0, 0.0, 110.0, 600.0))
+    assert hidden_column(b, Insets { left: 80.0, right: 80.0, bottom: 20.0 }, .None) is .None && hidden_column(b, Insets {}, .Some(false)) is .None
+}
+
+test "the tabs of a side bar are the view that holds every one of them" {
+    let rest = Option<Rect>.Some(at(24.0, 180.0, 48.0, 262.0))
+    assert controls_in(cover_tabs(5, 24.0, 180.0, false), 5, COLUMN) == rest
+    // Pressed, the platter grows past its slot.
+    assert controls_in(cover_tabs(5, 24.0, 180.0, true), 5, COLUMN) == rest
+    // Too few of them, outside the column, held by nothing, or none.
+    assert controls_in(cover_tabs(4, 24.0, 180.0, false), 5, COLUMN) is .None && controls_in(cover_tabs(5, 300.0, 180.0, false), 5, COLUMN) is .None
+    assert controls_in([seen(-1, at(10.0, 10.0, 44.0, 44.0), true), seen(-1, at(10.0, 80.0, 44.0, 44.0), true)], 2, COLUMN) is .None && controls_in([], 5, COLUMN) is .None && controls_in(cover_tabs(5, 24.0, 180.0, false), 0, COLUMN) is .None
+}
+
+priv fn side_look(v: Vec<Seen>) -> Look { Look { bounds: COVER, safe: Insets { bottom: 21.0 }, host: .Some(at(84.0, 0.0, 594.0, 445.0)), attached: true, bar: at(0.0, 0.0, 80.0, 466.0), bar_inside: true, views: v.clone(), page: COVER } }
+priv fn drawn(l: Laid, what: str) -> bool { if l.rail is .Some(r) { r.1.contains(what) } else { false } }
+
+test "touches follow the rail the page has drawn, not the one it has been sent" {
+    provide { car.Settings.Here(unkind.the_rest()) } {
+        let t = Tabs.new()
+        let w = Wish { tabs: [a_tab("a"), a_tab("b"), a_tab("c"), a_tab("d"), a_tab("e")], selected: "a", visible: true }
+        let _ = t.configure(w, false, COVER, .None, 0.0)
+        // No platter yet: the whole column is the tabs', and the page gets no rail.
+        let none = t.lay_out(side_look([]))
+        assert drawn(none, "remove('side-rail')") && none.look_again && t.ground_of_tabs() == Option<Rect>.Some(COLUMN) && none.left == 84.0 && none.right == 0.0
+        assert t.takes(.Some(COLUMN), 48.0, 210.0, .Some(at(26.0, 182.0, 44.0, 58.0))) && !t.takes(.Some(COLUMN), 110.0, 300.0, .Some(at(0.0, 0.0, 132.0, 466.0)))
+        // A container that reaches past the column is no control.
+        assert !t.takes(.Some(COLUMN), 48.0, 210.0, .Some(COVER))
+        t.rail_done(1, true, COVER)
+        // It comes, and with it the rail.
+        let first = cover_tabs(5, 24.0, 180.0, false)
+        assert t.moved(first)
+        let l = t.lay_out(side_look(first))
+        assert drawn(l, "'--rail-bottom', '180px'") && drawn(l, "'--rail-x', '6px'") && drawn(l, "'--rail-width', '84px'") && drawn(l, "'transport'") && l.left == 0.0 && l.added.left == 84.0 && !t.moved(first)
+        let r = t.ground_of_tabs()
+        assert r == Option<Rect>.Some(at(24.0, 180.0, 48.0, 262.0)) && !t.takes(r, 40.0, 100.0, .Some(COVER))
+        t.rail_done(2, true, COVER)
+        // It settles higher. What lies in the rail the page still shows is the page's, until it has moved its own.
+        let up = cover_tabs(5, 24.0, 100.0, false)
+        let _ = t.lay_out(side_look(up))
+        let tab = Option<Rect>.Some(at(26.0, 152.0, 44.0, 58.0))
+        assert !t.takes(t.ground_of_tabs(), 48.0, 160.0, tab)
+        t.rail_done(3, true, COVER)
+        assert t.takes(t.ground_of_tabs(), 48.0, 160.0, tab) && !t.takes(t.ground_of_tabs(), 48.0, 90.0, tab)
+        // An older answer that comes late changes nothing, and neither does a failed one.
+        let _ = t.lay_out(side_look(first))
+        let _ = t.lay_out(side_look(up))
+        t.rail_done(5, true, COVER)
+        t.rail_done(4, true, COVER)
+        assert t.rail_drawn() == Option<Rect>.Some(at(6.0, 0.0, 84.0, 100.0))
+        // The camera is in the way.
+        let l2 = t.lay_out(Look { in_the_way: [at(20.0, 0.0, 40.0, 30.0)], ..side_look(first) })
+        assert drawn(l2, "'--rail-top', '30px'") && drawn(l2, "'play'")
+        // Too little room is none, and then the page stays out of the column.
+        let l3 = t.lay_out(side_look(cover_tabs(5, 24.0, 59.0, false)))
+        assert drawn(l3, "remove('side-rail')") && l3.left == 84.0 && l3.added.left == 0.0
+        assert t.may_choose("b", false) == May.AtOnce && t.may_choose("a", false) == May.Yes && t.may_choose("b", true) == May.No
+    }
+}
+
+test "a bar at the bottom, one that floats, and none" {
+    provide { car.Settings.Here(unkind.the_rest()) } {
+        let t = Tabs.new()
+        let phone = at(0.0, 0.0, 402.0, 874.0)
+        let _ = t.configure(wish("shelf", true), false, phone, .None, 0.0)
+        let look = Look { bounds: phone, safe: Insets { top: 59.0, bottom: 34.0 }, host: .Some(at(0.0, 59.0, 402.0, 732.0)), attached: true, bar: at(0.0, 791.0, 402.0, 83.0), bar_inside: true, page: phone }
+        let l = t.lay_out(look)
+        assert l.scripts == ["document.documentElement.style.setProperty('--native-tabs-top', '0px')", "document.documentElement.style.setProperty('--native-home-inset', '34px')", "document.documentElement.classList.toggle('floating-tabs', false)"]
+        assert l.added.bottom == 49.0 && l.top == 0.0 && l.bottom == 0.0 && t.ground_of_tabs() == Option<Rect>.Some(at(0.0, 791.0, 402.0, 83.0)) && t.may_choose("reading", false) == May.Yes
+        // The same again is not told again, unless the page has asked anew.
+        assert t.lay_out(look).scripts.len() == 0 && t.lay_out(look).rail is .None
+        let _ = set(mut t, wish("shelf", true))
+        assert t.lay_out(look).scripts.len() == 3
+        // An iPad's bar floats: the band above the tab's page is its own.
+        let pad = at(0.0, 0.0, 1024.0, 768.0)
+        let f = Look { bounds: pad, safe: Insets { top: 24.0, bottom: 20.0 }, host: .Some(at(0.0, 92.0, 1024.0, 656.0)), attached: true, bar: at(0.0, 0.0, 0.0, 0.0), bar_inside: false, page: pad }
+        let lf = t.lay_out(f)
+        assert lf.scripts[0].contains("'68px'") && lf.scripts[2].contains("true") && lf.added.bottom == 0.0 && t.ground_of_tabs() == Option<Rect>.Some(at(0.0, 0.0, 1024.0, 92.0))
+        assert !t.takes(t.ground_of_tabs(), 512.0, 132.0, .Some(at(500.0, 120.0, 40.0, 40.0)))
+        assert t.lay_out(Look { floats: false, ..f }).scripts[0].contains("false")
+        t.hide()
+        let h = t.lay_out(look)
+        assert h.added.bottom == 0.0 && t.ground_of_tabs() is .None
+        // The reader hides a bar at the side, and draws its controls into the column that stays.
+        let wide = at(0.0, 0.0, 1000.0, 600.0)
+        let hidden = Look { bounds: wide, safe: Insets { top: 24.0, left: 90.0, bottom: 20.0 }, attached: true, edge_left: .Some(true), page: wide }
+        assert drawn(t.lay_out(hidden), "'--rail-bottom', '580px'") && drawn(t.lay_out(Look { safe: Insets { top: 320.0, left: 90.0, bottom: 20.0 }, ..hidden }), "remove")
+    }
+}
+
+test "one tap is one choice, and setting the bar up is none" {
+    provide { car.Settings.Here(unkind.the_rest()) } {
+        let t = Tabs.new()
+        t.busy(true)
+        for s in ["shelf", "reading", "shelf", "reading"] { let r = set(mut t, wish(s, false)); assert r.select == Option<str>.Some(s.clone()) && !t.chosen(s) && !r.shown }
+        assert set(mut t, wish("reading", true)).select is .None
+        t.busy(false)
+        assert t.chosen("shelf") && !t.chosen("shelf")
+        t.turn_over()
+        assert t.chosen("shelf") && !t.chosen("unknown")
+        t.turn_over()
+        // The page answers with the tab that was tapped. That is nothing new.
+        let r = set(mut t, wish("shelf", true))
+        assert !r.tabs_changed && r.select is .None && !r.recolour_later
+        assert set(mut t, wish("reading", true)).recolour_later
+        assert Wish { tabs: [], selected: "", ..wish("a", true) }.wrong(0) && Wish { selected: "x", ..wish("shelf", true) }.wrong(2) && wish("shelf", true).wrong(3) && !wish("shelf", true).wrong(2) && Wish { tabs: [a_tab("shelf"), a_tab("shelf")], ..wish("shelf", true) }.wrong(2)
+        assert strayed(0.0, 0.0, 25.0, 0.0, false) && !strayed(0.0, 0.0, 25.0, 0.0, true) && !strayed(0.0, 0.0, 23.0, 0.0, false)
+    }
+}
+
+test "the status bar follows the page's wish until the tabs are hidden" {
+    provide { car.Settings.Here(unkind.the_rest()) } {
+        let t = Tabs.new()
+        assert set(mut t, Wish { status_bar_hidden: true, ..wish("shelf", false) }).status_bar_changed && t.status_bar_hidden
+        assert set(mut t, wish("shelf", true)).status_bar_changed && !t.status_bar_hidden
+        let _ = set(mut t, Wish { status_bar_hidden: true, ..wish("shelf", false) })
+        t.hide()
+        assert !t.status_bar_hidden
+    }
+}
+
+test "the bar goes and comes with what covers it" {
+    provide { car.Settings.Here(unkind.the_rest()) } {
+        let t = Tabs.new()
+        let sheet = set(mut t, Wish { blocked: true, ..wish("shelf", true) })
+        assert match sheet.fade { .Away(s) => s == 0.0, _ => false } && !sheet.touch
+        assert match set(mut t, wish("shelf", true)).fade { .Back { launch } => launch, _ => false }
+        assert set(mut t, wish("shelf", true)).fade is .Stay
+        assert match set(mut t, Wish { blocked: true, ..wish("shelf", true) }).fade { .Away(s) => s == 0.2, _ => false }
+        assert match set(mut t, wish("shelf", true)).fade { .Back { launch } => !launch, _ => false }
+        // A menu card beside it: it stays and dims with the page, as far as the page is by now.
+        let _ = t.lay_out(Look { bounds: COVER, safe: Insets {}, host: .Some(at(0.0, 0.0, 678.0, 400.0)), attached: true, bar: at(0.0, 400.0, 678.0, 66.0), bar_inside: true, page: COVER })
+        let dim = Dim { card: at(100.0, 100.0, 200.0, 200.0), strength: 0.4, at: 99900.0, closing: false }
+        assert match set(mut t, Wish { blocked: true, dim: .Some(dim), ..wish("shelf", true) }).fade { .Follow { to, long, late, coming } => (to - 0.6).abs() < 1.0e-9 && long == 0.24 && (late - 0.1).abs() < 1.0e-6 && coming, _ => false }
+        assert match set(mut t, Wish { dim: .Some(Dim { closing: true, at: 0.0, ..dim }), ..wish("shelf", true) }).fade { .Follow { to, late, .. } => to == 1.0 && late == 0.2, _ => false }
+        // Over it: away with it.
+        assert set(mut t, Wish { blocked: true, dim: .Some(Dim { card: at(0.0, 300.0, 678.0, 166.0), ..dim }), ..wish("shelf", true) }).fade is .Away(_)
+        // Another screen comes under a picture of the old one, unless the page says it needs none.
+        assert set(mut t, wish("shelf", false)).cover && set(mut t, wish("shelf", true)).cover == false
+        let _ = t.configure(wish("shelf", true), true, COVER, .None, 0.0)
+        assert !t.configure(Wish { uncovered: true, ..wish("shelf", false) }, true, COVER, .None, 0.0).cover
+    }
+}
+
+test "colours are kept for the next start" {
+    provide { car.Settings.Here(unkind.the_rest()) } {
+        let t = Tabs.new()
+        let none = t.recall()
+        assert none.ground is .None && !none.bar
+        let p = t.colours(.Some("#1a1410"), .Some("#201810"), .Some("#884422"))
+        assert p.first && p.bar && t.dark && car.Settings.text(CHROME) == Option<str>.Some("#1a1410")
+        assert !t.colours(.Some("#1a1410"), .Some("#201810"), .None).bar && t.colours(.None, .None, .Some("#884423")).bar && !t.colours(.Some("nonsense"), .None, .None).bar
+        let g = t.ground(.Some("#f1e7d0"))
+        assert g.ground is .Some(_) && !g.first && !t.dark && car.Settings.text(BAR) == Option<str>.Some("#201810")
+        let next = Tabs.new()
+        assert next.recall().first && !next.dark && next.bar_tint == colour("#201810")
+        launch_cover_shown(.Some("#101010"), .Some("#eeeeee"), .Some("#c99a4b"))
+        launch_cover_shown(.Some("#fafafa"), .Some("bad"), .None)
+        assert launch_colours(true).ground == colour("#101010") && launch_colours(true).ink == colour("#eeeeee") && launch_colours(false).ground is .None
+        assert launch_is_dark(true) && !launch_is_dark(false)
+        let _ = set(mut t, Wish { appearance: "dark", ..wish("shelf", true) })
+        assert launch_is_dark(false) && rule_under(at(100.0, 50.0, 100.0, 20.0)) == at(114.0, 80.0, 72.0, 2.0)
+        // The bar's colours wait while the page still answers another tab.
+        assert set(mut t, wish("reading", true)).recolour_later
+    }
+}
+
+priv struct Dice { s: u64 }
+priv fn Dice.n(mut d: Dice, m: u64) -> u64 { d.s = d.s ^ (d.s << 13); d.s = d.s ^ (d.s >> 7); d.s = d.s ^ (d.s << 17); (d.s >> 5) % m }
+
+test "at any size the tabs keep a place and the page never loses its own" {
+    provide { car.Settings.Here(unkind.the_rest()) } {
+        let d = Dice { s: 88172645463325252 }
+        let t = Tabs.new()
+        let _ = t.configure(Wish { tabs: [a_tab("a"), a_tab("b"), a_tab("c"), a_tab("d"), a_tab("e")], selected: "a", visible: true }, false, COVER, .None, 0.0)
+        let sent: u64 = 0
+        for _ in 0..4000u64 {
+            if d.n(10) == 0 { t.visible = !t.visible }
+            let b = at(0.0, 0.0, (300 + d.n(1100)).to_f64(), (300 + d.n(1100)).to_f64())
+            let safe = Insets { top: d.n(60).to_f64(), left: d.n(100).to_f64(), bottom: d.n(40).to_f64(), right: d.n(100).to_f64() }
+            let kind = d.n(4)
+            let w = 60.0 + d.n(40).to_f64()
+            let left = d.n(2) == 0
+            let look = Look { bounds: b, safe, attached: d.n(20) != 0, page: b, edge_left: if d.n(3) == 0 { .Some(left) } else { .None },
+                host: if kind == 0 { .Some(at(0.0, safe.top + 68.0, b.w, b.h - safe.top - 90.0)) } else if kind == 1 { .Some(at(0.0, safe.top, b.w, b.h - safe.top - 83.0)) } else { .Some(at(if left { w } else { 0.0 }, safe.top, b.w - w, b.h - safe.top)) },
+                bar: if kind == 1 { at(0.0, b.h - 83.0, b.w, 83.0) } else if kind >= 2 { at(if left { 0.0 } else { b.w - w + 2.0 }, 0.0, w - 2.0, b.h) } else { at(0.0, 0.0, 0.0, 0.0) }, bar_inside: kind != 0,
+                views: if kind == 3 { cover_tabs(5, if left { 6.0 } else { b.w - w + 4.0 }, d.n(200).to_f64(), d.n(2) == 0) } else { [] } }
+            let l = t.lay_out(look)
+            if l.rail is .Some(r) { sent += 1; assert r.0 == sent; if d.n(3) != 0 { t.rail_done(r.0, d.n(9) != 0, b) } }
+            // Shown tabs always have ground to be touched on, hidden ones none.
+            assert (t.ground_of_tabs() is .Some(_)) == (t.visible && look.attached)
+            // The page keeps most of the width, starts inside and is never larger than the screen.
+            assert l.left >= 0.0 && l.right <= 0.0 && l.top == 0.0 && l.bottom == 0.0 && l.left - l.right <= 100.0
+            assert l.added.left >= 0.0 && l.added.right >= 0.0 && l.added.bottom >= 0.0 && l.added.bottom <= 84.0
+            // Any finger on ground that is not the page's rail reaches a tab under it.
+            if t.ground_of_tabs() is .Some(g) { if g.w > 4.0 && g.h > 4.0 { let (x, y) = (g.mid_x(), g.mid_y()); let own = if t.rail_drawn() is .Some(k) { k.has(x, y) } else { false }; assert t.takes(.Some(g), x, y, .Some(at(x - 1.0, y - 1.0, 2.0, 2.0))) == !own } }
+            assert t.lay_out(look).rail is .None
+        }
+        assert sent > 300
+    }
+}

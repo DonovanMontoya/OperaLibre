@@ -1,0 +1,110 @@
+/// Where follow along listens: on this server, with its graphics card where it has one, or at OpenAI with the owner's key.
+namespace app
+
+struct Recognition {
+    /// Which add-on this was read for, "" while it is not shown.
+    of: str = ""
+    known: bool = false
+    cloud: bool = false
+    /// What is marked, which only counts once it is saved.
+    wants_cloud: bool = false
+    card: bool = false
+    card_on: bool = false
+    key: str = ""
+    busy: bool = false
+    error: str = ""
+}
+const CLOUD: str = "/api/experimental-features/readalong-sync/cloud-recognition"
+const CARD: str = "/api/experimental-features/readalong-sync/gpu"
+
+fn App.open_recognition(mut a: App, mut p: dom.Page<Msg>, of: str) {
+    p.stop_where { m => match m { .Labs(.Cloud) | .Labs(.Card) => true, _ => false } }
+    // What was heard last stays true for the words about where it runs.
+    a.labs.recognition = Recognition { of: of.clone(), cloud: a.labs.recognition.cloud }
+    if of.len() == 0 { return }
+    a.ask(mut p, "GET", CLOUD, .None, .Labs(.Cloud))
+    a.ask(mut p, "GET", CARD, .None, .Labs(.Card))
+}
+
+fn App.at_recognition(mut a: App, mut p: dom.Page<Msg>, m: ExperimentMsg, h: dom.Heard) {
+    match m {
+        .Cloud => if went_well(h) { a.take_recognition(h.text) }
+        .Card => if went_well(h) { a.take_card(h.text) }
+        .Choose(cloud) => a.labs.recognition.wants_cloud = cloud
+        .CloudKey => a.labs.recognition.key = h.text.clone()
+        .UseCloud => {
+            let key = rules.trim(a.labs.recognition.key).to_owned()
+            if key.len() == 0 { return }
+            let o = rules.Out.new()
+            o.open('{'); o.field("apiKey", key); o.key("acknowledgePrivacy"); o.flag(true); o.close('}')
+            a.change_recognition(mut p, .Recognition, "PUT", CLOUD, .Some(o.done()), "Could not save the OpenAI key.")
+        }
+        .UseServer => a.change_recognition(mut p, .Recognition, "DELETE", CLOUD, .None, "Could not switch back to this server.")
+        .CardFlip => a.change_recognition(mut p, .Graphics, "PUT", CARD, .Some("{\"enabled\":${yes_no(h.text == "1")}}"), "Could not change the graphics card setting.")
+        _ => ()
+    }
+}
+priv fn App.change_recognition(mut a: App, mut p: dom.Page<Msg>, deed: Deed, method: str, path: str, body: Option<str>, otherwise: str) {
+    if a.labs.recognition.busy || !a.is_owner() { return }
+    a.labs.recognition.busy = true; a.labs.recognition.error = ""
+    let n = a.note(deed, a.labs.round, a.labs.recognition.of, "", otherwise)
+    a.send(mut p, n, method, path, body)
+}
+priv fn App.take_recognition(mut a: App, text: str) { let on = flag_in(text, "enabled") ?? false; a.labs.recognition.known = true; a.labs.recognition.cloud = on; a.labs.recognition.wants_cloud = on }
+priv fn App.take_card(mut a: App, text: str) { a.labs.recognition.card = flag_in(text, "supported") ?? false; a.labs.recognition.card_on = flag_in(text, "enabled") ?? false }
+
+fn App.recognition_done(mut a: App, e: Errand, h: dom.Heard) {
+    if e.at != a.labs.recognition.of { return }
+    a.labs.recognition.busy = false
+    if !went_well(h) { a.labs.recognition.error = said(h, e.more); return }
+    if e.deed == Deed.Graphics { a.take_card(h.text) } else { a.take_recognition(h.text); a.labs.recognition.key = "" }
+}
+
+priv fn draw_choice(mut v: dom.View<Msg>, on: bool, cloud: bool, name: str, words: str, tag: str) {
+    v.el("label", if on { "selected" } else { "" }) { mut v =>
+        v.el("input", "") { mut v => v.attr("type", "radio"); v.attr("name", "recognition"); v.checked(on); v.on("change", .Labs(.Choose(cloud))) }
+        v.el("span", "") { mut v => v.words("strong", "", name); v.words("small", "", words) }
+        v.words("em", "", tag)
+    }
+}
+
+fn App.draw_recognition(a: App, mut v: dom.View<Msg>) {
+    let d = a.labs.recognition
+    let owner = a.is_owner()
+    if !d.known { return }
+    let switching = d.wants_cloud != d.cloud
+    v.el("fieldset", "recognition-choice") { mut v =>
+        v.flag("disabled", !owner || d.busy)
+        v.words("legend", "", "Speech recognition")
+        draw_choice(mut v, !d.wants_cloud, false, "On this server", "Audio never leaves your server", "Default")
+        if d.card && !d.cloud && !switching {
+            v.el("div", "recognition-choice-detail") { mut v => v.el("label", "recognition-choice-option") { mut v =>
+                v.el("input", "") { mut v => v.attr("type", "checkbox"); v.checked(d.card_on); v.on("change", .Labs(.CardFlip)) }
+                v.el("span", "") { mut v => v.words("strong", "", "Use the graphics card"); v.words("small", "", "Runs a larger English model on this server’s NVIDIA card, which places sentences more closely. It needs NVIDIA’s CUDA 12 and cuDNN 9 libraries on the server, and the first sync with it downloads about 3 GB. A sync that cannot use the card says why and runs on the processor.") }
+            } }
+        } else { v.skip() }
+        draw_choice(mut v, d.wants_cloud, true, "OpenAI", "Narration clips go to OpenAI with your own API key", "Optional")
+        if switching && d.wants_cloud {
+            v.el("form", "recognition-choice-detail") { mut v =>
+                v.on("submit.prevent", .Labs(.UseCloud))
+                v.words("p", "", "OpenAI bills your key per minute of audio and handles it under its own terms. It can follow narration the on-device recognizer finds hard. Book text, accounts, and listening history stay on this server, and so does matching the audio to the text.")
+                v.el("label", "") { mut v => v.words("span", "", "OpenAI API key"); v.el("input", "") { mut v => v.attr("type", "password"); v.attr("autocomplete", "off"); v.flag("required", true); v.value(d.key); v.on("input", .Labs(.CloudKey)) } }
+                v.el("div", "admin-update-actions") { mut v =>
+                    sends(mut v, "", rules.trim(d.key).len() == 0) { mut v => if d.busy { spin(mut v, 15) }; v.text("Use OpenAI") }
+                    button(mut v, "quiet-button", false, .Labs(.Choose(false))) { mut v => v.text("Cancel") }
+                }
+            }
+        } else { v.skip() }
+        if switching && !d.wants_cloud {
+            v.el("div", "recognition-choice-detail") { mut v =>
+                v.words("p", "", "Syncs run entirely on this server again, and the saved key is deleted.")
+                v.el("div", "admin-update-actions") { mut v =>
+                    button(mut v, "", false, .Labs(.UseServer)) { mut v => if d.busy { spin(mut v, 15) }; v.text("Use this server") }
+                    button(mut v, "quiet-button", false, .Labs(.Choose(true))) { mut v => v.text("Cancel") }
+                }
+            }
+        } else { v.skip() }
+        line(mut v, "admin-experiment-detail", "alert", d.error)
+        if !owner { detail(mut v, "Only an owner can change this.") }
+    }
+}

@@ -1,0 +1,135 @@
+/// What of a book is kept on a phone: the names of its files, which of them are there and what is missing. Names must never
+/// change, since a book kept by an earlier version of the app is found by them.
+namespace rules
+
+pub const MEDIA_ROOT: str = "offline-media"
+pub const COVER_ROOT: str = "cover-cache"
+
+/// One entry of a folder, as the phone lists it.
+pub struct DiskFile { pub name: str, pub size: f64, pub mtime: f64, pub folder: bool }
+pub fn read_listing(mut r: Reader) -> Vec<DiskFile> {
+    let out: Vec<DiskFile> = []
+    if r.object() { while r.key() is .Some(k) { if k == "files" && r.kind() == "list" {
+        if r.list() { while r.more() {
+            let f = DiskFile { name: "", size: 0.0, mtime: 0.0, folder: false }
+            if r.object() { while r.key() is .Some(x) { match x { "name" => f.name = r.text(), "size" => f.size = r.maybe_number() ?? 0.0, "mtime" => f.mtime = r.maybe_number() ?? 0.0, "type" => f.folder = r.text() == "directory", _ => r.skip() } } }
+            out.push(f)
+        } }
+    } else { r.skip() } } }
+    out
+}
+pub fn listed(files: [DiskFile], name: str) -> Option<u64> { for i in 0..files.len() { if files[i].name == name && !files[i].folder { return .Some(i) } }; .None }
+priv fn there_is(files: [DiskFile], name: str) -> bool { if listed(files, name) is .Some(i) { files[i].size > 0.0 } else { false } }
+
+/// The letters after the last point, at most eight, in small ones.
+pub fn file_extension(name: str, otherwise: str) -> str {
+    let end = name.len()
+    for i in 0..name.len() { if name.byte(i) == '?' || name.byte(i) == '#' { end = i; break } }
+    let k = end
+    while k > 0 && is_plain_letter(name.byte(k - 1)) { k -= 1 }
+    let n = end - k
+    if n < 1 || n > 8 || k == 0 || name.byte(k - 1) != '.' { return ascii_lower(otherwise) }
+    ascii_lower(name[k..end].clone())
+}
+priv fn is_plain_letter(b: u8) -> bool { (b >= '0' && b <= '9') || ((b | 32) >= 'a' && (b | 32) <= 'z') }
+priv fn ascii_lower(s: str) -> str { std.text.ascii_lower_str(s) }
+/// Android's own readers do not know this ending, though the file is the same.
+pub fn stored_extension(e: str) -> str { if ascii_lower(e) == "m4b" { "m4a" } else { ascii_lower(e) } }
+
+pub fn track_file(t: Track) -> str { "track-${safe_segment(t.id)}.${stored_extension(file_extension(t.file_name, "mp3"))}" }
+/// The name an early version gave it.
+pub fn old_track_file(t: Track) -> str { "track-${safe_segment(t.id)}.${file_extension(t.file_name, "mp3")}" }
+priv fn cover_ending(b: Book) -> str { match ascii_lower(b.cover_art_content_type ?? "") { "image/png" => "png", "image/webp" => "webp", "image/gif" => "gif", _ => "jpg" } }
+pub fn plain_cover_file(b: Book) -> str { "cover.${cover_ending(b)}" }
+pub fn cover_file(b: Book) -> str { if cover_revision(b.cover_art_url) is .Some(v) { "cover-$v.${cover_ending(b)}" } else { plain_cover_file(b) } }
+pub fn companion_file(c: CompanionFile) -> str { "companion-${safe_segment(c.id)}.${safe_segment(if c.extension.len() > 0 { c.extension.clone() } else { "bin" })}" }
+/// The shelf's own copy of a cover. None for one without a revision, which could be an old one.
+pub fn shelf_cover_file(b: Book, small: bool) -> Option<str> {
+    let .Some(v) = cover_revision(b.cover_art_url) else { return .None }
+    let stem = "${safe_segment(b.id)}-${safe_segment(v)}"
+    .Some(if small { "$stem-thumb.jpg" } else { "$stem.${cover_ending(b)}" })
+}
+/// The phone's name for a download. One that only fetches what is missing is another.
+pub fn download_job(server: str, book: str, missing: bool) -> str { "${safe_segment(server)}-${safe_segment(book)}${if missing { "-missing" } else { "" }}" }
+
+/// Its texts and pictures, with the text of its own where the list leaves that out.
+pub fn Book.offline_companions(b: Book) -> Vec<CompanionFile> {
+    let l: Vec<CompanionFile> = if b.companions is .Some(x) { x.clone() } else { [] }
+    if b.reading_file is .Some(f) {
+        for c in l { if c.id == f.id { return l } }
+        l.push(CompanionFile { id: f.id.clone(), file_name: f.file_name.clone(), extension: f.extension.clone(), content_type: f.content_type.clone(), url: f.url.clone(), kind: "book", size_bytes: 0.0, local_file_path: .None, page_count: .None, image_count: .None, text_characters: .None, unreadable: .None })
+    }
+    l
+}
+
+/// Which file holds the sound of this track, by its place in the book's folder, else by its place in the folder of an early
+/// version, whose books did not say which server they were from.
+pub enum TrackAt { Here(str), Early(str), Nowhere }
+pub fn track_at(t: Track, here: [DiskFile], early: [DiskFile]) -> TrackAt {
+    let (now, old) = (track_file(t), old_track_file(t))
+    if listed(here, now) is .Some { return .Here(now) }
+    if listed(here, old) is .Some { return .Here(old) }
+    if listed(early, now) is .Some { return .Early(now) }
+    if listed(early, old) is .Some { return .Early(old) }
+    .Nowhere
+}
+pub fn Book.sound_is_here(b: Book, here: [DiskFile], early: [DiskFile]) -> bool {
+    if b.tracks.len() == 0 { return false }
+    for t in b.tracks { if track_at(t, here, early) is .Nowhere { return false } }
+    true
+}
+
+/// The newest cover in the book's folder with something in it, whatever its revision.
+pub fn any_cover(files: [DiskFile]) -> Option<str> {
+    let best: Option<u64> = .None
+    for i in 0..files.len() {
+        let n = files[i].name
+        if files[i].folder || files[i].size <= 0.0 || !n.starts_with("cover") { continue }
+        let good = { let ok = false; for e in [".jpg", ".png", ".webp", ".gif"] { if n.ends_with(e) { let stem = n[5u64..n.len() - e.len()]; ok = stem.len() == 0 || (stem.byte(0) == '-' && stem.len() > 1 && stem.len() <= 129 && is_revision(stem[1u64..stem.len()])) } }; ok }
+        if good { if best is .Some(k) { if files[i].mtime > files[k].mtime { best = .Some(i) } } else { best = .Some(i) } }
+    }
+    if best is .Some(i) { .Some(files[i].name.clone()) } else { .None }
+}
+priv fn is_revision(s: str) -> bool { for i in 0..s.len() { let b = s.byte(i); if !(is_plain_letter(b) || b == '_' || b == '-') { return false } }; true }
+
+/// What is known of a map of the text: nothing, that it is for sentences, or for something coarser.
+@derive(Copy, Eq)
+pub enum MapHere { None, Sentences, Empty, Coarse }
+
+@derive(Copy, Eq)
+pub enum Standing { Available, Missing, NotPresent, Unsupported, NeedsText }
+pub struct Readiness { pub audio: bool, pub text: Standing, pub sync: Standing, pub missing: Vec<str> }
+
+pub fn Book.readiness(b: Book, audio: bool, files: [DiskFile], map: MapHere) -> Readiness {
+    let all = b.offline_companions()
+    let there: Vec<bool> = [there_is(files, companion_file(c)) for c in all]
+    let at: Option<u64> = .None
+    if b.reading_file is .Some(f) { for i in 0..all.len() { if at is .None && all[i].id == f.id { at = .Some(i) } } }
+    if at is .None { for i in 0..all.len() { if at is .None && all[i].kind == "book" { at = .Some(i) } } }
+    let text: Standing = if at is .Some(i) { if ascii_lower(all[i].extension) != "epub" || all[i].unreadable == Option<bool>.Some(true) { .Unsupported } else if there[i] { .Available } else { .Missing } } else { .NotPresent }
+    let wanted = b.sync_file is .Some
+    let sync: Standing = if text is .Unsupported | .NotPresent { .Unsupported } else if !wanted { .NotPresent } else if map == MapHere.Coarse { .Unsupported } else if map != MapHere.Sentences { .Missing } else if text != Standing.Available { .NeedsText } else { .Available }
+    let missing: Vec<str> = []
+    for i in 0..all.len() { if !there[i] { missing.push("companion:${all[i].id}") } }
+    if (b.cover_art_url ?? "").len() > 0 && !there_is(files, cover_file(b)) { missing.push(cover_media_kind(b.cover_art_url)) }
+    if wanted && !(text is .NotPresent | .Unsupported) && map is .None | .Empty { missing.push("sync") }
+    Readiness { audio, text, sync, missing }
+}
+
+priv fn Standing.word(s: Standing) -> str { match s { .Available => "ready", .Missing => "missing", .NotPresent => "not provided", .Unsupported => "not supported", .NeedsText => "needs ebook" } }
+pub fn Readiness.lines(r: Readiness) -> [str; 3] { ["Audio: ${if r.audio { "ready" } else { "missing" }}", "Ebook: ${r.text.word()}", "Sentence sync: ${r.sync.word()}"] }
+pub fn Readiness.needs_attention(r: Readiness) -> bool { !r.audio || r.missing.len() > 0 || r.text == Standing.Missing || r.sync is .Missing | .NeedsText }
+pub fn Readiness.message(r: Readiness, title: str) -> str { let l = r.lines(); "$title — ${l[0]} · ${l[1]} · ${l[2]}${if r.missing.len() > 0 { ". Retry missing files when connected." } else { "" }}" }
+pub fn Book.missing_labels(b: Book, r: Readiness) -> str {
+    let out: Vec<str> = []
+    for k in r.missing {
+        if k == "cover" || k.starts_with("cover:") { out.push("cover art") } else if k == "sync" { out.push("follow-along timing") } else {
+            let name = "companion file"
+            for c in b.offline_companions() { if "companion:${c.id}" == k { name = c.file_name.clone() } }
+            out.push(name)
+        }
+    }
+    let all = ""
+    for i in 0..out.len() { if i > 0 { all.push(", ") }; all.push(out[i]) }
+    all
+}

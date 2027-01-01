@@ -1,0 +1,169 @@
+namespace operalibre
+
+// Made by script/release_signing.test.mjs from test-only keys, so the signer and this reader must agree byte for byte.
+priv const TEST_KEY: str = "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg="
+priv const OTHER_KEY: str = "Kay64UG8yvCyLhqU000LxzYeUm0L/hLIl5S8kyKWbdc="
+priv const DIRECT: str = r#"{"payload":"{\n  \"type\": \"manifest\",\n  \"schema\": 1,\n  \"version\": \"1.2.3\",\n  \"published\": \"2026-01-01T00:00:00.000Z\",\n  \"releaseUrl\": \"https://github.com/DonovanMontoya/OperaLibre/releases/tag/1.2.3\",\n  \"notes\": \"Test notes\",\n  \"futureField\": {\n    \"ignored\": true\n  },\n  \"bridges\": [\n    {\n      \"component\": \"server\",\n      \"below\": \"1.0.0\",\n      \"manifest\": \"https://example.com/bridge.json\"\n    }\n  ],\n  \"packages\": [\n    {\n      \"version\": \"1.2.3\",\n      \"url\": \"https://example.com/package\",\n      \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n      \"size\": 1024,\n      \"format\": \"tar.gz\",\n      \"component\": \"server\",\n      \"platform\": \"linux-x64\",\n      \"root\": \"operalibre-1.2.3-combined-linux-x64\"\n    },\n    {\n      \"version\": \"1.2.3\",\n      \"url\": \"https://example.com/package\",\n      \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n      \"size\": 1024,\n      \"format\": \"tar.zst\",\n      \"component\": \"server\",\n      \"platform\": \"windows-x64\",\n      \"root\": \"operalibre-1.2.3-combined-windows-x64\"\n    },\n    {\n      \"version\": \"1.2.3\",\n      \"url\": \"https://example.com/package\",\n      \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n      \"size\": 1024,\n      \"format\": \"zip\",\n      \"component\": \"server\",\n      \"platform\": \"windows-x64\",\n      \"root\": \"operalibre-1.2.3-combined-windows-x64\"\n    },\n    {\n      \"version\": \"1.2.3\",\n      \"url\": \"https://example.com/package\",\n      \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n      \"size\": 1024,\n      \"format\": \"zip\",\n      \"component\": \"frontend\",\n      \"platform\": \"any\",\n      \"root\": \"operalibre-1.2.3-frontend\"\n    },\n    {\n      \"version\": \"1.2.3\",\n      \"url\": \"https://example.com/package\",\n      \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n      \"size\": 1024,\n      \"format\": \"zip\",\n      \"component\": \"future-component\",\n      \"platform\": \"linux-x64\",\n      \"root\": \"future\"\n    },\n    {\n      \"version\": \"1.0.0\",\n      \"url\": \"https://example.com/package\",\n      \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n      \"size\": 1024,\n      \"format\": \"zip\",\n      \"component\": \"readalong-sync\",\n      \"platform\": \"linux-x64\",\n      \"root\": \"operalibre-readalong-sync-1.0.0-linux-x64\",\n      \"protocol\": 1\n    },\n    {\n      \"version\": \"2.0.0\",\n      \"url\": \"https://example.com/package\",\n      \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n      \"size\": 1024,\n      \"format\": \"zip\",\n      \"component\": \"readalong-sync\",\n      \"platform\": \"linux-x64\",\n      \"root\": \"operalibre-readalong-sync-2.0.0-linux-x64\",\n      \"protocol\": 2\n    }\n  ]\n}\n","signatures":[{"keyid":"56475aa75463474c","sig":"zAEO1w6LrogQDxkCUDaLn9mbtgBg93bNBmuagan9s7La8+tAdOUdb0XFQcrEhNSRAqvdAdB6PD5JolaoZX1sCg=="}]}"#
+priv const ROTATED: str = r#"{"payload":"{\n  \"type\": \"manifest\",\n  \"schema\": 1,\n  \"version\": \"1.2.4\",\n  \"published\": \"2026-01-01T00:00:00.000Z\",\n  \"releaseUrl\": \"https://github.com/DonovanMontoya/OperaLibre/releases/tag/1.2.4\",\n  \"notes\": \"Test notes\",\n  \"futureField\": {\n    \"ignored\": true\n  },\n  \"bridges\": [\n    {\n      \"component\": \"server\",\n      \"below\": \"1.0.0\",\n      \"manifest\": \"https://example.com/bridge.json\"\n    }\n  ],\n  \"packages\": [\n    {\n      \"version\": \"1.2.3\",\n      \"url\": \"https://example.com/package\",\n      \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n      \"size\": 1024,\n      \"format\": \"tar.gz\",\n      \"component\": \"server\",\n      \"platform\": \"linux-x64\",\n      \"root\": \"operalibre-1.2.3-combined-linux-x64\"\n    },\n    {\n      \"version\": \"1.2.3\",\n      \"url\": \"https://example.com/package\",\n      \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n      \"size\": 1024,\n      \"format\": \"tar.zst\",\n      \"component\": \"server\",\n      \"platform\": \"windows-x64\",\n      \"root\": \"operalibre-1.2.3-combined-windows-x64\"\n    },\n    {\n      \"version\": \"1.2.3\",\n      \"url\": \"https://example.com/package\",\n      \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n      \"size\": 1024,\n      \"format\": \"zip\",\n      \"component\": \"server\",\n      \"platform\": \"windows-x64\",\n      \"root\": \"operalibre-1.2.3-combined-windows-x64\"\n    },\n    {\n      \"version\": \"1.2.3\",\n      \"url\": \"https://example.com/package\",\n      \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n      \"size\": 1024,\n      \"format\": \"zip\",\n      \"component\": \"frontend\",\n      \"platform\": \"any\",\n      \"root\": \"operalibre-1.2.3-frontend\"\n    },\n    {\n      \"version\": \"1.2.3\",\n      \"url\": \"https://example.com/package\",\n      \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n      \"size\": 1024,\n      \"format\": \"zip\",\n      \"component\": \"future-component\",\n      \"platform\": \"linux-x64\",\n      \"root\": \"future\"\n    },\n    {\n      \"version\": \"1.0.0\",\n      \"url\": \"https://example.com/package\",\n      \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n      \"size\": 1024,\n      \"format\": \"zip\",\n      \"component\": \"readalong-sync\",\n      \"platform\": \"linux-x64\",\n      \"root\": \"operalibre-readalong-sync-1.0.0-linux-x64\",\n      \"protocol\": 1\n    },\n    {\n      \"version\": \"2.0.0\",\n      \"url\": \"https://example.com/package\",\n      \"sha256\": \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\n      \"size\": 1024,\n      \"format\": \"zip\",\n      \"component\": \"readalong-sync\",\n      \"platform\": \"linux-x64\",\n      \"root\": \"operalibre-readalong-sync-2.0.0-linux-x64\",\n      \"protocol\": 2\n    }\n  ]\n}\n","signatures":[{"keyid":"24f6ed6acbfe1009","sig":"CTCRUkrGQ032YkjwPBRs2W77cnSs+45dCTMAzmFEDAMKoZUUKwJhlEUbyyvaAdVgRU0IR6E9pF8EJ2mTlW2qDw=="}],"roots":[{"payload":"{\n  \"type\": \"root\",\n  \"version\": 2,\n  \"threshold\": 1,\n  \"keys\": [\n    {\n      \"keyid\": \"24f6ed6acbfe1009\",\n      \"publicKey\": \"Kay64UG8yvCyLhqU000LxzYeUm0L/hLIl5S8kyKWbdc=\"\n    }\n  ]\n}\n","signatures":[{"keyid":"56475aa75463474c","sig":"UjHtrlKMEn9o7JghfOsHXRi1Ge5J2M03f5hl3NolhE00TqLULDCipWUNkOJdIMInInFZYPHQz8BVmMSi+e9jCQ=="},{"keyid":"24f6ed6acbfe1009","sig":"MOfeDw6105+n/UZdzAMd32ermXUkmcGsnxyvlgx451iABb8UMlVOTKe1PyT6gyZ3sA2Lhk3bxkuPUD0CkxmrBw=="}]}]}"#
+priv const HERE: str = "linux-x64"
+
+priv fn test_root() -> Root fails { Untrusted } { root_of(1, 1, [TEST_KEY])? }
+priv fn opens(text: str, mut r: Root) -> Option<str> { try { .Some(open_manifest(text, mut r)?.version.clone()) } catch { Untrusted { .. } => .None } }
+priv fn parts(text: str) -> Signed fails { std.json.Bad } { std.json.decode<Signed>(text)? }
+
+test "versions are read strictly and put in order" {
+    let line = ["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0", "1.0.0+0", "1.0.0+00", "1.0.0+1", "1.0.0+01", "1.0.0+2", "1.0.0+10", "1.0.0+a", "1.0.1-nightly.20260927.1", "1.0.1-nightly.20260927.2", "1.0.1-nightly.20260927.10", "1.0.1-nightly.99999999999999999999999", "1.0.1"]
+    for i in 0..line.len() { for j in 0..line.len() {
+        let .Some(a) = read_release(line[i]) else { assert false; return }
+        let .Some(b) = read_release(line[j]) else { assert false; return }
+        assert a.text() == line[i]
+        assert (a.order(b) < 0) == (i < j) && (a.order(b) == 0) == (i == j)
+    } }
+    for bad in ["", "1", "1.0", "1.0.0.0", "01.0.0", "1.00.0", "1.0.0-", "1.0.0+", "1.0.0-01", "1.0.0-a..b", "1.0.0-é", "1.0.0+a+b", "v1.0.0", " 1.0.0", "1.0.-1", "+1.0.0", "1.0.0-a_b", "18446744073709551616.0.0", "1.0.0/../x"] { assert read_release(bad) is .None }
+    assert plain_version("  V2.0.0-beta.1 \n") == "2.0.0-beta.1" && plain_version("vv") == ""
+}
+
+test "a manifest signed by a root key opens and lists what fits" {
+    let r = test_root()?
+    let m = open_manifest(DIRECT, mut r)?
+    assert m.version == "1.2.3"
+    let .Some(p) = m.package("server", HERE, .None, "") else { assert false; return }
+    assert p.format == "tar.gz" && p.root == "operalibre-1.2.3-combined-linux-x64"
+    assert m.package("frontend", HERE, .None, "") is .Some(_) && m.package("frontend", "", .None, "") is .Some(_) && m.package("server", "plan9-x64", .None, "") is .None
+    let .Some(w) = m.package("server", "windows-x64", .None, "") else { assert false; return }
+    assert w.format == "zip"
+    let .Some(one) = m.package("readalong-sync", HERE, .Some(1), "") else { assert false; return }
+    let .Some(two) = m.package("readalong-sync", HERE, .Some(2), "") else { assert false; return }
+    assert one.version == "1.0.0" && two.version == "2.0.0"
+    // Bridges are for older installations of their own part.
+    assert m.elsewhere("server", read_release("0.9.0")) is .Some(_) && m.elsewhere("server", read_release("1.0.0")) is .None
+    assert m.elsewhere("frontend", read_release("0.9.0")) is .None && m.elsewhere("server", .None) is .None
+}
+
+test "new keys count only through their signed change, and then the old ones do not" {
+    let r = test_root()?
+    assert opens(ROTATED, mut r) == Option<str>.Some("1.2.4") && r.version == 2 && r.rotations.len() == 1
+    assert opens(DIRECT, mut r) is .None && opens(ROTATED, mut r) is .Some(_)
+    let again = test_root()?.follow(std.json.decode<KeptRoots>(std.json.encode(KeptRoots { rotations: r.rotations.clone() }))?.rotations)
+    assert again.version == 2 && opens(DIRECT, mut again) is .None
+
+    let bare = parts(ROTATED)?
+    bare.roots = []
+    let fresh = test_root()?
+    assert opens(std.json.encode(bare), mut fresh) is .None
+    let half = parts(ROTATED)?
+    half.roots[0].signatures = [half.roots[0].signatures[1].clone()]
+    assert opens(std.json.encode(half), mut fresh) is .None
+    let broken = parts(ROTATED)?
+    broken.payload = "{}"
+    assert opens(std.json.encode(broken), mut fresh) is .None && fresh.version == 1 && opens(DIRECT, mut fresh) is .Some(_)
+}
+
+test "changed files, other kinds and other keys are refused" {
+    let r = test_root()?
+    let changed = parts(DIRECT)?
+    changed.payload = changed.payload.replace("1.2.3", "9.9.9")
+    assert opens(std.json.encode(changed), mut r) is .None
+    assert opens(std.json.encode(parts(ROTATED)?.roots[0]), mut r) is .None
+    let other = root_of(1, 1, [OTHER_KEY])?
+    assert opens(DIRECT, mut other) is .None
+    for junk in ["", "{}", "[]", "null", "{\"payload\":1}", "\u{0}"] { assert opens(junk, mut r) is .None }
+}
+
+priv fn coded(raw: [u8]) -> str { std.enc.base64_str(raw, .Standard) }
+priv fn id_of(raw: [u8; 32]) -> str { let s = std.crypto.sha256(raw); let out = ""; for i in 0..8u64 { std.text.push_hex_u64(mut out, s[i].to_u64(), 2) }; out }
+
+test "what is no signing key is refused, and so is a change that lists one" {
+    let old: [u8; 32] = [11; 32]
+    let new: [u8; 32] = [22; 32]
+    let (a, b) = (std.crypto.ed25519_public(old), std.crypto.ed25519_public(new))
+    for s in 0..24u8 { let seed: [u8; 32] = [s; 32]; assert is_signing_key(std.crypto.ed25519_public(seed)) }
+    let off: [u8; 32] = [0; 32]
+    off[0] = 2
+    let weak: [u8; 32] = [0; 32]
+    let same: [u8; 32] = [0; 32]
+    same[0] = 1
+    let eight: [u8; 32] = [0; 32]
+    let w = WEAK[0]
+    for i in 0..32u64 { eight[31 - i] = ((try std.num.parse_u64_radix(w[i * 2..i * 2 + 2].clone(), 16)).ok() ?? 0).to_u8() }
+    for bad in [off, weak, same, eight] { assert !is_signing_key(bad) }
+    let long: [u8; 33] = [1; 33]
+    for text in ["", "AAAA", "not base64", coded(long)] { assert (try root_of(1, 1, [text.clone()])) is .Err(_) }
+    assert (try root_of(1, 0, [coded(a)])) is .Err(_) && (try root_of(1, 2, [coded(a)])) is .Err(_)
+    let start = root_of(1, 1, [coded(a)])?
+    for more in ["", ",{\"keyid\":\"${id_of(off)}\",\"publicKey\":\"${coded(off)}\"}", ",{\"keyid\":\"0000000000000000\",\"publicKey\":\"${coded(a)}\"}"] {
+        let payload = "{\"type\":\"root\",\"version\":2,\"threshold\":1,\"keys\":[{\"keyid\":\"${id_of(b)}\",\"publicKey\":\"${coded(b)}\"}$more]}"
+        let message = "operalibre-signed-v1\nroot\n$payload"
+        let change = Signed { payload, signatures: [Signature { keyid: id_of(a), sig: coded(std.crypto.ed25519_sign_bytes(old, message)) }, Signature { keyid: id_of(b), sig: coded(std.crypto.ed25519_sign_bytes(new, message)) }], roots: [] }
+        assert start.follow([change]).version == (if more == "" { 2 } else { 1 })
+    }
+}
+
+priv fn listing(version: str, root: str, url: str) -> Manifest fails { std.json.Bad } {
+    std.json.decode<Manifest>("{\"type\":\"manifest\",\"schema\":1,\"version\":\"2.0.0\",\"releaseUrl\":\"x\",\"packages\":[{\"component\":\"server\",\"platform\":\"linux-x64\",\"version\":${std.json.encode(version)},\"url\":${std.json.encode(url)},\"sha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"size\":9,\"format\":\"zip\",\"root\":${std.json.encode(root)}}]}")?
+}
+
+test "packages that would leave the staging folder are not offered" {
+    let web = "https://example.com/x.zip"
+    assert listing("2.0.0", "operalibre-2.0.0", web)?.package("server", HERE, .None, "") is .Some(_)
+    for bad in ["", ".", "..", "../../bin", "/usr/bin", "a/b", "a\\b", "C:\\Windows", ".hidden"] { assert listing("2.0.0", bad, web)?.package("server", HERE, .None, "") is .None }
+    for bad in ["2.0.0/../../../bin", "2.0.0;rm -rf ~", "2"] { assert listing(bad, "x", web)?.package("server", HERE, .None, "") is .None }
+    let near = "http://127.0.0.1:9/"
+    assert listing("2.0.0", "x", "${near}x.zip")?.package("server", HERE, .None, "") is .None && listing("2.0.0", "x", "${near}x.zip")?.package("server", HERE, .None, near) is .Some(_)
+}
+
+test "notes are cut between characters" {
+    let m = listing("2.0.0", "x", "https://x")?
+    m.notes = .Some("  ${"📚".repeat(4001)} ")
+    assert m.short_notes() == Option<str>.Some("${"📚".repeat(4000)}…")
+    m.notes = .Some("${"é".repeat(4000)}\n")
+    assert m.short_notes() == Option<str>.Some("é".repeat(4000))
+}
+
+priv fn version_at(v: str) -> Release { read_release(v) ?? Release { major: 0, minor: 0, patch: 0, pre: "", build: "" } }
+
+test "a channel only takes its own releases, and going back needs data that fits" {
+    let mine = Compatibility { database_schema: 5, storage_version: 1 }
+    let m = listing("2.0.0", "x", "https://x")?
+    assert m.misfit(version_at("1.0.0"), version_at("2.0.0"), false, mine) is .None && m.misfit(version_at("1.0.0"), version_at("2.0.0"), true, mine) is .Some(_) && m.misfit(version_at("3.0.0"), version_at("2.0.0"), false, mine) is .Some(_)
+    m.data_compatibility = .Some(CompatibilityFacts { database_schema: "5", storage_version: 1 })
+    assert m.misfit(version_at("3.0.0"), version_at("2.0.0"), false, mine) is .None
+    m.version = "2.0.0-nightly.1"
+    assert m.misfit(version_at("1.0.0"), version_at("2.0.0-nightly.1"), true, mine) is .Some(_)
+    m.stable_version = .Some("1.9.0")
+    assert m.misfit(version_at("1.0.0"), version_at("2.0.0-nightly.1"), true, mine) is .None
+    m.stable_version = .Some("2.0.0")
+    assert m.misfit(version_at("1.0.0"), version_at("2.0.0-nightly.1"), true, mine) is .Some(_)
+    // The other server needs data that fits at any version, also at the same one.
+    let other = listing("2.0.0", "x", "https://x")?
+    for have in ["1.0.0", "2.0.0", "3.0.0"] { assert other.misfit_other(version_at(have), version_at("2.0.0"), false, mine) is .Some(_) }
+    other.data_compatibility = .Some(CompatibilityFacts { database_schema: "5", storage_version: 1 })
+    for have in ["1.0.0", "2.0.0", "3.0.0"] { assert other.misfit_other(version_at(have), version_at("2.0.0"), false, mine) is .None }
+    assert other.misfit_other(version_at("2.0.0"), version_at("2.0.0"), true, mine) is .Some(_)
+    // A newer release can bring the data up to its own format, but no release can bring it down.
+    for (schema, storage) in [("6", 1u32), ("5", 2u32), ("6", 2u32)] {
+        other.data_compatibility = .Some(CompatibilityFacts { database_schema: schema.clone(), storage_version: storage })
+        assert other.misfit_other(version_at("1.0.0"), version_at("2.0.0"), false, mine) is .None
+        assert other.misfit_other(version_at("2.0.0"), version_at("2.0.0"), false, mine) is .Some(_) && other.misfit_other(version_at("3.0.0"), version_at("2.0.0"), false, mine) is .Some(_)
+    }
+    other.data_compatibility = .Some(CompatibilityFacts { database_schema: "4", storage_version: 1 })
+    assert other.misfit_other(version_at("1.0.0"), version_at("2.0.0"), false, mine) is .Some(_)
+    assert is_update(version_at("2.0.0"), version_at("1.0.0-nightly.1"), true) && !is_update(version_at("2.0.0"), version_at("1.0.0"), false) && !is_update(version_at("2.0.0"), version_at("2.0.0"), false)
+}
+
+priv fn told(k: str) -> Option<str> { if k == "OPERALIBRE_TEST_UPDATES" { .Some("http://127.0.0.1:9/") } else if k == "OPERALIBRE_TEST_UPDATE_KEYS" { .Some(TEST_KEY) } else { .Some("9.9.9") } }
+
+test "an ordinary start never uses a stand-in, its keys or its version" {
+    let real = update_source(false, "1.0.0", { k => told(k) })
+    assert real.base == RELEASES && real.stand_in == "" && real.version == "1.0.0" && !real.offline && real.keys == ["FhUko6re8/stEbHmAlnNv3+SwIzMSXNMUpPVl8BVifk=", "ZRqn6x4T1s5YydV/orpMeF1Ec4VgpLXq7EUgAFIn0Ns="]
+    assert real.feed(false) == "https://github.com/DonovanMontoya/OperaLibre/releases/latest/download/operalibre-manifest-v1.json"
+    assert real.feed(true) == "https://github.com/DonovanMontoya/OperaLibre/releases/download/nightly/operalibre-manifest-v1.json"
+    let near = update_source(true, "1.0.0", { k => told(k) })
+    assert near.stand_in == "http://127.0.0.1:9/" && near.keys == [TEST_KEY] && near.version == "9.9.9" && !near.offline && root_of(1, 1, real.keys)?.version == 1
+    // A test that names no stand-in, or one elsewhere, asks nobody.
+    assert update_source(true, "1.0.0", { _ => Option<str>.None }).offline
+    for bad in ["https://github.com/", "http://127.0.0.1.example.com/", "http://127.0.0.1:9", "http://127.0.0.1:9@example.com/", ""] {
+        let s = update_source(true, "1.0.0", { k => if k == "OPERALIBRE_TEST_UPDATES" { Option<str>.Some(bad.clone()) } else { Option<str>.Some(TEST_KEY) } })
+        assert s.offline && s.stand_in == "" && !(s.keys == [TEST_KEY])
+    }
+}

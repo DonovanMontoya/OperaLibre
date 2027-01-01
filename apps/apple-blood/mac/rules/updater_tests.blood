@@ -1,0 +1,195 @@
+/// `FrontendRollbackTests.swift`, step for step: one story in which every step starts from what the one before it left.
+/// No network: releases are laid out by hand and promoted as an install does after its checks.
+namespace macrules
+
+priv extern service Rights { fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod"; }
+priv fn may_write(path: str, yes: bool) needs { Rights } { provide { std.mem.Arena } { let _: Option<i32> = try { Rights.chmod(std.ffi.CStr.from_str(path)?, if yes { 493 } else { 365 })? } } }
+
+priv struct Stage { dir: str, n: u64 }
+priv fn lay_out(at: str, version: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(at)?
+    std.sys.Fs.write_atomic("$at/index.html", "<!doctype html><title>$version</title>")?
+    std.sys.Fs.write_atomic("$at/VERSION.txt", version)?
+}
+priv fn Stage.make(mut s: Stage, version: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } { s.n += 1; let p = "${s.dir}/staged-${s.n}/web"; lay_out(p, version)?; p }
+priv fn Stage.launch(s: Stage) -> Updater needs { std.sys.Fs, std.sys.Clock, std.sys.Random } { let u = Updater.new("${s.dir}/Bundle/Web", "${s.dir}/Support/Web"); let _ = u.settle(); u }
+priv fn key_of(version: str) -> str { release_key(version, "a1") }
+priv fn served(root: str) -> str needs { std.sys.Fs } { words_in("$root/VERSION.txt") ?? "nothing" }
+/// What a page that loaded the release now being served reports.
+priv fn loads(u: Updater) needs { std.sys.Fs } { u.confirm(u.unproven()) }
+priv fn fails_now(mut u: Updater, late: bool) -> Option<Rollback> needs { std.sys.Fs, std.sys.Random } { let k = u.unproven(); u.roll_back(late, k) }
+priv fn went(r: Option<Rollback>, root: str, rejected: bool) -> bool { if r is .Some(x) { x.root == root && x.rejected == rejected } else { false } }
+/// What a rollback notes before it moves anything.
+priv fn reject(support: str, version: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let f = "$support/.rejected-frontend-releases"
+    let old: Option<str> = try std.sys.Fs.read_text(f)
+    std.sys.Fs.write_atomic(f, "${old ?? ""}${key_of(version)}\n")?
+}
+
+test "a bad release is undone, whatever goes wrong meanwhile" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, Rights } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let s = Stage { dir: std.sys.Fs.resolve(t.path())?, n: 0 }
+        let (bundled, managed, support) = ("${s.dir}/Bundle/Web", "${s.dir}/Support/Web", "${s.dir}/Support")
+        lay_out(bundled, "1.0.0")?
+
+        // The first launch copies the app's own pages in. They were never installed, so there is nothing to undo.
+        let u = s.launch()
+        assert u.serves_managed() && fails_now(mut u, false) is .None
+
+        // 1.1.0 is installed, loads, and is the working release from then on.
+        u.promote(s.make("1.1.0")?, "1.1.0", "a1")?
+        assert served(u.previous()) == "1.0.0"
+        loads(u)
+        assert fails_now(mut u, false) is .None
+
+        // 1.2.0 fails before it loads: 1.1.0 comes back, one earlier copy is kept, and 1.2.0 is remembered.
+        u.promote(s.make("1.2.0")?, "1.2.0", "a1")?
+        assert served(u.previous()) == "1.1.0" && u.version() == "1.2.0"
+        assert went(fails_now(mut u, false), managed, true)
+        assert served(managed) == "1.1.0" && u.version() == "1.1.0" && !there(u.previous())
+        assert u.is_rejected(key_of("1.2.0")) && !u.is_rejected(key_of("1.1.0"))
+
+        // The next launch keeps what was brought back.
+        loads(u)
+        u = s.launch()
+        assert u.serves_managed() && u.version() == "1.1.0" && u.is_rejected(key_of("1.2.0"))
+
+        // A release that never loaded is still unproven after a restart. Without an earlier copy the app's own pages serve.
+        u.promote(s.make("1.3.0")?, "1.3.0", "a1")?
+        drop_tree(u.previous())
+        u = s.launch()
+        assert u.version() == "1.3.0"
+        assert went(fails_now(mut u, false), bundled, true)
+        assert !u.serves_managed() && u.version() == "1.0.0" && u.is_rejected(key_of("1.3.0")) && u.is_rejected(key_of("1.2.0"))
+        assert fails_now(mut u, false) is .None
+        u = s.launch()
+        assert u.serves_managed() && served(managed) == "1.0.0"
+
+        // What was brought back and fails too gives way to the app's own pages.
+        u.promote(s.make("1.4.0")?, "1.4.0", "a1")?
+        loads(u)
+        u.promote(s.make("1.5.0")?, "1.5.0", "a1")?
+        assert went(fails_now(mut u, false), managed, true) && served(managed) == "1.4.0"
+        assert went(fails_now(mut u, false), bundled, true)
+
+        // A new app counts for more than what was installed, and takes the earlier copy with it.
+        u = s.launch()
+        u.promote(s.make("1.6.0")?, "1.6.0", "a1")?
+        assert there(u.previous())
+        lay_out(bundled, "2.0.0")?
+        u = s.launch()
+        assert served(managed) == "2.0.0" && !there(u.previous()) && fails_now(mut u, false) is .None
+
+        // Pages that cannot be marked do not go live.
+        let locked = s.make("2.1.0")?
+        may_write(locked, false)
+        assert (try u.promote(locked, "2.1.0", "a1")) is .Err(_)
+        may_write(locked, true)
+        assert served(managed) == "2.0.0" && u.version() == "2.0.0" && !there(u.previous())
+
+        // An earlier copy that cannot be marked is not brought back.
+        u.promote(s.make("2.2.0")?, "2.2.0", "a1")?
+        loads(u)
+        u.promote(s.make("2.3.0")?, "2.3.0", "a1")?
+        may_write(u.previous(), false)
+        assert went(fails_now(mut u, false), bundled, true)
+        may_write(u.previous(), true)
+        assert !there(managed)
+        u = s.launch()
+        assert served(managed) == "2.0.0"
+
+        // Cut short after its decision was noted, the way back is finished at the next launch, and what comes back is unproven.
+        u.promote(s.make("2.4.0")?, "2.4.0", "a1")?
+        loads(u)
+        u.promote(s.make("2.5.0")?, "2.5.0", "a1")?
+        reject(support, "2.5.0")?
+        u = s.launch()
+        assert u.serves_managed() && served(managed) == "2.4.0" && !there(u.previous())
+        assert went(fails_now(mut u, false), bundled, true)
+        u = s.launch()
+
+        // When nothing can be moved or noted, this launch serves the app's own pages and the failed ones keep their mark.
+        u.promote(s.make("2.6.0")?, "2.6.0", "a1")?
+        loads(u)
+        u.promote(s.make("2.7.0")?, "2.7.0", "a1")?
+        may_write(support, false)
+        let r = fails_now(mut u, false)
+        may_write(support, true)
+        assert went(r, bundled, true)
+        assert !u.is_rejected(key_of("2.7.0")) && served(managed) == "2.7.0"
+        u = s.launch()
+        assert u.version() == "2.7.0"
+        assert went(fails_now(mut u, false), managed, true) && served(managed) == "2.6.0" && u.is_rejected(key_of("2.7.0"))
+
+        // The same after the decision was noted.
+        u.promote(s.make("2.8.0")?, "2.8.0", "a1")?
+        reject(support, "2.8.0")?
+        may_write(support, false)
+        r = fails_now(mut u, false)
+        may_write(support, true)
+        assert went(r, bundled, true)
+        u = s.launch()
+        assert u.serves_managed() && served(managed) == "2.6.0"
+        loads(u)
+
+        // A script that cannot load rejects a release at once.
+        u.promote(s.make("2.9.0")?, "2.9.0", "a1")?
+        assert went(fails_now(mut u, false), managed, true) && u.is_rejected(key_of("2.9.0")) && served(managed) == "2.6.0"
+        loads(u)
+
+        // A page still blank after its time may only mean a busy Mac. Another try in the same launch does not count.
+        for _ in 0..2u64 {
+            u.promote(s.make("3.0.0")?, "3.0.0", "a1")?
+            assert went(fails_now(mut u, true), managed, false) && served(managed) == "2.6.0" && !u.is_rejected(key_of("3.0.0"))
+            loads(u)
+        }
+        // Late again in a later launch: held back.
+        u = s.launch()
+        u.promote(s.make("3.0.0")?, "3.0.0", "a1")?
+        assert went(fails_now(mut u, true), managed, true) && u.is_rejected(key_of("3.0.0")) && served(managed) == "2.6.0"
+        loads(u)
+
+        // A mended package under the same version is another release.
+        assert !u.is_rejected(release_key("3.0.0", "B2"))
+        u.promote(s.make("3.0.0")?, "3.0.0", "B2")?
+        u = s.launch()
+        assert u.serves_managed() && served(managed) == "3.0.0"
+        assert went(fails_now(mut u, true), managed, false)
+
+        // An update installed while the first page still starts belongs to the reload: that page neither proves nor undoes it.
+        u = s.launch()
+        loads(u)
+        let page = u.unproven()
+        assert page is .None
+        u.promote(s.make("3.1.0")?, "3.1.0", "a1")?
+        u.confirm(page)
+        assert u.unproven() == Option<str>.Some(key_of("3.1.0"))
+        assert u.roll_back(false, page) is .None && u.roll_back(true, page) is .None
+        assert served(managed) == "3.1.0" && !u.is_rejected(key_of("3.1.0"))
+        assert went(fails_now(mut u, false), managed, true) && u.is_rejected(key_of("3.1.0")) && served(managed) == "2.6.0"
+
+        // The same when that page itself served a release that was unproven.
+        page = u.unproven()
+        assert page == Option<str>.Some("2.6.0")
+        u.promote(s.make("3.2.0")?, "3.2.0", "a1")?
+        u.confirm(page)
+        assert u.unproven() == Option<str>.Some(key_of("3.2.0")) && u.roll_back(false, page) is .None
+        u.confirm(.Some(key_of("3.2.0")))
+        assert u.unproven() is .None && fails_now(mut u, false) is .None && served(managed) == "3.2.0"
+    }
+}
+
+test "old working folders are swept, young ones and others are left" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let home = std.sys.Fs.resolve(t.path())?
+        for n in [".staging-old", ".staging-new", "other"] { std.sys.Fs.create_dir("$home/$n")?; std.sys.Fs.write_atomic("$home/$n/f", "x")? }
+        let long_ago = std.sys.FileTime.At(std.time.Timestamp { ns: std.sys.Clock.wall().ns - 7200000000000 })
+        for n in [".staging-old", "other"] { std.sys.Fs.set_times("$home/$n", long_ago, long_ago)? }
+        sweep_staging(home)
+        assert !there("$home/.staging-old") && there("$home/.staging-new") && there("$home/other")
+    }
+}

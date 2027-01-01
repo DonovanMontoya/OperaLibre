@@ -1,0 +1,13 @@
+/// The rules on this computer, for the tests: the same code the phone runs, with folders instead of an app around it.
+Package {
+    name: "trial"
+    entry: "trial.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "boxes", caps: [.Fs, .Random] }
+        Dep { name: "links", caps: [.Fs, .Random], allow_ffi: true }
+        Dep { name: "downloads", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

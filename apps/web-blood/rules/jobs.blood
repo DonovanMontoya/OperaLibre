@@ -1,0 +1,158 @@
+/// The server's background work in words.
+namespace rules
+
+pub fn Job.title(j: Job) -> str { match j.kind { "libation-sync" => "Checking Audible library", "libation-liberate" => "Audible download", "libation-liberate-all" => "Audible download all", _ => j.kind.clone() } }
+
+pub fn Job.is_pending(j: Job) -> bool { j.status == "queued" || j.status == "running" }
+
+/// Libation's jobs. Older servers do not say which book a job is for; what was known before stays.
+pub fn libation_jobs(jobs: [Job], before: [Job]) -> Vec<Job> {
+    let out: Vec<Job> = []
+    for j in jobs {
+        if !j.kind.starts_with("libation-") { continue }
+        let c = j.clone()
+        if c.target_id is .None { for i in 0..before.len() { let b = before[before.len() - 1 - i]; if b.id == c.id { c.target_id = b.target_id.clone(); break } } }
+        out.push(c)
+    }
+    out
+}
+
+pub fn Job.state_label(j: Job) -> str {
+    if j.status == "queued" { return "Queued" }
+    if j.status != "running" { return j.status.clone() }
+    match j.kind { "libation-sync" => "Syncing", "libation-liberate" | "libation-liberate-all" => "Downloading", _ => "Running" }
+}
+
+/// The lines of a text that say something.
+priv fn full_lines(s: str) -> Vec<str> {
+    let (out, from) = (Vec.new<str>(), 0u64)
+    for i in 0..s.len() + 1 {
+        if i < s.len() && s.byte(i) != '\n' { continue }
+        let t = trim(s[from..i].clone()).to_owned()
+        if t.len() > 0 { out.push(t) }
+        from = i + 1
+    }
+    out
+}
+
+/// The last twelve lines of its error and output.
+pub fn Job.detail_lines(j: Job) -> Vec<str> {
+    let all = full_lines(or_empty(j.error))
+    for l in full_lines(j.output) { all.push(l.clone()) }
+    let from = if all.len() > 12 { all.len() - 12 } else { 0 }
+    all.slice(from, all.len())
+}
+
+pub fn Job.summary(j: Job) -> str {
+    if said(j.error) { return or_empty(j.error) }
+    if j.status == "queued" { return "Waiting for the current Libation operation to finish." }
+    let lines = full_lines(j.output)
+    if lines.len() > 0 { return lines[lines.len() - 1].clone() }
+    if j.status == "running" { "Waiting for Libation output..." } else { "No output captured." }
+}
+
+/// When a running job began to work, in milliseconds.
+priv fn Job.began(j: Job) -> Option<f64> {
+    if j.status != "running" { return .None }
+    let at = to_number(if j.running_at is .Some(s) { s } else { j.started_at })
+    if at.is_finite() && at > 0.0 { .Some(at) } else { .None }
+}
+
+pub fn Job.minutes(j: Job, now: f64) -> Option<f64> { if j.began() is .Some(at) { .Some(most(0.0, floor((now - at) / 60000.0))) } else { .None } }
+
+priv fn Job.rank(j: Job) -> u64 { match j.status { "running" => 0, "queued" => 1, "paused" => 2, _ => 3 } }
+
+/// Running, queued in the server's order, paused, then finished ones with the latest first. Answers places in the list.
+pub fn sort_jobs(jobs: [Job]) -> Vec<u64> {
+    order_of(jobs.len(), { a, b =>
+        let (x, y) = (jobs[a].rank(), jobs[b].rank())
+        if x != y { x.cmp(y) } else if x == 3 { compare_numbers(to_number(jobs[b].started_at), to_number(jobs[a].started_at)) }
+        else { compare_numbers(jobs[a].queue_position ?? to_number(jobs[a].started_at), jobs[b].queue_position ?? to_number(jobs[b].started_at)) }
+    })
+}
+
+pub fn has_active_job(jobs: [Job]) -> bool { for j in jobs { if j.is_pending() { return true } }; false }
+
+/// How long until the next look: a job under way moves, a settled list only has to notice the next one.
+pub fn job_poll_ms(jobs: [Job]) -> u64 { if has_active_job(jobs) { 2000 } else { 15000 } }
+
+/// From 0 to 100 for the bar, if the job can tell.
+pub fn Job.percent(j: Job) -> Option<f64> { if j.fraction is .Some(f) { if f.is_finite() { return .Some(round(between(0.0, f, 1.0) * 100.0)) } }; .None }
+
+priv fn same_job(a: Job, b: Job) -> bool {
+    a.id == b.id && a.status == b.status && a.queue_position == b.queue_position && a.pause_requested == b.pause_requested && a.target_id == b.target_id && a.started_at == b.started_at && a.running_at == b.running_at
+        && a.finished_at == b.finished_at && a.error == b.error && a.step == b.step && a.fraction == b.fraction
+}
+
+/// Whether anything shown has changed since the last look, whole minutes included. If not, nothing is drawn again,
+/// which is what made the list stutter under a finger.
+pub fn jobs_changed(before: Option<Vec<Job>>, then: f64, jobs: [Job], now: f64) -> bool {
+    let .Some(old) = before else { return true }
+    if old.len() != jobs.len() { return true }
+    for i in 0..old.len() { if !same_job(old[i], jobs[i]) || old[i].minutes(then) != old[i].minutes(now) { return true } }
+    false
+}
+
+/// What a book's reader shows of its own sync job.
+@derive(Eq, std.Json)
+pub struct SyncJobView { pub mine: bool, pub running: bool, pub note: str, pub percent: Option<f64> }
+
+pub fn sync_job_view(book: str, job: Option<Job>, now: f64) -> SyncJobView {
+    let out = SyncJobView { mine: false, running: false, note: "", percent: .None }
+    let end = "keeps running if you close the reader"
+    if job is .Some(j) { if j.target_id == Option<str>.Some(book.clone()) {
+        out.mine = true
+        out.running = j.rank() < 3
+        out.percent = j.percent()
+        if j.status == "paused" { end = "paused; resume in Administration → Experiments" } else if j.pause_requested { end = "pausing; completed sections stay saved" }
+        if j.began() is .Some(at) {
+            let spent = most(0.0, (now - at) / 1000.0)
+            if spent >= 60.0 {
+                if duration_label(.Some(spent)) is .Some(l) { out.note.push(l); out.note.push(" so far · ") }
+                // The pace is even enough to foretell the rest, once there is some of both to divide.
+                let f = j.fraction ?? 0.0
+                if f >= 0.05 { if duration_label(.Some(spent * (1.0 - f) / f)) is .Some(l) { out.note.push("about "); out.note.push(l); out.note.push(" left · ") } }
+            }
+        }
+    } }
+    out.note.push(end)
+    out
+}
+
+/// Which of a book's chapters have a note of their own.
+@derive(Eq, std.Json)
+pub struct NoteCoverage { pub slots: Vec<bool>, pub summaries: Vec<u64>, pub count: u64, pub missing: u64, pub ranges: Vec<str> }
+
+/// A note counts while its chapter still has the title and start it was written for. `summaries` are places in `notes`.
+pub fn note_coverage(title: str, chapters: [Chapter], notes: [ChapterNote]) -> NoteCoverage {
+    let slots = [false for _ in 0..std.num.max(chapters.len(), 1)]
+    let (summaries, count) = (Vec.new<u64>(), 0u64)
+    for i in 0..notes.len() {
+        let n = notes[i]
+        if !(n.index >= 0.0 && n.index < slots.len().to_f64() && is_whole(n.index)) || some_text(or_empty(n.summary)) is .None { continue }
+        let at = n.index.to_u64()
+        let same = if chapters.len() > 0 { chapters[at].title == n.title && chapters[at].start_seconds == n.start_seconds } else { n.title == title && n.start_seconds == 0.0 }
+        if !same { continue }
+        summaries.push(i)
+        if !slots[at] { slots[at] = true; count += 1 }
+    }
+    let (ranges, i) = (Vec.new<str>(), 0u64)
+    while i < slots.len() {
+        if slots[i] { i += 1; continue }
+        let start = i
+        while i + 1 < slots.len() && !slots[i + 1] { i += 1 }
+        i += 1
+        ranges.push(if start + 1 == i { whole(i) } else { "${whole(start + 1)}–${whole(i)}" })
+    }
+    NoteCoverage { missing: slots.len() - count, slots, summaries, count, ranges }
+}
+
+/// Fetching a book's document: a downloaded one opens from the device at once; otherwise the server is asked first and
+/// the stored copy serves when nobody answers. A refusal is never hidden behind it.
+@derive(Copy, Eq)
+pub enum CompanionStep { ReadCopy { fetch_next: bool }, Fetch, Use, Save, Fail }
+
+pub fn companion_start(prefer_copy: bool) -> CompanionStep { if prefer_copy { CompanionStep.ReadCopy { fetch_next: true } } else { .Fetch } }
+pub fn companion_copy_read(found: bool, fetch_next: bool) -> CompanionStep { if found { .Use } else if fetch_next { .Fetch } else { .Fail } }
+/// `status` is none when no answer came.
+pub fn companion_fetched(status: Option<u32>) -> CompanionStep { if status is .Some(n) { if n >= 200 && n < 300 { .Save } else { .Fail } } else { CompanionStep.ReadCopy { fetch_next: false } } }

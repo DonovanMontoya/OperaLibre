@@ -1,0 +1,21 @@
+# The parts of the app that load later, and the functions they are entered by. Nothing else may call these without asking
+# `App.has` first; app/parts.blood says how. All that only these functions need moves along by itself. What several parts
+# need stands in the one they all come after, so "after" saves the first page from carrying it. The order of loading is in
+# app/parts.blood too.
+soon: App.at_soon App.do_soon App.draw_soon App.demo_answers
+menus after soon: App.at_menus App.draw_menus App.gather_choices
+door: App.enter_door App.draw_door
+# Without functions: what several of those below need, and nobody above.
+shared after soon:
+story after soon: App.at_story App.draw_story App.close_story
+reader after soon: App.at_reader App.settle_reader App.draw_book_room Volume.go_on Volume.step Volume.lifted Volume.by_own_hand Volume.set_follow Volume.open Volume.reads_far Volume.fail_with Volume.gallery Volume.paper Volume.draw_tabs words_of no_preview
+rooms after soon: App.at_rooms App.settle_rooms App.draw_room App.stores_busy
+# Administration, adding books and editing one, which nobody needs who only listens.
+office after rooms: App.at_office App.settle_office App.go_on App.office_done App.draw_edit_info App.draw_office
+extras after soon: App.at_extras App.do_extra App.draw_extra App.count_clips
+games after soon: App.at_games App.draw_games App.settle_games
+# A gift that is received, which only a phone does, and only when there is one.
+present after soon: App.at_present App.draw_present
+phone after soon: App.at_phone App.settle_phone App.draw_phone App.phone_takes App.dress App.open_phone App.close_phone App.phone_cover App.phone_sound App.opens_local App.leave_own App.mend_address App.loads_own App.with_own App.heard_of App.own_place App.mirror_place App.complete_own App.mend_library App.send_text App.engine_takes App.engine_plays App.engine_pauses App.engine_moves App.engine_levels App.engine_near App.engine_sleeps App.engine_counts App.engine_counted App.engine_seen App.engine_defers App.asks_engine App.engine_kept App.phone_boosts App.car_answered App.tell_streak App.reads_here App.settle_reading_here App.fills_screen Volume.finds_own Volume.watch_fingers Volume.turns_as_paper Volume.took Volume.keeps_whole Volume.asks_own_map Volume.keeps_map Volume.at_own Volume.tell_shell Volume.draw_panel App.gift_recovered App.libro_is_here App.ask_libro_here App.cancel_libro_here App.run_libro App.take_provided App.ask_access App.tell_news App.try_others App.ask_jelly
+# Another kind of server, which only the iPhone and iPad apps can talk to.
+jelly after phone: App.at_jelly App.settle_jelly

@@ -1,0 +1,1 @@
+Package { name: "app", caps: [], deps: [Dep { name: "dom" }, Dep { name: "rules" }, Dep { name: "epub" }], ffi: Ffi { symbols: ["page_*"] } }

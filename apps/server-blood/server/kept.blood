@@ -1,0 +1,113 @@
+/// The database with the statements that save a place kept ready. Reading SQL and planning it costs more than running it,
+/// and a player saves every few seconds.
+namespace operalibre
+
+priv linear struct Handy { begin: bsqlite.Statement, read: bsqlite.Statement, put: bsqlite.Statement, hear: bsqlite.Statement, commit: bsqlite.Statement }
+
+/// `lost` says that the database is closed and `db` only stands in its place.
+pub linear struct Desk { path: str, db: bsqlite.Database, handy: Option<Handy>, lost: bool }
+
+pub fn desk(path: str, move db: bsqlite.Database) -> Desk { Desk { path: path.clone(), db: move db, handy: .None, lost: false } }
+
+/// After a write that the disk refused, bsqlite never uses that connection again. A new one goes on from what is stored.
+pub fn mended(mut d: Desk) needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !d.lost && !d.db.is_poisoned() { return }
+    match move std.mem.replace(mut d.handy, .None) { .Some(h) => let_go(move h, mut d.db), .None => () }
+    if !d.lost {
+        // Closed first, since Windows lets nobody else in before.
+        bsqlite.Database.close(move std.mem.replace(mut d.db, move bsqlite.Database.open_memory_rw()?))
+        d.lost = true
+    }
+    bsqlite.Database.close(move std.mem.replace(mut d.db, move connect(d.path)?))
+    d.lost = false
+}
+
+pub fn close_desk(move d: Desk) needs { std.sys.Fs } {
+    let Desk { db, handy, .. } = move d
+    match move handy { .Some(h) => let_go(move h, mut db), .None => () }
+    bsqlite.Database.close(move db)
+}
+
+priv fn finish(move s: bsqlite.Statement, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    match bsqlite.Statement.finish(move s, mut db) {
+        .Closed | .Failed(_) => (),
+        // Every statement here is made by the database it is given back to, so this never comes.
+        .WrongOwner(again) => if bsqlite.Statement.release_closed(move again) is .Some(still) { finish(move still, mut db) },
+    }
+}
+
+priv fn let_go(move h: Handy, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    let Handy { begin, read, put, hear, commit } = move h
+    finish(move begin, mut db); finish(move read, mut db); finish(move put, mut db); finish(move hear, mut db); finish(move commit, mut db)
+}
+
+priv fn make_ready(mut db: bsqlite.Database) -> Handy needs { std.sys.Fs } fails { bsqlite.Error } {
+    let begin = db.prepare("BEGIN IMMEDIATE")?
+    errdefer finish(move begin, mut db)
+    let read = db.prepare(READ_PLACE)?
+    errdefer finish(move read, mut db)
+    let put = db.prepare(PUT_PLACE)?
+    errdefer finish(move put, mut db)
+    let hear = db.prepare(ADD_LISTENING)?
+    errdefer finish(move hear, mut db)
+    let commit = db.prepare("COMMIT")?
+    Handy { begin: move begin, read: move read, put: move put, hear: move hear, commit: move commit }
+}
+
+/// Runs a kept statement to its end and answers its first row, empty if there was none.
+priv fn once(mut s: bsqlite.Statement, mut db: bsqlite.Database, values: Vec<bsqlite.OwnedVal>) -> Vec<bsqlite.OwnedVal> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let at: u32 = 0
+    for v in values { at += 1; s.bind(at, v)? }
+    let first: Vec<bsqlite.OwnedVal> = []
+    while s.step(mut db)? == .Row {
+        if first.len() == 0 { for i in 0..s.column_count() { first.push(s.column(i)?.to_owned()) } }
+    }
+    s.reset(mut db)?
+    first
+}
+
+/// Saves a place in a transaction of its own. After any failure the statements are given up and made anew the next time, so none
+/// that stopped halfway is ever used again.
+pub fn place_in_transaction(mut d: Desk, user: str, book: str, change: progress.Change, played: Option<Played>, now: u64) -> Try<(Option<progress.Saved>, progress.Saved, f64)> needs { std.sys.Fs } {
+    if (try mended(mut d)) is .Err(e) { return no_luck(e) }
+    let h = match move std.mem.replace(mut d.handy, .None) { .Some(h) => move h, .None => match move (try make_ready(mut d.db)) { .Ok(h) => move h, .Err(e) => return no_luck(e) } }
+    try {
+        let out = save_place(mut h, mut d.db, user, book, change, played, now)?
+        keep_handy(mut d, move h)
+        .Done(out)
+    } catch {
+        StoreError { message } => { start_over(move h, mut d.db); .Failed(message) },
+        e => { start_over(move h, mut d.db); no_luck(e) },
+    }
+}
+
+priv fn keep_handy(mut d: Desk, move h: Handy) needs { std.sys.Fs } { match move std.mem.replace(mut d.handy, .Some(move h)) { .Some(old) => let_go(move old, mut d.db), .None => () } }
+
+priv fn start_over(move h: Handy, mut db: bsqlite.Database) needs { std.sys.Fs } {
+    let_go(move h, mut db)
+    if db.is_in_transaction() { let _ = try db.exec("ROLLBACK") }
+}
+
+priv fn save_place(mut h: Handy, mut db: bsqlite.Database, user: str, book: str, change: progress.Change, played: Option<Played>, now: u64) -> (Option<progress.Saved>, progress.Saved, f64) needs { std.sys.Fs } fails { bsqlite.Error, StoreError } {
+    let _ = once(mut h.begin, mut db, [])?
+    let row = once(mut h.read, mut db, [text(user), text(book)])?
+    let previous: Option<progress.Saved> = if row.len() == 0 { .None } else { .Some(saved_from(row)) }
+    let after = match progress.decide(change, previous) {
+        .Keep => match previous { .Some(p) => p.clone(), .None => fail StoreError { message: "progress was kept without a stored position" } },
+        .Store { saved, backup } => {
+            if previous is .Some(p) {
+                if progress.stamp_millis(p.updated_at) == std.u64.MAX { fail StoreError { message: "stored playback revision exceeds the supported clock range" } }
+                if backup { back_up(mut db, user, book, p, now)? }
+            }
+            let _ = once(mut h.put, mut db, place_values(user, book, saved))?
+            saved.clone()
+        },
+    }
+    let seconds: f64 = 0.0
+    if played is .Some(p) {
+        seconds = progress.listened(p.shape, previous, after, p.sought)
+        if seconds > 0.0 { let _ = once(mut h.hear, mut db, [text(user), text(p.day), real(seconds)])? }
+    }
+    let _ = once(mut h.commit, mut db, [])?
+    (previous.clone(), after, seconds)
+}

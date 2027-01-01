@@ -1,0 +1,94 @@
+/// The installed server: what its settings say, whether it runs, and starting and stopping it.
+namespace installer
+
+/// Where OperaLibre is or goes. `server_only` is one without the web app and the programs that open it.
+pub struct Home { pub dir: str, pub server_only: bool }
+
+pub fn Home.config(h: Home) -> str { "${h.dir}/server.config" }
+pub fn Home.setting(h: Home, key: str) -> str needs { std.sys.Fs } { value_of(text_of(h.config()), key) }
+
+/// Changes a setting. Links stay links, and nobody gets to read the file who could not before.
+pub fn Home.set(h: Home, key: str, value: str) needs { HostSys, std.sys.Fs } fails { Stop } {
+    let file = std.sys.Fs.resolve(h.config()) ?? h.config()
+    if !is_file(file) { return }
+    try {
+        let text = std.sys.Fs.read_text(file)?
+        write_file(file, with_setting(text, key, value), std.sys.Fs.stat(file)?.mode.to_u32() & 511)?
+    } catch { std.sys.IoError { kind, .. } => fail stop("$file could not be changed: ${kind.message()}."), _ => fail stop("$file is not text, so $key was not set in it.") }
+}
+
+/// A folder named in the settings, relative to them.
+pub fn Home.folder(h: Home, key: str, otherwise: str) -> str needs { std.sys.Fs } {
+    let v = h.setting(key)
+    let at = if v.len() == 0 { otherwise.clone() } else { v }
+    if at.len() == 0 { "" } else { operalibre.joined(h.dir, at) }
+}
+
+pub fn Home.port(h: Home) -> u64 needs { std.sys.Fs } {
+    let v = h.setting("port")
+    let n: u64 = 0
+    while n < v.len() && v.byte(n) >= '0' && v.byte(n) <= '9' { n += 1 }
+    let p: Option<u64> = try std.num.parse_u64(v[..n].clone())
+    p ?? 4920
+}
+
+/// The program that opens or stops OperaLibre.
+pub fn Home.launcher(h: Home, opens: bool) -> str {
+    let (word, app) = if opens { ("open", "Open") } else { ("stop", "Stop") }
+    if h.server_only { "${h.dir}/${if opens { "start" } else { "stop" }}-operalibre.sh" } else if is_mac() { "${h.dir}/$app OperaLibre.app/Contents/MacOS/operalibre-launcher" } else { "${h.dir}/$word-operalibre" }
+}
+
+/// Where the server is asked. One that listens on a single address answers only there.
+priv fn Home.address(h: Home) -> str needs { std.sys.Fs } {
+    let host = h.setting("host")
+    let at = if host == "" || host == "0.0.0.0" || host == "::" { "127.0.0.1" } else if host.contains(":") { "[$host]" } else { host }
+    "http://$at:${h.port()}"
+}
+
+/// What the owner opens in a browser.
+pub fn Home.shown_address(h: Home) -> str needs { std.sys.Fs } { h.address().replace("//127.0.0.1:", "//localhost:") }
+
+pub fn Home.answers(h: Home) -> bool needs { http.Tls, http.HostLookup, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let r = http.ClientRequest.with_timeout(http.ClientRequest.get("${h.address()}/api/health"), http.ClientTimeout { connect_ms: 2000, headers_ms: 2000, total_ms: 2000, idle_ms: 2000 })
+    match move (try http.HttpStream.open(r, http.StreamConfig { allow_http: true, allow_private_ips: true })) {
+        .Ok(s) => { let good = s.status() < 400; http.HttpStream.close(move s); good },
+        .Err(_) => false,
+    }
+}
+
+/// Whether the process that is noted in the data folder is a server. After a crash the number may be anybody's.
+pub fn Home.runs(h: Home) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let pid = text_of("${h.folder("data_dir", "data")}/operalibre-server.pid").trim().clone()
+    let n: Option<u64> = try std.num.parse_u64(pid)
+    if n is .None { return false }
+    let words = if std.os.target() is .Linux { text_of("/proc/$pid/cmdline") } else { told("ps", ["-p", pid, "-o", "args="]) }
+    words.contains("operalibre-server")
+}
+
+priv const LONGEST: u64 = 30000000000
+priv const LOOK_MS: i64 = 200
+
+/// Stops the server and waits until it is gone, for half a minute at most. Whether it is.
+pub fn Home.stop(h: Home) -> bool needs { http.Tls, http.HostLookup, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let stopper = h.launcher(false)
+    if is_program(stopper) { say("Stopping the running server..."); let _ = run(stopper, [], false) }
+    let began = std.sys.Clock.now()
+    let told = false
+    while h.runs() || h.answers() {
+        if !told { say("Waiting for the server to finish shutting down..."); told = true }
+        if std.sys.Clock.now() - began > LONGEST { return false }
+        std.sys.Clock.sleep(std.time.millis(LOOK_MS))
+    }
+    true
+}
+
+/// Starts the server and waits until it answers, for half a minute at most. Whether it does.
+pub fn Home.start(h: Home) -> bool needs { http.Tls, http.HostLookup, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+    let _ = run(h.launcher(true), [], false)
+    let began = std.sys.Clock.now()
+    while !h.answers() {
+        if std.sys.Clock.now() - began > LONGEST { return false }
+        std.sys.Clock.sleep(std.time.millis(LOOK_MS))
+    }
+    true
+}

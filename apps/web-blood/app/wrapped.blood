@@ -1,0 +1,446 @@
+/// The year in review: an invitation in December, and the story it opens, which the ledger opens too. Pictures and sound
+/// are carried out by host/stage.js; what they are is worked out here.
+namespace app
+
+const MUTED: str = "operalibre.wrapped.muted"
+
+/// One of the two scenes that dissolve into each other: its place in `rules.SCENES`, its colours and its picture.
+struct Scene { scene: u64 = 0, palette: str = "ember", picture: str = "" }
+
+/// The moving background, by the clock of the page.
+struct Backdrop {
+    on: str = ""
+    ready: bool = false
+    from: Scene = Scene {}
+    to: Scene = Scene {}
+    /// When the last change, tap and drum beat were. Below 0 is long ago, and `fresh` those that wait for the next frame.
+    moved: f64 = -1.0e9
+    pulsed: f64 = -1.0e9
+    beat: f64 = -1.0e9
+    power: f64 = 0.0
+    fresh_move: bool = false
+    fresh_pulse: bool = false
+    /// Where the pointer is, and where the scene has followed it to.
+    x: f64 = 0.0
+    y: f64 = 0.0
+    aim_x: f64 = 0.0
+    aim_y: f64 = 0.0
+    clock: f64 = 0.0
+    last: f64 = -1.0
+    /// How finely it is drawn. Slow devices get less, so that it stays smooth.
+    quality: f64 = 1.0
+    slow: u32 = 0
+    quick: u32 = 0
+}
+
+@derive(Copy, Eq)
+enum Act { Closed, Invited, Playing }
+
+struct Story {
+    act: Act = .Closed
+    /// Asked for from the ledger, and waiting for its styles.
+    opening: bool = false
+    /// The year of the invitation, "" for a story from the ledger, and what the server said for it.
+    key: str = ""
+    given: Option<rules.Year> = .None
+    year: Option<rules.Year> = .None
+    slides: Vec<rules.Slide> = []
+    /// The year chosen, 0 for whichever the server picks.
+    chosen: f64 = 0.0
+    error: str = ""
+    asking: u32 = 0
+    index: u64 = 0
+    paused: bool = false
+    muted: bool = false
+    /// Milliseconds this slide has been shown, for numbers that count up.
+    shown: f64 = 0.0
+    began: f64 = -1.0
+    /// A finger rests on it, which stops it for as long.
+    hold: u32 = 0
+    held: bool = false
+    trap: u32 = 0
+    keys: u32 = 0
+    frames: u32 = 0
+    /// Addresses of covers by book, once they are there, and those that never came.
+    covers: Map<str, str> = Map.new<str, str>()
+    gone: Vec<u32> = []
+    plain: bool = false
+    back: Backdrop = Backdrop {}
+    tune: Option<rules.Tune> = .None
+    ticks: u32 = 0
+    /// The clock of the sound at the last tick, and whether the browser holds it back.
+    heard: f64 = 0.0
+    silent: bool = false
+    sight: u32 = 0
+    space: u32 = 0
+    shaders: str = ""
+    share: Share = Share {}
+}
+
+@derive(Copy)
+enum StoryMsg { Asked, Dressed, Play, Later, Ledger, Close, Told, Retry, Chosen, Ended(u32), Key, Down, Up, Held, Let, Moved, Pause, Mute, Replay, Frame, Shaders, Scene, Cover(u32), CoverGone(u32), Sounds, Tick, Sight, ShareYear, OpenShare, Sheet(ShareMsg) }
+
+/// `details` begins with a comma, or is empty.
+@inline(never)
+fn stage(mut p: dom.Page<Msg>, act: str, details: str, move then: Option<Msg>) -> u32 { p.ask("stage", "{\"act\":\"$act\"$details}", then) }
+
+/// The year being told now, if it is the season for it.
+fn App.season(a: App) -> Option<i64> { rules.season_year(a.now, a.env.tz_offset_minutes.to_f64()) }
+
+/// The first launch in the season asks whether to play it. A server without the story, or a year without listening, does not.
+fn App.open_invitation(mut a: App, mut p: dom.Page<Msg>) {
+    let .Some(year) = a.season() else { return }
+    let key = rules.invite_key(a.server_key(), a.user_id(), year)
+    if a.stored(key) is .Some { return }
+    a.story.key = key
+    a.ask(mut p, "GET", "/api/profile/wrapped?tzOffsetMinutes=${a.env.tz_offset_minutes}&year=$year", .None, .Story(.Asked))
+}
+priv fn App.answer_invitation(mut a: App, mut p: dom.Page<Msg>) { if a.story.key.len() > 0 { let k = a.story.key.clone(); a.keep(mut p, k, rules.iso_date(a.now)) } }
+
+/// The way in from the ledger.
+fn App.draw_year_card(a: App, mut v: dom.View<Msg>) {
+    let year = a.season()
+    if year is .None || a.ledger.source == LedgerSource.Device { v.skip(); return }
+    v.el("button", "wrapped-entry") { mut v => plain(mut v, .Story(.Ledger)); v.words("strong", "", "Your ${year ?? 0} Wrapped"); v.words("span", "", "Your year in listening, played back") }
+}
+
+/// Ends all of it: pictures, sound and what is still on its way.
+@inline(never)
+fn App.close_story(mut a: App, mut p: dom.Page<Msg>) {
+    if a.story.act == Act.Closed { a.story = Story {}; return }
+    a.stop_story(mut p)
+    p.stop(a.story.trap)
+    if a.story.tune is .Some(_) { let _ = stage(mut p, "quiet", "", .None) }
+    let _ = stage(mut p, "forget", "", .None)
+    a.story = Story {}
+}
+/// Everything but the element itself and its hold on the keyboard.
+priv fn App.stop_story(mut a: App, mut p: dom.Page<Msg>) {
+    a.close_share(mut p)
+    for id in [a.story.asking, a.story.hold, a.story.keys, a.story.space, a.story.frames, a.story.ticks, a.story.sight] { p.stop(id) }
+    if a.story.back.ready { let _ = stage(mut p, "gone", ",\"on\":\"\"", .None) }
+}
+
+/// Lets go of the invitation and begins the story it was for.
+priv fn App.play_story(mut a: App, mut p: dom.Page<Msg>, move given: Option<rules.Year>, year: f64, key: str) {
+    a.story = Story { act: .Playing, key: key.clone(), chosen: year, muted: a.stored(MUTED) == Option<str>.Some("true") }
+    a.start_backdrop(mut p)
+    a.story.trap = p.watch("hold", "{\"on\":\".wrapped\"}", .Story(.Close))
+    // Arrows and the space bar steer it, so the story itself has the keyboard.
+    let _ = p.ask("focus", "{\"on\":\".wrapped\",\"move\":true}", .None)
+    a.watch_keys(mut p)
+    a.story.sight = p.watch("window", "{\"event\":\"visibilitychange\",\"on\":\"document\"}", .Story(.Sight))
+    let tune = rules.Tune.new(a.user_id(), a.story.muted, 0.0)
+    let _ = stage(mut p, "start", ",\"echo\":${rules.number(tune.echo_seconds())},\"level\":0.8,\"muted\":${yes_no(a.story.muted)}", .Some(.Story(.Sounds)))
+    if move given is .Some(y) { a.story.given = .Some(y.clone()); a.take_year(mut p, y) } else { a.ask_year(mut p) }
+}
+fn App.watch_keys(mut a: App, mut p: dom.Page<Msg>) { a.story.keys = p.watch("window", "{\"event\":\"keydown=ArrowRight ArrowLeft\"}", .Story(.Key)); a.story.space = p.watch("window", "{\"event\":\"keydown.prevent=Space\"}", .Story(.Pause)) }
+
+priv fn App.start_backdrop(mut a: App, mut p: dom.Page<Msg>) {
+    a.story.back = Backdrop { on: ".wrapped-canvas" }
+    a.story.frames = p.watch("stage", "{\"act\":\"frames\",\"on\":\".wrapped-canvas\"}", .Story(.Frame))
+    let r = Request { method: "GET", url: "${a.env.files}year.glsl", credentials: "same-origin" }
+    let _ = p.ask("fetch", r.write(), .Some(.Story(.Shaders)))
+}
+
+priv fn App.ask_year(mut a: App, mut p: dom.Page<Msg>) {
+    p.stop(a.story.asking)
+    a.story.error = ""
+    if a.is_demo() { let y = if a.story.chosen > 0.0 { a.story.chosen } else { rules.local_year(a.now, a.env.tz_offset_minutes.to_f64()) }; a.story.asking = reply(mut p, 200, demo_year(y), .Story(.Told)); return }
+    let year = if a.story.chosen > 0.0 { "&year=${rules.number(a.story.chosen)}" } else { "" }
+    a.story.asking = a.ask_again(mut p, "/api/profile/wrapped?tzOffsetMinutes=${a.env.tz_offset_minutes}$year", "", "", .Story(.Told))
+}
+
+/// The demo's 412,380 seconds shared out by these parts of `of`.
+priv fn shares_of(l: Vec<f64>, of: f64) -> str { let all: Vec<str> = [rules.number(x / of * 412380.0) for x in l]; "[${rules.joined(all, ",")}]" }
+priv fn told_name(name: str, heard: str) -> str { "{\"name\":\"$name\",\"seconds\":$heard,\"books\":1}" }
+/// A year that could have been, told of the demo's one book.
+priv fn demo_year(year: f64) -> str {
+    let y = rules.number(year)
+    let heard = rules.number(412380.0 * 0.34)
+    let book = "\"bookId\":\"$DEMO_ID\",\"title\":\"$DEMO_TITLE\",\"author\":\"Lewis Carroll\",\"narrator\":\"Kristen McQuillin\",\"coverArtUrl\":\"/demo/alice/cover.svg\",\"seconds\":$heard,\"finished\":true,\"finishedOn\":\"$y-02-14\""
+    let months = shares_of([6.0, 5.0, 7.0, 8.0, 9.0, 10.0, 14.0, 12.0, 8.0, 7.0, 8.0, 6.0], 100.0)
+    let days = shares_of([12.0, 11.0, 13.0, 12.0, 14.0, 20.0, 18.0], 100.0)
+    let hours = shares_of([3.0, 2.0, 1.0, 0.0, 0.0, 0.0, 1.0, 6.0, 9.0, 4.0, 3.0, 3.0, 5.0, 4.0, 3.0, 3.0, 5.0, 9.0, 7.0, 6.0, 8.0, 11.0, 12.0, 7.0], 112.0)
+    let (by, read_by) = (told_name("Lewis Carroll", heard), told_name("Kristen McQuillin", heard))
+    let kinds = "${told_name("Classics", heard)},${told_name("Fantasy", heard)}"
+    let themes = "{\"theme\":\"fantasy\",\"seconds\":${rules.number(412380.0 * 0.38)},\"books\":6},{\"theme\":\"mystery\",\"seconds\":${rules.number(412380.0 * 0.22)},\"books\":4},{\"theme\":\"literary\",\"seconds\":${rules.number(412380.0 * 0.12)},\"books\":3}"
+    let numbers = "\"year\":$y,\"availableYears\":[$y],\"firstDay\":\"$y-01-03\",\"totalSeconds\":412380,\"activeDays\":211,\"longestStreakDays\":23,\"biggestDay\":{\"date\":\"$y-07-19\",\"seconds\":22320},\"monthSeconds\":$months,\"weekdaySeconds\":$days,\"hourSeconds\":$hours,\"sessionCount\":386,\"distinctAuthors\":9,\"rereads\":0,\"speed\":{\"average\":1.35,\"savedSeconds\":98000}"
+    "{$numbers,\"topBooks\":[{$book,\"sessions\":40}],\"pullBooks\":[{$book,\"sessions\":12,\"days\":3,\"activeDays\":3,\"heardSeconds\":$heard,\"rating\":\"loved\"}],\"topAuthors\":[$by],\"topNarrators\":[$read_by],\"topGenres\":[$kinds],\"genreThemes\":[$themes],\"finished\":[{$book}]}"
+}
+
+/// The books whose covers are wanted as pictures, each once.
+@inline(never)
+priv fn wanted(y: rules.Year) -> Vec<rules.YearBook> {
+    let all: Vec<rules.YearBook> = []
+    for i in 0..std.num.min(5u64, y.top_books.len()) { all.push(y.top_books[i].clone()) }
+    for b in y.pull_books { all.push(b.clone()) }
+    if y.fastest is .Some(b) { all.push(b.clone()) }
+    if y.finished.len() > 0 { all.push(y.finished[y.finished.len() - 1].clone()) }
+    let out: Vec<rules.YearBook> = []
+    for b in all { let known = false; for x in out { if x.book_id == b.book_id { known = true } }; if !known { out.push(b.clone()) } }
+    out
+}
+
+priv fn App.take_year(mut a: App, mut p: dom.Page<Msg>, y: rules.Year) {
+    a.story.slides = y.slides()
+    a.story.error = ""
+    let l = wanted(y)
+    for i in 0..l.len() {
+        if a.story.covers.get_cloned(l[i].book_id) is .Some { continue }
+        let path = l[i].cover_art_url ?? ""
+        for b in a.library.books { if b.id == l[i].book_id { path = b.cover_art_url ?? ""; break } }
+        if path.len() == 0 { continue }
+        let from = a.media_url(path)
+        let _ = stage(mut p, "picture", ",\"name\":${quoted("cover-${l[i].book_id}")},\"url\":${quoted(from)},\"most\":960,\"quality\":0.88,\"timeout\":5000", .Some(.Story(.Cover(i.to_u32()))))
+    }
+    a.story.year = .Some(y.clone())
+    a.go_to(mut p, 0)
+}
+
+@inline(never)
+fn App.slide(a: App) -> Option<rules.Slide> { let n = a.story.slides.len(); if n == 0 { .None } else { .Some(a.story.slides[std.num.min(a.story.index, n - 1)].clone()) } }
+
+/// Shows this slide: its scene, a ripple, its music, and numbers from nothing.
+@inline(never)
+priv fn App.go_to(mut a: App, mut p: dom.Page<Msg>, to: u64) {
+    a.story.index = to
+    a.story.shown = 0.0
+    a.story.began = -1.0
+    a.story.gone = []
+    a.show_scene(true)
+    a.play_mood(mut p)
+}
+@inline(never)
+fn App.play_mood(mut a: App, mut p: dom.Page<Msg>) { if a.slide() is .Some(s) { a.set_mood(mut p, rules.slide_mood(s.kind, s.theme)) } }
+
+priv fn App.step(mut a: App, mut p: dom.Page<Msg>, forward: bool) {
+    let n = a.story.slides.len()
+    let to = if forward { std.num.min(a.story.index + 1, if n > 0 { n - 1 } else { 0 }) } else if a.story.index > 0 { a.story.index - 1 } else { 0 }
+    if to != a.story.index { a.go_to(mut p, to) }
+}
+
+/// The picture behind a slide about a book.
+priv fn App.slide_picture(a: App, kind: str) -> str {
+    let .Some(y) = a.story.year else { return "" }
+    let id = match kind {
+        "topBook" | "summary" => if y.best_book() is .Some(b) { b.book_id.clone() } else { "" }
+        "fastest" => if y.fastest is .Some(b) { b.book_id.clone() } else { "" }
+        "finished" => if y.finished.len() > 0 { y.finished[y.finished.len() - 1].book_id.clone() } else { "" }
+        _ => ""
+    }
+    if a.story.covers.get_cloned(id) is .Some { "cover-$id" } else { "" }
+}
+@inline(never)
+priv fn App.show_scene(mut a: App, always: bool) {
+    let .Some(s) = a.slide() else { return }
+    let picture = a.slide_picture(s.kind)
+    if !always && picture == a.story.back.to.picture { return }
+    a.story.back.show(s.scene, s.palette, picture, false)
+    a.story.back.fresh_pulse = true
+}
+
+fn scene_number(name: str) -> u64 { for i in 0..rules.SCENES.len() { if rules.SCENES[i] == name { return i } }; 0 }
+@inline(never)
+fn Backdrop.show(mut b: Backdrop, scene: str, palette: str, picture: str, at_once: bool) {
+    // One passed over on the way dissolves from where it was heading.
+    let to = Scene { scene: scene_number(scene), palette: palette.clone(), picture: picture.clone() }
+    b.from = if at_once { to.clone() } else { b.to.clone() }
+    b.to = to
+    if at_once { b.moved = -1.0e9 } else { b.fresh_move = true }
+}
+
+@inline(never)
+priv fn push_colours(mut o: rules.Out, name: str, palette: str) {
+    let c = rules.palette_of(palette)
+    o.key(name); o.open('['); o.text("3fv")
+    for x in [c.0, c.1, c.2] { for shift in [16u32, 8, 0] { o.number(((x >> shift) & 255).to_f64() / 255.0) } }
+    o.close(']')
+}
+@inline(never)
+priv fn push_uniform(mut o: rules.Out, name: str, how: str, x: [f64]) { o.key(name); o.open('['); o.text(how); for n in x { o.number(n) }; o.close(']') }
+
+/// One frame of the background as the script draws it. `scale` is how large its dust is.
+fn Backdrop.frame(mut b: Backdrop, now: f64, w: f64, h: f64, scale: f64, calm: bool) -> str {
+    let k = rules.between(0.0, (now - b.moved) / 1100.0, 1.0)
+    let back = 2.0 - 2.0 * k
+    let mix = if k < 0.5 { 4.0 * k * k * k } else { 1.0 - back * back * back / 2.0 }
+    let pulse = rules.most(0.0, 1.0 - (now - b.pulsed) / 900.0)
+    let beat = if calm { 0.0 } else { rules.most(0.0, 1.0 - (now - b.beat) / 260.0) * b.power }
+    b.x += (b.aim_x - b.x) * 0.05
+    b.y += (b.aim_y - b.y) * 0.05
+    let o = rules.Out.new()
+    o.open('{'); o.field("act", "passes"); o.field("on", b.on); o.field_number("w", w); o.field_number("h", h)
+    o.key("passes"); o.open('[')
+    o.open('{'); o.field_number("n", 0.0); o.field_number("count", 3.0); o.key("set"); o.open('{')
+    push_uniform(mut o, "uRes", "2f", [w, h]); push_uniform(mut o, "uTime", "1f", [b.clock]); push_uniform(mut o, "uMix", "1f", [mix]); push_uniform(mut o, "uPulse", "1f", [pulse * pulse]); push_uniform(mut o, "uBeat", "1f", [beat * beat])
+    push_uniform(mut o, "uPointer", "2f", [b.x, b.y]); push_uniform(mut o, "uSceneA", "1i", [b.from.scene.to_f64()]); push_uniform(mut o, "uSceneB", "1i", [b.to.scene.to_f64()])
+    push_colours(mut o, "uPalA", b.from.palette); push_colours(mut o, "uPalB", b.to.palette)
+    push_uniform(mut o, "uCoverA", "1i", [0.0]); push_uniform(mut o, "uCoverB", "1i", [1.0])
+    push_uniform(mut o, "uHasCoverA", "1f", [if b.from.picture.len() > 0 { 1.0 } else { 0.0 }]); push_uniform(mut o, "uHasCoverB", "1f", [if b.to.picture.len() > 0 { 1.0 } else { 0.0 }])
+    o.close('}'); o.key("pictures"); o.open('['); o.text(b.from.picture); o.text(b.to.picture); o.close(']'); o.close('}')
+    if !calm {
+        // Dust that rises, falls, flies apart or drifts, as suits the scene.
+        let way = match b.to.scene { 7 => 3.0f64, 8 | 10 => 1.0, 9 | 12 => 4.0, 11 => 2.0, _ => 0.0 }
+        o.open('{'); o.field_number("n", 1.0); o.field_number("count", 2400.0); o.key("points"); o.flag(true); o.key("add"); o.flag(true); o.key("set"); o.open('{')
+        push_uniform(mut o, "uTime", "1f", [b.clock]); push_uniform(mut o, "uRes", "2f", [w, h]); push_uniform(mut o, "uScale", "1f", [scale * 2.0]); push_colours(mut o, "uGlow", b.to.palette); push_uniform(mut o, "uMode", "1i", [way])
+        o.close('}'); o.close('}')
+    }
+    o.close(']'); o.close('}')
+    o.done()
+}
+
+/// Moves the clock on, and draws less finely when frames are late.
+priv fn Backdrop.pass(mut b: Backdrop, now: f64, calm: bool) {
+    if b.fresh_move { b.moved = now; b.fresh_move = false }
+    if b.fresh_pulse { b.pulsed = now; b.fresh_pulse = false }
+    let gone = if b.last < 0.0 { 0.0 } else { rules.least(100.0, now - b.last) }
+    b.last = now
+    b.clock += gone / 1000.0 * (if calm { 0.15 } else { 1.0 })
+    if gone > 26.0 { b.slow += 1 } else if gone < 18.0 { b.quick += 1 }
+    if b.slow > 20 && b.quality > 0.5 { b.quality = rules.most(0.5, b.quality - 0.15); b.slow = 0; b.quick = 0 } else if b.quick > 240 && b.quality < 1.0 { b.quality = rules.least(1.0, b.quality + 0.1); b.slow = 0; b.quick = 0 }
+}
+
+/// Whether the slide has a number that is still counting up.
+priv fn App.story_counts(a: App) -> bool { if a.shell.calm { return false }; if a.slide() is .Some(s) { (s.kind == "minutes" || s.kind == "rhythm" || s.kind == "speed" || s.kind == "finished") } else { false } }
+
+priv fn App.on_frame(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    let n = h.text.split(" ")
+    if n.len() < 4 { a.still = true; return }
+    let (now, w, high, dots) = (rules.to_number(n[0]), rules.to_number(n[1]), rules.to_number(n[2]), rules.to_number(n[3]))
+    if a.story.share.open { a.share_frame(mut p, now); return }
+    a.still = true
+    if a.story.began < 0.0 { a.story.began = now }
+    if a.story_counts() && a.story.shown < 1600.0 { a.story.shown = now - a.story.began; a.still = false }
+    let calm = a.shell.calm
+    a.story.back.pass(now, calm)
+    if !a.story.back.ready { return }
+    let scale = rules.least(dots, 1.75) * a.story.back.quality
+    let drawn = a.story.back.frame(now, rules.most(1.0, rules.round(w * scale)), rules.most(1.0, rules.round(high * scale)), scale, calm)
+    let _ = p.ask("stage", drawn, .None)
+}
+
+@inline(never)
+fn App.set_mood(mut a: App, mut p: dom.Page<Msg>, mood: str) {
+    let .Some(t) = std.mem.replace(mut a.story.tune, .None) else { return }
+    // The clock of the sound was read at the last tick, a fortieth of a second ago at most.
+    let ops = t.set_mood(mood, a.story.heard)
+    a.story.tune = .Some(t)
+    if ops.len() > 2 { let _ = stage(mut p, "score", ",\"ops\":$ops", .None) }
+}
+
+@inline(never)
+fn App.set_muted(mut a: App, mut p: dom.Page<Msg>, on: bool) {
+    let .Some(t) = std.mem.replace(mut a.story.tune, .None) else { return }
+    t.muted = on
+    a.story.tune = .Some(t)
+    let _ = stage(mut p, "fade", if on { ",\"level\":0,\"seconds\":0.25,\"rest\":300" } else { ",\"level\":0.8,\"seconds\":0.4,\"resume\":true" }, .None)
+    if !on { a.pause_book(mut p) }
+}
+/// The book falls silent before the music begins.
+fn App.pause_book(mut a: App, mut p: dom.Page<Msg>) { if a.player.playing || a.player.pending { a.at_player(mut p, .Toggle, dom.Heard {}) } }
+
+@inline(never)
+fn App.at_story(mut a: App, mut p: dom.Page<Msg>, m: StoryMsg, h: dom.Heard) {
+    match m {
+        .Asked => {
+            if h.status != 200 || a.story.act != Act.Closed { return }
+            let .Some(y) = rules.read_year(h.text) else { return }
+            if !y.has_any() || Option<i64>.Some(y.year.to_i64()) != a.season() { return }
+            a.story.given = .Some(y)
+            let _ = p.ask("sheet", a.sheet("year.css"), .Some(.Story(.Dressed)))
+        }
+        .Dressed => {
+            if a.story.act != Act.Closed { return }
+            if a.ledger.open { if a.story.opening { let year = (a.season() ?? 0).to_f64(); a.play_story(mut p, .None, year, "") }; return }
+            if a.story.given is .None { return }
+            a.story.act = .Invited
+            a.start_backdrop(mut p)
+            a.story.back.show("nebula", "ember", "", false)
+            a.story.trap = p.watch("hold", "{\"on\":\".wrapped-invite\"}", .Story(.Later))
+        }
+        .Play => {
+            let _ = stage(mut p, "unlock", "", .None)
+            a.answer_invitation(mut p)
+            a.stop_story(mut p)
+            p.stop(a.story.trap)
+            let (y, key) = (a.story.given.clone(), a.story.key.clone())
+            let year = if y is .Some(x) { x.year } else { 0.0 }
+            a.play_story(mut p, y, year, key)
+        }
+        .Later => { a.answer_invitation(mut p); a.close_story(mut p) }
+        .Ledger => { a.story.opening = true; let _ = stage(mut p, "unlock", "", .None); let _ = p.ask("sheet", a.sheet("year.css"), .Some(.Story(.Dressed))) }
+        .Close => { a.answer_invitation(mut p); a.close_story(mut p) }
+        .Told => {
+            a.story.asking = 0
+            let y: Option<rules.Year> = if h.status == 200 { rules.read_year(h.text) } else { .None }
+            if y is .Some(x) { a.take_year(mut p, x) } else { a.story.error = if h.status == 404 { "This server needs an update before it can show your year." } else if h.status == 200 { "Could not load your year." } else { said(h, "Could not load your year.") } }
+        }
+        .Retry => a.ask_year(mut p)
+        .Chosen => {
+            a.story.chosen = rules.to_number(h.text)
+            // What came with the invitation is there already.
+            if a.story.given is .Some(y) { if y.year == a.story.chosen { p.stop(a.story.asking); let again = y.clone(); a.take_year(mut p, again); return } }
+            a.ask_year(mut p)
+        }
+        .Ended(i) => if i.to_u64() == a.story.index { a.step(mut p, true) }
+        .Key => a.step(mut p, h.text == "ArrowRight")
+        .Down => {
+            if a.story.tune is .Some(t) { if !t.muted && a.story.silent { let _ = stage(mut p, "fade", ",\"level\":0.8,\"seconds\":0.6,\"resume\":true", .None) } }
+            a.story.held = false
+            p.stop(a.story.hold)
+            a.story.hold = p.ask("after", "{\"ms\":280}", .Some(.Story(.Held)))
+        }
+        .Held => { a.story.held = true; a.story.paused = true }
+        .Let => p.stop(a.story.hold)
+        .Up => {
+            p.stop(a.story.hold)
+            if a.story.held { a.story.held = false; a.story.paused = false; return }
+            a.step(mut p, !(h.x < h.w * 0.3))
+        }
+        .Moved => { a.still = true; if h.w > 0.0 && h.h > 0.0 { a.story.back.aim_x = (h.x / h.w - 0.5) * 2.0; a.story.back.aim_y = 0.0 - (h.y / h.h - 0.5) * 2.0 } }
+        .Pause => a.story.paused = !a.story.paused
+        .Mute => { a.story.muted = !a.story.muted; a.keep(mut p, MUTED, yes_no(a.story.muted)); let on = a.story.muted; a.set_muted(mut p, on) }
+        .Replay => { a.story.paused = false; a.go_to(mut p, 0) }
+        .Frame => a.on_frame(mut p, h)
+        .Shaders => { if h.status == 200 { a.story.shaders = quoted_all(h.text.split("\n----\n")); let texts = a.story.shaders.clone(); let _ = stage(mut p, "scene", ",\"on\":\".wrapped-canvas\",\"texts\":$texts", .Some(.Story(.Scene))) } else { a.story.plain = true } }
+        .Scene => { a.story.back.ready = h.status == 1; a.story.plain = h.status != 1 }
+        .Cover(i) => {
+            if h.status != 1 { return }
+            let .Some(y) = a.story.year else { return }
+            let l = wanted(y)
+            if i.to_u64() >= l.len() { return }
+            a.story.covers.insert(l[i.to_u64()].book_id.clone(), h.text.clone())
+            a.show_scene(false)
+            a.share_look(false)
+        }
+        .CoverGone(at) => a.story.gone.push(at)
+        .Sounds => {
+            if h.status != 1 { return }
+            let now = rules.to_number(h.text)
+            a.story.heard = now
+            a.story.tune = .Some(rules.Tune.new(a.user_id(), a.story.muted, now))
+            if !a.story.muted { a.pause_book(mut p) }
+            a.story.ticks = p.watch("stage", "{\"act\":\"ticks\",\"ms\":25}", .Story(.Tick))
+            a.play_mood(mut p)
+        }
+        .Tick => {
+            a.still = true
+            let n = h.text.split(" ")
+            let .Some(t) = std.mem.replace(mut a.story.tune, .None) else { return }
+            let now = rules.to_number(n[0])
+            a.story.heard = now
+            a.story.silent = h.status != 1
+            let ops = t.sound(now, h.status == 1)
+            let left: Vec<(f64, f64)> = []
+            for b in t.beats { if b.0 <= now { if !t.muted && n.len() > 1 { a.story.back.beat = rules.to_number(n[1]); a.story.back.power = b.1 } } else { left.push(b) } }
+            t.beats = left
+            a.story.tune = .Some(t)
+            if ops.len() > 2 { let _ = stage(mut p, "score", ",\"ops\":$ops", .None) }
+        }
+        .Sight => if a.story.tune is .Some(t) { if !seen(h) { let _ = stage(mut p, "suspend", ",\"on\":true", .None) } else if !t.muted { let _ = stage(mut p, "suspend", ",\"on\":false", .None) } }
+        .OpenShare => if a.slide() is .Some(s) { if a.story.year is .Some(y) { let card = y.card_of(s.kind); a.open_share(mut p, card) } }
+        .ShareYear => a.open_share(mut p, 0)
+        .Sheet(x) => a.at_share(mut p, x, h)
+    }
+}

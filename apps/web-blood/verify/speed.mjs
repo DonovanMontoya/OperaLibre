@@ -1,0 +1,23 @@
+/** Times the TypeScript and the Blood rules at the same work in the same engine, in turns; the median of each counts.
+ * SRC=... STUB_API=1 node --experimental-strip-types --import ./ts_hooks.mjs verify/speed.mjs SPEED.wasm */
+import { readFileSync } from "node:fs";
+const at = process.argv[2], load = (n) => import(`file://${process.env.SRC}/${n}.ts`);
+const f = await load("shelfFilters"), l = await load("shelfLabels"), g = await load("games"), o = await load("orreryEngine"), bm = await load("bookMetadata"), lm = await load("libraryMerge");
+const W = "shadow river winter crown silent garden Éclair storm hollow ember Zoë glass north thunder paper moon".split(" "), w = (i) => W[(i * 7919 >> 3) % W.length];
+const books = Array.from({ length: 1500 }, (_, i) => ({ id: "b" + i, title: `The ${w(i)} ${w(i * 3 + 1)} ${i % 40}`, author: `${w(i % 90)} Author ${i % 90}`, narrator: `Narrator ${i % 50}`, durationSeconds: 30000 + i * 1.37, trackCount: 3, coverArtUrl: `/api/books/b${i}/cover?v=a`, coverArtContentType: "image/jpeg", description: `<p>A ${w(i)} tale.</p><p>&ldquo;Read it&rdquo; ${"and more words ".repeat(20)}</p>`, genres: [w(i % 11), w(i % 5)], tags: [{ name: w(i % 13) + " world", position: "1" }], publishedDate: "2020", asin: null, addedAt: "2026-01-01T00:00:00Z", readingFile: null, syncFile: null, chapters: Array.from({ length: 12 }, (_, k) => ({ id: `c${k}`, title: `Chapter ${k + 1}`, trackId: `t${k % 3}`, trackIndex: k % 3, startSeconds: k * 1234.567, endSeconds: (k + 1) * 1234.567, source: "embedded" })), metadata: { series: i % 3 ? `Series ${i % 60}` : null, publisher: "P" }, tracks: [0, 1, 2].map((k) => ({ id: `t${k}`, title: `Track ${k}`, fileName: `0${k}.mp3`, index: k, durationSeconds: 10000.123 + k, streamUrl: `/s/${k}` })), progress: i % 4 ? null : { status: "inProgress", bookPositionSeconds: i * 17.123456789, durationSeconds: 30000, remainingSeconds: 30000 - i * 17.123456789, percentComplete: i * 0.0661234, updatedAt: "1783894082" } }));
+const text = JSON.stringify(books), bytes = Buffer.from(text), e = (await WebAssembly.instantiate(readFileSync(at), {})).instance.exports; e.__wasm_call_ctors?.();
+const give = (b, call) => { const p = e.blood_alloc(b.length || 1, 16) >>> 0; new Uint8Array(e.memory.buffer, p, b.length).set(b); const x = call(p, b.length); e.blood_free(p, b.length || 1); return x; };
+const held = give(Buffer.from(" " + text), (p, n) => e.use_open(p, n)), job = (what, s = "") => give(Buffer.from(s), (p, n) => e.use_job(held, what, p, n));
+const chance = (seed) => () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+const search = (q) => { const words = f.shelfSearchWords(q); return books.filter((b) => f.bookMatchesShelfSearch(b, words)).length; };
+const pairs = [
+  ["read 1,500 books", () => JSON.parse(new TextDecoder().decode(bytes)).length, () => { const h = give(bytes, (p, n) => e.use_open(p, n)); e.use_close(h); return h ? 1500 : 0; }, 15],
+  ["one key in the search", () => search("shadow wor"), () => job(0, "shadow wor"), 200], ["count genres and tags", () => f.countShelfFacet(books, "tags").length + f.countShelfFacet(books, "genres").length, () => job(1), 60],
+  ["sort by title", () => +books.map((b, i) => [b, i]).sort((a, b) => l.compareShelfLabels(a[0].title, b[0].title))[0][1], () => job(2), 40], ["all descriptions", () => books.reduce((n, b) => n + Buffer.byteLength(bm.displayBookDescription(b) ?? ""), 0), () => job(6), 15],
+  ["merge with 1,500 on the device", () => lm.mergeLibraryBooks(books, books).length, () => job(7), 10],
+  ["deal 20 sortable shelves", () => { const c = chance(7); let n = 0; for (let i = 0; i < 20; i++) n += g.dealShelves(7, c).length; return n; }, () => job(4), 10],
+  ["30 seconds of Orrery", () => { const c = chance(7), s = o.createOrreryState(0, 0, c); for (let i = 0; i < 60; i++) { o.dropOrreryOrb(s, (i * 61) % 360 + 20, c); for (let k = 0; k < 30; k++) o.stepOrrery(s, 1 / 60); } return s.score; }, () => job(5), 15]
+];
+const middle = (a) => a.sort((x, y) => x - y)[a.length >> 1], time = (run) => { const t = performance.now(); run(); return performance.now() - t; };
+for (const [name, ts, blood, n] of pairs) { if (ts() !== blood()) throw new Error(`${name}: ${ts()} and ${blood()}`); const a = [], b = []; for (let i = 0; i < n; i++) { a.push(time(ts)); b.push(time(blood)); } const x = middle(a), y = middle(b); console.log(`${name}: TypeScript ${x.toFixed(2)} ms, Blood ${y.toFixed(2)} ms (${(x / y).toFixed(1)} times)`); }
+console.log(`${(text.length / 1e6).toFixed(1)} MB of JSON; WebAssembly memory ${(e.memory.buffer.byteLength / 1e6).toFixed(0)} MB`);

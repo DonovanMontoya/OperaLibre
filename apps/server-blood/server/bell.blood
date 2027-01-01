@@ -1,0 +1,46 @@
+/// Lets work that goes on behind the answers sleep until there is some.
+namespace operalibre
+
+/// How many seconds a loop sleeps at most, should a change ever come without a ring. In tests a missing ring is to be seen.
+pub fn longest_sleep(tests: bool) -> u64 { if tests { 3600 } else { 30 } }
+
+/// Rings when there may be something to do. A loop asks how often it rang, looks for work, and sleeps only when it finds
+/// none, so that what comes in between is never missed.
+pub shareable service Bell {
+    fn rings() -> u64;
+    fn ring();
+    /// Sleeps until it has rung more than `heard` times.
+    fn wait(heard: u64);
+    /// The same, for `seconds` at most.
+    fn wait_for(heard: u64, seconds: u64);
+}
+
+/// `next` is set by the next ring, and then another takes its place.
+priv linear struct Ringing { count: u64, next: std.sync.Shared<std.sync.WaitFlag>, slept: bool }
+
+priv fn not_yet() -> std.sync.Shared<std.sync.WaitFlag> { std.sync.Shared.new(std.sync.WaitFlag.new()) }
+priv fn end_ringing(move r: std.sync.Mutex<Ringing>) { let Ringing { next, .. } = std.sync.Mutex.into_inner(move r); std.sync.Shared.release(move next) }
+
+pub layer Bell.Live(longest: u64): Bell {
+    let state: std.sync.Mutex<Ringing> = std.sync.Mutex.new(Ringing { count: 0, next: not_yet(), slept: false })
+    defer end_ringing(move state)
+
+    fn rings() -> u64 { state.with { s => s.count } }
+    fn ring() {
+        let rung: Option<std.sync.Shared<std.sync.WaitFlag>> = state.with { mut s =>
+            s.count += 1
+            if s.slept { s.slept = false; .Some(std.mem.replace(mut s.next, not_yet())) } else { .None }
+        }
+        match move rung { .Some(flag) => { flag.with { f => f.notify_all() }; std.sync.Shared.release(move flag) }, .None => () }
+    }
+    fn wait(heard: u64) { sleep_until(state, heard, longest) }
+    fn wait_for(heard: u64, seconds: u64) { sleep_until(state, heard, seconds) }
+}
+
+priv fn sleep_until(state: std.sync.Mutex<Ringing>, heard: u64, seconds: u64) {
+    let next: Option<std.sync.Shared<std.sync.WaitFlag>> = state.with { mut s => if s.count != heard { .None } else { s.slept = true; .Some(s.next.share()) } }
+    match move next { .Some(flag) => { flag.with { f => { let _ = f.wait_cancel(.Some(seconds * 1000000000)) } }; std.sync.Shared.release(move flag) }, .None => () }
+}
+
+/// Sleeps in one go. Blood's own sleep wakes twice a second.
+pub fn rest(seconds: u64) { let _ = std.sync.WaitFlag.new().wait_cancel(.Some(seconds * 1000000000)) }

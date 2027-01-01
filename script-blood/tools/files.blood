@@ -1,0 +1,60 @@
+/// Files, programs and what the environment says, where a failure tells what could not be done.
+namespace tools
+
+/// Why a command could not do what it was asked.
+pub struct Wrong { pub why: str }
+pub fn wrong(why: str) -> Wrong { Wrong { why: why.clone() } }
+
+pub fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$line\n")) }
+
+pub fn set(name: str) -> Option<str> needs { std.sys.Env } { std.sys.Env.var(name) }
+/// The same, with "" for one that is not set.
+pub fn set_text(name: str) -> str needs { std.sys.Env } { set(name) ?? "" }
+pub fn needed(name: str) -> str needs { std.sys.Env } fails { Wrong } { let .Some(v) = set(name) else { fail wrong("$name is not set.") }; v }
+
+/// The path as this program sees it. What it starts runs in another folder.
+pub fn absolute(p: str) -> str needs { std.sys.Fs } { plain(joined(std.sys.Fs.resolve(".") ?? "/", p)) }
+
+/// The folder that holds `sign`, looked for upwards from here.
+pub fn folder_with(sign: str) -> str needs { std.sys.Fs } fails { Wrong } {
+    let at = absolute(".")
+    loop {
+        if std.sys.Fs.exists("$at/$sign") ?? false { return at }
+        if at == "/" || at == "" { fail wrong("This is not inside a checkout of OperaLibre.") }
+        at = folder_of(at)
+    }
+}
+
+pub fn make_folder(p: str) needs { std.sys.Fs } fails { Wrong } { if (try std.sys.Fs.make_dir_all(p)) is .Err(e) { fail wrong("$p could not be made: ${e.kind.message()}") } }
+/// A new file may be read by whoever the system lets read new files; one that is there keeps what may be done with it.
+pub fn write_text(p: str, text: str) needs { std.sys.Fs } fails { Wrong } { put_text(p, text, .Truncate, 438)? }
+pub fn text_of(p: str) -> Option<str> needs { std.sys.Fs } { let t: Option<str> = try std.sys.Fs.read_text(p); t }
+/// Puts `text` at the end of what is there, for the files a workflow's steps share.
+pub fn add_text(p: str, text: str) needs { std.sys.Fs } fails { Wrong } { write_text(p, "${text_of(p) ?? ""}$text")? }
+pub fn needed_text(p: str) -> str needs { std.sys.Fs } fails { Wrong } { let .Some(t) = text_of(p) else { fail wrong("$p cannot be read.") }; t }
+/// For what only its owner may see, or may run.
+pub fn write_with(p: str, text: str, mode: u32) needs { std.sys.Fs } fails { Wrong } {
+    let _ = try std.sys.Fs.remove(p)
+    put_text(p, text, .CreateNew, mode)?
+}
+priv fn put_text(p: str, text: str, how: std.sys.OpenHow, mode: u32) needs { std.sys.Fs } fails { Wrong } {
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(p), how, mode)?
+        defer std.sys.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, text)?
+    } catch { std.sys.IoError { kind, .. } => fail wrong("$p could not be written: ${kind.message()}") }
+}
+/// Gives a file that was written whole its name.
+pub fn move_file(from: str, to: str) needs { std.sys.Fs } fails { Wrong } { if (try std.sys.Fs.rename(from, to)) is .Err(e) { fail wrong("$to could not be written: ${e.kind.message()}") } }
+
+/// Runs a program and shows nothing of it unless it fails. What it writes.
+pub fn run_text(name: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Wrong } { std.text.from_utf8_lossy(run_bytes(name, args)?) }
+/// The same as bytes, for those who do not want what is no text mended.
+pub fn run_bytes(name: str, args: Vec<str>) -> Vec<u8> needs { std.sys.Process } fails { Wrong } {
+    let c = std.sys.command(name)
+    c.args = args.clone()
+    let o = match move (try std.sys.run_bytes(c, 268435456)) { .Ok(o) => o, .Err(e) => fail wrong("$name could not be started: ${e.kind.message()}") }
+    if !(o.status == std.sys.Exit.Code { code: 0 }) { fail wrong("$name ${std.text.join(args, " ")} failed: ${std.text.from_utf8_lossy(o.stderr).trim()}") }
+    let std.sys.BytesOutput { stdout, .. } = move o
+    stdout
+}

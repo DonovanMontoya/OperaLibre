@@ -1,0 +1,71 @@
+/// Group 3: the server's address and sign-ins, the start of the app and kept answers.
+namespace ruleprobe
+
+priv fn sign_in(s: rules.SignIn) -> str { "[${json(s.token)},${json(s.media_token)}]" }
+
+priv fn vault(a: Args) -> str fails { std.json.Bad } {
+    let keeps = a.b(4)
+    let v = rules.Vault.open(rules.StoredSignIns { current: a.os(0), folded: a.os(1), old_token: a.os(2), old_media_token: a.os(3) }, keeps, a.s(5))
+    let out: Vec<str> = ["[${v.migrated},${v.write(keeps)}]"]
+    let steps = a.j<Vec<std.json.Value>>(6)?
+    for s in steps {
+        let b = Args { all: s.clone() }
+        match b.s(0) {
+            "update" => v.update(b.s(1), b.os(2), b.os(3)), "forget" => v.forget(b.s(1)), "forgetAll" => v.forget_all(),
+            "others" => { let t = b.text(3); let r = rules.Reader.new(t); out.push(json(v.others(b.s(1), b.s(2), r.texts()))); continue },
+            _ => { out.push("[${sign_in(v.get(b.s(1)))},${v.has(b.s(1))}]"); continue },
+        }
+        out.push(v.write(keeps))
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+priv fn cache(a: Args) -> str fails { std.json.Bad } {
+    let c = rules.EtagCache.new(a.n(0).to_u64())
+    let out: Vec<str> = []
+    let steps = a.j<Vec<std.json.Value>>(1)?
+    for s in steps {
+        let b = Args { all: s.clone() }
+        match b.s(0) {
+            "set" => c.set(b.s(1), b.s(2), b.s(3), b.s(4)), "seed" => c.seed(b.s(1), b.s(2), b.s(3), b.s(4)), "delete" => c.forget(b.s(1), b.s(2)), "clear" => c.clear(),
+            _ => { out.push(if c.get(b.s(1), b.s(2)) is .Some(i) { "[${json(c.etag(i).to_owned())},${json(c.value(i).to_owned())}]" } else { "null" }); continue },
+        }
+        out.push("0")
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+priv fn checked(r: Result<str, str>) -> str { match r { .Ok(s) => json(s), .Err(why) => "{\"error\":${json(why)}}" } }
+
+fn three(f: str, a: Args) -> Option<str> fails { std.json.Bad } {
+    .Some(match f {
+        "isPrivateServerHostname" => json(rules.is_private_host(a.s(0))),
+        "normalizeServerAddress" => json(rules.server_address(a.s(0))),
+        "requireSecurePublicServerAddress" => checked(rules.safe_server_address(a.s(0))),
+        "upgradeStoredNativeServerAddress" => json(rules.upgraded_address(a.s(0))),
+        "browserApiBase" => json(rules.api_base(a.s(0), a.s(1), a.s(2))),
+        "usesSameOriginMediaCookieFor" => json(rules.media_has_cookie(a.s(0), a.os(1), a.b(2), a.s(3))),
+        "vaultScript" => vault(a)?,
+        "readServerId" => json(rules.read_server_id(std.bytes.of_str(a.text(0)))),
+        "refuseDifferentServer" => json(rules.is_other_server(a.os(0), a.os(1))),
+        "serverCapabilities" => json(rules.capabilities(a.s(0), a.b(1), a.b(2), a.b(3), a.b(4))),
+        "oldConnection" => match rules.old_connection(a.os(0), a.b(1)) { .Keep => "0", .ForgetKind => "1", .ForgetAll => "2" },
+        "safePathSegment" => json(rules.safe_segment(a.s(0))),
+        "isMissingRoute" => json(rules.is_missing_route(a.n(0).to_u32(), a.s(1))),
+        "launchCoverHoldMs" => num(rules.cover_hold_ms(a.b(0))),
+        "launchIntroRemainingMs" => num(rules.intro_left_ms(a.n(0), a.b(1), a.b(2))),
+        "startupWithoutServer" => json(rules.starts_local(a.b(0), a.b(1))),
+        "canRestoreCachedSession" => json(rules.restores_session(a.b(0), a.os(1), a.b(2))),
+        "shouldRefreshMediaCredential" => json(rules.needs_media_token(a.b(0), a.os(1), a.os(2), a.b(3), a.b(4), a.b(5))),
+        "canResolveStartupNavigation" => json(rules.can_choose_page(a.os(0), a.os(1), a.b(2), a.b(3))),
+        "shouldAcceptNativeTrackChange" => json(rules.takes_track_change(a.b(0), a.b(1))),
+        "startupDestinationAfterLoad" => match rules.first_page(a.b(0), a.b(1), a.os(2), a.os(3), a.b(4), a.b(5)) { .Stay => "null", .Reading => "\"reading\"", .Shelf => "\"shelf\"" },
+        "libraryReconnectDelayMs" => num(rules.reconnect_ms(a.n(0))),
+        "libraryOfflineConfirmed" => json(rules.is_offline(a.n(0), a.b(1), a.n(2))),
+        "etagScript" => cache(a)?,
+        "cacheFor" => match rules.answer_kind(a.s(0)) { .General => "32", .Map => "2", .Item => "64" },
+        "snapshotKey" => json(rules.snapshot_key(a.s(0), a.os(1), a.s(2))),
+        "keepSnapshot" => match rules.snapshot_step(a.os(0), a.n(1).to_u64(), if a.os(2) is .Some(k) { .Set(k) } else if a.b(3) { .Unchanged } else { .Clear }) { .Leave => "\"leave\"", .Save => "\"save\"", .Remove => "\"remove\"" },
+        _ => return .None,
+    })
+}

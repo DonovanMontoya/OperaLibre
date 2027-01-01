@@ -1,0 +1,149 @@
+/// Books from Libro.fm that somebody downloaded into a folder on the server, which it watches.
+namespace app
+
+struct ImportItem { name: str = "", status: str = "", detail: str = "", at: f64 = 0.0 }
+struct ImportState { folder: str = "", checked: f64 = 0.0, error: str = "", job: Option<rules.Job> = .None, items: Vec<ImportItem> = [] }
+priv fn read_imports(text: str) -> Option<ImportState> {
+    let r = rules.Reader.new(text)
+    let x = ImportState {}
+    if !r.object() { return .None }
+    while r.key() is .Some(k) { match k {
+        "folder" => x.folder = r.text(), "lastChecked" => x.checked = rules.to_number(r.text()), "error" => x.error = r.text(), "job" => { if r.kind() == "object" { x.job = rules.read_job(mut r) } else { r.skip() } },
+        "items" => { if r.list() { while r.more() {
+            let i = ImportItem {}
+            if r.object() { while r.key() is .Some(f) { match f { "name" => i.name = r.text(), "status" => i.status = r.text(), "detail" => i.detail = r.text(), "importedAt" => i.at = rules.to_number(r.text()), _ => r.skip() } } }
+            x.items.push(i)
+        } } },
+        _ => r.skip(),
+    } }
+    if r.ends() { .Some(x) } else { .None }
+}
+/// Which books it has imported so far, to notice when there are more.
+priv fn ImportState.taken(x: ImportState) -> str { let out = "+"; for i in x.items { if i.status == "imported" { out.push(quoted(i.name)); out.push(rules.number(i.at)) } }; out }
+priv fn ImportState.running(x: ImportState) -> bool { if x.job is .Some(j) { j.is_pending() } else { false } }
+
+struct Imports { open: bool = false, round: u32 = 0, state: Option<ImportState> = .None, folder: str = "", adopted: bool = false, revision: str = "", asking: bool = false, soon: bool = false, busy: bool = false, error: str = "", load_error: str = "", notice: str = "" }
+
+@derive(Copy)
+enum ImportMsg { State, Tick, Visible, Books, After, Folder, Save, Stop, Scan }
+const IMPORTS: str = "/api/libro"
+
+fn App.open_imports(mut a: App, mut p: dom.Page<Msg>) { a.imports = Imports { open: true, round: a.imports.round + 1 }; when_seen_again(mut p, .Imports(.Visible)); a.ask_imports(mut p) }
+fn App.close_imports(mut a: App, mut p: dom.Page<Msg>) { p.stop_where { m => m is .Imports(_) }; a.imports = Imports { round: a.imports.round + 1 } }
+priv fn App.ask_imports(mut a: App, mut p: dom.Page<Msg>) { if a.imports.asking { return }; a.imports.asking = true; p.stop_where { m => m is .Imports(.Tick) }; a.ask(mut p, "GET", IMPORTS, .None, .Imports(.State)) }
+priv fn App.imports_in(mut a: App, mut p: dom.Page<Msg>, ms: f64) { p.stop_where { m => m is .Imports(.Tick) }; let _ = after(mut p, if a.imports.soon { 3000.0 } else { ms }, .Imports(.Tick)); a.imports.soon = false }
+/// A job was started: an answer from before it says nothing about it, so the next look comes soon.
+priv fn App.imports_soon(mut a: App, mut p: dom.Page<Msg>) { a.imports.soon = true; if !a.imports.asking { a.imports_in(mut p, 3000.0) } }
+
+fn App.at_imports(mut a: App, mut p: dom.Page<Msg>, m: ImportMsg, h: dom.Heard) {
+    if !a.imports.open { return }
+    match m {
+        .Tick | .Visible => if seen(h) { a.ask_imports(mut p) }
+        .Folder => a.imports.folder = h.text.clone()
+        .State => {
+            a.imports.asking = false
+            let got: Option<ImportState> = if went_well(h) { read_imports(h.text) } else { .None }
+            let .Some(x) = got else { a.imports.load_error = said(h, "Could not load imports."); a.imports_in(mut p, 15000.0); return }
+            a.imports.load_error = ""
+            if !a.imports.adopted { a.imports.adopted = true; a.imports.folder = x.folder.clone() }
+            let done = if x.job is .Some(j) { j.status == "completed" } else { false }
+            let revision = x.taken()
+            let wait: f64 = if x.running() { 3000.0 } else if x.folder.len() > 0 { 30000.0 } else { 60000.0 }
+            a.imports.state = .Some(x)
+            if done && revision != a.imports.revision { a.imports.asking = true; let etag = a.library.etag.clone(); let _ = a.ask_again(mut p, "/api/books", etag, "", .Imports(.Books)); return }
+            a.imports_in(mut p, wait)
+        }
+        .Books => {
+            a.imports.asking = false
+            if a.take_listing(mut p, h) { a.purchases_changed(mut p); if a.imports.state is .Some(x) { a.imports.revision = x.taken() }; a.imports_in(mut p, 30000.0) } else { a.imports.load_error = said(h, "Could not load imports."); a.imports_in(mut p, 15000.0) }
+        }
+        .After => { a.imports.busy = false; let got: Option<ImportState> = if went_well(h) { read_imports(h.text) } else { .None }; if got is .Some(x) { a.imports.state = .Some(x) } else { a.imports.error = said(h, "Could not check for downloads.") } }
+        .Save => { let to = rules.trim(a.imports.folder).to_owned(); if to.len() > 0 { a.save_folder(mut p, one("folder", to)) } }
+        .Stop => a.save_folder(mut p, "{\"folder\":null}")
+        .Scan => {
+            let .Some(x) = a.imports.state else { return }
+            if a.imports.busy || x.running() || x.folder.len() == 0 { return }
+            a.imports.busy = true; a.imports.error = ""; a.imports.notice = ""
+            let n = a.note(.LibroScan, a.imports.round, "", "", "")
+            a.send(mut p, n, "POST", "/api/libro/scan", .None)
+        }
+    }
+}
+priv fn App.save_folder(mut a: App, mut p: dom.Page<Msg>, body: str) {
+    let .Some(x) = a.imports.state else { return }
+    if a.imports.busy || x.running() || !a.is_owner() { return }
+    a.imports.busy = true; a.imports.error = ""; a.imports.notice = ""
+    let n = a.note(.LibroFolder, a.imports.round, "", "", "")
+    a.send(mut p, n, "PUT", IMPORTS, .Some(body.clone()))
+}
+fn App.imports_done(mut a: App, mut p: dom.Page<Msg>, e: Errand, h: dom.Heard) {
+    if !a.imports.open || e.round != a.imports.round { return }
+    if e.deed == Deed.LibroScan {
+        if !went_well(h) { a.imports.busy = false; a.imports.error = said(h, "Could not check for downloads."); return }
+        a.imports_soon(mut p)
+        a.ask(mut p, "GET", IMPORTS, .None, .Imports(.After))
+        return
+    }
+    a.imports.busy = false
+    let got: Option<ImportState> = if went_well(h) { read_imports(h.text) } else { .None }
+    let .Some(x) = got else { a.imports.error = said(h, "Could not save this folder."); return }
+    a.imports_soon(mut p)
+    a.imports.folder = x.folder.clone()
+    a.imports.notice = if x.folder.len() > 0 { "Folder saved. Complete downloads will appear in your library automatically." } else { "Watching stopped. Imported books and original downloads are kept." }
+    a.imports.state = .Some(x)
+}
+
+priv fn step(mut v: dom.View<Msg>, name: str, words: str) { v.el("li", "") { mut v => v.words("strong", "", name); v.words("span", "", words) } }
+
+fn App.draw_imports(a: App, mut v: dom.View<Msg>) {
+    let d = a.imports
+    let known = d.state is .Some
+    let x = d.state.clone() ?? ImportState {}
+    let watching = x.folder.len() > 0
+    let running = x.running()
+    let still = d.busy || x.running()
+    v.el("div", "admin-content libro-imports") { mut v =>
+        v.el("section", "admin-card libro-intro") { mut v =>
+            v.el("span", "section-label") { mut v => icon(mut v, icon_folder_open(), 14, true); v.text(" Your books, together") }
+            v.words("h2", "", "Import from Libro.fm"); v.words("p", "", "Bring your Libro.fm purchases into OperaLibre for listening, offline downloads, and read-along.")
+            v.el("ol", "libro-steps") { mut v =>
+                step(mut v, "Download your book", "Open your Libro.fm library and choose Files → M4B, or download and extract all MP3 ZIPs.")
+                step(mut v, "Place it in your import folder", "Use a dedicated folder on the computer running OperaLibre. Add each M4B directly, or put all MP3 tracks for one book in their own folder.")
+                step(mut v, "Listen in OperaLibre", "Complete downloads are copied into your library automatically. Your original files stay where they are.")
+            }
+            v.el("a", "quiet-button libro-external") { mut v => v.attr("href", "https://libro.fm/user/library"); v.attr("target", "_blank"); v.attr("rel", "noopener noreferrer"); v.text("Open Libro.fm library "); icon(mut v, icon_external_link(), 14, true) }
+        }
+        v.el("section", "admin-card") { mut v =>
+            v.el("div", "admin-section-head") { mut v => v.el("div", "") { mut v => v.words("h2", "", "Watched folder"); v.words("p", "", "This path is on your OperaLibre server, even when you use the app on your phone.") }; v.words("span", if watching { "libro-badge imported" } else { "libro-badge waiting" }, if watching { "Watching" } else { "Not configured" }) }
+            if !known && d.load_error.len() == 0 { v.el("p", "") { mut v => v.attr("role", "status"); spin(mut v, 14); v.text(" Loading import settings…") } } else { v.skip() }
+            if a.is_owner() { v.el("form", "libro-folder-form") { mut v =>
+                v.on("submit.prevent", .Imports(.Save))
+                v.el("label", "") { mut v => v.attr("for", "libro-folder"); v.text("Folder on server") }
+                v.el("input", "") { mut v => v.attr("id", "libro-folder"); v.attr("placeholder", "/path/to/Libro downloads"); v.attr("autocomplete", "off"); v.attr("spellcheck", "false"); v.flag("disabled", !known || still); v.attr("aria-describedby", "libro-folder-help"); v.value(d.folder); v.on("input", .Imports(.Folder)) }
+                v.el("p", "") { mut v => v.attr("id", "libro-folder-help"); v.text("Choose an existing folder outside the library and server data folders. Extract ZIPs elsewhere first, then move the complete book folder here.") }
+                v.el("div", "libro-actions") { mut v =>
+                    sends(mut v, "", !known || rules.trim(d.folder).len() == 0 || still) { mut v => busy_icon(mut v, d.busy, icon_check(), 14); v.text(" Save folder") }
+                    if watching { button(mut v, "quiet-button", still, .Imports(.Stop)) { mut v => v.text("Stop watching") } }
+                }
+            } } else { v.words("p", "", if watching { x.folder } else { "The server owner can choose an import folder here." }) }
+            line(mut v, "admin-message success", "status", d.notice)
+            line(mut v, "admin-message error", "alert", if d.error.len() > 0 { d.error } else if d.load_error.len() > 0 { d.load_error } else { x.error })
+        }
+        v.el("section", "admin-card") { mut v =>
+            v.el("div", "admin-section-head") { mut v =>
+                v.el("div", "") { mut v => v.words("h2", "", "Import activity"); v.words("p", "", if x.checked != 0.0 { "Last checked ${date_words(x.checked, "")}." } else { "Checks run every 30 seconds. Downloads must stay unchanged for at least 60 seconds." }) }
+                button(mut v, "quiet-button", !watching || still, .Imports(.Scan)) { mut v => busy_icon(mut v, running, icon_refresh_ccw(), 14); v.text(if running { " Checking…" } else { " Check now" }) }
+            }
+            let now = if running { if x.job is .Some(j) { j.step ?? "" } else { "" } } else { "" }
+            line(mut v, "", "status", now)
+            if x.items.len() > 0 { v.el("ul", "libro-activity") { mut v => for i in x.items { v.el("li", "") { mut v =>
+                v.el("div", "") { mut v => v.words("strong", "", i.name); v.words("p", "", i.detail); if i.at != 0.0 { v.words("small", "", "Imported ${date_words(i.at, "")}") } }
+                v.words("span", "libro-badge ${i.status}", match i.status { "waiting" => "Waiting for download", "imported" => "Imported", "review" => "Needs review", "missing" => "Missing library copy", _ => "" })
+            } } } } else { v.one_of("div", "libro-empty", "empty") { mut v => icon(mut v, icon_folder_open(), 28, true); v.words("p", "", if watching { "No downloads found yet. Add an M4B or a complete MP3 book folder to get started." } else { "Choose a folder to start importing your Libro.fm books." }) } }
+        }
+        v.el("section", "admin-card") { mut v =>
+            v.el("div", "admin-section-head") { mut v => v.el("div", "") { mut v => v.words("h2", "", "Other ways to add books"); v.words("p", "", "Upload audio files from this device, or choose Audible under Get books for your connected Libation library.") }; button(mut v, "", false, .Admin(.Upload)) { mut v => icon(mut v, icon_upload(), 14, true); v.text(" Upload files") } }
+            v.words("p", "", "Folder imports use the same library access rules as administrator uploads. For direct Libro.fm downloads, connect your account above. Listening progress stays in OperaLibre.")
+        }
+    }
+}

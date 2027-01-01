@@ -1,0 +1,68 @@
+diff -ruN a/apps/server/src/update_manifest.rs b/apps/server/src/update_manifest.rs
+--- a/apps/server/src/update_manifest.rs	2026-12-22 16:05:27.000000000 -0500
++++ b/apps/server/src/update_manifest.rs	2026-12-22 23:33:22.832394714 -0500
+@@ -163,7 +163,7 @@
+ 
+     fn is_usable(&self) -> bool {
+         self.archive_format().is_some()
+-            && self.url.starts_with("https://")
++            && may_ask(&self.url)
+             && self.size > 0
+             && self.sha256.len() == 64
+             && self.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+@@ -172,6 +172,9 @@
+     }
+ }
+ 
++fn may_ask(url: &str) -> bool { url.starts_with("https://") || std::env::var("OPERALIBRE_TEST_UPDATES").is_ok_and(|root| url.starts_with(&root)) }
++pub fn stand_in(url: &str) -> String { match std::env::var("OPERALIBRE_TEST_UPDATES") { Ok(root) => url.replace("https://github.com/DonovanMontoya/OperaLibre/releases/", &root), Err(_) => url.to_string() } }
++
+ fn is_single_folder_name(name: &str) -> bool {
+     !name.is_empty()
+         && name != "."
+@@ -212,6 +215,7 @@
+ impl TrustedRoot {
+     /// Root version 1, built into this binary.
+     pub fn built_in() -> anyhow::Result<Self> {
++        if let Ok(keys) = std::env::var("OPERALIBRE_TEST_UPDATE_KEYS") { return Self::from_keys(1, 1, &keys.split(',').collect::<Vec<_>>()); }
+         Self::from_keys(1, 1, ROOT_KEYS)
+     }
+ 
+@@ -415,7 +419,7 @@
+     component: &str,
+     installed: Option<&Version>,
+ ) -> anyhow::Result<Manifest> {
+-    fetch_manifest_from(client, accepted_roots, MANIFEST_URL, component, installed).await
++    fetch_manifest_from(client, accepted_roots, &stand_in(MANIFEST_URL), component, installed).await
+ }
+ 
+ pub async fn fetch_manifest_from(
+@@ -444,7 +448,7 @@
+ }
+ 
+ async fn download_manifest(client: &Client, url: &str) -> anyhow::Result<Vec<u8>> {
+-    if !url.starts_with("https://") {
++    if !may_ask(url) {
+         bail!("The update manifest address is not HTTPS.");
+     }
+     let mut response = client
+diff -ruN a/apps/server/src/updates.rs b/apps/server/src/updates.rs
+--- a/apps/server/src/updates.rs	2026-12-22 16:05:27.000000000 -0500
++++ b/apps/server/src/updates.rs	2026-12-22 23:33:22.834317042 -0500
+@@ -901,7 +901,7 @@
+         fetch_manifest_from(
+             &self.client,
+             &self.accepted_roots(),
+-            channel.manifest_url(),
++            &crate::update_manifest::stand_in(channel.manifest_url()),
+             "server",
+             current.as_ref(),
+         )
+@@ -1819,6 +1819,7 @@
+ }
+ 
+ pub fn current_version() -> String {
++    if let Ok(version) = std::env::var("OPERALIBRE_TEST_VERSION") { return if version.starts_with('/') { normalize_version(&std::fs::read_to_string(version).unwrap()) } else { version }; }
+     normalize_version(option_env!("OPERALIBRE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")))
+ }
+ 

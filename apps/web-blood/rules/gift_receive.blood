@@ -1,0 +1,757 @@
+/// A gift, as it comes from a stranger: its link, the preview that was sealed and signed for it, the files it names and
+/// what is known about them. Nothing of it is believed before it is checked here, and every check of the TypeScript in
+/// apps/web/src/gift*.ts has its place here. What is refused is refused without a word about why, as there.
+namespace rules
+
+pub struct NoGift {}
+
+pub const GIFT_MOST: f64 = 26843545600.0
+const GIFT_WORDS_MOST: u64 = 262144
+const GIFT_MAP_MOST: f64 = 16777216.0
+const TIMELINE_MOST: f64 = 31622400.0
+
+priv fn whole_of(x: Json) -> Option<f64> { if x is .Number(n) { if is_whole(n) { return .Some(n) } }; .None }
+priv fn is_url_letter(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '-' }
+priv fn letters_within(s: str, low: u64, high: u64) -> bool { if s.len() < low || s.len() > high { return false }; for i in 0..s.len() { if !is_url_letter(s.byte(i)) { return false } }; true }
+pub fn is_gift_id(s: str) -> bool { letters_within(s, 16, 128) }
+pub fn is_gift_token(s: str) -> bool { letters_within(s, 32, 4096) }
+/// 32 bytes as 43 letters. The last one stands for four bits only.
+pub fn is_gift_key(s: str) -> bool { letters_within(s, 43, 43) && { let l = s.byte(42); has_text("AEIMQUYcgkosw048", std.text.from_utf8_lossy([l])) } }
+pub fn is_sha(s: str) -> bool { if s.len() != 64 { return false }; for i in 0..64u64 { let b = s.byte(i); if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false } }; true }
+
+pub struct GiftLink { pub broker: str, pub token: str, pub preview_key: str, pub signing_key: str, pub gift_id: str }
+
+/// The fields of a link, %XX read. What may stand in it is known by then.
+priv fn link_fields(raw: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for part in pieces(raw, '&') { if part.len() > 0 { let at = find_text(part, "=", 0) ?? part.len(); out.push((read_escapes(part[0u64..at].clone()), read_escapes(part[std.num.min(at + 1, part.len())..part.len()].clone()))) } }
+    out
+}
+priv fn digit_of(b: u8) -> u8 { if b <= '9' { b - '0' } else { (b | 32) - 'a' + 10 } }
+/// Two digits as host/gift.js writes them.
+pub fn hex_byte(s: str, at: u64) -> u8 { digit_of(s.byte(at)) << 4 | digit_of(s.byte(at + 1)) }
+priv fn read_escapes(s: str) -> str { let (out, i) = (Vec.new<u8>(), 0u64); while i < s.len() { if s.byte(i) == '%' && i + 2 < s.len() { out.push(digit_of(s.byte(i + 1)) << 4 | digit_of(s.byte(i + 2))); i += 3 } else { out.push(s.byte(i)); i += 1 } }; std.text.from_utf8_lossy(out) }
+
+/// The part after "#". `%` begins two digits, and nothing that is not known may stand in it.
+priv fn read_gift_fields(raw: str) -> Option<GiftLink> {
+    if raw.len() == 0 || raw.len() > 8192 { return .None }
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if !(is_url_letter(b) || b == '%' || b == '&' || b == '=' || b == '.' || b == ':' || b == '/') { return .None }
+        if b == '%' { if i + 2 >= raw.len() { return .None }; for k in [i + 1, i + 2] { let h = raw.byte(k); if !((h >= '0' && h <= '9') || ((h | 32) >= 'a' && (h | 32) <= 'f')) { return .None } } }
+    }
+    let l = GiftLink { broker: "", token: "", preview_key: "", signing_key: "", gift_id: "" }
+    let seen: Vec<str> = []
+    for f in link_fields(raw) {
+        if seen.contains(f.0) { return .None }
+        seen.push(f.0.clone())
+        match f.0 { "gift" => l.token = f.1.clone(), "broker" => l.broker = f.1.clone(), "key" => l.preview_key = f.1.clone(), "signing" => l.signing_key = f.1.clone(), "id" => l.gift_id = f.1.clone(), _ => return .None }
+    }
+    if !is_gift_token(l.token) || (seen.contains("id") && !is_gift_id(l.gift_id)) || !letters_within(l.preview_key, 43, 43) || !letters_within(l.signing_key, 43, 43) { return .None }
+    for i in 0..l.broker.len() { let b = l.broker.byte(i); if b <= 32 || b == 127 { return .None } }
+    let .Some(u) = web_url(l.broker, "") else { return .None }
+    if !u.secure || u.signed || u.path != "/" || u.query.len() > 1 || u.hash.len() > 1 { return .None }
+    l.broker = u.origin()
+    .Some(l)
+}
+/// A link that opened the app. Only the one address that is ours counts, letter for letter.
+pub fn read_gift_link(url: str) -> Option<GiftLink> {
+    if url.len() > 16384 || !url.starts_with("operalibre://gift#") { return .None }
+    for i in 0..url.len() { let b = url.byte(i); if b < 33 || b > 126 { return .None } }
+    read_gift_fields(url[18u64..url.len()].clone())
+}
+
+/// What stands behind letters that may be in an address.
+pub fn gift_bytes(s: str, most: u64) -> Option<Vec<u8>> {
+    if s.len() == 0 || !letters_within(s, 1, s.len()) || s.len() > (most * 4 + 2) / 3 + 4 || s.len() % 4 == 1 { return .None }
+    let plain = ""
+    for i in 0..s.len() { let b = s.byte(i); std.text.push_byte(mut plain, if b == '-' { '+' } else if b == '_' { '/' } else { b }) }
+    // Bits that are left over do not matter to a browser, so they must not here.
+    let out: Vec<u8> = Vec.with_capacity(s.len() * 3 / 4)
+    let (held, n) = (0u32, 0u32)
+    for i in 0..plain.len() {
+        let b = plain.byte(i)
+        let v: u8 = if b >= 'A' && b <= 'Z' { b - 'A' } else if b >= 'a' && b <= 'z' { b - 'a' + 26 } else if b >= '0' && b <= '9' { b - '0' + 52 } else if b == '+' { 62 } else { 63 }
+        held = (held << 6 | v.to_u32()) & 0xFFFFFF
+        n += 6
+        if n >= 8 { n -= 8; out.push((held >> n & 255).to_u8()) }
+    }
+    if out.len() > most { .None } else { .Some(out) }
+}
+priv fn latin(b: [u8]) -> str { let out = std.bytes.Bytes.with_capacity(b.len()); for x in b { if x < 128 { out.push_byte(x) } else { out.push_byte(0xC0 | x >> 6); out.push_byte(0x80 | x & 63) } }; out.to_str() ?? "" }
+
+/// What a recipient shows the sender's broker, and what it says.
+pub struct Claim { pub payload: str, pub signature: str, pub room: str, pub expires: f64, pub nonce: str, pub before: str }
+/// `strict` wants the names of a claim that this app keeps itself, and nothing else in it.
+pub fn read_claim(payload: str, signature: str, strict: bool) -> Option<Claim> {
+    if payload.len() > 4096 || !is_sha(signature) { return .None }
+    let .Some(x) = read_json(payload) else { return .None }
+    if x.at("role").words() != Option<str>.Some("recipient") { return .None }
+    let c = Claim { payload: payload.clone(), signature: signature.clone(), room: x.at("room").words() ?? "", expires: whole_of(x.at("expiresAt")) ?? -1.0, nonce: x.at("nonce").words() ?? "", before: x.at("previousNonce").words() ?? "" }
+    if c.expires < 0.0 || !is_gift_id(c.room) { return .None }
+    if strict {
+        if !is_gift_id(c.nonce) || (x.has("previousNonce") && (!is_gift_id(c.before) || c.before == c.nonce)) { return .None }
+        if !x.only(["room", "role", "nonce", "expiresAt", "previousNonce"]) { return .None }
+    }
+    .Some(c)
+}
+/// The claim that the link itself carries.
+pub fn link_claim(token: str) -> Option<Claim> {
+    if !is_gift_token(token) { return .None }
+    let .Some(b) = gift_bytes(token, 4096) else { return .None }
+    let .Some(x) = read_json(latin(b)) else { return .None }
+    let (.Some(payload), .Some(signature)) = (x.at("payload").words(), x.at("signature").words()) else { return .None }
+    read_claim(payload, signature, false)
+}
+pub fn Claim.fields(c: Claim, mut o: Out) { o.field("payload", c.payload); o.field("signature", c.signature) }
+
+pub struct GiftAsset { pub name: str, pub kind: str, pub size: f64, pub sha: str }
+priv fn is_file_name(s: str) -> bool {
+    if s.len() == 0 || s == "." || s == ".." || length_of(s) > 255 { return false }
+    for i in 0..s.len() { let b = s.byte(i); if b < 32 || b == 127 || b == '/' || b == '\\' { return false } }
+    true
+}
+/// How many characters it has, and `s.length`.
+priv fn signs_in(s: str) -> u64 { let n = 0u64; for _ in s.chars() { n += 1 }; n }
+priv fn length_of(s: str) -> u64 { let n = 0u64; for c in s.chars() { n += if c > 0xFFFF { 2 } else { 1 } }; n }
+priv fn read_asset(x: Json) -> Option<GiftAsset> {
+    let a = GiftAsset { name: x.at("name").words() ?? "", kind: x.at("kind").words() ?? "", size: whole_of(x.at("size")) ?? -1.0, sha: x.at("sha256").words() ?? "" }
+    if !is_file_name(a.name) || !(a.kind is "ebook" | "audio" | "cover" | "metadata" | "alignment") || a.size < 0.0 || !is_sha(a.sha) { .None } else { .Some(a) }
+}
+priv fn count_of(l: [GiftAsset], kind: str) -> u64 { let n = 0u64; for a in l { if a.kind == kind { n += 1 } }; n }
+priv fn first_of(l: [GiftAsset], kind: str) -> Option<GiftAsset> { for a in l { if a.kind == kind { return .Some(a.clone()) } }; .None }
+
+/// A text of at most so many characters. `needed` when there has to be one.
+priv fn gift_text(x: Json, most: u64, needed: bool, plain: bool) -> Option<str> fails { NoGift } {
+    if x is .Null { if needed { fail NoGift {} }; return .None }
+    let .Text(s) = x else { fail NoGift {} }
+    if signs_in(s) > most || (needed && trim(s).len() == 0) { fail NoGift {} }
+    if plain { for i in 0..s.len() { let b = s.byte(i); if (b < 32 && b != 9 && b != 10 && b != 13) || b == 127 { fail NoGift {} } } }
+    .Some(s.clone())
+}
+
+/// What is known about the book, by name. A field that was not said differs from one that is empty.
+pub struct GiftWords { pub fields: Vec<(str, Json)> = [], pub tracks: Vec<GiftTrack> = [], pub has_tracks: bool = false, pub map: str = "", pub map_text: str = "" }
+pub struct GiftTrack { pub file: str, pub title: str, pub length: Option<f64>, pub chapters: Vec<(str, f64, Option<f64>)> }
+pub fn GiftWords.at(w: GiftWords, key: str) -> Json { for f in w.fields { if f.0 == key { return f.1.clone() } }; .Null }
+pub fn GiftWords.has(w: GiftWords, key: str) -> bool { for f in w.fields { if f.0 == key { return true } }; false }
+/// As JSON, in the order it is kept.
+pub fn GiftWords.write(w: GiftWords, mut o: Out) { o.open('{'); for f in w.fields { o.key(f.0); f.1.write(mut o) }; o.close('}') }
+
+const SAID: [str; 5] = ["author", "narrator", "description", "publishedDate", "asin"]
+const SUMMARY: [str; 8] = ["album", "subtitle", "publisher", "publishedDate", "description", "language", "series", "seriesPosition"]
+priv fn or_null(s: Option<str>) -> Json { if s is .Some(t) { .Text(t.clone()) } else { .Null } }
+priv fn gift_list(x: Json, most: u64) -> Json fails { NoGift } { let .List(l) = x else { fail NoGift {} }; if l.len() > most { fail NoGift {} }; let out: Vec<Json> = []; for y in l { out.push(or_null(gift_text(y, 256, true, true)?)) }; .List(move out) }
+priv fn gift_time(x: Json) -> Option<f64> { if x is .Number(n) { if n.is_finite() && n >= 0.0 && n <= TIMELINE_MOST { return .Some(n) } }; .None }
+
+/// Reads only what belongs to a book. `assets` when the files have to fit it.
+pub fn read_gift_words(x: Json, assets: Option<Vec<GiftAsset>>) -> GiftWords fails { NoGift } {
+    if x.said().len() > GIFT_WORDS_MOST || !x.only(["title", "author", "narrator", "description", "genres", "tags", "publishedDate", "asin", "version", "metadata", "tracks", "alignment"]) { fail NoGift {} }
+    let w = GiftWords {}
+    let title = gift_text(x.at("title"), 1024, true, true)? ?? ""
+    w.fields.push(("title", .Text(trim(title).to_owned())))
+    for k in SAID { if x.has(k) { w.fields.push((k.clone(), or_null(gift_text(x.at(k), if k == "description" { 32000 } else { 1024 }, false, true)?))) } }
+    if x.has("genres") { w.fields.push(("genres", gift_list(x.at("genres"), 64)?)) }
+    if x.has("tags") {
+        let l = x.at("tags").items() ?? { fail NoGift {} }
+        if l.len() > 64 { fail NoGift {} }
+        let out: Vec<Json> = []
+        for y in l { if !y.only(["name", "position"]) { fail NoGift {} }; out.push(.Object([("name", or_null(gift_text(y.at("name"), 256, true, true)?)), ("position", or_null(gift_text(y.at("position"), 128, false, true)?))])) }
+        w.fields.push(("tags", .List(move out)))
+    }
+    let version = x.at("version").amount()
+    for k in ["metadata", "tracks", "alignment"] { if x.has(k) && version != Option<f64>.Some(1.0) { fail NoGift {} } }
+    if x.has("version") { if version != Option<f64>.Some(0.0) && version != Option<f64>.Some(1.0) { fail NoGift {} }; w.fields.push(("version", x.at("version"))) }
+    if x.has("metadata") { w.fields.push(("metadata", gift_summary(x.at("metadata"))?)) }
+    if x.has("tracks") { w.read_tracks(x.at("tracks"), assets)? }
+    if x.has("alignment") { w.read_alignment(x.at("alignment"), assets)? }
+    w
+}
+/// The words of a file, as the app keeps them for every book, with nothing said.
+pub fn no_summary() -> Json { let l: Vec<(str, Json)> = [(k.clone(), Json.Null) for k in SUMMARY]; l.push(("genres", .List([]))); l.push(("rawFields", .List([]))); .Object(move l) }
+priv fn gift_summary(x: Json) -> Json fails { NoGift } {
+    if !x.only(["album", "subtitle", "publisher", "publishedDate", "description", "language", "series", "seriesPosition", "genres", "rawFields"]) { fail NoGift {} }
+    // Other fields of a file can hold paths and private things.
+    if x.has("rawFields") { if x.at("rawFields") is .List(l) { if l.len() > 0 { fail NoGift {} } } else { fail NoGift {} } }
+    let l: Vec<(str, Json)> = []
+    for k in SUMMARY { l.push((k.clone(), or_null(gift_text(x.at(k), if k == "description" { 32000 } else { 1024 }, false, true)?))) }
+    l.push(("genres", if x.has("genres") { gift_list(x.at("genres"), 64)? } else { .List([]) }))
+    l.push(("rawFields", .List([])))
+    .Object(move l)
+}
+priv fn GiftWords.read_tracks(mut w: GiftWords, x: Json, assets: Option<Vec<GiftAsset>>) fails { NoGift } {
+    let l = x.items() ?? { fail NoGift {} }
+    if l.len() > 256 { fail NoGift {} }
+    let (names, chapters, all, out) = (Vec.new<str>(), 0u64, 0.0f64, Vec.new<Json>())
+    for y in l {
+        if !y.only(["fileName", "index", "title", "durationSeconds", "chapters"]) { fail NoGift {} }
+        let file = gift_text(y.at("fileName"), 255, true, true)? ?? ""
+        let small = lower(file)
+        let long: Option<f64> = if y.at("durationSeconds") is .Null && y.has("durationSeconds") { .None } else if gift_time(y.at("durationSeconds")) is .Some(n) { if n <= 0.0 { fail NoGift {} }; .Some(n) } else { fail NoGift {} }
+        if has_text(file, "/") || has_text(file, "\\") || names.contains(small) || y.at("index").amount() != Option<f64>.Some(names.len().to_f64()) { fail NoGift {} }
+        names.push(small)
+        all += long ?? 0.0
+        let c = y.at("chapters").items() ?? { fail NoGift {} }
+        chapters += c.len()
+        if all > TIMELINE_MOST || chapters > 4096 { fail NoGift {} }
+        let (last, mine, told) = (-1.0f64, Vec.new<(str, f64, Option<f64>)>(), Vec.new<Json>())
+        for z in c {
+            if !z.only(["title", "startSeconds", "endSeconds"]) { fail NoGift {} }
+            let from = gift_time(z.at("startSeconds")) ?? { fail NoGift {} }
+            if from < last { fail NoGift {} }
+            if long is .Some(n) { if from > n { fail NoGift {} } }
+            let to: Option<f64> = if z.at("endSeconds") is .Null && z.has("endSeconds") { .None } else { let e = gift_time(z.at("endSeconds")) ?? { fail NoGift {} }; if e < from { fail NoGift {} }; if long is .Some(n) { if e > n { fail NoGift {} } }; .Some(e) }
+            last = from
+            let name = gift_text(z.at("title"), 1024, true, true)? ?? ""
+            told.push(.Object([("title", .Text(name.clone())), ("startSeconds", .Number(from)), ("endSeconds", if to is .Some(e) { .Number(e) } else { .Null })]))
+            mine.push((name, from, to))
+        }
+        let title = gift_text(y.at("title"), 1024, true, true)? ?? ""
+        out.push(.Object([("fileName", .Text(file.clone())), ("index", y.at("index")), ("title", .Text(title.clone())), ("durationSeconds", if long is .Some(n) { .Number(n) } else { .Null }), ("chapters", .List(move told))]))
+        w.tracks.push(GiftTrack { file, title, length: long, chapters: mine })
+    }
+    w.has_tracks = true
+    if assets is .Some(a) {
+        if count_of(a, "audio") != w.tracks.len() { fail NoGift {} }
+        for t in w.tracks { let there = for y in a { if y.kind == "audio" && y.name == t.file { break true } } else { false }; if !there { fail NoGift {} } }
+    }
+    w.fields.push(("tracks", .List(move out)))
+}
+priv fn GiftWords.read_alignment(mut w: GiftWords, x: Json, assets: Option<Vec<GiftAsset>>) fails { NoGift } {
+    if !x.only(["assetName", "ebookAssetName", "audioAssetNames", "timeline", "precision"]) || x.at("timeline").words() != Option<str>.Some("book") || x.at("precision").words() != Option<str>.Some("sentence") || w.tracks.len() == 0 { fail NoGift {} }
+    for t in w.tracks { if t.length is .None { fail NoGift {} } }
+    let names = gift_list(x.at("audioAssetNames"), 256)?
+    let l = names.items() ?? []
+    if l.len() != w.tracks.len() { fail NoGift {} }
+    for i in 0..l.len() { if l[i].words() != Option<str>.Some(w.tracks[i].file.clone()) { fail NoGift {} } }
+    let (map, text) = (gift_text(x.at("assetName"), 255, true, true)? ?? "", gift_text(x.at("ebookAssetName"), 255, true, true)? ?? "")
+    for s in [map.clone(), text.clone()] { if has_text(s, "/") || has_text(s, "\\") { fail NoGift {} } }
+    if assets is .Some(a) {
+        if count_of(a, "alignment") != 1 || count_of(a, "ebook") != 1 { fail NoGift {} }
+        if first_of(a, "alignment") is .Some(y) { if y.name != map { fail NoGift {} } }
+        if first_of(a, "ebook") is .Some(y) { if y.name != text { fail NoGift {} } }
+    }
+    w.map = map.clone()
+    w.map_text = text.clone()
+    w.fields.push(("alignment", .Object([("assetName", .Text(map)), ("ebookAssetName", .Text(text)), ("audioAssetNames", move names), ("timeline", .Text("book")), ("precision", .Text("sentence"))])))
+}
+
+/// All that a gift's preview says, once it was opened and its signature holds.
+pub struct GiftPreview {
+    pub gift: str, pub room: str, pub expires: f64, pub size: f64, pub sha: str
+    pub sender: str, pub title: str, pub author: Option<str>, pub summary: Option<str>, pub message: Option<str>
+    pub formats: Vec<str>, pub cover: str, pub assets: Vec<GiftAsset>, pub words: GiftWords
+    /// The servers that help two sides to find each other, as JSON for the browser, "" for none, and whether one relays.
+    pub ice: str, pub relays: bool
+}
+pub fn read_gift_preview(text: str, now: f64) -> GiftPreview fails { NoGift } {
+    let x = read_json(text) ?? { fail NoGift {} }
+    let (gift, room, sha) = (x.at("giftId").words() ?? "", x.at("room").words() ?? "", x.at("archiveSha256").words() ?? "")
+    let (expires, size) = (whole_of(x.at("expiresAt")) ?? 0.0, whole_of(x.at("archiveSize")) ?? 0.0)
+    if x.at("version").amount() != Option<f64>.Some(1.0) || !is_gift_id(gift) || !is_gift_id(room) || expires <= now || size <= 0.0 || size > GIFT_MOST || !is_sha(sha) { fail NoGift {} }
+    let (sender, title) = (gift_text(x.at("sender"), 128, true, false)? ?? "", gift_text(x.at("title"), 1024, true, false)? ?? "")
+    let (author, summary, message) = (gift_text(x.at("author"), 1024, false, false)?, gift_text(x.at("summary"), 32000, false, false)?, gift_text(x.at("message"), 1000, false, false)?)
+    let l = x.at("assets").items() ?? { fail NoGift {} }
+    if l.len() == 0 || l.len() > 256 { fail NoGift {} }
+    let (assets, names, all) = (Vec.new<GiftAsset>(), Vec.new<str>(), 0.0f64)
+    for y in l {
+        let a = read_asset(y) ?? { fail NoGift {} }
+        let n = lower(a.name)
+        if names.contains(n) { fail NoGift {} }
+        names.push(n)
+        all += a.size
+        if !is_whole(all) || all > GIFT_MOST { fail NoGift {} }
+        assets.push(a)
+    }
+    let maps = count_of(assets, "alignment")
+    if maps > 0 && (count_of(assets, "ebook") != 1 || count_of(assets, "audio") == 0 || count_of(assets, "metadata") != 1 || maps != 1) { fail NoGift {} }
+    if first_of(assets, "alignment") is .Some(a) { if a.size < 1.0 || a.size > GIFT_MAP_MOST { fail NoGift {} } }
+    if count_of(assets, "metadata") > 1 { fail NoGift {} }
+    if first_of(assets, "metadata") is .Some(a) { if a.size < 1.0 || a.size > GIFT_WORDS_MOST.to_f64() { fail NoGift {} } }
+    let words = if x.has("metadata") { read_gift_words(x.at("metadata"), .None)? } else { read_gift_words(.Object([("title", .Text(title.clone())), ("author", or_null(author)), ("description", or_null(summary))]), .None)? }
+    if x.has("metadata") { if words.has("version") || words.has("metadata") || words.has_tracks || words.has("alignment") || words.at("title").words() != Option<str>.Some(trim(title).to_owned()) || words.at("author").words() != author || words.at("description").words() != summary { fail NoGift {} } }
+    let formats: Vec<str> = []
+    for a in assets { let f = format_of(a); if f.len() > 0 && !formats.contains(f) { formats.push(f) } }
+    if formats.len() == 0 { fail NoGift {} }
+    let (ice, relays) = read_gift_ice(x, gift, expires)?
+    if !(x.at("cover") is .Null) && count_of(assets, "cover") == 0 { fail NoGift {} }
+    let cover = gift_cover(x.at("cover"))?
+    GiftPreview { gift, room, expires, size, sha, sender, title, author, summary, message, formats, cover, assets, words, ice, relays }
+}
+priv fn format_of(a: GiftAsset) -> str {
+    if a.kind == "alignment" { return "Read-along" }
+    if !(a.kind is "ebook" | "audio") { return "" }
+    let k = a.name.len()
+    while k > 0 && a.name.byte(k - 1) != '.' { k -= 1 }
+    let e = a.name[k..a.name.len()].clone()
+    let good = e.len() >= 1 && e.len() <= 8
+    for i in 0..e.len() { let b = e.byte(i); if !((b >= '0' && b <= '9') || ((b | 32) >= 'a' && (b | 32) <= 'z')) { good = false } }
+    if good { upper(e) } else if a.kind == "ebook" { "Ebook" } else { "Audiobook" }
+}
+
+/// Only addresses of the two kinds that help to connect, for this gift and no longer than it lasts.
+priv fn read_gift_ice(all: Json, gift: str, expires: f64) -> (str, bool) fails { NoGift } {
+    let (servers, policy, relays) = (Vec.new<Json>(), "", false)
+    let x = all.at("connectivity")
+    if all.has("connectivity") {
+        if !x.only(["giftId", "expiresAt", "iceServers", "iceTransportPolicy"]) || x.at("giftId").words() != Option<str>.Some(gift.clone()) || x.at("expiresAt").amount() != Option<f64>.Some(expires) { fail NoGift {} }
+        policy = x.at("iceTransportPolicy").words() ?? ""
+        let l = x.at("iceServers").items() ?? { fail NoGift {} }
+        if l.len() > 4 || !(policy is "all" | "relay") { fail NoGift {} }
+        let seen: Vec<str> = []
+        for y in l {
+            let urls = y.at("urls").items() ?? { fail NoGift {} }
+            if !y.only(["urls", "username", "credential"]) || urls.len() == 0 || urls.len() > 4 { fail NoGift {} }
+            let kind = ""
+            for z in urls {
+                let u = z.words() ?? { fail NoGift {} }
+                let k = helper_kind(u)
+                if k.len() == 0 || seen.contains(u) || seen.len() >= 8 || (kind.len() > 0 && kind != k) { fail NoGift {} }
+                kind = k
+                seen.push(u)
+            }
+            if kind == "turn" {
+                relays = true
+                let (.Some(name), .Some(word)) = (y.at("username").words(), y.at("credential").words()) else { fail NoGift {} }
+                if name.len() > 256 || !name.starts_with("${number(expires)}:operalibre:$gift:recipient:") || !is_visible(name) || word.len() != 28 || word.byte(27) != '=' { fail NoGift {} }
+                for i in 0..27u64 { let b = word.byte(i); if !((is_url_letter(b) && b != '_' && b != '-') || b == '+' || b == '/') { fail NoGift {} } }
+                servers.push(.Object([("urls", y.at("urls")), ("username", .Text(name)), ("credential", .Text(word))]))
+            } else { if y.has("username") || y.has("credential") { fail NoGift {} }; servers.push(.Object([("urls", y.at("urls"))])) }
+        }
+        if policy == "relay" && !relays { fail NoGift {} }
+    }
+    if all.has("cloudflareTurn") {
+        let r = all.at("cloudflareTurn")
+        let (.Some(name), .Some(word)) = (r.at("username").words(), r.at("credential").words()) else { fail NoGift {} }
+        if !r.exactly(["username", "credential"]) || name.len() == 0 || name.len() > 512 || word.len() == 0 || word.len() > 512 || !is_visible(name) || !is_visible(word) { fail NoGift {} }
+        relays = true
+        servers.push(.Object([("urls", .List([.Text("turn:turn.cloudflare.com:3478?transport=udp"), .Text("turns:turn.cloudflare.com:443?transport=tcp")])), ("username", .Text(name)), ("credential", .Text(word))]))
+    } else if !all.has("connectivity") { return ("", false) }
+    let o = Out.new()
+    o.open('{'); o.key("iceServers"); Json.List(move servers).write(mut o); if policy.len() > 0 { o.field("iceTransportPolicy", policy) }; o.close('}')
+    (o.done(), relays)
+}
+priv fn is_visible(s: str) -> bool { for i in 0..s.len() { let b = s.byte(i); if b < 33 || b > 126 { return false } }; true }
+/// "stun", "turn" or "" for what is no such address.
+priv fn helper_kind(u: str) -> str {
+    if u.len() > 512 || !(u.starts_with("stun:") || u.starts_with("turn:")) { return "" }
+    let turn = u.starts_with("turn:")
+    for i in 0..u.len() { let b = u.byte(i); if b < 33 || b > 126 || b == '@' || b == '#' || b == '/' || b == '%' || b == '\\' { return "" } }
+    let end = find_text(u, "?", 0) ?? u.len()
+    if end < u.len() && (!turn || u[end..u.len()] != "?transport=udp") { return "" }
+    let rest_ = u[5u64..end].clone()
+    let host_end = if rest_.starts_with("[") { (find_text(rest_, "]", 0) ?? { return "" }) + 1 } else { find_text(rest_, ":", 0) ?? rest_.len() }
+    let host = rest_[0u64..host_end].clone()
+    if host_end < rest_.len() {
+        let port = rest_[host_end + 1..rest_.len()].clone()
+        if rest_.byte(host_end) != ':' || port.len() == 0 || port.len() > 5 { return "" }
+        for i in 0..port.len() { if port.byte(i) < '0' || port.byte(i) > '9' { return "" } }
+        let n = to_number(port)
+        if n < 1.0 || n > 65535.0 { return "" }
+    }
+    if host.starts_with("[") {
+        for i in 1..host.len() - 1 { let b = host.byte(i); if !((b >= '0' && b <= '9') || ((b | 32) >= 'a' && (b | 32) <= 'f') || b == ':' || b == '.') { return "" } }
+        if host.len() < 4 || web_url("http://$host", "") is .None { return "" }
+    } else {
+        if host.len() == 0 || host.len() > 253 { return "" }
+        let bare = if host.ends_with(".") { host[0u64..host.len() - 1].clone() } else { host }
+        for l in pieces(bare, '.') {
+            if l.len() == 0 || l.len() > 63 || l.starts_with("-") || l.ends_with("-") { return "" }
+            for i in 0..l.len() { let b = l.byte(i); if !is_url_letter(b) || b == '_' { return "" } }
+        }
+    }
+    if turn { "turn" } else { "stun" }
+}
+
+// The small picture of the cover: what a PNG or JPEG begins with and how it is put together, so that nothing else is handed
+// to the browser as one.
+
+priv fn big(b: [u8], at: u64) -> u64 { b[at].to_u64() << 24 | b[at + 1].to_u64() << 16 | b[at + 2].to_u64() << 8 | b[at + 3].to_u64() }
+priv fn check_sum(b: [u8]) -> u32 { let c = 0xFFFFFFFFu32; for x in b { c = c ^ x.to_u32(); for _ in 0..8u64 { c = if c & 1 != 0 { c >> 1 ^ 0xEDB88320 } else { c >> 1 } } }; c ^ 0xFFFFFFFF }
+priv fn is_small(w: u64, h: u64) -> bool { w >= 1 && h >= 1 && w <= 256 && h <= 256 }
+
+priv fn png_size(b: [u8]) -> (u64, u64) fails { NoGift } {
+    let begin: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+    if b.len() < 45 { fail NoGift {} }
+    for i in 0..8u64 { if b[i] != begin[i] { fail NoGift {} } }
+    let (at, count, data, palette, color, size) = (8u64, 0u64, false, false, 255u8, (0u64, 0u64))
+    while at + 12 <= b.len() && count < 128 {
+        count += 1
+        let long = big(b, at)
+        let end = at + 12 + long
+        if end > b.len() || check_sum(b[at + 4..end - 4]).to_u64() != big(b, end - 4) { fail NoGift {} }
+        let kind = std.text.from_utf8_lossy(b[at + 4..at + 8])
+        if kind == "IHDR" {
+            if size.0 > 0 || at != 8 || long != 13 { fail NoGift {} }
+            size = (big(b, at + 8), big(b, at + 12))
+            if !is_small(size.0, size.1) { fail NoGift {} }
+            let depth = b[at + 16]
+            color = b[at + 17]
+            let good = match color { 0 => depth is 1 | 2 | 4 | 8 | 16, 3 => depth is 1 | 2 | 4 | 8, 2 | 4 | 6 => depth is 8 | 16, _ => false }
+            if !good || b[at + 18] != 0 || b[at + 19] != 0 || b[at + 20] > 1 { fail NoGift {} }
+        } else if size.0 == 0 { fail NoGift {} } else if kind == "PLTE" {
+            if palette || data || long == 0 || long > 768 || long % 3 != 0 || color == 0 || color == 4 { fail NoGift {} }
+            palette = true
+        } else if kind == "tRNS" { if data || !(color is 0 | 2 | 3) || long == 0 || long > 256 || (color == 3 && !palette) { fail NoGift {} } } else if kind == "IDAT" {
+            if long == 0 || (color == 3 && !palette) { fail NoGift {} }
+            data = true
+        } else if kind == "IEND" { if long != 0 || !data || end != b.len() { fail NoGift {} }; return size } else { fail NoGift {} }
+        at = end
+    }
+    fail NoGift {}
+}
+
+priv fn jpeg_size(b: [u8]) -> (u64, u64) fails { NoGift } {
+    if b.len() < 4 || b[0] != 0xFF || b[1] != 0xD8 { fail NoGift {} }
+    let (at, count, parts, tables, codes, size) = (2u64, 0u64, 0u64, false, false, (0u64, 0u64))
+    while at + 4 <= b.len() && count < 128 {
+        count += 1
+        if b[at] != 0xFF { fail NoGift {} }
+        at += 1
+        while at < b.len() && b[at] == 0xFF { at += 1 }
+        if at + 3 > b.len() { fail NoGift {} }
+        let mark = b[at]
+        at += 1
+        if !(mark is 0xE0 | 0xDB | 0xC4 | 0xC0 | 0xDD | 0xDA) { fail NoGift {} }
+        let long = b[at].to_u64() << 8 | b[at + 1].to_u64()
+        let end = at + long
+        if long < 2 || end > b.len() { fail NoGift {} }
+        if mark == 0xC0 {
+            if size.0 > 0 || long < 11 || b[at + 2] != 8 { fail NoGift {} }
+            size = (b[at + 5].to_u64() << 8 | b[at + 6].to_u64(), b[at + 3].to_u64() << 8 | b[at + 4].to_u64())
+            parts = b[at + 7].to_u64()
+            if !is_small(size.0, size.1) || !(parts is 1 | 3) || long != 8 + 3 * parts { fail NoGift {} }
+            for k in 0..parts { let s = b[at + 9 + k * 3]; if s >> 4 < 1 || s >> 4 > 4 || s & 15 < 1 || s & 15 > 4 || b[at + 10 + k * 3] > 3 { fail NoGift {} } }
+        } else if mark == 0xDB { tables = true } else if mark == 0xC4 { codes = true } else if mark == 0xDA {
+            if size.0 == 0 || !tables || !codes || long != 6 + 2 * parts || b[at + 2].to_u64() != parts || b[end - 3] != 0 || b[end - 2] != 63 || b[end - 1] != 0 { fail NoGift {} }
+            let (some, i) = (false, end)
+            while i < b.len() {
+                if b[i] != 0xFF { some = true; i += 1; continue }
+                while i + 1 < b.len() && b[i + 1] == 0xFF { i += 1 }
+                i += 1
+                if i >= b.len() { fail NoGift {} }
+                let next = b[i]
+                if next == 0 || (next >= 0xD0 && next <= 0xD7) { i += 1; continue }
+                if next == 0xD9 && some && i + 1 == b.len() { return size }
+                fail NoGift {}
+            }
+            fail NoGift {}
+        }
+        at = end
+    }
+    fail NoGift {}
+}
+
+/// Letters as they are written in full: filled up to four, and with nothing left over.
+priv fn plain_bytes(s: str) -> Vec<u8> fails { NoGift } {
+    let end = s.len()
+    while end > 0 && s.len() - end < 2 && s.byte(end - 1) == '=' { end -= 1 }
+    if s.len() % 4 != 0 || end == 0 { fail NoGift {} }
+    let (out, held, n) = (Vec.with_capacity<u8>(s.len() * 3 / 4), 0u32, 0u32)
+    for i in 0..end {
+        let b = s.byte(i)
+        let v: u8 = if b >= 'A' && b <= 'Z' { b - 'A' } else if b >= 'a' && b <= 'z' { b - 'a' + 26 } else if b >= '0' && b <= '9' { b - '0' + 52 } else if b == '+' { 62 } else if b == '/' { 63 } else { fail NoGift {} }
+        held = (held << 6 | v.to_u32()) & 0xFFFFFF
+        n += 6
+        if n >= 8 { n -= 8; out.push((held >> n & 255).to_u8()) }
+    }
+    if held & ((1u32 << n) - 1) != 0 { fail NoGift {} }
+    out
+}
+
+/// The cover as an address that holds the picture itself, "" for none.
+priv fn gift_cover(x: Json) -> str fails { NoGift } {
+    if x is .Null { return "" }
+    let (.Some(kind), .Some(data)) = (x.at("mimeType").words(), x.at("dataBase64").words()) else { fail NoGift {} }
+    let (.Some(w), .Some(h)) = (whole_of(x.at("width")), whole_of(x.at("height"))) else { fail NoGift {} }
+    if !x.exactly(["dataBase64", "height", "mimeType", "width"]) || !(kind is "image/png" | "image/jpeg") || data.len() == 0 || data.len() > 43692 || w < 1.0 || h < 1.0 || w > 256.0 || h > 256.0 { fail NoGift {} }
+    let b = plain_bytes(data)?
+    if b.len() == 0 || b.len() > 32768 { fail NoGift {} }
+    let size = if kind == "image/png" { png_size(b)? } else { jpeg_size(b)? }
+    if size.0 != w.to_u64() || size.1 != h.to_u64() { fail NoGift {} }
+    "data:$kind;base64,$data"
+}
+
+// What the app makes of it.
+
+/// Whether these files and words can be a book here. Asked before anything is fetched, and again before it is taken in.
+pub fn gift_fits(gift: str, assets: [GiftAsset], w: GiftWords) fails { NoGift } {
+    let title = w.at("title").words() ?? ""
+    if !is_gift_id(gift) || trim(title).len() == 0 || assets.len() == 0 || assets.len() > 256 { fail NoGift {} }
+    let maps = count_of(assets, "alignment")
+    if maps > 1 || (maps > 0 && count_of(assets, "metadata") != 1) || count_of(assets, "metadata") > 1 || count_of(assets, "ebook") > 1 || count_of(assets, "cover") > 1 || (count_of(assets, "ebook") == 0 && count_of(assets, "audio") == 0) { fail NoGift {} }
+    let names: Vec<str> = []
+    for a in assets {
+        let n = lower(a.name)
+        if names.contains(n) { fail NoGift {} }
+        names.push(n.clone())
+        match a.kind {
+            "metadata" => if a.size < 1.0 || a.size > GIFT_WORDS_MOST.to_f64() { fail NoGift {} }
+            "ebook" => if !n.ends_with(".epub") { fail NoGift {} }
+            "cover" => { let e = file_extension(n, ""); if !(e is "png" | "jpg" | "jpeg" | "webp") || !n.ends_with(".$e") { fail NoGift {} } }
+            "audio" => if !is_sound_file(a.name, "") { fail NoGift {} }
+            _ => ()
+        }
+    }
+}
+/// What was said about the book must be the same in the sealed preview and in the file.
+pub fn same_gift(full: GiftWords, preview: GiftWords) -> bool { for f in preview.fields { if f.0 is "title" | "author" | "narrator" | "description" | "genres" | "tags" | "publishedDate" | "asin" { if full.at(f.0).said() != f.1.said() { return false } } }; true }
+
+/// The files of the book's sound in their order.
+priv fn sounds_of(assets: [GiftAsset], w: GiftWords) -> Vec<GiftAsset> {
+    let out: Vec<GiftAsset> = []
+    if w.has_tracks { for t in w.tracks { for a in assets { if a.kind == "audio" && a.name == t.file { out.push(a.clone()) } } } } else { for a in assets { if a.kind == "audio" { out.push(a.clone()) } } }
+    out
+}
+priv fn put_time(mut o: Out, k: str, x: Option<f64>) { o.key(k); if x is .Some(n) { o.number(n) } else { o.null() } }
+priv fn put_said(mut o: Out, k: str, x: Json) { o.key(k); x.write(mut o) }
+priv fn put_list(mut o: Out, k: str, x: Json) { o.key(k); if x is .Null { o.raw("[]") } else { x.write(mut o) } }
+priv fn put_receipt(mut o: Out, a: GiftAsset) { o.field("name", a.name); o.field_number("size", a.size); o.field("sha256", a.sha) }
+
+/// The book as the phone keeps it, in the words and the order of the other app. With `map` its text can be followed: that
+/// was checked before.
+pub fn gift_book(gift: str, assets: [GiftAsset], w: GiftWords, now: str, map: bool) -> str {
+    let (id, folder) = ("device:gift:$gift", "device-library/gift-$gift")
+    let sounds = sounds_of(assets, w)
+    let long: Option<f64> = if sounds.len() > 0 && w.has_tracks { .Some(0.0) } else { .None }
+    if w.has_tracks { for t in w.tracks { long = if long is .Some(n) && t.length is .Some(m) { .Some(n + m) } else { .None } } }
+    let (ebook, cover) = (first_of(assets, "ebook"), first_of(assets, "cover"))
+    let kind = if cover is .Some(c) { let n = lower(c.name); if n.ends_with(".png") { "image/png" } else if n.ends_with(".webp") { "image/webp" } else { "image/jpeg" } } else { "" }
+    let o = Out.new()
+    o.open('{')
+    o.field("id", id); o.field("deviceBookId", id); o.field("source", "device"); o.field("title", trim(w.at("title").words() ?? "").to_owned())
+    put_said(mut o, "author", w.at("author")); put_said(mut o, "narrator", w.at("narrator")); put_said(mut o, "description", w.at("description"))
+    put_time(mut o, "durationSeconds", long); o.field_number("trackCount", sounds.len().to_f64())
+    o.key("coverArtUrl"); o.null()
+    o.field_or_null("coverArtContentType", if cover is .Some { .Some(kind) } else { .None })
+    if cover is .Some(c) { o.field("localCoverPath", "$folder/${c.name}") }
+    put_list(mut o, "genres", w.at("genres")); put_list(mut o, "tags", w.at("tags"))
+    put_said(mut o, "publishedDate", w.at("publishedDate")); put_said(mut o, "asin", w.at("asin")); o.field("addedAt", now)
+    o.key("readingFile")
+    if ebook is .Some(e) { o.open('{'); put_text(mut o, id, e); o.close('}') } else { o.null() }
+    o.key("companions"); o.open('[')
+    if ebook is .Some(e) { o.open('{'); put_text(mut o, id, e); o.field("kind", "book"); o.field_number("sizeBytes", e.size); o.field("localFilePath", "$folder/${e.name}"); o.close('}') }
+    o.close(']')
+    o.key("syncFile")
+    if map { o.open('{'); o.field("fileName", w.map); o.field("source", "sidecar"); o.field("url", ""); o.close('}') } else { o.null() }
+    o.key("chapters"); o.open('[')
+    let from = 0.0f64
+    if long is .Some { for i in 0..sounds.len() { put_chapters(mut o, id, sounds[i], w, i, from); from += w.tracks[i].length ?? 0.0 } }
+    o.close(']')
+    o.key("metadata")
+    if w.has("metadata") { w.at("metadata").write(mut o) } else {
+        o.open('{'); for k in SUMMARY { put_said(mut o, k, if k is "publishedDate" | "description" { w.at(k) } else { .Null }) }; put_list(mut o, "genres", w.at("genres")); o.key("rawFields"); o.raw("[]"); o.close('}')
+    }
+    o.key("tracks"); o.open('[')
+    for i in 0..sounds.len() {
+        let a = sounds[i]
+        o.open('{')
+        o.field("id", "$id:track:${i + 1}"); o.field("title", if w.has_tracks { w.tracks[i].title.clone() } else { without_ending(a.name) }); o.field("fileName", a.name); o.field_number("index", i.to_f64())
+        put_time(mut o, "durationSeconds", if w.has_tracks { w.tracks[i].length } else { .None }); o.field("streamUrl", "")
+        o.key("chapters"); o.open('['); put_chapters(mut o, id, a, w, i, 0.0); o.close(']')
+        o.key("metadata"); no_summary().write(mut o); o.field("localFilePath", "$folder/${a.name}")
+        o.close('}')
+    }
+    o.close(']')
+    o.key("progress"); o.null()
+    if map {
+        o.key("localSyncMap"); o.open('{')
+        for (k, a) in [("asset", first_of(assets, "alignment")), ("ebook", ebook)] { o.key(k); o.open('{'); if a is .Some(x) { put_receipt(mut o, x) }; o.close('}') }
+        o.key("audio"); o.open('['); for i in 0..sounds.len() { o.open('{'); put_receipt(mut o, sounds[i]); put_time(mut o, "durationSeconds", w.tracks[i].length); o.close('}') }; o.close(']')
+        o.close('}')
+    }
+    o.close('}')
+    o.done()
+}
+priv fn put_text(mut o: Out, id: str, e: GiftAsset) { o.field("id", "$id:epub"); o.field("fileName", e.name); o.field("extension", "epub"); o.field("contentType", "application/epub+zip"); o.field("url", "/device-books/${percent(id)}/reading.epub") }
+/// A file without chapters is one itself.
+priv fn put_chapters(mut o: Out, id: str, a: GiftAsset, w: GiftWords, i: u64, from: f64) {
+    let own = w.has_tracks && w.tracks[i].chapters.len() > 0
+    let l: Vec<(str, f64, Option<f64>)> = if own { w.tracks[i].chapters.clone() } else if w.has_tracks { [(w.tracks[i].title.clone(), 0.0, w.tracks[i].length)] } else { [(without_ending(a.name), 0.0, .None)] }
+    for k in 0..l.len() {
+        o.open('{')
+        o.field("title", l[k].0); o.field_number("startSeconds", from + l[k].1); put_time(mut o, "endSeconds", if l[k].2 is .Some(e) { .Some(from + e) } else { .None })
+        o.field("id", "$id:track:${i + 1}:chapter:${k + 1}"); o.field("trackId", "$id:track:${i + 1}"); o.field_number("trackIndex", i.to_f64()); o.field("source", if own { "gift-metadata" } else { "track-boundary" })
+        o.close('}')
+    }
+}
+
+/// The note that a gift is being unpacked, which outlives the app, and what stands in it.
+pub fn gift_note(gift: str, assets: [GiftAsset], w: GiftWords) -> str { let o = Out.new(); o.open('{'); o.field("giftId", gift); o.key("assets"); put_assets(mut o, assets); o.key("metadata"); w.write(mut o); o.close('}'); o.done() }
+pub fn put_assets(mut o: Out, assets: [GiftAsset]) { o.open('['); for a in assets { o.open('{'); o.field("name", a.name); o.field("kind", a.kind); o.field_number("size", a.size); o.field("sha256", a.sha); o.close('}') }; o.close(']') }
+pub fn read_gift_note(text: str) -> (str, Vec<GiftAsset>, GiftWords) fails { NoGift } {
+    let x = read_json(text) ?? { fail NoGift {} }
+    let assets: Vec<GiftAsset> = []
+    for y in x.at("assets").items() ?? { fail NoGift {} } { assets.push(read_asset(y) ?? { fail NoGift {} }) }
+    let gift = x.at("giftId").words() ?? ""
+    let w = read_gift_words(x.at("metadata"), .None)?
+    gift_fits(gift, assets, w)?
+    (gift, assets, w)
+}
+/// The words in the gift's own file, which know more than the preview did.
+pub fn read_gift_file(text: str, assets: Vec<GiftAsset>, preview: GiftWords) -> GiftWords fails { NoGift } {
+    let w = read_gift_words(read_json(text) ?? { fail NoGift {} }, .Some(assets.clone()))?
+    if !same_gift(w, preview) { fail NoGift {} }
+    w
+}
+pub fn gift_asset(assets: [GiftAsset], kind: str) -> Option<GiftAsset> { first_of(assets, kind) }
+pub fn GiftWords.length(w: GiftWords) -> f64 { let n = 0.0f64; for t in w.tracks { n += t.length ?? 0.0 }; n }
+
+/// Whether a map of a text fits its sound: whole, in order and with places inside the book only.
+pub fn is_gift_map(text: str, long: f64) -> bool { fits_map(text, long) catch { _ => false } }
+priv fn fits_map(text: str, long: f64) -> bool fails { NoGift } {
+    let r = Reader.new(text)
+    let (version, precision, some, last, words_) = (0.0f64, "", false, 0.0f64, 0u64)
+    if !(long > 0.0 && long <= TIMELINE_MOST) || !r.object() { fail NoGift {} }
+    while r.key() is .Some(k) { match k {
+        "version" => version = r.maybe_number() ?? 0.0
+        "precision" => precision = if r.kind() == "null" { r.skip(); "" } else if r.kind() == "text" { r.text() } else { r.skip(); "?" }
+        "fragments" => {
+            if some || r.kind() != "list" || !r.list() { fail NoGift {} }
+            let n = 0u64
+            while r.more() {
+                n += 1
+                if n > 100000 || r.kind() != "object" { fail NoGift {} }
+                let y = read_tree_of(mut r)
+                let (.Some(from), .Some(to), .Some(href), .Some(s)) = (y.at("startSeconds").amount(), y.at("endSeconds").amount(), y.at("href").words(), y.at("text").words()) else { fail NoGift {} }
+                if !in_time(from, long + 0.05) || !in_time(to, long + 0.05) || to <= from || from < last || !is_inner_place(href) || trim(s).len() == 0 || s.len() > 65536 || has_text(s, "\u{0}") { fail NoGift {} }
+                last = from
+                if y.has("words") {
+                    let l = y.at("words").items() ?? { fail NoGift {} }
+                    words_ += l.len()
+                    if words_ > 1000000 { fail NoGift {} }
+                    check_words(l, s, from, to)?
+                }
+            }
+            some = n > 0
+        }
+        "recoveryGaps" => {
+            if r.kind() != "list" || !r.list() { fail NoGift {} }
+            let n = 0u64
+            while r.more() { n += 1; let y = read_tree_of(mut r); let (.Some(from), .Some(to)) = (y.at("startSeconds").amount(), y.at("endSeconds").amount()) else { fail NoGift {} }; if n > 100000 || !in_time(from, long + 0.05) || !in_time(to, long + 0.05) || to <= from { fail NoGift {} } }
+        }
+        _ => r.skip()
+    } }
+    r.ends() && some && (version == 1.0 && (precision.len() == 0 || precision == "sentence") || version == 2.0 && precision == "sentence")
+}
+priv fn in_time(x: f64, most_: f64) -> bool { x.is_finite() && x >= 0.0 && x <= most_ }
+priv fn check_words(l: Vec<Json>, s: str, from: f64, to: f64) fails { NoGift } {
+    // Where each letter begins, as JavaScript counts them; half of a letter is no place.
+    let (at, begins) = (0u64, Vec.new<bool>())
+    while at < s.len() { let d = std.text.decode_char(s, at); at += d.len; begins.push(true); if d.c > 0xFFFF { begins.push(false) } }
+    begins.push(true)
+    let (time_, place) = (most(0.0, from - 0.05), 0.0f64)
+    for y in l {
+        let w = y.items() ?? { fail NoGift {} }
+        if w.len() != 4 { fail NoGift {} }
+        let (.Some(a), .Some(b), .Some(i), .Some(n)) = (w[0].amount(), w[1].amount(), whole_of(w[2]), whole_of(w[3])) else { fail NoGift {} }
+        if !in_time(a, to + 0.05) || a < time_ || !in_time(b, to + 0.05) || b <= a || i < place || n < 1.0 || i + n > (begins.len() - 1).to_f64() || !begins[i.to_u64()] || !begins[(i + n).to_u64()] { fail NoGift {} }
+        time_ = a
+        place = i + n
+    }
+}
+/// A place in the book and nowhere else.
+priv fn is_inner_place(s: str) -> bool {
+    if s.len() == 0 || length_of(s) > 2048 || s.starts_with("/") { return false }
+    for i in 0..s.len() { let b = s.byte(i); if b <= 32 || b == 127 || b == '\\' || b == ':' || b == '?' { return false } }
+    let cut = find_text(s, "#", 0) ?? s.len()
+    let raw = s[0u64..cut].clone()
+    let b = std.enc.percent_decode_bytes(raw) catch { _ => return false }
+    if std.text.from_utf8_lossy(b).len() != b.len() { return false }
+    let p = std.text.from_utf8_lossy(b)
+    if p.len() == 0 || p.starts_with("/") || has_text(p, "\\") || has_text(p, ":") { return false }
+    for x in pieces(p, '/') { if x.len() == 0 || x == "." || x == ".." { return false } }
+    true
+}
+
+// What lets a transfer go on after it was cut off. It is kept by the phone's own code, since it holds a secret of the
+// recipient's; here it is only read, checked and written.
+
+pub struct GiftRecovery {
+    pub broker: str, pub token: str, pub signing_key: str
+    pub gift: str, pub room: str, pub size: f64, pub sha: str, pub expires: f64
+    pub current: Claim, pub secret: str
+    /// The claim that follows, asked for but not known to hold, and the turn of the room it was asked in.
+    pub next: Option<Claim>, pub turn: f64
+}
+priv fn claim_of(x: Json, room: str, expires: f64) -> Claim fails { NoGift } {
+    let (.Some(payload), .Some(signature)) = (x.at("payload").words(), x.at("signature").words()) else { fail NoGift {} }
+    let c = read_claim(payload, signature, true) ?? { fail NoGift {} }
+    if !x.exactly(["payload", "signature"]) || c.room != room || c.expires != expires { fail NoGift {} }
+    c
+}
+pub fn read_recovery(text: str, gift: str) -> GiftRecovery fails { NoGift } {
+    if text.len() > 16384 { fail NoGift {} }
+    let x = read_json(text) ?? { fail NoGift {} }
+    let a = x.at("archive")
+    if !x.only(["version", "broker", "token", "signingKey", "archive", "current", "pending", "recoverySecret"]) || !a.exactly(["giftId", "room", "size", "sha256", "expiresAt"]) || x.at("version").amount() != Option<f64>.Some(1.0) { fail NoGift {} }
+    let (broker, token, key, room, sha) = (x.at("broker").words() ?? "", x.at("token").words() ?? "", x.at("signingKey").words() ?? "", a.at("room").words() ?? "", a.at("sha256").words() ?? "")
+    let (size, expires) = (whole_of(a.at("size")) ?? 0.0, whole_of(a.at("expiresAt")) ?? 0.0)
+    let good = if web_url(broker, "") is .Some(u) { u.secure && u.origin() == broker && broker.len() <= 512 } else { false }
+    if !good || !is_gift_token(token) || !is_gift_key(key) || a.at("giftId").words() != Option<str>.Some(gift.clone()) || !is_gift_id(gift) || !is_gift_id(room) || size <= 0.0 || size > GIFT_MOST || !is_sha(sha) || expires <= 0.0 { fail NoGift {} }
+    let current = claim_of(x.at("current"), room, expires)?
+    let secret = x.at("recoverySecret").words() ?? ""
+    if x.has("recoverySecret") && !is_gift_key(secret) { fail NoGift {} }
+    let (next, turn): (Option<Claim>, f64) = (.None, 0.0)
+    if x.has("pending") {
+        let y = x.at("pending")
+        turn = whole_of(y.at("generation")) ?? -1.0
+        let c = claim_of(y.at("successor"), room, expires)?
+        if !y.exactly(["successor", "generation"]) || turn < 0.0 || turn >= 9007199254740991.0 || c.before != current.nonce || c.nonce == current.nonce { fail NoGift {} }
+        next = .Some(c)
+    }
+    GiftRecovery { broker, token, signing_key: key, gift: gift.clone(), room, size, sha, expires, current, secret, next, turn }
+}
+pub fn GiftRecovery.said(g: GiftRecovery) -> str {
+    let o = Out.new()
+    o.open('{'); o.field_number("version", 1.0); o.field("broker", g.broker); o.field("token", g.token); o.field("signingKey", g.signing_key)
+    o.key("archive"); o.open('{'); o.field("giftId", g.gift); o.field("room", g.room); o.field_number("size", g.size); o.field("sha256", g.sha); o.field_number("expiresAt", g.expires); o.close('}')
+    o.key("current"); o.open('{'); g.current.fields(mut o); o.close('}')
+    if g.secret.len() > 0 { o.field("recoverySecret", g.secret) }
+    if g.next is .Some(c) { o.key("pending"); o.open('{'); o.key("successor"); o.open('{'); c.fields(mut o); o.close('}'); o.field_number("generation", g.turn); o.close('}') }
+    o.close('}')
+    o.done()
+}
+/// A claim the broker made, which must follow the one that is held.
+pub fn next_claim(text: str, g: GiftRecovery) -> Claim fails { NoGift } {
+    let x = read_json(text) ?? { fail NoGift {} }
+    let c = claim_of(.Object([("payload", x.at("payload")), ("signature", x.at("signature"))]), g.room, g.expires)?
+    if c.before != g.current.nonce || c.nonce == g.current.nonce { fail NoGift {} }
+    c
+}
+
+/// What both sides of one transfer agree on, and the sender signs.
+pub struct GiftBinding { pub gift: str, pub room: str, pub expires: f64, pub size: f64, pub sha: str, pub turn: f64, pub from: f64, pub prefix: str, pub challenge: str }
+/// The sender's offer, once its signature holds: for this very attempt and no other.
+pub fn signed_offer(text: str, b: GiftBinding, now: f64) -> str fails { NoGift } {
+    let x = read_json(text) ?? { fail NoGift {} }
+    for (k, v) in [("giftId", b.gift.clone()), ("room", b.room.clone()), ("archiveSha256", b.sha.clone()), ("prefixSha256", b.prefix.clone()), ("challenge", b.challenge.clone())] { if x.at(k).words() != Option<str>.Some(v.clone()) { fail NoGift {} } }
+    for (k, v) in [("version", 1.0f64), ("expiresAt", b.expires), ("archiveSize", b.size), ("generation", b.turn), ("offset", b.from)] { if x.at(k).amount() != Option<f64>.Some(v) { fail NoGift {} } }
+    let o = x.at("offer").words() ?? ""
+    if o.len() == 0 || o.len() > 65536 || b.expires <= now { fail NoGift {} }
+    o
+}
+/// What the proof is made over. The two descriptions stand in it as their hashes.
+pub fn GiftBinding.transcript(b: GiftBinding, offer: str, answer: str) -> str { "operalibre-peer-proof-v1\n${b.room}\n${b.gift}\n${number(b.expires)}\n${number(b.turn)}\n${number(b.size)}\n${b.sha}\n${number(b.from)}\n${b.prefix}\n${b.challenge}\n$offer\n$answer" }
+
+/// The turn of the room that the broker names, when it knows the claim.
+pub fn gift_turn(text: str) -> Option<f64> { if read_json(text) is .Some(x) { if whole_of(x.at("generation")) is .Some(n) { if n >= 0.0 && n < 9007199254740991.0 { return .Some(n) } } }; .None }
+/// The sender's description among what the broker holds for this side: none yet, or exactly one.
+pub fn sent_offer(text: str) -> Option<(str, str)> fails { NoGift } {
+    let l = (read_json(text) ?? { fail NoGift {} }).items() ?? { fail NoGift {} }
+    if l.len() == 0 { return .None }
+    let m = l[0].at("message").words() ?? ""
+    if l.len() > 1 || l[0].at("sequence").amount() != Option<f64>.Some(1.0) || l[0].at("kind").words() != Option<str>.Some("offer") || m.len() == 0 || m.len() > 7168 { fail NoGift {} }
+    let x = read_json(m) ?? { fail NoGift {} }
+    let (.Some(p), .Some(s)) = (x.at("payload").words(), x.at("signature").words()) else { fail NoGift {} }
+    .Some((p, s))
+}
+/// The sender's word that all has arrived.
+pub fn is_gift_receipt(text: str, size: f64, sha: str) -> bool { if text.len() > 512 { return false }; if read_json(text) is .Some(x) { x.exactly(["sha256", "size", "type"]) && x.at("type").words() == Option<str>.Some("receipt-confirmed") && x.at("size").amount() == Option<f64>.Some(size) && x.at("sha256").words() == Option<str>.Some(sha.clone()) } else { false } }
+
+/// Keep the original values until each archive has actually been cleaned up.
+/// Only the expiry check needs to interpret them as timestamps.
+pub fn gifts_begun(text: str) -> Vec<(str, Json)> {
+    if read_json(text) is .Some(x) { if x is .Object(l) { return l.clone() } }
+    []
+}

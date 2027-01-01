@@ -1,0 +1,173 @@
+/// STUN messages (RFC 8489), which also carry ICE (RFC 8445) and TURN (RFC 8656).
+namespace rtc
+
+pub const COOKIE: u32 = 0x2112a442
+priv const HEADER: u64 = 20
+priv const MARK: u32 = 0x5354554e
+
+pub const BINDING: u16 = 0x0001
+pub const BINDING_OK: u16 = 0x0101
+pub const BINDING_ERROR: u16 = 0x0111
+
+priv const MAPPED: u16 = 0x0001
+pub const USERNAME: u16 = 0x0006
+priv const INTEGRITY: u16 = 0x0008
+pub const ERROR_CODE: u16 = 0x0009
+pub const CHANNEL_NUMBER: u16 = 0x000c
+pub const LIFETIME: u16 = 0x000d
+pub const PEER_ADDRESS: u16 = 0x0012
+pub const DATA: u16 = 0x0013
+pub const REALM: u16 = 0x0014
+pub const NONCE: u16 = 0x0015
+pub const RELAYED_ADDRESS: u16 = 0x0016
+pub const TRANSPORT: u16 = 0x0019
+pub const MAPPED_ADDRESS: u16 = 0x0020
+pub const PRIORITY: u16 = 0x0024
+pub const USE_CANDIDATE: u16 = 0x0025
+priv const FINGERPRINT: u16 = 0x8028
+pub const CONTROLLED: u16 = 0x8029
+pub const CONTROLLING: u16 = 0x802a
+
+/// A message being written.
+pub struct StunOut { priv b: std.bytes.Bytes }
+
+pub fn StunOut.new(kind: u16, id: [u8; 12]) -> StunOut {
+    let b = std.bytes.Bytes.with_capacity(160)
+    b.push_u16_be(kind)
+    b.push_u16_be(0)
+    b.push_u32_be(COOKIE)
+    b.push_bytes(id)
+    StunOut { b }
+}
+
+pub fn StunOut.add(mut m: StunOut, kind: u16, value: [u8]) requires value.len <= 1500 {
+    m.b.push_u16_be(kind)
+    m.b.push_u16_be(value.len.to_u16())
+    m.b.push_bytes(value)
+    while m.b.len() % 4 != 0 { m.b.push_byte(0) }
+}
+
+pub fn StunOut.add_u32(mut m: StunOut, kind: u16, value: u32) {
+    m.b.push_u16_be(kind)
+    m.b.push_u16_be(4)
+    m.b.push_u32_be(value)
+}
+
+pub fn StunOut.add_u64(mut m: StunOut, kind: u16, value: u64) {
+    m.b.push_u16_be(kind)
+    m.b.push_u16_be(8)
+    m.b.push_u64_be(value)
+}
+
+pub fn StunOut.add_place(mut m: StunOut, kind: u16, p: Place) {
+    m.b.push_u16_be(kind)
+    m.b.push_u16_be(8)
+    m.b.push_u16_be(1)
+    m.b.push_u16_be(p.port ^ (COOKIE >> 16).to_u16())
+    m.b.push_u32_be(p.ip ^ COOKIE)
+}
+
+/// Ends the message with a keyed hash, when there is a key, and with a checksum when asked.
+pub fn StunOut.finish(move m: StunOut, key: Option<[u8]>, mark: bool) -> Vec<u8> {
+    let StunOut { b } = move m
+    if key is .Some(k) {
+        b.put_u16_be(2, (b.len() - HEADER + 24).to_u16())
+        let tag = std.crypto.hmac_sha1(k, b.view_of())
+        b.push_u16_be(INTEGRITY)
+        b.push_u16_be(20)
+        b.push_bytes(tag)
+    }
+    if mark {
+        b.put_u16_be(2, (b.len() - HEADER + 8).to_u16())
+        let sum = std.hash.crc32(b.view_of()) ^ MARK
+        b.push_u16_be(FINGERPRINT)
+        b.push_u16_be(4)
+        b.push_u32_be(sum)
+    }
+    b.put_u16_be(2, (b.len() - HEADER).to_u16())
+    b.into_vec()
+}
+
+@derive(Copy)
+priv struct Attribute { kind: u16, at: u64, len: u64 }
+
+/// A message as it came. Its offsets belong to the datagram it was read from. Only what comes before the keyed hash
+/// is kept, because nothing after it is protected.
+pub struct Stun { pub kind: u16, pub id: [u8; 12], priv parts: Vec<Attribute>, priv integrity: Option<u64>, pub marked: bool }
+
+priv const MOST_PARTS: u64 = 24
+
+/// Whether a datagram on a shared socket is STUN rather than DTLS or a TURN channel (RFC 7983).
+pub fn is_stun(d: [u8]) -> bool { d.len >= HEADER && d[0] < 4 && std.bytes.load_u32_be(d, 4) == COOKIE }
+
+pub fn Stun.read(d: [u8]) -> Option<Stun> {
+    if !is_stun(d) || std.bytes.load_u16_be(d, 2).to_u64() != d.len - HEADER || d.len % 4 != 0 { return .None }
+    let id: [u8; 12] = [0; 12]
+    for i: u64 in 0..12 { id[i] = d[8 + i] }
+    let out = Stun { kind: std.bytes.load_u16_be(d, 0), id, parts: [], integrity: .None, marked: false }
+    let at = HEADER
+    while at < d.len {
+        if d.len - at < 4 || out.marked { return .None }
+        let kind = std.bytes.load_u16_be(d, at)
+        let len = std.bytes.load_u16_be(d, at + 2).to_u64()
+        let room = (len + 3) / 4 * 4
+        if room > d.len - at - 4 { return .None }
+        if kind == FINGERPRINT {
+            if len != 4 || std.bytes.load_u32_be(d, at + 4) != std.hash.crc32(d[..at]) ^ MARK { return .None }
+            out.marked = true
+        } else if out.integrity is .None {
+            if kind == INTEGRITY {
+                if len != 20 { return .None }
+                out.integrity = .Some(at)
+            } else {
+                if out.parts.len() >= MOST_PARTS { return .None }
+                out.parts.push(Attribute { kind, at: at + 4, len })
+            }
+        }
+        at += 4 + room
+    }
+    .Some(out)
+}
+
+/// The value of the first attribute of this kind.
+pub fn Stun.get(m: Stun, d: [u8], kind: u16) -> Option<[u8]> from { d } {
+    for p in m.parts { if p.kind == kind { return .Some(d[p.at..p.at + p.len]) } }
+    .None
+}
+
+pub fn Stun.get_u32(m: Stun, d: [u8], kind: u16) -> Option<u32> {
+    let .Some(v) = m.get(d, kind) else { return .None }
+    if v.len == 4 { .Some(std.bytes.load_u32_be(v, 0)) } else { .None }
+}
+
+pub fn Stun.get_place(m: Stun, d: [u8], kind: u16) -> Option<Place> {
+    let .Some(v) = m.get(d, kind) else { return .None }
+    if v.len != 8 || v[1] != 1 { return .None }
+    .Some(Place { ip: std.bytes.load_u32_be(v, 4) ^ COOKIE, port: std.bytes.load_u16_be(v, 2) ^ (COOKIE >> 16).to_u16() })
+}
+
+/// The number of an error answer, such as 401.
+pub fn Stun.error(m: Stun, d: [u8]) -> u16 {
+    let .Some(v) = m.get(d, ERROR_CODE) else { return 0 }
+    if v.len < 4 { return 0 }
+    (v[2] & 7).to_u16() * 100 + (v[3] % 100).to_u16()
+}
+
+/// Whether there is a part that has to be understood and is not.
+pub fn Stun.is_strange(m: Stun) -> bool {
+    for p in m.parts {
+        let k = p.kind
+        let known = k == MAPPED || k == USERNAME || k == ERROR_CODE || k == CHANNEL_NUMBER || k == LIFETIME || k == PEER_ADDRESS || k == DATA || k == REALM || k == NONCE || k == RELAYED_ADDRESS || k == TRANSPORT || k == MAPPED_ADDRESS || k == PRIORITY || k == USE_CANDIDATE
+        if k < 0x8000 && !known { return true }
+    }
+    false
+}
+
+/// Whether whoever holds `key` wrote this. The hash covers a header that counts up to its own end.
+pub fn Stun.is_from(m: Stun, d: [u8], key: [u8]) -> bool {
+    let .Some(at) = m.integrity else { return false }
+    let told = std.bytes.Bytes.with_capacity(at)
+    told.push_bytes(d[..at])
+    told.put_u16_be(2, (at - HEADER + 24).to_u16())
+    std.crypto.hmac_sha1_verify(key, told.view_of(), d[at + 4..at + 24])
+}

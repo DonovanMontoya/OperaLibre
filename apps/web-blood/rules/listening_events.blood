@@ -1,0 +1,138 @@
+/// Small facts about how a book is heard, for the year in review: a jump ahead, a sleep timer set again, why it stopped.
+namespace rules
+
+/// A shorter jump is nudging.
+priv const MIN_SKIP: f64 = 10.0
+/// Jumps this close together, each from where the last one landed, are one.
+pub const SKIP_BURST_MS: f64 = 3000.0
+/// Playback back this soon (another track) never stopped.
+pub const STOP_SETTLE_MS: f64 = 1500.0
+priv const STOP_REASON_MS: f64 = 3000.0
+/// Setting the timer this soon after it stopped the book is going on.
+priv const EXTEND_MS: f64 = 300000.0
+
+@derive(Eq)
+pub enum ListeningEvent {
+    SleepTimerExtended { minutes: f64 }
+    /// `source` is "button", "scrub", "chapter", "readAlong" or "other".
+    SkipForward { from: f64, to: f64, source: str }
+    /// `reason` is "paused", "sleepTimer", "bookEnd", "closed" or "unknown".
+    SessionEnded { reason: str }
+}
+
+@derive(Copy, Eq)
+pub enum EventTimer { Skip, Stop }
+
+/// What the app has to do. A timer that is set takes the place of the one of the same kind.
+@derive(Eq)
+pub enum EventStep {
+    Send { book: str, event: ListeningEvent, closing: bool }
+    SetTimer { timer: EventTimer, ms: f64 }
+    ClearTimer { timer: EventTimer }
+}
+
+struct Skip { book: str, from: f64, to: f64, source: str }
+struct StopReason { reason: str, at: f64 }
+
+pub struct Listening { book: str, playing: bool, position: f64, reason: Option<StopReason>, stopped: str, skip: Option<Skip>, slept: Option<f64> }
+
+pub fn Listening.new() -> Listening { Listening { book: "", playing: false, position: 0.0, reason: .None, stopped: "", skip: .None, slept: .None } }
+
+priv fn Listening.flush_skip(mut l: Listening, mut out: Vec<EventStep>) {
+    let skip = l.skip.take()
+    if skip is .Some(s) {
+        out.push(.ClearTimer { timer: .Skip })
+        if !(s.to - s.from < MIN_SKIP) { out.push(.Send { book: s.book.clone(), event: .SkipForward { from: s.from, to: s.to, source: s.source.clone() }, closing: false }) }
+    }
+}
+
+priv fn Listening.settle_stop(mut l: Listening, now: f64, mut out: Vec<EventStep>) {
+    if l.stopped.len() == 0 { return }
+    let reason = "unknown"
+    if l.reason is .Some(r) { if now - r.at <= STOP_REASON_MS + STOP_SETTLE_MS { reason = r.reason.clone() } }
+    l.reason = .None
+    out.push(.Send { book: l.stopped.clone(), event: .SessionEnded { reason }, closing: false })
+    l.stopped = ""
+}
+
+priv fn Listening.settle_now(mut l: Listening, now: f64, mut out: Vec<EventStep>) {
+    if l.stopped.len() == 0 { return }
+    out.push(.ClearTimer { timer: .Stop })
+    l.settle_stop(now, mut out)
+}
+
+/// The book now loaded, whether it plays and where it is. "" for none, or for one the server does not know.
+pub fn Listening.update(mut l: Listening, book: str, playing: bool, position: f64, now: f64) -> Vec<EventStep> {
+    let out: Vec<EventStep> = []
+    if book != l.book {
+        l.flush_skip(mut out)
+        l.settle_now(now, mut out)
+        if l.playing && l.book.len() > 0 { out.push(.Send { book: l.book.clone(), event: .SessionEnded { reason: "unknown" }, closing: false }) }
+        l.book = book.clone()
+        l.playing = playing
+        l.position = position
+        l.reason = .None
+        return out
+    }
+    if position.is_finite() { l.position = position }
+    if l.playing && !playing && l.book.len() > 0 {
+        l.stopped = l.book.clone()
+        out.push(.SetTimer { timer: .Stop, ms: STOP_SETTLE_MS })
+    } else if !l.playing && playing && l.stopped.len() > 0 {
+        out.push(.ClearTimer { timer: .Stop })
+        l.stopped = ""
+        l.reason = .None
+    }
+    l.playing = playing
+    out
+}
+
+pub fn Listening.timer(mut l: Listening, which: EventTimer, now: f64) -> Vec<EventStep> {
+    let out: Vec<EventStep> = []
+    if which == .Skip { l.flush_skip(mut out) } else { l.settle_stop(now, mut out) }
+    out
+}
+
+/// Says why playback is about to stop, just before it does.
+pub fn Listening.explain_stop(mut l: Listening, reason: str, now: f64) {
+    l.reason = .Some(StopReason { reason: reason.clone(), at: now })
+    if reason == "sleepTimer" { l.slept = .Some(now) }
+}
+
+/// A jump the listener chose in the loaded book.
+pub fn Listening.skip_to(mut l: Listening, book: str, to: f64, source: str) -> Vec<EventStep> {
+    let out: Vec<EventStep> = []
+    if book != l.book || book.len() == 0 || !to.is_finite() { return out }
+    let from = l.position
+    let more = if l.skip is .Some(s) { s.book == book && (from - s.to).abs() <= 2.0 && to > s.to } else { false }
+    if more {
+        out.push(.ClearTimer { timer: .Skip })
+        if l.skip.take() is .Some(s) { l.skip = .Some(Skip { book: s.book.clone(), from: s.from, to, source: s.source.clone() }) }
+    } else {
+        l.flush_skip(mut out)
+        if to <= from { return out }
+        l.skip = .Some(Skip { book: book.clone(), from, to, source: source.clone() })
+    }
+    out.push(.SetTimer { timer: .Skip, ms: SKIP_BURST_MS })
+    l.position = to
+    out
+}
+
+/// A sleep timer was set. It counts as going on when one was running or had just stopped the book.
+pub fn Listening.sleep_timer_set(mut l: Listening, minutes: f64, running: bool, now: f64) -> Vec<EventStep> {
+    let out: Vec<EventStep> = []
+    if l.book.len() == 0 || !(minutes > 0.0) { return out }
+    let just = if l.slept is .Some(at) { now - at <= EXTEND_MS } else { false }
+    l.slept = .None
+    if running || just { out.push(.Send { book: l.book.clone(), event: .SleepTimerExtended { minutes }, closing: false }) }
+    out
+}
+
+/// The page is going away, and with it a book still playing.
+pub fn Listening.closing(mut l: Listening, now: f64) -> Vec<EventStep> {
+    let out: Vec<EventStep> = []
+    l.flush_skip(mut out)
+    l.settle_now(now, mut out)
+    if l.playing && l.book.len() > 0 { out.push(.Send { book: l.book.clone(), event: .SessionEnded { reason: "closed" }, closing: true }) }
+    out
+}

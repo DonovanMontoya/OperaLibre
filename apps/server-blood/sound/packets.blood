@@ -1,0 +1,237 @@
+/// The phone app's view of an AAC track: every packet padded to one size, so its index is a few numbers
+/// instead of a long table. Padding is made as it is read and never written. Timing and decoder details keep
+/// their bytes; only one plain AAC-LC track in an ordinary file qualifies.
+namespace sound
+
+pub struct Packets {
+    pub front: std.bytes.Bytes
+    pub length: u64
+    sizes: Vec<u16>
+    /// Packet numbers with their place in the file, at each chunk and every 256 packets between.
+    marks: Vec<(u64, u64)>
+    width: u64
+}
+
+/// A piece the caller has to read from the file: `n` bytes at `from`, for place `to` in the answer.
+pub struct Piece { pub from: u64, pub to: u64, pub n: u64 }
+
+/// A box within the index: `d[from..end]`, header included.
+@derive(Copy)
+priv struct Atom { from: u64, end: u64 }
+
+priv fn kind_at(d: [u8], a: Atom) -> str { std.text.from_utf8_lossy(d[a.from + 4..a.from + 8]) }
+
+/// The 32-bit number `at` bytes into a box.
+priv fn word(d: [u8], a: Atom, at: u64) -> u64 fails { Odd } { if a.from + at + 4 > a.end { fail Odd {} } else { be32(d, a.from + at) } }
+
+priv fn bytes_are(d: [u8], a: Atom, at: u64, want: [u8]) -> bool {
+    if a.from + at + want.len > a.end { return false }
+    for i in 0..want.len { if d[a.from + at + i] != want[i] { break false } } else { true }
+}
+
+priv fn atoms(d: [u8], from: u64, end: u64) -> Vec<Atom> fails { Odd } {
+    let out: Vec<Atom> = []
+    let at = from
+    if at > end { fail Odd {} }
+    while at < end {
+        if end - at < 8 { fail Odd {} }
+        let n = be32(d, at)
+        if n < 8 || n > end - at || out.len() >= 4096 { fail Odd {} }
+        out.push(Atom { from: at, end: at + n })
+        at += n
+    }
+    out
+}
+
+/// The only box of that kind directly inside `a`.
+priv fn child(d: [u8], a: Atom, kind: str) -> Atom fails { Odd } {
+    let found: Vec<Atom> = [x for x in atoms(d, a.from + 8, a.end)? if kind_at(d, x) == kind]
+    if found.len() == 1 { found[0] } else { fail Odd {} }
+}
+
+priv fn is_sound(d: [u8], track: Atom) -> bool { try { bytes_are(d, child(d, child(d, track, "mdia")?, "hdlr")?, 16, b"soun") } catch { Odd {} => false } }
+
+/// An MPEG-4 descriptor of kind `tag` at `at`: where its contents start and end.
+priv fn descriptor(d: [u8], at: u64, end: u64, tag: u8) -> (u64, u64) fails { Odd } {
+    if at >= end || d[at] != tag { fail Odd {} }
+    let n: u64 = 0
+    for i in 1..5 {
+        if at + i >= end { fail Odd {} }
+        let v = d[at + i].to_u64()
+        n = n * 128 + (v & 127)
+        if v < 128 {
+            let start = at + i + 1
+            if n > end - start { fail Odd {} }
+            return (start, start + n)
+        }
+    }
+    fail Odd {}
+}
+
+/// Whether the decoder details say plain AAC-LC.
+priv fn is_plain_aac(d: [u8], esds: Atom) -> bool {
+    try {
+        let (es, es_end) = descriptor(d, esds.from + 12, esds.end, 3)?
+        if es_end - es < 3 || d[es + 2] != 0 { return false }
+        let (dec, dec_end) = descriptor(d, es + 3, es_end, 4)?
+        if dec_end - dec < 13 || d[dec] != 64 { return false }
+        let (c, c_end) = descriptor(d, dec + 13, dec_end, 5)?
+        c_end - c >= 2 && d[c] >> 3 == 2
+    } catch { Odd {} => false }
+}
+
+priv fn table(kind: str, words: Vec<u64>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    push32(mut out, 8 + words.len() * 4)
+    out.push_str(kind)
+    for w in words { push32(mut out, w) }
+    out
+}
+
+priv struct Rewrite { track: Atom, sizes: std.bytes.Bytes, chunks: std.bytes.Bytes, offset: std.bytes.Bytes, offsets: Vec<u64> }
+
+priv fn rewrite(d: [u8], a: Atom, mut w: Rewrite, mut out: std.bytes.Bytes, depth: u64) fails { Odd } {
+    if depth > 8 { fail Odd {} }
+    let kind = kind_at(d, a)
+    match kind {
+        "moov" | "trak" | "mdia" | "minf" | "stbl" | "udta" | "meta" | "ilst" => (),
+        _ => { out.push_bytes(d[a.from..a.end]); return },
+    }
+    let head: u64 = if kind == "meta" { 12 } else { 8 }
+    if a.end - a.from < head { fail Odd {} }
+    let start = out.len()
+    out.push_bytes(d[a.from..a.from + head])
+    for x in atoms(d, a.from + head, a.end)? {
+        match kind_at(d, x) {
+            "trak" => if x.from == w.track.from { rewrite(d, x, mut w, mut out, depth + 1)? },
+            "tref" | "covr" => (),
+            "stsz" => out.push_bytes(w.sizes.view_of()),
+            "stsc" => out.push_bytes(w.chunks.view_of()),
+            "stco" | "co64" => { w.offsets.push(out.len()); out.push_bytes(w.offset.view_of()) },
+            "mvex" | "cmov" | "saio" | "sinf" | "iloc" | "uuid" | "ctts" | "stss" | "stz2" => fail Odd {},
+            _ => rewrite(d, x, mut w, mut out, depth + 1)?,
+        }
+    }
+    let n = out.len() - start
+    patch32(mut out, start, n)
+}
+
+/// `first` is the file's `ftyp` box, `d` its `moov` box, and `media..media_end` what `mdat` holds.
+pub fn packets(first: [u8], d: [u8], media: u64, media_end: u64) -> Option<Packets> { try { .Some(build(first, d, media, media_end)?) } catch { Odd {} => .None } }
+
+priv fn build(first: [u8], d: [u8], media: u64, media_end: u64) -> Packets fails { Odd } {
+    let moov = Atom { from: 0, end: d.len }
+    let heard: Vec<Atom> = [t for t in atoms(d, 8, d.len)? if kind_at(d, t) == "trak" && is_sound(d, t)]
+    if heard.len() != 1 { fail Odd {} }
+    let track = heard[0]
+    let minf = child(d, child(d, track, "mdia")?, "minf")?
+    let stbl = child(d, minf, "stbl")?
+    // The audio has to be in this file.
+    let dref = child(d, child(d, minf, "dinf")?, "dref")?
+    if word(d, dref, 12)? != 1 { fail Odd {} }
+    let refs = atoms(d, dref.from + 16, dref.end)?
+    if refs.len() != 1 || kind_at(d, refs[0]) != "url " || refs[0].end - refs[0].from != 12 || word(d, refs[0], 8)? != 1 { fail Odd {} }
+    let stsd = child(d, stbl, "stsd")?
+    if word(d, stsd, 12)? != 1 || !bytes_are(d, stsd, 20, b"mp4a") || !bytes_are(d, stsd, 30, b"\x00\x01") || !bytes_are(d, stsd, 32, b"\x00\x00") { fail Odd {} }
+    let inner = atoms(d, stsd.from + 52, stsd.end)?
+    let esds = for x in inner { if kind_at(d, x) == "esds" { break x } } else { fail Odd {} }
+    if word(d, esds, 8)? != 0 || !is_plain_aac(d, esds) { fail Odd {} }
+    let stsz = child(d, stbl, "stsz")?
+    if word(d, stsz, 8)? != 0 || word(d, stsz, 12)? != 0 { fail Odd {} }
+    let count = word(d, stsz, 16)?
+    if count == 0 || stsz.end - stsz.from != 20 + count * 4 { fail Odd {} }
+    let sizes: Vec<u16> = Vec.with_capacity(count)
+    let width: u64 = 0
+    for i in 0..count {
+        let n = be32(d, stsz.from + 20 + i * 4)
+        if n == 0 || n > 65535 { fail Odd {} }
+        width = std.num.max(width, n)
+        sizes.push(n.to_u16())
+    }
+    let stsc = child(d, stbl, "stsc")?
+    if word(d, stsc, 8)? != 0 { fail Odd {} }
+    let runs = word(d, stsc, 12)?
+    if runs == 0 || stsc.end - stsc.from != 16 + runs * 12 || word(d, stsc, 16)? != 1 { fail Odd {} }
+    let narrow: Option<Atom> = try child(d, stbl, "stco")
+    let wide = narrow is .None
+    let offsets = if narrow is .Some(x) { x } else { child(d, stbl, "co64")? }
+    if word(d, offsets, 8)? != 0 { fail Odd {} }
+    let chunks = word(d, offsets, 12)?
+    if offsets.end - offsets.from != 16 + chunks * (if wide { 8 } else { 4 }) { fail Odd {} }
+    let last: u64 = 0
+    for i in 0..runs {
+        let at = 16 + i * 12
+        let chunk = word(d, stsc, at)?
+        if chunk <= last || chunk > chunks || word(d, stsc, at + 8)? != 1 { fail Odd {} }
+        last = chunk
+    }
+    let marks: Vec<(u64, u64)> = []
+    let (sample, run, before) = (0u64, 0u64, media)
+    for c in 0..chunks {
+        while run + 1 < runs && be32(d, stsc.from + 28 + run * 12) <= c + 1 { run += 1 }
+        let n = be32(d, stsc.from + 20 + run * 12)
+        if n == 0 || n > count - sample { fail Odd {} }
+        let p = offsets.from + 16 + c * (if wide { 8 } else { 4 })
+        let place = if wide { (be32(d, p) << 32) | be32(d, p + 4) } else { be32(d, p) }
+        if place < before || place > media_end { fail Odd {} }
+        for j in 0..n {
+            if j == 0 || sample % 256 == 0 {
+                if marks.len() >= 2000000 { fail Odd {} }
+                marks.push((sample, place))
+            }
+            place += sizes[sample].to_u64()
+            sample += 1
+        }
+        if place > media_end { fail Odd {} }
+        before = place
+    }
+    if sample != count { fail Odd {} }
+    let w = Rewrite { track, sizes: table("stsz", [0, width, count]), chunks: table("stsc", [0, 1, 1, count, 1]), offset: table("co64", [0, 1, 0, 0]), offsets: [] }
+    let front = std.bytes.Bytes.new()
+    front.push_bytes(first)
+    rewrite(d, moov, mut w, mut front, 0)?
+    let payload = count * width
+    push32(mut front, 1)
+    front.push_str("mdat")
+    push32(mut front, (payload + 16) >> 32)
+    push32(mut front, (payload + 16) & 4294967295)
+    if w.offsets.len() != 1 || front.len() > 65536 { fail Odd {} }
+    let start = front.len()
+    patch32(mut front, w.offsets[0] + 20, start)
+    Packets { front: move front, length: start + payload, sizes, marks, width }
+}
+
+pub fn Packets.cost(p: Packets) -> u64 { p.front.len() + p.sizes.len() * 2 + p.marks.len() * 16 }
+
+/// Adds `count` bytes from `offset` to `out`, leaving zeros where the pieces it answers with belong.
+pub fn Packets.read(p: Packets, offset: u64, count: u64, mut out: std.bytes.Bytes) -> Vec<Piece> requires offset <= p.length && count <= p.length - offset {
+    let need: Vec<Piece> = []
+    let base = out.len()
+    let end = offset + count
+    let front = p.front.len()
+    if offset < front { out.push_bytes(p.front.view_of()[offset..std.num.min(end, front)]) }
+    while out.len() - base < count { out.push_byte(0) }
+    let at = std.num.max(offset, front)
+    if at >= end { return need }
+    let sample = (at - front) / p.width
+    let place = p.place(sample)
+    while at < end {
+        let within = (at - front) % p.width
+        let n = std.num.min(end - at, p.width - within)
+        let size = p.sizes[sample].to_u64()
+        if within < size { need.push(Piece { from: place + within, to: base + at - offset, n: std.num.min(n, size - within) }) }
+        at += n
+        sample += 1
+        if at < end { place = p.place(sample) }
+    }
+    need
+}
+
+/// Where a packet starts in the file.
+priv fn Packets.place(p: Packets, sample: u64) -> u64 {
+    let (low, high) = (0u64, p.marks.len())
+    while high - low > 1 { let mid = (low + high) / 2; if p.marks[mid].0 <= sample { low = mid } else { high = mid } }
+    let (first, place) = p.marks[low]
+    for i in first..sample { place += p.sizes[i].to_u64() }
+    place
+}

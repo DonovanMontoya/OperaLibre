@@ -1,0 +1,114 @@
+/// A gift's archive becomes a book: exactly the files the sender announced, each checked against its announced size and
+/// SHA-256, and all of them or none.
+namespace boxes
+
+pub struct Asset { pub name: str, pub size: u64, pub sha256: str }
+
+priv const MOST_ASSETS: u64 = 256
+pub const MOST_METADATA: u64 = 262144
+
+pub fn id_fits(id: str) -> bool {
+    if id.len() < 16 || id.len() > 128 { return false }
+    word_fits(id)
+}
+priv fn word_fits(s: str) -> bool { for i in 0..s.len() { let b = s.byte(i); if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-') { return false } }; true }
+pub fn hash_fits(s: str) -> bool { if s.len() != 64 { return false }; for i in 0..64u64 { let b = s.byte(i); if !((b >= 'a' && b <= 'f') || (b >= '0' && b <= '9')) { return false } }; true }
+
+priv fn announced(id: str, assets: Vec<Asset>) -> Map<str, Asset> fails { Bad } {
+    if !id_fits(id) || assets.len() == 0 || assets.len() > MOST_ASSETS { fail bad("Invalid gift manifest.") }
+    let all: Map<str, Asset> = Map.new()
+    let total: u64 = 0
+    for a in assets {
+        if !name_fits(a.name) || !hash_fits(a.sha256) || a.size > MOST - total || all.contains(a.name) { fail bad("Invalid gift asset.") }
+        total += a.size
+        all.insert(a.name.clone(), Asset { name: a.name.clone(), size: a.size, sha256: a.sha256.clone() })
+    }
+    all
+}
+
+/// A folder that is really there, under its real name, not through a link.
+pub fn real_folder(path: str) -> bool needs { std.sys.Fs } {
+    let st: Option<std.sys.Stat> = try std.sys.Fs.lstat(path)
+    let where: Option<str> = try std.sys.Fs.resolve(path)
+    if st is .Some(s) { if s.kind != std.sys.FileKind.Dir { return false } } else { return false }
+    where is .Some(w) && w == path
+}
+
+/// Unpacks `archive` into `root/gift-ID` and answers that folder. A gift that is there already is checked again instead,
+/// so a repeated import after a crash ends well. `mark` names the working folder.
+pub fn unpack_gift(archive: str, root: str, id: str, assets: Vec<Asset>, mark: str) -> str needs { std.sys.Fs, Room } fails { Bad } {
+    let want = announced(id, assets)?
+    if !real_folder(root) { fail bad("Private import root is unavailable.") }
+    try { std.sys.Fs.with_lock("$root/.gift-lock-$id", .Exclusive) {
+        let dest = "$root/gift-$id"
+        if (try std.sys.Fs.lstat(dest)) is .Ok(_) { check_gift(dest, want)?; return dest }
+        let work = "$root/.gift-staging-$mark"
+        try { std.sys.Fs.create_dir(work)? } catch { std.sys.IoError { .. } => fail bad("Cannot create gift staging directory.") }
+        let done = try fill(archive, work, want)
+        if done is .Err(e) { let _ = try clear(work); fail Bad { why: e.why.clone() } }
+        if (try std.sys.Fs.rename(work, dest)) is .Err(_) { let _ = try clear(work); fail bad("Cannot commit gift.") }
+        dest
+    }? } catch { Bad { why } => fail Bad { why }, std.sys.IoError { .. } => fail bad("Private import root is unavailable.") }
+}
+
+priv fn fill(archive: str, work: str, want: Map<str, Asset>) needs { std.sys.Fs, Room } fails { Bad } {
+    let fd = try { std.sys.Fs.open(archive, .ReadNonBlockNoFollow)? } catch { std.sys.IoError { .. } => fail bad("The archive cannot be read.") }
+    defer std.sys.close_quiet(move fd)
+    let size = try { std.sys.Fs.size(fd)? } catch { std.sys.IoError { .. } => fail bad("The archive cannot be read.") }
+    let all = entries(fd, size, MOST_ASSETS, true)?
+    if all.len() != want.len() { fail bad("ZIP directory count mismatch.") }
+    for e in all { let a = want.get_cloned(e.name); let right = if a is .Some(x) { x.size == e.size } else { false }; if !right { fail bad("Invalid ZIP directory entry.") } }
+    for e in all {
+        let to = try { std.sys.Fs.open("$work/${e.name}", .CreateNew)? } catch { std.sys.IoError { .. } => fail bad("Duplicate gift file.") }
+        let r = try unpack(fd, e, to)
+        let safe = try std.sys.Fs.sync(to, .Stable)
+        std.sys.close_quiet(move to)
+        match r { .Err(x) => fail Bad { why: x.why.clone() }, .Ok(hash) => if hash != (want.get_cloned(e.name) ?? fail bad("Gift is incomplete.")).sha256 { fail bad("Gift integrity check failed.") } }
+        if safe is .Err(_) { fail bad("The file could not be written.") }
+    }
+}
+
+/// The SHA-256 of a plain file, which must be exactly `size` bytes long.
+pub fn hash_of(path: str, size: u64) -> Option<str> needs { std.sys.Fs } {
+    let fd = try { std.sys.Fs.open(path, .ReadNonBlockNoFollow)? } catch { std.sys.IoError { .. } => return .None }
+    let r = hash_open(fd, size)
+    std.sys.close_quiet(move fd)
+    r
+}
+pub fn hash_open(fd: std.os.Fd, size: u64) -> Option<str> needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.stat_fd(fd)? } catch { std.sys.IoError { .. } => return .None }
+    if st.kind != std.sys.FileKind.File || st.len != size { return .None }
+    let h = std.crypto.Sha256.new()
+    let at: u64 = 0
+    while true {
+        let b = std.bytes.Bytes.new()
+        let n = try { std.sys.Fs.read_at(fd, at, 262144, mut b)? } catch { std.sys.IoError { .. } => return .None }
+        if n == 0 { break }
+        if n > size - at { return .None }
+        h.update(b.view_of())
+        at += n
+    }
+    if at == size { .Some(std.enc.hex_str(h.finish())) } else { .None }
+}
+
+priv fn check_gift(folder: str, want: Map<str, Asset>) needs { std.sys.Fs } fails { Bad } {
+    if !real_folder(folder) { fail bad("Invalid gift directory.") }
+    let count: u64 = 0
+    let all = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { .. } => fail bad("Gift contents changed.") }
+    for e in all {
+        if e.name == "." || e.name == ".." { continue }
+        count += 1
+        let a = want.get_cloned(e.name) ?? fail bad("Gift contents changed.")
+        let h = hash_of("$folder/${e.name}", a.size) ?? fail bad("Gift contents changed.")
+        if h != a.sha256 { fail bad("Gift integrity check failed.") }
+    }
+    if count != want.len() { fail bad("Gift contents changed.") }
+}
+
+/// The gift's description, read back only if it is still what was announced.
+pub fn description(folder: str, a: Asset) -> str needs { std.sys.Fs } fails { Bad } {
+    if a.size < 1 || a.size > MOST_METADATA || !name_fits(a.name) || !hash_fits(a.sha256) || !real_folder(folder) { fail bad("The gift's description cannot be read.") }
+    let bytes = try { std.sys.Fs.read_regular_bounded_nofollow("$folder/${a.name}", a.size)? } catch { std.sys.IoError { .. } => fail bad("The gift's description cannot be read.") }
+    if bytes.len() != a.size || std.enc.hex_str(std.crypto.sha256(bytes)) != a.sha256 { fail bad("The gift's description cannot be read.") }
+    try { bytes.to_str()? } catch { std.Malformed { .. } => fail bad("The gift's description cannot be read.") }
+}

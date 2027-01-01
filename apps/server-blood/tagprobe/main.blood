@@ -1,0 +1,27 @@
+namespace tagprobe
+
+priv fn quoted(s: str) -> str { std.json.encode(s) }
+
+/// One line per file: `none`, or length, fields, pictures and chapters.
+priv fn describe(path: str) -> str needs { std.sys.Fs } {
+    let result: Option<tags.Found> = try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.close_quiet(move fd)
+        tags.read(fd, std.sys.Fs.size(fd)?)
+    } catch { std.sys.IoError { .. } => .None }
+    let .Some(f) = result else { return "none" }
+    let out = "${f.millis}"
+    for i in f.items { out.push(" ${i.key}=${quoted(i.value)}/${quoted(i.description)}") }
+    for p in f.pictures { out.push(" picture:${p.front}:${p.data.len()}") }
+    for c in f.chapters { out.push(" chapter:${c.source}:${(c.start * 1000.0).to_i64()}:${quoted(c.title)}") }
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let input = std.bytes.Bytes.new()
+        while std.sys.Stdio.read_in(mut input)? > 0 {}
+        for path in input.to_str()?.lines() { std.sys.Stdio.write_out("${describe(path)}\n")? }
+        0
+    } catch { _ => 1 }
+}

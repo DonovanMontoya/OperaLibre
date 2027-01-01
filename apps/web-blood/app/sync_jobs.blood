@@ -1,0 +1,393 @@
+/// Making read-alongs: the queue, the nightly run and every book that could have one.
+namespace app
+
+const SYNC_JOBS: str = "/api/jobs?kind=sync-generate"
+
+struct Plan { book: str = "", at: f64 = 0.0, status: str = "", job: str = "", error: str = "" }
+priv fn read_plan(mut r: rules.Reader) -> Plan {
+    let x = Plan {}
+    if r.object() { while r.key() is .Some(k) { match k { "bookId" => x.book = r.text(), "runAt" => x.at = r.number(), "status" => x.status = r.text(), "jobId" => x.job = r.text(), "error" => x.error = r.text(), _ => r.skip() } } }
+    x
+}
+fn Plan.waits(x: Plan) -> bool { x.status == "scheduled" || x.status == "dispatching" }
+
+struct Sweep { enabled: bool = false, time: str = "", zone: str = "", books: Option<f64> = .None, next: f64 = 0.0, last: f64 = 0.0, queued: f64 = 0.0, error: str = "", waiting: f64 = 0.0, eligible: f64 = 0.0 }
+priv fn read_sweep(text: str) -> Option<Sweep> {
+    let r = rules.Reader.new(text)
+    let x = Sweep {}
+    if !r.object() { return .None }
+    while r.key() is .Some(k) { match k {
+        "enabled" => x.enabled = r.maybe_flag() ?? false, "localTime" => x.time = r.text(), "timeZone" => x.zone = r.text(), "booksPerNight" => x.books = r.maybe_number(), "nextRunAt" => x.next = r.number(), "lastRunAt" => x.last = r.number(), "lastQueued" => x.queued = r.number(),
+        "lastError" => x.error = r.text(), "pendingCount" => x.waiting = r.number(), "eligibleCount" => x.eligible = r.number(), _ => r.skip(),
+    } }
+    if r.ends() { .Some(x) } else { .None }
+}
+
+/// The chapters of the book whose grade was opened.
+struct GradeReport { book: str = "", known: bool = false, error: str = "", estimate: bool = false, language: str = "", chapters: Vec<rules.SyncChapter> = [], picked: Vec<f64> = [], busy: bool = false, said: str = "", failed: bool = false }
+
+struct Monitor {
+    open: bool = false
+    round: u32 = 0
+    jobs: Option<Vec<rules.Job>> = .None
+    /// When the list was last seen to change, for the minutes beside a running job.
+    jobs_at: f64 = 0.0
+    fresh: bool = true
+    asking_jobs: bool = false
+    asking_plans: bool = false
+    asking_sweep: bool = false
+    books_at: f64 = 0.0
+    plans: Option<Vec<Plan>> = .None
+    plans_error: str = ""
+    library_error: str = ""
+    error: str = ""
+    /// The book something went wrong with, and what.
+    wrong_book: str = ""
+    wrong: str = ""
+    busy_book: str = ""
+    busy_job: str = ""
+    job_changed: bool = false
+    queue_error: str = ""
+    /// The book a time is being chosen for.
+    planning: str = ""
+    plan_time: str = ""
+    query: str = ""
+    report: GradeReport = GradeReport {}
+    sweep: Option<Sweep> = .None
+    per_night: f64 = 2.0
+    night_time: str = "01:00"
+    adopted: bool = false
+    /// "run" or "rule".
+    sweep_busy: str = ""
+    sweep_error: str = ""
+    sweep_said: str = ""
+    /// The books that can have a read-along, by title, and for which library that was worked out.
+    able: Vec<u64> = []
+    able_for: u32 = 0
+}
+
+@derive(Copy)
+enum MonitorMsg {
+    Jobs, JobsTick, Plans, Books, PlansTick, Sweep, SweepTick, Visible, Focus
+    Query, OpenBook(u32), Job(u32, JobAct), Sync(u32), SyncAs(u32), PlanBook(u32), PlanTime, PlanSend, PlanMoment(u32), PlanCancel, Unplan(u32), Dismiss(u32)
+    GradeReport(u32), ReportCame, Pick(u32), Rerun, OwnLanguage, HeardLanguage
+    NightOn, NightTime, NightBooks, Run
+}
+@derive(Copy, Eq)
+enum JobAct { Up, Down, Pause, Resume, Remove }
+
+fn App.open_monitor(mut a: App, mut p: dom.Page<Msg>) {
+    a.monitor = Monitor { open: true, round: a.monitor.round + 1 }
+    when_seen_again(mut p, .Monitor(.Visible))
+    let _ = p.watch("window", "{\"event\":\"focus\"}", .Monitor(.Focus))
+    a.look_at_syncs(mut p)
+}
+fn App.close_monitor(mut a: App, mut p: dom.Page<Msg>) { if !a.monitor.open { return }; p.stop_where { m => m is .Monitor(_) }; a.monitor = Monitor { round: a.monitor.round + 1 } }
+
+/// Everything is looked at anew, as after a change.
+priv fn App.look_at_syncs(mut a: App, mut p: dom.Page<Msg>) {
+    p.stop_where { m => match m { .Monitor(.Jobs) | .Monitor(.JobsTick) | .Monitor(.Plans) | .Monitor(.Books) | .Monitor(.PlansTick) | .Monitor(.Sweep) | .Monitor(.SweepTick) => true, _ => false } }
+    a.monitor.asking_jobs = false; a.monitor.asking_plans = false; a.monitor.asking_sweep = false; a.monitor.adopted = false; a.monitor.books_at = 0.0; a.monitor.fresh = true
+    a.ask_jobs(mut p); a.ask_plans(mut p); a.ask_sweep(mut p)
+}
+priv fn App.ask_jobs(mut a: App, mut p: dom.Page<Msg>) { if a.monitor.asking_jobs { return }; p.stop_where { m => m is .Monitor(.JobsTick) }; a.monitor.asking_jobs = true; let _ = a.ask_kept(mut p, SYNC_JOBS, .Monitor(.Jobs)) }
+priv fn App.ask_plans(mut a: App, mut p: dom.Page<Msg>) { if a.monitor.asking_plans { return }; p.stop_where { m => m is .Monitor(.PlansTick) }; a.monitor.asking_plans = true; a.ask(mut p, "GET", "/api/sync-schedules", .None, .Monitor(.Plans)) }
+priv fn App.ask_sweep(mut a: App, mut p: dom.Page<Msg>) { if a.monitor.asking_sweep { return }; p.stop_where { m => m is .Monitor(.SweepTick) }; a.monitor.asking_sweep = true; a.ask(mut p, "GET", "/api/sync-sweep", .None, .Monitor(.Sweep)) }
+
+fn App.settle_monitor(mut a: App) {
+    if !a.monitor.open || a.monitor.able_for == a.library.edition { return }
+    a.monitor.able_for = a.library.edition
+    a.monitor.able = [i for i in a.admin.order if a.library.books[i].tracks.len() > 0 && has_epub(a.library.books[i])]
+}
+fn has_epub(b: rules.Book) -> bool { if b.reading_file is .Some(f) { f.extension == "epub" } else { false } }
+/// A map that follows sentence by sentence and belongs to the sound and text as they are now.
+fn has_sync_map(b: rules.Book) -> bool { if b.sync_file is .Some(s) { s.outdated != Option<bool>.Some(true) && (s.source == "sidecar" || s.source == "generated") } else { false } }
+
+fn App.at_monitor(mut a: App, mut p: dom.Page<Msg>, m: MonitorMsg, h: dom.Heard) {
+    if !a.monitor.open { return }
+    let good = went_well(h)
+    match m {
+        .JobsTick => if seen(h) { a.ask_jobs(mut p) }
+        .PlansTick => if seen(h) { a.ask_plans(mut p) }
+        .SweepTick => if seen(h) { a.ask_sweep(mut p) }
+        .Visible => if seen(h) { a.ask_jobs(mut p); a.ask_plans(mut p); a.ask_sweep(mut p) }
+        .Focus => if seen(h) { a.ask_jobs(mut p) }
+        .Jobs => {
+            a.monitor.asking_jobs = false
+            let changed = a.monitor.job_changed
+            if changed { a.monitor.job_changed = false; a.monitor.busy_job = "" }
+            if a.kept_answer(SYNC_JOBS, h) is .Some(text) {
+                let r = rules.Reader.new(text)
+                let all = [j.clone() for j in rules.read_jobs(mut r) if j.kind == "sync-generate"]
+                let jobs = [all[i].clone() for i in rules.sort_jobs(all)]
+                if a.monitor.fresh || rules.jobs_changed(a.monitor.jobs, a.monitor.jobs_at, jobs, a.now) { a.monitor.jobs = .Some(jobs); a.monitor.jobs_at = a.now; a.monitor.fresh = false }
+                a.monitor.error = ""
+            } else { let e = said(h, if changed { "Could not update the sync queue." } else { "Could not refresh sync jobs." }); if changed { a.monitor.queue_error = e } else { a.monitor.error = e } }
+            let wait: u64 = if a.monitor.jobs is .Some(l) { rules.job_poll_ms(l) } else { 15000 }
+            let _ = after(mut p, wait.to_f64(), .Monitor(.JobsTick))
+        }
+        .Plans => {
+            if good {
+                let r = rules.Reader.new(h.text)
+                let l = Vec.new<Plan>()
+                if r.list() { while r.more() { l.push(read_plan(mut r)) } }
+                a.monitor.plans = .Some(l); a.monitor.plans_error = ""
+            } else { a.monitor.plans_error = said(h, "Could not load schedules.") }
+            if a.now - a.monitor.books_at >= 60000.0 { let etag = a.library.etag.clone(); let _ = a.ask_again(mut p, "/api/books", etag, "", .Monitor(.Books)); return }
+            a.monitor.asking_plans = false
+            let _ = after(mut p, 30000.0, .Monitor(.PlansTick))
+        }
+        .Books => {
+            a.monitor.asking_plans = false
+            // The whole app gets what is new, so that there is only one library.
+            if a.take_listing(mut p, h) { a.monitor.books_at = a.now; a.monitor.library_error = "" } else { a.monitor.library_error = "Could not refresh book sync status. Showing the last received library; retrying automatically…" }
+            let _ = after(mut p, 30000.0, .Monitor(.PlansTick))
+        }
+        .Sweep => {
+            a.monitor.asking_sweep = false
+            let got: Option<Sweep> = if good { read_sweep(h.text) } else { .None }
+            if got is .Some(x) {
+                // What is being typed is left alone; only the first answer fills it in.
+                if !a.monitor.adopted { a.monitor.adopted = true; if x.time.len() > 0 { a.monitor.night_time = x.time.clone() }; a.monitor.per_night = x.books ?? 2.0 }
+                a.monitor.sweep_error = ""; a.monitor.sweep = .Some(x)
+            } else { a.monitor.sweep_error = said(h, "Could not load the nightly sync.") }
+            let _ = after(mut p, 30000.0, .Monitor(.SweepTick))
+        }
+        .Query => a.monitor.query = h.text.clone()
+        .OpenBook(i) => { a.close_admin(mut p); a.open_book(i.to_u64()) }
+        .Job(i, act) => { if a.monitor.jobs is .Some(l) { if i.to_u64() < l.len() { let id = l[i.to_u64()].id.clone(); a.change_job(mut p, id, act) } } }
+        .Sync(i) => a.sync_book(mut p, i, "")
+        .SyncAs(i) => { if a.monitor.jobs is .Some(l) { if i.to_u64() < l.len() {
+            let j = l[i.to_u64()]
+            let book = j.target_id ?? ""
+            let to = j.heard_language ?? ""
+            for k in 0..a.library.books.len() { if a.library.books[k].id == book { a.sync_book(mut p, k.to_u32(), to); break } }
+        } } }
+        .PlanBook(i) => {
+            if i.to_u64() >= a.library.books.len() { return }
+            // The next one o'clock in the night, on the clock here.
+            let local = a.now + a.env.tz_offset_minutes.to_f64() * 60000.0
+            let day = std.f64.floor((local - 3600000.0) / 86400000.0) + 1.0
+            a.monitor.plan_time = "${rules.iso_date(day * 86400000.0)[0u64..10]}T01:00"
+            a.monitor.planning = a.library.books[i.to_u64()].id.clone(); a.monitor.wrong = ""; a.monitor.wrong_book = ""
+        }
+        .PlanTime => a.monitor.plan_time = h.text.clone()
+        .PlanCancel => if a.monitor.busy_book.len() == 0 { a.monitor.planning = "" }
+        .PlanSend => {
+            if a.monitor.busy_book.len() > 0 || a.monitor.planning.len() == 0 { return }
+            let id = a.monitor.planning.clone()
+            a.start_book(id)
+            let n = a.note(.Schedule, a.monitor.round, id, "", "")
+            let _ = p.ask("moment", one("text", a.monitor.plan_time), .Some(.Monitor(.PlanMoment(n))))
+        }
+        .PlanMoment(n) => {
+            let at = rules.to_number(h.text)
+            let .Some(e) = a.errand(n) else { return }
+            if !at.is_finite() || at <= a.now { let _ = a.end_errand(n); a.monitor.busy_book = ""; a.monitor.wrong_book = e.at.clone(); a.monitor.wrong = "Choose a future date and time."; return }
+            a.send(mut p, n, "PUT", "/api/sync-schedules/${rules.percent(e.at)}", .Some("{\"runAt\":${rules.number(at)}}"))
+        }
+        .Unplan(i) => {
+            if a.monitor.busy_book.len() > 0 || i.to_u64() >= a.library.books.len() { return }
+            let id = a.library.books[i.to_u64()].id.clone()
+            a.start_book(id)
+            let n = a.note(.Unschedule, a.monitor.round, id, "", "")
+            a.send(mut p, n, "DELETE", "/api/sync-schedules/${rules.percent(id)}", .None)
+        }
+        .Dismiss(i) => {
+            if a.monitor.busy_book.len() > 0 || a.monitor.busy_job.len() > 0 || i.to_u64() >= a.library.books.len() { return }
+            let job = if a.plan_of(a.library.books[i.to_u64()].id) is .Some(x) { x.job.clone() } else { "" }
+            if a.monitor.jobs is .Some(l) { for j in l { if j.id == job { a.change_job(mut p, job, .Remove); return } } }
+            a.at_monitor(mut p, .Unplan(i), h)
+        }
+        .NightOn => { let t = a.monitor.night_time.clone(); let n = a.monitor.per_night; a.save_sweep(mut p, h.text == "1", t, n) }
+        .NightTime => { a.monitor.night_time = h.text.clone(); let on = if a.monitor.sweep is .Some(x) { x.enabled } else { false }; if on { let n = a.monitor.per_night; a.save_sweep(mut p, true, h.text, n) } }
+        .NightBooks => { let n = rules.to_number(h.text); let on = if a.monitor.sweep is .Some(x) { x.enabled } else { false }; let t = a.monitor.night_time.clone(); a.save_sweep(mut p, on, t, n); a.monitor.per_night = n }
+        .Run => {
+            if a.monitor.sweep_busy.len() > 0 || a.monitor.sweep is .None { return }
+            a.monitor.sweep_busy = "run"; a.monitor.sweep_error = ""; a.monitor.sweep_said = ""
+            let n = a.note(.Sweep, a.monitor.round, "", "", "")
+            a.send(mut p, n, "POST", "/api/sync-sweep/run", .None)
+        }
+        _ => a.at_report(mut p, m, h)
+    }
+}
+
+fn App.plan_of(a: App, book: str) -> Option<Plan> { if a.monitor.plans is .Some(l) { for x in l { if x.book == book { return .Some(x.clone()) } } }; .None }
+priv fn App.start_book(mut a: App, id: str) { a.monitor.busy_book = id.clone(); a.monitor.wrong = ""; a.monitor.wrong_book = "" }
+
+priv fn App.save_sweep(mut a: App, mut p: dom.Page<Msg>, on: bool, time: str, books: f64) {
+    if a.monitor.sweep_busy.len() > 0 { return }
+    let zone = if a.monitor.sweep is .Some(x) { if x.zone.len() > 0 { x.zone.clone() } else { a.env.zone.clone() } } else { return }
+    a.monitor.sweep_busy = "rule"; a.monitor.sweep_error = ""
+    let o = rules.Out.new()
+    o.open('{'); o.key("enabled"); o.flag(on); o.field("localTime", time); o.field("timeZone", zone); o.field_number("booksPerNight", books); o.close('}')
+    let n = a.note(.SweepRule, a.monitor.round, "", "", "")
+    a.send(mut p, n, "PUT", "/api/sync-sweep", .Some(o.done()))
+}
+
+priv fn App.change_job(mut a: App, mut p: dom.Page<Msg>, id: str, act: JobAct) {
+    if a.monitor.busy_job.len() > 0 { return }
+    a.monitor.busy_job = id.clone(); a.monitor.queue_error = ""
+    let n = a.note(.ChangeJob, a.monitor.round, id, "", "")
+    let path = "/api/sync-jobs/${rules.percent(id)}"
+    if act == JobAct.Remove { a.send(mut p, n, "DELETE", path, .None) } else { a.send(mut p, n, "PATCH", path, .Some(one("action", match act { .Up => "up", .Down => "down", .Pause => "pause", _ => "resume" }))) }
+}
+
+/// A book is synced whole; with a language the narration is taken for that one from now on.
+priv fn App.sync_book(mut a: App, mut p: dom.Page<Msg>, i: u32, language: str) {
+    if a.monitor.busy_book.len() > 0 || i.to_u64() >= a.library.books.len() { return }
+    let id = a.library.books[i.to_u64()].id.clone()
+    a.start_book(id)
+    if language.len() > 0 { a.set_language(mut p, id, Change { language: language.clone() }); return }
+    let n = a.note(.SyncBook, a.monitor.round, id, "", "")
+    a.send(mut p, n, "POST", "/api/books/${rules.percent(id)}/sync/generate", .None)
+}
+
+/// A change of the language, step by step: it is set, the sync is asked for, and if that fails it is set back.
+struct Change { language: str = "", chapters: str = "", from_report: bool = false, told: str = "", before: str = "", now: str = "", reason: str = "" }
+priv fn Change.write(c: Change) -> str { let o = rules.Out.new(); o.open('{'); o.field("language", c.language); o.field("chapters", c.chapters); o.field("report", if c.from_report { "1" } else { "" }); o.field("told", c.told); o.field("before", c.before); o.field("now", c.now); o.field("reason", c.reason); o.close('}'); o.done() }
+priv fn read_change(t: str) -> Change { Change { language: text_in(t, "language"), chapters: text_in(t, "chapters"), from_report: text_in(t, "report").len() > 0, told: text_in(t, "told"), before: text_in(t, "before"), now: text_in(t, "now"), reason: text_in(t, "reason") } }
+
+priv fn App.set_language(mut a: App, mut p: dom.Page<Msg>, id: str, c: Change) {
+    let n = a.note(.SetLanguage, a.monitor.round, id, "", c.write())
+    a.send(mut p, n, "PUT", "/api/books/${rules.percent(id)}/sync/language", .Some("{\"language\":${if c.language.len() > 0 { quoted(c.language) } else { "null" }}}"))
+}
+
+fn App.monitor_done(mut a: App, mut p: dom.Page<Msg>, e: Errand, h: dom.Heard) {
+    let good = went_well(h)
+    let here = a.monitor.open && e.round == a.monitor.round
+    match e.deed {
+        // Setting the language back must happen also when nobody looks any more.
+        .SetLanguage | .SyncChapters | .UndoLanguage => { a.language_done(mut p, e, h, here); return }
+        _ => if !here { return }
+    }
+    match e.deed {
+        .ChangeJob => { if good { a.monitor.job_changed = true; a.look_at_syncs(mut p) } else { a.monitor.busy_job = ""; a.monitor.queue_error = said(h, "Could not update the sync queue.") } }
+        .Sweep => {
+            a.monitor.sweep_busy = ""
+            if !good { a.monitor.sweep_error = said(h, "Could not start a full sync."); return }
+            let n = numbers_of(h.text)
+            let queued = n.get_cloned("queued") ?? 0.0
+            let skipped = n.get_cloned("skipped") ?? 0.0
+            a.monitor.sweep_said = if queued == 0.0 { if skipped > 0.0 { "Every book that needs a sync is already in the queue." } else { "Nothing to sync." } } else { "Queued ${rules.number(queued)} ${if queued == 1.0 { "book" } else { "books" }}.${if skipped > 0.0 { " ${rules.number(skipped)} already in the queue." } else { "" }}" }
+            a.monitor.sweep_error = text_in(h.text, "error")
+            a.look_at_syncs(mut p)
+        }
+        .SweepRule => {
+            a.monitor.sweep_busy = ""
+            let got: Option<Sweep> = if good { read_sweep(h.text) } else { .None }
+            if got is .Some(x) { a.monitor.sweep = .Some(x) } else { a.monitor.sweep_error = said(h, "Could not save the nightly sync.") }
+        }
+        _ => {
+            a.monitor.busy_book = ""
+            if !good { a.monitor.wrong_book = e.at.clone(); a.monitor.wrong = said(h, "Could not update this book’s sync."); return }
+            if e.deed != Deed.SyncBook {
+                let l = [x.clone() for x in (a.monitor.plans ?? []) if x.book != e.at]
+                if e.deed == Deed.Schedule { let r = rules.Reader.new(h.text); l.push(read_plan(mut r)) }
+                a.monitor.plans = .Some(l)
+            }
+            a.monitor.planning = ""
+            a.look_at_syncs(mut p)
+        }
+    }
+}
+
+priv fn App.language_done(mut a: App, mut p: dom.Page<Msg>, e: Errand, h: dom.Heard, here: bool) {
+    let good = went_well(h)
+    let c = read_change(e.more)
+    let to = "/api/books/${rules.percent(e.at)}/sync"
+    if e.deed == Deed.SetLanguage && good && c.language.len() > 0 {
+        c.before = text_in(h.text, "previousLanguageOverride"); c.now = text_in(h.text, "languageOverride")
+        let n = a.note(.SyncChapters, e.round, e.at, "", c.write())
+        a.send(mut p, n, "POST", "$to/generate", if c.chapters.len() > 0 { .Some("{\"chapters\":${c.chapters}}") } else { .None })
+        return
+    }
+    if e.deed == Deed.SyncChapters && !good && c.language.len() > 0 {
+        c.reason = said(h, "Could not queue the sync.")
+        let n = a.note(.UndoLanguage, e.round, e.at, "", c.write())
+        a.send(mut p, n, "PUT", "$to/language", .Some("{\"language\":${if c.before.len() > 0 { quoted(c.before) } else { "null" }}${if c.now.len() > 0 { ",\"expectedLanguage\":${quoted(c.now)}" } else { "" }}}"))
+        return
+    }
+    if !here { return }
+    let wrong = if e.deed == Deed.UndoLanguage { if good { c.reason.clone() } else { "${c.reason} The language could not be restored. Check the book’s language setting before retrying." } } else if good { "" } else {
+        said(h, if !c.from_report { "Could not update this book’s sync." } else if e.deed == Deed.SyncChapters { "Could not re-run these chapters." } else if c.language.len() > 0 { "Could not re-sync in that language." } else { "Could not change the language." })
+    }
+    if c.from_report {
+        if a.monitor.report.book == e.at { a.monitor.report.busy = false; a.monitor.report.failed = wrong.len() > 0; a.monitor.report.said = if wrong.len() > 0 { wrong.clone() } else { c.told.clone() }; if a.monitor.report.failed == false { a.monitor.report.picked = [] } }
+    } else {
+        a.monitor.busy_book = ""
+        if wrong.len() > 0 { a.monitor.wrong_book = e.at.clone(); a.monitor.wrong = wrong.clone() } else { a.monitor.planning = "" }
+    }
+    // Re-running chapters alone changes no language; everything else may have changed what the report says.
+    if c.language.len() > 0 || e.deed != Deed.SyncChapters { if a.monitor.report.book == e.at { a.ask_report(mut p) } }
+    if wrong.len() == 0 || c.language.len() > 0 || e.deed != Deed.SyncChapters { a.look_at_syncs(mut p) }
+}
+
+priv fn App.ask_report(mut a: App, mut p: dom.Page<Msg>) { p.stop_where { m => m is .Monitor(.ReportCame) }; a.ask(mut p, "GET", "/api/books/${rules.percent(a.monitor.report.book)}/sync/report", .None, .Monitor(.ReportCame)) }
+
+/// The chapters that sound like another language than the book is set to, and which.
+fn GradeReport.misheard(x: GradeReport) -> (Vec<f64>, str) {
+    let l = Vec.new<f64>()
+    let heard = ""
+    for c in x.chapters { if c.problem(language_name) is .Some(q) { let to = q.resync_language ?? ""; if to.len() > 0 { if heard.len() == 0 { heard = to }; l.push(c.index) } } }
+    (l, heard)
+}
+priv fn number_list(l: Vec<f64>) -> str { let o = rules.Out.new(); o.open('['); for x in l { o.number(x) }; o.close(']'); o.done() }
+
+/// Whether single chapters of this book can be done again now.
+fn App.can_rerun(a: App, i: u64) -> bool {
+    let b = a.library.books[i]
+    let ours = if b.sync_file is .Some(s) { s.source == "generated" && s.outdated != Option<bool>.Some(true) } else { false }
+    ours && a.addon_on() && !a.is_syncing(b.id)
+}
+priv fn App.addon_on(a: App) -> bool { if a.admin.addon.state is .Some(x) { x.enabled } else { false } }
+fn App.is_syncing(a: App, book: str) -> bool { if a.monitor.jobs is .Some(l) { for j in l { if (j.is_pending() || j.status == "paused") && j.target_id == Option<str>.Some(book.clone()) { return true } } }; false }
+priv fn App.report_book(a: App) -> Option<u64> { for i in 0..a.library.books.len() { if a.library.books[i].id == a.monitor.report.book { return .Some(i) } }; .None }
+
+priv fn App.at_report(mut a: App, mut p: dom.Page<Msg>, m: MonitorMsg, h: dom.Heard) {
+    let busy = a.monitor.report.busy
+    let id = a.monitor.report.book.clone()
+    match m {
+        .GradeReport(i) => {
+            if i.to_u64() >= a.library.books.len() { return }
+            let to = a.library.books[i.to_u64()].id.clone()
+            p.stop_where { m => m is .Monitor(.ReportCame) }
+            if id == to { a.monitor.report = GradeReport {}; return }
+            a.monitor.report = GradeReport { book: to }
+            a.ask_report(mut p)
+        }
+        .ReportCame => {
+            a.monitor.report.error = ""
+            if !went_well(h) { a.monitor.report.known = false; a.monitor.report.error = said(h, "Could not load this book’s chapter grades."); return }
+            let r = rules.Reader.new(h.text)
+            a.monitor.report.known = true; a.monitor.report.language = ""; a.monitor.report.estimate = false; a.monitor.report.chapters = []
+            if r.object() { while r.key() is .Some(k) { match k { "graded" => a.monitor.report.estimate = r.text() == "estimate", "languageOverride" => a.monitor.report.language = r.text(), "chapters" => a.monitor.report.chapters = rules.read_sync_chapters(mut r), _ => r.skip() } } }
+        }
+        .Pick(i) => {
+            if busy || i.to_u64() >= a.monitor.report.chapters.len() { return }
+            let n = a.monitor.report.chapters[i.to_u64()].index
+            let left = [x for x in a.monitor.report.picked if x != n]
+            if h.text == "1" { left.push(n) }
+            a.monitor.report.picked = left
+        }
+        .Rerun => {
+            let l = a.monitor.report.picked.clone()
+            let .Some(i) = a.report_book() else { return }
+            if busy || l.len() == 0 || !a.can_rerun(i) { return }
+            a.monitor.report.busy = true; a.monitor.report.said = ""
+            let c = Change { chapters: number_list(l), from_report: true, told: "Queued ${l.len()} ${if l.len() == 1 { "chapter" } else { "chapters" }} to re-run." }
+            let n = a.note(.SyncChapters, a.monitor.round, id, "", c.write())
+            a.send(mut p, n, "POST", "/api/books/${rules.percent(id)}/sync/generate", .Some("{\"chapters\":${c.chapters}}"))
+        }
+        .OwnLanguage => { if busy { return }; a.monitor.report.busy = true; a.monitor.report.said = ""; a.set_language(mut p, id, Change { from_report: true, told: "Using the EPUB’s language from the next sync." }) }
+        .HeardLanguage => {
+            let (l, heard) = a.monitor.report.misheard()
+            let .Some(i) = a.report_book() else { return }
+            if busy || heard.len() == 0 || !a.addon_on() || a.is_syncing(id) { return }
+            a.monitor.report.busy = true; a.monitor.report.said = ""
+            let chapters = if a.can_rerun(i) { number_list(l) } else { "" }
+            a.set_language(mut p, id, Change { language: heard, chapters, from_report: true, told: "Re-syncing as ${language_name(heard)}." })
+        }
+        _ => ()
+    }
+}

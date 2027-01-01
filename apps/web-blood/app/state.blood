@@ -1,0 +1,173 @@
+/// The whole state of the app, and what can happen to it.
+namespace app
+
+@derive(Copy, Eq)
+enum Phase { Loading, Server, Setup, Login, Ready }
+
+struct App {
+    env: Env
+    now: f64 = 0.0
+    /// What just happened changed nothing on the page.
+    still: bool = false
+    phase: Phase = .Loading
+    user: Option<User> = .None
+    door: Door = Door {}
+    /// This page's sign-in, where one is kept as a token.
+    session: Option<str> = .None
+    shell: Shell = Shell {}
+    library: Library = Library {}
+    shelf: Shelf = Shelf {}
+    queue: UpNext = UpNext {}
+    menu: Menu = Menu {}
+    feed: Feed = Feed {}
+    details: Details = Details {}
+    covers: Covers = Covers {}
+    purchases: Purchases = Purchases {}
+    notes: Notes = Notes {}
+    player: Player = Player {}
+    settings: Settings = Settings {}
+    story: Story = Story {}
+    ledger: Ledger = Ledger {}
+    sharing: Sharing = Sharing {}
+    verdict: Verdict = Verdict {}
+    /// What was asked to change and is not answered yet, and answers that are asked for again and again.
+    errands: Errands = Errands {}
+    answers: Vec<Kept> = []
+    admin: Admin = Admin {}
+    moving: Move = Move {}
+    labs: Experiments = Experiments {}
+    monitor: Monitor = Monitor {}
+    uploads: Uploads = Uploads {}
+    editor: Editor = Editor {}
+    helpers: Assistants = Assistants {}
+    kobo: Kobo = Kobo {}
+    resync: Resync = Resync {}
+    libro: Libro = Libro {}
+    gift: Giving = Giving {}
+    gift_owner: GiftOwner = GiftOwner {}
+    imports: Imports = Imports {}
+    audible: Audible = Audible {}
+    parts: Parts = Parts {}
+    games: Games = Games {}
+    reading: Reading = Reading {}
+    phone: Phone = Phone {}
+    receiving: Receiving = Receiving {}
+}
+
+/// Whether a gift is shown, and by which link it came. What is known of it is in a box that only its part looks into.
+struct Receiving { shown: bool = false, url: str = "", box: u64 = 0, calm: bool = false }
+
+
+@derive(Copy)
+enum Msg {
+    Status
+    Pinned
+    SignInsKept
+    Door(DoorMsg)
+    Shell(ShellMsg)
+    Library(LibraryMsg)
+    Shelf(ShelfMsg)
+    Queue(QueueMsg)
+    Menu(MenuMsg)
+    Feed(FeedMsg)
+    Details(DetailsMsg)
+    Notes(NotesMsg)
+    Cover(CoverMsg)
+    Purchases(PurchasesMsg)
+    Player(PlayerMsg)
+    Settings(SettingsMsg)
+    Story(StoryMsg)
+    Ledger(LedgerMsg)
+    Sharing(SharingMsg)
+    Verdict(VerdictMsg)
+    Later(Later)
+    /// A yes or no to the question before the change of this number, and the answer to the change itself.
+    Sure(u32)
+    Done(u32)
+    /// The place in the book being heard is with the server, and the change of this number may begin.
+    Saved(u32)
+    Admin(AdminMsg)
+    Server(ServerMsg)
+    Move(MoveMsg)
+    Labs(ExperimentMsg)
+    Monitor(MonitorMsg)
+    Upload(UploadMsg)
+    Edit(EditMsg)
+    Window(WindowMsg)
+    Libro(LibroMsg)
+    Gift(GiftMsg)
+    GiftSetup(GiftSetupMsg)
+    Imports(ImportMsg)
+    Audible(AudibleMsg)
+    Games(GamesMsg)
+    Reader(ReaderMsg)
+    /// This part of the program is here, or could not be had.
+    Part(Part)
+    /// Somebody is about to need it.
+    Want(Part)
+    Phone(PhoneMsg)
+    Take(TakeMsg)
+}
+
+/// Whether a refusal says something about the question and not about the sign-in.
+priv fn App.may_be_refused(a: App, m: Msg) -> bool {
+    match m { .Phone(.Jelly(_)) | .Door(_) | .Gift(_) | .GiftSetup(_) | .Menu(.Gifts) | .Labs(.Gifts) | .Labs(.Notes) | .Window(.KoboAnswer) => true, .Done(n) => if a.errand(n) is .Some(e) { e.deed == Deed.Export } else { false }, _ => false }
+}
+
+fn handle(mut a: App, mut p: dom.Page<Msg>, move m: Msg, h: dom.Heard) {
+    a.still = false
+    // The server no longer knows this sign-in. At the door a wrong password is an answer like any other, and what a sound
+    // file answers says nothing about the sign-in.
+    if h.status == 401 && !a.may_be_refused(m) && !(m is .Settings(.AliasIn) | .Player(.Probed(_)) | .Reader(.Text(_)) | .Reader(.Taken) | .Take(_)) { a.signed_out(mut p); return }
+    if a.waits(mut p, m, h) { return }
+    if !(a.env.is_native() && a.has(.Phone) && a.phone_takes(mut p, m, h)) { match part_of(m) ?? Part.Story {
+        .Soon | .Extras => a.at_soon(mut p, m, h)
+        .Menus => a.at_menus(mut p, m, h)
+        .Rooms => a.at_rooms(mut p, m, h)
+        .Office => a.at_office(mut p, m, h)
+        .Door => a.enter_door(mut p, m, h)
+        _ => match m {
+            .Status => a.got_status(mut p, h)
+            .Pinned => a.got_pin(mut p, h)
+            .SignInsKept => if h.status == 1 { a.forget_old_sign_ins(mut p) }
+            .Shell(s) => a.at_shell(mut p, s, h)
+            .Library(l) => a.at_library(mut p, l, h)
+            .Shelf(s) => a.at_shelf(mut p, s, h)
+            .Cover(c) => a.at_cover(mut p, c, h)
+            .Menu(.Gifts) => a.menu.gifts = went_well(h) && flag_in(h.text, "enabled") == Option<bool>.Some(true) && flag_in(h.text, "canSend") == Option<bool>.Some(true)
+            .Purchases(.Status) => a.stores_told(mut p, h)
+            .Notes(.Status) => a.notes_told(mut p, h)
+            .Story(s) => { a.at_story(mut p, s, h); if a.still { return } }
+            .Games(x) => { a.at_games(mut p, x, h); if a.still { return } }
+            .Part(x) => a.part_came(mut p, x, h)
+            .Want(x) => if a.env.saves || a.has(x) { a.still = true; return } else { a.fetch_part(mut p, x, false) }
+            .Reader(.Toggle) | .Reader(.TogglePlaying) | .Reader(.Close) | .Reader(.Reload) => if m is .Reader(r) { a.at_reading(mut p, r) }
+            .Reader(r) => { a.at_reader(mut p, r, h); if a.still { return } }
+            .Take(t) => a.at_present(mut p, t, h)
+            .Phone(.Jelly(j)) => a.at_jelly(mut p, j, h)
+            _ => ()
+        }
+    } }
+    a.settle_door(mut p)
+    if a.phase == Phase.Ready && a.user is .Some { if a.has(.Rooms) { a.settle_rooms(mut p) }; if a.has(.Games) { a.settle_games(mut p) }; a.settle_shell(mut p); a.ask_notes(mut p); if a.has(.Reader) { a.settle_reader(mut p) } }
+    if a.phone.dressed { a.settle_phone(mut p) }
+}
+
+/// The pages before the library. They load as a part of their own.
+@inline(never)
+fn App.draw_door(a: App, mut v: dom.View<Msg>) { if a.phase == Phase.Server { a.server_setup(mut v) } else { a.auth_gate(mut v) } }
+@inline(never)
+fn App.enter_door(mut a: App, mut p: dom.Page<Msg>, m: Msg, h: dom.Heard) { if m is .Door(d) { a.at_door(mut p, d, h) } }
+fn App.settle_door(mut a: App, mut p: dom.Page<Msg>) { if a.phase is .Server | .Setup | .Login && !a.has(.Door) && !a.parts.asked.contains(.Door) { a.fetch_part(mut p, .Door, false) } }
+
+fn draw(a: App, mut v: dom.View<Msg>) {
+    if a.env.is_native() { if a.phone.dressed { a.draw_phone(mut v, .All) }; return }
+    a.draw_all(mut v)
+}
+fn App.draw_all(a: App, mut v: dom.View<Msg>) {
+    match a.phase {
+        .Loading => if a.env.is_native() { a.draw_phone(mut v, .Loading) } else { opening(mut v) }
+        .Server | .Setup | .Login => if a.has(.Door) { a.draw_door(mut v) } else { opening(mut v) }
+        .Ready => if a.user is .Some { a.draw_shell(mut v); a.spot(mut v, .Rating); a.extra_shown(mut v, .PopOut); if a.has(.Story) { a.draw_story(mut v) } }
+    }
+}

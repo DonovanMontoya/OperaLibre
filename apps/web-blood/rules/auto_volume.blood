@@ -1,0 +1,77 @@
+/// The level the server suggests for a book after measuring it. The server decides which level plays; this says what it
+/// will answer, so that the switch works at once.
+namespace rules
+
+@derive(Eq, std.Json)
+pub struct VolumeState { @std.Json(rename_all: "camelCase") pub volume_gain: f64, pub volume_gain_source: str, pub auto_volume: bool }
+
+/// The listener's own level always comes first.
+pub fn volume_state(own: Option<f64>, auto: bool, suggested: Option<f64>) -> VolumeState {
+    if own is .Some(g) { return VolumeState { volume_gain: plain_gain(g), volume_gain_source: "manual", auto_volume: auto } }
+    if auto { if suggested is .Some(g) { if g != 1.0 { return VolumeState { volume_gain: plain_gain(g), volume_gain_source: "auto", auto_volume: auto } } } }
+    VolumeState { volume_gain: 1.0, volume_gain_source: "default", auto_volume: auto }
+}
+
+priv fn Book.suggested_gain(b: Book) -> Option<f64> { if b.audio_analysis is .Some(a) { .Some(plain_gain(a.suggested_gain)) } else { .None } }
+
+/// The answer to turning the switch: on clears the listener's own level, off keeps it.
+pub fn Book.with_auto_volume(b: Book, on: bool) -> VolumeState {
+    let own = if !on && b.volume_gain_source == Option<str>.Some("manual") { Option<f64>.Some(b.volume_gain ?? 1.0) } else { Option<f64>.None }
+    volume_state(own, on, b.suggested_gain())
+}
+
+@derive(Copy, Eq)
+pub enum AutoVolume { None, Adjusted { gain: f64 }, Off { gain: f64 }, Overridden { gain: f64 } }
+
+pub fn Book.auto_volume_status(b: Book) -> AutoVolume {
+    let .Some(gain) = b.suggested_gain() else { return .None }
+    if gain == 1.0 { return .None }
+    let source = if b.volume_gain_source is .Some(s) { s.clone() } else { "" }
+    if source == "auto" { AutoVolume.Adjusted { gain } } else if source == "manual" { AutoVolume.Overridden { gain } } else { AutoVolume.Off { gain } }
+}
+
+pub fn AutoVolume.describe(a: AutoVolume) -> Option<str> {
+    match a {
+        .None => .None,
+        .Adjusted { gain } => .Some("Playing ${gain_label(db_of_gain(gain))} to bring this book to a typical speech level."),
+        .Off { gain } => .Some("Off for this book. Turn on to play it at ${gain_label(db_of_gain(gain))}."),
+        .Overridden { gain } => .Some("Your own level is in use. Turn on to use the suggested ${gain_label(db_of_gain(gain))}."),
+    }
+}
+
+/// Faults in the recording that no setting here mends.
+pub fn audio_issues(analysis: Option<AudioAnalysis>) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(a) = analysis else { return out }
+    if a.flags.contains("inconsistent") { if a.track_spread_lu is .Some(n) { out.push("Loudness varies by ${number(round(n))} dB between tracks.") } }
+    if a.flags.contains("lopsided") { if a.louder_channel is .Some(side) { if side.len() > 0 {
+        let n = a.channel_imbalance_db ?? 0.0
+        out.push(if n >= 60.0 { "The audio is on the $side channel only." } else { "The $side channel is ${number(round(n))} dB louder." })
+    } } }
+    out
+}
+
+/// Runs jobs one at a time for each key, in the order asked for, so an older request never lands after a newer one.
+/// Jobs are numbers of the caller's choosing.
+pub struct KeyedQueue { lines: Vec<Line> }
+struct Line { key: str, waiting: Vec<u64> }
+
+pub fn KeyedQueue.new() -> KeyedQueue { KeyedQueue { lines: [] } }
+
+/// Whether to run the job now.
+pub fn KeyedQueue.add(mut q: KeyedQueue, key: str, job: u64) -> bool {
+    for l in mut q.lines { if l.key == key { l.waiting.push(job); return false } }
+    q.lines.push(Line { key: key.clone(), waiting: [] })
+    true
+}
+
+/// The running job of this key ended, well or not. Answers the next one to run.
+pub fn KeyedQueue.done(mut q: KeyedQueue, key: str) -> Option<u64> {
+    for i in 0..q.lines.len() {
+        if q.lines[i].key != key { continue }
+        if q.lines[i].waiting.len() > 0 { return q.lines[i].waiting.try_remove(0) }
+        let _ = q.lines.try_remove(i)
+        break
+    }
+    .None
+}

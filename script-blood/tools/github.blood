@@ -1,0 +1,24 @@
+/// Asks GitHub through its own program, `gh`, which knows the account.
+namespace tools
+
+pub const HERE: str = "repos/{owner}/{repo}/"
+
+pub fn ask_github(path: str, more: Vec<str>) -> str needs { std.sys.Process } fails { Wrong } {
+    let args: Vec<str> = ["api", "$HERE$path"]
+    for m in more { args.push(m.clone()) }
+    run_text("gh", args)?
+}
+pub fn unexpected(path: str) -> Wrong { wrong("GitHub's answer to $path is not what it used to be.") }
+
+/// Letters, digits and "_.-~" stay; everything else becomes "%2F" and the like.
+pub fn as_query(s: str) -> str {
+    let digits = "0123456789ABCDEF"
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if is_letter(b) || is_digit(b) || find_byte("_.-~", b, 0) is .Some(_) { out.push(s[i..i + 1]); continue }
+        out.push("%")
+        for d in [b / 16, b % 16] { out.push(digits[d.to_u64()..d.to_u64() + 1]) }
+    }
+    out
+}

@@ -1,0 +1,330 @@
+/// A Jellyfin server in the place of an OperaLibre one. The app asks as it always does, and what it asks is turned here into
+/// what Jellyfin knows, and its answers into those of an OperaLibre server; so hardly anything else knows of it. Only the
+/// iPhone and iPad apps can talk to Jellyfin, and they load this part only then.
+namespace app
+
+@derive(Copy)
+enum JellyMsg {
+    /// What to say as the app's version is known, and a wish of the app as it came: how, where, what for and with what.
+    Begin, Version, Asked(u32), Late(u32)
+    Account(u32, JellyFor), Books(u32), Place(u32), Signed(u32), Health(u32)
+    /// The answer to what stands first in the line.
+    Line
+}
+/// What the account was asked for.
+@derive(Copy, Eq)
+enum JellyFor { Status, Me, Books, Place }
+
+/// One thing told to the server at a time, in the order they came, so that a slow start never lands after its stop.
+struct JellyJob { id: u32 = 0, act: str = "", track: str = "", at: f64 = 0.0, body: str = "", left: u32 = 0, status: u32 = 0, said: str = "", began: bool = false }
+
+struct Jelly {
+    version: str = ""
+    /// Whose places these are: another sign-in begins anew.
+    whose: str = ""
+    /// What is known of each book's place, since Jellyfin tells it only with the files.
+    places: Map<str, Option<rules.Progress>> = Map.new<str, Option<rules.Progress>>()
+    /// Books whose place is asked for, by the number of the wish.
+    asked: Vec<(u32, str)> = []
+    line: Vec<JellyJob> = []
+    busy: bool = false
+    /// The file the server was told is playing, the one in the player with where it was last, and one that waits for the
+    /// reports of its place before it is told as stopped.
+    active: str = ""
+    track: str = ""
+    at: f64 = 0.0
+    told: bool = false
+    tried: f64 = 0.0
+    /// Somebody signs out: nothing begins any more.
+    ends: bool = false
+    leaves: Option<(str, f64)> = .None
+}
+
+priv fn jelly_error(words: str) -> str { one("message", words) }
+/// What went wrong, as an OperaLibre server would put it. A refused sign-in ends no session here; whoever asks about the
+/// account decides that.
+priv fn jelly_refusal(h: dom.Heard) -> (u32, str) {
+    if h.status == 0 { return (0, h.text.clone()) }
+    let (big, small) = (text_in(h.text, "Message"), text_in(h.text, "message"))
+    (if h.status == 401 { 403 } else { h.status }, jelly_error(if big.len() > 0 { big } else if small.len() > 0 { small } else { "Jellyfin request failed: ${h.status}" }))
+}
+/// Answers a wish, if the app still waits for it.
+priv fn App.jelly_says(mut a: App, mut p: dom.Page<Msg>, id: u32, status: u32, text: str) {
+    let now = a.now
+    if p.answered(id) is .Some(m) { handle(mut a, mut p, m, dom.Heard { now, status, text: text.clone(), wait: -1.0 }) }
+}
+
+priv fn Jelly.send(x: Jelly, a: App, mut p: dom.Page<Msg>, base: str, signed: bool, method: str, path: str, body: Option<str>, move then: Option<JellyMsg>) {
+    let who = "MediaBrowser Client=\"OperaLibre\", Device=\"iOS\", DeviceId=\"${a.stored(JELLYFIN_DEVICE) ?? ""}\", Version=\"${if x.version.len() > 0 { x.version.clone() } else { "unknown" }}\"${if signed { ", Token=\"${a.token() ?? ""}\"" } else { "" }}"
+    let o = rules.Out.new()
+    o.open('{'); o.field("method", method); o.field("url", "$base$path"); o.field("credentials", "same-origin"); o.field_number("timeout", 8000.0); o.field("auth", who); o.field_if("body", body); o.close('}')
+    let m: Option<Msg> = if then is .Some(j) { .Some(.Phone(.Jelly(j))) } else { .None }
+    let _ = p.ask("fetch", o.done(), move m)
+}
+
+/// The value a box has while a function works with it.
+@inline(never)
+fn App.at_jelly(mut a: App, mut p: dom.Page<Msg>, m: JellyMsg, h: dom.Heard) {
+    if a.phone.jelly == 0 { a.phone.jelly = std.hot.box_new<Jelly>(Jelly {}) }
+    let .Some(x) = std.hot.try_box_take<Jelly>(a.phone.jelly) else { return }
+    // The server knows this phone by a name drawn here, once there is something to tell it.
+    if m is .Asked(_) && !h.text.contains("\n/api/health\n") && a.stored(JELLYFIN_DEVICE) is .None { let n = a.env.dice.name(); a.keep(mut p, JELLYFIN_DEVICE, "${n[0u64..8]}-${n[8u64..12]}-4${n[13u64..16]}-a${n[17u64..20]}-${n[20u64..32]}") }
+    let whose = "${a.server_url()}\n${a.token() ?? ""}"
+    if x.whose != whose { x = Jelly { version: x.version.clone(), whose } }
+    // Answering lets the app go on, which may ask again, so that comes after the box is put back.
+    let out: Vec<(u32, u32, str)> = []
+    let starts = false
+    match m {
+        .Begin => plugin(mut p, "App", "getInfo", "", .Some(.Phone(.Jelly(.Version))))
+        .Version => { x.version = text_in(h.text, "version"); starts = a.phase == Phase.Loading && a.door.tries == 0 && a.user is .None }
+        .Asked(id) => x.asks(mut a, mut p, id, h.text, mut out)
+        .Late(id) => out.push((id, 0, "signal timed out"))
+        .Health(id) => {
+            let name = rules.read_server_id(h.text)
+            if h.status == 0 { out.push((id, 0, h.text.clone())) } else if !went_well(h) { out.push((id, h.status, jelly_error("Jellyfin responded ${h.status}."))) } else if name is .Some(n) { out.push((id, 200, one("serverId", n))) } else { out.push((id, 500, jelly_error(NO_JELLYFIN))) }
+        }
+        .Signed(id) => {
+            let (token, user) = (text_in(h.text, "AccessToken"), rules.raw_field(h.text, "User"))
+            if !went_well(h) { let r = jelly_refusal(h); out.push((id, r.0, r.1)) } else if token.len() == 0 || !user.starts_with("{") { out.push((id, 500, jelly_error("Jellyfin did not return an access token."))) } else if rules.jellyfin_user(user) is .Some(u) { out.push((id, 200, "{\"token\":${quoted(token)},\"mediaToken\":${quoted(token)},\"user\":$u}")) } else { out.push((id, 500, jelly_error(NO_ACCOUNT))) }
+        }
+        .Account(id, what) => x.account(mut a, mut p, id, what, h, mut out)
+        .Books(id) => {
+            let got: Option<Vec<rules.JellyBook>> = if went_well(h) { rules.jellyfin_books(h.text) } else { .None }
+            if got is .Some(all) {
+                x.places = Map.new<str, Option<rules.Progress>>()
+                for b in all { x.places.insert(b.id.clone(), b.progress.clone()) }
+                let texts: Vec<str> = [b.text.clone() for b in all]
+                let text = "[${rules.joined(texts, ",")}]"
+                p.hand("books", text)
+                out.push((id, 200, text))
+            } else if went_well(h) { out.push((id, 500, jelly_error("Jellyfin sent no list of books."))) } else { let r = jelly_refusal(h); out.push((id, r.0, r.1)) }
+        }
+        .Place(id) => {
+            let book = x.book_of(id)
+            if !went_well(h) { let r = jelly_refusal(h); out.push((id, r.0, r.1)) } else {
+                if a.book_at(book) is .Some(i) { if rules.jellyfin_place(h.text, book, a.library.books[i].tracks) is .Some(got) { x.places.insert(book.clone(), got) } }
+                out.push((id, 200, x.place(book)))
+            }
+        }
+        .Line => x.told(mut p, h, mut out, a)
+    }
+    x.next(mut a, mut p, mut out)
+    std.hot.box_put<Jelly>(a.phone.jelly, move x)
+    if starts { start(mut a, mut p) }
+    for o in move out { a.jelly_says(mut p, o.0, o.1, o.2) }
+}
+const NO_JELLYFIN: str = "This address did not return Jellyfin server information."
+const NO_ACCOUNT: str = "Jellyfin returned an incomplete user record."
+
+priv fn Jelly.book_of(mut x: Jelly, id: u32) -> str {
+    let book = for y in x.asked { if y.0 == id { break y.1.clone() } } else { "" }
+    x.asked = [y.clone() for y in x.asked if y.0 != id]
+    book
+}
+priv fn Jelly.known(x: Jelly, book: str) -> Option<rules.Progress> { if x.places.get_cloned(book) is .Some(p) { p } else { .None } }
+priv fn Jelly.place(x: Jelly, book: str) -> str { if x.known(book) is .Some(g) { let o = rules.Out.new(); g.write(mut o); o.done() } else { "null" } }
+
+/// A wish of the app: five lines that say how it is asked, of which address ("" for the server in use), where, for how long
+/// at most, and what goes with it.
+priv fn Jelly.asks(mut x: Jelly, mut a: App, mut p: dom.Page<Msg>, id: u32, text: str, mut out: Vec<(u32, u32, str)>) {
+    let l = text.split("\n")
+    if l.len() < 5 { return }
+    let (method, path) = (l[0].clone(), l[2].clone())
+    let base = if l[1].len() > 0 { l[1].clone() } else { a.server_url() }
+    let body = text[l[0].len() + l[1].len() + l[2].len() + l[3].len() + 4..].clone()
+    let wait = rules.to_number(l[3])
+    let me = "/Users/Me"
+    if path == "/api/health" { let _ = p.ask("fetch", (Request { method: "GET", url: "$base/System/Info/Public", timeout: 8000, credentials: "same-origin" }).write(), .Some(.Phone(.Jelly(.Health(id))))); return }
+    if path == "/api/auth/login" { let o = rules.Out.new(); o.open('{'); o.field("Username", text_in(body, "username")); o.field("Pw", text_in(body, "password")); o.close('}'); x.send(a, mut p, base, false, "POST", "/Users/AuthenticateByName", .Some(o.done()), .Some(.Signed(id))); return }
+    if a.token() is .None { if path == "/api/auth/status" { out.push((id, 200, NOBODY)) } else { out.push((id, 403, jelly_error("Not signed in."))) }; return }
+    if path == "/api/auth/logout" { if x.active.len() > 0 { x.line.push(JellyJob { act: "stop", track: x.active.clone(), at: x.at }) }; x.line.push(JellyJob { id, act: "leave" }); x.ends = true; return }
+    if path == "/api/auth/status" { x.send(a, mut p, base, true, "GET", me, .None, .Some(.Account(id, .Status))); return }
+    if path == "/api/auth/me" { x.send(a, mut p, base, true, "GET", me, .None, .Some(.Account(id, .Me))); return }
+    if path == "/api/books" { x.send(a, mut p, base, true, "GET", me, .None, .Some(.Account(id, .Books))); return }
+    // Whatever else is asked about a single book: its place, or that it is finished.
+    let parts = path.split("/")
+    if parts.len() == 5 && parts[2] == "books" && !parts[3].starts_with("device%3A") {
+        let book = for b in a.library.books { if rules.percent(b.id) == parts[3] { break b.id.clone() } } else { "" }
+        if book.len() > 0 { match parts[4] {
+            "progress?kept" => { out.push((id, 200, x.place(book))); return }
+            "progress" => {
+                if method == "PUT" { x.line.push(JellyJob { id, act: "save", track: book, body }); return }
+                x.asked.push((id, book))
+                if wait < 8000.0 { let _ = after_phone(mut p, wait, .Jelly(.Late(id))) }
+                x.send(a, mut p, base, true, "GET", me, .None, .Some(.Account(id, .Place)))
+                return
+            }
+            "completion" => { x.line.push(JellyJob { id, act: "done", track: book, body }); return }
+            _ => ()
+        } }
+    }
+    // A server that is older than what is asked for says the same.
+    out.push((id, 404, jelly_error("This feature requires an OperaLibre server.")))
+}
+const NOBODY: str = "{\"setupRequired\":false,\"user\":null,\"mediaToken\":null}"
+
+const JELLY_FIELDS: str = "Path%2CMediaSources%2COverview%2CGenres%2CPeople%2CProviderIds%2CStudios%2CChapters%2CDateCreated%2CPrimaryImageAspectRatio"
+/// The account answered, for itself or since its number is needed for what comes next.
+priv fn Jelly.account(mut x: Jelly, mut a: App, mut p: dom.Page<Msg>, id: u32, what: JellyFor, h: dom.Heard, mut out: Vec<(u32, u32, str)>) {
+    if !went_well(h) {
+        // Only a refusal means that nobody is signed in. A server that is unwell leaves the sign-in as it is.
+        if what == JellyFor.Status && (h.status == 401 || h.status == 403) { out.push((id, 200, NOBODY)); return }
+        let r = jelly_refusal(h)
+        out.push((id, r.0, r.1))
+        return
+    }
+    let who = rules.jellyfin_user(h.text)
+    match what {
+        .Status => if who is .Some(u) { out.push((id, 200, "{\"setupRequired\":false,\"user\":$u,\"mediaToken\":${quoted(a.token() ?? "")}}")) } else { out.push((id, 500, jelly_error(NO_ACCOUNT))) }
+        .Me => if who is .Some(u) { out.push((id, 200, u)) } else { out.push((id, 500, jelly_error(NO_ACCOUNT))) }
+        _ => {
+            let me = text_in(h.text, "Id")
+            if me.len() == 0 { out.push((id, 500, jelly_error("Jellyfin did not return a user id."))); return }
+            let base = a.server_url()
+            if what == JellyFor.Books { x.send(a, mut p, base, true, "GET", "/Items?userId=${rules.form_text(me)}&recursive=true&includeItemTypes=AudioBook&fields=$JELLY_FIELDS&enableImages=true&enableUserData=true&sortBy=SortName&sortOrder=Ascending", .None, .Some(.Books(id))); return }
+            let book = for y in x.asked { if y.0 == id { break y.1.clone() } } else { "" }
+            let .Some(i) = a.book_at(book) else { out.push((id, 200, x.place(book))); return }
+            let ids: Vec<str> = [rules.form_text(t.id) for t in a.library.books[i].tracks]
+            x.send(a, mut p, base, true, "GET", "/Items?userId=${rules.form_text(me)}&ids=${rules.joined(ids, "%2C")}&enableUserData=true", .None, .Some(.Place(id)))
+        }
+    }
+}
+
+priv fn played_body(track: str, at: f64, paused: Option<bool>) -> Option<str> {
+    let .Some(n) = rules.to_ticks(at) else { return .None }
+    let o = rules.Out.new()
+    o.open('{'); o.field("ItemId", track); o.field_number("PositionTicks", n)
+    if paused is .Some(b) { o.key("IsPaused"); o.flag(b); o.field("PlayMethod", "DirectPlay"); o.key("CanSeek"); o.flag(true) }
+    o.close('}')
+    .Some(o.done())
+}
+
+/// Tells the server the next thing in the line, once the last one is over.
+priv fn Jelly.next(mut x: Jelly, mut a: App, mut p: dom.Page<Msg>, mut out: Vec<(u32, u32, str)>) {
+    while !x.busy && x.line.len() > 0 {
+        let j = x.line[0].clone()
+        let base = a.server_url()
+        // Nobody waits for it any more: a place told late would put the old one back.
+        let skip = (j.id != 0 && !p.awaits(j.id)) || (j.act == "start" && x.active == j.track) || (j.act == "stop" && x.active != j.track)
+        if skip { let _ = x.line.try_remove(0); continue }
+        x.busy = true
+        x.line[0].began = true
+        x.line[0].left = 1
+        match j.act {
+            "start" | "stop" => {
+                let starts = j.act == "start"
+                if !starts { x.active = "" }
+                let body = played_body(j.track, j.at, if starts { .Some(false) } else { .None })
+                if body is .None { x.busy = false; let _ = x.line.try_remove(0); continue }
+                x.send(a, mut p, base, true, "POST", if starts { "/Sessions/Playing" } else { "/Sessions/Playing/Stopped" }, body, .Some(.Line))
+            }
+            "leave" => x.send(a, mut p, base, true, "POST", "/Sessions/Logout", .None, .Some(.Line))
+            "done" => {
+                let .Some(i) = a.book_at(j.track) else { x.busy = false; out.push((j.id, 404, "{}")); let _ = x.line.try_remove(0); continue }
+                let l = a.library.books[i].tracks.clone()
+                if l.len() == 0 { x.busy = false; out.push((j.id, 500, jelly_error("This book has no playable tracks."))); let _ = x.line.try_remove(0); continue }
+                x.line[0].left = l.len().to_u32()
+                let how = if flag_in(j.body, "finished") == Option<bool>.Some(true) { "POST" } else { "DELETE" }
+                for t in l { x.send(a, mut p, base, true, how, "/UserPlayedItems/${rules.percent(t.id)}", .None, .Some(.Line)) }
+            }
+            _ => {
+                // The files keep "played" each for itself. Taken back to its start, a finished book is read anew, so its file
+                // must not count as played, or the next list would end the book again.
+                let done = x.known(j.track) is .Some(g) && g.finished_override == Option<bool>.Some(true)
+                let chosen = flag_in(j.body, "intentionalSeek") == Option<bool>.Some(true) || flag_in(j.body, "intentionalRegression") == Option<bool>.Some(true)
+                let anew = done && chosen && number_of(j.body, "bookPositionSeconds") < rules.JELLYFIN_RESTART
+                if anew { x.line[0].left = 2; x.send(a, mut p, base, true, "DELETE", "/UserPlayedItems/${rules.percent(text_in(j.body, "trackId"))}", .None, .Some(.Line)) } else { x.tell_place(a, mut p) }
+            }
+        }
+    }
+}
+priv fn number_of(json: str, key: str) -> f64 { let r = rules.Reader.new(rules.raw_field(json, key)); r.maybe_number() ?? rules.NAN }
+priv fn Jelly.tell_place(mut x: Jelly, a: App, mut p: dom.Page<Msg>) {
+    let j = x.line[0].clone()
+    let base = a.server_url()
+    x.send(a, mut p, base, true, "POST", "/Sessions/Playing/Progress", played_body(text_in(j.body, "trackId"), number_of(j.body, "positionSeconds"), .Some(flag_in(j.body, "isPaused") != Option<bool>.Some(false))), .Some(.Line))
+}
+
+/// The server answered what stands first in the line.
+priv fn Jelly.told(mut x: Jelly, mut p: dom.Page<Msg>, h: dom.Heard, mut out: Vec<(u32, u32, str)>, a: App) {
+    if !x.busy || x.line.len() == 0 { return }
+    x.line[0].left -= 1
+    if !went_well(h) && x.line[0].said.len() == 0 { let r = jelly_refusal(h); x.line[0].status = r.0; x.line[0].said = if r.1.len() > 0 { r.1 } else { " " } }
+    let bad = x.line[0].said.len() > 0
+    if x.line[0].act == "save" && x.line[0].left == 1 && !bad { x.tell_place(a, mut p); return }
+    if x.line[0].left > 0 && x.line[0].act == "done" { return }
+    let j = x.line[0].clone()
+    let _ = x.line.try_remove(0)
+    x.busy = false
+    match j.act {
+        "start" => { x.told = false; if !bad { x.active = j.track.clone() } }
+        "stop" => ()
+        _ => if bad { out.push((j.id, j.status, j.said)) } else if j.act == "leave" { out.push((j.id, 200, "{\"ok\":true}")) } else if j.act == "done" { out.push((j.id, 200, x.finished(a, j))) } else { out.push((j.id, 200, x.saved_place(a, j))) }
+    }
+}
+
+/// What an OperaLibre server answers to a place it took.
+priv fn Jelly.saved_place(mut x: Jelly, a: App, j: JellyJob) -> str {
+    let done = x.known(j.track) is .Some(g) && g.finished_override == Option<bool>.Some(true)
+    let chosen = flag_in(j.body, "intentionalSeek") == Option<bool>.Some(true) || flag_in(j.body, "intentionalRegression") == Option<bool>.Some(true)
+    let clock = number_of(j.body, "bookPositionSeconds")
+    let still = done && !(chosen && clock < rules.JELLYFIN_RESTART)
+    let was: Option<bool> = if still { .Some(true) } else if done { .None } else if x.known(j.track) is .Some(g) { g.finished_override } else { .None }
+    let o = rules.Out.new()
+    o.open('{'); o.field("bookId", j.track); o.field("trackId", text_in(j.body, "trackId")); o.field_number("positionSeconds", number_of(j.body, "positionSeconds")); o.field_number("bookPositionSeconds", clock); o.field_number("durationSeconds", number_of(j.body, "durationSeconds")); o.field("updatedAt", rules.iso_date(a.now))
+    let (base, recording) = (rules.raw_field(j.body, "baseUpdatedAt"), rules.raw_field(j.body, "recording"))
+    if recording.len() > 0 { o.key("recording"); o.raw(recording) }
+    if base.len() > 0 { o.key("baseUpdatedAt"); o.raw(base) }
+    o.key("finishedOverride"); if was is .Some(b) { o.flag(b) } else { o.null() }
+    o.close('}')
+    let text = o.done()
+    if read_place(text) is .Some(g) { x.places.insert(j.track.clone(), .Some(g)) }
+    text
+}
+/// And to a book that is finished, or no longer.
+priv fn Jelly.finished(mut x: Jelly, a: App, j: JellyJob) -> str {
+    let .Some(i) = a.book_at(j.track) else { return "{}" }
+    let b = a.library.books[i]
+    let was = x.known(j.track)
+    let ended = text_in(j.body, "trackId").len() > 0
+    let g = plain_place(j.track, b.tracks[0].id, 0.0, 0.0, b.tracks[0].duration_seconds, rules.iso_date(a.now), flag_in(j.body, "finished"))
+    if was is .Some(w) { g.track_id = w.track_id.clone(); g.position_seconds = w.position_seconds; g.book_position_seconds = w.book_position_seconds; if w.duration_seconds is .Some { g.duration_seconds = w.duration_seconds }; if !ended { g.updated_at = w.updated_at.clone() } }
+    if ended {
+        g.track_id = text_in(j.body, "trackId"); g.position_seconds = number_of(j.body, "positionSeconds"); g.book_position_seconds = number_of(j.body, "bookPositionSeconds")
+        let n = number_of(j.body, "durationSeconds")
+        if n.is_finite() { g.duration_seconds = .Some(n) }
+    }
+    x.places.insert(j.track.clone(), .Some(g.clone()))
+    let .Some(s) = rules.summarize_progress(b.duration_seconds, b.tracks, .Some(g)) else { return "{}" }
+    let o = rules.Out.new()
+    o.open('{'); o.field("status", s.status); o.key("finishedOverride"); if s.finished_override is .Some(f) { o.flag(f) } else { o.null() }
+    o.field_number("bookPositionSeconds", s.book_position_seconds); o.field_number("durationSeconds", s.duration_seconds ?? rules.NAN); o.field_number("remainingSeconds", s.remaining_seconds ?? rules.NAN); o.field_number("percentComplete", s.percent_complete ?? rules.NAN); o.field("updatedAt", s.updated_at)
+    o.close('}')
+    o.done()
+}
+
+/// Jellyfin wants to know what is playing, not only where. It hears of a file once it is really heard, and that it stopped
+/// when another takes its place, after the last report of its place.
+@inline(never)
+fn App.settle_jelly(mut a: App, mut p: dom.Page<Msg>) {
+    if a.phone.jelly == 0 { return }
+    let .Some(x) = std.hot.try_box_take<Jelly>(a.phone.jelly) else { return }
+    let now = ""
+    if a.playing_track() is .Some(t) { let b = a.library.books[t.0]; if b.source != "device" { now = b.tracks[t.1].id.clone() } }
+    let said = a.player.keeping.flying is .None && a.player.keeping.waiting.len() == 0
+    if now != x.track {
+        if x.track.len() > 0 && x.leaves is .None { x.leaves = .Some((x.track.clone(), x.at)) }
+        x.track = now.clone(); x.told = false; x.at = 0.0
+    }
+    if x.leaves is .Some(old) { if said { x.line.push(JellyJob { act: "stop", track: old.0.clone(), at: old.1 }); x.leaves = .None } }
+    if now.len() > 0 {
+        let elsewhere = false
+        if a.player.seek is .Some(s) { if s.track == now { x.at = s.seconds } else { elsewhere = true } } else if a.player.position.is_finite() { x.at = rules.most(0.0, a.player.position) }
+        let book = a.player.book.clone()
+        if !x.ends && a.player.playing && a.player.touched && !elsewhere && a.player.restored == book && a.player.reconciling != book && x.leaves is .None && !x.told && x.active != now && a.now - x.tried >= 250.0 { x.told = true; x.tried = a.now; x.line.push(JellyJob { act: "start", track: now, at: x.at }) }
+    }
+    let out: Vec<(u32, u32, str)> = []
+    x.next(mut a, mut p, mut out)
+    std.hot.box_put<Jelly>(a.phone.jelly, move x)
+    for o in move out { a.jelly_says(mut p, o.0, o.1, o.2) }
+}

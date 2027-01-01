@@ -1,0 +1,6 @@
+/// Answers calls to the rules, one JSON request a line, for comparison with the TypeScript they come from.
+Package {
+    name: "ruleprobe"
+    entry: "ruleprobe.main"
+    deps: [Dep { name: "rules" }]
+}

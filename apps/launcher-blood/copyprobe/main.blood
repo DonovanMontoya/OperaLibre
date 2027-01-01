@@ -1,0 +1,15 @@
+namespace copyprobe
+
+/// `copyprobe FROM TO`, any number of pairs. A line for each: the version of the original, of the copy, or what failed.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    let i: u64 = 0
+    provide { launcher.Host } {
+        while std.sys.Env.arg(i) is .Some(from) {
+            let to = std.sys.Env.arg(i + 1) ?? ""
+            let said = try { let n = launcher.schema_of(from)?; launcher.copy_database(from, to)?; "$n ${launcher.schema_of(to)?}" } catch { launcher.Wrong { why } => "failed: $why" }
+            let _ = try std.sys.Stdio.write_out("$said\n")
+            i += 2
+        }
+    }
+    0
+}

@@ -1,0 +1,60 @@
+/// Finds or builds the programs a run needs.
+namespace tools
+
+/// Where cargo put the server, wherever that is set to be. It says so in lines of JSON.
+@derive(std.Json)
+priv struct Target { name: str }
+@derive(std.Json)
+priv struct Made { reason: str, target: Option<Target>, executable: Option<str> }
+
+priv fn rust_server(root: str) -> str needs { std.sys.Process } fails { Wrong } {
+    let c = std.sys.command("cargo")
+    c.args = ["build", "--quiet", "--message-format=json-render-diagnostics", "--manifest-path", "apps/server/Cargo.toml"]
+    c.cwd = root.clone()
+    c.stderr = .Inherit
+    let o = match move (try std.sys.run_bytes(c, 67108864)) { .Ok(o) => o, .Err(e) => fail wrong("cargo could not be started: ${e.kind.message()}") }
+    if !(o.status == std.sys.Exit.Code { code: 0 }) { fail wrong("cargo build failed.") }
+    for line in std.text.from_utf8_lossy(o.stdout).split("\n") {
+        let r: Option<Made> = try std.json.decode<Made>(line)
+        if r is .Some(m) { if m.reason == "compiler-artifact" { if m.target is .Some(t) { if t.name == "operalibre-server" { if m.executable is .Some(file) { return file.clone() } } } } }
+    }
+    fail wrong("cargo build did not report the server binary.")
+}
+
+priv fn blood_server(root: str, home: str) -> str needs { std.sys.Process, std.sys.ProcSys, std.sys.Fs } fails { Wrong } {
+    let folder = "$root/apps/server-blood"
+    let env = std.sys.inherited_env()
+    if !(std.sys.Fs.exists("$folder/shield/lib/libopera_shield.a") ?? false) { run_in(["./shield/build.sh"], folder, env)? }
+    let out = "$home/operalibre-server-blood"
+    run_in(["blood", "build", "operalibre.main", "-o", out.clone()], folder, env)?
+    out
+}
+
+pub fn server_program(root: str, home: str, w: Wish) -> str needs { std.sys.Process, std.sys.ProcSys, std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    if w.server is .Some(file) { return absolute(file) }
+    say("Building the server…")
+    if w.blood { blood_server(root, home)? } else { rust_server(root)? }
+}
+
+/// A built web app to show, or `.None` for the one Vite builds as it goes.
+pub fn web_folder(root: str, home: str, w: Wish) -> Option<str> needs { std.sys.Process, std.sys.ProcSys, std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    if w.web is .Some(folder) {
+        let at = absolute(folder)
+        if !(std.sys.Fs.exists("$at/index.html") ?? false) { fail wrong("$at holds no web app.") }
+        return .Some(at)
+    }
+    if !w.blood { return .None }
+    let env = std.sys.inherited_env()
+    // The stylesheets and pictures come from the other app's build.
+    let dist = "$root/apps/web/dist"
+    if !(std.sys.Fs.exists("$dist/index.html") ?? false) { run_in(["npm", "run", "build", "-w", "@operalibre/web"], root, env)? }
+    say("Building the web app…")
+    run_in(["./build.sh", "$home/web-blood", dist], "$root/apps/web-blood", env)?
+    .Some("$home/web-blood")
+}
+
+/// Vite's program, as far up as npm puts it.
+pub fn vite_in(root: str) -> str needs { std.sys.Fs } fails { Wrong } {
+    for folder in ["$root/apps/web/node_modules", "$root/node_modules"] { if std.sys.Fs.exists("$folder/vite/bin/vite.js") ?? false { return "$folder/vite/bin/vite.js" } }
+    fail wrong("Vite is not there. Run npm ci first.")
+}

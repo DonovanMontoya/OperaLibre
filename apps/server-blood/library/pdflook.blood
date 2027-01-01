@@ -1,0 +1,159 @@
+/// How much text and how many pictures a PDF holds. Enough to tell a book from a booklet of maps;
+/// the text itself is not needed.
+namespace library
+
+priv const SAMPLED: u64 = 24
+priv const PAGE_BYTES: u64 = 8388608
+
+pub struct Look { pub text: u64, pub images: u64, pub pages: Option<u64>, pub unreadable: bool }
+
+pub fn Look.lost() -> Look { Look { text: 0, images: 0, pages: .None, unreadable: true } }
+
+priv fn inner(data: [u8], mut doc: pdf.Doc, dict: pdf.ObjId, key: str) -> Option<pdf.ObjId> {
+    let .Some(id) = pdf.dict_get(data, doc.arena, doc.objstm_pool.view_of(), dict, key) else { return .None }
+    try pdf.resolve_obj(data, mut doc, id)
+}
+
+/// The values of a dictionary.
+priv fn values_of(doc: pdf.Doc, id: pdf.ObjId) -> Vec<(pdf.ByteSpan, pdf.ObjId)> {
+    let out: Vec<(pdf.ByteSpan, pdf.ObjId)> = []
+    if pdf.arena_get(doc.arena, id) is .Dict { start, len } { for i in start.to_u64()..start.to_u64() + len.to_u64() { let e = doc.arena.entries()[i]; out.push((e.key, e.val)) } }
+    out
+}
+
+priv fn is_kind(data: [u8], doc: pdf.Doc, id: Option<pdf.ObjId>, name: str) -> bool {
+    if id is .Some(i) { pdf.obj_is_name(data, doc.arena, doc.objstm_pool.view_of(), i, name) } else { false }
+}
+
+/// Pictures among a page's resources, and in the forms it uses.
+priv fn pictures_in(data: [u8], mut doc: pdf.Doc, resources: pdf.ObjId, depth: u64, mut left: u64) -> u64 {
+    let .Some(all) = inner(data, mut doc, resources, "XObject") else { return 0 }
+    let n: u64 = 0
+    for v in values_of(doc, all) {
+        if left == 0 { break }
+        left -= 1
+        let .Some(x) = (try pdf.resolve_obj(data, mut doc, v.1)).ok() else { continue }
+        let kind = inner(data, mut doc, x, "Subtype")
+        if is_kind(data, doc, kind, "Image") { n += 1 } else if is_kind(data, doc, kind, "Form") && depth < 4 {
+            if inner(data, mut doc, x, "Resources") is .Some(r) { n += pictures_in(data, mut doc, r, depth + 1, mut left) }
+        }
+    }
+    n
+}
+
+/// Names of fonts whose codes take two bytes.
+priv fn wide_fonts(data: [u8], mut doc: pdf.Doc, resources: pdf.ObjId) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(all) = inner(data, mut doc, resources, "Font") else { return out }
+    for v in values_of(doc, all) {
+        let .Some(f) = (try pdf.resolve_obj(data, mut doc, v.1)).ok() else { continue }
+        let kind = inner(data, mut doc, f, "Subtype")
+        if is_kind(data, doc, kind, "Type0") { out.push(pdf.span_to_str_lossy(data, doc.arena.pool(), doc.objstm_pool.view_of(), v.0)) }
+    }
+    out
+}
+
+/// Counts the characters a page draws.
+priv fn drawn(d: [u8], wide: Vec<str>) -> u64 {
+    let (i, total, pending) = (0u64, 0u64, 0u64)
+    let gap = true
+    let two = false
+    let name = ""
+    while i < d.len() {
+        let b = d[i]
+        if b == '%' { while i < d.len() && d[i] != '\n' && d[i] != '\r' { i += 1 } } else if b == '(' {
+            let depth: u64 = 1
+            i += 1
+            while i < d.len() && depth > 0 {
+                let c = d[i]
+                if c == '\\' {
+                    i += 1
+                    let digits: u64 = 0
+                    while i < d.len() && digits < 3 && d[i] >= '0' && d[i] <= '7' { digits += 1; i += 1 }
+                    if digits == 0 { i += 1 }
+                    pending += 1
+                    continue
+                }
+                if c == '(' { depth += 1 } else if c == ')' { depth -= 1 }
+                if depth > 0 { pending += 1 }
+                i += 1
+            }
+        } else if b == '<' && i + 1 < d.len() && d[i + 1] != '<' {
+            let digits: u64 = 0
+            i += 1
+            while i < d.len() && d[i] != '>' { if hex_of(d[i]) is .Some(_) { digits += 1 }; i += 1 }
+            pending += (digits + 1) / 2
+            i += 1
+        } else if b == '/' {
+            let from = i + 1
+            i += 1
+            while i < d.len() && !is_blank(d[i]) && d[i] != '/' && d[i] != '[' && d[i] != '(' && d[i] != '<' && d[i] != '>' { i += 1 }
+            name = std.text.from_utf8_lossy(d[from..i])
+        } else if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || b == 39 || b == '"' {
+            let from = i
+            i += 1
+            while i < d.len() && ((d[i] >= 'A' && d[i] <= 'Z') || (d[i] >= 'a' && d[i] <= 'z') || d[i] == '*') { i += 1 }
+            let op = std.text.from_utf8_lossy(d[from..i])
+            if op == "Tf" { two = wide.contains(name) } else if op == "Tj" || op == "TJ" || op == "'" || op == "\"" {
+                let n = if two { pending / 2 } else { pending }
+                if n > 0 { total += n + (if gap && total > 0 { 1u64 } else { 0u64 }) }
+                gap = false
+            } else if op == "Td" || op == "TD" || op == "Tm" || op == "T" || op == "T*" || op == "BT" { gap = true } else if op == "ID" {
+                while i + 2 < d.len() && !(is_blank(d[i]) && d[i + 1] == 'E' && d[i + 2] == 'I') { i += 1 }
+                i += 3
+            }
+            pending = 0
+        } else { i += 1 }
+    }
+    total
+}
+
+/// What one page draws: text characters.
+priv fn page_size(data: [u8], mut doc: pdf.Doc, page: pdf.ObjId, wide: Vec<str>) -> u64 fails { pdf.Error } {
+    let .Some(contents) = inner(data, mut doc, page, "Contents") else { return 0 }
+    let parts: Vec<pdf.ObjId> = []
+    match pdf.arena_get(doc.arena, contents) {
+        .Stream { .. } => parts.push(contents),
+        .Array { start, len } => for i in start.to_u64()..start.to_u64() + len.to_u64() { parts.push(doc.arena.items()[i]) },
+        _ => (),
+    }
+    let whole = std.bytes.Bytes.new()
+    for p in parts {
+        let id = pdf.resolve_obj(data, mut doc, p)?
+        if pdf.arena_get(doc.arena, id) is .Stream { dict, data_start, data_len, .. } {
+            if data_start > data.len() || data_len > data.len() - data_start || whole.len() >= PAGE_BYTES { continue }
+            whole.push_bytes(pdf.decode_stream_with_dict(data, doc.arena, doc.objstm_pool.view_of(), dict, data[data_start..data_start + data_len], PAGE_BYTES)?)
+            whole.push_byte('\n')
+        }
+    }
+    drawn(whole, wide)
+}
+
+pub fn look_at_pdf(data: [u8]) -> Look {
+    try {
+        let doc = pdf.parse_doc(data)?
+        let pages = pdf.collect_pages(data, mut doc)?
+        let n = pages.len()
+        if n == 0 { return Look { text: 0, images: 0, pages: .Some(0), unreadable: false } }
+        let count = std.num.min(n, SAMPLED)
+        let (text, images, read) = (0u64, 0u64, 0u64)
+        for k in 0..count {
+            let p = pages[k * n / count]
+            let .Some(id) = (try pdf.get_obj(data, mut doc, p.obj_num)).ok() else { continue }
+            let own = inner(data, mut doc, id, "Resources")
+            if own is .None { if p.inh_resources is .Some(r) { own = (try pdf.resolve_obj(data, mut doc, r)).ok() } }
+            let wide: Vec<str> = []
+            if own is .Some(r) {
+                let left: u64 = 1000
+                images += pictures_in(data, mut doc, r, 0, mut left)
+                wide = wide_fonts(data, mut doc, r)
+            }
+            // A page packed in a way this reader does not know says nothing either way.
+            let .Some(size) = (try page_size(data, mut doc, id, wide)).ok() else { continue }
+            text += size
+            read += 1
+        }
+        if read == 0 { return Look { text: 0, images: 0, pages: .Some(n), unreadable: true } }
+        Look { text: (text.to_f64() * n.to_f64() / read.to_f64() + 0.5).to_u64(), images: (images.to_f64() * n.to_f64() / read.to_f64() + 0.5).to_u64(), pages: .Some(n), unreadable: false }
+    } catch { _ => Look.lost() }
+}

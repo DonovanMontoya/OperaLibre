@@ -1,0 +1,18 @@
+namespace giftprobe
+
+@derive(std.Json)
+priv struct Ask { book: gifts.Book, chosen: Vec<str>, @std.Json(default: true) ebook: Option<Vec<str>> }
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    try {
+        let input = std.bytes.Bytes.new()
+        while std.sys.Stdio.read_in(mut input)? > 0 {}
+        for line in input.to_str()?.lines() {
+            let a = std.json.decode<Ask>(line)?
+            let map = if a.ebook is .Some(e) { gifts.alignment_of(a.book, (e[0].clone(), e[1].clone())) } else { Option<gifts.Alignment>.None }
+            let said = try { let m = gifts.metadata_of(a.book, a.chosen, map)?; "${m.len()} ${gifts.sha256_hex(m)}" } catch { gifts.Unfit {} => "unfit" }
+            std.sys.Stdio.write_out("$said\n")?
+        }
+        0
+    } catch { _ => 1 }
+}

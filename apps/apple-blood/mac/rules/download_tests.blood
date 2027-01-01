@@ -1,0 +1,143 @@
+namespace macrules
+
+test "only a completed download replaces the selected file" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let target = t.join("My clip.m4a")?
+        std.sys.write_text(target, "old")?
+        let old = std.sys.Fs.lstat(target)?
+        for complete in [false, true] {
+            let d = Download.prepare(target)?
+            let folder = d.folder.clone()
+            assert std.path.parent(folder)? == std.path.parent(target)?
+            assert !there(d.part()) && std.sys.Fs.lstat(target)? == old
+            std.sys.write_text(d.part(), "new")?
+            assert words_in(target) == .Some("old")
+            let result = d.finish(complete)
+            assert !there(folder)
+            if complete {
+                assert result is .Saved && words_in(target) == .Some("new")
+            } else {
+                assert result is .Discarded && std.sys.Fs.lstat(target)? == old
+            }
+        }
+    }
+}
+
+test "new names are published once and concurrent saves have separate work directories" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let target = t.join("new")?
+        let first = Download.prepare(target)?
+        let late = Download.prepare(target)?
+        assert first.part() != late.part() && !there(target)
+        std.sys.write_text(first.part(), "one")?
+        std.sys.write_text(late.part(), "two")?
+        assert first.finish(true) is .Saved && late.finish(true) is .Discarded
+        assert words_in(target) == .Some("one") && std.sys.Fs.list(t.path())?.len() == 1
+        let other = t.join("other")?
+        let d = Download.prepare(other)?
+        std.sys.write_text(d.part(), "partial")?
+        assert d.finish(false) is .Discarded && !there(other)
+        let again = Download.prepare(other)?
+        std.sys.write_text(again.part(), "done")?
+        std.sys.write_text(other, "independent")?
+        assert again.finish(true) is .Discarded && words_in(other) == .Some("independent")
+        assert std.sys.Fs.list(t.path())?.len() == 2
+    }
+}
+
+test "an edit, replacement, or removal while downloading revokes permission to replace" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let target = t.join("clip")?
+        std.sys.write_text(target, "before")?
+        std.sys.Fs.set_times(target, .Omit, .At { value: std.time.Timestamp { ns: 1000000000 } })?
+        let original = std.sys.Fs.lstat(target)?
+        let edited = Download.prepare(target)?
+        std.sys.write_text(edited.part(), "incoming")?
+        let file = std.sys.Fs.open(target, .WriteOnlyNoFollow)?
+        let written = try std.sys.Fs.write_at(file, 0, "edited")
+        std.sys.Fs.close(move file)?
+        assert written is .Ok(6)
+        assert std.sys.Fs.lstat(target)?.file_id() == original.file_id()
+        assert edited.finish(true) is .Discarded && words_in(target) == .Some("edited")
+
+        let replaced = Download.prepare(target)?
+        let before = std.sys.Fs.lstat(target)?
+        std.sys.write_text(replaced.part(), "incoming")?
+        std.sys.Fs.write_atomic(target, "second")?
+        std.sys.Fs.set_times(target, .Omit, .At { value: before.modified })?
+        assert replaced.finish(true) is .Discarded && words_in(target) == .Some("second")
+
+        let removed = Download.prepare(target)?
+        std.sys.write_text(removed.part(), "incoming")?
+        std.sys.Fs.remove(target)?
+        assert removed.finish(true) is .Discarded && std.sys.Fs.list(t.path())?.is_empty()
+    }
+}
+
+test "missing, linked, and redirected download paths never replace a file or sweep another folder" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let target = t.join("clip")?
+        let link = t.join("link")?
+        std.sys.write_text(target, "old")?
+        std.sys.Fs.symlink(target, link)?
+        for path in ["", "relative", t.path().clone(), link.clone(), "$target\0suffix"] {
+            assert (try Download.prepare(path)) is .Err(_)
+        }
+        let missing = Download.prepare(target)?
+        assert missing.finish(true) is .Discarded
+        let linked = Download.prepare(target)?
+        std.sys.Fs.symlink(target, linked.part())?
+        assert linked.finish(true) is .Discarded
+        assert std.sys.Fs.list(t.path())?.len() == 2
+
+        let redirected = Download.prepare(target)?
+        let part = redirected.part()
+        std.sys.Fs.remove(redirected.folder)?
+        std.sys.Fs.create_dir_mode(redirected.folder, 448)?
+        std.sys.write_text(part, "other file")?
+        assert redirected.finish(true) is .Discarded
+        assert words_in(target) == .Some("old") && words_in(part) == .Some("other file")
+    }
+}
+
+test "a nonempty staging folder is kept and reported" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let target = t.join("clip")?
+        std.sys.write_text(target, "old")?
+        let d = Download.prepare(target)?
+        let folder = d.folder.clone()
+        std.sys.write_text("$folder/other", "keep")?
+        let .Recover(left) = d.finish(false) else { assert false; return }
+        assert left == folder && words_in("$folder/other") == .Some("keep")
+        assert words_in(target) == .Some("old")
+    }
+}
+
+test "another file arriving between validation and exchange is put back" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close()?
+        let target = t.join("clip")?
+        std.sys.write_text(target, "old")?
+        let d = Download.prepare(target)?
+        std.sys.write_text(d.part(), "incoming")?
+        let old = std.sys.Fs.lstat(target)?
+        let incoming = std.sys.Fs.lstat(d.part())?
+        std.sys.Fs.write_atomic(target, "won")?
+        std.sys.Fs.set_times(target, .Omit, .At { value: old.modified })?
+        let winner = std.sys.Fs.lstat(target)?
+        assert d.swap(old, incoming) is .Discarded
+        assert std.sys.Fs.lstat(target)?.file_id() == winner.file_id() && words_in(target) == .Some("won")
+        assert d.finish(false) is .Discarded && std.sys.Fs.list(t.path())?.len() == 1
+    }
+}

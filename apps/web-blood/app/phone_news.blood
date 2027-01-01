@@ -1,0 +1,97 @@
+/// What a phone does about the server by itself: it says when somebody finished a book, and goes to another saved address
+/// when the one in use does not answer.
+namespace app
+
+@derive(Copy)
+enum NewsMsg { May, Asked, Channel, Other(u32) }
+
+struct News {
+    /// What the banner is to say, whether the phone was asked for leave, and whether Android has the channel.
+    banner: str = ""
+    asked: bool = false
+    channel: bool = false
+    /// Other addresses that are being tried, and how many are still out.
+    others: Vec<str> = []
+    pings: u64 = 0
+}
+priv fn App.news_box(mut a: App) -> News { if a.phone.news == 0 { a.phone.news = std.hot.box_new<News>(News {}) }; std.hot.try_box_take<News>(a.phone.news) ?? News {} }
+
+/// Posts what is new since the last look as one line, a second one in the place of the first. The phone is asked for leave
+/// only once there is something to say, and once in a session: before that nobody knows what for.
+@inline(never)
+fn App.tell_news(mut a: App, mut p: dom.Page<Msg>, before: Option<Vec<rules.FinishEvent>>) {
+    let .Some(words) = rules.finish_banner(rules.new_finishes(before, a.feed.news.entries)) else { return }
+    let x = a.news_box(); x.banner = words; std.hot.box_put<News>(a.phone.news, move x)
+    plugin(mut p, "LocalNotifications", "checkPermissions", "", .Some(.Phone(.News(.May))))
+}
+const CHANNEL: str = "shared-finishes"
+
+fn App.at_news(mut a: App, mut p: dom.Page<Msg>, m: NewsMsg, h: dom.Heard) {
+    let x = a.news_box()
+    let said = if h.status == 1 { text_in(h.text, "display") } else { "" }
+    let over: Option<bool> = .None
+    match m {
+        .May => if said == "granted" { x.post(a, mut p) } else if h.status == 1 && said != "denied" && !x.asked { x.asked = true; plugin(mut p, "LocalNotifications", "requestPermissions", "", .Some(.Phone(.News(.Asked)))) }
+        .Asked => if said == "granted" { x.post(a, mut p) }
+        .Channel => if h.status == 1 { x.channel = true; x.post(a, mut p) }
+        .Other(i) => over = x.other(mut a, mut p, i.to_u64(), h)
+    }
+    std.hot.box_put<News>(a.phone.news, move x)
+    if over is .Some(there) { if there { a.check(mut p); if a.phase == Phase.Ready { a.load(mut p) } } else { a.no_answer(mut p) } }
+}
+priv fn News.post(mut x: News, a: App, mut p: dom.Page<Msg>) {
+    if x.banner.len() == 0 { return }
+    // Android drops what is meant for a channel that is not there.
+    if !a.is_ios() && !x.channel { plugin(mut p, "LocalNotifications", "createChannel", "{\"id\":\"$CHANNEL\",\"name\":\"Shared reading\",\"description\":\"Updates when another listener finishes a book\"}", .Some(.Phone(.News(.Channel)))); return }
+    let words = std.mem.replace(mut x.banner, "")
+    plugin(mut p, "LocalNotifications", "schedule", "{\"notifications\":[{\"id\":1,\"channelId\":\"$CHANNEL\",\"title\":\"Shared reading\",\"body\":${quoted(words)}}]}", .None)
+}
+
+/// A server can have other addresses, depending on where the phone is. All that somebody signed in at are tried at once, and
+/// the first that answers and is this server takes over. Answers whether there are any to try.
+@inline(never)
+fn App.try_others(mut a: App, mut p: dom.Page<Msg>) -> bool {
+    // They are read with the settings, which come after this.
+    if a.settings.aliases.all.len() == 0 { a.settings.aliases.all = read_aliases(a.stored(ALIASES) ?? "[]") }
+    let all: Vec<str> = []
+    let seen: Vec<str> = [rules.server_address(a.server_url())]
+    let v = a.vault()
+    for i in 0..a.settings.aliases.all.len() + 1 {
+        let url = a.alias_at(i).1
+        let key = rules.server_address(url)
+        if key.len() == 0 || seen.contains(key) { continue }
+        seen.push(key)
+        if v.has(url) { all.push(url) }
+    }
+    if all.len() == 0 { return false }
+    let x = a.news_box(); x.others = all.clone(); x.pings = all.len(); std.hot.box_put<News>(a.phone.news, move x)
+    for i in 0..all.len() {
+        let then: Msg = .Phone(.News(.Other(i.to_u32())))
+        let url = all[i].clone()
+        if a.is_jelly() { let _ = a.ask_jelly(mut p, url, "GET", "/api/health", "", 8000, then) } else { let _ = p.ask("fetch", (Request { method: "GET", url: "$url/api/health", timeout: 8000 }).write(), .Some(then)) }
+    }
+    true
+}
+/// Whether another address took over, or none of them can; nothing while some are still out.
+priv fn News.other(mut x: News, mut a: App, mut p: dom.Page<Msg>, i: u64, h: dom.Heard) -> Option<bool> {
+    // Another was faster.
+    if i >= x.others.len() { return .None }
+    if went_well(h) && !rules.is_other_server(a.stored(SERVER_ID), rules.read_server_id(h.text)) { let to = rules.server_address(x.others[i]); x.others = []; a.keep(mut p, SERVER_URL, to); return .Some(true) }
+    x.pings -= 1
+    if x.pings > 0 { return .None }
+    x.others = []
+    .Some(false)
+}
+
+/// A sign-in taken up without a server has no word for sound and pictures yet. Any sign that the server can be reached again
+/// fetches it.
+fn App.mend_sign_in(a: App, mut p: dom.Page<Msg>) { if a.phase == Phase.Ready && !a.is_demo() && !a.is_local() && a.media_token().len() == 0 && a.token() is .Some { a.check(mut p) } }
+
+/// A wish that Jellyfin has to answer waits here until jellyfin.blood knows what to say. `base` is another address than the
+/// one in use.
+@inline(never)
+fn App.ask_jelly(_a: App, mut p: dom.Page<Msg>, base: str, method: str, path: str, body: str, timeout: u64, move then: Msg) -> u32 {
+    let id = p.ask("wait", "{}", .Some(then))
+    let _ = p.ask("say", "{\"status\":1,\"text\":${quoted("$method\n$base\n$path\n$timeout\n$body")}}", .Some(.Phone(.Jelly(.Asked(id)))))
+    id
+}

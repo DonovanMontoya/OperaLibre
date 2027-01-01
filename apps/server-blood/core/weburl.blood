@@ -1,0 +1,90 @@
+/// Web addresses pasted by people, read the way browsers do and written in their one usual form.
+namespace operalibre
+
+pub struct WebUrl { pub host: str, pub text: str }
+
+priv fn hex_of(b: u8) -> Option<u8> { if b >= '0' && b <= '9' { .Some(b - '0') } else if b >= 'a' && b <= 'f' { .Some(b - 'a' + 10) } else if b >= 'A' && b <= 'F' { .Some(b - 'A' + 10) } else { .None } }
+
+priv fn percent(mut out: str, b: u8) {
+    out.push("%")
+    for d in [b / 16, b % 16] { let n = d.to_u64(); out.push("0123456789ABCDEF"[n..n + 1]) }
+}
+
+/// Copies `s`, writing the characters in `odd` and everything outside plain ASCII as `%XX`.
+priv fn escaped(s: str, odd: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let bad = b <= 32 || b >= 127 || std.text.find_byte_in(odd, 0, odd.len(), b) < odd.len()
+        if bad { percent(mut out, b) } else { out.push(s[i..i + 1]) }
+    }
+    out
+}
+
+priv fn unescaped(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '%' && i + 2 < s.len() {
+            if hex_of(s.byte(i + 1)) is .Some(a) { if hex_of(s.byte(i + 2)) is .Some(b) { out.push_byte(a * 16 + b); i += 3; continue } }
+        }
+        out.push_byte(s.byte(i))
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Resolves `.` and `..` in a path.
+pub fn settled_path(raw: str) -> str {
+    let parts = raw.split("/")
+    let out: Vec<str> = []
+    for i in 0..parts.len() {
+        let low = std.text.ascii_lower_str(parts[i]).replace("%2e", ".")
+        let last = i + 1 == parts.len()
+        if low == ".." {
+            if out.len() > 0 { out.truncate(out.len() - 1) }
+            if last { out.push("") }
+        } else if low == "." { if last { out.push("") } } else { out.push(parts[i].clone()) }
+    }
+    "/${std.text.join(out, "/")}"
+}
+
+/// An `https` address, or `.None`. The host is lowercase; only plain names are understood.
+pub fn https_url(raw: str) -> Option<WebUrl> {
+    if raw.len() < 7 || !std.text.eq_ignore_ascii_case(raw[..std.num.min(6u64, raw.len())].clone(), "https:") { return .None }
+    let at: u64 = 6
+    while at < raw.len() && (raw.byte(at) == '/' || raw.byte(at) == '\\') { at += 1 }
+    let end = at
+    while end < raw.len() && raw.byte(end) != '/' && raw.byte(end) != '\\' && raw.byte(end) != '?' && raw.byte(end) != '#' { end += 1 }
+    let authority = raw[at..end].clone()
+    let cut: Option<u64> = .None
+    for i in 0..authority.len() { if authority.byte(i) == '@' { cut = .Some(i) } }
+    let who = ""
+    if cut is .Some(c) {
+        let given = authority[..c].clone()
+        let colon = std.text.find_byte_in(given, 0, given.len(), ':')
+        let odd = "\"#<>?`{}/:;=@[\\]^|"
+        let name = escaped(given[..colon].clone(), odd)
+        let secret = if colon < given.len() { escaped(given[colon + 1..].clone(), odd) } else { "" }
+        if name.len() > 0 || secret.len() > 0 { who = if secret.len() > 0 { "$name:$secret@" } else { "$name@" } }
+        authority = authority[c + 1..].clone()
+    }
+    let colon = std.text.find_byte_in(authority, 0, authority.len(), ':')
+    let port = ""
+    if colon + 1 < authority.len() {
+        let n: Option<u64> = decimal(authority[colon + 1..].clone())
+        let .Some(p) = n else { return .None }
+        if p > 65535 { return .None }
+        if p != 443 { port = ":$p" }
+    }
+    let host = std.text.ascii_lower_str(unescaped(authority[..colon].clone()))
+    if host.len() == 0 { return .None }
+    for i in 0..host.len() { let b = host.byte(i); if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '.' || b == '_') { return .None } }
+    let rest = raw[end..].clone()
+    let hash = std.text.find_byte_in(rest, 0, rest.len(), '#')
+    let mark = std.text.find_byte_in(rest, 0, hash, '?')
+    let path = settled_path(escaped(rest[..mark].clone().replace("\\", "/"), "\"#<>?`{}^")[(if mark > 0 { 1 } else { 0 })..].clone())
+    let query = if mark < hash { "?${escaped(rest[mark + 1..hash].clone(), "\"#<>'")}" } else { "" }
+    let fragment = if hash < rest.len() { "#${escaped(rest[hash + 1..].clone(), "\"<>`")}" } else { "" }
+    .Some(WebUrl { text: "https://$who$host$port$path$query$fragment", host })
+}

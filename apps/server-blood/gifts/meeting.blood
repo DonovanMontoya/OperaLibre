@@ -1,0 +1,37 @@
+/// How the two sides of one gift find each other: relay names and passwords that end with the gift, a set for each
+/// side, and what the recipient is told in the encrypted preview. The owner's own secrets never leave.
+namespace gifts
+
+@derive(std.Json)
+pub struct MeetingServer { pub urls: Vec<str>, @std.Json(omit_empty: true) pub username: Option<str>, @std.Json(omit_empty: true) pub credential: Option<str> }
+
+/// The recipient's part of the preview.
+@derive(std.Json)
+pub struct Meeting { @std.Json(rename_all: "camelCase") pub gift_id: str, pub expires_at: u64, pub ice_servers: Vec<MeetingServer>, pub ice_transport_policy: str }
+
+/// Servers for the sender and for the recipient of a gift. `random` gives 16 new bytes for every relay and side:
+/// two for each server, in order.
+pub fn Connectivity.meeting(c: Connectivity, gift: str, expires_at: u64, random: Vec<[u8; 16]>) -> (Vec<MeetingServer>, Meeting) fails { Invalid } {
+    c.check()?
+    if !is_identifier(gift) || random.len() < 2 * c.ice_servers.len() { fail invalid() }
+    let (mine, theirs): (Vec<MeetingServer>, Vec<MeetingServer>) = ([], [])
+    for i in 0..c.ice_servers.len() {
+        let s = c.ice_servers[i].clone()
+        if !is_turn(s.urls[0])? {
+            for side in [0u64, 1] { let m = MeetingServer { urls: s.urls.clone(), username: .None, credential: .None }; if side == 0 { mine.push(m) } else { theirs.push(m) } }
+            continue
+        }
+        // A password of the owner's that does not end must not travel with a link.
+        let .Some(secret) = s.turn_rest_secret else { fail Invalid { why: "Recipient TURN credentials require a private TURN REST secret." } }
+        mine.push(for_a_while(s.urls, secret, gift, expires_at, "sender", random[2 * i]))
+        theirs.push(for_a_while(s.urls, secret, gift, expires_at, "recipient", random[2 * i + 1]))
+    }
+    (mine, Meeting { gift_id: gift.clone(), expires_at, ice_servers: theirs, ice_transport_policy: if c.require_relay { "relay" } else { "all" } })
+}
+
+/// coturn's rule: the name says when it ends, and the password is its keyed hash.
+priv fn for_a_while(urls: Vec<str>, secret: str, gift: str, expires_at: u64, side: str, random: [u8; 16]) -> MeetingServer {
+    let name = "$expires_at:operalibre:$gift:$side:${url64(random)}"
+    let word = std.enc.base64_str(std.crypto.hmac_sha1(secret, name), .Standard)
+    MeetingServer { urls: urls.clone(), username: .Some(name), credential: .Some(word) }
+}

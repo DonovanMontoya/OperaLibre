@@ -1,0 +1,418 @@
+/// AVPlayer, the sound session, the lock screen and what else the player needs. Which item is which is told by numbers that
+/// are never used twice; what Apple reports becomes a `sound.Event` with the turn it belongs to, and never more than that.
+namespace phoneapp
+
+@derive(Copy) @repr(C) pub struct Moment { pub value: i64, pub scale: i32, pub flags: u32, pub epoch: i64 }
+
+pub shareable extern service Av {
+    @objc_class("AVURLAsset") fn c_asset() -> kit.Obj;
+    @objc_class("AVPlayerItem") fn c_item() -> kit.Obj;
+    @objc_class("AVQueuePlayer") fn c_player() -> kit.Obj;
+    @objc_class("AVMutableAudioMix") fn c_mix() -> kit.Obj;
+    @objc_class("AVMutableAudioMixInputParameters") fn c_mix_part() -> kit.Obj;
+    @objc_class("AVAudioSession") fn c_session() -> kit.Obj;
+    @objc_class("NSNotificationCenter") fn c_center() -> kit.Obj;
+    @objc_class("NSProcessInfo") fn c_process() -> kit.Obj;
+    @objc_class("NSTimeZone") fn c_zone() -> kit.Obj;
+    @objc_class("MPNowPlayingInfoCenter") fn c_shade() -> kit.Obj;
+    @objc_class("MPMediaItemArtwork") fn c_artwork() -> kit.Obj;
+    @objc_class("MPRemoteCommandCenter") fn c_keys() -> kit.Obj;
+
+    @objc("URLAssetWithURL:options:") fn asset(cls: kit.Obj, u: Option<kit.Obj>, o: Option<kit.Obj>) -> Option<kit.Obj>; // +AVURLAsset
+    @objc("resourceLoader") fn loader(o: Option<kit.Obj>) -> Option<kit.Obj>; // AVURLAsset
+    @objc("setDelegate:queue:") fn set_loader(o: Option<kit.Obj>, d: Option<kit.Obj>, q: std.ffi.Ptr<u8>); // AVAssetResourceLoader
+    @objc("playerItemWithAsset:automaticallyLoadedAssetKeys:") fn item(cls: kit.Obj, a: Option<kit.Obj>, keys: Option<kit.Obj>) -> Option<kit.Obj>; // +AVPlayerItem
+    @objc("setAudioTimePitchAlgorithm:") fn set_pitch(o: Option<kit.Obj>, s: Option<kit.Obj>); // AVPlayerItem
+    @objc("status") fn status(o: Option<kit.Obj>) -> i64; // AVPlayerItem
+    @objc("error") fn trouble(o: Option<kit.Obj>) -> Option<kit.Obj>; // AVPlayerItem
+    @objc("duration") fn duration(o: Option<kit.Obj>) -> Moment; // AVPlayerItem
+    @objc("currentTime") fn item_time(o: Option<kit.Obj>) -> Moment; // AVPlayerItem
+    @objc("timebase") fn timebase(o: Option<kit.Obj>) -> Option<kit.Obj>; // AVPlayerItem
+    @objc("setAudioMix:") fn set_mix(o: Option<kit.Obj>, m: Option<kit.Obj>); // AVPlayerItem
+    @objc("queuePlayerWithItems:") fn player(cls: kit.Obj, items: Option<kit.Obj>) -> Option<kit.Obj>; // +AVQueuePlayer
+    @objc("removeAllItems") fn empty(o: Option<kit.Obj>); // AVQueuePlayer
+    @objc("setActionAtItemEnd:") fn set_at_end(o: Option<kit.Obj>, how: i64); // AVPlayer
+    @objc("setAutomaticallyWaitsToMinimizeStalling:") fn set_patient(o: Option<kit.Obj>, yes: bool); // AVPlayer
+    @objc("setPreventsDisplaySleepDuringVideoPlayback:") fn set_awake(o: Option<kit.Obj>, yes: bool); // AVPlayer
+    @objc("setVolume:") fn set_volume(o: Option<kit.Obj>, v: f32); // AVPlayer
+    @objc("volume") fn volume(o: Option<kit.Obj>) -> f32; // AVPlayer
+    @objc("setRate:") fn set_rate(o: Option<kit.Obj>, v: f32); // AVPlayer
+    @objc("rate") fn rate(o: Option<kit.Obj>) -> f32; // AVPlayer
+    @objc("playImmediatelyAtRate:") fn play_now(o: Option<kit.Obj>, v: f32); // AVPlayer
+    @objc("pause") fn pause(o: Option<kit.Obj>); // AVPlayer
+    @objc("timeControlStatus") fn motion(o: Option<kit.Obj>) -> i64; // AVPlayer
+    @objc("currentItem") fn current(o: Option<kit.Obj>) -> Option<kit.Obj>; // AVPlayer
+    @objc("currentTime") fn time(o: Option<kit.Obj>) -> Moment; // AVPlayer
+    @objc("seekToTime:toleranceBefore:toleranceAfter:completionHandler:") fn seek(o: Option<kit.Obj>, move t: Moment, move before: Moment, move after: Moment, done: Option<kit.Obj>); // AVPlayer
+    @objc("addPeriodicTimeObserverForInterval:queue:usingBlock:") fn tick(o: Option<kit.Obj>, move every: Moment, q: std.ffi.Ptr<u8>, b: Option<kit.Obj>) -> Option<kit.Obj>; // AVPlayer
+    @objc("removeTimeObserver:") fn end_tick(o: Option<kit.Obj>, t: Option<kit.Obj>); // AVPlayer
+    @objc("loadTracksWithMediaType:completionHandler:") fn tracks(o: Option<kit.Obj>, kind: Option<kit.Obj>, done: Option<kit.Obj>); // AVAsset
+    @objc("loadValuesAsynchronouslyForKeys:completionHandler:") fn learn(o: Option<kit.Obj>, keys: Option<kit.Obj>, done: Option<kit.Obj>); // AVAsset
+    @objc("audioMix") fn mix(cls: kit.Obj) -> Option<kit.Obj>; // +AVMutableAudioMix
+    @objc("setInputParameters:") fn set_parts(o: Option<kit.Obj>, parts: Option<kit.Obj>); // AVMutableAudioMix
+    @objc("audioMixInputParametersWithTrack:") fn mix_part(cls: kit.Obj, t: Option<kit.Obj>) -> Option<kit.Obj>; // +AVMutableAudioMixInputParameters
+    @objc("setVolume:atTime:") fn set_part_volume(o: Option<kit.Obj>, v: f32, move t: Moment); // AVMutableAudioMixInputParameters
+
+    @objc("sharedInstance") fn session(cls: kit.Obj) -> Option<kit.Obj>; // +AVAudioSession
+    @objc("setCategory:mode:options:error:") fn set_category(o: Option<kit.Obj>, c: Option<kit.Obj>, m: Option<kit.Obj>, options: u64, mut e: u64) -> bool; // AVAudioSession
+    @objc("setActive:withOptions:error:") fn set_active(o: Option<kit.Obj>, yes: bool, options: u64, mut e: u64) -> bool; // AVAudioSession
+    @objc("isOtherAudioPlaying") fn others(o: Option<kit.Obj>) -> bool; // AVAudioSession
+
+    @objc("defaultCenter") fn center(cls: kit.Obj) -> Option<kit.Obj>; // +NSNotificationCenter
+    @objc("addObserver:selector:name:object:") fn watch(o: Option<kit.Obj>, who: Option<kit.Obj>, sel: u64, name: Option<kit.Obj>, of: Option<kit.Obj>); // NSNotificationCenter
+    @objc("removeObserver:") fn unwatch(o: Option<kit.Obj>, who: Option<kit.Obj>); // NSNotificationCenter
+    @objc("userInfo") fn told_with(o: Option<kit.Obj>) -> Option<kit.Obj>; // NSNotification
+    @objc("object") fn told_by(o: Option<kit.Obj>) -> Option<kit.Obj>; // NSNotification
+    @objc("addObserver:forKeyPath:options:context:") fn follow(o: Option<kit.Obj>, who: Option<kit.Obj>, key: Option<kit.Obj>, options: u64, context: u64); // NSObject
+    @objc("removeObserver:forKeyPath:context:") fn unfollow(o: Option<kit.Obj>, who: Option<kit.Obj>, key: Option<kit.Obj>, context: u64); // NSObject
+    @objc("processInfo") fn process(cls: kit.Obj) -> Option<kit.Obj>; // +NSProcessInfo
+    @objc("systemUptime") fn uptime(o: Option<kit.Obj>) -> f64; // NSProcessInfo
+    @objc("localTimeZone") fn zone(cls: kit.Obj) -> Option<kit.Obj>; // +NSTimeZone
+    @objc("secondsFromGMT") fn offset(o: Option<kit.Obj>) -> i64; // NSTimeZone
+
+    @objc("defaultCenter") fn shade(cls: kit.Obj) -> Option<kit.Obj>; // +MPNowPlayingInfoCenter
+    @objc("setNowPlayingInfo:") fn set_shade(o: Option<kit.Obj>, d: Option<kit.Obj>); // MPNowPlayingInfoCenter
+    @objc("setPlaybackState:") fn set_shade_state(o: Option<kit.Obj>, n: u64); // MPNowPlayingInfoCenter
+    @objc("initWithBoundsSize:requestHandler:") fn artwork(o: Option<kit.Obj>, move s: kit.Size, b: Option<kit.Obj>) -> Option<kit.Obj>; // MPMediaItemArtwork
+    @objc("sharedCommandCenter") fn keys(cls: kit.Obj) -> Option<kit.Obj>; // +MPRemoteCommandCenter
+    @objc("playCommand") fn key_play(o: Option<kit.Obj>) -> Option<kit.Obj>; // MPRemoteCommandCenter
+    @objc("pauseCommand") fn key_pause(o: Option<kit.Obj>) -> Option<kit.Obj>; // MPRemoteCommandCenter
+    @objc("togglePlayPauseCommand") fn key_toggle(o: Option<kit.Obj>) -> Option<kit.Obj>; // MPRemoteCommandCenter
+    @objc("skipBackwardCommand") fn key_back(o: Option<kit.Obj>) -> Option<kit.Obj>; // MPRemoteCommandCenter
+    @objc("skipForwardCommand") fn key_on(o: Option<kit.Obj>) -> Option<kit.Obj>; // MPRemoteCommandCenter
+    @objc("changePlaybackPositionCommand") fn key_drag(o: Option<kit.Obj>) -> Option<kit.Obj>; // MPRemoteCommandCenter
+    @objc("setEnabled:") fn set_key(o: Option<kit.Obj>, yes: bool); // MPRemoteCommand
+    @objc("addTarget:action:") fn add_key(o: Option<kit.Obj>, who: Option<kit.Obj>, sel: u64); // MPRemoteCommand
+    @objc("setPreferredIntervals:") fn set_steps(o: Option<kit.Obj>, a: Option<kit.Obj>); // MPSkipIntervalCommand
+    @objc("positionTime") fn dragged_to(o: Option<kit.Obj>) -> f64; // MPChangePlaybackPositionCommandEvent
+
+    fn seconds(move t: Moment) -> f64 = "CMTimeGetSeconds";
+    fn moment(s: f64, scale: i32) -> Moment = "CMTimeMakeWithSeconds";
+    fn clock(timebase: Option<kit.Obj>) -> f64 = "CMTimebaseGetRate";
+    fn wall() -> f64 = "CFAbsoluteTimeGetCurrent";
+    fn tie(o: Option<kit.Obj>, key: u64, x: Option<kit.Obj>, how: u64) = "objc_setAssociatedObject";
+    @c_symbol("AVAudioTimePitchAlgorithmTimeDomain") fn k_pitch() -> std.ffi.Ptr<u64>;
+    @c_symbol("AVMediaTypeAudio") fn k_audio() -> std.ffi.Ptr<u64>;
+    @c_symbol("AVPlayerRateDidChangeNotification") fn n_rate() -> std.ffi.Ptr<u64>;
+    @c_symbol("AVPlayerItemFailedToPlayToEndTimeNotification") fn n_failed() -> std.ffi.Ptr<u64>;
+    @c_symbol("AVPlayerItemFailedToPlayToEndTimeErrorKey") fn k_failed() -> std.ffi.Ptr<u64>;
+    @c_symbol("AVPlayerItemDidPlayToEndTimeNotification") fn n_ended() -> std.ffi.Ptr<u64>;
+    @c_symbol("AVAudioSessionCategoryPlayback") fn k_playback() -> std.ffi.Ptr<u64>;
+    @c_symbol("AVAudioSessionModeSpokenAudio") fn k_spoken() -> std.ffi.Ptr<u64>;
+    @c_symbol("AVAudioSessionInterruptionNotification") fn n_interrupted() -> std.ffi.Ptr<u64>;
+    @c_symbol("AVAudioSessionInterruptionTypeKey") fn k_kind() -> std.ffi.Ptr<u64>;
+    @c_symbol("AVAudioSessionInterruptionOptionKey") fn k_option() -> std.ffi.Ptr<u64>;
+    @c_symbol("AVAudioSessionInterruptionReasonKey") fn k_reason() -> std.ffi.Ptr<u64>;
+    @c_symbol("AVAudioSessionRouteChangeNotification") fn n_route() -> std.ffi.Ptr<u64>;
+    @c_symbol("AVAudioSessionRouteChangeReasonKey") fn k_route_reason() -> std.ffi.Ptr<u64>;
+    @c_symbol("AVAudioSessionMediaServicesWereResetNotification") fn n_reset() -> std.ffi.Ptr<u64>;
+    @c_symbol("MPMediaItemPropertyTitle") fn p_title() -> std.ffi.Ptr<u64>;
+    @c_symbol("MPMediaItemPropertyArtist") fn p_artist() -> std.ffi.Ptr<u64>;
+    @c_symbol("MPMediaItemPropertyAlbumTitle") fn p_album() -> std.ffi.Ptr<u64>;
+    @c_symbol("MPMediaItemPropertyPlaybackDuration") fn p_length() -> std.ffi.Ptr<u64>;
+    @c_symbol("MPMediaItemPropertyArtwork") fn p_art() -> std.ffi.Ptr<u64>;
+    @c_symbol("MPNowPlayingInfoPropertyElapsedPlaybackTime") fn p_at() -> std.ffi.Ptr<u64>;
+    @c_symbol("MPNowPlayingInfoPropertyPlaybackRate") fn p_rate() -> std.ffi.Ptr<u64>;
+    @c_symbol("MPNowPlayingInfoPropertyDefaultPlaybackRate") fn p_usual() -> std.ffi.Ptr<u64>;
+    @c_symbol("MPNowPlayingInfoPropertyMediaType") fn p_kind() -> std.ffi.Ptr<u64>;
+    @c_symbol("MPNowPlayingInfoPropertyIsLiveStream") fn p_live() -> std.ffi.Ptr<u64>;
+}
+
+struct DeckItem { id: u64, item: u64, gain: f64 }
+struct DeckMemory { turn: u64 = 0, items: Vec<DeckItem> = [], ids: u64 = 0, mixes: Vec<(u64, f64, u64)> = [], keys: bool = false }
+struct ShadeMemory { ticket: u64 = 0, source: Option<str> = .None, last: Option<sound.Shown> = .None }
+
+const ON_SEEK: i64 = 1
+const ON_TICK: i64 = 2
+const ON_TRACKS: i64 = 3
+const ON_WORK_OVER: i64 = 4
+const ON_ARTWORK: i64 = 5
+
+/// Which item of which turn an observation is for.
+fn mark(turn: u64, item: u64) -> u64 { (turn << 32) | (item & 4294967295) }
+fn bits(x: f64) -> u64 { x.to_bits() }
+/// A true answer in seconds, if there is one.
+fn true_seconds(m: Moment) -> Option<f64> needs { Av } { let s = Av.seconds(m); if s - s == 0.0 && s >= 0.0 { .Some(s) } else { .None } }
+fn player() -> Option<kit.Obj> needs { Door } { thing("player") }
+fn deck_item(id: u64) -> Option<kit.Obj> needs { Door } { kit.at(mem({ mut m => for i in m.deck.items { if i.id == id { break i.item } } else { 0u64 } })) }
+fn id_of(o: Option<kit.Obj>) -> u64 needs { Door } { let r = kit.raw(o); mem({ mut m => for i in m.deck.items { if i.item == r { break i.id } } else { 0u64 } }) }
+
+pub layer sound.Deck.Live: sound.Deck needs { Door } {
+    fn open(items: Vec<sound.Spec>, turn: u64) -> Vec<u64> { open_deck(items, turn) }
+    fn close() { close_deck() }
+    fn current() -> u64 { let p = player(); if p is .None { 0 } else { id_of(Av.current(p)) } }
+    fn motion() -> sound.Motion { let p = player(); if p is .None { .Paused } else { match Av.motion(p) { 1 => .Waiting, 2 => .Playing, _ => .Paused } } }
+    fn time() -> Option<f64> { let p = player(); if p is .None { .None } else { true_seconds(Av.time(p)) } }
+    fn time_of(item: u64) -> Option<f64> { let i = deck_item(item); if i is .None { .None } else { true_seconds(Av.item_time(i)) } }
+    fn length_of(item: u64) -> Option<f64> { let i = deck_item(item); if i is .None { .None } else { true_seconds(Av.duration(i)) } }
+    fn clock_of(item: u64) -> Option<f64> { let i = deck_item(item); if i is .None { return .None }; let t = Av.timebase(i); if t is .None { .None } else { .Some(Av.clock(t)) } }
+    fn readiness(item: u64) -> sound.Readiness { let i = deck_item(item); if i is .None { .Unknown } else { match Av.status(i) { 1 => .Ready, 2 => .Failed, _ => .Unknown } } }
+    fn trouble_of(item: u64) -> Option<str> { let i = deck_item(item); if i is .None { return .None }; let e = Av.trouble(i); if e is .None { .None } else { .Some(kit.reason(e)) } }
+    fn rate() -> f64 { let p = player(); if p is .None { 0.0 } else { Av.rate(p).to_f64() } }
+    fn set_rate(rate: f64) { let p = player(); if p is .Some(_) { Av.set_rate(p, rate.to_f32()) } }
+    fn play_now(rate: f64) { let p = player(); if p is .Some(_) { Av.play_now(p, rate.to_f32()) } }
+    fn pause() { let p = player(); if p is .Some(_) { Av.pause(p) } }
+    fn volume() -> f64 { let p = player(); if p is .None { 1.0 } else { Av.volume(p).to_f64() } }
+    fn set_volume(v: f64) { let p = player(); if p is .Some(_) { Av.set_volume(p, v.to_f32()) } }
+    fn seek(to: f64, ticket: u64) {
+        let p = player()
+        let i: Option<kit.Obj> = if p is .None { .None } else { Av.current(p) }
+        // AVPlayer raises an exception when it is asked to go somewhere before it is ready.
+        if i is .None || Av.status(i) != 1 { hear_soon(.In(.Player(.Sought { ticket, reached: false }))); return }
+        Av.seek(p, Av.moment(to, 600), Av.moment(0.0, 600), Av.moment(0.0, 600), block(ON_SEEK, ticket, 0))
+    }
+    fn hold_at_end(yes: bool) { let p = player(); if p is .Some(_) { Av.set_at_end(p, if yes { 1 } else { 0 }) } }
+    fn set_gain(item: u64, gain: f64) {
+        let i = deck_item(item)
+        if i is .None { return }
+        mem({ mut m => { for k in 0..m.deck.items.len() { if m.deck.items[k].id == item { m.deck.items[k].gain = gain } } } })
+        if gain == 1.0 { Av.set_mix(i, .None); return }
+        Av.tracks(Ui.asset_of(i), kit.constant(Av.k_audio()), block(ON_TRACKS, item, bits(gain)))
+    }
+    fn learn_length(item: u64) { let i = deck_item(item); if i is .Some(_) { Av.learn(Ui.asset_of(i), kit.list([kit.text("duration")]), .None) } }
+    fn pace(fraction: f64) { windows_do(.Pace(fraction)) }
+    fn end_packets() { windows_do(.End) }
+}
+fn block(what: i64, x: u64, y: u64) -> Option<kit.Obj> needs { Door } { kit.block(Ui.block_at(), what, x, y) }
+
+fn open_deck(items: Vec<sound.Spec>, turn: u64) -> Vec<u64> needs { Door } {
+    close_deck()
+    let ear = thing("ear")
+    let made: Vec<Option<kit.Obj>> = []
+    let ids: Vec<u64> = []
+    for s in items {
+        let asset: Option<kit.Obj> = .None
+        if s.packets is .Some(w) {
+            // A scheme nobody knows, so that AVPlayer asks us.
+            asset = Av.asset(Av.c_asset(), kit.url("packet-$w"), .None)
+            windows_begin(asset, w, turn)
+        } else { asset = Av.asset(Av.c_asset(), kit.url(s.url), .None) }
+        let i = Av.item(Av.c_item(), asset, kit.list([]))
+        Av.set_pitch(i, kit.constant(Av.k_pitch()))
+        let kept = kit.raw(kit.keep(i))
+        ids.push(mem({ mut m => { m.deck.ids += 1; m.deck.items.push(DeckItem { id: m.deck.ids, item: kept, gain: 1.0 }); m.deck.ids } }))
+        made.push(i)
+    }
+    mem({ mut m => m.deck.turn = turn })
+    let p = Av.player(Av.c_player(), kit.list(made))
+    Av.set_at_end(p, 0)
+    Av.set_patient(p, true)
+    Av.set_awake(p, false)
+    hold("player", p)
+    offer_keys(ear)
+    // 1: the new value, 4: also the present one, at once.
+    Av.follow(p, ear, kit.text("timeControlStatus"), 5, mark(turn, 0))
+    Av.follow(p, ear, kit.text("currentItem"), 1, mark(turn, 0))
+    for k in 0..ids.len() {
+        let i = deck_item(ids[k])
+        Av.follow(i, ear, kit.text("status"), if k == 0 { 5 } else { 1 }, mark(turn, ids[k]))
+        Av.follow(i, ear, kit.text("duration"), 1, mark(turn, ids[k]))
+    }
+    let c = Av.center(Av.c_center())
+    let deck = kit.new_object(kit.class("OperaDeckEar"))
+    hold("deck ear", deck)
+    Av.watch(c, deck, kit.selector("operaRate:"), kit.constant(Av.n_rate()), p)
+    Av.watch(c, deck, kit.selector("operaFailed:"), kit.constant(Av.n_failed()), .None)
+    Av.watch(c, deck, kit.selector("operaEnded:"), kit.constant(Av.n_ended()), .None)
+    hold("ticks", Av.tick(p, Av.moment(0.25, 600), kit.Apple.main_queue(), block(ON_TICK, turn, 0)))
+    ids
+}
+fn close_deck() needs { Door } {
+    let p = player()
+    if p is .None { return }
+    let ear = thing("ear")
+    Av.end_tick(p, thing("ticks"))
+    hold("ticks", .None)
+    Av.unwatch(Av.center(Av.c_center()), thing("deck ear"))
+    hold("deck ear", .None)
+    let (turn, items) = mem({ mut m => { let i = [(x.id, x.item) for x in m.deck.items]; m.deck.items = []; (m.deck.turn, i) } })
+    Av.unfollow(p, ear, kit.text("timeControlStatus"), mark(turn, 0))
+    Av.unfollow(p, ear, kit.text("currentItem"), mark(turn, 0))
+    for i in items { for key in ["status", "duration"] { Av.unfollow(kit.at(i.1), ear, kit.text(key), mark(turn, i.0)) } }
+    Av.empty(p)
+    hold("player", .None)
+    for i in items { kit.drop(kit.at(i.1)) }
+    windows_do(.End)
+}
+
+/// A value of AVPlayer's has changed, on any thread and perhaps in the middle of one of our calls.
+fn changed(key: str, context: u64) needs { Door } {
+    let (turn, item) = (context >> 32, context & 4294967295)
+    hear_soon(.In(.Player(match key { "timeControlStatus" => .Motion { turn }, "currentItem" => .Moved { turn }, "status" => .Ready { turn, item }, _ => .Length { turn, item } })))
+}
+fn deck_told(what: str, n: Option<kit.Obj>) needs { Door } {
+    let turn = mem({ mut m => m.deck.turn })
+    if what == "operaRate:" { hear_soon(.In(.Player(.RateMoved { turn }))); return }
+    let item = id_of(Av.told_by(n))
+    if item == 0 { return }
+    if what == "operaEnded:" { hear_soon(.In(.Player(.Ended { turn, item }))); return }
+    let d = Av.told_with(n)
+    let e: Option<kit.Obj> = if d is .None { .None } else { kit.Apple.look_up(d, kit.constant(Av.k_failed())) }
+    if e is .Some(_) { kit.note("Audiobook item failed during playback (${kit.words(kit.Apple.error_domain(e))} ${kit.Apple.error_code(e)})") }
+    hear_soon(.In(.Player(.Broke { turn, item, why: if e is .None { .None } else { .Some(kit.reason(e)) } })))
+}
+
+/// The tracks of an item whose loudness is to change, on a thread of Apple's.
+fn mix_tracks(item: u64, gain: f64, all: Option<kit.Obj>) needs { Door } {
+    if all is .None || kit.Apple.count(all) == 0 { return }
+    let parts: Vec<Option<kit.Obj>> = []
+    for i in 0..kit.Apple.count(all) { let x = Av.mix_part(Av.c_mix_part(), kit.Apple.item(all, i)); Av.set_part_volume(x, gain.to_f32(), Av.moment(0.0, 600)); parts.push(x) }
+    let mix = Av.mix(Av.c_mix())
+    Av.set_parts(mix, kit.list(parts))
+    let kept = kit.raw(kit.keep(mix))
+    mem({ mut m => m.deck.mixes.push((item, gain, kept)) })
+    kit.soon(Ui.later_at(), LATER_MIX)
+}
+fn put_mixes() needs { Door } {
+    let all = mem({ mut m => { let x = m.deck.mixes.clone(); m.deck.mixes = []; x } })
+    for x in all {
+        let still = mem({ mut m => for i in m.deck.items { if i.id == x.0 { break i.gain == x.1 } } else { false } })
+        if still { Av.set_mix(deck_item(x.0), kit.at(x.2)) }
+        kit.drop(kit.at(x.2))
+    }
+}
+
+// The sound session, on its own line: taking it can last for seconds.
+
+fn take_the_sound() -> Option<str> needs { Door } {
+    let s = Av.session(Av.c_session())
+    let e: u64 = 0
+    if !Av.set_category(s, kit.constant(Av.k_playback()), kit.constant(Av.k_spoken()), 0, mut e) || !Av.set_active(s, true, 0, mut e) { return .Some(if e == 0 { "unknown" } else { kit.reason(kit.at(e)) }) }
+    .None
+}
+fn give_the_sound() needs { Door } {
+    let e: u64 = 0
+    // 1: whoever was silenced may go on.
+    if !Av.set_active(Av.session(Av.c_session()), false, 1, mut e) { kit.note("Unable to deactivate the audio session: ${if e == 0 { "unknown" } else { kit.reason(kit.at(e)) }}") }
+}
+/// Only the category, at the start. Taking the sound would silence others merely because the app was opened.
+fn watch_the_phone() needs { Door } {
+    let s = Av.session(Av.c_session())
+    let e: u64 = 0
+    if !Av.set_category(s, kit.constant(Av.k_playback()), kit.constant(Av.k_spoken()), 0, mut e) { kit.note("Unable to configure audiobook playback audio session") }
+    let ear = kit.new_object(kit.class("OperaEar"))
+    hold("ear", ear)
+    Ui.set_notices_delegate(Ui.notices(Ui.c_notices()), ear)
+    let c = Av.center(Av.c_center())
+    Av.watch(c, ear, kit.selector("operaInterrupted:"), kit.constant(Av.n_interrupted()), s)
+    Av.watch(c, ear, kit.selector("operaRoute:"), kit.constant(Av.n_route()), s)
+    Av.watch(c, ear, kit.selector("operaReset:"), kit.constant(Av.n_reset()), s)
+    for w in [("operaFront:", Ui.n_active()), ("operaLeaves:", Ui.n_leaves()), ("operaBehind:", Ui.n_behind()), ("operaReturns:", Ui.n_returns()), ("operaTurned:", Ui.n_turned())] { Av.watch(c, ear, kit.selector(w.0), kit.constant(w.1), .None) }
+}
+fn number_in(d: Option<kit.Obj>, key: Option<kit.Obj>) -> Option<i64> needs { kit.Apple } { if d is .None { return .None }; let n = kit.Apple.look_up(d, key); if n is .None { .None } else { .Some(kit.Apple.as_whole(n)) } }
+fn phone_told(what: str, n: Option<kit.Obj>) needs { Door } {
+    let d = Av.told_with(n)
+    match what {
+        "operaInterrupted:" => {
+            let .Some(kind) = number_in(d, kit.constant(Av.k_kind())) else { return }
+            if kind == 1 {
+                let why = number_in(d, kit.constant(Av.k_reason()))
+                kit.note("Audio interruption began (reason ${why ?? -1})")
+                hear(.In(.Player(.Interrupted { route_gone: why == Option<i64>.Some(4) })))
+            } else {
+                let may = (number_in(d, kit.constant(Av.k_option())) ?? 0) & 1 == 1
+                kit.note("Audio interruption ended (should resume: ${if may { "yes" } else { "no" }})")
+                hear(.In(.Player(.InterruptionOver { may_resume: may })))
+            }
+        }
+        "operaRoute:" => {
+            let .Some(why) = number_in(d, kit.constant(Av.k_route_reason())) else { return }
+            if why == 1 || why == 2 { kit.note("Audio route changed (reason $why)"); hear(.In(.Player(.Route { old_gone: why == 2, new_here: why == 1 }))) }
+        }
+        "operaReset:" => hear(.In(.Player(.ServicesReset))),
+        "operaFront:" => hear(.In(.Active(true))),
+        "operaLeaves:" => hear(.In(.Active(false))),
+        "operaBehind:" => hear(.In(.Behind)),
+        "operaReturns:" => hear(.In(.ComesForward)),
+        "operaTurned:" => turned(),
+        _ => {}
+    }
+}
+
+pub layer sound.Phone.Live: sound.Phone needs { Door } {
+    fn stage() -> sound.Stage { match Ui.app_state(Ui.app(Ui.c_app())) { 0 => .Active, 1 => .Inactive, _ => .Behind } }
+    fn wall() -> f64 { Av.wall() }
+    fn uptime() -> f64 { Av.uptime(Av.process(Av.c_process())) }
+    fn begin_work(name: str) -> u64 {
+        let id = next_number()
+        let task = Ui.begin_work(Ui.app(Ui.c_app()), kit.text(name), block(ON_WORK_OVER, id, 0))
+        if task == Ui.no_work().read() { return 0 }
+        mem({ mut m => m.works.push((id, task)) })
+        id
+    }
+    fn end_work(id: u64) {
+        let task = mem({ mut m => { let t = for w in m.works { if w.0 == id { break Option<u64>.Some(w.1) } } else { Option<u64>.None }; m.works = [w for w in m.works if w.0 != id]; t } })
+        if task is .Some(t) { Ui.end_work(Ui.app(Ui.c_app()), t) }
+    }
+    fn take_sound(ticket: u64) { give(SOUND, .TakeSound(ticket)) }
+    fn give_sound() { give(SOUND, .GiveSound) }
+    fn others_play() -> bool { Av.others(Av.session(Av.c_session())) }
+    fn remind(seconds: f64, ticket: u64) { kit.after((seconds * 1000.0).to_i64(), Ui.due_at(), ticket) }
+    fn note(s: str) { kit.note(s) }
+}
+
+pub layer sound.Days.Live: sound.Days needs { Door } {
+    fn heard(seconds: f64, scope: str) {
+        // Seconds since 2001 to seconds since 1970.
+        let now = Av.wall() + 978307200.0
+        let day = car.day_of(now, Av.offset(Av.zone(Av.c_zone())).to_f64())
+        let s = scope.clone()
+        mem({ mut m => m.inbox.push(.In(.Listened { seconds, day, scope: s.clone() })) })
+    }
+}
+
+// The lock screen.
+
+pub layer sound.Shade.Live: sound.Shade needs { Door } {
+    fn show(s: sound.Shown) { let x = s.clone(); mem({ mut m => m.shade.last = .Some(x.clone()) }); show_shade() }
+    fn clear() { mem({ mut m => m.shade.last = .None }); show_shade() }
+    fn cover(source: Option<str>) {
+        let s = source.clone()
+        let ticket = mem({ mut m => { if s is .Some(new) { if m.shade.source is .Some(old) { if car.cover_identity(new) == car.cover_identity(old) { return Option<u64>.None } } }; m.shade.source = s.clone(); m.shade.ticket += 1; Option<u64>.Some(m.shade.ticket) } })
+        let .Some(t) = ticket else { return }
+        hold("cover", .None)
+        if source is .Some(x) { give(PICTURES, .Cover { ticket: t, source: x.clone() }) }
+    }
+}
+fn show_shade() needs { Door } {
+    let c = Av.shade(Av.c_shade())
+    let last = mem({ mut m => m.shade.last.clone() })
+    let .Some(s) = last else { Av.set_shade(c, .None); return }
+    let d = kit.Apple.new_dictionary(kit.Apple.c_dictionary())
+    let put = [(Av.p_title(), kit.text(s.title)), (Av.p_artist(), kit.text(s.artist)), (Av.p_album(), kit.text(s.album)), (Av.p_at(), kit.num(s.position)), (Av.p_rate(), kit.num(s.rate)), (Av.p_usual(), kit.num(s.usual_rate)), (Av.p_kind(), kit.Apple.whole(kit.Apple.c_number(), 1)), (Av.p_live(), kit.yes(false))]
+    for x in put { kit.Apple.put(d, x.1, kit.constant(x.0)) }
+    if s.length > 0.0 { kit.Apple.put(d, kit.num(s.length), kit.constant(Av.p_length())) }
+    let art = thing("cover")
+    if art is .Some(_) { kit.Apple.put(d, art, kit.constant(Av.p_art())) }
+    Av.set_shade(c, d)
+    Av.set_shade_state(c, if s.playing { 1 } else { 2 })
+}
+/// Fetched and made smaller, on the pictures' line.
+fn bring_cover(ticket: u64, source: str) needs { Door, car.Pictures } {
+    let res = mem({ mut m => "${m.resources}/public" })
+    let .Some(url) = sound.native_source(source, res, { f => (try std.sys.Fs.lstat(f)) is .Ok(_) }) else { return }
+    let data: Vec<u8> = match car.Pictures.fetch(url) { .Loaded(d) => d.clone(), _ => { mem({ mut m => if m.shade.ticket == ticket { m.shade.source = .None } }); return } }
+    let image = smaller(data, 1024.0)
+    if image is .None { return }
+    let art = kit.made(Av.artwork(kit.Apple.alloc(.Some(Av.c_artwork())), Ui.image_size(image), block(ON_ARTWORK, kit.raw(image), 0)))
+    // The block knows only the picture's address, so the picture has to live as long as the artwork.
+    Av.tie(art, 1, image, 1)
+    if mem({ mut m => m.shade.ticket == ticket }) { hold("cover", art); kit.soon(Ui.later_at(), LATER_SHADE) }
+}
+
+const KEYS: [str; 6] = ["operaPlay:", "operaPause:", "operaToggle:", "operaBack:", "operaOn:", "operaDrag:"]
+fn offer_keys(ear: Option<kit.Obj>) needs { Door } {
+    if mem({ mut m => { let had = m.deck.keys; m.deck.keys = true; had } }) { return }
+    let c = Av.keys(Av.c_keys())
+    let keys = [Av.key_play(c), Av.key_pause(c), Av.key_toggle(c), Av.key_back(c), Av.key_on(c), Av.key_drag(c)]
+    for i in 0..6u64 { Av.set_key(keys[i], true); Av.add_key(keys[i], ear, kit.selector(KEYS[i])) }
+    Av.set_steps(keys[3], kit.list([kit.num(15.0)]))
+    Av.set_steps(keys[4], kit.list([kit.num(30.0)]))
+}
+/// 0: done, 200: it could not be.
+fn key_pressed(what: str, event: Option<kit.Obj>) -> u64 needs { Door } {
+    if !mem({ mut m => m.open }) { return 200 }
+    let k: page.LockKey = match what { "operaPlay:" => .Play, "operaPause:" => .Pause, "operaToggle:" => .Toggle, "operaBack:" => .Skip(-15.0), "operaOn:" => .Skip(30.0), _ => .Drag(Av.dragged_to(event)) }
+    hear(.In(.Lock(k)))
+    0
+}

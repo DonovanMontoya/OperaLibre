@@ -1,0 +1,430 @@
+/// ID3v2 tags and MP3 length.
+namespace tags
+
+/// A decoded frame, before its values are split into fields.
+priv struct Frame {
+    id: str
+    text: str
+    /// The description of a comment or user text; part of what makes a frame unique.
+    about: str = ""
+    lang: str = ""
+    /// Whether a later one like it takes its place.
+    once: bool = false
+}
+
+/// Four 7-bit bytes.
+priv fn synchsafe(d: [u8], at: u64) -> u64 fails { Damaged } {
+    let raw = be32(d, at)?
+    if raw & 0x80808080 != 0 { fail Damaged {} }
+    (raw & 127) | ((raw >> 1) & 0x3f80) | ((raw >> 2) & 0x1fc000) | ((raw >> 3) & 0xfe00000)
+}
+
+/// Undoes the `ff 00` padding that keeps tags from looking like audio.
+priv fn unpadded(d: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(d.len())
+    for i in 0..d.len() { if !(i > 0 && d[i] == 0 && d[i - 1] == 255) { out.push_byte(d[i]) } }
+    out
+}
+
+/// How many tags are at the front.
+pub fn id3_count(mut input: Input) -> u64 needs { std.sys.Fs } fails { Damaged } {
+    let (at, n) = (0u64, 0u64)
+    while input.len - at >= 10 {
+        let head = input.bytes(at, 10)?
+        if !has(head, 0, b"ID3") { break }
+        n += 1
+        at += synchsafe(head, 6)? + 10 + (if head.view_of()[3] == 4 && head.view_of()[5] & 16 != 0 { 10u64 } else { 0u64 })
+        if at > input.len { break }
+    }
+    n
+}
+
+/// Reads every tag at the front and answers where the audio starts.
+pub fn read_id3(mut input: Input, mut found: Found) -> u64 needs { std.sys.Fs } fails { Damaged } {
+    let at: u64 = 0
+    let frames: Vec<Frame> = []
+    for turn in 0..MAX_ITEMS {
+        // A tag that promises a footer may end where the file does.
+        if at > input.len { at = input.len }
+        if input.len - at < 10 { break }
+        let head = input.bytes(at, 10)?
+        if !has(head, 0, b"ID3") { break }
+        let size = synchsafe(head, 6)? + 10
+        if size > TAG_BYTES || at + size > TAG_BYTES { fail Damaged {} }
+        let tag = input.bytes(at, size)?
+        read_tag(tag, turn == 0, mut frames, mut found)?
+        // Each tag goes through the frames of all before it.
+        if frames.len() > 2 * MAX_ITEMS { fail Damaged {} }
+        at += size
+        if tag.view_of()[3] == 4 && tag.view_of()[5] & 16 != 0 { at += 10 }
+    }
+    for f in frames { add_fields(f, mut found) }
+    std.num.min(at, input.len)
+}
+
+priv fn read_tag(d: [u8], first: bool, mut frames: Vec<Frame>, mut found: Found) fails { Damaged } {
+    let version = d[3]
+    let flags = d[5]
+    if version < 2 || version > 4 || (version == 2 && flags & 64 != 0) { fail Damaged {} }
+    let body = if version < 4 && flags & 128 != 0 { unpadded(d[10..]) } else {
+        let whole = std.bytes.Bytes.with_capacity(d.len())
+        whole.push_bytes(d[10..])
+        whole
+    }
+    let skip: u64 = 0
+    if version >= 3 && flags & 64 != 0 { skip = if version == 4 { synchsafe(body, 0)? } else { be32(body, 0)? + 4 } }
+    if skip > body.len() { fail Damaged {} }
+    let count: u64 = 0
+    let year = ""
+    let date = ""
+    let time = ""
+    read_frames(body.view_of()[skip..], version, version == 4 && flags & 128 != 0, 0, mut count, mut frames, mut found, first)?
+    settle(mut frames)
+    // Version 2.3 splits a date over three frames.
+    if version == 3 {
+        for f in frames {
+            if f.id == "TDRC" { year = f.text.clone() } else if f.id == "TDAT" { date = f.text.clone() } else if f.id == "TIME" { time = f.text.clone() }
+        }
+        if year.len() == 4 {
+            remove_frame(mut frames, "TDRC")
+            let dated = digits(date)
+            let timed = dated && digits(time)
+            if dated { year.push("-${date[2..4]}-${date[..2]}") }
+            if timed { year.push("T${time[..2]}:${time[2..4]}") }
+            frames.push(Frame { id: "TDRC", text: year, once: true })
+            if dated { remove_frame(mut frames, "TDAT") }
+            if timed { remove_frame(mut frames, "TIME") }
+        }
+    }
+}
+
+/// Removes the frames named `id`. Like the crate, this swaps earlier frames into the gaps, which
+/// decides the order fields are listed in.
+priv fn remove_frame(mut frames: Vec<Frame>, id: str) {
+    let front: u64 = 0
+    for i in 0..frames.len() {
+        if frames[i].id == id {
+            if i != front {
+                let kept = frames[front].clone()
+                frames[front] = frames[i].clone()
+                frames[i] = kept
+            }
+            front += 1
+        }
+    }
+    let rest: Vec<Frame> = []
+    for i in front..frames.len() { rest.push(frames[i].clone()) }
+    frames = rest
+}
+
+priv fn digits(s: str) -> bool {
+    if s.len() != 4 { return false }
+    for i in 0..4u64 { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }
+    true
+}
+
+priv fn read_frames(d: [u8], version: u8, unsync: bool, depth: u64, mut count: u64, mut frames: Vec<Frame>, mut found: Found, chapters: bool) fails { Damaged } {
+    if depth > 8 { fail Damaged {} }
+    let header: u64 = if version == 2 { 6 } else { 10 }
+    let at: u64 = 0
+    while d.len() - at >= header && d[at] != 0 {
+        count += 1
+        if count > MAX_ITEMS { fail Damaged {} }
+        let len = if version == 2 { be32(d, at + 2)? & 0xffffff } else if version == 4 { synchsafe(d, at + 4)? } else { be32(d, at + 4)? }
+        let bits = if version == 2 { 0 } else { d[at + 9] }
+        // Compressed or encrypted frames are not worth their risk.
+        if bits & (if version == 4 { 12u8 } else if version == 3 { 0xc0u8 } else { 0u8 }) != 0 { fail Damaged {} }
+        if len > d.len() - at - header { fail Damaged {} }
+        let raw = d[at + header..at + header + len]
+        let plain = version == 4 && (unsync || bits & 2 != 0)
+        let owned = if plain { unpadded(raw) } else { std.bytes.Bytes.new() }
+        let skip: u64 = if version == 3 && bits & 32 != 0 { 1 } else if version == 4 { (if bits & 64 != 0 { 1u64 } else { 0u64 }) + (if bits & 1 != 0 { 4u64 } else { 0u64 }) } else { 0 }
+        let id = current_id(latin1(d[at..at + (if version == 2 { 3u64 } else { 4u64 })]), version)
+        let have = if plain { owned.len() } else { raw.len() }
+        if skip > have { fail Damaged {} }
+        read_frame(id, if plain { owned.view_of()[skip..] } else { raw[skip..] }, version, depth, mut count, mut frames, mut found, chapters)?
+        at += header + len
+    }
+}
+
+/// The version 2.4 name of an older frame.
+priv fn current_id(id: str, version: u8) -> str {
+    if version == 2 { return mapped(V2_FRAMES, id) ?? id.clone() }
+    if version == 3 {
+        if id == "TYER" { return "TDRC" }
+        if id == "TORY" { return "TDOR" }
+        if id == "IPLS" { return "TIPL" }
+    }
+    id.clone()
+}
+
+/// One encoded string and how many bytes it took, terminator included.
+priv fn decode(encoding: u8, d: [u8], whole: bool) -> (str, u64) {
+    if encoding == 0 || encoding == 3 {
+        let end = if whole { d.len() } else { std.bytes.find_byte(d, 0, d.len(), 0) }
+        while whole && end > 0 && d[end - 1] == 0 { end -= 1 }
+        let s = if encoding == 0 { latin1(d[..end]) } else { std.text.from_utf8_lossy(d[..end]) }
+        return (s, end + 1)
+    }
+    let end: u64 = 0
+    while end + 1 < d.len() && (d[end] != 0 || d[end + 1] != 0) { end += 2 }
+    let next = end + 2
+    if whole {
+        end = d.len() - d.len() % 2
+        while end >= 2 && d[end - 1] == 0 && d[end - 2] == 0 { end -= 2 }
+    }
+    let marked = encoding == 1 && end >= 2 && (has(d, 0, b"\xff\xfe") || has(d, 0, b"\xfe\xff"))
+    let big = encoding == 2 || (marked && d[0] == 254)
+    // Each value of a list may carry its own byte order mark.
+    let text = utf16(d[(if marked { 2u64 } else { 0u64 })..end], big)
+    (if encoding == 1 { text.replace("\0\u{feff}", "\0") } else { text }, next)
+}
+
+priv fn rest(d: [u8], from: u64) -> [u8] from { d } { d[std.num.min(from, d.len())..] }
+
+/// Drops each frame that a later one with the same identity replaces. An empty newcomer keeps the older text.
+priv fn settle(mut frames: Vec<Frame>) {
+    let places: Map<str, u64> = Map.new()
+    let left: Vec<Frame> = []
+    let gone: Vec<bool> = []
+    for f in frames {
+        let now = f.clone()
+        if f.once {
+            let who = "${f.id} ${f.lang.len()} ${f.lang}${f.about}"
+            if places.get_cloned(who) is .Some(i) {
+                if now.text.len() == 0 { now.text = left[i].text.clone() }
+                gone[i] = true
+            }
+            places.insert(who, left.len())
+        }
+        left.push(now)
+        gone.push(false)
+    }
+    frames = []
+    for i in 0..left.len() { if !gone[i] { frames.push(left[i].clone()) } }
+}
+
+priv fn read_frame(id: str, d: [u8], version: u8, depth: u64, mut count: u64, mut frames: Vec<Frame>, mut found: Found, chapters: bool) fails { Damaged } {
+    if d.len() == 0 { return }
+    // Frames without fields still hold a place in the order.
+    let text_like = id == "COMM" || id == "USLT" || (id != "TIPL" && id != "TMCL" && id != "TFLT" && (id.starts_with("T") || id.starts_with("W")))
+    if !text_like { frames.push(Frame { id: id.clone(), text: "" }) }
+    if id == "APIC" {
+        if depth == 0 { read_attached(d, version, mut found) }
+    } else if id == "CHAP" && version >= 3 {
+        let nul = std.bytes.find_byte(d, 0, d.len(), 0)
+        if d.len() - nul < 17 { fail Damaged {} }
+        let start = be32(d, nul + 1)?
+        let end = be32(d, nul + 5)?
+        let inside: Vec<Frame> = []
+        read_frames(d[nul + 17..], version, false, depth + 1, mut count, mut inside, mut found, false)?
+        settle(mut inside)
+        if chapters && depth == 0 {
+            let title = for f in inside { if f.id == "TIT2" { break f.text.clone() } } else { latin1(d[..nul]) }
+            found.chapters.push(Chapter {
+                title,
+                start: start.to_f64() / 1000.0,
+                end: if end != 0 && end != 0xffffffff { .Some(end.to_f64() / 1000.0) } else { .None },
+                source: "id3-chap",
+            })
+        }
+    } else if id == "COMM" || id == "USLT" {
+        if d.len() < 4 { return }
+        let (about, used) = decode(d[0], rest(d, 4), false)
+        let (text, _) = decode(d[0], rest(d, 4 + used), true)
+        frames.push(Frame { id: id.clone(), text, about, lang: latin1(d[1..4]), once: true })
+    } else if id == "TXXX" || id == "WXXX" {
+        let (about, used) = decode(d[0], rest(d, 1), false)
+        let (text, _) = decode(if id == "TXXX" { d[0] } else { 0 }, rest(d, 1 + used), true)
+        frames.push(Frame { id: id.clone(), text, about, once: true })
+    } else if id == "TIPL" || id == "TMCL" || id == "TFLT" {
+        ()
+    } else if id.starts_with("T") {
+        let (text, _) = decode(d[0], rest(d, 1), true)
+        frames.push(Frame { id: id.clone(), text, once: true })
+    } else if id.starts_with("W") {
+        let (text, _) = decode(0, d, false)
+        frames.push(Frame { id: id.clone(), text, once: true })
+    }
+}
+
+/// An attached picture; a broken one is skipped.
+priv fn read_attached(d: [u8], version: u8, mut found: Found) {
+    let at: u64 = if version == 2 { 4 } else { 1 + decode(0, rest(d, 1), false).1 }
+    if at >= d.len() { return }
+    let front = d[at] == 3
+    let (about, used) = decode(d[0], rest(d, at + 1), false)
+    let data = rest(d, at + 1 + used)
+    if data.len() == 0 { return }
+    let label = "${d[0]} ${latin1(d[1..at])} ${d[at]} $about"
+    for i in 0..found.pictures.len() {
+        if found.pictures[i].label == label && found.pictures[i].data.len() == data.len() && has(found.pictures[i].data, 0, data) {
+            let _ = try found.pictures.remove(i)
+            break
+        }
+    }
+    found.pictures.push(Picture { front, data: data.to_vec(), label })
+}
+
+priv fn add_fields(f: Frame, mut found: Found) {
+    if f.id == "TRCK" || f.id == "TPOS" || f.id == "MVIN" {
+        let kinds = if f.id == "TRCK" { ("TrackNumber", "TrackTotal") } else if f.id == "TPOS" { ("DiscNumber", "DiscTotal") } else { ("MovementNumber", "MovementTotal") }
+        if number_pair(f.text) is .Some(pair) {
+            found.add(kinds.0, pair.0)
+            if pair.1.len() > 0 { found.add(kinds.1, pair.1) }
+            return
+        }
+    }
+    if f.id == "TCON" {
+        for g in genre_names(f.text) { found.add("Genre", g) }
+        return
+    }
+    if f.id == "TIPL" || f.id == "APIC" || f.id == "PCST" { return }
+    let name = if f.id == "TXXX" || f.id == "WXXX" { f.about } else { f.id }
+    let .Some(key) = mapped(ID3_KEYS, name) else { return }
+    let about = if f.id == "COMM" || f.id == "USLT" { f.about.clone() } else { "" }
+    for part in f.text.split("\0") {
+        found.items.push(Item { key: key.clone(), value: part.clone(), description: about.clone() })
+        // The crate gives the description to the first value only.
+        about = ""
+    }
+}
+
+priv fn is_number(s: str) -> bool {
+    let n: Option<u64> = try std.num.parse_u64(s)
+    n is .Some(_)
+}
+
+/// `3/12` as its two numbers; the second is empty when absent.
+priv fn number_pair(s: str) -> Option<(str, str)> {
+    let cut: u64 = 0
+    while cut < s.len() && s.byte(cut) != '/' && s.byte(cut) != 0 { cut += 1 }
+    let first = s[..cut].trim().clone()
+    let second = if cut < s.len() { s[cut + 1..].trim().clone() } else { "" }
+    let whole = is_number(first) && (cut == s.len() || is_number(second))
+    if whole { .Some((first, second)) } else { .None }
+}
+
+/// Genres by name. Older tags write numbers, alone or in brackets.
+priv fn genre_names(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < s.len() {
+        let nul = std.text.find_byte_in(s, at, s.len(), 0)
+        let close = std.text.find_byte_in(s, at, s.len(), ')')
+        if nul < s.len() {
+            out.push(genre_name(s[at..nul].clone()))
+            at = nul + 1
+        } else if s.byte(at) == '(' && close < s.len() {
+            let end = if at + 1 < s.len() && s.byte(at + 1) == '(' { std.num.min(close + 1, s.len()) } else { close }
+            out.push(genre_name(s[at + 1..end].clone()))
+            at = close + 1
+        } else {
+            out.push(genre_name(s[at..].clone()))
+            break
+        }
+    }
+    out
+}
+
+priv fn genre_name(s: str) -> str {
+    if s.len() > 3 { return s.clone() }
+    if s == "RX" { return "Remix" }
+    if s == "CR" { return "Cover" }
+    let index = std.num.parse_u64(s) ?? GENRES.len()
+    if index < GENRES.len() { GENRES[index].clone() } else { s.clone() }
+}
+
+/// What an MPEG audio frame header says.
+@derive(Copy)
+priv struct Mpeg { rate: u64, kbps: u64, samples: u64, len: u64, side: u64, kind: u64 }
+
+priv const V1_KBPS: [[u64; 16]; 3] = [
+    [0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448, 0],
+    [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 0],
+    [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0],
+]
+priv const V2_KBPS: [[u64; 16]; 2] = [
+    [0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256, 0],
+    [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0],
+]
+priv const RATES: [u64; 3] = [44100, 48000, 32000]
+
+priv fn mpeg_header(h: u64) -> Option<Mpeg> {
+    let version = (h >> 19) & 3
+    let layer = (h >> 17) & 3
+    let speed = (h >> 12) & 15
+    let rate = (h >> 10) & 3
+    if h >> 21 != 0x7ff || version == 1 || layer == 0 || speed == 0 || speed == 15 || rate == 3 { return .None }
+    let first = version == 3
+    let row = 3 - layer
+    let kbps = if first { V1_KBPS[row][speed] } else { V2_KBPS[std.num.min(row, 1)][speed] }
+    let hz = RATES[rate] / (if first { 1u64 } else if version == 2 { 2u64 } else { 4u64 })
+    let samples: u64 = if row == 0 { 384 } else if row == 2 && !first { 576 } else { 1152 }
+    let padding: u64 = if (h >> 9) & 1 == 0 { 0 } else if row == 0 { 4 } else { 1 }
+    let mono = (h >> 6) & 3 == 3
+    let side: u64 = if first { if mono { 17 } else { 32 } } else if mono { 9 } else { 17 }
+    .Some(Mpeg { rate: hz, kbps, samples, len: samples * kbps * 125 / hz + padding, side: side + 4, kind: (version << 8) | (layer << 4) | rate })
+}
+
+/// Length from the encoder's frame count, or from the bitrate between the first and last frames.
+/// `end` is where tags after the audio begin.
+pub fn read_mpeg_length(mut input: Input, start: u64, end: u64, mut found: Found) needs { std.sys.Fs } fails { Damaged } {
+    // Nearly always the audio begins at once.
+    if read_mpeg_within(mut input, start, end, std.num.min(input.len - start, GLANCE), mut found)? { return }
+    if !read_mpeg_within(mut input, start, end, std.num.min(input.len - start, 262144), mut found)? { fail Damaged {} }
+}
+
+/// The same, with only `reach` bytes to find the first frame in. False when that is too little.
+priv fn read_mpeg_within(mut input: Input, start: u64, end: u64, reach: u64, mut found: Found) -> bool needs { std.sys.Fs } fails { Damaged } {
+    let window = input.bytes(start, reach)?
+    let d = window.view_of()
+    let first: Option<(u64, Mpeg)> = .None
+    for i in 0..d.len() {
+        if d.len() - i < 4 { break }
+        if d[i] != 255 || d[i + 1] < 224 { continue }
+        let raw = be32(d, i)?
+        let .Some(h) = mpeg_header(raw) else { continue }
+        // Two matching headers a frame apart are audio; one alone may be chance.
+        let next = input.bytes(start + i + h.len, 4) ?? std.bytes.Bytes.new()
+        if next.len() == 4 && be32(next, 0)? & 0xfffe0c00 == raw & 0xfffe0c00 {
+            first = .Some((i, h))
+            break
+        }
+    }
+    let .Some((offset, h)) = first else { return false }
+    let info = offset + h.side
+    // The encoder's counts have to be in sight too, if the file goes on.
+    if info + 18 > reach && reach == GLANCE { return false }
+    let counted = has(d, info, b"Xing") || has(d, info, b"Info")
+    if counted && be32(d, info + 4)? & 3 == 3 {
+        let frames = be32(d, info + 8)?
+        if frames > 0 && be32(d, info + 12)? > 0 {
+            found.millis = rounded(h.samples * 1000 * frames, h.rate)
+            return true
+        }
+    } else if has(d, info, b"VBRI") {
+        let frames = be32(d, info + 14)?
+        if frames > 0 && be32(d, info + 10)? > 0 {
+            found.millis = rounded(h.samples * 1000 * frames, h.rate)
+            return true
+        }
+    }
+    if end <= start { return true }
+    for most in [GLANCE, 65536] {
+        let span = std.num.min(end - start, most)
+        let tail = input.bytes(end - span, span)?
+        let at = span
+        while at > 0 {
+            at -= 1
+            if span - at < 4 { continue }
+            let .Some(last) = mpeg_header(be32(tail, at)?) else { continue }
+            if last.kind == h.kind {
+                let stop = end - span + at + last.len
+                if stop > start + offset { found.millis = rounded((stop - start - offset) * 8, h.kbps) }
+                return true
+            }
+        }
+    }
+    true
+}

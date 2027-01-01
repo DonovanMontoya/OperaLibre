@@ -1,0 +1,65 @@
+/// What everybody can reach: it turns away who may not be here, and hands on to a room what belongs to one.
+namespace broker
+
+/// The app itself, on a phone, in a browser on a phone and on a Mac. Nobody else's page may ask.
+priv fn is_app(origin: str) -> bool { match origin { "capacitor://localhost" | "http://localhost" | "https://localhost" | "http://127.0.0.1:49201" => true, _ => false } }
+
+pub fn front(a: Ask) -> Answer {
+    let m = a.m
+    if !m.truthy("enabled") { let no = unkept(503).with("content-type", "application/json"); no.body = .Some("{\"error\":\"Book sharing broker is not enabled.\"}"); return no }
+    if links(m) is .Some(l) { return l.clone() }
+    let method = m.text("method") ?? ""
+    if method == "GET" && (m.text("path") ?? "") == "/gift" { return page() }
+    let from = m.text("from") ?? ""
+    if from != "" && !is_app(from) { return plain(403) }
+    if method == "OPTIONS" {
+        if from == "" || (m.text("asks") ?? "") != "POST" { return plain(403) }
+        return plain(204).with("access-control-allow-origin", from).with("access-control-allow-methods", "POST").with("access-control-allow-headers", "content-type").with("vary", "Origin")
+    }
+    let out = if method != "POST" { plain(405) } else { settled(try route(a)) }
+    if from == "" { out } else { (move out).with("access-control-allow-origin", from).with("access-control-expose-headers", "x-signaling-generation").with("vary", "Origin") }
+}
+
+priv fn to(room: str, path: str, named: bool, body: bool, again: bool) -> Answer { let a = plain(0); a.pass = .Some(Pass { room: room.clone(), path: path.clone(), named, body, again }); a }
+
+/// The next slash from `from` on, or the end.
+priv fn slash(t: str, from: u64) -> u64 { let i = from; while i < t.len() && t.byte(i) != '/' { i = i + 1 }; i }
+
+priv fn route(a: Ask) -> Answer fails { Answer } {
+    let m = a.m
+    let path = m.text("path") ?? ""
+    let owner = is_owner(m.text("auth") ?? "", m.text("digest") ?? "")
+    if path == "/issue" { return if owner { issue(a)? } else { plain(401) } }
+    // `/action/room`, and for a room's own actions whatever may follow behind another slash.
+    let first = slash(path, 1)
+    if first >= path.len() { return plain(404) }
+    let second = slash(path, first + 1)
+    let (action, room) = (path[1..first].clone(), path[first + 1..second].clone())
+    let ours = action == "revoke" || action == "reserve" || action == "cleanup"
+    if !ours && !is_action(action) { return plain(404) }
+    if ours && !owner { return plain(401) }
+    if !is_name(room) || ours && second < path.len() { return plain(400) }
+    if action == "revoke" { return to(room, "/revoke", false, false, false) }
+    if action == "preview-put" && !owner { return plain(401) }
+    measured(a, if ours { 4096 } else if action == "preview-put" { LONGEST_PREVIEW } else { 8192 })?
+    to(room, "/$action", !ours, true, false)
+}
+
+/// Signs what the owner's server asks for, thirty times a minute at most. The room that counts has a name no gift can have.
+priv fn issue(a: Ask) -> Answer fails { Answer } {
+    if !a.m.truthy("counted") { return to("issuance-rate", "/rate", false, false, true) }
+    let secret = a.m.text("secret") ?? ""
+    if !can_sign(secret) { return plain(503) }
+    let text = body_of(a, 4096)?
+    let now = a.now / 1000
+    let .Some(c) = claim_in(text) else { return plain(400) }
+    if !is_name(c.room) || !is_name(c.nonce) || c.expires <= now || c.expires > now + LONGEST { return plain(400) }
+    let before = ""
+    if c.previous is .Some(p) {
+        let .Some(p) = p else { return plain(400) }
+        if !is_name(p) || p == c.nonce { return plain(400) }
+        before = ",\"previousNonce\":\"$p\""
+    }
+    let payload = "{\"room\":\"${c.room}\",\"role\":\"${c.role}\",\"nonce\":\"${c.nonce}\",\"expiresAt\":${c.expires}$before}"
+    json("{\"payload\":${std.json.encode(payload)},\"signature\":\"${signature(payload, secret)}\"}")
+}

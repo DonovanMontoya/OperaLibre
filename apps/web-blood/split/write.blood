@@ -1,0 +1,215 @@
+/// Writes the first program and its parts. They share memory, function table and stack; a part takes what it needs from
+/// the first under short names, and puts its own functions in the table, where the others find them.
+namespace split
+
+struct Layout {
+    /// Where each function is in the table, 0 for nowhere, and which stand there one after the other.
+    slots: Vec<u64>
+    table: Vec<u64>
+    /// Each function's number within its share.
+    places: Vec<u64>
+    /// The name under which the first program gives a function away, or "".
+    names: Vec<str>
+    /// A name that only fits parts of this very build.
+    mark: str
+}
+
+fn Program.lay_out(p: Program, s: Shares, parts: u64) -> Layout {
+    let n = p.functions.len()
+    let b = p.bytes
+    let wanted: Vec<bool> = [g for g in s.gates]
+    let used: Vec<bool> = [false for _ in 0..n]
+    for r in p.refs {
+        let at = r.at
+        if r.kind == TABLE_SLOT { let slot = signed(b, mut at).to_u64(); if slot > 0 { wanted[p.same[p.table[slot] - 1]] = true } }
+        if r.kind == FUNCTION { let f = p.same[number(b, mut at)]; if s.functions[f] == FIRST && s.functions[p.body_at(r.at)] > FIRST { used[f] = true } }
+    }
+    let out = Layout { slots: [0u64 for _ in 0..n], table: [0u64], places: [0u64 for _ in 0..n], names: ["" for _ in 0..n], mark: "" }
+    for share in FIRST..FIRST + 1 + parts.to_u8() {
+        let place = 0u64
+        for f in 0..n { if s.functions[f] == share {
+            out.places[f] = place; place += 1
+            if wanted[f] { out.slots[f] = out.table.len(); out.table.push(f) }
+        } }
+    }
+    let next = 0u64
+    for f in 0..n { if used[f] { out.names[f] = short_name(next); next += 1 } }
+    // The same program split another way is another build.
+    let all = b.clone()
+    put_all(mut all, s.functions)
+    out.mark = "build"
+    let digest = std.crypto.sha256(all)
+    for k in 0..8u64 { out.mark.push(" ${digest[k]}") }
+    out
+}
+
+priv fn short_name(n: u64) -> str {
+    let (letters, out, left) = ("0123456789abcdefghijklmnopqrstuvwxyz", "", n)
+    while true { let k = left % 36; out.push(letters[k..k + 1]); left = left / 36; if left == 0 { break } }
+    out
+}
+
+/// What a program collects while its code is written.
+struct Share {
+    me: u8
+    types: Vec<u64> = []
+    type_places: Vec<u64>
+    /// The first program's functions and globals that a part asks for, and their numbers there.
+    functions: Vec<u64> = []
+    function_places: Vec<u64>
+    globals: Vec<u64> = []
+    global_places: Vec<u64>
+    count: u64 = 0
+    code: Vec<u8> = []
+}
+
+fn Share.type_place(mut x: Share, t: u64) -> u64 { if x.type_places[t] == 0 { x.types.push(t); x.type_places[t] = x.types.len() }; x.type_places[t] - 1 }
+
+priv fn section(mut out: Vec<u8>, kind: u8, count: u64, body: Vec<u8>) {
+    if count == 0 { return }
+    let head: Vec<u8> = []
+    put(mut head, count)
+    out.push(kind)
+    put(mut out, head.len() + body.len())
+    put_all(mut out, head)
+    put_all(mut out, body)
+}
+
+/// One share as a program of its own.
+fn Program.write_share(p: Program, s: Shares, l: Layout, me: u8) -> Vec<u8> fails { Unfit } {
+    let b = p.bytes
+    let n = p.functions.len()
+    let x = Share { me, type_places: [0u64 for _ in 0..p.types.len()], function_places: [0u64 for _ in 0..n], global_places: [0u64 for _ in 0..p.globals.len()] }
+    // Imports have the first numbers, so they are all known before any code is written.
+    if me != FIRST { for r in p.refs { if s.functions[p.body_at(r.at)] == me {
+        let at = r.at
+        if r.kind == FUNCTION { let f = p.same[number(b, mut at)]; if s.functions[f] == FIRST && x.function_places[f] == 0 { x.functions.push(f); x.function_places[f] = x.functions.len() } }
+        if r.kind == GLOBAL { let g = number(b, mut at); if x.global_places[g] == 0 { x.globals.push(g); x.global_places[g] = x.globals.len() } }
+    } } }
+    let kinds: Vec<u8> = []
+    let next = 0u64
+    for f in 0..n {
+        let body = p.bodies[f]
+        while next < p.refs.len() && p.refs[next].at < body.from { next += 1 }
+        if s.functions[f] != me { continue }
+        x.count += 1
+        put(mut kinds, x.type_place(p.functions[f]))
+        let (code, done): (Vec<u8>, u64) = ([], body.from)
+        while next < p.refs.len() && p.refs[next].at < body.end {
+            let r = p.refs[next]
+            next += 1
+            put_all(mut code, b[done..r.at])
+            let at = r.at
+            match r.kind {
+                0 => {
+                    let to = p.same[number(b, mut at)]
+                    let theirs = s.functions[to]
+                    if b[r.at - 1] != 0x10 { fail Unfit { why: "a function is named without being called" } }
+                    if theirs == me { put(mut code, x.functions.len() + l.places[to]) } else if theirs == FIRST { put(mut code, x.function_places[to] - 1) } else {
+                        // Another part's: by way of the table.
+                        let _ = try code.pop()
+                        code.push(0x41); put_signed(mut code, l.slots[to].to_i64())
+                        code.push(0x11); put(mut code, x.type_place(p.functions[to])); put(mut code, 0)
+                    }
+                }
+                1 => { let slot = signed(b, mut at).to_u64(); put_signed(mut code, if slot == 0 { 0i64 } else { l.slots[p.same[p.table[slot] - 1]].to_i64() }) }
+                3 => put(mut code, number(b, mut at))
+                4 => put_signed(mut code, signed(b, mut at))
+                6 => put(mut code, x.type_place(number(b, mut at)))
+                7 => { let g = number(b, mut at); put(mut code, if me == FIRST { g } else { x.global_places[g] - 1 }) }
+                _ => put(mut code, number(b, mut at))
+            }
+            done = at
+        }
+        put_all(mut code, b[done..body.end])
+        put(mut x.code, code.len())
+        put_all(mut x.code, code)
+    }
+    let out: Vec<u8> = [0, 'a', 's', 'm', 1, 0, 0, 0]
+    // The types of what is asked for are only known now, but stand before all else.
+    let asks: Vec<u8> = []
+    for f in x.functions { put_text(mut asks, "m"); put_text(mut asks, l.names[f]); asks.push(0); put(mut asks, x.type_place(p.functions[f])) }
+    if me != FIRST {
+        put_text(mut asks, "m"); put_text(mut asks, "T"); asks.push(1); asks.push(0x70); asks.push(0); put(mut asks, l.table.len())
+        put_text(mut asks, "m"); put_text(mut asks, l.mark); asks.push(2); asks.push(0); put(mut asks, 1)
+        for g in x.globals { let v = p.globals[g]; put_text(mut asks, "m"); put_text(mut asks, "G$g"); asks.push(3); asks.push(b[v.from]); asks.push(b[v.from + 1]) }
+    }
+    let types: Vec<u8> = []
+    for t in x.types { put_all(mut types, b[p.types[t].from..p.types[t].end]) }
+    section(mut out, 1, x.types.len(), types)
+    if me != FIRST { section(mut out, 2, x.functions.len() + 2 + x.globals.len(), asks) }
+    section(mut out, 3, x.count, kinds)
+    if me == FIRST {
+        let table: Vec<u8> = [0x70, 1]
+        put(mut table, l.table.len()); put(mut table, l.table.len())
+        section(mut out, 4, 1, table)
+        out.push(5); put(mut out, p.memory.len()); put_all(mut out, b[p.memory.from..p.memory.end])
+        let globals: Vec<u8> = []
+        for g in p.globals { put_all(mut globals, b[g.from..g.end]) }
+        section(mut out, 6, p.globals.len(), globals)
+        let (gives, count) = p.gives(s, l)
+        section(mut out, 7, count, gives)
+    }
+    // The table's places of one share stand together.
+    let (from, own): (u64, Vec<u8>) = (0, [])
+    let count = 0u64
+    for slot in 1..l.table.len() { if s.functions[l.table[slot]] == me { if count == 0 { from = slot }; count += 1; put(mut own, x.functions.len() + l.places[l.table[slot]]) } }
+    if count > 0 {
+        let slots: Vec<u8> = [0, 0x41]
+        put_signed(mut slots, from.to_i64()); slots.push(0x0b); put(mut slots, count); put_all(mut slots, own)
+        section(mut out, 9, 1, slots)
+    }
+    section(mut out, 10, x.count, x.code)
+    let (data, pieces) = p.data_of(s, me)
+    section(mut out, 11, pieces, data)
+    out
+}
+
+/// What the first program gives to the browser and to its parts.
+priv fn Program.gives(p: Program, s: Shares, l: Layout) -> (Vec<u8>, u64) {
+    let (out, count): (Vec<u8>, u64) = ([], 0)
+    for e in p.exports { put_text(mut out, e.name); out.push(e.kind); put(mut out, if e.kind == 0 { l.places[p.same[e.index]] } else { e.index }); count += 1 }
+    for f in 0..p.functions.len() { if l.names[f].len() > 0 { put_text(mut out, l.names[f]); out.push(0); put(mut out, l.places[f]); count += 1 } }
+    put_text(mut out, "T"); out.push(1); put(mut out, 0)
+    put_text(mut out, l.mark); out.push(2); put(mut out, 0)
+    for g in 0..p.globals.len() { put_text(mut out, "G$g"); out.push(3); put(mut out, g) }
+    (out, count + 2 + p.globals.len())
+}
+
+/// The data of one share, each piece where it always was in memory.
+priv fn Program.data_of(p: Program, s: Shares, me: u8) -> (Vec<u8>, u64) {
+    let (out, pieces): (Vec<u8>, u64) = ([], 0)
+    for k in 0..p.data.len() {
+        let d = p.data[k]
+        let whose: Vec<u8> = [NOBODY for _ in 0..d.size]
+        for i in 0..p.symbols.len() {
+            let y = p.symbols[i]
+            if y.kind != 1 || !y.here || y.index != k { continue }
+            let to = if s.data[i] == NOBODY { FIRST } else { s.data[i] }
+            for j in y.offset..std.num.min(y.offset + y.size, d.size) { whose[j] = if whose[j] == NOBODY || whose[j] == to { to } else { FIRST } }
+        }
+        // Between the pieces there is only filling, but whatever is not known stays with the first.
+        for j in 0..d.size { if whose[j] == NOBODY && p.bytes[d.from + j] != 0 { whose[j] = FIRST } }
+        let j = 0u64
+        while j < d.size {
+            if whose[j] != me { j += 1; continue }
+            let (end, k) = (j + 1, j + 1)
+            // A new piece costs about eight bytes, so a small gap of filling is written along.
+            while k < d.size && k - end < 8 && (whose[k] == me || whose[k] == NOBODY) { k += 1; if whose[k - 1] == me { end = k } }
+            out.push(0); out.push(0x41); put_signed(mut out, (d.address + j).to_i64()); out.push(0x0b); put(mut out, end - j)
+            put_all(mut out, p.bytes[d.from + j..d.from + end])
+            pieces += 1
+            j = end
+        }
+    }
+    (out, pieces)
+}
+
+/// The functions of one share, a line each: how many bytes, and the name.
+fn Program.names_in(p: Program, s: Shares, me: u8) -> str {
+    let names = ["" for _ in 0..p.functions.len()]
+    for y in p.symbols { if y.kind == 0 && y.index < names.len() && names[y.index].len() == 0 { names[y.index] = y.name.clone() } }
+    let out = ""
+    for f in 0..names.len() { if s.functions[f] == me { out.push("${p.bodies[f].len()} ${names[f]}\n") } }
+    out
+}

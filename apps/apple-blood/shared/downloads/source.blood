@@ -1,0 +1,158 @@
+/// Which addresses a book may be downloaded from. A download's address holds the listener's token, so it may only be
+/// sent to the server it belongs to, also when that server answers with a redirect.
+namespace downloads
+
+/// An http or https address that is safe to hand to a request: every part checked, nothing left to interpret.
+pub struct Address {
+    pub scheme: str
+    pub host: str
+    pub port: u64
+    /// As written, percent signs and all. Empty or starting with a slash.
+    pub path: str
+    /// With its question mark, or empty.
+    pub query: str
+    /// The path taken apart and decoded, without empty parts.
+    pub parts: Vec<str>
+}
+
+priv fn host_fits(host: str) -> bool {
+    if host.starts_with("[") {
+        if !host.ends_with("]") || host.len() < 4 { return false }
+        for i in 1..host.len() - 1 { let b = host.byte(i); if !(is_hex(b) || b == ':' || b == '.') { return false } }
+        return true
+    }
+    for i in 0..host.len() { let b = host.byte(i); if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '.' || b == '_') { return false } }
+    host.len() > 0
+}
+
+priv fn is_hex(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') }
+
+/// Percent signs undone; nothing when one is broken or the bytes are not text.
+pub fn decoded(s: str) -> Option<str> {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b != '%' { out.push_byte(b); i += 1; continue }
+        if i + 2 >= s.len() { return .None }
+        let .Some(h) = std.enc.hex_nibble(s.byte(i + 1)) else { return .None }
+        let .Some(l) = std.enc.hex_nibble(s.byte(i + 2)) else { return .None }
+        out.push_byte(h * 16 + l)
+        i += 3
+    }
+    let r: Option<str> = try out.to_str()
+    r
+}
+
+priv fn split_path(path: str) -> Option<Vec<str>> {
+    let .Some(plain) = decoded(path) else { return .None }
+    let out: Vec<str> = []
+    for p in plain.split("/") {
+        if p.len() == 0 { continue }
+        // A dot segment could leave the server's own folder, however it is written.
+        if p == "." || p == ".." { return .None }
+        out.push(p.clone())
+    }
+    .Some(out)
+}
+
+pub fn address(raw: str) -> Option<Address> {
+    for i in 0..raw.len() { let b = raw.byte(i); if b <= 32 || b == 127 || b == '\\' || b == '"' || b == '<' || b == '>' || b == '^' || b == '`' || b == '{' || b == '|' || b == '}' { return .None } }
+    let colon: Option<u64> = try raw.find("://")
+    let .Some(c) = colon else { return .None }
+    let scheme = std.text.ascii_lower_str(raw[..c].clone())
+    if scheme != "http" && scheme != "https" { return .None }
+    let end = c + 3
+    while end < raw.len() && raw.byte(end) != '/' && raw.byte(end) != '?' && raw.byte(end) != '#' { end += 1 }
+    let who = std.text.ascii_lower_str(raw[c + 3..end].clone())
+    if std.text.find_byte_in(who, 0, who.len(), '@') < who.len() { return .None }
+    let cut = who.len()
+    while cut > 0 && who.byte(cut - 1) != ':' && who.byte(cut - 1) != ']' { cut -= 1 }
+    let host = who.clone()
+    let port: u64 = if scheme == "https" { 443 } else { 80 }
+    if cut > 0 && who.byte(cut - 1) == ':' {
+        host = who[..cut - 1].clone()
+        if cut < who.len() {
+            let n: Option<u64> = if who.len() - cut > 5 { .None } else { plain_number(who[cut..].clone()) }
+            let .Some(p) = n else { return .None }
+            if p == 0 || p > 65535 { return .None }
+            port = p
+        }
+    }
+    if !host_fits(host) { return .None }
+    let hash = std.text.find_byte_in(raw, end, raw.len(), '#')
+    let mark = std.text.find_byte_in(raw, end, hash, '?')
+    let path = raw[end..mark].clone()
+    let .Some(parts) = split_path(path) else { return .None }
+    .Some(Address { scheme, host, port, path, query: raw[mark..hash].clone(), parts })
+}
+
+/// Digits only: `parse_u64` would also take a sign.
+priv fn plain_number(s: str) -> Option<u64> {
+    if s.len() == 0 || s.len() > 18 { return .None }
+    let n: u64 = 0
+    for i in 0..s.len() { let b = s.byte(i); if b < '0' || b > '9' { return .None }; n = n * 10 + (b - '0').to_u64() }
+    .Some(n)
+}
+
+pub fn Address.origin(a: Address) -> str { "${a.scheme}://${a.host}:${a.port}" }
+/// The address written out again from its checked parts. This, never the original, goes to the request.
+pub fn Address.text(a: Address) -> str { "${a.origin()}${if a.path.len() == 0 { "/" } else { a.path.clone() }}${a.query}" }
+
+/// Where a redirect leads, seen from the address that gave it.
+pub fn led_to(from: Address, to: str) -> Option<Address> {
+    let head = to.len()
+    for i in 0..to.len() { let b = to.byte(i); if b == '/' || b == '?' || b == '#' || b == ':' { head = i; break } }
+    if head < to.len() && to.byte(head) == ':' { return address(to) }
+    if to.starts_with("//") { return address("${from.scheme}:$to") }
+    if to.starts_with("/") { return address("${from.origin()}${settled(to)}") }
+    if to.starts_with("?") { return address("${from.origin()}${if from.path.len() == 0 { "/" } else { from.path.clone() }}$to") }
+    let end = from.path.len()
+    while end > 0 && from.path.byte(end - 1) != '/' { end -= 1 }
+    address("${from.origin()}${settled("${if end == 0 { "/" } else { from.path[..end].clone() }}$to")}")
+}
+
+/// Undoes the plain `.` and `..` of a relative redirect. Escaped ones stay, and `address` refuses them.
+priv fn settled(s: str) -> str {
+    let end = std.num.min(std.text.find_byte_in(s, 0, s.len(), '?'), std.text.find_byte_in(s, 0, s.len(), '#'))
+    let parts = s[1..end].clone().split("/")
+    let out: Vec<str> = []
+    for i in 0..parts.len() {
+        let last = i + 1 == parts.len()
+        if parts[i] == ".." { if out.len() > 0 { out.truncate(out.len() - 1) }; if last { out.push("") } }
+        else if parts[i] == "." { if last { out.push("") } }
+        else { out.push(parts[i].clone()) }
+    }
+    "/${std.text.join(out, "/")}${s[end..]}"
+}
+
+/// The server a download belongs to: its origin, and the folder it is served from behind a proxy.
+pub struct Server { pub origin: str, base: Vec<str>, path: str }
+
+pub fn Server.of(raw: str) -> Option<Server> {
+    let .Some(a) = address(raw) else { return .None }
+    let end = a.path.len()
+    while end > 0 && a.path.byte(end - 1) == '/' { end -= 1 }
+    .Some(Server { origin: a.origin(), base: a.parts.clone(), path: a.path[..end].clone() })
+}
+
+/// Jobs from before the server was kept with them may stay at the origin of their own address.
+pub fn Server.at_origin(a: Address) -> Server { Server { origin: a.origin(), base: [], path: "" } }
+
+/// How the server is kept with the job.
+pub fn Server.text(s: Server) -> str { "${s.origin}${s.path}" }
+
+pub fn Server.allows(s: Server, a: Address) -> bool {
+    if a.origin() != s.origin || a.parts.len() < s.base.len() { return false }
+    for i in 0..s.base.len() { if a.parts[i] != s.base[i] { return false } }
+    true
+}
+
+/// Libro.fm, or the storage it signs addresses for.
+pub fn libro_address(a: Address) -> bool {
+    a.scheme == "https" && a.port == 443 && (a.host == "libro.fm" || a.host.ends_with(".libro.fm") || a.host.ends_with(".amazonaws.com") || a.host.ends_with(".cloudfront.net"))
+}
+
+pub enum Allowed { Libro, At(Server) }
+
+pub fn Allowed.allows(w: Allowed, a: Address) -> bool { match w { .Libro => libro_address(a), .At(s) => s.allows(a) } }

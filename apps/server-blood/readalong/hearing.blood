@@ -1,0 +1,199 @@
+/// What speech recognition heard, held against the script: is it any good, what was skipped, and where to go on.
+namespace readalong
+
+/// Whether what was heard is too poor or too repetitive to trust.
+pub fn needs_retry(heard: Vec<HeardWord>, text: str) -> bool {
+    if heard.len() < 20 { return has_words(text, 20) }
+    let b = Both { names: Names.new(), said: [], book: [], spots: [] }
+    b.said = b.names.hear(heard)
+    let runs = Table.of(b.said, 4)
+    // How often each run was heard, kept at its first place.
+    let times: Vec<u32> = Vec.filled(runs.hashes.len(), 0u32)
+    for i in 0..runs.hashes.len() {
+        let p = runs.look(b.said, b.said, i, runs.hashes[i])
+        if p < SEVERAL { continue }
+        let first = (p - SEVERAL).to_u64() - 1
+        times[first] += 1
+        if times[first] >= 4 { return true }
+    }
+    b.spots = b.names.read(text, 0, NOWHERE, mut b.book)
+    let m = b.anchors()
+    if m.len() * 4 < heard.len() - ANCHOR { return true }
+    for i in 1..std.num.max(m.len(), 1) {
+        let (spoken, written) = (m[i].0 - m[i - 1].0, m[i].1 - m[i - 1].1)
+        if written >= 16 && written > spoken * 2 { return true }
+    }
+    false
+}
+
+/// How many runs of three words were heard, and how many of them the text has.
+pub fn runs_in_text(heard: Vec<HeardWord>, text: str) -> (u64, u64) {
+    let b = both_whole(heard, text)
+    let book = Table.of(b.book, 3)
+    let hashes = run_hashes(b.said, 3)
+    let n: u64 = 0
+    for i in 0..hashes.len() { if book.look(b.book, b.said, i, hashes[i]) != 0 { n += 1 } }
+    (hashes.len(), n)
+}
+
+pub fn anchor_count(heard: Vec<HeardWord>, text: str) -> u64 { both_whole(heard, text).anchors().len() }
+
+/// A stretch of the text and the stretch of audio that goes with it.
+@derive(Eq)
+pub struct Stretch { pub from: u64, pub to: u64, pub start: f64, pub end: f64 }
+
+/// Passages the narrator seems to have left out, in the middle of a stretch of silence or other speech.
+pub fn skipped_passages(s: Script, heard: Vec<HeardWord>) -> Vec<Stretch> { find_skipped(s, heard).0 }
+
+/// Audio before a passage where speech resumes, but where was not heard clearly.
+pub fn unclear_openings(s: Script, heard: Vec<HeardWord>) -> Vec<(f64, f64)> { find_skipped(s, heard).1 }
+
+/// Replaces what was heard between two moments by what a second hearing of just that clip made of it.
+pub fn with_clip(heard: Vec<HeardWord>, start: f64, end: f64, clip: Vec<HeardWord>) -> Vec<HeardWord> {
+    let out: Vec<HeardWord> = []
+    for w in heard { if w.to <= start { out.push(w.clone()) } }
+    for w in clip { out.push(HeardWord { text: w.text.clone(), from: w.from + start, to: w.to + start }) }
+    for w in heard { if w.from >= end { out.push(w.clone()) } }
+    out
+}
+
+priv fn is_brisk(w: HeardWord) -> bool { clock_is_sound(w) && w.to - w.from <= 1.0 }
+
+/// Whether the two stretches have three words in a row in common.
+priv fn share_a_run(b: Both, book_from: u64, book_to: u64, said_from: u64, said_to: u64) -> bool {
+    let written = b.book.slice(book_from, book_to)
+    let spoken = b.said.slice(said_from, said_to)
+    let runs = Table.of(written, 3)
+    let hashes = run_hashes(spoken, 3)
+    for i in 0..hashes.len() { if runs.look(written, spoken, i, hashes[i]) != 0 { return true } }
+    false
+}
+
+priv fn find_skipped(s: Script, heard: Vec<HeardWord>) -> (Vec<Stretch>, Vec<(f64, f64)>) {
+    let b = both_whole(heard, s.text)
+    let words = b.spots
+    let sure = b.sure()
+    let clear = spoken_by(sure, heard, words.len(), true)
+    let any = spoken_by(sure, heard, words.len(), false)
+    let sentences: Vec<(u64, u64)> = []
+    let known: Vec<bool> = []
+    let start: u64 = 0
+    for i in 0..words.len() {
+        if !words[i].ends { continue }
+        sentences.push((start, i + 1))
+        known.push(for q in start..i + 1 { if any[q] != NOWHERE { break true } } else { false })
+        start = i + 1
+    }
+    let out: Vec<Stretch> = []
+    let unclear: Vec<(f64, f64)> = []
+    let i: u64 = 1
+    while i + 1 < sentences.len() {
+        if known[i] { i += 1; continue }
+        let first = i
+        while i < sentences.len() && !known[i] { i += 1 }
+        if i == sentences.len() || !known[first - 1] { continue }
+        let (left, right) = (sentences[first - 1], sentences[i])
+        let from = sentences[first].0
+        let li = NOWHERE
+        for q in left.0..left.1 { if clear[q] != NOWHERE { li = q } }
+        let ri = for q in right.0..right.1 { if clear[q] != NOWHERE { break q } } else { NOWHERE }
+        if li == NOWHERE || ri == NOWHERE || right.0 - from < 6 || left.1 - li > 4 { continue }
+        let (la, ra) = (clear[li], clear[ri])
+        if ra <= la { continue }
+        if share_a_run(b, from, right.0, la + 1, ra) { continue }
+        let end = heard[la].to
+        for q in la + 1..std.num.min(la + left.1 - li, heard.len()) {
+            if !clock_is_sound(heard[q]) || heard[q].from - end > 1.0 { break }
+            end = heard[q].to
+        }
+        let (text_from, text_to) = (words[from].from, words[right.0].from)
+        if !s.is_in_book(text_from) || !s.same_part(text_from, if text_to > 0 { text_to - 1 } else { 0 }) || heard[ra].from - end < 3.0 { continue }
+        let begin = heard[ra].from
+        if ri - right.0 > 3 {
+            let at = NOWHERE
+            if ra >= la + 4 { for q in la + 1..ra - 2 { if same_run(b.said, q, b.book, right.0, 3) && is_brisk(heard[q]) && is_brisk(heard[q + 1]) && is_brisk(heard[q + 2]) { at = q } } }
+            if at == NOWHERE { unclear.push((end, heard[ra].from)); continue }
+            begin = heard[at].from
+        } else {
+            for back in 1..ri - right.0 + 1 {
+                if back > ra || !is_brisk(heard[ra - back]) || begin - heard[ra - back].to > 1.0 { break }
+                begin = heard[ra - back].from
+            }
+        }
+        if begin - end < 3.0 { continue }
+        out.push(Stretch { from: text_from, to: text_to, start: end + 0.25, end: std.num.max(begin - 0.5, end + 0.25) })
+    }
+    (out, unclear)
+}
+
+/// The next sentence after `from` that was heard whole and only once, to go on from after losing the place.
+pub fn find_again(heard: Vec<HeardWord>, text: str, from: u64, seconds: f64) -> Option<Stretch> {
+    let b = both_whole(heard, text)
+    let words = b.spots
+    let places = Table.of(b.book, 10)
+    let spoken = Table.of(b.said, 10)
+    for a in 0..spoken.hashes.len() {
+        let i = only_place(places.look(b.book, b.said, a, spoken.hashes[a]))
+        if i == NOWHERE { continue }
+        if words[i].from < from || !spoken.is_once(b.said, a) || (i > 0 && !words[i - 1].ends) { continue }
+        let last = for q in 0..std.num.min(80u64, words.len() - i) { if words[i + q].ends { break q } } else { NOWHERE }
+        if last == NOWHERE { continue }
+        let n = std.num.max(10u64, last + 1)
+        if i + n > words.len() || a + n > heard.len() || !same_run(b.book, i, b.said, a, n) || !in_step(heard, a, a + n) { continue }
+        if !(for q in 0..n { if heard[a + q].to > seconds { break false } } else { true }) { continue }
+        let (start, end) = (heard[a].from, heard[a + last].to)
+        if !(end - start >= 0.5 && end - start <= 60.0) { continue }
+        return .Some(Stretch { from: words[i].from, to: words[i + last].to, start, end })
+    }
+    .None
+}
+
+/// Where to hear again from, when the first word that matches seems to last for ages.
+pub fn slow_start(heard: Vec<HeardWord>, text: str) -> Option<f64> {
+    let m = both_whole(heard, text).anchors()
+    if m.len() == 0 { return .None }
+    let w = heard[m[0].0]
+    if w.from >= 0.0 && w.to - w.from > 2.0 { .Some(std.num.max(w.to - 2.0, 0.0)) } else { .None }
+}
+
+pub fn misses_opening(heard: Vec<HeardWord>, text: str) -> bool {
+    let m = both_whole(heard, text).anchors()
+    m.len() > 0 && m[0].1 >= 32
+}
+
+pub fn misses_ending(heard: Vec<HeardWord>, text: str) -> bool {
+    let b = both_whole(heard, text)
+    let m = b.anchors()
+    m.len() > 0 && b.book.len() >= m[m.len() - 1].1 + ANCHOR + 32
+}
+
+/// Where the text begins in a window of audio, and the last sentence that ends in it.
+pub struct Fit { pub lead_in: f64, pub end: Option<(f64, u64)> }
+
+pub fn fit_window(heard: Vec<HeardWord>, text: str, from: u64, most: u64, latest: f64) -> Fit {
+    let b = both(heard, text, from, most)
+    let words = b.spots
+    let m = b.anchors()
+    let out = Fit { lead_in: 0.0, end: .None }
+    if m.len() == 0 { return out }
+    if m[0].1 == 0 { out.lead_in = std.num.max(heard[m[0].0].from, 0.0) } else if m[0].1 <= ANCHOR && m[0].0 >= 2 {
+        // The very first words were misheard; look for as many of them as possible just before.
+        let n = std.num.min(m[0].1, m[0].0)
+        let found = false
+        while n >= 2 && !found {
+            for back in 0..m[0].0 - n + 1 {
+                let at = m[0].0 - n - back
+                if same_run(b.said, at, b.book, 0, n) { out.lead_in = std.num.max(heard[at].from, 0.0); found = true; break }
+            }
+            n -= 1
+        }
+    }
+    for back in 0..m.len() {
+        let (a, w) = m[m.len() - 1 - back]
+        for q in 0..ANCHOR {
+            let k = ANCHOR - 1 - q
+            if words[w + k].ends && heard[a + k].to <= latest { out.end = .Some((heard[a + k].to, words[w + k].to)); return out }
+        }
+    }
+    out
+}

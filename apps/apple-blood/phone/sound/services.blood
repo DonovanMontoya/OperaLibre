@@ -1,0 +1,75 @@
+/// What the player needs from the phone.
+namespace sound
+
+@derive(Copy, std.Eq) pub enum Motion { Paused, Waiting, Playing }
+@derive(Copy, std.Eq) pub enum Readiness { Unknown, Ready, Failed }
+/// Whether the app is in front, on its way, or behind.
+@derive(Copy, std.Eq) pub enum Stage { Active, Inactive, Behind }
+
+pub struct Spec {
+    pub url: str
+    /// The same track in windows, tried first.
+    pub packets: Option<str>
+}
+
+/// One AVQueuePlayer at a time. Items are numbers that are never used twice. Whatever it reports comes back later as an
+/// `Event` with the `turn` it was opened with, never from inside one of these calls.
+pub service Deck {
+    fn open(items: Vec<Spec>, turn: u64) -> Vec<u64>;
+    fn close();
+    /// The item it is on, 0 for none.
+    fn current() -> u64;
+    fn motion() -> Motion;
+    /// Seconds, or nothing while there is no true answer.
+    fn time() -> Option<f64>;
+    fn time_of(item: u64) -> Option<f64>;
+    fn length_of(item: u64) -> Option<f64>;
+    /// How fast the item's own clock runs.
+    fn clock_of(item: u64) -> Option<f64>;
+    fn readiness(item: u64) -> Readiness;
+    fn trouble_of(item: u64) -> Option<str>;
+    fn rate() -> f64;
+    fn set_rate(rate: f64);
+    /// Starts without waiting for more of the file.
+    fn play_now(rate: f64);
+    fn pause();
+    fn volume() -> f64;
+    fn set_volume(v: f64);
+    /// Goes to a place exactly and reports `Sought` with this ticket.
+    fn seek(to: f64, ticket: u64);
+    /// Whether it stops at the end of the item instead of going on.
+    fn hold_at_end(yes: bool);
+    fn set_gain(item: u64, gain: f64);
+    fn learn_length(item: u64);
+    /// Where the first item plays, from 0 to 1, for whoever fetches its windows.
+    fn pace(fraction: f64);
+    fn end_packets();
+}
+
+pub service Phone {
+    fn stage() -> Stage;
+    /// Seconds since 2001 by the wall clock, and seconds since the phone was started.
+    fn wall() -> f64;
+    fn uptime() -> f64;
+    /// Asks for time while the app is behind. 0: refused.
+    fn begin_work(name: str) -> u64;
+    fn end_work(id: u64);
+    /// Takes the sound for this app, on a thread of its own, and reports `Activated`.
+    fn take_sound(ticket: u64);
+    fn give_sound();
+    fn others_play() -> bool;
+    /// Reports `Due` after a while.
+    fn remind(seconds: f64, ticket: u64);
+    fn note(s: str);
+}
+
+/// The lock screen.
+pub struct Shown { pub title: str, pub artist: str, pub album: str, pub position: f64, pub length: f64, pub rate: f64, pub usual_rate: f64, pub playing: bool }
+pub service Shade {
+    fn show(s: Shown);
+    fn clear();
+    /// Fetches a cover and shows it from then on; `.None` takes it away. The same cover is not fetched again.
+    fn cover(source: Option<str>);
+}
+/// Seconds of listening on the day it is now, for the streak.
+pub service Days { fn heard(seconds: f64, scope: str); }

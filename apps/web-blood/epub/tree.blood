@@ -1,0 +1,130 @@
+/// A document as a flat list of its elements and texts: the package file and the contents of a book, a page nobody looks
+/// at yet, or the page on the screen as the browser tells it.
+namespace epub
+
+pub struct Leaf {
+    pub parent: u32
+    /// The node after this one and all in it.
+    pub end: u32 = 0
+    /// The element's name without its prefix, in small letters, or "" for a text.
+    pub name: str
+    pub text: str = ""
+    /// Its place among its siblings as a CFI counts: elements 2, 4, 6 and texts 1, 3, 5.
+    pub step: u32
+    priv from: u32 = 0
+    priv to: u32 = 0
+}
+struct Fact { name: str, value: str }
+/// A page of nothing, for one that is not here. Every tree has at least the document itself.
+pub fn no_tree() -> Tree { Tree { nodes: [Leaf { parent: 0, end: 1, name: "#document", step: 0 }], facts: [] } }
+pub struct Tree { pub nodes: Vec<Leaf>, priv facts: Vec<Fact> }
+
+/// More nodes than any page has; the rest of a larger one is left away.
+const NODES_MOST: u64 = 2000000
+
+priv struct Growing { tree: Tree, open: Vec<u32>, counts: Vec<(u32, u32)> }
+priv fn Growing.new() -> Growing {
+    Growing { tree: Tree { nodes: [Leaf { parent: 0, name: "#document", step: 0 }], facts: [] }, open: [0], counts: [(0, 0)] }
+}
+@inline(never)
+priv fn Growing.add(mut g: Growing, name: str, text: str) {
+    let top = g.open.len() - 1
+    let step = 0u32
+    if name.len() > 0 { g.counts[top].0 += 1; step = g.counts[top].0 * 2 } else { g.counts[top].1 += 1; step = g.counts[top].1 * 2 - 1 }
+    let n = g.tree.facts.len().to_u32()
+    g.tree.nodes.push(Leaf { parent: g.open[top], name: name.clone(), text: text.clone(), step, from: n, to: n })
+}
+priv fn Growing.go_in(mut g: Growing) { g.open.push(g.tree.nodes.len().to_u32() - 1); g.counts.push((0, 0)) }
+@inline(never)
+priv fn Growing.go_out(mut g: Growing) {
+    let k = g.open.len() - 1
+    if k == 0 { return }
+    g.tree.nodes[g.open[k].to_u64()].end = g.tree.nodes.len().to_u32()
+    g.open.truncate(k)
+    g.counts.truncate(k)
+}
+priv fn Growing.done(move g: Growing) -> Tree {
+    while g.open.len() > 1 { g.go_out() }
+    // What nothing went into ends after itself.
+    let n = g.tree.nodes.len()
+    g.tree.nodes[0].end = n.to_u32()
+    for i in 1..n { if g.tree.nodes[i].end == 0 { g.tree.nodes[i].end = i.to_u32() + 1 } }
+    let Growing { tree, .. } = move g
+    tree
+}
+
+/// Reads a document. A page that is not quite XML is read with a browser's leniency, though without all of its repairs.
+pub fn read_tree(d: [u8], page: bool) -> Tree {
+    let xml = !page || well_formed(d)
+    let s = Scan.new(d, xml)
+    let g = Growing.new()
+    // Texts side by side, as around "<![CDATA[", are one.
+    let said = ""
+    while g.tree.nodes.len() < NODES_MOST {
+        let sort = s.next()
+        match sort { .Text => { said.push(decode(s.text(s.whole))); continue }, .Literal => { said.push(words(s.text(s.whole))); continue }, _ => () }
+        if said.len() > 0 { if g.open.len() > 1 { g.add("", said) }; said = "" }
+        match sort {
+            .End => break
+            .Open => {
+                let full = s.name()
+                let name = local(full)
+                g.add(name, "")
+                let at = g.tree.nodes.len() - 1
+                for a in s.all { g.tree.facts.push(Fact { name: rules.plain_lower(words(s.text(a.name))), value: decode(s.text(a.value)) }) }
+                g.tree.nodes[at].to = g.tree.facts.len().to_u32()
+                if (s.empty && xml) || (!xml && is_void(name)) { continue }
+                g.go_in()
+                if !xml && is_raw(full) { let x = s.raw_text(full); g.add("", words(s.text(x))) }
+            }
+            .Close => {
+                let name = local(s.name())
+                let k = g.open.len()
+                while k > 1 { if g.tree.nodes[g.open[k - 1].to_u64()].name == name { break }; k -= 1 }
+                if k > 1 { while g.open.len() >= k { g.go_out() } }
+            }
+            _ => ()
+        }
+    }
+    let t = g.done()
+    // A browser puts a head before the body where a page has none, and places are counted with it.
+    if page { let b = t.body(); if b > 0 { t.nodes[b].step = 4 } }
+    t
+}
+
+/// Reads the page on the screen: a list in which a text is a text, `["p","id"]` goes into an element and a number says how
+/// many to leave.
+pub fn read_shown(json: str) -> Tree {
+    let r = rules.Reader.new(json)
+    let g = Growing.new()
+    if r.list() { while r.more() { match r.kind() {
+        "text" => g.add("", r.text())
+        "number" => for _ in 0..std.num.min(r.number().to_u64(), g.open.len()) { g.go_out() }
+        _ => {
+            let l = r.texts()
+            g.add(if l.len() > 0 { l[0].clone() } else { "?" }, "")
+            if l.len() > 1 { let at = g.tree.nodes.len() - 1; g.tree.facts.push(Fact { name: "id", value: l[1].clone() }); g.tree.nodes[at].to = g.tree.facts.len().to_u32() }
+            g.go_in()
+        }
+    } } }
+    g.done()
+}
+
+@inline(never)
+pub fn Tree.fact(t: Tree, i: u64, name: str) -> Option<str> { for k in t.nodes[i].from.to_u64()..t.nodes[i].to.to_u64() { if t.facts[k].name == name { return .Some(t.facts[k].value.clone()) } }; .None }
+@inline(never)
+fn Tree.said(t: Tree, i: u64, name: str) -> str { rules.trim(t.fact(i, name) ?? "").to_owned() }
+/// The first element of that name in `i`, or 0.
+pub fn Tree.first(t: Tree, i: u64, name: str) -> u64 { for k in i + 1..t.nodes[i].end.to_u64() { if t.nodes[k].name == name { return k } }; 0 }
+/// The first child of that name, or 0.
+fn Tree.child(t: Tree, i: u64, name: str) -> u64 {
+    let k = i + 1
+    while k < t.nodes[i].end.to_u64() { if t.nodes[k].name == name { return k }; k = t.nodes[k].end.to_u64() }
+    0
+}
+/// All text in an element.
+pub fn Tree.text_in(t: Tree, i: u64) -> str { let out = std.bytes.Bytes.new(); for k in i..t.nodes[i].end.to_u64() { if t.nodes[k].name.len() == 0 { out.push_str(t.nodes[k].text) } }; out.to_str() ?? "" }
+/// The element with this id, or 0.
+pub fn Tree.with_id(t: Tree, id: str) -> u64 { if id.len() == 0 { return 0 }; for k in 1..t.nodes.len() { if t.nodes[k].name.len() > 0 && t.fact(k, "id") == Option<str>.Some(id.clone()) { return k } }; 0 }
+/// The page's body, or 0.
+pub fn Tree.body(t: Tree) -> u64 { t.first(0, "body") }

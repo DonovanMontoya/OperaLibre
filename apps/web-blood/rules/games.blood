@@ -1,0 +1,261 @@
+/// Three quiet games to play while listening. Chance comes from the caller as numbers from 0 to below 1: every function
+/// that needs it takes a `Chance` and asks it.
+namespace rules
+
+/// A row of random numbers made from one seed (mulberry32). The seed is the browser's to give.
+@derive(Copy)
+pub struct Chance { pub seed: u32 }
+
+@overflow(wrap)
+pub fn Chance.next(mut c: Chance) -> f64 {
+    c.seed = c.seed + 0x6D2B79F5
+    let t = (c.seed ^ (c.seed >> 15)) * (c.seed | 1)
+    t = t ^ (t + (t ^ (t >> 7)) * (t | 61))
+    (t ^ (t >> 14)).to_f64() / 4294967296.0
+}
+priv fn Chance.below(mut c: Chance, n: u64) -> u64 { floor(c.next() * n.to_f64()).to_u64() }
+
+/// Mixes a list, every order as likely.
+priv fn mix_up(mut v: Vec<u8>, mut c: Chance) {
+    let i = v.len()
+    while i > 1 { i -= 1; let k = c.below(i + 1); let x = v[i]; v[i] = v[k]; v[k] = x }
+}
+
+// Matching: seven by seven glyphs of six kinds, three in a line go.
+
+pub const MATCH_SIZE: u64 = 7
+pub const MATCH_KINDS: u64 = 6
+pub const MATCH_GLYPHS: [(str, str); 6] = [("◆", "Diamond"), ("●", "Circle"), ("✦", "Star"), ("■", "Square"), ("▲", "Triangle"), ("♥", "Heart")]
+
+/// Kinds row by row.
+@derive(Eq)
+pub struct MatchBoard { pub cells: [u8; 49] }
+
+pub fn side_by_side(a: u64, b: u64) -> bool { let (r, s) = (a / 7, b / 7); let (c, d) = (a % 7, b % 7); (r == s && (c + 1 == d || d + 1 == c)) || (c == d && (r + 1 == s || s + 1 == r)) }
+
+/// The cells in lines of three or more, one bit each.
+pub fn MatchBoard.lines(b: MatchBoard) -> u64 {
+    let found: u64 = 0
+    for i in 0..49u64 {
+        let k = b.cells[i]
+        if i % 7 <= 4 { if b.cells[i + 1] == k && b.cells[i + 2] == k { found = found | (7u64 << i) } }
+        if i < 35 { if b.cells[i + 7] == k && b.cells[i + 14] == k { found = found | (0x4081u64 << i) } }
+    }
+    found
+}
+
+pub fn MatchBoard.swap(mut b: MatchBoard, i: u64, k: u64) { let x = b.cells[i]; b.cells[i] = b.cells[k]; b.cells[k] = x }
+
+/// Whether any swap makes a line.
+pub fn MatchBoard.has_move(b: MatchBoard) -> bool {
+    let t = MatchBoard { cells: b.cells }
+    for i in 0..49u64 {
+        if i % 7 < 6 { t.swap(i, i + 1); if t.lines() > 0 { return true }; t.swap(i, i + 1) }
+        if i < 42 { t.swap(i, i + 7); if t.lines() > 0 { return true }; t.swap(i, i + 7) }
+    }
+    false
+}
+
+/// A board without lines and with a move. A dead one is rarer than anybody will see, but an endless game must not begin
+/// with it.
+pub fn new_match_board(mut c: Chance) -> MatchBoard {
+    let b = MatchBoard { cells: [0u8; 49] }
+    for _ in 0..24u64 {
+        for i in 0..49u64 {
+            let k = c.below(6).to_u8()
+            while (i % 7 >= 2 && b.cells[i - 1] == k && b.cells[i - 2] == k) || (i >= 14 && b.cells[i - 7] == k && b.cells[i - 14] == k) { k = (k + 1) % 6 }
+            b.cells[i] = k
+        }
+        if b.has_move() { break }
+    }
+    b
+}
+
+/// Takes the marked cells out; what is above falls, and new ones come in at the top.
+pub fn MatchBoard.collapse(mut b: MatchBoard, marked: u64, mut c: Chance) {
+    for col in 0..7u64 {
+        let (kept, count) = ([0u8; 7], 0u64)
+        for row in 0..7u64 { if (marked >> (row * 7 + col)) & 1 == 0 { kept[count] = b.cells[row * 7 + col]; count += 1 } }
+        for row in 0..7u64 { b.cells[row * 7 + col] = if row < 7 - count { c.below(6).to_u8() } else { kept[row + count - 7] } }
+    }
+}
+
+// Shelf Sort: stacks of up to four books; the top ones of a colour move onto an empty stack or their own colour until
+// every stack has one.
+
+pub const STACK_ROOM: u64 = 4
+
+/// Up to nine stacks, each the colours from the bottom, one more than their number, in four bits each: 0x0321 holds
+/// colours 0, 1 and 2. A whole stack is one number, so looking ahead copies and compares next to nothing.
+@derive(Copy, Eq)
+pub struct Stacks { pub all: [u16; 9], pub count: u64 }
+
+pub fn Stacks.of(stacks: [[u8]]) -> Stacks { let s = Stacks { all: [0u16; 9], count: std.num.min(stacks.len(), 9) }; for i in 0..s.count { for k in 0..std.num.min(stacks[i].len(), 4) { s.all[i] = s.all[i] | ((stacks[i][k] + 1).to_u16() << (k * 4).to_u16()) } }; s }
+
+pub fn stack_height(s: u16) -> u64 { if s >= 0x1000 { 4 } else if s >= 0x100 { 3 } else if s >= 0x10 { 2 } else if s > 0 { 1 } else { 0 } }
+/// The colour at a height from 0, or 255.
+pub fn stack_book(s: u16, at: u64) -> u8 { let n = (s >> (at * 4).to_u16()) & 15; if n == 0 { 255 } else { n.to_u8() - 1 } }
+
+/// How many books of the top one's colour lie together there.
+pub fn top_run(s: u16) -> u64 { let h = stack_height(s); let n: u64 = 0; while n < h && stack_book(s, h - 1 - n) == stack_book(s, h - 1) { n += 1 }; n }
+pub fn is_stack_done(s: u16) -> bool { s >= 0x1000 && s == (s & 15) * 0x1111 }
+
+/// How many books would move from one stack to another; 0 when none can.
+pub fn Stacks.move_count(s: Stacks, from: u64, to: u64) -> u64 {
+    if from == to || from >= s.count || to >= s.count { return 0 }
+    let (a, b) = (s.all[from], s.all[to])
+    let (h, k) = (stack_height(a), stack_height(b))
+    if h == 0 || k == 4 || (k > 0 && stack_book(a, h - 1) != stack_book(b, k - 1)) { return 0 }
+    std.num.min(top_run(a), 4 - k)
+}
+
+pub fn Stacks.shift(mut s: Stacks, from: u64, to: u64) {
+    for _ in 0..s.move_count(from, to) {
+        let (h, k) = (stack_height(s.all[from]) - 1, stack_height(s.all[to]))
+        s.all[to] = s.all[to] | ((s.all[from] >> (h * 4).to_u16()) << (k * 4).to_u16())
+        s.all[from] = s.all[from] & ((1u16 << (h * 4).to_u16()) - 1)
+    }
+}
+
+pub fn Stacks.is_sorted(s: Stacks) -> bool { for i in 0..s.count { if s.all[i] > 0 && !is_stack_done(s.all[i]) { return false } }; true }
+pub fn Stacks.done_count(s: Stacks) -> u64 { let n: u64 = 0; for i in 0..s.count { if is_stack_done(s.all[i]) { n += 1 } }; n }
+pub fn Stacks.has_move(s: Stacks) -> bool { for i in 0..s.count { for k in 0..s.count { if s.move_count(i, k) > 0 { return true } } }; false }
+
+/// The same for every order of the stacks, which makes no difference to the game.
+priv fn Stacks.sorted_key(s: Stacks) -> [u16; 9] {
+    let k = s.all
+    for i in 1..9u64 { let (x, j) = (k[i], i); while j > 0 && k[j - 1] > x { k[j] = k[j - 1]; j -= 1 }; k[j] = x }
+    k
+}
+
+/// Boards seen before, by a hash with the whole key behind it.
+priv struct Seen { slots: Vec<u32>, keys: Vec<[u16; 9]> }
+@overflow(wrap)
+priv fn key_hash(k: [u16; 9]) -> u64 { let h: u64 = 0xcbf29ce484222325; for x in k { h = (h ^ x.to_u64()) * 0x100000001b3 }; h ^ (h >> 31) }
+priv fn same_key(a: [u16; 9], b: [u16; 9]) -> bool { for i in 0..9u64 { if a[i] != b[i] { return false } }; true }
+/// Whether it is new.
+priv fn Seen.add(mut s: Seen, k: [u16; 9]) -> bool {
+    if s.keys.len() * 2 >= s.slots.len() {
+        let size = std.num.max(s.slots.len() * 2, 1024)
+        s.slots = [0u32 for _ in 0..size]
+        for i in 0..s.keys.len() { let at = key_hash(s.keys[i]) & (size - 1); while s.slots[at] > 0 { at = (at + 1) & (size - 1) }; s.slots[at] = i.to_u32() + 1 }
+    }
+    let last = s.slots.len() - 1
+    let at = key_hash(k) & last
+    while s.slots[at] > 0 { if same_key(s.keys[s.slots[at].to_u64() - 1], k) { return false }; at = (at + 1) & last }
+    s.keys.push(k)
+    s.slots[at] = s.keys.len().to_u32()
+    true
+}
+
+@derive(Copy, Eq)
+pub struct ShelfMove { pub from: u8, pub to: u8 }
+
+pub enum ShelfAnswer {
+    /// The moves that sort the shelf; none if it is sorted.
+    Moves { moves: Vec<ShelfMove> }
+    /// Every way was tried.
+    Stuck
+    /// Too many ways to try them all, which proves nothing.
+    Unknown
+}
+
+@derive(Copy)
+priv struct Try { stacks: Stacks, step: ShelfMove, depth: u64 }
+
+/// Looks for a way to sort the shelf, one way as deep as it goes before the next, and at most `budget` boards.
+pub fn Stacks.solve(start: Stacks, budget: u64) -> ShelfAnswer {
+    let seen = Seen { slots: [], keys: [] }
+    let open: Vec<Try> = [Try { stacks: start, step: ShelfMove { from: 0, to: 0 }, depth: 0 }]
+    // The way to the board looked at. Going deep first, the next one always branches off this way, so no more is kept.
+    let way: Vec<ShelfMove> = []
+    while open.len() > 0 {
+        let t = open[open.len() - 1]
+        open.truncate(open.len() - 1)
+        let s = t.stacks
+        if t.depth > 0 { way.truncate(t.depth - 1); way.push(t.step) }
+        if s.is_sorted() { return ShelfAnswer.Moves { moves: way } }
+        if !seen.add(s.sorted_key()) { continue }
+        if seen.keys.len() > budget { return .Unknown }
+        // The last one put in is tried first: onto its own colour before an empty stack is spent, as people play.
+        for empty in [true, false] {
+            for from in 0..s.count {
+                let a = s.all[from]
+                if a == 0 || is_stack_done(a) { continue }
+                let one = top_run(a) == stack_height(a)
+                for to in 0..s.count {
+                    if (s.all[to] == 0) != empty || (empty && one) || s.move_count(from, to) == 0 { continue }
+                    let next = s
+                    next.shift(from, to)
+                    open.push(Try { stacks: next, step: ShelfMove { from: from.to_u8(), to: to.to_u8() }, depth: t.depth + 1 })
+                }
+            }
+        }
+    }
+    .Stuck
+}
+
+pub fn shelf_colours(level: u64) -> u64 { std.num.min(7, 4 + (std.num.max(level, 1) - 1) / 2) }
+
+/// Full stacks of mixed colours and two empty ones, which can be sorted.
+pub fn deal_stacks(colours: u64, mut c: Chance) -> Stacks {
+    let s = Stacks { all: [0u16; 9], count: colours + 2 }
+    for _ in 0..40u64 {
+        let books: Vec<u8> = [(i % colours).to_u8() for i in 0..colours * 4]
+        mix_up(mut books, mut c)
+        s.all = [0u16; 9]
+        for i in 0..books.len() { s.all[i / 4] = s.all[i / 4] | ((books[i] + 1).to_u16() << (i % 4 * 4).to_u16()) }
+        if !s.is_sorted() { if s.solve(40000) is .Moves { .. } { return s } }
+    }
+    s
+}
+
+// Cover Grid: a cover cut into pieces to slide home. Each place says which piece lies there; the last is the gap.
+
+pub fn is_slide_solved(tiles: [u8]) -> bool { for i in 0..tiles.len() { if tiles[i].to_u64() != i { return false } }; true }
+
+priv fn gap_of(tiles: [u8]) -> u64 { for i in 0..tiles.len() { if tiles[i].to_u64() + 1 == tiles.len() { return i } }; 0 }
+
+/// Slides a piece in the gap's row or column towards it, with all between. False when it is in neither.
+pub fn slide(mut tiles: [u8], size: u64, at: u64) -> bool {
+    let gap = gap_of(tiles)
+    if at == gap || at >= tiles.len() || (at / size != gap / size && at % size != gap % size) { return false }
+    let step = if at / size == gap / size { 1 } else { size }
+    while gap != at { let from = if at > gap { gap + step } else { gap - step }; tiles[gap] = tiles[from]; gap = from }
+    tiles[at] = tiles.len().to_u8() - 1
+    true
+}
+
+/// The piece an arrow key moves into the gap: the arrow says which way it goes, so it comes from the other side.
+pub fn slide_of_key(tiles: [u8], size: u64, key: str) -> Option<u64> {
+    let gap = gap_of(tiles)
+    let (row, col) = (gap / size, gap % size)
+    match key {
+        "ArrowUp" => if row + 1 < size { .Some(gap + size) } else { .None }, "ArrowDown" => if row > 0 { .Some(gap - size) } else { .None },
+        "ArrowLeft" => if col + 1 < size { .Some(gap + 1) } else { .None }, "ArrowRight" => if col > 0 { .Some(gap - 1) } else { .None }, _ => .None,
+    }
+}
+
+/// Whether the pieces can come home: sliding never changes whether the pairs out of order, and with an even side the
+/// gap's row, are even.
+pub fn can_slide_home(tiles: [u8], size: u64) -> bool {
+    let (gap, pairs) = (gap_of(tiles), 0u64)
+    for i in 0..tiles.len() { for k in i + 1..tiles.len() { if i != gap && k != gap && tiles[i] > tiles[k] { pairs += 1 } } }
+    if size % 2 == 1 { pairs % 2 == 0 } else { (pairs + size - gap / size) % 2 == 1 }
+}
+
+/// A mix that can be solved, with the gap in the corner and no more than about a third of the pieces home.
+pub fn mix_slide(size: u64, mut c: Chance) -> Vec<u8> {
+    let count = size * size - 1
+    while true {
+        let tiles: Vec<u8> = [i.to_u8() for i in 0..count]
+        mix_up(mut tiles, mut c)
+        tiles.push(count.to_u8())
+        // Swapping two pieces turns a dead board into a live one.
+        if !can_slide_home(tiles, size) { let x = tiles[0]; tiles[0] = tiles[1]; tiles[1] = x }
+        let home: u64 = 0
+        for i in 0..tiles.len() { if tiles[i].to_u64() == i { home += 1 } }
+        if home <= count / 3 + 1 && !is_slide_solved(tiles) { return tiles }
+    }
+    []
+}

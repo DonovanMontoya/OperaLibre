@@ -1,0 +1,65 @@
+/// What the app remembers between two calls from Android. Everything that must survive a kill is on disk instead.
+namespace app
+
+pub struct Listener { plugin: str, event: str, id: str }
+pub struct Wait { code: i64, asked: Asked, note: str }
+
+pub struct Memory {
+    pub context: Obj
+    pub activity: Obj
+    pub web: Obj
+    /// One thread for the quick plugins, in order; three for files; one for what may take minutes.
+    pub quick: Obj
+    pub disk: Obj
+    pub slow: Obj
+    /// Only the page itself knows this word. Frames inside it can see the bridge but not use it.
+    pub key: str
+    pub listeners: Vec<Listener>
+    pub retained: Vec<(str, str, str)>
+    pub waits: Vec<Wait>
+    pub codes: i64
+    pub launch: Option<str>
+    pub active: bool
+    pub paused: bool
+    pub selecting: bool
+    pub turned: i64
+    pub cover: bool
+    pub chooser: Obj
+    pub sharing: bool
+    pub left: bool
+    pub chosen: str
+    pub share_key: str
+    pub download: DownloadRun
+    /// Counts pages, so that what one page took is never another's.
+    pub page: u64
+    pub leases: Vec<boxes.Lease>
+}
+
+pub fn Memory.new() -> Memory {
+    let z = Obj.none()
+    Memory { context: z, activity: z, web: z, quick: z, disk: z, slow: z, key: "", listeners: [], retained: [], waits: [], codes: 100, launch: .None, active: false, paused: false, selecting: false, turned: 0, cover: false, chooser: z, sharing: false, left: false, chosen: "", share_key: "", download: DownloadRun.new(0), page: 0, leases: [] }
+}
+
+pub shareable service Mem { fn id() -> u64; }
+pub layer Mem.At(id: u64): Mem { fn id() -> u64 { id } }
+
+/// Looks at or changes what is remembered. Never calls Android inside, so nobody waits here for long.
+pub fn mem<R>(f: |mut Memory| -> R from { f }) -> R needs { Mem, std.sys.Clock } {
+    let id = Mem.id()
+    loop (tries: u64 = 0) {
+        let r = std.hot.try_with_box_mut<Memory, R>(id, f)
+        if move r is .Some(v) { break move v }
+        // Two minutes: something died while it held this. Better one failed call than a phone that spins.
+        assert tries < 2400000
+        if tries > 64 { std.sys.Clock.sleep(std.time.nanos(50000)) }
+        continue(tries + 1)
+    }
+}
+
+pub fn context() -> Obj needs { Mem, std.sys.Clock } { mem { mut m => m.context } }
+pub fn activity() -> Obj needs { Mem, std.sys.Clock } { mem { mut m => m.activity } }
+
+/// Runs `Native.on(what, call, with)` on one of the threads, or on the main one.
+pub fn later(pool: Obj, what: i32, with: Obj) needs { Java } { let _ = try Java.call(pool, "execute", "(Ljava/lang/Runnable;)V", [o(call_of(what, with))]) }
+pub fn call_of(what: i32, with: Obj) -> Obj needs { Java } { let r: Option<Obj> = try Java.make("com/operalibre/mobile/Call", "(ILjava/lang/Object;)V", [.I(what), o(with)]); r ?? Obj.none() }
+pub fn on_main(what: i32, with: Obj) needs { Java, Mem, std.sys.Clock } { let _ = try Java.int(mem { mut m => m.web }, "post", "(Ljava/lang/Runnable;)Z", [o(call_of(what, with))]) }

@@ -1,0 +1,137 @@
+/// Serves the app's own pages and the files it keeps at https://localhost, the address the page's storage belongs to.
+namespace app
+
+pub const HOME: str = "https://localhost"
+priv const FILE_START: str = "/_capacitor_file_"
+priv const CONTENT_START: str = "/_capacitor_content_"
+
+/// `url` cut into its path and whether it is ours; the query is dropped.
+priv fn own_path(url: str) -> Option<str> {
+    let rest = if url.starts_with("https://localhost/") { url[17..].clone() } else if url.starts_with("http://localhost/") { url[16..].clone() } else if url == HOME { "/" } else { return .None }
+    let end = std.num.min(std.text.find_byte_in(rest, 0, rest.len(), '?'), std.text.find_byte_in(rest, 0, rest.len(), '#'))
+    .Some(rest[..end].clone())
+}
+
+priv fn mime_of(path: str, stream: Obj) -> str needs { Java } {
+    let g: Option<Obj> = try Java.on("java/net/URLConnection", "guessContentTypeFromName", "(Ljava/lang/String;)Ljava/lang/String;", [t(path)])
+    let known = Java.text(g ?? Obj.none())
+    if known.len() > 0 { return known }
+    if path.ends_with(".js") || path.ends_with(".mjs") { return "application/javascript" }
+    if path.ends_with(".wasm") { return "application/wasm" }
+    let s: Option<Obj> = try Java.on("java/net/URLConnection", "guessContentTypeFromStream", "(Ljava/io/InputStream;)Ljava/lang/String;", [o(stream)])
+    Java.text(s ?? Obj.none())
+}
+
+priv fn reply(mime: str, status: i32, extra: Vec<(str, str)>, stream: Obj) -> Obj needs { Java } fails { JavaError } {
+    let h = Java.make("java/util/HashMap", "()V", [])?
+    let put = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"
+    let _ = Java.call(h, "put", put, [t("Cache-Control"), t("no-cache")])?
+    for e in extra { let _ = Java.call(h, "put", put, [t(e.0), t(e.1)])? }
+    let why = match status { 206 => "Partial Content", 404 => "Not Found", _ => "OK" }
+    Java.make("android/webkit/WebResourceResponse", "(Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/util/Map;Ljava/io/InputStream;)V", [if mime.len() == 0 { o(Obj.none()) } else { t(mime) }, o(Obj.none()), .I(status), t(why), o(h), o(stream)])?
+}
+
+priv fn asset(path: str) -> Option<Obj> needs { Java, Mem, std.sys.Clock } {
+    try { let m = Java.call(context(), "getAssets", "()Landroid/content/res/AssetManager;", [])?; Option.Some(Java.call(m, "open", "(Ljava/lang/String;)Ljava/io/InputStream;", [t("public$path")])?) } catch { JavaError { .. } => .None }
+}
+
+/// Everything a stream holds. `InputStream.readAllBytes` came late, so it is read in pieces.
+pub fn drained(stream: Obj, most: u64) -> Option<std.bytes.Bytes> needs { Java } {
+    let out = std.bytes.Bytes.new()
+    let buffer = Java.array(Vec.filled(65536, 0u8))
+    while true {
+        let n: Option<i64> = try Java.int(stream, "read", "([B)I", [o(buffer)])
+        let .Some(got) = n else { return .None }
+        if got < 0 { break }
+        out.push_bytes(Java.bytes(buffer).view_of()[..got.to_u64()])
+        if out.len() > most { return .None }
+    }
+    let _ = try Java.call(stream, "close", "()V", [])
+    .Some(out)
+}
+
+/// The start page with the bridge in front of everything else it runs.
+priv fn start_page(main: bool) -> Obj needs { Java, Mem, std.sys.Clock, std.sys.Random } fails { JavaError } {
+    let .Some(s) = asset("/index.html") else { return reply("text/html", 404, [], Obj.none())? }
+    let html = std.text.from_utf8_lossy(drained(s, 4194304) ?? std.bytes.Bytes.new())
+    if main {
+        let word = std.enc.hex_str(try { std.sys.Random.bytes(16)? } catch { _ => fail JavaError { why: "" } })
+        mem { mut m => m.key = word.clone() }
+        let at: Option<u64> = try html.find("<head>")
+        if at is .Some(i) { html = "${html[..i + 6]}<script>${bridge_script(word)}</script>${html[i + 6..]}" }
+    }
+    let b = Java.make("java/io/ByteArrayInputStream", "([B)V", [o(Java.array(html))])?
+    reply("text/html", 200, [], b)?
+}
+
+/// Where Range starts and ends. The web view itself skips to the start; it only needs the header.
+priv fn range_line(range: str, size: i64) -> Option<str> {
+    let eq = std.text.find_byte_in(range, 0, range.len(), '=')
+    let dash = std.text.find_byte_in(range, 0, range.len(), '-')
+    if eq >= dash || dash == range.len() { return .None }
+    let a: Option<i64> = try std.num.parse_i64(range[eq + 1..dash].trim())
+    let b: Option<i64> = try std.num.parse_i64(range[dash + 1..].trim())
+    let .Some(from) = a else { return .None }
+    let to = std.num.min(b ?? (size - 1), size - 1)
+    if from < 0 || from > to { return .None }
+    .Some("bytes $from-$to/$size")
+}
+
+/// Only the app's own files are served, also when a page asks for others by name.
+priv fn own_file(path: str) -> Option<Obj> needs { Inside } {
+    let .Some(plain) = downloads.decoded(path) else { return .None }
+    let p = places()
+    let where = try { std.sys.Fs.resolve(plain)? } catch { _ => return .None }
+    let shared: Option<Obj> = try Java.call(context(), "getExternalFilesDir", "(Ljava/lang/String;)Ljava/io/File;", [o(Obj.none())])
+    for root in [p.files.clone(), p.cache.clone(), told(shared ?? Obj.none(), "getPath")] {
+        let r: Option<str> = if root.len() == 0 { .None } else { try std.sys.Fs.resolve(root) }
+        if r is .Some(x) { if where.starts_with("$x/") { let s: Option<Obj> = try Java.make("java/io/FileInputStream", "(Ljava/lang/String;)V", [t(where)]); return s } }
+    }
+    .None
+}
+
+pub fn content(uri: str) -> Option<Obj> needs { Java, Mem, std.sys.Clock } {
+    try {
+        let u = Java.on("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", [t(uri)])?
+        let c = Java.call(context(), "getContentResolver", "()Landroid/content/ContentResolver;", [])?
+        let s = Java.call(c, "openInputStream", "(Landroid/net/Uri;)Ljava/io/InputStream;", [o(u)])?
+        if s.is_none() { Option.None } else { Option.Some(s) }
+    } catch { JavaError { .. } => .None }
+}
+
+/// Answers a request of the web view, or nothing to let it go out to the network.
+pub fn requested(r: Obj) -> Obj needs { Inside } fails { JavaError } {
+    let url = Java.text(Java.call(Java.call(r, "getUrl", "()Landroid/net/Uri;", [])?, "toString", "()Ljava/lang/String;", [])?)
+    let .Some(path) = own_path(url) else { return Obj.none() }
+    let last = path.len()
+    while last > 0 && path.byte(last - 1) != '/' { last -= 1 }
+    let kept = path.starts_with("$FILE_START/")
+    let foreign = path.starts_with("$CONTENT_START/")
+    if !kept && !foreign && std.text.find_byte_in(path, last, path.len(), '.') == path.len() || path == "/index.html" {
+        return start_page(Java.int(r, "isForMainFrame", "()Z", [])? == 1)?
+    }
+    let plain = downloads.decoded(path) ?? ""
+    let s = if kept { own_file(path[FILE_START.len()..].clone()) } else if foreign { content("content:/${path[CONTENT_START.len()..]}") } else { asset(plain) }
+    let .Some(stream) = s else { return reply("", 404, [], Obj.none())? }
+    let mime = mime_of(plain, stream)
+    let headers = Java.call(r, "getRequestHeaders", "()Ljava/util/Map;", [])?
+    let get = "(Ljava/lang/Object;)Ljava/lang/Object;"
+    let range = Java.text(Java.call(headers, "get", get, [t("Range")])?)
+    if range.len() == 0 { range = Java.text(Java.call(headers, "get", get, [t("range")])?) }
+    if range.len() > 0 {
+        let size = Java.int(stream, "available", "()I", [])?
+        if range_line(range, size) is .Some(line) { return reply(mime, 206, [("Accept-Ranges", "bytes"), ("Content-Range", line.clone())], stream)? }
+    }
+    reply(mime, 200, [], stream)?
+}
+
+/// Whether the web view should leave an address alone because another app opens it.
+pub fn elsewhere(r: Obj) -> bool needs { Inside } fails { JavaError } {
+    let uri = Java.call(r, "getUrl", "()Landroid/net/Uri;", [])?
+    let scheme = told(uri, "getScheme")
+    if scheme == "data" || scheme == "blob" { return false }
+    if scheme == "https" && told(uri, "getHost") == "localhost" { return false }
+    let i = Java.make("android/content/Intent", "(Ljava/lang/String;Landroid/net/Uri;)V", [t("android.intent.action.VIEW"), o(uri)])?
+    let _ = try Java.call(activity(), "startActivity", "(Landroid/content/Intent;)V", [o(i)])
+    true
+}

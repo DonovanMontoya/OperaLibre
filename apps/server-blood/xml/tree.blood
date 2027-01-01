@@ -1,0 +1,714 @@
+/// Documents as trees, with the place in the source of every node and attribute. The rules and the words of
+/// every refusal are those of roxmltree 0.20, which the Rust server uses: namespaces are checked, a document
+/// type is refused, and so is anything not well formed.
+///
+/// Nothing here recurses, and names from the document are looked up in keyed maps, so a hostile page costs
+/// time in proportion to its size.
+namespace xml
+
+/// Why a document was refused.
+pub struct Fault {
+    pub why: str
+    /// The Rust server fails here rather than refuse, and answers that something went wrong.
+    pub broken: bool = false
+}
+
+pub const MOST_NODES: u64 = 200000
+/// Elements inside one another. Real books stay under a few dozen.
+pub const MOST_DEPTH: u64 = 4096
+priv const MOST_NAMESPACES: u64 = 65535
+/// Offsets are kept in 32 bits.
+priv const MOST_SOURCE: u64 = 2147483648
+
+priv const XML_URI: str = "http://www.w3.org/XML/1998/namespace"
+priv const XMLNS_URI: str = "http://www.w3.org/2000/xmlns/"
+/// Stands for "in no namespace".
+priv const NO_SPACE: u32 = 4294967295
+
+@derive(Copy, Eq)
+pub enum Kind { Root, Element, Text, Comment, Instruction }
+
+/// One node. Nodes are numbered in document order from the root, 0, so 0 also stands for "none" in links.
+@derive(Copy)
+pub struct Node {
+    pub kind: Kind
+    /// Whether the text had to be decoded, and so lies in `Doc.decoded`.
+    own: bool
+    parent: u32
+    last: u32
+    next: u32
+    start: u32
+    end: u32
+    /// An element's local name, or a text's characters.
+    from: u32
+    to: u32
+    /// How long the prefix before the local name is.
+    prefix: u32
+    attrs: u32
+    attrs_end: u32
+}
+
+@derive(Copy)
+pub struct Attr {
+    own: bool
+    start: u32
+    end: u32
+    prefix: u32
+    from: u32
+    to: u32
+    space: u32
+    value: u32
+    value_end: u32
+    /// Where the opening quote is.
+    quote: u32
+}
+
+pub struct Doc {
+    pub src: str
+    decoded: str
+    nodes: Vec<Node>
+    attrs: Vec<Attr>
+    spaces: Vec<str>
+}
+
+/// A prefix as an element bound it, and the binding it hides.
+@derive(Copy)
+priv struct Binding { space: u32, older: u32, open: u32 }
+
+priv struct Reader {
+    d: Doc
+    at: u64
+    parent: u64
+    depth: u64
+    after_text: bool
+    bindings: Vec<Binding>
+    /// The names of `bindings`, side by side with them.
+    bound: Vec<str>
+    latest: std.SecureMap<str, u64>
+    space_ids: std.SecureMap<str, u64>
+    pairs: std.SecureMap<str, bool>
+    key: std.crypto.SipKey
+}
+
+priv const NOTHING: u32 = 4294967295
+
+// Reading.
+
+pub fn Doc.len(d: Doc) -> u64 { d.nodes.len() }
+pub fn Doc.node(d: Doc, i: u64) -> Node { d.nodes[i] }
+pub fn Doc.start(d: Doc, i: u64) -> u64 { d.nodes[i].start.to_u64() }
+/// Where a node ends. A text joined from several pieces ends, going by this, where its first piece does.
+pub fn Doc.end(d: Doc, i: u64) -> u64 { d.nodes[i].end.to_u64() }
+pub fn Doc.parent(d: Doc, i: u64) -> u64 { d.nodes[i].parent.to_u64() }
+pub fn Doc.next(d: Doc, i: u64) -> u64 { d.nodes[i].next.to_u64() }
+pub fn Doc.first_child(d: Doc, i: u64) -> u64 { if d.nodes[i].last == 0 { 0 } else { i + 1 } }
+pub fn Doc.is_element(d: Doc, i: u64) -> bool { d.nodes[i].kind == Kind.Element }
+pub fn Doc.is_text(d: Doc, i: u64) -> bool { d.nodes[i].kind == Kind.Text }
+
+/// The number after the last node inside `i`.
+pub fn Doc.past(d: Doc, i: u64) -> u64 {
+    let x = i
+    while d.nodes[x].last != 0 { x = d.nodes[x].last.to_u64() }
+    x + 1
+}
+
+/// Whether `i` is an element with this local name, in any namespace.
+pub fn Doc.is_named(d: Doc, i: u64, name: str) -> bool {
+    let n = d.nodes[i]
+    if n.kind != Kind.Element || (n.to - n.from).to_u64() != name.len() { return false }
+    d.src.matches_at(n.from.to_u64(), name)
+}
+
+pub fn Doc.name(d: Doc, i: u64) -> str {
+    let n = d.nodes[i]
+    if n.kind != Kind.Element { return "" }
+    d.src[n.from.to_u64()..n.to.to_u64()].clone()
+}
+
+/// The characters of a text node, with references resolved.
+pub fn Doc.text(d: Doc, i: u64) -> view str {
+    let n = d.nodes[i]
+    if n.kind != Kind.Text { return d.src[0..0] }
+    if n.own { d.decoded[n.from.to_u64()..n.to.to_u64()] } else { d.src[n.from.to_u64()..n.to.to_u64()] }
+}
+
+pub fn Doc.root(d: Doc) -> u64 {
+    let i = d.first_child(0)
+    while i != 0 && !d.is_element(i) { i = d.next(i) }
+    i
+}
+
+/// The first element inside `i` with this name, 0 when there is none.
+pub fn Doc.child(d: Doc, i: u64, name: str) -> u64 {
+    let c = d.first_child(i)
+    while c != 0 && !d.is_named(c, name) { c = d.next(c) }
+    c
+}
+
+/// The numbers of an element's attributes.
+pub fn Doc.attrs_of(d: Doc, i: u64) -> (u64, u64) { (d.nodes[i].attrs.to_u64(), d.nodes[i].attrs_end.to_u64()) }
+pub fn Doc.attr_start(d: Doc, a: u64) -> u64 { d.attrs[a].start.to_u64() }
+pub fn Doc.attr_end(d: Doc, a: u64) -> u64 { d.attrs[a].end.to_u64() }
+pub fn Doc.attr_quote(d: Doc, a: u64) -> u64 { d.attrs[a].quote.to_u64() }
+pub fn Doc.attr_name(d: Doc, a: u64) -> str { d.src[d.attrs[a].from.to_u64()..d.attrs[a].to.to_u64()].clone() }
+pub fn Doc.attr_space(d: Doc, a: u64) -> Option<str> { if d.attrs[a].space == NO_SPACE { .None } else { .Some(d.spaces[d.attrs[a].space.to_u64()].clone()) } }
+
+pub fn Doc.value(d: Doc, a: u64) -> view str {
+    let v = d.attrs[a]
+    if v.own { d.decoded[v.value.to_u64()..v.value_end.to_u64()] } else { d.src[v.value.to_u64()..v.value_end.to_u64()] }
+}
+
+/// The attribute of `i` with this name and no namespace.
+pub fn Doc.find(d: Doc, i: u64, name: str) -> Option<u64> {
+    let n = d.nodes[i]
+    for a in n.attrs.to_u64()..n.attrs_end.to_u64() {
+        let v = d.attrs[a]
+        if v.space == NO_SPACE && (v.to - v.from).to_u64() == name.len() && d.src.matches_at(v.from.to_u64(), name) { return .Some(a) }
+    }
+    .None
+}
+
+pub fn Doc.attr(d: Doc, i: u64, name: str) -> Option<str> { if d.find(i, name) is .Some(a) { .Some(d.value(a).to_owned()) } else { .None } }
+
+// Parsing.
+
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+priv fn is_plain_name(b: u8) -> bool { (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == ':' || b == '_' || b == '-' || b == '.' }
+
+priv fn starts_name(c: u32) -> bool {
+    if c <= 128 { return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 58 || c == 95 }
+    (c >= 0xc0 && c <= 0xd6) || (c >= 0xd8 && c <= 0xf6) || (c >= 0xf8 && c <= 0x2ff) || (c >= 0x370 && c <= 0x37d) || (c >= 0x37f && c <= 0x1fff) || (c >= 0x200c && c <= 0x200d) || (c >= 0x2070 && c <= 0x218f)
+        || (c >= 0x2c00 && c <= 0x2fef) || (c >= 0x3001 && c <= 0xd7ff) || (c >= 0xf900 && c <= 0xfdcf) || (c >= 0xfdf0 && c <= 0xfffd) || (c >= 0x10000 && c <= 0xeffff)
+}
+
+priv fn in_name(c: u32) -> bool {
+    if c < 128 { return is_plain_name(c.to_u8()) }
+    starts_name(c) || c == 0xb7 || (c >= 0x300 && c <= 0x36f) || (c >= 0x203f && c <= 0x2040)
+}
+
+priv fn is_xml_char(c: u32) -> bool { if c < 32 { c == 9 || c == 10 || c == 13 } else { c != 0xffff && c != 0xfffe } }
+
+/// `row:column`, both from 1, the column in characters.
+priv fn place(s: str, at: u64) -> str {
+    let (row, from) = (1u64, 0u64)
+    let n = std.text.find_byte_in(s, 0, at, '\n')
+    while n < at { row += 1; from = n + 1; n = std.text.find_byte_in(s, from, at, '\n') }
+    let column: u64 = 1
+    for i in from..at { if (s.byte(i) & 192) != 128 { column += 1 } }
+    "$row:$column"
+}
+
+priv fn u32_of(c: std.text.Char) -> u32 { c }
+priv fn one_char(c: u32) -> str { let out = ""; std.text.push_char(mut out, std.text.Char(c)); out }
+
+priv fn Reader.fault(r: Reader, before: str, at: u64) -> Fault { Fault { why: "$before at ${place(r.d.src, at)}" } }
+priv fn cut_off() -> Fault { Fault { why: "unexpected end of stream" } }
+
+priv fn Reader.done(r: Reader) -> bool { r.at >= r.d.src.len() }
+priv fn Reader.sees(r: Reader, what: str) -> bool { r.d.src.matches_at(r.at, what) }
+priv fn Reader.byte(r: Reader) -> u8 fails { Fault } { if r.at >= r.d.src.len() { fail cut_off() }; r.d.src.byte(r.at) }
+priv fn Reader.at_space(r: Reader) -> bool { r.at < r.d.src.len() && is_space(r.d.src.byte(r.at)) }
+priv fn Reader.skip_spaces(mut r: Reader) { while r.at < r.d.src.len() && is_space(r.d.src.byte(r.at)) { r.at += 1 } }
+
+priv fn Reader.expect(mut r: Reader, what: str) fails { Fault } {
+    if !r.sees(what) { fail r.fault("expected '$what'", r.at) }
+    r.at += what.len()
+}
+
+/// `what` names what was wanted, quotes and all.
+priv fn Reader.not_that(r: Reader, what: str) -> Fault { r.fault("expected $what not '${one_char(r.d.src.byte(r.at).to_u32())}'", r.at) }
+
+priv fn Reader.take(mut r: Reader, c: u8) fails { Fault } {
+    if r.byte()? != c { fail r.not_that("'${one_char(c.to_u32())}'") }
+    r.at += 1
+}
+
+/// Moves on to `to`, unless something that no XML may hold comes first.
+priv fn Reader.pass(mut r: Reader, to: u64) fails { Fault } {
+    let s: view str = r.d.src
+    for i in r.at..to {
+        let b = s.byte(i)
+        if b >= 32 && b != 0xef { continue }
+        if b == 0xef {
+            if i + 2 >= s.len() || s.byte(i + 1) != 0xbf || s.byte(i + 2) < 0xbe { continue }
+        } else if is_space(b) { continue }
+        let shown = if b == 0 { "\\0" } else if b == 0xef { if s.byte(i + 2) == 0xbe { "\\u{fffe}" } else { "\\u{ffff}" } } else {
+            let h = "\\u{"
+            std.text.push_hex_u64(mut h, b.to_u64(), if b < 16 { 1 } else { 2 })
+            h.push("}")
+            h
+        }
+        fail r.fault("a non-XML character '$shown' found", i)
+    }
+    r.at = to
+}
+
+/// Where `want` is next, or the end of the document.
+priv fn Reader.ahead(r: Reader, want: str) -> u64 { std.text.find_sub_in(r.d.src, r.at, r.d.src.len(), want) ?? r.d.src.len() }
+
+/// A name with an optional prefix. Answers where the local part starts; the name ends at `at`.
+priv fn Reader.qualified(mut r: Reader) -> u64 fails { Fault } {
+    let from = r.at
+    let local = from
+    while r.at < r.d.src.len() {
+        let b = r.d.src.byte(r.at)
+        if b == ':' {
+            // A second colon.
+            if local != from { fail r.fault("invalid name token", from) }
+            r.at += 1
+            local = r.at
+        } else if b < 128 {
+            if !is_plain_name(b) { break }
+            r.at += 1
+        } else {
+            let c = std.text.decode_char(r.d.src, r.at)
+            if !in_name(u32_of(c.c)) { break }
+            r.at += c.len
+        }
+    }
+    if local == r.at || !starts_name(u32_of(std.text.decode_char(r.d.src, local).c)) { fail r.fault("invalid name token", from) }
+    if local > from + 1 { if !starts_name(u32_of(std.text.decode_char(r.d.src, from).c)) { fail r.fault("invalid name token", from) } }
+    local
+}
+
+/// An instruction's target.
+priv fn Reader.plain_name(mut r: Reader) fails { Fault } {
+    let end = name_end(r.d.src, r.at, r.d.src.len())
+    if end == r.at { fail r.fault("invalid name token", r.at) }
+    r.at = end
+}
+
+/// Where the name at `at` ends; `at` itself when there is none.
+priv fn name_end(s: str, at: u64, limit: u64) -> u64 {
+    if at >= limit { return at }
+    let c = std.text.decode_char(s, at)
+    if !starts_name(u32_of(c.c)) { return at }
+    let i = at + c.len
+    while i < limit {
+        let n = std.text.decode_char(s, i)
+        if !in_name(u32_of(n.c)) { break }
+        i += n.len
+    }
+    i
+}
+
+priv fn Reader.comment(mut r: Reader) fails { Fault } {
+    let from = r.at
+    r.at += 4
+    let inside = r.at
+    let end = r.ahead("-->")
+    r.pass(end)?
+    r.expect("-->")?
+    if (std.text.find_sub_in(r.d.src, inside, end, "--") is .Some(_)) || (end > inside && r.d.src.byte(end - 1) == '-') { fail Fault { why: "comment at ${place(r.d.src, from)} contains '--'" } }
+    let _ = r.add(.Comment, from, r.at)?
+    r.after_text = false
+}
+
+priv fn Reader.instruction(mut r: Reader) fails { Fault } {
+    if r.sees("<?xml ") { fail r.fault("unexpected XML declaration", r.at) }
+    let from = r.at
+    r.at += 2
+    r.plain_name()?
+    r.skip_spaces()
+    r.pass(r.ahead("?>"))?
+    r.expect("?>")?
+    let _ = r.add(.Instruction, from, r.at)?
+    r.after_text = false
+}
+
+priv fn Reader.between(mut r: Reader) fails { Fault } {
+    while !r.done() {
+        r.skip_spaces()
+        if r.sees("<!--") { r.comment()? } else if r.sees("<?") { r.instruction()? } else { break }
+    }
+}
+
+priv fn Reader.equals(mut r: Reader) fails { Fault } {
+    r.skip_spaces()
+    r.take('=')?
+    r.skip_spaces()
+}
+
+/// A quoted value. Answers where it starts and ends, without its quotes.
+priv fn Reader.quoted(mut r: Reader) -> (u64, u64) fails { Fault } {
+    let q = r.byte()?
+    if q != '\'' && q != '"' { fail r.not_that("a quote") }
+    r.at += 1
+    let from = r.at
+    let end = std.text.find_byte_in(r.d.src, from, r.d.src.len(), q)
+    end = std.text.find_byte_in(r.d.src, from, end, '<')
+    r.pass(end)?
+    r.take(q)?
+    (from, end)
+}
+
+priv fn Reader.declaration(mut r: Reader) fails { Fault } {
+    r.at += 5
+    r.gap()?
+    if !r.sees("version") { r.expect("version")? }
+    for name in ["version", "encoding", "standalone"] {
+        if !r.sees(name) { continue }
+        let _ = r.qualified()?
+        r.equals()?
+        let _ = r.quoted()?
+        if name != "standalone" { r.gap()? }
+    }
+    r.skip_spaces()
+    r.expect("?>")?
+}
+
+priv fn Reader.gap(mut r: Reader) fails { Fault } {
+    if r.at_space() { r.skip_spaces() } else if !r.sees("?>") && !r.done() { fail r.not_that("a whitespace") }
+}
+
+/// Adds a node after the last one, inside the open element.
+priv fn Reader.add(mut r: Reader, kind: Kind, start: u64, end: u64) -> u64 fails { Fault } {
+    let i = r.d.nodes.len()
+    if i >= MOST_NODES { fail Fault { why: "nodes limit reached" } }
+    r.d.nodes.push(Node { kind, own: false, parent: r.parent.to_u32(), last: 0, next: 0, start: start.to_u32(), end: end.to_u32(), from: 0, to: 0, prefix: 0, attrs: 0, attrs_end: 0 })
+    let before = r.d.nodes[r.parent].last.to_u64()
+    if before != 0 { r.d.nodes[before].next = i.to_u32() }
+    r.d.nodes[r.parent].last = i.to_u32()
+    i
+}
+
+/// What the reference at `at`, an ampersand, stands for, and where it ends.
+priv fn Reader.reference(r: Reader, at: u64, limit: u64) -> (u32, u64) fails { Fault } {
+    let s: view str = r.d.src
+    let bad = "malformed entity reference"
+    if at + 1 < limit && s.byte(at + 1) == '#' {
+        let hex = at + 2 < limit && s.byte(at + 2) == 'x'
+        let (i, n, digits) = (if hex { at + 3 } else { at + 2 }, 0u64, false)
+        while i < limit {
+            let b = s.byte(i)
+            let v: u64 = if b >= '0' && b <= '9' { (b - '0').to_u64() } else if hex && b >= 'a' && b <= 'f' { (b - 'a').to_u64() + 10 } else if hex && b >= 'A' && b <= 'F' { (b - 'A').to_u64() + 10 } else { break }
+            n = n * (if hex { 16u64 } else { 10u64 }) + v
+            if n > 4294967295 { fail r.fault(bad, at) }
+            digits = true
+            i += 1
+        }
+        if !digits { fail r.fault(bad, at) }
+        // A number that is no character reads as the replacement character.
+        let c: u32 = if n > 0x10ffff || (n >= 0xd800 && n < 0xe000) { 0xfffd } else { n.to_u32() }
+        if !is_xml_char(c) || i >= limit { fail r.fault(bad, at) }
+        if s.byte(i) != ';' { fail r.fault(bad, at) }
+        return (c, i + 1)
+    }
+    let end = name_end(s, at + 1, limit)
+    if end == at + 1 || end >= limit { fail r.fault(bad, at) }
+    if s.byte(end) != ';' { fail r.fault(bad, at) }
+    let name: view str = s[at + 1..end]
+    let c: u32 = if name == "quot" { 34 } else if name == "amp" { 38 } else if name == "apos" { 39 } else if name == "lt" { 60 } else if name == "gt" { 62 } else { fail r.fault("unknown entity reference '$name'", at) }
+    (c, end + 1)
+}
+
+/// The first of `a` and `b` at or after `from`, or `to`.
+priv fn first_of(s: str, from: u64, to: u64, a: u8, b: u8) -> u64 { std.text.find_byte_in(s, from, std.text.find_byte_in(s, from, to, a), b) }
+
+/// Adds one byte of text, making `\r` and `\r\n` one line feed. `last` says that no text follows it.
+priv fn put_text(mut text: std.bytes.Bytes, c: u8, last: bool) {
+    if ends_in_return(text) {
+        text.truncate(text.len() - 1)
+        text.push_byte('\n')
+        if c == '\n' { return }
+    }
+    text.push_byte(if c == '\r' && last { '\n' } else { c })
+}
+
+priv fn ends_in_return(text: std.bytes.Bytes) -> bool { text.len() > 0 && text.view_of()[text.len() - 1] == '\r' }
+
+/// Text between tags. References are resolved and line ends made one character, as roxmltree does.
+priv fn Reader.words(mut r: Reader) fails { Fault } {
+    let from = r.at
+    let to = std.text.find_byte_in(r.d.src, from, r.d.src.len(), '<')
+    r.pass(to)?
+    if std.text.find_sub_in(r.d.src, from, to, "]]>") is .Some(_) { fail Fault { why: "']]>' at ${place(r.d.src, to)} is not allowed inside a character data" } }
+    let i = first_of(r.d.src, from, to, '&', '\r')
+    if i == to { r.add_text(from, from, to)?; return }
+    let text = std.bytes.Bytes.with_capacity(to - from)
+    text.push_str(r.d.src[from..i])
+    // The byte after a reference goes in as it stands.
+    let raw = false
+    while i < to {
+        let b = r.d.src.byte(i)
+        if b == '&' {
+            let (c, next) = r.reference(i, to)?
+            text.push_str(one_char(c))
+            raw = true
+            i = next
+        } else if raw {
+            text.push_byte(b)
+            raw = false
+            i += 1
+        } else if b == '\r' || ends_in_return(text) {
+            put_text(mut text, b, i + 1 == to)
+            i += 1
+        } else {
+            let stop = first_of(r.d.src, i, to, '&', '\r')
+            text.push_bytes(bytes_of(r.d.src)[i..stop])
+            i = stop
+        }
+    }
+    r.add_own_text(from, to, text)?
+}
+
+/// Offsets into the bytes of a string need not fall between characters.
+priv fn bytes_of(s: str) -> [u8] from { s } { s }
+
+priv fn Reader.literal(mut r: Reader) fails { Fault } {
+    let start = r.at
+    r.at += 9
+    let from = r.at
+    let to = r.ahead("]]>")
+    r.pass(to)?
+    r.expect("]]>")?
+    if std.text.find_byte_in(r.d.src, from, to, '\r') == to { r.add_text(start, from, to)?; return }
+    let text = std.bytes.Bytes.with_capacity(to - from)
+    for i in from..to { put_text(mut text, r.d.src.byte(i), i + 1 == to) }
+    r.add_own_text(start, r.at, text)?
+}
+
+priv fn Reader.add_own_text(mut r: Reader, start: u64, end: u64, text: std.bytes.Bytes) fails { Fault } {
+    let more = std.text.from_utf8_lossy(text)
+    let i = r.text_node(start, end)?
+    r.d.decoded.push(more)
+    r.d.nodes[i].to = r.d.decoded.len().to_u32()
+}
+
+/// Adds `src[from..to]` as text of a piece that starts at `start` and ends where the reader is.
+priv fn Reader.add_text(mut r: Reader, start: u64, from: u64, to: u64) fails { Fault } {
+    if !r.after_text {
+        let i = r.add(.Text, start, r.at)?
+        r.d.nodes[i].from = from.to_u32()
+        r.d.nodes[i].to = to.to_u32()
+        r.after_text = true
+        return
+    }
+    let i = r.text_node(start, r.at)?
+    r.d.decoded.push(r.d.src[from..to])
+    r.d.nodes[i].to = r.d.decoded.len().to_u32()
+}
+
+/// The node the next decoded text goes to, its own text last in `decoded`. Pieces side by side are one text,
+/// whose place stays that of the first piece.
+priv fn Reader.text_node(mut r: Reader, start: u64, end: u64) -> u64 fails { Fault } {
+    if r.d.decoded.len() > MOST_SOURCE { fail Fault { why: "the document is too large" } }
+    if !r.after_text {
+        let i = r.add(.Text, start, end)?
+        r.d.nodes[i].own = true
+        r.d.nodes[i].from = r.d.decoded.len().to_u32()
+        r.after_text = true
+        return i
+    }
+    let i = r.d.nodes.len() - 1
+    let n = r.d.nodes[i]
+    if !n.own {
+        r.d.nodes[i].from = r.d.decoded.len().to_u32()
+        r.d.nodes[i].own = true
+        r.d.decoded.push(r.d.src[n.from.to_u64()..n.to.to_u64()])
+    }
+    i
+}
+
+/// Adds the attribute at `start`, resolving references in its value and making line ends and tabs spaces.
+priv fn Reader.attribute(mut r: Reader, first: u64) fails { Fault } {
+    let start = r.at
+    let local = r.qualified()?
+    let name_to = r.at
+    r.equals()?
+    let quote = r.at
+    let (from, to) = r.quoted()?
+    let a = Attr { own: false, start: start.to_u32(), end: r.at.to_u32(), prefix: (if local > start { local - 1 - start } else { 0 }).to_u32(), from: local.to_u32(), to: name_to.to_u32(), space: NO_SPACE, value: from.to_u32(), value_end: to.to_u32(), quote: quote.to_u32() }
+    let i = first_of(r.d.src, from, to, '&', '\r')
+    i = first_of(r.d.src, from, i, '\t', '\n')
+    if i < to {
+        if r.d.decoded.len() > MOST_SOURCE { fail Fault { why: "the document is too large" } }
+        let value = std.bytes.Bytes.with_capacity(to - from)
+        value.push_str(r.d.src[from..i])
+        while i < to {
+            let b = r.d.src.byte(i)
+            if b == '&' {
+                let (c, next) = r.reference(i, to)?
+                value.push_str(one_char(c))
+                i = next
+                continue
+            }
+            i += 1
+            if b == '\r' && i < to && r.d.src.byte(i) == '\n' { continue }
+            value.push_byte(if is_space(b) { ' ' } else { b })
+        }
+        a.own = true
+        a.value = r.d.decoded.len().to_u32()
+        r.d.decoded.push(std.text.from_utf8_lossy(value))
+        a.value_end = r.d.decoded.len().to_u32()
+    }
+    let s: view str = r.d.src
+    let spaces = s[start..start + a.prefix.to_u64()] == "xmlns"
+    if !spaces && s[local..name_to] != "xmlns" { r.d.attrs.push(a); return }
+    // A namespace, not an attribute.
+    let uri = if a.own { r.d.decoded[a.value.to_u64()..a.value_end.to_u64()].clone() } else { s[from..to].clone() }
+    let name = if spaces { s[local..name_to].clone() } else { "" }
+    if uri == XMLNS_URI && spaces { fail r.reserved(start) }
+    let is_xml = uri == XML_URI
+    if spaces && name == "xml" { if !is_xml { fail r.fault("'xml' namespace prefix mapped to wrong URI", start) } } else if is_xml { fail r.fault("the 'xml' namespace URI is used for not 'xml' prefix", start) }
+    if uri == XMLNS_URI { fail r.reserved(start) }
+    let known = r.latest.get_cloned_str(name)
+    let here = if known is .Some(k) { k >= first } else { false }
+    if spaces && here { fail Fault { why: "namespace '$name' at ${place(r.d.src, start)} is already defined" } }
+    if is_xml { return }
+    let pair = "$name=$uri"
+    if !r.pairs.contains_str(pair) {
+        if r.pairs.len() >= MOST_NAMESPACES { fail Fault { why: "more than 2^16 unique namespaces were parsed" } }
+        r.pairs.insert(pair, true)
+    }
+    // Of two default namespaces on one element the first counts.
+    if here { return }
+    r.bindings.push(Binding { space: r.space_id(uri), older: if known is .Some(k) { k.to_u32() } else { NOTHING }, open: 0 })
+    r.bound.push(name.clone())
+    r.latest.insert(name, r.bindings.len() - 1)
+}
+
+priv fn Reader.reserved(r: Reader, at: u64) -> Fault { Fault { why: "the 'xmlns' URI is used at ${place(r.d.src, at)}, but it must not be declared" } }
+
+priv fn Reader.space_id(mut r: Reader, uri: str) -> u32 {
+    if r.space_ids.get_cloned_str(uri) is .Some(i) { return i.to_u32() }
+    r.d.spaces.push(uri.clone())
+    r.space_ids.insert(uri.clone(), r.d.spaces.len() - 1)
+    (r.d.spaces.len() - 1).to_u32()
+}
+
+/// What `src[at..at + len]` is bound to as a prefix here.
+priv fn Reader.space_of(r: Reader, at: u64, len: u64, where: u64) -> u32 fails { Fault } {
+    let prefix = r.d.src[at..at + len].clone()
+    if r.latest.get_cloned_str(prefix) is .Some(i) { return r.bindings[i].space }
+    if len > 0 { fail r.fault("an unknown namespace prefix '$prefix'", where) }
+    NO_SPACE
+}
+
+/// Forgets the namespaces bound since there were `count`.
+priv fn Reader.unbind(mut r: Reader, count: u64) {
+    while r.bindings.len() > count {
+        let i = r.bindings.len() - 1
+        let older = r.bindings[i].older
+        if older == NOTHING { let _ = r.latest.remove(r.bound[i]) } else { r.latest.insert(r.bound[i].clone(), older.to_u64()) }
+        r.bindings.truncate(i)
+        r.bound.truncate(i)
+    }
+}
+
+/// Finds the namespaces of the attributes from `first` on and refuses two of one name.
+priv fn Reader.settle_attrs(mut r: Reader, first: u64) fails { Fault } {
+    let count = r.d.attrs.len() - first
+    let seen: std.SecureMap<str, bool> = std.SecureMap.with_key(r.key)
+    for a in first..first + count {
+        let v = r.d.attrs[a]
+        let (start, len) = (v.start.to_u64(), v.prefix.to_u64())
+        if len > 0 {
+            r.d.attrs[a].space = if len == 3 && r.d.src.matches_at(start, "xml") { 0 } else { r.space_of(start, len, start)? }
+            v.space = r.d.attrs[a].space
+        }
+        let name: view str = r.d.src[v.from.to_u64()..v.to.to_u64()]
+        let twice = if count > 12 { let key = "${v.space} $name"; if seen.contains_str(key) { true } else { seen.insert(key, true); false } } else {
+            for b in first..a { let o = r.d.attrs[b]; if o.space == v.space && r.d.src[o.from.to_u64()..o.to.to_u64()] == name { break true } } else { false }
+        }
+        if twice { fail Fault { why: "attribute '$name' at ${place(r.d.src, start)} is already defined" } }
+    }
+}
+
+/// Reads the tag at `at`, `<`. Answers whether something is to follow inside it.
+priv fn Reader.tag(mut r: Reader) -> bool fails { Fault } {
+    let start = r.at
+    r.at += 1
+    let local = r.qualified()?
+    let name_to = r.at
+    let prefix = if local > start + 1 { local - 2 - start } else { 0 }
+    if r.d.src[start + 1..start + 1 + prefix] == "xmlns" { fail Fault { why: "the 'xmlns' prefix is used at ${place(r.d.src, start + 1)}, but it must not be" } }
+    r.after_text = false
+    let (first, bound) = (r.d.attrs.len(), r.bindings.len())
+    while !r.done() {
+        let spaced = r.at_space()
+        r.skip_spaces()
+        let c = r.byte()?
+        if c != '/' && c != '>' {
+            if !spaced { fail r.not_that("a whitespace") }
+            r.attribute(bound)?
+            continue
+        }
+        r.at += 1
+        if c == '/' { r.take('>')? }
+        r.settle_attrs(first)?
+        let _ = r.space_of(start + 1, prefix, start + 1)?
+        let i = r.add(.Element, start, r.at)?
+        r.d.nodes[i].from = local.to_u32()
+        r.d.nodes[i].to = name_to.to_u32()
+        r.d.nodes[i].prefix = prefix.to_u32()
+        r.d.nodes[i].attrs = first.to_u32()
+        r.d.nodes[i].attrs_end = r.d.attrs.len().to_u32()
+        if c == '/' { r.unbind(bound); return false }
+        r.depth += 1
+        if r.depth > MOST_DEPTH { fail Fault { why: "elements are nested too deeply" } }
+        if r.bindings.len() > bound { r.bindings[bound].open = r.depth.to_u32() }
+        r.parent = i
+        return true
+    }
+    // The document ended inside the tag; that nothing closes shows later.
+    false
+}
+
+priv fn Reader.close(mut r: Reader) fails { Fault } {
+    let start = r.at
+    r.at += 2
+    let local = r.qualified()?
+    let s: view str = r.d.src
+    let n = r.d.nodes[r.parent]
+    let prefix = if local > start + 2 { local - 3 - start } else { 0 }
+    let same = s[local..r.at] == s[n.from.to_u64()..n.to.to_u64()] && s[start + 2..start + 2 + prefix] == s[n.start.to_u64() + 1..n.start.to_u64() + 1 + n.prefix.to_u64()]
+    let name = r.d.src[(if prefix > 0 { start + 2 } else { local })..r.at].clone()
+    r.skip_spaces()
+    r.take('>')?
+    if !same {
+        let from = if n.prefix > 0 { n.start.to_u64() + 1 } else { n.from.to_u64() }
+        fail r.fault("expected '${r.d.src[from..n.to.to_u64()]}' tag, not '$name'", start)
+    }
+    r.d.nodes[r.parent].end = r.at.to_u32()
+    // The first namespace an element binds notes how deep the element is.
+    let i = r.bindings.len()
+    while i > 0 && r.bindings[i - 1].open == 0 { i -= 1 }
+    if i > 0 && r.bindings[i - 1].open.to_u64() == r.depth { r.unbind(i - 1) }
+    r.depth -= 1
+    r.parent = n.parent.to_u64()
+    r.after_text = false
+}
+
+/// The root element and everything in it.
+priv fn Reader.content(mut r: Reader) fails { Fault } {
+    if !r.tag()? { return }
+    while r.depth > 0 && !r.done() {
+        if r.d.src.byte(r.at) != '<' { r.words()?; continue }
+        if r.at + 1 >= r.d.src.len() { fail r.fault("unknown token", r.at) }
+        let c = r.d.src.byte(r.at + 1)
+        if c == '/' { r.close()? } else if c == '?' { r.instruction()? } else if c != '!' { let _ = r.tag()? } else if r.sees("<!--") { r.comment()? } else if r.sees("<![CDATA[") { r.literal()? } else { fail r.fault("unknown token", r.at) }
+    }
+}
+
+/// Reads a whole document.
+pub fn parse(move src: str, key: std.crypto.SipKey) -> Doc fails { Fault } {
+    if src.len() > MOST_SOURCE { fail Fault { why: "the document is too large" } }
+    let size = src.len().to_u32()
+    let r = Reader {
+        d: Doc { src: move src, decoded: "", nodes: [Node { kind: .Root, own: false, parent: 0, last: 0, next: 0, start: 0, end: size, from: 0, to: 0, prefix: 0, attrs: 0, attrs_end: 0 }], attrs: [], spaces: [XML_URI.clone()] },
+        at: 0, parent: 0, depth: 0, after_text: false, bindings: [], bound: [], latest: std.SecureMap.with_key(key), space_ids: std.SecureMap.with_key(key), pairs: std.SecureMap.with_key(key), key,
+    }
+    if r.sees("\u{feff}") { r.at = 3 }
+    if r.sees("<?xml ") { r.declaration()? }
+    r.between()?
+    r.skip_spaces()
+    if r.sees("<!DOCTYPE") { fail Fault { why: "XML with DTD detected" } }
+    if !r.done() { if r.d.src.byte(r.at) == '<' { r.content()? } }
+    r.between()?
+    if !r.done() { fail r.fault("unknown token", r.at) }
+    if r.d.root() == 0 { fail Fault { why: "the document does not have a root node" } }
+    if r.depth > 0 { fail Fault { why: "the root node was opened but never closed" } }
+    let Reader { d, .. } = move r
+    move d
+}

@@ -1,0 +1,377 @@
+/// Settings, files, the keychain, covers and the downloads' session.
+namespace phoneapp
+
+pub shareable extern service Net {
+    @objc_class("NSUserDefaults") fn c_defaults() -> kit.Obj;
+    @objc_class("NSFileManager") fn c_files() -> kit.Obj;
+    @objc_class("NSMutableURLRequest") fn c_request() -> kit.Obj;
+    @objc_class("NSData") fn c_data() -> kit.Obj;
+
+    @objc("standardUserDefaults") fn defaults(cls: kit.Obj) -> Option<kit.Obj>; // +NSUserDefaults
+    @objc("stringForKey:") fn text(o: Option<kit.Obj>, key: Option<kit.Obj>) -> Option<kit.Obj>; // NSUserDefaults
+    @objc("dataForKey:") fn data(o: Option<kit.Obj>, key: Option<kit.Obj>) -> Option<kit.Obj>; // NSUserDefaults
+    @objc("dictionaryForKey:") fn map(o: Option<kit.Obj>, key: Option<kit.Obj>) -> Option<kit.Obj>; // NSUserDefaults
+    @objc("doubleForKey:") fn number(o: Option<kit.Obj>, key: Option<kit.Obj>) -> f64; // NSUserDefaults
+    @objc("boolForKey:") fn flag(o: Option<kit.Obj>, key: Option<kit.Obj>) -> bool; // NSUserDefaults
+    @objc("setObject:forKey:") fn set(o: Option<kit.Obj>, x: Option<kit.Obj>, key: Option<kit.Obj>); // NSUserDefaults
+    @objc("setDouble:forKey:") fn set_number(o: Option<kit.Obj>, x: f64, key: Option<kit.Obj>); // NSUserDefaults
+    @objc("setBool:forKey:") fn set_flag(o: Option<kit.Obj>, x: bool, key: Option<kit.Obj>); // NSUserDefaults
+    @objc("removeObjectForKey:") fn unset(o: Option<kit.Obj>, key: Option<kit.Obj>); // NSUserDefaults
+    @objc("allKeys") fn keys(o: Option<kit.Obj>) -> Option<kit.Obj>; // NSDictionary
+
+    @objc("defaultManager") fn files(cls: kit.Obj) -> Option<kit.Obj>; // +NSFileManager
+    @objc("containerURLForSecurityApplicationGroupIdentifier:") fn shared_folder(o: Option<kit.Obj>, group: Option<kit.Obj>) -> Option<kit.Obj>; // NSFileManager
+    @objc("setAttributes:ofItemAtPath:error:") fn set_attributes(o: Option<kit.Obj>, a: Option<kit.Obj>, path: Option<kit.Obj>, mut e: u64) -> bool; // NSFileManager
+    @objc("setResourceValue:forKey:error:") fn set_resource(o: Option<kit.Obj>, x: Option<kit.Obj>, key: Option<kit.Obj>, mut e: u64) -> bool; // NSURL
+    @c_symbol("NSURLIsExcludedFromBackupKey") fn k_no_backup() -> std.ffi.Ptr<u64>;
+    @c_symbol("NSFileProtectionKey") fn k_protection() -> std.ffi.Ptr<u64>;
+    @c_symbol("NSFileProtectionCompleteUntilFirstUserAuthentication") fn k_first_unlock() -> std.ffi.Ptr<u64>;
+
+    fn vault_read(q: Option<kit.Obj>, mut out: u64) -> i32 = "SecItemCopyMatching";
+    fn vault_add(q: Option<kit.Obj>, out: u64) -> i32 = "SecItemAdd";
+    fn vault_change(q: Option<kit.Obj>, a: Option<kit.Obj>) -> i32 = "SecItemUpdate";
+    fn vault_remove(q: Option<kit.Obj>) -> i32 = "SecItemDelete";
+    @c_symbol("kSecClass") fn s_class() -> std.ffi.Ptr<u64>;
+    @c_symbol("kSecClassGenericPassword") fn s_password() -> std.ffi.Ptr<u64>;
+    @c_symbol("kSecAttrService") fn s_service() -> std.ffi.Ptr<u64>;
+    @c_symbol("kSecAttrAccount") fn s_account() -> std.ffi.Ptr<u64>;
+    @c_symbol("kSecReturnData") fn s_return() -> std.ffi.Ptr<u64>;
+    @c_symbol("kSecValueData") fn s_value() -> std.ffi.Ptr<u64>;
+    @c_symbol("kSecAttrAccessible") fn s_when() -> std.ffi.Ptr<u64>;
+    @c_symbol("kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly") fn s_first_unlock() -> std.ffi.Ptr<u64>;
+
+    @objc("requestWithURL:") fn request(cls: kit.Obj, u: Option<kit.Obj>) -> Option<kit.Obj>; // +NSMutableURLRequest
+    @objc("setValue:forHTTPHeaderField:") fn set_header(o: Option<kit.Obj>, x: Option<kit.Obj>, name: Option<kit.Obj>); // NSMutableURLRequest
+    @objc("setHTTPMethod:") fn set_method(o: Option<kit.Obj>, s: Option<kit.Obj>); // NSMutableURLRequest
+    @objc("setHTTPBody:") fn set_body(o: Option<kit.Obj>, d: Option<kit.Obj>); // NSMutableURLRequest
+    @objc("setTimeoutInterval:") fn set_wait(o: Option<kit.Obj>, s: f64); // NSMutableURLRequest
+    @objc("dataTaskWithRequest:") fn task(o: Option<kit.Obj>, r: Option<kit.Obj>) -> Option<kit.Obj>; // NSURLSession
+    @objc("downloadTaskWithRequest:completionHandler:") fn bring(o: Option<kit.Obj>, r: Option<kit.Obj>, done: Option<kit.Obj>) -> Option<kit.Obj>; // NSURLSession
+    fn flag_new(n: i64) -> u64 = "dispatch_semaphore_create";
+    fn flag_wait(f: u64, until: u64) -> i64 = "dispatch_semaphore_wait";
+    fn flag_raise(f: u64) -> i64 = "dispatch_semaphore_signal";
+    fn flag_drop(f: u64) = "dispatch_release";
+
+    @objc("backgroundSessionConfigurationWithIdentifier:") fn behind(cls: kit.Obj, s: Option<kit.Obj>) -> Option<kit.Obj>; // +NSURLSessionConfiguration
+    @objc("setSessionSendsLaunchEvents:") fn set_wakes(o: Option<kit.Obj>, yes: bool); // NSURLSessionConfiguration
+    @objc("setDiscretionary:") fn set_lazy(o: Option<kit.Obj>, yes: bool); // NSURLSessionConfiguration
+    @objc("setWaitsForConnectivity:") fn set_patient(o: Option<kit.Obj>, yes: bool); // NSURLSessionConfiguration
+    @objc("setAllowsCellularAccess:") fn set_cellular(o: Option<kit.Obj>, yes: bool); // NSURLSessionConfiguration
+    @objc("setAllowsConstrainedNetworkAccess:") fn set_low_data(o: Option<kit.Obj>, yes: bool); // NSURLSessionConfiguration
+    @objc("getAllTasksWithCompletionHandler:") fn all(o: Option<kit.Obj>, b: Option<kit.Obj>); // NSURLSession
+    @objc("downloadTaskWithURL:") fn load(o: Option<kit.Obj>, u: Option<kit.Obj>) -> Option<kit.Obj>; // NSURLSession
+    @objc("downloadTaskWithResumeData:") fn load_rest(o: Option<kit.Obj>, d: Option<kit.Obj>) -> Option<kit.Obj>; // NSURLSession
+    @objc("setTaskDescription:") fn set_note(o: Option<kit.Obj>, s: Option<kit.Obj>); // NSURLSessionTask
+    @objc("taskDescription") fn note(o: Option<kit.Obj>) -> Option<kit.Obj>; // NSURLSessionTask
+    @objc("setPriority:") fn set_priority(o: Option<kit.Obj>, x: f32); // NSURLSessionTask
+    @objc("state") fn state(o: Option<kit.Obj>) -> i64; // NSURLSessionTask
+    @objc("countOfBytesReceived") fn received(o: Option<kit.Obj>) -> i64; // NSURLSessionTask
+    @objc("countOfBytesExpectedToReceive") fn expected(o: Option<kit.Obj>) -> i64; // NSURLSessionTask
+    @objc("response") fn answer(o: Option<kit.Obj>) -> Option<kit.Obj>; // NSURLSessionTask
+    @objc("URL") fn answer_url(o: Option<kit.Obj>) -> Option<kit.Obj>; // NSURLResponse
+    @c_symbol("NSURLSessionDownloadTaskResumeData") fn k_rest() -> std.ffi.Ptr<u64>;
+    @c_symbol("NSURLErrorBackgroundTaskCancelledReasonKey") fn k_cut_by() -> std.ffi.Ptr<u64>;
+    @objc("userInfo") fn more(o: Option<kit.Obj>) -> Option<kit.Obj>; // NSError
+
+    /// A picture no larger than asked for, read without unfolding the whole of it.
+    fn picture(d: Option<kit.Obj>, o: u64) -> Option<kit.Obj> = "CGImageSourceCreateWithData";
+    fn thumbnail(s: Option<kit.Obj>, i: u64, o: Option<kit.Obj>) -> Option<kit.Obj> = "CGImageSourceCreateThumbnailAtIndex";
+    @c_symbol("kCGImageSourceCreateThumbnailFromImageAlways") fn i_always() -> std.ffi.Ptr<u64>;
+    @c_symbol("kCGImageSourceCreateThumbnailWithTransform") fn i_upright() -> std.ffi.Ptr<u64>;
+    @c_symbol("kCGImageSourceThumbnailMaxPixelSize") fn i_most() -> std.ffi.Ptr<u64>;
+    fn jpeg(i: Option<kit.Obj>, q: f64) -> Option<kit.Obj> = "UIImageJPEGRepresentation";
+
+    /// In the Swift file, for WidgetKit speaks only Swift.
+    fn redraw(kind: std.ffi.CStr) = "opera_redraw_widgets";
+}
+
+const ON_LIST: i64 = 10
+const ON_BROUGHT: i64 = 11
+
+// Settings.
+
+fn defaults() -> Option<kit.Obj> needs { Net } { Net.defaults(Net.c_defaults()) }
+pub layer car.Settings.Live: car.Settings needs { kit.Apple, Net } {
+    fn text(key: str) -> Option<str> { kit.some_words(Net.text(defaults(), kit.text(key))) }
+    fn set_text(key: str, value: Option<str>) { if value is .Some(v) { Net.set(defaults(), kit.text(v), kit.text(key)) } else { Net.unset(defaults(), kit.text(key)) } }
+    fn data(key: str) -> Option<str> { let d = Net.data(defaults(), kit.text(key)); if d is .None { .None } else { .Some(std.text.from_utf8_lossy(kit.bytes(d))) } }
+    fn set_data(key: str, value: Option<str>) { if value is .Some(v) { Net.set(defaults(), kit.data(std.bytes.of_str(v).view_of()), kit.text(key)) } else { Net.unset(defaults(), kit.text(key)) } }
+    fn number(key: str) -> f64 { Net.number(defaults(), kit.text(key)) }
+    fn set_number(key: str, value: f64) { Net.set_number(defaults(), value, kit.text(key)) }
+    fn flag(key: str) -> bool { Net.flag(defaults(), kit.text(key)) }
+    fn set_flag(key: str, value: bool) { Net.set_flag(defaults(), value, kit.text(key)) }
+    fn texts(key: str) -> Vec<(str, str)> {
+        let d = Net.map(defaults(), kit.text(key))
+        if d is .None { return [] }
+        let all = Net.keys(d)
+        [(kit.words(kit.Apple.item(all, i)), kit.words(kit.Apple.look_up(d, kit.Apple.item(all, i)))) for i in 0..kit.Apple.count(all)]
+    }
+    fn set_texts(key: str, value: Option<Vec<(str, str)>>) {
+        let .Some(v) = value else { Net.unset(defaults(), kit.text(key)); return }
+        let d = kit.Apple.new_dictionary(kit.Apple.c_dictionary())
+        for x in v { kit.Apple.put(d, kit.text(x.1), kit.text(x.0)) }
+        Net.set(defaults(), d, kit.text(key))
+    }
+}
+pub layer car.Shared.Live: car.Shared needs { kit.Apple, Net } {
+    fn folder() -> Option<str> { let u = Net.shared_folder(Net.files(Net.c_files()), kit.text(GROUP)); if u is .None { .None } else { kit.some_words(kit.Apple.url_path(u)) } }
+    fn redraw(kind: str) { provide { std.mem.Arena } { let c: Option<std.ffi.CStr> = try std.ffi.CStr.from_str(kind); if c is .Some(x) { Net.redraw(x) } } }
+}
+pub layer sound.Protect.Live: sound.Protect needs { kit.Apple, Net, std.Unsafe } {
+    fn keep_out_of_backups(path: str) { let e: u64 = 0; let _ = Net.set_resource(kit.file(path), kit.yes(true), kit.constant(Net.k_no_backup()), mut e) }
+    fn open_after_first_unlock(path: str) { let d = kit.Apple.new_dictionary(kit.Apple.c_dictionary()); kit.Apple.put(d, kit.constant(Net.k_first_unlock()), kit.constant(Net.k_protection())); let e: u64 = 0; let _ = Net.set_attributes(Net.files(Net.c_files()), d, kit.text(path), mut e) }
+}
+
+// Asking a server and waiting for the answer, on a thread of our own.
+
+/// `end` is raised when it is over. `code`: Apple's number for what went wrong.
+struct Talk { session: u64, task: i64, most: u64, follow: bool, got: Vec<u8>, status: i64, code: i64, end: u64, over: bool }
+
+fn talker(name: str, forgetful: bool) -> Option<kit.Obj> needs { Door } {
+    let old = thing(name)
+    if old is .Some(_) { return old }
+    let c = if forgetful { Road.forgetful(Road.c_config()) } else { Road.usual(Road.c_config()) }
+    if forgetful { Road.set_sends_cookies(c, false); Road.set_wait(c, 25.0); Road.set_whole_wait(c, 30.0) }
+    let s = Road.session(Road.c_session(), c, kit.new_object(kit.class("OperaTalker")), .None)
+    hold(name, s)
+    s
+}
+fn talk(session: Option<kit.Obj>, request: Option<kit.Obj>, most: u64, follow: bool, seconds: i64) -> Talk needs { Door } {
+    let end = Net.flag_new(0)
+    let t = Net.task(session, request)
+    let (s, n) = (kit.raw(session), Road.number(t))
+    mem({ mut m => m.talks.push(Talk { session: s, task: n, most, follow, got: [], status: 0, code: 0, end, over: false }) })
+    Road.go(t)
+    let late = Net.flag_wait(end, kit.Apple.moment(0, seconds * 1000000000)) != 0
+    if late { Road.cancel(t) }
+    let r = mem({ mut m => { let x = for i in m.talks { if i.session == s && i.task == n { break i.clone() } } else { Talk { session: 0, task: 0, most: 0, follow: false, got: [], status: 0, code: -1001, end: 0, over: true } }; m.talks = [y.clone() for y in m.talks if !(y.session == s && y.task == n)]; x } })
+    if late { r.code = -1001 }
+    // After a wait that was given up the session may still raise it, so then it stays behind: some hundred bytes.
+    if !late { Net.flag_drop(end) }
+    r
+}
+fn talk_told(what: str, h: kit.Heard) needs { Door } {
+    let task = kit.at(h.b)
+    let (s, n) = (h.a, Road.number(task))
+    match what {
+        "URLSession:dataTask:didReceiveResponse:completionHandler:" => {
+            let answer = kit.at(h.c)
+            let code = if kit.can(answer, "statusCode") { Road.status(answer) } else { 200i64 }
+            let length = Road.length(answer)
+            let ok = mem({ mut m => { let r = false; for i in 0..m.talks.len() { if m.talks[i].session == s && m.talks[i].task == n { m.talks[i].status = code; r = length <= m.talks[i].most.to_i64() } }; r } })
+            kit.call(kit.at(h.d), if ok { 1 } else { 0 }, 0, 0)
+        }
+        "URLSession:dataTask:didReceiveData:" => {
+            let b = kit.bytes(kit.at(h.c))
+            let over = mem({ mut m => { let r = false; for i in 0..m.talks.len() { if m.talks[i].session == s && m.talks[i].task == n { if m.talks[i].got.len() + b.len() > m.talks[i].most { r = true; m.talks[i].code = -1103 } else { m.talks[i].got.append_copy(b) } } }; r } })
+            if over { Road.cancel(task) }
+        }
+        "URLSession:task:didCompleteWithError:" => {
+            let c = if h.c == 0 { 0i64 } else { kit.Apple.error_code(kit.at(h.c)) }
+            mem({ mut m => { for i in 0..m.talks.len() { if m.talks[i].session == s && m.talks[i].task == n { if m.talks[i].code == 0 { m.talks[i].code = c }; m.talks[i].over = true } } } })
+            let end = mem({ mut m => for i in m.talks { if i.session == s && i.task == n { break i.end } } else { 0u64 } })
+            if end != 0 { let _ = Net.flag_raise(end) }
+        }
+        _ => { let follow = mem({ mut m => for i in m.talks { if i.session == s && i.task == n { break i.follow } } else { false } }); kit.call(kit.at(h.e), if follow { h.d } else { 0 }, 0, 0) }
+    }
+}
+
+pub layer page.Vault.Live: page.Vault needs { Door } {
+    fn read() -> Result<Option<str>, str> {
+        let q = vault_entry()
+        kit.Apple.put(q, kit.yes(true), kit.constant(Net.s_return()))
+        let out: u64 = 0
+        let r = Net.vault_read(q, mut out)
+        if r == -25300 { return .Ok(.None) }
+        if r != 0 || out == 0 { return .Err("$r") }
+        .Ok(.Some(std.text.from_utf8_lossy(kit.bytes(kit.made(kit.at(out))))))
+    }
+    fn write(text: str) -> bool {
+        let a = kit.Apple.new_dictionary(kit.Apple.c_dictionary())
+        kit.Apple.put(a, kit.data(std.bytes.of_str(text).view_of()), kit.constant(Net.s_value()))
+        kit.Apple.put(a, kit.constant(Net.s_first_unlock()), kit.constant(Net.s_when()))
+        let r = Net.vault_change(vault_entry(), a)
+        if r != -25300 { return r == 0 }
+        let q = vault_entry()
+        kit.Apple.put(q, kit.data(std.bytes.of_str(text).view_of()), kit.constant(Net.s_value()))
+        kit.Apple.put(q, kit.constant(Net.s_first_unlock()), kit.constant(Net.s_when()))
+        Net.vault_add(q, 0) == 0
+    }
+    fn remove() -> bool { let r = Net.vault_remove(vault_entry()); r == 0 || r == -25300 }
+    fn talk(url: str, token: str, body: Option<str>) -> Result<(i64, Vec<u8>), str> {
+        let r = Net.request(Net.c_request(), kit.url(url))
+        for h in [("X-LibroFm-AppVer", "7.34.8"), ("User-Agent", "okhttp/5.3.2"), ("Accept", "application/json")] { Net.set_header(r, kit.text(h.1), kit.text(h.0)) }
+        if token.len() > 0 { Net.set_header(r, kit.text("Bearer $token"), kit.text("Authorization")) }
+        if body is .Some(b) { Net.set_method(r, kit.text("POST")); Net.set_header(r, kit.text("application/json"), kit.text("Content-Type")); Net.set_body(r, kit.data(std.bytes.of_str(b).view_of())) }
+        let t = talk(talker("libro session", true), r, page.MOST_ANSWER, false, 35)
+        if t.code != 0 { .Err("${t.code}") } else { .Ok((t.status, t.got.clone())) }
+    }
+}
+fn vault_entry() -> Option<kit.Obj> needs { Door } {
+    let q = kit.Apple.new_dictionary(kit.Apple.c_dictionary())
+    kit.Apple.put(q, kit.constant(Net.s_password()), kit.constant(Net.s_class()))
+    kit.Apple.put(q, kit.text(page.VAULT_SERVICE), kit.constant(Net.s_service()))
+    kit.Apple.put(q, kit.text(page.VAULT_ACCOUNT), kit.constant(Net.s_account()))
+    q
+}
+
+// Pictures.
+
+/// Of no more than so many points on its longer side. Pictures that are smaller stay as they are.
+fn smaller(picture: Vec<u8>, side: f64) -> Option<kit.Obj> needs { Door } {
+    let s = kit.made(Net.picture(kit.data(picture), 0))
+    if s is .None { return .None }
+    let o = kit.Apple.new_dictionary(kit.Apple.c_dictionary())
+    kit.Apple.put(o, kit.yes(true), kit.constant(Net.i_always()))
+    kit.Apple.put(o, kit.yes(true), kit.constant(Net.i_upright()))
+    kit.Apple.put(o, kit.num(side), kit.constant(Net.i_most()))
+    let i = kit.made(Net.thumbnail(s, 0, o))
+    if i is .None { .None } else { Ui.image_of(Ui.c_image(), i) }
+}
+/// What went wrong when nobody was there to answer; the other covers would fare the same.
+const NOBODY: [i64; 10] = [-1001, -1003, -1004, -1005, -1006, -1009, -1018, -1020, -1200, -2000]
+pub layer car.Pictures.Live: car.Pictures needs { Door } {
+    fn fetch(url: str) -> car.Fetched {
+        if url.starts_with("file:") {
+            let .Some(p) = sound.file_path(url) else { return .Missing }
+            let r = try std.sys.Fs.read(p)
+            return match r { .Ok(b) => .Loaded(b.clone()), .Err(_) => .Missing }
+        }
+        let r = Net.request(Net.c_request(), kit.url(url))
+        Net.set_wait(r, 20.0)
+        let t = talk(talker("pictures session", false), r, 33554432, true, 20)
+        if t.code != 0 { return if NOBODY.any({ c => c == t.code }) { .Nobody } else { .Missing } }
+        if t.status >= 200 && t.status < 300 { .Loaded(t.got.clone()) } else { .Missing }
+    }
+    fn shrink(picture: Vec<u8>, side: f64) -> Option<Vec<u8>> { let i = smaller(picture, side); if i is .None { return .None }; let d = Net.jpeg(i, 0.82); if d is .None { .None } else { .Some(kit.bytes(d)) } }
+    fn ready(book: str, identity: str) { forget_cover(book); hear(.In(.Covers)) }
+    fn gone(book: str) { forget_cover(book) }
+}
+/// Pictures the car shows, by book, with a number that grows with each change.
+struct CoverMemory { epoch: u64 = 0, mark: u64 = 1, changed: Map<str, u64> = Map.new(), shown: Vec<(str, u64)> = [] }
+fn forget_cover(book: str) needs { Door } { let o = mem({ mut m => { m.covers.mark += 1; m.covers.changed.insert(book.clone(), m.covers.mark); let x = for s in m.covers.shown { if s.0 == book { break s.1 } } else { 0u64 }; m.covers.shown = [(s.0.clone(), s.1) for s in m.covers.shown if s.0 != book]; x } }); if o != 0 { drop_soon(o) } }
+pub layer car.Covers.Live: car.Covers needs { Door } {
+    fn mark_of(b: car.Book) -> u64 { let has = (b.artwork_url ?? "").len() > 0; mem({ mut m => if has { m.covers.changed.get_cloned(b.id) ?? 1 } else { 0u64 } }) }
+    fn small(b: car.Book) -> Option<Vec<u8>> { let d = Net.jpeg(cover_of(b), 0.82); if d is .None { .None } else { .Some(kit.bytes(d)) } }
+    fn refresh(l: car.Library, all: bool, book: Option<str>) { let epoch = mem({ mut m => m.covers.epoch }); give(PICTURES, .Covers { library: l.clone(), all, only: book.clone(), epoch }) }
+    fn forget() { mem({ mut m => m.covers.epoch += 1 }); give(PICTURES, .DropCovers) }
+}
+/// What the car shows for a book: its cover, or a drawn spine.
+fn cover_of(b: car.Book) -> Option<kit.Obj> needs { Door } {
+    if (b.artwork_url ?? "").len() > 0 {
+        let had = mem({ mut m => for s in m.covers.shown { if s.0 == b.id { break s.1 } } else { 0u64 } })
+        if had != 0 { return kit.at(had) }
+        if car.cover_file("${support()}/${car.LIBRARY_FOLDER}", b.id) is .Some(f) {
+            let i = Ui.image_file(Ui.c_image(), kit.text(f))
+            if i is .Some(_) { let kept = kit.raw(kit.keep(i)); mem({ mut m => m.covers.shown.push((b.id.clone(), kept)) }); return i }
+        }
+    }
+    let had = thing("spine")
+    if had is .Some(_) { return had }
+    let new = draw_spine()
+    hold("spine", new)
+    new
+}
+
+// The downloads. The session goes on while the app is not there, and is found again by its name.
+
+fn session() -> Option<kit.Obj> needs { Door } {
+    let old = thing("downloads")
+    if old is .Some(_) { return old }
+    let c = Net.behind(Road.c_config(), kit.text(loads.SESSION))
+    Net.set_wakes(c, true)
+    Net.set_lazy(c, false)
+    Net.set_patient(c, true)
+    Net.set_cellular(c, true)
+    // Books are large, so they wait out Low Data Mode.
+    Net.set_low_data(c, false)
+    Road.set_wait(c, 600.0)
+    Road.set_whole_wait(c, 604800.0)
+    Road.set_width_per_host(c, 2)
+    let s = Road.session(Road.c_session(), c, kit.new_object(kit.class("OperaDownloads")), Road.main_operations(Road.c_operations()))
+    hold("downloads", s)
+    s
+}
+fn transfer(id: i64) -> Option<kit.Obj> needs { Door } { kit.at(mem({ mut m => for t in m.transfers { if t.0 == id { break t.1 } } else { 0u64 } })) }
+fn know_transfer(t: Option<kit.Obj>) -> i64 needs { Door } {
+    let id = Road.number(t)
+    if transfer(id) is .None { let kept = kit.raw(kit.keep(t)); mem({ mut m => m.transfers.push((id, kept)) }) }
+    id
+}
+fn forget_transfer(id: i64) needs { Door } { let o = mem({ mut m => { let x = for t in m.transfers { if t.0 == id { break t.1 } } else { 0u64 }; m.transfers = [t for t in m.transfers if t.0 != id]; x } }); kit.drop(kit.at(o)) }
+
+pub layer loads.Carrier.Live: loads.Carrier needs { Door } {
+    fn list(ticket: u64) { Net.all(session(), block(ON_LIST, ticket, 0)) }
+    fn start(url: str, resume: Option<Vec<u8>>, note: str, first: bool) -> i64 {
+        let t: Option<kit.Obj> = if resume is .Some(r) { Net.load_rest(session(), kit.data(r)) } else { Net.load(session(), kit.url(url)) }
+        Net.set_note(t, kit.text(note))
+        Net.set_priority(t, if first { 0.75f32 } else { 0.25f32 })
+        know_transfer(t)
+    }
+    fn go(id: i64) { let t = transfer(id); if t is .Some(_) { Road.go(t) } }
+    fn cancel(id: i64) { let t = transfer(id); if t is .Some(_) { Road.cancel(t) } }
+    fn room() -> Option<u64> { links.room(documents()) }
+    fn now() -> f64 { Av.wall() + 978307200.0 }
+    fn answer(call: u64, r: Result<str, str>) { let x = r.clone(); mem({ mut m => m.inbox.push(.In(.LoadsAnswer { call, r: x.clone() })) }) }
+    fn note(s: str) { kit.note(s) }
+}
+/// The session has listed its transfers, on a thread of its own.
+fn listed(ticket: u64, all: Option<kit.Obj>) needs { Door } {
+    let out: Vec<loads.Transfer> = []
+    for i in 0..(if all is .None { 0u64 } else { kit.Apple.count(all) }) {
+        let t = kit.Apple.item(all, i)
+        out.push(loads.Transfer { id: know_transfer(t), note: kit.words(Net.note(t)), resting: Net.state(t) == 1, received: Net.received(t), expected: Net.expected(t) })
+    }
+    hear_soon(.In(.Transfers { ticket, all: out }))
+}
+fn download_told(what: str, h: kit.Heard) needs { Door } {
+    let task = kit.at(h.b)
+    match what {
+        "URLSession:downloadTask:didFinishDownloadingToURL:" => {
+            let a = Net.answer(task)
+            let web = a is .Some(_) && kit.can(a, "statusCode")
+            hear(.Arrived { id: know_transfer(task), note: kit.words(Net.note(task)), status: if web { Road.status(a) } else { 0 }, from: if web { kit.words(kit.Apple.url_text(Net.answer_url(a))) } else { "" }, length: if web { Road.length(a) } else { -1 }, file: kit.words(kit.Apple.url_path(kit.at(h.c))) })
+        }
+        "URLSession:task:didCompleteWithError:" => {
+            let id = know_transfer(task)
+            if h.c != 0 {
+                let e = kit.at(h.c)
+                let d = Net.more(e)
+                // The phone cancels transfers too, for want of room or when the app is closed by hand, and says so.
+                let by_phone = d is .Some(_) && kit.Apple.look_up(d, kit.constant(Net.k_cut_by())) is .Some(_)
+                let rest: Option<kit.Obj> = if d is .None { .None } else { kit.Apple.look_up(d, kit.constant(Net.k_rest())) }
+                hear(.Failed { id, note: kit.words(Net.note(task)), by_us: kit.Apple.error_code(e) == -999 && !by_phone, rest: if rest is .None { .None } else { .Some(kit.bytes(rest)) } })
+            }
+            forget_transfer(id)
+        }
+        "URLSession:downloadTask:didWriteData:totalBytesWritten:totalBytesExpectedToWrite:" => hear(.Grew { id: know_transfer(task), note: kit.words(Net.note(task)), so_far: h.d.to_i64(), expected: h.e.to_i64() }),
+        "URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler:" => kit.call(kit.at(h.e), if loads.may_follow(kit.words(Net.note(task)), kit.words(kit.Apple.url_text(Road.request_url(kit.at(h.d))))) { h.d } else { 0 }, 0, 0),
+        _ => { let done = thing("session done"); if done is .Some(_) { kit.call(done, 0, 0, 0); hold("session done", .None) } }
+    }
+}
+
+/// One file from the listener's server into the app's folders, such as an e-book to be shared.
+fn bring_file(q: page.Asked) needs { Door } {
+    let homes = mem({ mut m => m.homes.clone() })
+    let .Some(e) = page.errand_of(homes, q) else { hear(.In(.Answered { asked: q.clone(), reply: page.no("Invalid file path") })); return }
+    let r = Net.request(Net.c_request(), kit.url(e.url))
+    for h in e.headers { Net.set_header(r, kit.text(h.1), kit.text(h.0)) }
+    let n = next_number()
+    mem({ mut m => m.waiting_answers.push((n, q.clone())) })
+    Road.go(Net.bring(talker("pictures session", false), r, block(ON_BROUGHT, n, 0)))
+}
+/// The call that has waited for this, once.
+fn waiting(n: u64) -> Option<page.Asked> needs { Door } { mem({ mut m => { let x = for w in m.waiting_answers { if w.0 == n { break Option<page.Asked>.Some(w.1.clone()) } } else { Option<page.Asked>.None }; m.waiting_answers = [(w.0, w.1.clone()) for w in m.waiting_answers if w.0 != n]; x } }) }
+fn reply(q: page.Asked, r: page.Reply) needs { Door } { hear_soon(.In(.Answered { asked: q.clone(), reply: r.clone() })) }
+/// The file is gone when this returns.
+fn brought(n: u64, file: Option<kit.Obj>, answer: Option<kit.Obj>, error: Option<kit.Obj>) needs { Door } {
+    let .Some(q) = waiting(n) else { return }
+    let homes = mem({ mut m => m.homes.clone() })
+    let .Some(e) = page.errand_of(homes, q) else { return }
+    if error is .Some(_) { reply(q, .No { why: kit.reason(error), code: "DOWNLOAD" }); return }
+    let status = if kit.can(answer, "statusCode") { Road.status(answer) } else { 200i64 }
+    if status < 200 || status > 299 { reply(q, .No { why: "Error downloading file: ${e.url}", code: "DOWNLOAD" }); return }
+    if file is .None { reply(q, page.no("Unable to get file after downloading")); return }
+    let moved = try { std.sys.Fs.make_dir_all(std.path.parent(e.to) ?? "/")?; std.sys.Fs.rename(kit.words(kit.Apple.url_path(file)), e.to)? }
+    match moved { .Ok(_) => reply(q, .Done("{\"path\":${std.json.encode(sound.file_address(e.to))}}")), .Err(w) => reply(q, .No { why: "Unable to download file: ${w.kind.message()}", code: "DOWNLOAD" }) }
+}

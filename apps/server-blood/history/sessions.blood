@@ -1,0 +1,200 @@
+/// Sittings and finishes. Playback reports arrive every few seconds; one sitting becomes one row.
+namespace history
+
+priv const GAP_MS: u64 = 600000
+priv const FIRST_FLUSH_MS: u64 = 60000
+priv const LAST_FLUSH_MS: u64 = 900000
+priv const SHORTEST: f64 = 5.0
+
+@derive(std.Json)
+pub struct Session {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub user_id: str
+    pub book_id: str
+    @std.Json(default: true, omit_empty: true) pub work_id: Option<str>
+    pub started_at_ms: u64
+    pub ended_at_ms: u64
+    /// Audio heard, never time passed and never a seek.
+    pub listened_seconds: f64
+    pub start_position_seconds: f64
+    pub end_position_seconds: f64
+    @std.Json(default: true, omit_empty: true) pub speed: Option<f64>
+    @std.Json(default: true, omit_empty: true) pub client: Option<str>
+    @std.Json(default: true) pub tz_offset_minutes: i64
+    pub started_on: str
+}
+
+/// A finished book as it was then, readable after the files are gone.
+@derive(std.Json)
+pub struct Snapshot {
+    @std.Json(rename_all: "camelCase") pub title: str
+    @std.Json(default: true, omit_empty: true) pub author: Option<str>
+    @std.Json(default: true, omit_empty: true) pub narrator: Option<str>
+    @std.Json(default: true, omit_empty: true) pub duration_seconds: Option<f64>
+    @std.Json(default: true, omit_empty: true) pub asin: Option<str>
+    @std.Json(default: true, omit_empty: true) pub isbn: Option<str>
+    @std.Json(default: true, omit_empty: true) pub publisher: Option<str>
+    @std.Json(default: true, omit_empty: true) pub published_date: Option<str>
+    @std.Json(default: true, omit_empty: true) pub series: Option<str>
+    @std.Json(default: true, omit_empty: true) pub series_position: Option<str>
+    @std.Json(default: true) pub genres: Vec<str>
+    @std.Json(default: true) pub track_count: u64
+}
+
+@derive(std.Json)
+pub struct Finish {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub user_id: str
+    pub book_id: str
+    @std.Json(default: true, omit_empty: true) pub work_id: Option<str>
+    pub finished_at_ms: u64
+    pub source: str
+    @std.Json(default: true) pub tz_offset_minutes: i64
+    pub finished_on: str
+    pub snapshot: Snapshot
+}
+
+@derive(std.Json)
+pub struct Log {
+    @std.Json(rename_all: "camelCase", default: true) pub sessions: Vec<Session>
+    @std.Json(default: true) pub completions: Vec<Finish>
+    /// The newest finish each listener has seen in the feed.
+    @std.Json(default: true) pub finish_seen: Map<str, str>
+}
+
+pub fn Log.position(l: Log, id: str) -> Option<u64> {
+    for i in 0..l.completions.len() { if l.completions[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Moves a listener's mark forward to `event`, never back. Answers whether it moved.
+pub fn Log.see(mut l: Log, user: str, event: str) -> bool {
+    let .Some(next) = l.position(event) else { return false }
+    let now: Option<u64> = if l.finish_seen.get_view(user) is .Some(id) { l.position(id) } else { .None }
+    if now is .Some(at) { if next <= at { return false } }
+    l.finish_seen.insert(user.clone(), event.clone())
+    true
+}
+
+/// Replaces earlier revisions of the same sittings.
+pub fn Log.save(mut l: Log, rows: Vec<Session>) {
+    let ids: Vec<str> = [r.id.clone() for r in rows]
+    l.sessions.retain { s => !ids.contains(s.id) }
+    for r in rows { l.sessions.push(r.clone()) }
+}
+
+pub fn Log.forget(mut l: Log, user: str) {
+    l.sessions.retain { s => s.user_id != user }
+    l.completions.retain { c => c.user_id != user }
+}
+
+/// One playback report's share of a sitting.
+pub struct Heard {
+    pub user: str
+    pub book: str
+    pub work: Option<str>
+    pub at: u64
+    pub seconds: f64
+    pub position: f64
+    pub speed: Option<f64>
+    pub client: Option<str>
+    pub offset: i64
+    pub day: str
+}
+
+priv struct Open {
+    session: Session
+    flushed: u64
+    wait: u64
+    dirty: bool
+    audio: f64
+    wall: f64
+}
+
+/// Sittings still going on.
+pub struct Sittings { priv open: Vec<Open> }
+
+pub fn Sittings.new() -> Sittings { Sittings { open: [] } }
+
+priv fn Open.is_over(o: Open, now: u64) -> bool { now > o.session.ended_at_ms && now - o.session.ended_at_ms > GAP_MS }
+
+priv fn Open.is_kept(o: Open) -> bool { o.dirty && o.session.listened_seconds >= SHORTEST }
+
+/// Averages the speed over what was heard at each.
+priv fn Open.add_speed(mut o: Open, seconds: f64, speed: Option<f64>) {
+    let .Some(s) = speed else { return }
+    if s <= 0.0 { return }
+    if seconds > 0.0 {
+        o.audio += seconds
+        o.wall += seconds / s
+    }
+    o.session.speed = .Some(if o.wall > 0.0 { o.audio / o.wall } else { s })
+}
+
+/// Adds a report. Answers the rows to store now: a sitting that just ended, or one due a save.
+pub fn Sittings.hear(mut s: Sittings, h: Heard, id: str) -> Vec<Session> {
+    let rows: Vec<Session> = []
+    let at = for i in 0..s.open.len() { if s.open[i].session.user_id == h.user && s.open[i].session.book_id == h.book { break Option<u64>.Some(i) } } else { Option<u64>.None }
+    if at is .Some(i) {
+        let o = s.open[i].clone()
+        if !o.is_over(h.at) {
+            o.session.ended_at_ms = h.at
+            o.session.listened_seconds += h.seconds
+            o.session.end_position_seconds = h.position
+            Open.add_speed(mut o, h.seconds, h.speed)
+            if h.client is .Some(_) { o.session.client = h.client.clone() }
+            o.dirty = true
+            if h.at >= o.flushed && h.at - o.flushed >= o.wait && o.is_kept() {
+                o.flushed = h.at
+                o.wait = std.num.min(o.wait * 2, LAST_FLUSH_MS)
+                o.dirty = false
+                rows.push(o.session.clone())
+            }
+            s.open[i] = o
+            return rows
+        }
+        if o.is_kept() { rows.push(o.session.clone()) }
+        s.open.retain { x => x.session.id != o.session.id }
+    }
+    let o = Open {
+        session: Session {
+            id: id.clone(), user_id: h.user.clone(), book_id: h.book.clone(), work_id: h.work.clone(), started_at_ms: h.at, ended_at_ms: h.at, listened_seconds: h.seconds,
+            start_position_seconds: std.num.max(h.position - h.seconds, 0.0), end_position_seconds: h.position, speed: h.speed, client: h.client.clone(),
+            tz_offset_minutes: h.offset, started_on: h.day.clone(),
+        },
+        flushed: h.at, wait: FIRST_FLUSH_MS, dirty: true, audio: 0.0, wall: 0.0,
+    }
+    Open.add_speed(mut o, h.seconds, h.speed)
+    s.open.push(o)
+    rows
+}
+
+/// Ends sittings that went quiet, or all of them when `now` is `.None`.
+pub fn Sittings.end(mut s: Sittings, now: Option<u64>) -> Vec<Session> {
+    let rows: Vec<Session> = []
+    let left: Vec<Open> = []
+    for o in s.open {
+        let over = if now is .Some(t) { o.is_over(t) } else { true }
+        if !over { left.push(o.clone()) } else if o.is_kept() { rows.push(o.session.clone()) }
+    }
+    s.open = left
+    rows
+}
+
+/// Open sittings long enough to keep, as they stand.
+pub fn Sittings.current(s: Sittings) -> Vec<Session> { [o.session.clone() for o in s.open if o.session.listened_seconds >= SHORTEST] }
+
+pub fn Sittings.forget(mut s: Sittings, user: str) { s.open.retain { o => o.session.user_id != user } }
+
+/// One row per sitting, the latest, in order of first appearance.
+pub fn compact(rows: Vec<Session>) -> Vec<Session> {
+    let out: Vec<Session> = []
+    let at: Map<str, u64> = Map.new()
+    for r in rows {
+        if at.get_cloned(r.id) is .Some(i) { if r.ended_at_ms > out[i].ended_at_ms { out[i] = r.clone() } } else {
+            at.insert(r.id.clone(), out.len())
+            out.push(r.clone())
+        }
+    }
+    out
+}

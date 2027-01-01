@@ -1,0 +1,768 @@
+132 classes, 453 messages, 123 C names, 11 protocols, 61 methods of our own
+class   AVAsset
+class   AVAssetResourceLoader
+class   AVAssetResourceLoadingContentInformationRequest   [not named in Swift]
+class   AVAssetResourceLoadingDataRequest   [not named in Swift]
+class   AVAssetResourceLoadingRequest
+class   AVAudioSession
+class   AVMutableAudioMix
+class   AVMutableAudioMixInputParameters
+class   AVPlayer
+class   AVPlayerItem
+class   AVQueuePlayer
+class   AVURLAsset
+class   CAAnimation   [not named in Swift]
+class   CABasicAnimation
+class   CAGradientLayer
+class   CALayer
+class   CAMediaTimingFunction
+class   CPAlertAction
+class   CPAlertTemplate
+class   CPInterfaceController
+class   CPListItem
+class   CPListSection
+class   CPListTemplate
+class   CPNowPlayingImageButton
+class   CPNowPlayingTemplate
+class   CPTabBarTemplate
+class   CPTemplate
+class   MPChangePlaybackPositionCommandEvent
+class   MPMediaItemArtwork
+class   MPNowPlayingInfoCenter
+class   MPRemoteCommand
+class   MPRemoteCommandCenter
+class   MPSkipIntervalCommand   [not named in Swift]
+class   NSArray   [not named in Swift]
+class   NSBundle   [not named in Swift]
+class   NSData   [not named in Swift]
+class   NSDictionary
+class   NSError
+class   NSFileManager   [not named in Swift]
+class   NSHTTPURLResponse   [not named in Swift]
+class   NSLayoutAnchor   [not named in Swift]
+class   NSLayoutConstraint
+class   NSMutableArray   [not named in Swift]
+class   NSMutableDictionary   [not named in Swift]
+class   NSMutableURLRequest   [not named in Swift]
+class   NSNotification   [not named in Swift]
+class   NSNotificationCenter   [not named in Swift]
+class   NSNumber
+class   NSObject
+class   NSOperationQueue   [not named in Swift]
+class   NSProcessInfo   [not named in Swift]
+class   NSSet   [not named in Swift]
+class   NSString
+class   NSTimeZone   [not named in Swift]
+class   NSURL
+class   NSURLRequest   [not named in Swift]
+class   NSURLResponse   [not named in Swift]
+class   NSURLSession
+class   NSURLSessionConfiguration   [not named in Swift]
+class   NSURLSessionTask   [not named in Swift]
+class   NSUserDefaults   [not named in Swift]
+class   UIActivityViewController   [not named in Swift]
+class   UIAlertAction   [not named in Swift]
+class   UIAlertController   [not named in Swift]
+class   UIApplication
+class   UIBarAppearance   [not named in Swift]
+class   UIBezierPath
+class   UIColor
+class   UIControl
+class   UIDevice
+class   UIDocumentPickerViewController   [not named in Swift]
+class   UIFeedbackGenerator   [not named in Swift]
+class   UIFont
+class   UIFontDescriptor   [not named in Swift]
+class   UIGestureRecognizer
+class   UIGraphicsImageRenderer
+class   UIGraphicsRendererContext   [not named in Swift]
+class   UIImage
+class   UIImageSymbolConfiguration   [not named in Swift]
+class   UIImageView
+class   UIImpactFeedbackGenerator   [not named in Swift]
+class   UILayoutGuide   [not named in Swift]
+class   UIPopoverPresentationController   [not named in Swift]
+class   UIScene
+class   UIScreen   [not named in Swift]
+class   UIScrollEdgeEffect (from 26.0)   [not named in Swift]
+class   UIScrollView (from 26.0)   [not named in Swift]
+class   UISelectionFeedbackGenerator   [not named in Swift]
+class   UITab (from 18.0)
+class   UITabBar
+class   UITabBarAppearance
+class   UITabBarController (from 18.0)
+class   UITabBarItem
+class   UITabBarItemAppearance   [not named in Swift]
+class   UITabBarItemStateAppearance   [not named in Swift]
+class   UITextField   [not named in Swift]
+class   UITouch
+class   UITraitCollection
+class   UIView
+class   UIViewController
+class   UIWindow
+class   UIWindowScene
+class   UIWindowSceneGeometryPreferencesIOS   [not named in Swift]
+class   UNMutableNotificationContent   [not named in Swift]
+class   UNNotificationRequest   [not named in Swift]
+class   UNNotificationSettings   [not named in Swift]
+class   UNUserNotificationCenter   [not named in Swift]
+class   UTType   [not named in Swift]
+class   WKContentView   [not named in Swift]
+class   WKContentWorld   [not named in Swift]
+class   WKFrameInfo   [not named in Swift]
+class   WKNavigationAction   [not named in Swift]
+class   WKPreferences   [not named in Swift]
+class   WKScriptMessage   [not named in Swift]
+class   WKUserContentController   [not named in Swift]
+class   WKUserScript
+class   WKWebView   [not named in Swift]
+class   WKWebViewConfiguration   [not named in Swift]
+class   WKWebpagePreferences   [not named in Swift]
+message -[AVAsset loadTracksWithMediaType:completionHandler:] voo
+message -[AVAsset loadValuesAsynchronouslyForKeys:completionHandler:] voo
+message -[AVAssetResourceLoader setDelegate:queue:] voo
+message -[AVAssetResourceLoadingContentInformationRequest setByteRangeAccessSupported:] vB
+message -[AVAssetResourceLoadingContentInformationRequest setContentLength:] vq
+message -[AVAssetResourceLoadingContentInformationRequest setContentType:] vo
+message -[AVAssetResourceLoadingDataRequest currentOffset] q
+message -[AVAssetResourceLoadingDataRequest requestedLength] q
+message -[AVAssetResourceLoadingDataRequest requestedOffset] q
+message -[AVAssetResourceLoadingDataRequest requestsAllDataToEndOfResource] B
+message -[AVAssetResourceLoadingDataRequest respondWithData:] vo
+message -[AVAssetResourceLoadingRequest contentInformationRequest] o
+message -[AVAssetResourceLoadingRequest dataRequest] o
+message -[AVAssetResourceLoadingRequest finishLoading] v
+message -[AVAssetResourceLoadingRequest finishLoadingWithError:] vo
+message +[AVAudioSession sharedInstance] o
+message -[AVAudioSession isOtherAudioPlaying] B
+message -[AVAudioSession setActive:withOptions:error:] BBqo
+message -[AVAudioSession setCategory:mode:options:error:] Booqo
+message +[AVMutableAudioMix audioMix] o
+message -[AVMutableAudioMix setInputParameters:] vo
+message +[AVMutableAudioMixInputParameters audioMixInputParametersWithTrack:] oo
+message -[AVMutableAudioMixInputParameters setVolume:atTime:] vfT
+message -[AVPlayer addPeriodicTimeObserverForInterval:queue:usingBlock:] oToo   [not named in Swift]
+message -[AVPlayer currentItem] o
+message -[AVPlayer currentTime] T
+message -[AVPlayer pause] v
+message -[AVPlayer playImmediatelyAtRate:] vf
+message -[AVPlayer rate] f
+message -[AVPlayer removeTimeObserver:] vo
+message -[AVPlayer seekToTime:toleranceBefore:toleranceAfter:completionHandler:] vTTTo
+message -[AVPlayer setActionAtItemEnd:] vq
+message -[AVPlayer setAutomaticallyWaitsToMinimizeStalling:] vB
+message -[AVPlayer setPreventsDisplaySleepDuringVideoPlayback:] vB
+message -[AVPlayer setRate:] vf
+message -[AVPlayer setVolume:] vf
+message -[AVPlayer timeControlStatus] q
+message -[AVPlayer volume] f
+message +[AVPlayerItem playerItemWithAsset:automaticallyLoadedAssetKeys:] ooo
+message -[AVPlayerItem asset] o
+message -[AVPlayerItem currentTime] T
+message -[AVPlayerItem duration] T
+message -[AVPlayerItem error] o
+message -[AVPlayerItem setAudioMix:] vo
+message -[AVPlayerItem setAudioTimePitchAlgorithm:] vo
+message -[AVPlayerItem status] q
+message -[AVPlayerItem timebase] o
+message +[AVQueuePlayer queuePlayerWithItems:] oo
+message -[AVQueuePlayer removeAllItems] v
+message +[AVURLAsset URLAssetWithURL:options:] ooo   [not named in Swift]
+message -[AVURLAsset resourceLoader] o
+message -[CAAnimation setBeginTime:] vd
+message -[CAAnimation setDuration:] vd
+message -[CAAnimation setFillMode:] vo
+message -[CAAnimation setRemovedOnCompletion:] vB
+message -[CAAnimation setTimingFunction:] vo
+message +[CABasicAnimation animationWithKeyPath:] oo
+message -[CABasicAnimation setFromValue:] vo
+message -[CABasicAnimation setToValue:] vo
+message -[CAGradientLayer setColors:] vo
+message -[CAGradientLayer setEndPoint:] vP
+message -[CAGradientLayer setLocations:] vo
+message -[CAGradientLayer setStartPoint:] vP
+message -[CALayer addAnimation:forKey:] voo   [not named in Swift]
+message -[CALayer addSublayer:] vo
+message -[CALayer convertTime:fromLayer:] ddo
+message -[CALayer opacity] f
+message -[CALayer presentationLayer] o
+message -[CALayer removeAnimationForKey:] vo
+message -[CALayer setFrame:] vR
+message -[CALayer setOpacity:] vf
+message +[CAMediaTimingFunction functionWithControlPoints::::] offff
+message +[CAMediaTimingFunction functionWithName:] oo
+message -[CPAlertAction initWithTitle:style:handler:] ooqo
+message -[CPAlertTemplate initWithTitleVariants:actions:] ooo
+message -[CPInterfaceController dismissTemplateAnimated:completion:] vBo
+message -[CPInterfaceController popToTemplate:animated:completion:] voBo   [not named in Swift]
+message -[CPInterfaceController presentTemplate:animated:completion:] voBo
+message -[CPInterfaceController pushTemplate:animated:completion:] voBo
+message -[CPInterfaceController setRootTemplate:animated:completion:] voBo
+message -[CPInterfaceController templates] o
+message -[CPInterfaceController topTemplate] o   [not named in Swift]
+message -[CPListItem initWithText:detailText:] ooo
+message -[CPListItem initWithText:detailText:image:accessoryImage:accessoryType:] oooooq
+message -[CPListItem setHandler:] vo
+message -[CPListItem setPlaybackProgress:] vd
+message -[CPListItem setPlaying:] vB
+message -[CPListItem setPlayingIndicatorLocation:] vq
+message -[CPListSection initWithItems:] oo
+message -[CPListSection initWithItems:header:sectionIndexTitle:] oooo
+message +[CPListTemplate maximumItemCount] q
+message -[CPListTemplate initWithTitle:sections:] ooo
+message -[CPListTemplate setEmptyViewSubtitleVariants:] vo
+message -[CPListTemplate setEmptyViewTitleVariants:] vo
+message -[CPListTemplate updateSections:] vo
+message -[CPNowPlayingImageButton initWithImage:handler:] ooo
+message +[CPNowPlayingTemplate sharedTemplate] o
+message -[CPNowPlayingTemplate addObserver:] vo
+message -[CPNowPlayingTemplate removeObserver:] vo
+message -[CPNowPlayingTemplate setUpNextButtonEnabled:] vB
+message -[CPNowPlayingTemplate setUpNextTitle:] vo
+message -[CPNowPlayingTemplate updateNowPlayingButtons:] vo
+message -[CPTabBarTemplate initWithTemplates:] oo
+message -[CPTemplate setTabImage:] vo
+message -[CPTemplate setTabTitle:] vo
+message -[MPChangePlaybackPositionCommandEvent positionTime] d
+message -[MPMediaItemArtwork initWithBoundsSize:requestHandler:] oZo
+message +[MPNowPlayingInfoCenter defaultCenter] o
+message -[MPNowPlayingInfoCenter setNowPlayingInfo:] vo
+message -[MPNowPlayingInfoCenter setPlaybackState:] vq
+message -[MPRemoteCommand addTarget:action:] voo
+message -[MPRemoteCommand setEnabled:] vB
+message +[MPRemoteCommandCenter sharedCommandCenter] o
+message -[MPRemoteCommandCenter changePlaybackPositionCommand] o
+message -[MPRemoteCommandCenter pauseCommand] o
+message -[MPRemoteCommandCenter playCommand] o
+message -[MPRemoteCommandCenter skipBackwardCommand] o
+message -[MPRemoteCommandCenter skipForwardCommand] o
+message -[MPRemoteCommandCenter togglePlayPauseCommand] o
+message -[MPSkipIntervalCommand setPreferredIntervals:] vo
+message -[NSArray containsObject:] Bo
+message -[NSArray count] q
+message -[NSArray objectAtIndex:] oq
+message +[NSBundle mainBundle] o
+message -[NSBundle objectForInfoDictionaryKey:] oo
+message -[NSBundle resourcePath] o
+message -[NSDictionary allKeys] o   [not named in Swift]
+message -[NSDictionary objectForKey:] oo
+message +[NSError errorWithDomain:code:userInfo:] ooqo
+message -[NSError code] q
+message -[NSError domain] o
+message -[NSError localizedDescription] o
+message -[NSError userInfo] o
+message +[NSFileManager defaultManager] o
+message -[NSFileManager containerURLForSecurityApplicationGroupIdentifier:] oo
+message -[NSFileManager setAttributes:ofItemAtPath:error:] Booo
+message -[NSHTTPURLResponse initWithURL:statusCode:HTTPVersion:headerFields:] ooqoo
+message -[NSHTTPURLResponse statusCode] q
+message -[NSHTTPURLResponse valueForHTTPHeaderField:] oo
+message -[NSLayoutAnchor constraintEqualToAnchor:] oo
+message +[NSLayoutConstraint activateConstraints:] vo
+message -[NSLayoutConstraint constant] d
+message -[NSLayoutConstraint setConstant:] vd
+message +[NSMutableArray array] o
+message -[NSMutableArray addObject:] vo   [not named in Swift]
+message +[NSMutableDictionary dictionary] o
+message -[NSMutableDictionary setObject:forKey:] voo
+message +[NSMutableURLRequest requestWithURL:] oo
+message -[NSMutableURLRequest setHTTPBody:] vo
+message -[NSMutableURLRequest setHTTPMethod:] vo
+message -[NSMutableURLRequest setTimeoutInterval:] vd
+message -[NSMutableURLRequest setValue:forHTTPHeaderField:] voo
+message -[NSNotification object] o
+message -[NSNotification userInfo] o
+message +[NSNotificationCenter defaultCenter] o
+message -[NSNotificationCenter addObserver:selector:name:object:] voooo
+message -[NSNotificationCenter removeObserver:] vo
+message +[NSNumber numberWithBool:] oB
+message +[NSNumber numberWithDouble:] od
+message +[NSNumber numberWithLongLong:] oq
+message -[NSNumber boolValue] B
+message -[NSNumber doubleValue] d
+message -[NSNumber integerValue] q
+message +[NSObject alloc] o
+message +[NSObject new] o
+message -[NSObject addObserver:forKeyPath:options:context:] vooqo
+message -[NSObject description] o
+message -[NSObject isEqual:] Bo
+message -[NSObject isKindOfClass:] Bo   [not named in Swift]
+message -[NSObject removeObserver:forKeyPath:context:] vooo
+message -[NSObject respondsToSelector:] Bo   [not named in Swift]
+message -[NSObject setAccessibilityElementsHidden:] vB
+message -[NSObject setValue:forKey:] voo
+message +[NSOperationQueue mainQueue] o
+message -[NSOperationQueue setMaxConcurrentOperationCount:] vq
+message -[NSOperationQueue setUnderlyingQueue:] vo   [not named in Swift]
+message +[NSProcessInfo processInfo] o
+message -[NSProcessInfo systemUptime] d
+message -[NSSet anyObject] o
+message -[NSString UTF8String] o   [not named in Swift]
+message -[NSString drawAtPoint:withAttributes:] vPo
+message -[NSString sizeWithAttributes:] Zo
+message +[NSTimeZone localTimeZone] o
+message -[NSTimeZone secondsFromGMT] q
+message +[NSURL URLWithString:] oo   [not named in Swift]
+message +[NSURL fileURLWithPath:] oo
+message -[NSURL absoluteString] o
+message -[NSURL path] o
+message -[NSURL setResourceValue:forKey:error:] Booo
+message -[NSURLRequest URL] o
+message -[NSURLRequest valueForHTTPHeaderField:] oo
+message -[NSURLResponse URL] o
+message -[NSURLResponse expectedContentLength] q
+message -[NSURLResponse initWithURL:MIMEType:expectedContentLength:textEncodingName:] oooqo
+message +[NSURLSession sessionWithConfiguration:delegate:delegateQueue:] oooo
+message -[NSURLSession dataTaskWithRequest:] oo
+message -[NSURLSession dataTaskWithURL:] oo
+message -[NSURLSession downloadTaskWithRequest:completionHandler:] ooo
+message -[NSURLSession downloadTaskWithResumeData:] oo
+message -[NSURLSession downloadTaskWithURL:] oo
+message -[NSURLSession getAllTasksWithCompletionHandler:] vo   [not named in Swift]
+message +[NSURLSessionConfiguration backgroundSessionConfigurationWithIdentifier:] oo
+message +[NSURLSessionConfiguration defaultSessionConfiguration] o
+message +[NSURLSessionConfiguration ephemeralSessionConfiguration] o
+message -[NSURLSessionConfiguration setAllowsCellularAccess:] vB
+message -[NSURLSessionConfiguration setAllowsConstrainedNetworkAccess:] vB
+message -[NSURLSessionConfiguration setDiscretionary:] vB
+message -[NSURLSessionConfiguration setHTTPCookieStorage:] vo
+message -[NSURLSessionConfiguration setHTTPMaximumConnectionsPerHost:] vq
+message -[NSURLSessionConfiguration setHTTPShouldSetCookies:] vB
+message -[NSURLSessionConfiguration setRequestCachePolicy:] vq
+message -[NSURLSessionConfiguration setSessionSendsLaunchEvents:] vB
+message -[NSURLSessionConfiguration setTimeoutIntervalForRequest:] vd
+message -[NSURLSessionConfiguration setTimeoutIntervalForResource:] vd
+message -[NSURLSessionConfiguration setURLCache:] vo
+message -[NSURLSessionConfiguration setURLCredentialStorage:] vo
+message -[NSURLSessionConfiguration setWaitsForConnectivity:] vB
+message -[NSURLSessionTask cancel] v
+message -[NSURLSessionTask countOfBytesExpectedToReceive] q
+message -[NSURLSessionTask countOfBytesReceived] q
+message -[NSURLSessionTask originalRequest] o
+message -[NSURLSessionTask response] o
+message -[NSURLSessionTask resume] v
+message -[NSURLSessionTask setPriority:] vf
+message -[NSURLSessionTask setTaskDescription:] vo
+message -[NSURLSessionTask state] q
+message -[NSURLSessionTask taskDescription] o
+message -[NSURLSessionTask taskIdentifier] q
+message +[NSUserDefaults standardUserDefaults] o
+message -[NSUserDefaults boolForKey:] Bo
+message -[NSUserDefaults dataForKey:] oo
+message -[NSUserDefaults dictionaryForKey:] oo
+message -[NSUserDefaults doubleForKey:] do
+message -[NSUserDefaults removeObjectForKey:] vo
+message -[NSUserDefaults setBool:forKey:] vBo
+message -[NSUserDefaults setDouble:forKey:] vdo
+message -[NSUserDefaults setObject:forKey:] voo
+message -[NSUserDefaults stringForKey:] oo
+message -[UIActivityViewController initWithActivityItems:applicationActivities:] ooo   [not named in Swift]
+message -[UIActivityViewController setCompletionWithItemsHandler:] vo   [not named in Swift]
+message +[UIAlertAction actionWithTitle:style:handler:] ooqo
+message +[UIAlertController alertControllerWithTitle:message:preferredStyle:] oooq
+message -[UIAlertController addAction:] vo   [not named in Swift]
+message -[UIAlertController addTextFieldWithConfigurationHandler:] vo   [not named in Swift]
+message -[UIAlertController textFields] o
+message +[UIApplication sharedApplication] o
+message -[UIApplication alternateIconName] o
+message -[UIApplication applicationState] q
+message -[UIApplication beginBackgroundTaskWithName:expirationHandler:] qoo
+message -[UIApplication endBackgroundTask:] vq
+message -[UIApplication openURL:options:completionHandler:] vooo
+message -[UIApplication requestSceneSessionDestruction:options:errorHandler:] vooo
+message -[UIApplication setAlternateIconName:completionHandler:] voo
+message -[UIApplication supportsAlternateIcons] B
+message -[UIBarAppearance configureWithDefaultBackground] v
+message -[UIBarAppearance setBackgroundColor:] vo
+message -[UIBarAppearance setShadowColor:] vo
+message +[UIBezierPath bezierPathWithRect:] oR
+message +[UIBezierPath bezierPathWithRoundedRect:byRoundingCorners:cornerRadii:] oRqZ
+message -[UIBezierPath addClip] v
+message -[UIBezierPath setLineWidth:] vd
+message -[UIBezierPath stroke] v
+message +[UIColor colorNamed:] oo
+message +[UIColor colorWithDynamicProvider:] oo
+message +[UIColor colorWithRed:green:blue:alpha:] odddd
+message -[UIColor CGColor] o
+message -[UIColor resolvedColorWithTraitCollection:] oo
+message -[UIColor setFill] v
+message -[UIColor setStroke] v
+message +[UIDevice currentDevice] o
+message -[UIDevice orientation] q
+message -[UIDevice userInterfaceIdiom] q
+message -[UIDocumentPickerViewController initForOpeningContentTypes:asCopy:] ooB
+message -[UIDocumentPickerViewController setAllowsMultipleSelection:] vB   [not named in Swift]
+message -[UIDocumentPickerViewController setDelegate:] vo
+message -[UIFeedbackGenerator prepare] v
+message +[UIFont fontWithDescriptor:size:] ood
+message +[UIFont systemFontOfSize:weight:] odd
+message -[UIFont fontDescriptor] o
+message -[UIFontDescriptor fontDescriptorWithDesign:] oo
+message -[UIGestureRecognizer setCancelsTouchesInView:] vB
+message -[UIGestureRecognizer setDelaysTouchesEnded:] vB
+message -[UIGestureRecognizer setState:] vq
+message -[UIGestureRecognizer view] o
+message -[UIGraphicsImageRenderer imageWithActions:] oo
+message -[UIGraphicsImageRenderer initWithBounds:] oR
+message -[UIGraphicsRendererContext CGContext] o
+message +[UIImage imageNamed:] oo
+message +[UIImage imageWithCGImage:] oo
+message +[UIImage imageWithContentsOfFile:] oo
+message +[UIImage systemImageNamed:] oo
+message +[UIImage systemImageNamed:withConfiguration:] ooo
+message -[UIImage drawAtPoint:] vP
+message -[UIImage imageWithTintColor:renderingMode:] ooq
+message -[UIImage size] Z
+message +[UIImageSymbolConfiguration configurationWithPointSize:weight:] odq
+message -[UIImageView initWithImage:] oo
+message -[UIImpactFeedbackGenerator impactOccurred] v   [not named in Swift]
+message -[UIImpactFeedbackGenerator initWithStyle:] oq
+message -[UILayoutGuide layoutFrame] R
+message -[UIPopoverPresentationController setPermittedArrowDirections:] vq   [not named in Swift]
+message -[UIPopoverPresentationController setSourceRect:] vR   [not named in Swift]
+message -[UIPopoverPresentationController setSourceView:] vo   [not named in Swift]
+message -[UIScene activationState] q
+message -[UIScene session] o
+message -[UIScreen bounds] R
+message -[UIScrollEdgeEffect setHidden:] vB (from 26.0)
+message -[UIScrollView setBounces:] vB
+message -[UIScrollView setContentInsetAdjustmentBehavior:] vq   [not named in Swift]
+message -[UIScrollView topEdgeEffect] o (from 26.0)
+message -[UISelectionFeedbackGenerator selectionChanged] v
+message -[UITab identifier] o (from 18.0)
+message -[UITab initWithTitle:image:identifier:viewControllerProvider:] ooooo (from 18.0)
+message -[UITab setBadgeValue:] vo (from 18.0)
+message -[UITab setPreferredPlacement:] vq (from 18.0)
+message -[UITabBar setScrollEdgeAppearance:] vo
+message -[UITabBar setStandardAppearance:] vo
+message -[UITabBar setUnselectedItemTintColor:] vo
+message -[UITabBarAppearance compactInlineLayoutAppearance] o
+message -[UITabBarAppearance inlineLayoutAppearance] o
+message -[UITabBarAppearance stackedLayoutAppearance] o
+message -[UITabBarController selectedViewController] o
+message -[UITabBarController setDelegate:] vo
+message -[UITabBarController setMode:] vq (from 18.0)
+message -[UITabBarController setSelectedTab:] vo (from 18.0)
+message -[UITabBarController setSelectedViewController:] vo
+message -[UITabBarController setTabs:animated:] voB (from 18.0)
+message -[UITabBarController setViewControllers:animated:] voB
+message -[UITabBarController tabBar] o
+message -[UITabBarItem initWithTitle:image:tag:] oooq
+message -[UITabBarItem setBadgeValue:] vo
+message -[UITabBarItemAppearance normal] o
+message -[UITabBarItemAppearance selected] o
+message -[UITabBarItemStateAppearance setBadgeBackgroundColor:] vo
+message -[UITabBarItemStateAppearance setBadgeTextAttributes:] vo
+message -[UITabBarItemStateAppearance setIconColor:] vo
+message -[UITabBarItemStateAppearance setTitleTextAttributes:] vo
+message -[UITextField setText:] vo
+message -[UITextField text] o
+message -[UITouch locationInView:] Po
+message +[UITraitCollection traitCollectionWithUserInterfaceStyle:] oq
+message -[UITraitCollection userInterfaceStyle] q
+message +[UIView animateWithDuration:delay:options:animations:completion:] vddqoo
+message +[UIView performWithoutAnimation:] vo
+message -[UIView addGestureRecognizer:] vo
+message -[UIView addSubview:] vo
+message -[UIView alpha] d
+message -[UIView backgroundColor] o
+message -[UIView bottomAnchor] o
+message -[UIView bounds] R
+message -[UIView convertRect:toView:] RRo
+message -[UIView didMoveToWindow] v
+message -[UIView drawViewHierarchyInRect:afterScreenUpdates:] BRB
+message -[UIView frame] R
+message -[UIView hitTest:withEvent:] oPo
+message -[UIView initWithFrame:] oR
+message -[UIView insertSubview:aboveSubview:] voo
+message -[UIView insertSubview:belowSubview:] voo
+message -[UIView isDescendantOfView:] Bo   [not named in Swift]
+message -[UIView isHidden] B
+message -[UIView layer] o
+message -[UIView layoutIfNeeded] v
+message -[UIView layoutSubviews] v
+message -[UIView leftAnchor] o
+message -[UIView removeFromSuperview] v
+message -[UIView rightAnchor] o
+message -[UIView safeAreaInsets] I
+message -[UIView safeAreaLayoutGuide] o
+message -[UIView setAlpha:] vd
+message -[UIView setAutoresizingMask:] vq
+message -[UIView setBackgroundColor:] vo
+message -[UIView setCenter:] vP
+message -[UIView setFrame:] vR
+message -[UIView setHidden:] vB
+message -[UIView setNeedsLayout] v
+message -[UIView setOpaque:] vB   [not named in Swift]
+message -[UIView setTintColor:] vo
+message -[UIView setTranslatesAutoresizingMaskIntoConstraints:] vB
+message -[UIView setUserInteractionEnabled:] vB
+message -[UIView subviews] o
+message -[UIView superview] o
+message -[UIView topAnchor] o
+message -[UIView traitCollection] o
+message -[UIViewController addChildViewController:] vo   [not named in Swift]
+message -[UIViewController additionalSafeAreaInsets] I
+message -[UIViewController didMoveToParentViewController:] vo   [not named in Swift]
+message -[UIViewController parentViewController] o
+message -[UIViewController popoverPresentationController] o   [not named in Swift]
+message -[UIViewController presentViewController:animated:completion:] voBo
+message -[UIViewController presentedViewController] o   [not named in Swift]
+message -[UIViewController setAdditionalSafeAreaInsets:] vI
+message -[UIViewController setModalPresentationStyle:] vq   [not named in Swift]
+message -[UIViewController setNeedsStatusBarAppearanceUpdate] v
+message -[UIViewController setNeedsUpdateOfSupportedInterfaceOrientations] v   [not named in Swift]
+message -[UIViewController setOverrideUserInterfaceStyle:] vq
+message -[UIViewController setTabBarItem:] vo
+message -[UIViewController setView:] vo
+message -[UIViewController tabBarItem] o
+message -[UIViewController view] o
+message -[UIViewController viewDidLayoutSubviews] v
+message -[UIViewController viewIfLoaded] o
+message -[UIViewController viewSafeAreaInsetsDidChange] v
+message -[UIViewController viewWillTransitionToSize:withTransitionCoordinator:] vZo
+message -[UIViewControllerTransitionCoordinator animateAlongsideTransition:completion:] Boo
+message -[UIViewControllerTransitionCoordinatorContext targetTransform] A
+message -[UIWindow setRootViewController:] vo
+message -[UIWindow windowScene] o
+message -[UIWindowScene requestGeometryUpdateWithPreferences:errorHandler:] voo
+message -[UIWindowScene screen] o
+message -[UIWindowSceneGeometryPreferencesIOS initWithInterfaceOrientations:] oq
+message -[UNMutableNotificationContent setBody:] vo
+message -[UNMutableNotificationContent setTitle:] vo
+message +[UNNotificationRequest requestWithIdentifier:content:trigger:] oooo
+message -[UNNotificationSettings authorizationStatus] q
+message +[UNUserNotificationCenter currentNotificationCenter] o
+message -[UNUserNotificationCenter addNotificationRequest:withCompletionHandler:] voo   [not named in Swift]
+message -[UNUserNotificationCenter getNotificationSettingsWithCompletionHandler:] vo   [not named in Swift]
+message -[UNUserNotificationCenter requestAuthorizationWithOptions:completionHandler:] vqo
+message -[UNUserNotificationCenter setDelegate:] vo
+message +[UTType typeWithIdentifier:] oo
+message +[WKContentWorld pageWorld] o
+message -[WKFrameInfo isMainFrame] B
+message -[WKNavigationAction request] o
+message -[WKNavigationAction targetFrame] o
+message -[WKPreferences setElementFullscreenEnabled:] vB   [not named in Swift]
+message -[WKScriptMessage body] o
+message -[WKScriptMessage frameInfo] o
+message -[WKURLSchemeTask didFailWithError:] vo   [not named in Swift]
+message -[WKURLSchemeTask didFinish] v
+message -[WKURLSchemeTask didReceiveData:] vo   [not named in Swift]
+message -[WKURLSchemeTask didReceiveResponse:] vo   [not named in Swift]
+message -[WKURLSchemeTask request] o
+message -[WKUserContentController addScriptMessageHandler:name:] voo   [not named in Swift]
+message -[WKUserContentController addUserScript:] vo
+message -[WKUserScript initWithSource:injectionTime:forMainFrameOnly:] ooqB
+message -[WKWebView callAsyncJavaScript:arguments:inFrame:inContentWorld:completionHandler:] vooooo
+message -[WKWebView evaluateJavaScript:completionHandler:] voo
+message -[WKWebView initWithFrame:configuration:] oRo
+message -[WKWebView loadRequest:] oo
+message -[WKWebView reload] o
+message -[WKWebView scrollView] o
+message -[WKWebView setAllowsLinkPreview:] vB   [not named in Swift]
+message -[WKWebView setNavigationDelegate:] vo   [not named in Swift]
+message -[WKWebView setUIDelegate:] vo   [not named in Swift]
+message -[WKWebViewConfiguration defaultWebpagePreferences] o
+message -[WKWebViewConfiguration preferences] o   [not named in Swift]
+message -[WKWebViewConfiguration setAllowsAirPlayForMediaPlayback:] vB   [not named in Swift]
+message -[WKWebViewConfiguration setAllowsInlineMediaPlayback:] vB   [not named in Swift]
+message -[WKWebViewConfiguration setMediaTypesRequiringUserActionForPlayback:] vq   [not named in Swift]
+message -[WKWebViewConfiguration setSuppressesIncrementalRendering:] vB   [not named in Swift]
+message -[WKWebViewConfiguration setURLSchemeHandler:forURLScheme:] voo   [not named in Swift]
+message -[WKWebViewConfiguration userContentController] o
+message -[WKWebpagePreferences setPreferredContentMode:] vq   [not named in Swift]
+symbol  AVAudioSessionCategoryPlayback   [not named in Swift]
+symbol  AVAudioSessionInterruptionNotification   [not named in Swift]
+symbol  AVAudioSessionInterruptionOptionKey
+symbol  AVAudioSessionInterruptionReasonKey
+symbol  AVAudioSessionInterruptionTypeKey
+symbol  AVAudioSessionMediaServicesWereResetNotification   [not named in Swift]
+symbol  AVAudioSessionModeSpokenAudio   [not named in Swift]
+symbol  AVAudioSessionRouteChangeNotification   [not named in Swift]
+symbol  AVAudioSessionRouteChangeReasonKey
+symbol  AVAudioTimePitchAlgorithmTimeDomain   [not named in Swift]
+symbol  AVMediaTypeAudio   [not named in Swift]
+symbol  AVPlayerItemDidPlayToEndTimeNotification   [not named in Swift]
+symbol  AVPlayerItemFailedToPlayToEndTimeErrorKey
+symbol  AVPlayerItemFailedToPlayToEndTimeNotification   [not named in Swift]
+symbol  AVPlayerRateDidChangeNotification   [not named in Swift]
+symbol  CACurrentMediaTime
+symbol  CFAbsoluteTimeGetCurrent   [not named in Swift]
+symbol  CFDataCreate   [not named in Swift]
+symbol  CFDataGetBytes   [not named in Swift]
+symbol  CFDataGetLength   [not named in Swift]
+symbol  CFStringCreateWithBytes   [not named in Swift]
+symbol  CGContextDrawLinearGradient   [not named in Swift]
+symbol  CGContextFillRect   [not named in Swift]
+symbol  CGContextRestoreGState   [not named in Swift]
+symbol  CGContextSaveGState   [not named in Swift]
+symbol  CGGradientCreateWithColors   [not named in Swift]
+symbol  CGImageSourceCreateThumbnailAtIndex   [not named in Swift]
+symbol  CGImageSourceCreateWithData   [not named in Swift]
+symbol  CMTimeGetSeconds
+symbol  CMTimeMakeWithSeconds   [not named in Swift]
+symbol  CMTimebaseGetRate
+symbol  CPNowPlayingButtonMaximumImageSize
+symbol  MPMediaItemPropertyAlbumTitle
+symbol  MPMediaItemPropertyArtist
+symbol  MPMediaItemPropertyArtwork
+symbol  MPMediaItemPropertyPlaybackDuration
+symbol  MPMediaItemPropertyTitle
+symbol  MPNowPlayingInfoPropertyDefaultPlaybackRate
+symbol  MPNowPlayingInfoPropertyElapsedPlaybackTime
+symbol  MPNowPlayingInfoPropertyIsLiveStream
+symbol  MPNowPlayingInfoPropertyMediaType
+symbol  MPNowPlayingInfoPropertyPlaybackRate
+symbol  NSFileProtectionCompleteUntilFirstUserAuthentication   [not named in Swift]
+symbol  NSFileProtectionKey   [not named in Swift]
+symbol  NSFontAttributeName   [not named in Swift]
+symbol  NSForegroundColorAttributeName   [not named in Swift]
+symbol  NSHomeDirectory   [not named in Swift]
+symbol  NSLocalizedDescriptionKey
+symbol  NSLog
+symbol  NSURLErrorBackgroundTaskCancelledReasonKey
+symbol  NSURLIsExcludedFromBackupKey   [not named in Swift]
+symbol  NSURLSessionDownloadTaskResumeData
+symbol  SecItemAdd
+symbol  SecItemCopyMatching
+symbol  SecItemDelete
+symbol  SecItemUpdate
+symbol  UIAccessibilityIsReduceMotionEnabled   [not named in Swift]
+symbol  UIApplicationDidBecomeActiveNotification   [not named in Swift]
+symbol  UIApplicationDidEnterBackgroundNotification   [not named in Swift]
+symbol  UIApplicationWillEnterForegroundNotification   [not named in Swift]
+symbol  UIApplicationWillResignActiveNotification   [not named in Swift]
+symbol  UIBackgroundTaskInvalid   [not named in Swift]
+symbol  UIDeviceOrientationDidChangeNotification   [not named in Swift]
+symbol  UIFontDescriptorSystemDesignSerif   [not named in Swift]
+symbol  UIFontWeightSemibold   [not named in Swift]
+symbol  UIImageJPEGRepresentation   [not named in Swift]
+symbol  _Block_copy   [not named in Swift]
+symbol  _NSConcreteStackBlock   [not named in Swift]
+symbol  _dispatch_main_q   [not named in Swift]
+symbol  calloc   [not named in Swift]
+symbol  class_addMethod   [not named in Swift]
+symbol  class_addProtocol   [not named in Swift]
+symbol  class_getClassMethod   [not named in Swift]
+symbol  class_getInstanceMethod   [not named in Swift]
+symbol  dispatch_after_f   [not named in Swift]
+symbol  dispatch_async_f   [not named in Swift]
+symbol  dispatch_queue_create   [not named in Swift]
+symbol  dispatch_queue_get_specific   [not named in Swift]
+symbol  dispatch_queue_set_specific   [not named in Swift]
+symbol  dispatch_release   [not named in Swift]
+symbol  dispatch_semaphore_create   [not named in Swift]
+symbol  dispatch_semaphore_signal   [not named in Swift]
+symbol  dispatch_semaphore_wait   [not named in Swift]
+symbol  dispatch_time   [not named in Swift]
+symbol  dlsym   [not named in Swift]
+symbol  free
+symbol  kCAFillModeBackwards   [not named in Swift]
+symbol  kCAFillModeBoth   [not named in Swift]
+symbol  kCAMediaTimingFunctionEaseIn   [not named in Swift]
+symbol  kCGImageSourceCreateThumbnailFromImageAlways   [not named in Swift]
+symbol  kCGImageSourceCreateThumbnailWithTransform   [not named in Swift]
+symbol  kCGImageSourceThumbnailMaxPixelSize   [not named in Swift]
+symbol  kSecAttrAccessible
+symbol  kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+symbol  kSecAttrAccount
+symbol  kSecAttrService
+symbol  kSecClass
+symbol  kSecClassGenericPassword
+symbol  kSecReturnData
+symbol  kSecValueData
+symbol  method_getImplementation   [not named in Swift]
+symbol  method_getTypeEncoding   [not named in Swift]
+symbol  method_setImplementation   [not named in Swift]
+symbol  objc_allocateClassPair   [not named in Swift]
+symbol  objc_autorelease   [not named in Swift]
+symbol  objc_autoreleasePoolPop   [not named in Swift]
+symbol  objc_autoreleasePoolPush   [not named in Swift]
+symbol  objc_getClass   [not named in Swift]
+symbol  objc_getProtocol   [not named in Swift]
+symbol  objc_registerClassPair   [not named in Swift]
+symbol  objc_release   [not named in Swift]
+symbol  objc_retain   [not named in Swift]
+symbol  objc_setAssociatedObject   [not named in Swift]
+symbol  object_getClass   [not named in Swift]
+symbol  protocol_getMethodDescription   [not named in Swift]
+symbol  pthread_attr_init   [not named in Swift]
+symbol  pthread_attr_setdetachstate   [not named in Swift]
+symbol  pthread_attr_setstacksize   [not named in Swift]
+symbol  pthread_create   [not named in Swift]
+symbol  pthread_main_np   [not named in Swift]
+symbol  sel_getName   [not named in Swift]
+symbol  sel_registerName   [not named in Swift]
+symbol  strstr   [not named in Swift]
+protocol AVAssetResourceLoaderDelegate
+protocol CPNowPlayingTemplateObserver
+protocol NSURLSessionDataDelegate   [not named in Swift]
+protocol NSURLSessionDownloadDelegate   [not named in Swift]
+protocol UIDocumentPickerDelegate   [not named in Swift]
+protocol UITabBarControllerDelegate
+protocol UNUserNotificationCenterDelegate   [not named in Swift]
+protocol WKNavigationDelegate   [not named in Swift]
+protocol WKScriptMessageHandler   [not named in Swift]
+protocol WKUIDelegate   [not named in Swift]
+protocol WKURLSchemeHandler   [not named in Swift]
+answers URLSession:dataTask:didReceiveData: v@:@@@
+answers URLSession:dataTask:didReceiveResponse:completionHandler: v@:@@@@?
+answers URLSession:downloadTask:didFinishDownloadingToURL: v@:@@@
+answers URLSession:downloadTask:didWriteData:totalBytesWritten:totalBytesExpectedToWrite: v@:@@qqq
+answers URLSession:task:didCompleteWithError: v@:@@@
+answers URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler: v@:@@@@@?
+answers URLSessionDidFinishEventsForBackgroundURLSession: v@:@
+answers canBePreventedByGestureRecognizer: B@:@
+answers canPreventGestureRecognizer: B@:@
+answers didMoveToWindow v@:
+answers documentPicker:didPickDocumentsAtURLs: v@:@@
+answers documentPickerWasCancelled: v@:@
+answers hitTest:withEvent: @@:{CGPoint=dd}@
+answers layoutSubviews v@:
+answers nowPlayingTemplateUpNextButtonTapped: v@:@
+answers observeValueForKeyPath:ofObject:change:context: v@:@@@^v
+answers operaBack: q@:@
+answers operaBehind: v@:@
+answers operaDrag: q@:@
+answers operaEnded: v@:@
+answers operaFailed: v@:@
+answers operaFront: v@:@
+answers operaInterrupted: v@:@
+answers operaLeaves: v@:@
+answers operaOn: q@:@
+answers operaPause: q@:@
+answers operaPlay: q@:@
+answers operaRate: v@:@
+answers operaReset: v@:@
+answers operaReturns: v@:@
+answers operaRoute: v@:@
+answers operaToggle: q@:@
+answers operaTurned: v@:@
+answers preferredStatusBarStyle q@:
+answers prefersStatusBarHidden B@:
+answers resourceLoader:didCancelLoadingRequest: v@:@@
+answers resourceLoader:shouldWaitForLoadingOfRequestedResource: B@:@@
+answers supportedInterfaceOrientations Q@:
+answers tabBarController:didSelectTab:previousTab: v@:@@@
+answers tabBarController:didSelectViewController: v@:@@
+answers tabBarController:shouldSelectTab: B@:@@
+answers touchesBegan:withEvent: v@:@@
+answers touchesCancelled:withEvent: v@:@@
+answers touchesEnded:withEvent: v@:@@
+answers userContentController:didReceiveScriptMessage: v@:@@
+answers userNotificationCenter:willPresentNotification:withCompletionHandler: v@:@@@?
+answers viewDidLayoutSubviews v@:
+answers viewSafeAreaInsetsDidChange v@:
+answers viewWillTransitionToSize:withTransitionCoordinator: v@:{CGSize=dd}@
+answers webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures: @@:@@@@
+answers webView:decidePolicyForNavigationAction:decisionHandler: v@:@@@?
+answers webView:didFinishNavigation: v@:@@
+answers webView:didStartProvisionalNavigation: v@:@@
+answers webView:requestDeviceOrientationAndMotionPermissionForOrigin:initiatedByFrame:decisionHandler: v@:@@@@?
+answers webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler: v@:@@@q@?
+answers webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler: v@:@@@@?
+answers webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler: v@:@@@@?
+answers webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler: v@:@@@@@?
+answers webView:startURLSchemeTask: v@:@@
+answers webView:stopURLSchemeTask: v@:@@
+answers webViewWebContentProcessDidTerminate: v@:@

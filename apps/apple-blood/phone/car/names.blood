@@ -1,0 +1,13 @@
+/// Names that outlive the app: settings, files and widgets as today's app calls them. `tools/names.py` looks each of
+/// them up in the Swift sources.
+namespace car
+pub const SESSIONS: str = "operalibre.car-playback-sessions.v1"
+pub const SESSION_CLOCK: str = "operalibre.car-playback-session-clock"
+pub const COVER_SOURCES: str = "operalibre.car-artwork-sources.v1"
+pub const INVALIDATED: str = "operalibre.car-library-invalidated"
+pub const LIBRARY_FOLDER: str = "CarLibrary"
+pub const LIBRARY_FILE: str = "library.json"
+pub const RESUME_KIND: str = "OperaLibreResume"
+pub const RESUME_FILE: str = "resume-widget.json"
+pub const STREAK_KIND: str = "OperaLibreReadingStreak"
+pub const STREAK_FILE: str = "reading-streak-local.json"

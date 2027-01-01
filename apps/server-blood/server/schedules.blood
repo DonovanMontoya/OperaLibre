@@ -1,0 +1,298 @@
+/// Syncs for later: single books at a set time, and a sweep every night. Both are kept in the files the Rust
+/// server uses, and neither is part of a backup.
+namespace operalibre
+
+/// The lock around both files. Whoever needs the queue as well takes this first.
+pub const SCHEDULES: str = "sync-schedules"
+priv const LATEST_MS: u64 = 900000
+priv const YEAR_MS: u64 = 31622400000
+priv const ZONES: str = "/usr/share/zoneinfo"
+
+@derive(std.Json)
+priv struct SyncPlan {
+    @std.Json(rename_all: "camelCase") book_id: str
+    run_at: u64
+    status: str
+    @std.Json(default: true) job_id: Option<str>
+    @std.Json(default: true) error: Option<str>
+}
+
+@derive(std.Json)
+priv struct Sweep {
+    @std.Json(rename_all: "camelCase", default: true) enabled: bool
+    @std.Json(default: true) books_per_night: Option<u64>
+    /// A time of day and a zone rather than a moment, so it stays when clocks change.
+    @std.Json(default: true) local_time: str
+    @std.Json(default: true) time_zone: str
+    @std.Json(default: true) next_run_at: u64
+    @std.Json(default: true) last_run_at: Option<u64>
+    @std.Json(default: true) last_queued: Option<u64>
+    @std.Json(default: true) last_error: Option<str>
+}
+
+priv struct Swept { queued: u64, skipped: u64, error: Option<str> }
+
+priv fn read_kept<T: std.Json>(file: str, usual: str) -> T needs { std.sys.Fs } fails { StoreError } {
+    if !(std.sys.Fs.exists(file) ?? true) { return try { std.json.decode<T>(usual)? } catch { std.json.Bad { .. } => fail StoreError { message: file.clone() } } }
+    try { std.json.decode<T>(std.sys.Fs.read_text(file)?)? } catch { _ => fail StoreError { message: "$file cannot be read" } }
+}
+
+priv fn keep<T: std.Json>(file: str, v: T) needs { std.sys.Fs } fails { StoreError } { if (try std.sys.Fs.write_durable(file, std.json.encode(v), .Stable)) is .Err(_) { fail StoreError { message: "$file could not be stored" } } }
+
+priv fn plans(data: str) -> Vec<SyncPlan> needs { std.sys.Fs } fails { StoreError } { read_kept<Vec<SyncPlan>>("$data/sync-schedules.json", "[]")? }
+priv fn keep_plans(data: str, all: Vec<SyncPlan>) needs { std.sys.Fs } fails { StoreError } { keep("$data/sync-schedules.json", all)? }
+priv fn sweep_rule(data: str) -> Sweep needs { std.sys.Fs } fails { StoreError } {
+    let s = read_kept<Sweep>("$data/sync-sweep.json", "{}")?
+    if s.books_per_night is .None { s.books_per_night = .Some(2) }
+    s
+}
+priv fn keep_sweep(data: str, s: Sweep) needs { std.sys.Fs } fails { StoreError } { keep("$data/sync-sweep.json", s)? }
+
+/// Notes how a planned sync ended. False when it has not.
+priv fn SyncPlan.ended(mut p: SyncPlan, j: JobStatus) -> bool {
+    if p.status != "submitted" { return false }
+    if j.status == "completed" || j.status == "cancelled" { p.status = j.status.clone(); p.error = .None } else if j.status == "failed" { p.status = "failed"; p.error = .Some("Scheduled sync failed. See sync activity, then retry.") } else { return false }
+    true
+}
+
+/// Tells planned syncs how their jobs ended, before those jobs are forgotten. The caller holds the lock.
+pub fn note_results(data: str) needs { Syncs, std.sys.Fs } fails { StoreError } {
+    let all = plans(data)?
+    let changed = false
+    for i in 0..all.len() { if all[i].job_id is .Some(id) { if Syncs.look(id) is .Some(j) { if all[i].ended(j) { changed = true } } } }
+    if changed { keep_plans(data, all)? }
+}
+
+// The time of a nightly sweep.
+
+pub struct NightRule { minute: i64, zone: Zone }
+
+priv fn two_digits(s: str) -> Option<i64> { if s.len() == 0 || s.len() > 2 { return .None }; for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return .None } }; let n: Option<i64> = try std.num.parse_i64(s); n }
+
+priv fn night_rule(time: str, zone: str) -> NightRule needs { std.sys.Fs } fails { Refused } {
+    let p = time.split(":")
+    let bad = "Choose a valid time of day."
+    if p.len() != 2 { fail stop_with(400, bad) }
+    let .Some(h) = two_digits(p[0]) else { fail stop_with(400, bad) }
+    let .Some(m) = two_digits(p[1]) else { fail stop_with(400, bad) }
+    if h > 23 || m > 59 { fail stop_with(400, bad) }
+    let found: Option<Zone> = .None
+    if is_zone_name(zone) { found = try { Option<Zone>.Some(read_zone(std.sys.Fs.read("$ZONES/$zone")?)?) } catch { _ => .None } }
+    // Windows has no zone files, and a small container may have none either.
+    if found is .None { if zone_rule(zone) is .Some(r) { found = try { Option<Zone>.Some(zone_from_rule(r)?) } catch { _ => .None } } }
+    let .Some(z) = found else { fail stop_with(400, "Choose a valid IANA time zone.") }
+    NightRule { minute: h * 60 + m, zone: z }
+}
+
+pub fn NightRule.day(r: NightRule, ms: u64) -> i64 { let s = (ms / 1000).to_i64(); day_of(s + r.zone.offset_at(s)) }
+
+/// The first run after `now` on `day` or the two after it.
+priv fn next_night(r: NightRule, day: i64, now: u64) -> u64 fails { Refused } {
+    for later in 0..3i64 { if r.zone.on_day(day + later, r.minute) is .Some(t) { if t > 0 && t.to_u64() * 1000 > now { return t.to_u64() * 1000 } } }
+    fail stop_with(400, "Could not calculate the next scheduled run.")
+}
+
+// What a sweep would do.
+
+/// Books that could be synced, and of those the ones without a current map.
+priv fn sweep_targets() -> (Vec<str>, u64) needs { Catalogue } {
+    let able = books_where { b => epub_of(b) is .Some(_) && b.paths.len() > 0 }
+    ([b.id.clone() for b in able if if b.extras.map is .Some(m) { m.outdated } else { true }], able.len())
+}
+
+/// Queues up to `most` books that need a map. Books never tried go first, then those tried longest ago, so one
+/// that keeps failing does not use up every night.
+priv fn run_sweep(data: str, most: u64) -> Swept needs { Syncs, Addon, Catalogue, std.sys.Fs, std.sys.Random } {
+    let out = Swept { queued: 0, skipped: 0, error: .None }
+    let planned = try { [p.book_id.clone() for p in plans(data)? if p.status == "scheduled" || p.status == "dispatching" || p.status == "submitted"] } catch { StoreError { .. } => return Swept { queued: 0, skipped: 0, error: .Some("Internal server error.") } }
+    let tried: Map<str, u64> = Map.new()
+    for j in Syncs.all() { if j.target_id is .Some(b) { tried.insert(b.clone(), std.num.max(tried.get_cloned(b) ?? 0, j.asked_at())) } }
+    let line: Vec<(u64, str)> = [(tried.get_cloned(b) ?? 0, b.clone()) for b in sweep_targets().0]
+    line.sort()
+    let chosen: Vec<str> = []
+    for t in line {
+        if chosen.len() >= most { break }
+        if planned.contains(t.1) || Syncs.of(t.1) is .Some(_) { out.skipped += 1; continue }
+        chosen.push(t.1.clone())
+    }
+    try {
+        out.queued = ask_syncs(chosen)?
+        out.skipped += chosen.len() - out.queued
+    } catch { Refused { message, .. } => { out.error = .Some(message.clone()) }, _ => { out.error = .Some("Internal server error.") } }
+    out
+}
+
+priv fn sweep_shown(s: Sweep) -> str needs { Catalogue } {
+    let (waiting, able) = sweep_targets()
+    let body = std.json.encode(s)
+    "${body[..body.len() - 1]},\"pendingCount\":${waiting.len()},\"eligibleCount\":$able}"
+}
+
+// Over HTTP.
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct PlanWish { @std.Json(rename_all: "camelCase") run_at: u64 }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct SweepWish {
+    @std.Json(rename_all: "camelCase") enabled: bool
+    @std.Json(default: true) books_per_night: Option<u64>
+    local_time: str
+    time_zone: str
+}
+
+/// `/api/sync-schedules` and `/api/sync-sweep`. `.None` when `path` is neither.
+pub fn schedules_route(req: Req, data: str, me: User, path: str) -> Option<Answer> needs { Syncs, Addon, Libation, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError } {
+    let m = req.head.method
+    let get = m == http.Method.Get || m == http.Method.Head
+    let one = path.starts_with("/api/sync-schedules/") && path.split("/").len() == 4
+    let known = (path == "/api/sync-schedules" && get) || (one && (m == http.Method.Put || m == http.Method.Delete)) || (path == "/api/sync-sweep" && (get || m == http.Method.Put)) || (path == "/api/sync-sweep/run" && m == http.Method.Post)
+    if !known { return .None }
+    require_admin(me)?
+    let now = unix_millis()
+    let book = if one { path[20..].clone() } else { "" }
+    if one && m == http.Method.Put {
+        let at = read_body<PlanWish>(req)?.run_at
+        if at <= now || at > now + YEAR_MS { fail stop_with(400, "Choose a future time within the next year.") }
+        let .Some(b) = Catalogue.find(book) else { fail stop_with(404, "Book not found") }
+        if epub_of(b) is .None || b.paths.len() == 0 { fail stop_with(400, "Sync needs audio tracks and an EPUB companion.") }
+        if sync_runtime() is .None { fail stop_with(400, "Enable Follow along before scheduling a sync.") }
+        let_plan(data, book, at)?
+        let done = SyncPlan { book_id: book.clone(), run_at: at, status: "scheduled", job_id: .None, error: .None }
+        return .Some(json_answer(200, std.json.encode(done), req))
+    }
+    let wish = if path == "/api/sync-sweep" && !get { Option<SweepWish>.Some(read_body<SweepWish>(req)?) } else { Option<SweepWish>.None }
+    if path == "/api/sync-sweep/run" {
+        if sync_runtime() is .None { fail stop_with(400, "Enable Follow along before running a sync.") }
+        if !Catalogue.ready() { fail stop_with(503, "The library is still being scanned.") }
+    }
+    if !hold(SCHEDULES, 30) { fail stop_with(503, "Sync schedules are being changed. Try again in a moment.") }
+    defer Libation.give(SCHEDULES)
+    if path == "/api/sync-schedules" { return .Some(json_answer(200, std.json.encode(plans(data)?), req)) }
+    if one {
+        let all = plans(data)?
+        let active = Syncs.of(book) is .Some(_)
+        for p in all { if p.book_id == book && (p.status == "submitted" || (p.status == "dispatching" && active)) { fail stop_with(409, "This sync has already joined the queue and cannot be cancelled here.") } }
+        all.retain { p => p.book_id != book }
+        keep_plans(data, all)?
+        return .Some(answer(204, "", "", req))
+    }
+    if path == "/api/sync-sweep/run" {
+        let r = run_sweep(data, std.u64.MAX)
+        let s = sweep_rule(data)?
+        s.last_run_at = .Some(unix_millis())
+        s.last_queued = .Some(r.queued)
+        s.last_error = r.error.clone()
+        keep_sweep(data, s)?
+        return .Some(json_answer(200, "{\"queued\":${r.queued},\"skipped\":${r.skipped},\"error\":${std.json.encode(r.error)}}", req))
+    }
+    let s = sweep_rule(data)?
+    if wish is .Some(w) {
+        let n = w.books_per_night ?? 2
+        if n < 1 || n > 100 { fail stop_with(400, "Choose between 1 and 100 books per night.") }
+        if w.enabled {
+            let r = night_rule(w.local_time, w.time_zone)?
+            s.next_run_at = next_night(r, r.day(now), now)?
+            s.local_time = w.local_time.clone()
+            s.time_zone = w.time_zone.clone()
+            // A new time answers whatever the last run complained about.
+            s.last_error = .None
+        }
+        s.enabled = w.enabled
+        s.books_per_night = .Some(n)
+        keep_sweep(data, s)?
+    }
+    .Some(json_answer(200, sweep_shown(s), req))
+}
+
+priv fn let_plan(data: str, book: str, at: u64) needs { Syncs, Libation, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
+    if !hold(SCHEDULES, 30) { fail stop_with(503, "Sync schedules are being changed. Try again in a moment.") }
+    defer Libation.give(SCHEDULES)
+    if Syncs.of(book) is .Some(_) { fail stop_with(409, "This book is already queued, syncing, or paused.") }
+    let all = plans(data)?
+    all.retain { p => p.book_id != book }
+    all.push(SyncPlan { book_id: book.clone(), run_at: at, status: "scheduled", job_id: .None, error: .None })
+    all.sort_by { a, b => a.run_at.cmp(b.run_at) }
+    keep_plans(data, all)?
+}
+
+// Every fifteen seconds.
+
+/// Hands a planned sync to the queue and notes what became of it.
+priv fn SyncPlan.submit(mut p: SyncPlan) needs { Syncs, Addon, Catalogue, std.sys.Fs, std.sys.Random } {
+    try { p.job_id = .Some(ask_sync(p.book_id, [])?); p.status = "submitted" } catch {
+        Refused { message, .. } => { p.status = "failed"; p.error = .Some(message.clone()) },
+        _ => { p.status = "failed"; p.error = .Some("Internal server error.") },
+    }
+}
+
+priv fn look_at_plans(data: str) needs { Syncs, Addon, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { StoreError } {
+    let all = plans(data)?
+    let (now, ready) = (unix_millis(), Catalogue.ready())
+    for i in 0..all.len() {
+        if all[i].status == "submitted" {
+            let j = if all[i].job_id is .Some(id) { Syncs.look(id) } else { Option<JobStatus>.None }
+            if j is .Some(found) { if !all[i].ended(found) { continue } } else {
+                all[i].status = "failed"
+                all[i].error = .Some("The saved job result is no longer available. Check the book’s sync status before retrying.")
+            }
+        } else if all[i].status == "dispatching" {
+            // The server stopped between noting this and queueing it.
+            if !ready || sync_runtime() is .None { continue }
+            let (there, newest): (Option<str>, u64) = (.None, all[i].run_at)
+            for j in Syncs.all() { if j.target_id == Option<str>.Some(all[i].book_id.clone()) && j.asked_at() >= newest { newest = j.asked_at(); there = .Some(j.id.clone()) } }
+            if there is .Some(_) { all[i].status = "submitted"; all[i].job_id = there } else { all[i].submit() }
+        } else if all[i].status == "scheduled" && now >= all[i].run_at {
+            if now - all[i].run_at > LATEST_MS {
+                all[i].status = "missed"
+                all[i].error = .Some("The server missed this start time by more than 15 minutes. Schedule it again.")
+            } else {
+                if !ready { continue }
+                // Noted first: a stop in between must neither lose it nor run it twice.
+                all[i].status = "dispatching"
+                keep_plans(data, all)?
+                all[i].submit()
+            }
+        } else { continue }
+        keep_plans(data, all)?
+    }
+}
+
+priv fn look_at_sweep(data: str) needs { Syncs, Addon, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError } {
+    let s = sweep_rule(data)?
+    let now = unix_millis()
+    if !s.enabled || now < s.next_run_at || !Catalogue.ready() { return }
+    let r = night_rule(s.local_time, s.time_zone)?
+    let late = now - s.next_run_at > LATEST_MS
+    // Never the same night twice, and never one that is over.
+    s.next_run_at = next_night(r, std.num.max(r.day(s.next_run_at) + 1, r.day(now)), now)?
+    s.last_error = .None
+    if late {
+        s.last_error = .Some("The server missed a nightly sweep by more than 15 minutes. The next one is scheduled.")
+        keep_sweep(data, s)?
+        return
+    }
+    s.last_run_at = .Some(now)
+    s.last_queued = .None
+    // Before queueing, so that a crash midway does not sweep again at the next start.
+    keep_sweep(data, s)?
+    let done = run_sweep(data, s.books_per_night ?? 2)
+    s.last_queued = .Some(done.queued)
+    s.last_error = done.error
+    keep_sweep(data, s)?
+}
+
+pub fn keep_schedules(data: str, every: u64) needs { Syncs, Addon, Libation, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    while !std.tasks.scope_cancelled() {
+        if hold(SCHEDULES, 10) {
+            try { look_at_plans(data)?; look_at_sweep(data)? } catch {
+                Refused { message, .. } => std.sys.Stdio.eprintln("operalibre: could not process sync schedules: $message"),
+                StoreError { message } => std.sys.Stdio.eprintln("operalibre: could not process sync schedules: $message"),
+            }
+            Libation.give(SCHEDULES)
+        }
+        rest(every)
+    }
+}

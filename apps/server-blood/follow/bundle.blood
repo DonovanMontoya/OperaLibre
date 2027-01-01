@@ -1,0 +1,52 @@
+/// Carries the frozen windows of a plan to another computer, without whole audiobooks.
+namespace follow
+
+pub fn pack_up(plan_file: str, out: str, ffmpeg: str, ffprobe: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Wrong } {
+    let plan = json_in(plan_file)?
+    new_folder(out)?
+    let root = whole(out)
+    let books: Vec<std.json.Value> = []
+    for b in list_at(plan, "books") {
+        if word(b, "status") != Option<str>.Some("planned") { fail wrong("Cannot bundle a blocked plan") }
+        let folder = "$root/${needed(b, "id")?}"
+        new_folder(folder)?
+        let (audio, source) = (needed(b, "audio")?, folder_of(needed(b, "scopeManifest")?))
+        let long: Option<f64> = try std.num.parse_f64(library.trimmed(told(ffprobe, ["-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", audio.clone()])?))
+        let .Some(seconds) = long else { fail wrong("$audio has no length.") }
+        copy_file("$source/scopes.json", "$folder/scopes.json")?
+        save("$folder/input.json", with(json_in("$source/input.json")?, [("audioDurationSeconds", real(seconds))]))?
+        copy_file(needed(b, "epub")?, "$folder/book.epub")?
+        let clips: Vec<(str, std.json.Value)> = []
+        let first = ""
+        for i in planned_scopes(b)? {
+            let .Some((from, to)) = range_at(member(b, "audioSamples") ?? .Null, "$i") else { fail wrong("Chapter $i has no frozen window.") }
+            let path = "$folder/$i.flac"
+            run(ffmpeg, ["-nostdin", "-v", "error", "-ss", "$from", "-i", audio.clone(), "-t", "${to - from}", "-map", "0:a:0", "-vn", "-ac", "1", "-ar", "16000", "-sample_fmt", "s16", "-c:a", "flac", path.clone()], .None, 600)?
+            clips.push(("$i", object_of([("path", text(path)), ("start", real(from)), ("end", real(to)), ("sha256", text(digest_of(path)?))])))
+            if first == "" { first = path }
+        }
+        books.push(with(b, [("sourceAudioSha256", text(digest_of(audio)?)), ("originalAudio", text(audio)), ("epub", text("$folder/book.epub")), ("scopeManifest", text("$folder/scopes.json")), ("audioClips", object_of(clips)), ("audio", text(first)), ("audioCandidates", list_of([text(first)]))]))
+        say("${word(b, "title") ?? ""}: bundled unchanged frozen windows")
+    }
+    save("$out/plan.json", with(plan, [("parentPlanSha256", text(digest_of(plan_file)?)), ("bundleRoot", text(root)), ("books", list_of(books))]))?
+}
+
+/// A plan with the paths of the folder it was carried to.
+pub fn settle_in(plan_file: str, out: str) needs { std.sys.Fs } fails { Wrong } {
+    if is_there(out) { fail wrong("Choose a new relocated plan path") }
+    let plan = json_in(plan_file)?
+    let (old, root) = (needed(plan, "bundleRoot")?, folder_of(whole(plan_file)))
+    let books: Vec<std.json.Value> = []
+    for b in list_at(plan, "books") {
+        let new = b.clone()
+        for k in ["epub", "audio", "scopeManifest"] { new = with(new, [(k.clone(), text(moved(needed(b, k)?, old, root)?))]) }
+        let clips: Vec<(str, std.json.Value)> = []
+        for i in planned_scopes(b)? { let c = member(member(b, "audioClips") ?? .Null, "$i") ?? .Null; clips.push(("$i", with(c, [("path", text(moved(needed(c, "path")?, old, root)?))]))) }
+        new = with(new, [("audioCandidates", list_of([text(needed(new, "audio")?)])), ("audioClips", object_of(clips))])
+        let _ = audio_digests(new)?
+        if digest_of(needed(new, "epub")?)? != needed(new, "epubSha256")? { fail wrong("Bundled EPUB changed") }
+        books.push(new)
+    }
+    save(out, with(plan, [("bundleRoot", text(root)), ("transportPlanSha256", text(digest_of(plan_file)?)), ("books", list_of(books))]))?
+}
+priv fn moved(p: str, old: str, root: str) -> str fails { Wrong } { if !p.starts_with("$old/") { fail wrong("$p is not in the bundle.") }; "$root/${p[old.len() + 1..]}" }

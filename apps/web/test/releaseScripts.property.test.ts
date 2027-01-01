@@ -33,6 +33,7 @@ test("accepted app version changes only ever move upward", () => {
     (start, build, requests) => {
       let fields: VersionFields = {
         server: "0.5.6", serverLock: "0.5.6", launcher: "0.5.6", launcherLock: "0.5.6",
+        bloodVersion: "0.5.6", bloodMark: "0.5.6",
         iosVersion: text(start), androidName: text(start), iosBuild: String(build),
         androidCode: String(androidVersionCode(text(start), build))
       };

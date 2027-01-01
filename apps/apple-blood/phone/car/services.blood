@@ -1,0 +1,29 @@
+/// What the car's side needs from the phone.
+namespace car
+
+/// The app's settings. Each value keeps the kind today's app gave it: texts as texts, records as data.
+pub service Settings {
+    fn text(key: str) -> Option<str>;
+    fn set_text(key: str, value: Option<str>);
+    fn data(key: str) -> Option<str>;
+    fn set_data(key: str, value: Option<str>);
+    fn number(key: str) -> f64;
+    fn set_number(key: str, value: f64);
+    fn flag(key: str) -> bool;
+    fn set_flag(key: str, value: bool);
+    fn texts(key: str) -> Vec<(str, str)>;
+    fn set_texts(key: str, value: Option<Vec<(str, str)>>);
+}
+/// The folder the app shares with its widgets, and their drawing.
+pub service Shared {
+    fn folder() -> Option<str>;
+    fn redraw(kind: str);
+}
+/// Covers. `show` answers a small JPEG of what the car shows for a book, and a number that changes with the picture.
+pub service Covers {
+    fn mark_of(b: Book) -> u64;
+    fn small(b: Book) -> Option<Vec<u8>>;
+    /// Looks through the covers again on a thread of its own: all of them with a car, otherwise only this book's.
+    fn refresh(l: Library, all: bool, book: Option<str>);
+    fn forget();
+}

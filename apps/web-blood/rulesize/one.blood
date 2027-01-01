@@ -1,0 +1,58 @@
+/// Everything in group 1, on top of `wire`.
+namespace rulesize.one
+@export("use_one")
+pub fn use_one(text: [u8], which: u32, x: f64, y: f64) -> f64 {
+    if which == 1000 { return rulesize.wire.use_wire(text).to_f64() }
+    let t = std.text.from_utf8_lossy(text)
+    let ot = Option<str>.Some(t.clone())
+    let books: Vec<rules.Book> = rules.read_library(text) ?? []
+    let p: Option<rules.Progress> = rules.read_checkpoint(ot, t)
+    if p is .Some(q) { if which == 99 { let o = rules.Out.new(); q.write(mut o); return o.done().len().to_f64() } }
+    let (nx, on) = (Option<f64>.Some(x), y > 0.0)
+    if books.len() == 0 { return 0.0 }
+    let b = books[0]
+    let segs = rules.chapter_segments(b.chapters, x)
+    let s = match which {
+        0 => rules.format_time(nx), 1 => rules.count_label(x, "a", ot), 2 => rules.format_file_size(x), 3 => rules.libation_message(ot, ot, t) ?? "", 4 => b.subtitle(), 5 => rules.format_minutes(nx),
+        6 => rules.format_elapsed(ot, ot, x) ?? "", 7 => b.progress_label(), 8 => b.reading_status().label(), 9 => b.compact_progress() ?? "", 10 => if rules.summarize_shared(b.shared_progress) is .Some(z) { z.label.clone() } else { "" },
+        11 => rules.volume_key(t, t), 12 => rules.gain_label(x), 13 => rules.write_gains(rules.read_gains(ot, on), on), 14 => b.auto_volume_status().describe() ?? "", 15 => rules.joined(rules.audio_issues(b.audio_analysis), ""),
+        16 => rules.speed_label(x), 17 => rules.sleep_label(x), 18 => rules.write_sleep_timers(rules.read_sleep_timers(ot)), 19 => rules.stream_failure(.Some(which)), 20 => rules.server_storage_key(t, t), 21 => rules.checkpoint_key(t, t, t),
+        22 => rules.queue_identity_after_restore(on, ot, ot, ot, on, on) ?? "", 23 => rules.book_to_open(books, ot, ot) ?? "", 24 => rules.book_to_play(books, ot, on) ?? "", 25 => rules.plain_title(t), 26 => rules.plain_asin(ot) ?? "", 27 => rules.unsynced_volume_key(t, t),
+        28 => rules.restored_book_after(ot, ot, on) ?? "", _ => "",
+    }
+    let k = s.len().to_f64() + (match which {
+        30 => b.track_start(b.track_at(t)), 31 => rules.compare_reading_status(b, books[books.len() - 1]).to_f64(), 32 => rules.db_of_gain(rules.gain_of_db(x)), 33 => b.with_auto_volume(on).volume_gain, 34 => rules.read_speed(ot), 35 => rules.listening_seconds(x, y),
+        36 => rules.typed_sleep_minutes(t) ?? 0.0, 37 => rules.sleep_choices(rules.keep_sleep_timer([x], y))[0], 38 => rules.report_position(t, ot, x, y) ?? 0.0, 39 => rules.native_queue(b, x.to_u64(), segs, []).len().to_f64(), 40 => rules.split_hours(x).0,
+        41 => if rules.place_in_tracks(b.tracks, p) is .Some(z) { z.seconds } else { 0.0 }, 42 => if rules.chapter_at(segs, y) is .Some(z) { z.end } else { 0.0 }, _ => 0.0,
+    })
+    let yes = match which {
+        50 => rules.played_past_chapter(segs, x, y), 51 => rules.owns_pending_play(ot, x, y, ot), 52 => rules.play_intent_is_for(on, ot, ot, on), 53 => rules.can_publish_queue([rules.local_first(ot, t)], on), 54 => rules.queue_is_ready(on, ot, ot), 55 => rules.queue_refresh_resumes(on, on, ot, ot),
+        56 => rules.resumes(b.progress), 57 => rules.needs_sync(p, ot), 58 => rules.answer_wins(p, p), 59 => rules.adopts_server(p, p), 60 => rules.lifts_reset_guard(nx, nx), 61 => rules.ended_short(x, nx, y), 62 => rules.suspect_reset(p, p), 63 => b.is_copy_of(books[books.len() - 1]), _ => false,
+    }
+    k + (if yes { 1.0 } else { 0.0 }) + lives(which, t, x, y, p, books)
+}
+priv fn lives(which: u32, t: str, x: f64, y: f64, p: Option<rules.Progress>, books: [rules.Book]) -> f64 {
+    let n: u64 = 0
+    if which < 80 { return 0.0 }
+    let w = rules.Writer.new(t)
+    if p is .Some(q) {
+        let e = w.edit(w.identify(q, t), p, .Some(t.clone()), y > 0.0, .None, t)
+        let f = w.rebase(e, q, rules.synced(q, t, p), t)
+        n += f.updated_at.len() + (if w.is_other(rules.freshest([p.clone(), rules.adopted(p, y > 0.0, t)])) { 1 } else { 0 }) + (if rules.overruled(q, f) { 1 } else { 0 })
+        if rules.summarize_progress(.Some(x), books[0].tracks, p) is .Some(s) { n += n0(s.server_revision()); if rules.progress_of_summary(t, .Some(s)) is .Some(z) { n += z.updated_at.len() } }
+    }
+    let g = rules.GainSync.new(Map.new())
+    n += g.write(t, x).send.len() + g.settled(t, x, if y > 0.0 { .Stored } else { .Failed }).send.len() + g.retry().send.len()
+    if rules.merge_gains(mut g.owed, books, mut g.pending) { n += 1 }
+    let l = rules.Listening.new()
+    n += l.update(t, y > 0.0, x, y).len() + l.skip_to(t, x, t).len() + l.timer(if y > 1.0 { .Skip } else { .Stop }, y).len() + l.sleep_timer_set(x, y > 0.0, y).len() + l.closing(x).len()
+    l.explain_stop(t, x)
+    let (r, k, tr) = (rules.Reporter.new(), rules.KeyedQueue.new(), rules.Transitions.new())
+    if r.add(if y > 0.0 { .Start { track: t.clone(), position: x } } else { .Stop { track: t.clone(), position: x } }) is .Some(_) { n += 1 }
+    if r.done(y > 1.0) is .Some(_) { n += 1 }
+    if k.add(t, n) { n += k.done(t) ?? 0 }
+    if tr.add(n) is .Some(_) { n += 1 }
+    if tr.done() is .Some(_) { n += 1 }
+    n.to_f64()
+}
+priv fn n0(s: Option<str>) -> u64 { if s is .Some(t) { t.len() } else { 0 } }

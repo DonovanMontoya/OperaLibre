@@ -1,0 +1,354 @@
+/// Finds books on disk. Each folder of audio is one book; a file directly in the root is its own.
+namespace library
+
+@derive(std.Json)
+pub struct Chapter {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub title: str
+    pub track_id: str
+    pub track_index: u64
+    pub start_seconds: f64
+    pub end_seconds: Option<f64>
+    pub source: str
+}
+
+@derive(std.Json)
+pub struct Track {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub title: str
+    pub file_name: str
+    pub index: u64
+    pub duration_seconds: Option<f64>
+    pub stream_url: str
+    pub chapters: Vec<Chapter>
+    pub metadata: Summary
+}
+
+pub struct Book {
+    pub id: str
+    pub title: str
+    pub author: Option<str>
+    pub narrator: Option<str>
+    pub seconds: Option<f64>
+    pub asin: Option<str>
+    pub added_at: u64
+    pub chapters: Vec<Chapter>
+    pub metadata: Summary
+    pub tracks: Vec<Track>
+    /// File path of each track, in order.
+    pub paths: Vec<str>
+    /// Tracks that carry a picture.
+    pub art: Vec<u64>
+    /// Changes when the files do.
+    pub print: str
+}
+
+priv const AUDIO: [str; 10] = ["aac", "aiff", "flac", "m4a", "m4b", "mp3", "mp4", "ogg", "opus", "wav"]
+priv const SYSTEM_FOLDERS: [str; 6] = ["#recycle", "@recycle", "@eadir", "$$recycle.bin", "system volume information", "lost+found"]
+
+pub fn file_name(path: str) -> str {
+    let at = path.len()
+    while at > 0 && path.byte(at - 1) != '/' { at -= 1 }
+    path[at..].clone()
+}
+
+/// A file name without its last extension.
+pub fn stem(name: str) -> str {
+    let at = name.len()
+    while at > 1 && name.byte(at - 1) != '.' { at -= 1 }
+    if at <= 1 { name.clone() } else { name[..at - 1].clone() }
+}
+
+priv fn extension(name: str) -> str { let s = stem(name); if s.len() == name.len() { "" } else { std.text.ascii_lower_str(name[s.len() + 1..].clone()) } }
+
+pub fn is_audio(name: str) -> bool {
+    let ext = extension(name)
+    for a in AUDIO { if a == ext { return true } }
+    false
+}
+
+/// Hidden files and the folders NAS and desktop systems keep for themselves.
+pub fn is_ignored(name: str, folder: bool) -> bool {
+    if name.starts_with(".") && !name.starts_with("..") { return true }
+    if !folder { return false }
+    let lower = std.text.ascii_lower_str(name)
+    for s in SYSTEM_FOLDERS { if s == lower { return true } }
+    false
+}
+
+priv const DEEPEST: u64 = 64
+/// How many things left out are told apart.
+priv const MOST_ODD: u64 = 50
+
+priv fn left_out(mut odd: Vec<str>, line: str) { if odd.len() < MOST_ODD { odd.push(line.clone()) } else if odd.len() == MOST_ODD { odd.push("more files or folders are not shown for reasons like these") } }
+
+/// Every audio file under `dir`, and how many folders could not be read.
+/// The names of the other files in each folder are kept in `beside`, so that nobody lists the folder again.
+priv fn walk(dir: str, depth: u64, mut files: Vec<str>, mut sheets: Vec<str>, mut beside: Map<str, Vec<str>>, mut odd: Vec<str>, mut errors: u64) needs { std.sys.Fs } {
+    let listing: Option<std.os.DirListing> = try std.sys.Fs.list_lossless(dir)
+    let .Some(found) = listing else {
+        errors += 1
+        return
+    }
+    if depth > DEEPEST {
+        left_out(mut odd, "$dir is more than $DEEPEST folders deep, so nothing in it is shown")
+        return
+    }
+    let entries = found.entries
+    let top = operalibre.bare(dir)
+    for name in found.invalid { left_out(mut odd, "$top/${std.text.from_utf8_lossy(name)} has a name that is not UTF-8 and is not shown. Rename it to see it in the library") }
+    beside.insert(dir.clone(), others_among(entries))
+    for e in entries {
+        let folder = e.kind == std.sys.FileKind.Dir
+        if is_ignored(e.name, folder) { continue }
+        if folder && std.os.windows() && (e.name.ends_with(".") || e.name.ends_with(" ")) {
+            left_out(mut odd, "$top/${e.name} ends in a dot or a space, which Windows leaves out when it opens a folder, so nothing in it is shown. Rename it to see it in the library")
+            continue
+        }
+        if folder { walk("$top/${e.name}", depth + 1, mut files, mut sheets, mut beside, mut odd, mut errors) } else if e.kind == std.sys.FileKind.File && is_audio(e.name) { files.push("$top/${e.name}") } else if e.kind == std.sys.FileKind.File && is_cue(e.name) { sheets.push("$top/${e.name}") }
+    }
+}
+
+priv fn by_name(mut paths: Vec<str>) {
+    let keyed: Vec<(str, str)> = []
+    for p in paths { keyed.push((std.text.lower(p), p.clone())) }
+    keyed.sort_by { a, b => a.0.cmp(b.0) }
+    paths = [k.1.clone() for k in keyed]
+}
+
+priv struct Folder { key: str, files: Vec<str> }
+
+priv fn grouped(root: str, files: Vec<str>) -> Vec<Folder> {
+    let at: Map<str, u64> = Map.new()
+    let out: Vec<Folder> = []
+    for f in files {
+        let dir = operalibre.folder_of(f) ?? root
+        let key = if dir == root { f.clone() } else { dir }
+        if at.get_cloned(key) is .Some(i) { out[i].files.push(f.clone()) } else {
+            at.insert(key.clone(), out.len())
+            out.push(Folder { key, files: [f.clone()] })
+        }
+    }
+    let keys = [g.key.clone() for g in out]
+    by_name(mut keys)
+    let sorted: Vec<Folder> = []
+    for k in keys { if at.get_cloned(k) is .Some(i) { sorted.push(out[i].clone()) } }
+    sorted
+}
+
+priv struct Read { print: str, info: TrackInfo, size: u64, ms: u64 }
+
+/// How many files are read at the same time.
+priv const HANDS: u64 = 4
+
+/// What there is to know of the files that are as they were at the last scan. Several are read at once: with small files or
+/// on a network drive most of a scan is waiting. Such a file has been read before without harm, so there is no note of it.
+/// Whatever is left out here is read one by one.
+priv fn read_unchanged(root: str, paths: Vec<str>, above: u64, old: Map<str, CachedPrint>) -> Map<str, Read> needs { Whereabouts, std.os.Libc, Caution, std.sys.Fs, std.tasks.Tasks } {
+    let all: Map<str, Read> = Map.new()
+    if old.len() == 0 || paths.len() < 2 * HANDS || !Caution.calm() { return all }
+    scope {
+        let hands = Vec.new_linear<std.tasks.Task<Vec<(u64, Read)>, std.tasks.NoError>>()
+        for h in 0..HANDS { hands.push_linear(fork { every_fourth(root, paths, h, above, old) }) }
+        Vec.drain_with(move hands) { move task => for (i, r) in std.tasks.Task.join_ok(move task) { all.insert(paths[i].clone(), r.clone()) } }
+    }
+    all
+}
+priv fn every_fourth(root: str, paths: Vec<str>, first: u64, above: u64, old: Map<str, CachedPrint>) -> Vec<(u64, Read)> needs { Whereabouts, std.os.Libc, Caution, std.sys.Fs } {
+    let out: Vec<(u64, Read)> = []
+    let i = first
+    while i < paths.len() {
+        if read_again(root, paths[i], old.get_cloned(paths[i][above..].clone())) is .Some(r) { out.push((i, r)) }
+        i += HANDS
+    }
+    out
+}
+priv fn read_again(root: str, path: str, before: Option<CachedPrint>) -> Option<Read> needs { Whereabouts, std.os.Libc, Caution, std.sys.Fs } {
+    let .Some(c) = before else { return .None }
+    try {
+        let Opened { fd, stat } = move open_looked(root, path)?
+        defer std.sys.close_quiet(move fd)
+        let ms = milliseconds(stat)
+        if c.size != stat.len || c.modified_ms != ms { return .None }
+        .Some(Read { print: c.fingerprint.clone(), info: if Caution.bars(path, stat.len, ms) { TrackInfo { summary: Summary {} } } else { info_of(fd, stat.len, path) }, size: stat.len, ms })
+    } catch { std.sys.IoError { .. } => .None }
+}
+priv fn milliseconds(s: std.sys.Stat) -> u64 { if s.modified.ns > 0 { (s.modified.ns / 1000000).to_u64() } else { 0 } }
+/// What an open audio file says about itself.
+pub fn info_of(fd: std.os.Fd, size: u64, path: str) -> TrackInfo needs { std.sys.Fs } {
+    if tags.read(fd, size) is .Some(found) { describe(found, file_name(path)) } else { TrackInfo { summary: Summary {} } }
+}
+
+/// Fingerprints and describes one file, reusing the stored fingerprint while it is unchanged.
+priv fn read_file(root: str, path: str, before: Option<CachedPrint>) -> Read needs { Whereabouts, std.os.Libc, Caution, std.sys.Fs } fails { std.sys.IoError } {
+    let Opened { fd, stat } = move open_looked(root, path)?
+    defer std.sys.close_quiet(move fd)
+    let ms = milliseconds(stat)
+    let kept: Option<str> = .None
+    if before is .Some(c) { if c.size == stat.len && c.modified_ms == ms { kept = .Some(c.fingerprint.clone()) } }
+    let print = if kept is .Some(p) { p.clone() } else { file_print(fd, stat.len)? }
+    Read { print, info: if Caution.allows(path, stat.len, ms) { info_of(fd, stat.len, path) } else { TrackInfo { summary: Summary {} } }, size: stat.len, ms }
+}
+
+/// The length in seconds of the audio at `path`, when it can be told.
+pub fn length_of(path: str) -> Option<f64> needs { std.sys.Fs } {
+    try {
+        let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        defer std.sys.close_quiet(move fd)
+        if tags.read(fd, std.sys.Fs.size(fd)?) is .Some(f) { if f.millis > 0 { return .Some(f.millis.to_f64() / 1000.0) } }
+        .None
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Scans `root`, updating `store`. `.None` when the scan is not to be trusted.
+/// `beside` gets the names of the other files in each folder, `odd` what is left out and why.
+pub fn scan(root: str, mut store: Identities, now: u64, mut beside: Map<str, Vec<str>>, mut odd: Vec<str>) -> Option<Vec<Book>> needs { Whereabouts, std.os.Libc, Caution, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno } {
+    let files: Vec<str> = []
+    let errors: u64 = 0
+    let sheets: Vec<str> = []
+    walk(root, 0, mut files, mut sheets, mut beside, mut odd, mut errors)
+    // Folder by folder, as paths compare.
+    sheets.sort_by { a, b => a.replace("/", "\u{1}").cmp(b.replace("/", "\u{1}")) }
+    by_name(mut files)
+    let folders = grouped(root, files)
+    let above = operalibre.below(root, "").len()
+    let aliases = [f.key[above..].clone() for f in folders]
+    if !accept(mut store, aliases, errors) { return .None }
+    let old = store.fingerprint_cache.get_cloned("default") ?? Map.new()
+    let cache: Map<str, CachedPrint> = Map.new()
+    let known = read_unchanged(root, files, above, old)
+    let groups: Vec<Group> = []
+    let infos: Vec<Vec<TrackInfo>> = []
+    let read: Vec<Folder> = []
+    for f in folders {
+        let g = Group { print: "", alias: f.key[above..].clone(), track_prints: [], track_aliases: [], seconds: .None, oldest: std.u64.MAX }
+        let tracks: Vec<TrackInfo> = []
+        let total: f64 = 0.0
+        let timed = true
+        let files: Vec<str> = []
+        for path in f.files {
+            let alias = path[above..].clone()
+            let r = if known.remove(path) is .Some(k) { k } else { try { read_file(root, path, old.get_cloned(alias))? } catch { e => {
+                // One such file must not take the whole library along. Elsewhere a link has just come in its place, and the next scan sees that.
+                if !std.os.windows() || e.kind != ELSEWHERE { fail e }
+                left_out(mut odd, "$path really lies in another place, so it is not shown")
+                continue
+            } } }
+            cache.insert(alias.clone(), CachedPrint { fingerprint: r.print.clone(), size: r.size, modified_ms: r.ms })
+            files.push(path.clone())
+            if r.info.seconds is .Some(s) { total += s } else { timed = false }
+            g.oldest = std.num.min(g.oldest, r.ms / 1000)
+            g.track_prints.push(r.print.clone())
+            g.track_aliases.push(alias)
+            tracks.push(r.info)
+        }
+        if files.len() == 0 { continue }
+        read.push(Folder { key: f.key.clone(), files })
+        g.print = book_print(g.track_prints)
+        if timed && total > 0.0 { g.seconds = .Some(total) }
+        groups.push(g)
+        infos.push(tracks)
+    }
+    folders = read
+    store.fingerprint_cache.insert("default", cache)
+    let ids = resolve(mut store, groups, now)?
+    settle(mut store)
+    apply_cues(root, sheets, folders, mut infos)
+    let books: Vec<Book> = []
+    let records = records_among(beside)
+    for i in 0..folders.len() { books.push(assemble(folders[i], ids[i], infos[i], groups[i].print, record_for(root, folders[i].key, folders[i].files, mut records), libro_record(root, folders[i].key))) }
+    .Some(books)
+}
+
+priv fn first_text(tracks: Vec<TrackInfo>, pick: TrackInfo -> Option<str> from { pick }) -> Option<str> {
+    for t in tracks { let found = pick(t); if found is .Some(_) { return found } }
+    .None
+}
+
+/// A chapter's id, made as the Rust server makes it, so that what a client stored about one still fits after a change of
+/// servers. It writes a whole number of seconds without a fraction.
+priv fn chapter_id(track: str, start: f64) -> str {
+    let at = "$start"
+    if at.ends_with(".0") { at = at[..at.len() - 2].clone() }
+    operalibre.stable_id("$track:$at")
+}
+
+priv fn assemble(f: Folder, id: Resolved, infos: Vec<TrackInfo>, print: str, record: Option<Record>, bought: Option<LibroBook>) -> Book {
+    let tracks: Vec<Track> = []
+    let seconds: Option<f64> = .Some(0.0)
+    for i in 0..infos.len() {
+        let name = file_name(f.files[i])
+        let track_id = id.track_ids[i].clone()
+        let chapters: Vec<Chapter> = []
+        for c in infos[i].chapters {
+            chapters.push(Chapter {
+                id: chapter_id(track_id, c.start), title: clean(c.title), track_id: track_id.clone(), track_index: i,
+                start_seconds: c.start, end_seconds: c.end, source: c.source.clone(),
+            })
+        }
+        let title = if infos[i].title is .Some(t) { clean_title(t) } else { clean_title(stem(name)) }
+        if infos[i].seconds is .Some(s) { if seconds is .Some(sum) { seconds = .Some(sum + s) } } else { seconds = .None }
+        tracks.push(Track {
+            title, file_name: name, index: i, duration_seconds: infos[i].seconds,
+            stream_url: "/api/books/${id.book_id}/tracks/$track_id/stream", chapters, metadata: infos[i].summary.clone(), id: track_id,
+        })
+    }
+    let title = if infos.len() == 1 {
+        if infos[0].summary.album is .Some(a) { a.clone() } else if infos[0].title is .Some(t) { t.clone() } else { stem(file_name(f.files[0])) }
+    } else { file_name(f.key) }
+    let (author, narrator, book_asin) = (first_text(infos) { t => t.author.clone() }, first_text(infos) { t => t.narrator.clone() }, first_text(infos) { t => t.asin.clone() })
+    let summary = book_summary(infos)
+    // The store a book came from knows it better than the file's own tags do.
+    if bought is .Some(b) {
+        title = b.title.clone()
+        summary = merged(b.summary(), summary)
+        if b.authors.len() > 0 { author = .Some(std.text.join(b.authors, ", ")) }
+        let readers = b.info().narrators
+        if readers.len() > 0 { narrator = .Some(std.text.join(readers, ", ")) }
+    }
+    // What Libation saved beside the book was written by its publisher, and comes before the file's own tags.
+    if record is .Some(r) {
+        if r.title is .Some(t) { title = t.clone() }
+        summary = merged(r.summary, summary)
+        author = either(r.author, author)
+        narrator = either(r.narrator, narrator)
+        book_asin = either(r.asin, book_asin)
+    }
+    Book {
+        id: id.book_id.clone(),
+        title: clean_title(title),
+        author, narrator, asin: book_asin,
+        seconds,
+        added_at: id.added_at,
+        chapters: book_chapters(tracks),
+        metadata: summary,
+        paths: f.files.clone(),
+        art: [i for i in 0..infos.len() if infos[i].has_art],
+        print: print.clone(),
+        tracks,
+    }
+}
+
+/// Chapters on the whole book's clock. Files without their own count as chapters, except beside
+/// embedded ones: there an unmarked file continues the chapter before it.
+priv fn book_chapters(tracks: Vec<Track>) -> Vec<Chapter> {
+    let embedded = false
+    for t in tracks { for c in t.chapters { if c.source != SOURCE { embedded = true } } }
+    let out: Vec<Chapter> = []
+    let offset: f64 = 0.0
+    for t in tracks {
+        if tracks.len() > 1 && !embedded && t.chapters.len() == 0 {
+            let end: Option<f64> = if t.duration_seconds is .Some(d) { .Some(offset + d) } else { .None }
+            out.push(Chapter { id: chapter_id(t.id, offset), title: t.title.clone(), track_id: t.id.clone(), track_index: t.index, start_seconds: offset, end_seconds: end, source: "track-boundary" })
+        }
+        for c in t.chapters {
+            let moved = c.clone()
+            moved.start_seconds += offset
+            if c.end_seconds is .Some(e) { moved.end_seconds = .Some(e + offset) }
+            out.push(moved)
+        }
+        offset += t.duration_seconds ?? 0.0
+    }
+    out.sort_by { a, b => if a.start_seconds < b.start_seconds { Ordering.Less } else if a.start_seconds > b.start_seconds { Ordering.Greater } else { Ordering.Equal } }
+    out
+}

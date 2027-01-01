@@ -1,0 +1,30 @@
+/// Everything in group 4, on top of `wire`.
+namespace rulesize.four
+@export("use_four")
+pub fn use_four(text: [u8], which: u32, x: f64, y: f64) -> u64 {
+    if which == 1000 { return rulesize.wire.use_wire(text).to_u64() }
+    let t = std.text.from_utf8_lossy(text)
+    let on = y > 0.0
+    match which {
+        0 => { let r = rules.TagReader.new(.Some(which.to_u64())); let n = if r.fed(text) == .Done { 1u64 } else { 0 }; if r.unread() == .Failed { n += 1 }; n + r.tags.cover.len() + r.tags.chapters.len() + r.tags.raw_fields.len() },
+        1 => rules.label_score(rules.read_label(t), rules.read_label(t)).to_u64(), 2 => if rules.same_page(t, t) { 1 } else { 0 },
+        3 => { let .Some(m) = rules.read_sync_map(text) else { return 0 }; let p = rules.page_text([t.clone()]); let all = p.sentences(m.sentences, t); (rules.sentence_at(m.sentences, x, y, m.gaps) ?? 0) + rules.narrated_letter(m.sentences[0], x, y).to_u64() + (rules.sentence_of_tap(all, which.to_u64()) ?? 0) + (p.at(0, 1) ?? 0) + (if p.find(rules.page_needle(t), 0) is .Some(f) { f.next } else { 0 }) + (if m.is_followed() { 1 } else { 0 }) },
+        4 => if rules.turns_to_picture(t, on, on, t, .Some(x), on) { 1 } else { 0 }, 5 => if rules.may_open(t, on, t) { 1 } else { 0 },
+        6 => { let b = rules.read_library(text) ?? []; if b.len() == 0 { return 0 }; let n = b[0].companion_groups().text.len() + (if b[0].has_extras() { 1 } else { 0 }) + rules.achievements(b, x, y, on).len() + rules.rivalries(b, t, on).len(); if b[0].follow_mode(.Some(on), on) is .Some(m) { n += m.words().0.len() }; if b[0].companions is .Some(c) { n += c[0].describe().len() + c[0].kind_label().len() }; n },
+        7 => rules.reader_key(t, t, t).len(), 8 => if rules.place_after_page(.Some(t.clone()), .Some(t.clone()), .Some(t.clone()), rules.on_page(.Some(1), .Some(1)), on).1 { 1 } else { 0 }, 9 => if rules.edge_turn(x, y) == .Next || rules.page_gesture(x, y, x) == .Tap { 1 } else { 0 },
+        10 => rules.font_keys(on, on).len() + rules.font_scale(.Some(t.clone())).to_u64(), 11 => { let .Some(u) = rules.web_url(t, "") else { return 0 }; (if rules.streams_epub(u) { 1 } else { 0 }) + (if rules.epub_entry(u, t) is .Some(s) { s.len() } else { 0 }) },
+        12 => {
+            let .Some(v) = rules.read_year(text) else { return 0 }
+            let n = v.slides().len() + rules.colour_words(rules.PALETTES[which.to_u64()].1).len()
+            if v.top_genre() is .Some(s) { n += s.len() }
+            if v.best_book() is .Some(b) { n += b.stats(on).len() + b.pull_line().len() + b.fast_line().len() }
+            if v.measured_since() is .Some(s) { n += s.len() }
+            if v.details_note() is .Some(s) { n += s.len() }
+            if rules.listener_kind(v.hour_seconds) is .Some(k) { n += k.0.len() + rules.hour_words(k.2).len() }
+            if rules.best_weekday(v.weekday_seconds) is .Some(s) { n += s.len() }
+            if rules.best_month(v.month_seconds) is .Some(s) { n += s.len() }
+            n
+        },
+        13 => if rules.length_compared(x) is .Some(s) { s.len() } else { 0 }, 14 => rules.short_date(t).len() + rules.grouped(x).len(), _ => 0,
+    }
+}

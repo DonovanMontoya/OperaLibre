@@ -1,0 +1,302 @@
+/// Cover Grid: one of the covers in the library, cut into pieces to slide home.
+namespace app
+
+const COVER_SAVE: str = "operalibre.games.cover-grid"
+/// How many covers are tried before a plate of our own: some may not be readable now.
+const COVERS_TRIED: u64 = 5
+const SIZES: [u64; 3] = [3, 4, 5]
+
+/// A square picture as a data address, so that it is there without a server. `book` is "" for the plate of our own.
+struct Puzzle { book: str = "", title: str = "", image: str = "" }
+struct CoverSaved { puzzle: Option<Puzzle> = .None, size: u64 = 3, tiles: Vec<u8> = [], moves: f64 = 0.0, numbers: bool = false, solved: f64 = 0.0, tried: Vec<str> = [] }
+/// What a second tap has to confirm: 0 nothing, 1 a new picture, else that size.
+struct Sliding {
+    open: bool = false
+    s: CoverSaved = CoverSaved {}
+    loading: bool = false
+    peek: bool = false
+    armed: u64 = 0
+    armed_timer: u32 = 0
+    bumped: Option<(u8, u32)> = .None
+    tick: u32 = 0
+    was_solved: bool = false
+    message: str = "Tap a piece in line with the gap to slide it. The picture is one of your covers."
+    /// The search for a picture: its number, the books left to try, the last one shown and the best so far.
+    turn: u32 = 0
+    size: u64 = 3
+    line: Vec<str> = []
+    now: str = ""
+    before: str = ""
+    tried: Vec<str> = []
+    found: Option<Puzzle> = .None
+}
+@derive(Copy)
+enum SlideMsg { Tile(u8), Key, New, Size(u8), Numbers, Peek, Disarm, Picture(u32), Plate(u32) }
+
+priv fn App.cover_key(a: App) -> str { "$COVER_SAVE:[${quoted(a.server_key())},${quoted(a.user_id())}]" }
+priv fn App.may_show(a: App, z: Puzzle) -> bool { z.book.len() == 0 || a.book_at(z.book) is .Some }
+priv fn mixed(size: u64, mut c: rules.Chance) -> Vec<u8> { rules.mix_slide(size, mut c) }
+
+priv fn App.read_cover_save(a: App, mut c: rules.Chance) -> CoverSaved {
+    let s = CoverSaved { tiles: mixed(3, mut c) }
+    let .Some(text) = a.stored(a.cover_key()) else { return s }
+    let whole = { let r = rules.Reader.new(text); let k = r.kind(); r.skip(); k == "object" && r.ends() }
+    if !whole { return s }
+    let r = rules.Reader.new(text)
+    let (z, sound, tiles, moves, recent): (Puzzle, bool, Vec<u8>, f64, Option<Vec<str>>) = (Puzzle {}, false, [], 0.0, .None)
+    let listed = false
+    if r.object() { while r.key() is .Some(k) { match k {
+        "puzzle" => if r.kind() == "object" { if r.object() {
+            let (title, image, book) = (false, false, false)
+            while r.key() is .Some(x) { match x {
+                "title" => if r.maybe_text() is .Some(t) { z.title = t; title = true }, "image" => if r.maybe_text() is .Some(t) { image = t.starts_with("data:image/"); z.image = t },
+                "bookId" => { let kind = r.kind(); book = kind == "null" || kind == "text"; z.book = r.text() }, _ => r.skip(),
+            } }
+            sound = title && image && book
+        } } else { r.skip() },
+        "size" => { let n = r.number(); if n == 4.0 || n == 5.0 { s.size = n.to_u64() } }, "moves" => moves = r.number(), "numbers" => s.numbers = r.maybe_flag() ?? false,
+        "solved" => { let n = r.number(); if rules.is_whole(n) && n > 0.0 { s.solved = n } },
+        "tiles" => if r.kind() == "list" { if r.list() { while r.more() { let x = r.maybe_number() ?? 99.0; tiles.push(if rules.is_whole(x) && x >= 0.0 && x < 25.0 { x.to_u8() } else { 99 }) } } } else { r.skip() },
+        "triedCoverIds" => if r.kind() == "list" { s.tried = r.texts(); listed = true } else { r.skip() }, "recent" => if r.kind() == "list" { recent = .Some(r.texts()) } else { r.skip() }, _ => r.skip(),
+    } } }
+    if !listed { if recent is .Some(l) { s.tried = l } }
+    if sound && a.may_show(z) && plays(tiles, s.size) { s.puzzle = .Some(z); s.tiles = tiles; if rules.is_whole(moves) && moves > 0.0 { s.moves = moves } } else { s.tiles = mixed(s.size, mut c) }
+    s
+}
+/// Every piece once, in an order that can come home.
+priv fn plays(tiles: Vec<u8>, size: u64) -> bool {
+    if tiles.len() != size * size { return false }
+    let seen: u64 = 0
+    for x in tiles { if x.to_u64() >= tiles.len() { return false }; seen = seen | (1u64 << x.to_u64()) }
+    seen == (1u64 << tiles.len()) - 1 && rules.can_slide_home(tiles, size)
+}
+
+priv fn App.keep_cover(mut a: App, mut p: dom.Page<Msg>) {
+    let o = rules.Out.new()
+    let s = a.games.slide.s
+    o.open('{'); o.key("puzzle")
+    if s.puzzle is .Some(z) { o.open('{'); if z.book.len() > 0 { o.field("bookId", z.book) } else { o.key("bookId"); o.null() }; o.field("title", z.title); o.field("image", z.image); o.close('}') } else { o.null() }
+    o.field_number("size", s.size.to_f64()); o.key("tiles"); o.open('['); for x in s.tiles { o.number(x.to_f64()) }; o.close(']')
+    o.field_number("moves", s.moves); o.key("numbers"); o.flag(s.numbers); o.field_number("solved", s.solved); o.key("triedCoverIds"); o.open('['); for x in s.tried { o.text(x) }; o.close(']'); o.close('}')
+    let k = a.cover_key()
+    a.keep(mut p, k, o.done())
+}
+
+/// Begins once the library is there, and looks for another picture when the book of this one is gone.
+fn App.settle_cover(mut a: App, mut p: dom.Page<Msg>) {
+    if a.library.loading { return }
+    if !a.games.slide.open {
+        a.games.slide.open = true
+        // Older artwork does not say whose library it is from.
+        a.forget(mut p, COVER_SAVE)
+        let c = a.games.chance
+        a.games.slide.s = a.read_cover_save(mut c)
+        a.games.chance = c
+        a.games.slide.was_solved = a.is_cover_solved()
+        a.keep_cover(mut p)
+    }
+    if a.games.slide.s.puzzle is .Some(z) { if a.may_show(z) { return }; a.games.slide.s.puzzle = .None; a.keep_cover(mut p) } else if a.games.slide.loading { return }
+    a.new_puzzle(mut p, a.games.slide.s.size)
+}
+priv fn App.is_cover_solved(a: App) -> bool { let g = a.games.slide; g.s.puzzle is .Some && !g.loading && rules.is_slide_solved(g.s.tiles) }
+
+priv fn App.new_puzzle(mut a: App, mut p: dom.Page<Msg>, size: u64) {
+    a.disarm(mut p)
+    a.games.slide.loading = true; a.games.slide.peek = false
+    a.games.slide.message = "Finding a cover…"
+    a.games.slide.turn += 1
+    a.games.slide.size = size
+    a.games.slide.found = .None
+    let c = a.games.chance
+    let kept = a.read_cover_save(mut c)
+    let before = if kept.puzzle is .Some(z) { z.book.clone() } else { "" }
+    let all: Vec<str> = [b.id.clone() for b in a.library.books if (b.cover_art_url ?? "").len() > 0]
+    let i = all.len()
+    while i > 1 { i -= 1; let k = std.f64.floor(c.next() * (i + 1).to_f64()).to_u64(); let x = all[i].clone(); all[i] = all[k].clone(); all[k] = x }
+    a.games.chance = c
+    let tried = kept.tried.clone()
+    if before.len() > 0 && !tried.contains(before) { tried.push(before.clone()) }
+    // New ones first, then those seen before, and the last one only when there is no other.
+    let line: Vec<str> = [x.clone() for x in all if !tried.contains(x)]
+    for x in all { if tried.contains(x) && x != before { line.push(x.clone()) } }
+    if all.contains(before) { line.push(before.clone()) }
+    line.truncate(std.num.min(line.len(), COVERS_TRIED))
+    a.games.slide.line = line; a.games.slide.tried = tried; a.games.slide.before = before
+    a.next_cover(mut p)
+}
+
+priv fn App.next_cover(mut a: App, mut p: dom.Page<Msg>) {
+    let g = a.games.slide.clone()
+    let ends = g.line.len() == 0 || (g.found is .Some && (g.tried.contains(g.line[0]) || g.line[0] == g.before))
+    if ends {
+        if g.found is .Some(z) { a.puzzle_found(mut p, z); return }
+        let _ = stage(mut p, "paint", ",\"on\":\"*plate\",\"w\":480,\"h\":480,\"ops\":${rules.plate()}", .None)
+        let _ = stage(mut p, "data", ",\"on\":\"*plate\",\"quality\":0.82", .Some(.Games(.Slide(a.games.round, .Plate(g.turn)))))
+        return
+    }
+    let id = g.line[0].clone()
+    a.games.slide.line = [g.line[i].clone() for i in 1..g.line.len()]
+    a.games.slide.now = id.clone()
+    if g.tried.contains(id) { a.games.slide.tried = [] }
+    let .Some(i) = a.book_at(id) else { a.next_cover(mut p); return }
+    // The tablets among these phones show the pieces large, so there the picture is finer and must have something on each.
+    let ios = a.is_ios()
+    let url = a.media_url(a.library.books[i].cover_art_url ?? "")
+    let _ = stage(mut p, "square", ",\"url\":${quoted(url)},\"most\":${if ios { "1200" } else { "960" }},\"sample\":${if ios { g.size * 8 } else { 0u64 }},\"quality\":${if ios { "0.92" } else { "0.88" }},\"timeout\":5000", .Some(.Games(.Slide(a.games.round, .Picture(g.turn)))))
+}
+
+/// Whether every piece has something on it: a flat one looks like another gap. `dots` are red, green, blue and alpha.
+priv fn has_detail(dots: str, size: u64) -> bool {
+    let all = [rules.to_number(x) for x in dots.split(" ")]
+    let side = size * 8
+    if all.len() < side * side * 4 { return true }
+    for row in 0..size { for col in 0..size {
+        let (low, high) = ([255.0f64; 3], [0.0f64; 3])
+        for y in row * 8..row * 8 + 8 { for x in col * 8..col * 8 + 8 { for k in 0..3u64 { let v = all[(y * side + x) * 4 + k]; low[k] = rules.least(low[k], v); high[k] = rules.most(high[k], v) } } }
+        if high[0] - low[0] < 32.0 && high[1] - low[1] < 32.0 && high[2] - low[2] < 32.0 { return false }
+    } }
+    true
+}
+
+priv fn App.puzzle_found(mut a: App, mut p: dom.Page<Msg>, z: Puzzle) {
+    let own = z.book.len() == 0
+    if !own && !a.games.slide.tried.contains(z.book) { a.games.slide.tried.push(z.book.clone()) }
+    let c = a.games.chance
+    a.games.slide.s.tiles = mixed(a.games.slide.size, mut c)
+    a.games.chance = c
+    a.games.slide.s.puzzle = .Some(z.clone()); a.games.slide.s.size = a.games.slide.size; a.games.slide.s.moves = 0.0; a.games.slide.s.tried = a.games.slide.tried.clone()
+    a.games.slide.loading = false
+    a.games.slide.was_solved = false
+    a.games.slide.message = if own { "No cover could be read, so here is a plate of our own." } else { "Slide the pieces into place to reveal the cover." }
+    a.keep_cover(mut p)
+}
+
+priv fn App.disarm(mut a: App, mut p: dom.Page<Msg>) { p.stop(a.games.slide.armed_timer); a.games.slide.armed_timer = 0; a.games.slide.armed = 0 }
+/// Whether a choice that loses what was done has to be made again to count.
+priv fn App.doubts(mut a: App, mut p: dom.Page<Msg>, what: u64, words: str) -> bool {
+    if a.games.slide.s.moves == 0.0 || a.is_cover_solved() || a.games.slide.armed == what { return false }
+    a.disarm(mut p)
+    a.knock(mut p, "MEDIUM")
+    a.games.slide.armed = what
+    a.games.slide.armed_timer = after(mut p, 4000.0, .Games(.Slide(a.games.round, .Disarm)))
+    a.games.slide.message = words.clone()
+    true
+}
+
+priv fn App.slide_piece(mut a: App, mut p: dom.Page<Msg>, at: u64) {
+    if a.games.slide.s.puzzle is .None || a.is_cover_solved() || a.games.slide.loading || a.games.slide.peek { return }
+    let tiles = a.games.slide.s.tiles.clone()
+    if at >= tiles.len() { return }
+    if !rules.slide(mut tiles, a.games.slide.s.size, at) {
+        a.knock(mut p, "MEDIUM")
+        a.games.slide.tick += 1
+        a.games.slide.bumped = .Some((a.games.slide.s.tiles[at], a.games.slide.tick))
+        a.games.slide.message = "Only pieces in the gap’s row or column can slide."
+        return
+    }
+    a.knock(mut p, "LIGHT")
+    a.disarm(mut p)
+    a.games.slide.s.tiles = tiles
+    a.games.slide.s.moves += 1.0
+    if a.is_cover_solved() && !a.games.slide.was_solved {
+        a.games.slide.was_solved = true
+        a.knock(mut p, "HEAVY")
+        a.games.slide.s.solved += 1.0
+        let n = a.games.slide.s.moves
+        let moves = "${rules.number(n)} ${if n == 1.0 { "move" } else { "moves" }}"
+        let title = if a.games.slide.s.puzzle is .Some(z) { if z.book.len() > 0 { z.title.clone() } else { "" } } else { "" }
+        let named = if a.games.slide.s.puzzle is .Some(z) { z.book.len() > 0 } else { false }
+        a.games.slide.message = if named { "It’s $title, in $moves." } else { "Solved in $moves. Add covers to your library to slide your own books." }
+    }
+    a.keep_cover(mut p)
+}
+
+fn App.at_slide(mut a: App, mut p: dom.Page<Msg>, m: SlideMsg, h: dom.Heard) {
+    match m {
+        .Tile(i) => a.slide_piece(mut p, i.to_u64())
+        .Key => if rules.slide_of_key(a.games.slide.s.tiles, a.games.slide.s.size, h.text) is .Some(i) { a.slide_piece(mut p, i) }
+        .New => if !a.games.slide.loading { if !a.doubts(mut p, 1, "Tap New picture again to start a different cover. This one’s progress will go.") { a.new_puzzle(mut p, a.games.slide.s.size) } }
+        .Size(x) => {
+            let n = x.to_u64()
+            if n == a.games.slide.s.size || a.games.slide.loading { return }
+            if a.doubts(mut p, n, "Tap $n×$n again to cut this cover again. This shuffle’s progress will go.") { return }
+            a.knock(mut p, "LIGHT"); a.disarm(mut p)
+            a.games.slide.peek = false; a.games.slide.was_solved = false
+            let c = a.games.chance
+            a.games.slide.s.size = n; a.games.slide.s.tiles = mixed(n, mut c); a.games.slide.s.moves = 0.0
+            a.games.chance = c
+            a.games.slide.message = "Cut into ${n * n - 1} pieces and shuffled."
+            a.keep_cover(mut p)
+        }
+        .Numbers => { a.games.slide.s.numbers = !a.games.slide.s.numbers; a.keep_cover(mut p) }
+        .Peek => a.games.slide.peek = !a.games.slide.peek && a.games.slide.s.puzzle is .Some && !a.games.slide.loading && !a.is_cover_solved()
+        .Disarm => { a.games.slide.armed = 0; a.games.slide.armed_timer = 0 }
+        .Picture(n) => if n == a.games.slide.turn && a.games.slide.loading {
+            let id = a.games.slide.now.clone()
+            let title = if a.book_at(id) is .Some(i) { a.library.books[i].title.clone() } else { "" }
+            if h.status != 1 || a.book_at(id) is .None { if !a.games.slide.tried.contains(id) { a.games.slide.tried.push(id) }; a.next_cover(mut p); return }
+            let z = Puzzle { book: id, title, image: h.tag.clone() }
+            if !a.is_ios() || has_detail(h.text, a.games.slide.size) { a.puzzle_found(mut p, z); return }
+            if a.games.slide.found is .None { a.games.slide.found = .Some(z) }
+            a.next_cover(mut p)
+        }
+        .Plate(n) => if n == a.games.slide.turn && a.games.slide.loading { a.puzzle_found(mut p, Puzzle { title: "The parlour plate", image: h.text.clone() }) }
+    }
+}
+
+fn App.draw_cover_game(a: App, mut v: dom.View<Msg>) {
+    let g = a.games.slide
+    let n = a.games.round
+    let s = g.s
+    let solved = a.is_cover_solved()
+    v.attr("class", "game-card match-game cover-game"); v.attr("aria-label", "Cover Grid game")
+    v.el("div", "game-title-row") { mut v =>
+        game_title(mut v, icon_image_icon(), "Sliding puzzle", "Cover Grid")
+        v.el("span", "game-controls") { mut v => v.el("button", if g.armed == 1 { "game-reset armed" } else { "game-reset " }) { mut v => plain(mut v, .Games(.Slide(n, .New))); v.flag("disabled", g.loading); v.attr("aria-label", if g.armed == 1 { "Confirm new picture" } else { "New picture" }); icon(mut v, icon_image_plus(), 16, true) } }
+    }
+    v.el("div", "game-tallies") { mut v =>
+        v.el("div", "match-record") { mut v => v.words("span", "", "Pictures solved"); v.words("strong", "", rules.number(s.solved)) }
+        v.el("div", "match-score") { mut v => v.words("span", "", "Moves"); v.words("strong", "", rules.number(s.moves)) }
+        v.el("div", "cover-tools") { mut v =>
+            v.el("div", "cover-tool-group") { mut v =>
+                v.attrs("role=radiogroup|aria-label=Puzzle size")
+                for k in SIZES { classed(mut v, "button", if s.size == k { if g.armed == k { "active armed" } else { "active" } } else if g.armed == k { "armed" } else { "" }) { mut v =>
+                    v.attr("role", "radio"); v.attr("aria-checked", yes_no(s.size == k)); v.attr("aria-label", if g.armed == k { "Confirm $k by $k" } else { "$k by $k" }); v.flag("disabled", g.loading); plain(mut v, .Games(.Slide(n, .Size(k.to_u8())))); v.text("$k×$k")
+                } }
+            }
+            v.el("div", "cover-tool-pair") { mut v =>
+                v.el("button", if s.numbers { "cover-action on" } else { "cover-action " }) { mut v => plain(mut v, .Games(.Slide(n, .Numbers))); v.attr("aria-pressed", yes_no(s.numbers)); v.attr("aria-label", "Show piece numbers"); icon(mut v, icon_hash(), 16, true) }
+                v.el("button", if g.peek { "cover-action on" } else { "cover-action " }) { mut v => plain(mut v, .Games(.Slide(n, .Peek))); v.attr("aria-pressed", yes_no(g.peek)); v.attr("aria-label", "Peek at the cover"); v.flag("disabled", s.puzzle is .None || g.loading || solved); icon(mut v, icon_eye(), 16, true) }
+            }
+        }
+    }
+    v.el("div", "match-play-area") { mut v =>
+        v.el("div", "match-board-frame") { mut v => v.el("div", "match-board slide-board${if solved { " solved" } else { "" }}${if g.loading { " loading" } else { "" }}") { mut v =>
+            v.attr("style", if s.puzzle is .Some(z) { "--slide-size: ${s.size}; --slide-image: url(\"${z.image}\");" } else { "--slide-size: ${s.size};" })
+            v.attrs("role=group|aria-label=Sliding puzzle. Arrow keys slide a piece into the gap.|tabindex=0"); v.attr("aria-busy", yes_no(g.loading))
+            v.on("keydown.prevent=ArrowUp ArrowDown ArrowLeft ArrowRight", .Games(.Slide(n, .Key)))
+            if s.puzzle is .Some(z) {
+                for i in 0..s.tiles.len() { a.draw_tile(mut v, i, solved) }
+                if g.peek { v.el("button", "slide-peek") { mut v => plain(mut v, .Games(.Slide(n, .Peek))); v.attr("aria-label", "Hide the cover"); v.el("img", "") { mut v => v.attr("src", z.image); v.attr("alt", "") } } }
+            }
+        } }
+        v.el("p", "game-message") { mut v => v.attr("aria-live", "polite"); v.text(if s.puzzle is .Some { g.message.clone() } else { "Finding a cover…" }) }
+    }
+}
+
+priv fn App.draw_tile(a: App, mut v: dom.View<Msg>, i: u64, solved: bool) {
+    let g = a.games.slide
+    let (size, n) = (g.s.size, a.games.round)
+    let piece = g.s.tiles[i].to_u64()
+    let gap = piece + 1 == size * size
+    let place = "--row: ${i / size}; --col: ${i % size};"
+    if gap && !solved { v.one_of("span", "slide-tile slide-gap", "gap") { mut v => v.attr("style", place); v.attr("aria-hidden", "true") }; return }
+    let home = piece == i
+    let movable = !solved && { let t = g.s.tiles.clone(); rules.slide(mut t, size, i) }
+    let (bumped, turn) = if g.bumped is .Some(b) { if b.0.to_u64() == piece { (true, b.1) } else { (false, 0u32) } } else { (false, 0u32) }
+    v.one_of("button", "", "$size:$piece") { mut v =>
+        v.attr("class", "slide-tile${if home { " home" } else { "" }}${if gap { " final" } else { "" }}"); v.attr("style", "$place --home-row: ${piece / size}; --home-col: ${piece % size};"); v.attr("tabindex", "-1")
+        v.attr("aria-label", "Piece ${piece + 1}${if home { ", in place" } else { "" }}${if movable { ", can slide" } else { "" }}"); plain(mut v, .Games(.Slide(n, .Tile(i.to_u8()))))
+        v.one_of("span", if bumped { "slide-face bumped" } else { "slide-face " }, "$turn") { mut v => if g.s.numbers && !gap && !solved { v.words("span", "slide-number", "${piece + 1}") } }
+    }
+}

@@ -1,0 +1,6 @@
+/// Prints what the read-along matching makes of each case on standard input, for comparison with the Rust server.
+Package {
+    name: "followprobe"
+    entry: "followprobe.main"
+    deps: [Dep { name: "readalong", caps: [.Fs, .Random, .Scheduler] }, Dep { name: "library", allow_ffi: true, caps: [.Fs, .Random, .Scheduler] }]
+}

@@ -1,0 +1,402 @@
+/// The cards a listener can share of the year: which there are, how they look and every line on them. A card is a list of
+/// drawing steps at a moment of its entrance; widths of text are asked for as they are found missing.
+namespace rules
+
+/// The cards in their order: id and name.
+pub const CARDS: [(str, str); 6] = [("year", "My year"), ("minutes", "Minutes"), ("book", "Top book"), ("topBooks", "Top books"), ("genre", "Genre"), ("persona", "Listening type")]
+
+/// Those this year has enough for, by their places above.
+pub fn Year.cards(y: Year) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    if y.total_seconds >= 60.0 { out.push(1) }
+    if y.best_book() is .Some(_) { out.push(2) }
+    if y.top_books.len() >= 3 { out.push(3) }
+    if y.theme() is .Some(_) { out.push(4) }
+    if y.sessions >= 3.0 && listener_kind(y.hour_seconds) is .Some(_) { out.push(5) }
+    out
+}
+/// The card that shares what a slide shows, or the whole year.
+pub fn Year.card_of(y: Year, slide: str) -> u64 { let n = match slide { "minutes" => 1u64, "topBook" => 2, "topBooks" => 3, "genres" => 4, "clock" => 5, _ => 0 }; if y.cards().contains(n) { n } else { 0 } }
+
+/// Backgrounds any card can wear: id, name, scene and palette. A card's own comes before them.
+pub const LOOKS: [(str, str, str, str); 10] = [
+    ("ember", "Ember", "nebula", "ember"), ("warp", "Warp", "warp", "neon"), ("aurora", "Aurora", "aurora", "emerald"), ("sunset", "Sunset", "horizon", "dusk"), ("hearts", "Hearts", "hearts", "rose"),
+    ("confetti", "Confetti", "confetti", "candy"), ("rain", "Rain", "rain", "noir"), ("tunnel", "Tunnel", "tunnel", "citrus"), ("cells", "Cells", "cells", "lagoon"), ("map", "Map", "map", "sepia"),
+]
+/// Scene and palette of a look: 0 is the card's own, as in the story.
+pub fn Year.look(y: Year, card: u64, look: u64) -> (str, str) {
+    if look > 0 { return (LOOKS[look - 1].2, LOOKS[look - 1].3) }
+    match card { 1 => ("tunnel", "citrus"), 2 => ("cover", "orchid"), 3 => ("cells", "lagoon"), 4 => if y.theme() is .Some(i) { (THEMES[i].3, THEMES[i].4) } else { ("cells", "orchid") }, 5 => ("rays", "ink"), _ => ("nebula", "dusk") }
+}
+pub fn Year.card_mood(y: Year, card: u64) -> str { match card { 1 => "drive", 2 => "glow", 3 => "bounce", 4 => if y.theme() is .Some(i) { THEMES[i].0.clone() } else { "bounce" }, 5 => "night", _ => "anthem" } }
+
+@inline(never)
+pub fn palette_of(name: str) -> (u32, u32, u32) { for p in PALETTES { if p.0 == name { return (p.1, p.2, p.3) } }; (PALETTES[0].1, PALETTES[0].2, PALETTES[0].3) }
+
+pub const CARD_WIDTH: f64 = 1080.0
+pub const CARD_HEIGHT: f64 = 1920.0
+/// How long a card is played: its entrance and a few beats.
+pub const CARD_SECONDS: f64 = 9.0
+
+priv const LEFT: f64 = 96.0
+priv const WIDTH: f64 = 888.0
+priv const MONO: str = "'JetBrains Mono', ui-monospace, monospace"
+priv const SERIF: str = "Fraunces, 'Times New Roman', serif"
+priv const INK: str = "#fff8ef"
+priv const SOFT: str = "rgb(255 248 239 / 0.76)"
+
+/// A canvas does not wait for its letters.
+pub const CARD_FONTS: [str; 6] = ["italic 900 100px Fraunces, 'Times New Roman', serif", "italic 300 100px Fraunces, 'Times New Roman', serif", "800 100px Fraunces, 'Times New Roman', serif", "500 100px Fraunces, 'Times New Roman', serif", "500 30px 'JetBrains Mono', ui-monospace, monospace", "700 30px 'JetBrains Mono', ui-monospace, monospace"]
+
+/// Writes drawing steps. Where a width is not known yet it is noted in `missing`, and the drawing is of no use.
+pub struct Pen { o: Out, font: str = "", widths: Map<str, f64> = Map.new<str, f64>(), pub missing: Vec<(str, str)> = [], sizes: Map<str, f64> = Map.new<str, f64>() }
+pub fn Pen.new() -> Pen { Pen { o: Out.new() } }
+/// Takes in a width that was missing.
+pub fn Pen.learn(mut p: Pen, i: u64, width: f64) { if i < p.missing.len() { let k = "${p.missing[i].0}\n${p.missing[i].1}"; if p.widths.len() > 4000 { p.widths = Map.new<str, f64>() }; p.widths.insert(k, width) } }
+pub fn Pen.start(mut p: Pen) { p.o = Out.new(); p.o.open('['); p.font = ""; p.missing = [] }
+pub fn Pen.finish(mut p: Pen) -> str { p.o.close(']'); p.o.done() }
+
+/// A method with numbers.
+@inline(never)
+pub fn Pen.act(mut p: Pen, name: str, args: [f64]) { p.o.open('['); p.o.text(name); for x in args { p.o.number(x) }; p.o.close(']') }
+@inline(never)
+fn Pen.set(mut p: Pen, name: str, value: str) { p.o.open('['); p.o.text(name); p.o.text(value); p.o.close(']') }
+@inline(never)
+fn Pen.number(mut p: Pen, name: str, x: f64) { p.o.open('['); p.o.text(name); p.o.number(x); p.o.close(']') }
+@inline(never)
+fn Pen.font(mut p: Pen, f: str) { p.font = f.clone(); p.set("font", f) }
+@inline(never)
+fn Pen.write(mut p: Pen, s: str, x: f64, y: f64) { p.o.open('['); p.o.text("fillText"); p.o.text(s); p.o.number(x); p.o.number(y); p.o.close(']') }
+pub fn Pen.picture(mut p: Pen, name: str, x: f64, y: f64, w: f64, h: f64) { p.o.open('['); p.o.text("drawImage"); p.o.open('{'); p.o.field("i", name); p.o.close('}'); for n in [x, y, w, h] { p.o.number(n) }; p.o.close(']') }
+/// A fill that runs along a line (four numbers) or outwards from a circle to another (six).
+@inline(never)
+fn Pen.gradient(mut p: Pen, along: [f64], stops: [(f64, str)]) {
+    p.o.open('['); p.o.text("fillStyle"); p.o.open('{'); p.o.key("g"); p.o.open('[')
+    for x in along { p.o.number(x) }
+    p.o.close(']'); p.o.key("s"); p.o.open('[')
+    for s in stops { p.o.open('['); p.o.number(s.0); p.o.text(s.1); p.o.close(']') }
+    p.o.close(']'); p.o.close('}'); p.o.close(']')
+}
+
+@inline(never)
+priv fn Pen.width(mut p: Pen, s: str) -> f64 {
+    if p.widths.get_cloned("${p.font}\n$s") is .Some(w) { return w }
+    if p.missing.len() < 400 { p.missing.push((p.font.clone(), s.clone())) }
+    0.0
+}
+
+/// The text, cut with an ellipsis where it is too wide.
+@inline(never)
+priv fn Pen.fit(mut p: Pen, s: str, room: f64) -> str {
+    if p.width(s) <= room { return s.clone() }
+    let cut = s.clone()
+    while cut.len() > 1 && p.width("$cut…") > room { let n = cut.len() - 1; cut = cut[0u64..cut.floor_char_boundary(n)].clone() }
+    let to = cut.len()
+    while to > 0 && trim(cut[cut.floor_char_boundary(to - 1)..to]).len() == 0 { to = cut.floor_char_boundary(to - 1) }
+    "${cut[0u64..to]}…"
+}
+
+@inline(never)
+priv fn words_of(s: str) -> Vec<str> { let out: Vec<str> = []; let w = ""; for c in s.chars() { if is_blank(c) { if w.len() > 0 { out.push(w); w = "" } } else { std.text.push_char(mut w, c) } }; if w.len() > 0 { out.push(w) }; out }
+
+/// The text in lines no wider than `room`; the last one is cut short.
+@inline(never)
+priv fn Pen.wrap(mut p: Pen, s: str, room: f64, most_lines: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    let line = ""
+    for w in words_of(s) {
+        let next = if line.len() > 0 { "$line $w" } else { w.clone() }
+        if line.len() > 0 && p.width(next) > room { lines.push(line); line = w.clone() } else { line = next }
+    }
+    if line.len() > 0 { lines.push(line) }
+    if lines.len() > most_lines {
+        let kept: Vec<str> = [lines[i].clone() for i in 0..most_lines]
+        let left: Vec<str> = [lines[i].clone() for i in most_lines - 1..lines.len()]
+        kept[most_lines - 1] = p.fit(joined(left, " "), room)
+        return kept
+    }
+    let out: Vec<str> = []
+    for l in lines { out.push(p.fit(l, room)) }
+    out
+}
+
+/// A font at a size: what stands before the size and the family after it.
+@inline(never)
+priv fn sized_font(before: str, size: f64, family: str) -> str { "$before ${number(size)}px $family" }
+
+/// The largest size at which the text stands on so many lines.
+priv fn Pen.fit_size(mut p: Pen, s: str, before: str, family: str, start: f64, least_size: f64, lines: u64) -> f64 {
+    let key = "$before|$family|$s|$lines"
+    if p.sizes.get_cloned(key) is .Some(x) { return x }
+    let had = p.missing.len()
+    let size = start
+    while size > least_size {
+        p.font = sized_font(before, size, family)
+        let widest = 0.0f64
+        for w in words_of(s) { widest = most(widest, p.width(w)) }
+        let count = if widest <= WIDTH { p.wrap(s, WIDTH, lines + 1).len() } else { lines + 1 }
+        if p.missing.len() > had { return size }
+        if widest <= WIDTH && count <= lines { break }
+        size -= 4.0
+    }
+    size = most(size, least_size)
+    p.sizes.insert(key, size)
+    size
+}
+
+priv fn ease(x: f64) -> f64 { let r = 1.0 - between(0.0, x, 1.0); 1.0 - r * r * r }
+/// Begins something that rises and fades in from `at` seconds. Not before then; `leave` ends it.
+@inline(never)
+priv fn Pen.enter(mut p: Pen, t: f64, at: f64, over: f64) -> bool {
+    let x = ease((t - at) / over)
+    if x <= 0.0 { return false }
+    p.act("save", []); p.number("globalAlpha", x); p.act("translate", [0.0, (1.0 - x) * 46.0])
+    true
+}
+@inline(never)
+priv fn Pen.leave(mut p: Pen) { p.act("restore", []) }
+
+/// One line that enters.
+@inline(never)
+priv fn Pen.line(mut p: Pen, t: f64, at: f64, font: str, colour: str, s: str, x: f64, y: f64) { if p.enter(t, at, 0.8) { p.font(font); p.set("fillStyle", colour); p.write(s, x, y); p.leave() } }
+@inline(never)
+priv fn Pen.kicker(mut p: Pen, t: f64, at: f64, s: str, y: f64, bright: str) { p.font = "500 34px $MONO"; let fitted = p.fit(upper(s), WIDTH); p.line(t, at, "500 34px $MONO", bright, fitted, LEFT, y) }
+/// Several of them, one below another.
+@inline(never)
+priv fn Pen.lines(mut p: Pen, t: f64, at: f64, font: str, colour: str, all: [str], x: f64, y: f64, step: f64) { if p.enter(t, at, 0.8) { p.font(font); p.set("fillStyle", colour); for i in 0..all.len() { p.write(all[i], x, y + i.to_f64() * step) }; p.leave() } }
+
+pub fn first_char(s: str) -> str { let n: u64 = 1; while n < s.len() && s.byte(n) >= 0x80 && s.byte(n) < 0xC0 { n += 1 }; s[0u64..std.num.min(n, s.len())].clone() }
+
+priv fn Pen.cover(mut p: Pen, name: str, x: f64, y: f64, size: f64, mid: str, bright: str, title: str) {
+    p.act("save", [])
+    p.set("shadowColor", "rgb(0 0 0 / 0.5)"); p.number("shadowBlur", size / 10.0); p.number("shadowOffsetY", size / 30.0)
+    if name.len() > 0 { p.picture(name, x, y, size, size) } else {
+        p.gradient([x, y, x + size, y + size], [(0.0, mid.clone()), (1.0, bright.clone())])
+        p.act("fillRect", [x, y, size, size])
+        p.set("shadowColor", "transparent"); p.set("fillStyle", INK); p.set("font", "italic 800 ${number(round(size * 0.5))}px $SERIF"); p.set("textAlign", "center")
+        let s = trim(title).to_owned()
+        p.write(upper(first_char(s)), x + size / 2.0, y + size * 0.68)
+        p.set("textAlign", "left")
+    }
+    p.act("restore", [])
+}
+
+/// Where the browser cannot draw the scenes: a moving gradient.
+pub fn Pen.plain_back(mut p: Pen, palette: str, t: f64) {
+    let c = palette_of(palette)
+    let (mid, bright) = (colour_words(c.1), colour_words(c.2))
+    p.set("fillStyle", colour_words(c.0)); p.act("fillRect", [0.0, 0.0, CARD_WIDTH, CARD_HEIGHT])
+    for g in [(0.2f64, 0.15f64, 1100.0f64, 0.3f64), (0.9, 0.85, 900.0, 0.22), (0.6, 0.5, 700.0, 0.4)] {
+        let (x, y) = (CARD_WIDTH * (g.0 + 0.08 * std.f64.sin(t * g.3)), CARD_HEIGHT * (g.1 + 0.05 * std.f64.cos(t * g.3 * 1.3)))
+        p.number("globalAlpha", 0.55)
+        p.gradient([x, y, 0.0, x, y, g.2], [(0.0, if g.2 == 900.0 { bright.clone() } else { mid.clone() }), (1.0, "transparent")])
+        p.act("fillRect", [0.0, 0.0, CARD_WIDTH, CARD_HEIGHT])
+    }
+    p.number("globalAlpha", 1.0)
+}
+
+/// How each genre's title is set and moves: what stands before the size, the family, the colour and the motion.
+priv fn title_style(theme: str) -> (str, str, str, str) {
+    match theme {
+        "scifi" => ("700", MONO, "ink", "glow"), "fantasy" => ("italic 600", SERIF, "bright", "bob"), "horror" => ("900", SERIF, "ink", "flicker"), "romance" => ("italic 400", SERIF, "bright", "bob"), "mystery" => ("700", MONO, "ink", "type"), "history" => ("600", SERIF, "bright", "rise"),
+        "comedy" => ("900", "ui-rounded, 'SF Pro Rounded', 'Arial Rounded MT Bold', system-ui, sans-serif", "both", "wobble"), "adventure" => ("italic 900", SERIF, "ink", "rise"), "literary" => ("italic 300", SERIF, "ink", "rise"), _ => ("700", "'Helvetica Neue', system-ui, sans-serif", "ink", "rise"),
+    }
+}
+
+/// A genre's title, letter by letter. Answers where the next thing may stand.
+priv fn Pen.genre_title(mut p: Pen, i: u64, top: f64, t: f64, bright: str, mid: str) -> f64 {
+    let theme = THEMES[i].0
+    let (before, family, colour, motion) = title_style(theme)
+    let text = if theme == "history" { upper(THEMES[i].1) } else { THEMES[i].1.clone() }
+    let size = p.fit_size(text, before, family, 200.0, 96.0, 2)
+    p.font(sized_font(before, size, family))
+    let lines = p.wrap(text, WIDTH, 2)
+    let n = 0.0f64
+    for row in 0..lines.len() {
+        let line = lines[row]
+        let base = top + size * (row.to_f64() + 0.9)
+        for at in 0..line.len() {
+            let letter = line[at..at + 1].clone()
+            let x = LEFT + (if at > 0 { p.width(line[0u64..at].clone()) } else { 0.0 })
+            let wide = p.width(letter)
+            let start = 0.35 + n * (if motion == "type" { 0.07 } else { 0.045 })
+            n += 1.0
+            if t < start { continue }
+            let done = if motion == "type" { 1.0 } else { ease((t - start) / 0.7) }
+            let (alpha, dy, angle) = (done, (1.0 - done) * size * 0.35, 0.0f64)
+            match motion {
+                "flicker" => { let phase = rest(t * 0.19 + n * 0.37, 1.0); if phase > 0.9 && phase < 0.93 { alpha *= 0.15 } }
+                "wobble" => { angle = std.f64.sin(t * 4.0 + n) * 0.08 * done; dy += std.f64.sin(t * 5.0 + n * 0.8) * size * 0.03 }
+                "bob" => dy += std.f64.sin(t * 1.8 + n * 0.6) * size * 0.03
+                "glow" => if t - start < 0.5 && rest(floor((t - start) * 20.0), 2.0) != 0.0 { alpha *= 0.35 }
+                _ => ()
+            }
+            p.act("save", []); p.number("globalAlpha", alpha); p.act("translate", [x + wide / 2.0, base + dy]); p.act("rotate", [angle])
+            p.set("fillStyle", if colour == "bright" || (colour == "both" && rest(n, 2.0) == 1.0) { bright } else { INK })
+            if motion == "glow" { p.set("shadowColor", bright); p.number("shadowBlur", 30.0) } else if theme == "horror" { p.set("shadowColor", mid); p.number("shadowBlur", 36.0) }
+            p.write(letter, 0.0 - wide / 2.0, 0.0)
+            p.act("restore", [])
+        }
+    }
+    top + size * lines.len().to_f64() + 20.0
+}
+
+priv fn hour_angle(hour: f64) -> f64 { hour / 24.0 * std.f64.PI * 2.0 - std.f64.PI / 2.0 }
+priv fn Pen.hours(mut p: Pen, hours: [f64], t: f64, bright: str) {
+    let peak = 1.0f64
+    for h in hours { peak = most(peak, h) }
+    let (cx, cy) = (CARD_WIDTH / 2.0, 1290.0f64)
+    p.set("lineCap", "round")
+    for h in 0..hours.len() {
+        let grow = ease((t - 1.1 - h.to_f64() * 0.03) / 0.8)
+        if grow <= 0.0 { continue }
+        let a = hour_angle(h.to_f64())
+        let length = (20.0 + hours[h] / peak * 230.0) * grow
+        p.set("strokeStyle", bright); p.number("globalAlpha", 0.45 + 0.55 * (hours[h] / peak)); p.number("lineWidth", 22.0)
+        p.act("beginPath", []); p.act("moveTo", [cx + std.f64.cos(a) * 150.0, cy + std.f64.sin(a) * 150.0]); p.act("lineTo", [cx + std.f64.cos(a) * (150.0 + length), cy + std.f64.sin(a) * (150.0 + length)]); p.act("stroke", [])
+    }
+    p.number("globalAlpha", 1.0); p.set("fillStyle", SOFT); p.set("font", "500 30px $MONO"); p.set("textAlign", "center")
+    for l in [(0.0f64, "12a"), (6.0, "6a"), (12.0, "12p"), (18.0, "6p")] { let a = hour_angle(l.0); p.write(l.1, cx + std.f64.cos(a) * 100.0, cy + std.f64.sin(a) * 100.0 + 11.0) }
+    p.set("textAlign", "left")
+}
+
+/// Draws a card's text and pictures at `t` seconds of its entrance, over a background that is there already. `pictures`
+/// has the books whose covers have come; they go by the names "cover-" and the book's id.
+pub fn Pen.card(mut p: Pen, card: u64, y: Year, name: str, palette: str, pictures: [str], t: f64) {
+    let c = palette_of(palette)
+    let (mid, bright) = (colour_words(c.1), colour_words(c.2))
+    p.gradient([0.0, 0.0, 0.0, CARD_HEIGHT], [(0.0, "rgb(0 0 0 / 0.12)"), (0.35, "rgb(0 0 0 / 0.38)"), (1.0, "rgb(0 0 0 / 0.72)")])
+    p.act("fillRect", [0.0, 0.0, CARD_WIDTH, CARD_HEIGHT])
+    p.set("textBaseline", "alphabetic"); p.set("textAlign", "left")
+    p.font = "500 30px $MONO"
+    let signed = p.fit("$name · OperaLibre Wrapped ${number(y.year)}", WIDTH)
+    p.line(t, 0.1, "500 30px $MONO", SOFT, signed, LEFT, CARD_HEIGHT - 110.0)
+    match card { 1 => p.minutes_card(y, t, bright), 2 => p.book_card(y, pictures, t, mid, bright), 3 => p.books_card(y, pictures, t, mid, bright), 4 => p.genre_card(y, t, mid, bright), 5 => p.listener_card(y, t, bright), _ => p.year_card(y, t, bright) }
+}
+
+priv fn Pen.minutes_card(mut p: Pen, y: Year, t: f64, bright: str) {
+    let minutes = round(y.total_seconds / 60.0)
+    p.kicker(t, 0.2, "Minutes listened", 660.0, bright)
+    let size = 340.0f64
+    p.font = sized_font("italic 900", size, SERIF)
+    while size > 120.0 && p.width(grouped(minutes)) > WIDTH { size -= 10.0; p.font = sized_font("italic 900", size, SERIF) }
+    if p.enter(t, 0.4, 0.5) { p.font(sized_font("italic 900", size, SERIF)); p.set("fillStyle", INK); p.write(grouped(round(minutes * ease((t - 0.4) / 2.2))), LEFT - 6.0, 680.0 + size * 0.95); p.leave() }
+    let at = 680.0 + size * 0.95 + 120.0
+    if length_compared(y.total_seconds) is .Some(words) {
+        p.font = "500 56px $SERIF"
+        let lines = p.wrap(words, WIDTH, 3)
+        p.lines(t, 2.2, "500 56px $SERIF", INK, lines, LEFT, at, 70.0)
+        at += lines.len().to_f64() * 70.0 + 40.0
+    }
+    if y.active_days >= 2.0 {
+        p.font = "500 34px $MONO"
+        let words = p.fit("${number(y.active_days)} days listening${if y.longest_streak >= 2.0 { " · ${number(y.longest_streak)}-day best streak" } else { "" }}", WIDTH)
+        p.line(t, 2.7, "500 34px $MONO", SOFT, words, LEFT, at)
+    }
+}
+
+priv fn drawn_cover(pictures: [str], id: str) -> str { if { let has = false; for x in pictures { if x == id { has = true } }; has } { "cover-$id" } else { "" } }
+
+priv fn Pen.book_card(mut p: Pen, y: Year, pictures: [str], t: f64, mid: str, bright: str) {
+    let .Some(b) = y.best_book() else { return }
+    let by_pull = y.pull_books.len() > 0
+    let size = 720.0f64
+    let grow = ease(t - 0.15)
+    if grow > 0.0 {
+        p.act("save", []); p.number("globalAlpha", grow); p.act("translate", [CARD_WIDTH / 2.0, 240.0 + size / 2.0])
+        let scale = 0.85 + 0.15 * grow
+        p.act("scale", [scale, scale]); p.act("rotate", [(1.0 - grow) * -0.06])
+        p.cover(drawn_cover(pictures, b.book_id), 0.0 - size / 2.0, 0.0 - size / 2.0, size, mid, bright, b.title)
+        p.act("restore", [])
+    }
+    let at = 240.0 + size + 140.0
+    p.kicker(t, 0.9, best_book_kicker(by_pull), at, bright)
+    at += 30.0
+    let title = p.fit_size(b.title, "italic 800", SERIF, 92.0, 52.0, 3)
+    p.font = sized_font("italic 800", title, SERIF)
+    let lines = p.wrap(b.title, WIDTH, 3)
+    p.lines(t, 1.1, sized_font("italic 800", title, SERIF), INK, lines, LEFT, at + title, title)
+    at += title * lines.len().to_f64() + 30.0
+    if said(b.author) { p.font = "500 46px $SERIF"; let who = p.fit(or_empty(b.author), WIDTH); p.line(t, 1.4, "500 46px $SERIF", SOFT, who, LEFT, at + 46.0); at += 70.0 }
+    p.font = "500 34px $MONO"
+    let words = p.fit(joined(b.stats(by_pull), " · "), WIDTH)
+    p.line(t, 1.7, "500 34px $MONO", SOFT, words, LEFT, at + 50.0)
+}
+
+priv fn Pen.books_card(mut p: Pen, y: Year, pictures: [str], t: f64, mid: str, bright: str) {
+    p.kicker(t, 0.2, "My ${number(y.year)} in books", 330.0, bright)
+    p.line(t, 0.35, "italic 900 130px $SERIF", INK, "Top books", LEFT - 4.0, 470.0)
+    for i in 0..std.num.min(5u64, y.top_books.len()) {
+        let b = y.top_books[i]
+        let top = 560.0 + i.to_f64() * 228.0
+        let (left, room) = (LEFT + 340.0, WIDTH - 340.0)
+        p.font = "700 50px $SERIF"
+        let title = p.wrap(b.title, room, 2)
+        p.font = "500 30px $MONO"
+        let detail = p.fit("${if said(b.author) { "${or_empty(b.author)} · " } else { "" }}${length_words(b.seconds)}", room)
+        if !p.enter(t, 0.7 + i.to_f64() * 0.25, 0.6) { continue }
+        p.font("italic 900 110px $SERIF"); p.set("fillStyle", bright); p.write(whole(i + 1), LEFT, top + 140.0)
+        p.cover(drawn_cover(pictures, b.book_id), LEFT + 110.0, top, 190.0, mid, bright, b.title)
+        p.set("fillStyle", INK); p.font("700 50px $SERIF")
+        for row in 0..title.len() { p.write(title[row], left, top + 62.0 + row.to_f64() * 56.0) }
+        p.font("500 30px $MONO"); p.set("fillStyle", SOFT); p.write(detail, left, top + 62.0 + title.len().to_f64() * 56.0 + 14.0)
+        p.leave()
+    }
+}
+
+priv fn Pen.genre_card(mut p: Pen, y: Year, t: f64, mid: str, bright: str) {
+    let all = y.themed()
+    if all.len() == 0 { return }
+    let i = all[0].0
+    p.kicker(t, 0.15, "My genre of the year", 720.0, bright)
+    let after = p.genre_title(i, 760.0, t, bright, mid)
+    p.font = "500 58px $SERIF"
+    let lines = p.wrap(THEMES[i].2, WIDTH, 3)
+    p.lines(t, 1.6, "500 58px $SERIF", INK, lines, LEFT, after + 40.0, 72.0)
+    let at = after + 40.0 + lines.len().to_f64() * 72.0 + 30.0
+    p.font = "500 34px $MONO"
+    let words = p.fit("${length_words(all[0].1.seconds)} of it, across ${count_label(all[0].1.books, "book", .None)}", WIDTH)
+    let others: Vec<str> = [lower(THEMES[all[k].0].1) for k in 1..std.num.min(4u64, all.len())]
+    let more: Vec<str> = if others.len() > 0 { p.wrap("Then ${joined(others, ", ")}.", WIDTH, 2) } else { [] }
+    if p.enter(t, 2.1, 0.8) { p.font("500 34px $MONO"); p.set("fillStyle", SOFT); p.write(words, LEFT, at); for k in 0..more.len() { p.write(more[k], LEFT, at + 52.0 + k.to_f64() * 46.0) }; p.leave() }
+}
+
+priv fn Pen.listener_card(mut p: Pen, y: Year, t: f64, bright: str) {
+    let .Some(who) = listener_kind(y.hour_seconds) else { return }
+    p.kicker(t, 0.2, "My listening type", 330.0, bright)
+    let size = p.fit_size(who.0, "italic 800", SERIF, 150.0, 80.0, 2)
+    p.font = sized_font("italic 800", size, SERIF)
+    let name = p.wrap(who.0, WIDTH, 2)
+    p.lines(t, 0.4, sized_font("italic 800", size, SERIF), INK, name, LEFT - 4.0, 360.0 + size, size)
+    p.font = "500 50px $SERIF"
+    let words = p.wrap(who.1, WIDTH, 3)
+    p.lines(t, 0.9, "500 50px $SERIF", SOFT, words, LEFT, 360.0 + size * name.len().to_f64() + 80.0, 64.0)
+    p.hours(y.hour_seconds, t, bright)
+    if p.enter(t, 2.2, 0.8) { p.font("500 34px $MONO"); p.set("fillStyle", INK); p.set("textAlign", "center"); p.write("Peak hour: ${hour_words(who.2)}", CARD_WIDTH / 2.0, 1690.0); p.set("textAlign", "left"); p.leave() }
+}
+
+priv fn Pen.fact(mut p: Pen, t: f64, at: f64, name: str, value: str, x: f64, y: f64, room: f64, before: str, size: f64, below: f64, bright: str) {
+    p.font = sized_font(before, size, SERIF)
+    let words = p.fit(value, room)
+    if p.enter(t, at, 0.8) { p.font("500 30px $MONO"); p.set("fillStyle", bright); p.write(upper(name), x, y); p.font(sized_font(before, size, SERIF)); p.set("fillStyle", INK); p.write(words, x, y + below); p.leave() }
+}
+
+priv fn Pen.year_card(mut p: Pen, y: Year, t: f64, bright: str) {
+    p.kicker(t, 0.1, "My year in audiobooks", 300.0, bright)
+    p.line(t, 0.25, "italic 900 280px $SERIF", INK, number(y.year), LEFT - 12.0, 560.0)
+    let half = WIDTH / 2.0
+    p.fact(t, 0.5, "Minutes", grouped(round(round(y.total_seconds / 60.0) * ease((t - 0.5) / 1.8))), LEFT, 720.0, half - 20.0, "800", 96.0, 100.0, bright)
+    p.fact(t, 0.7, "Books finished", whole(y.finished.len()), LEFT + half, 720.0, half - 20.0, "800", 96.0, 100.0, bright)
+    let at = 920.0f64
+    let facts: Vec<(str, str)> = []
+    if y.top_authors.len() > 0 { facts.push(("Top author", y.top_authors[0].name.clone())) }
+    if y.top_genre() is .Some(g) { if g.len() > 0 { facts.push(("Top genre", g.clone())) } }
+    if listener_kind(y.hour_seconds) is .Some(who) { facts.push(("Listening type", who.0.clone())) }
+    for i in 0..facts.len() { p.fact(t, 0.9 + i.to_f64() * 0.2, facts[i].0, facts[i].1, LEFT, at, WIDTH, "700", 64.0, 74.0, bright); at += 150.0 }
+    let ranked = y.ranked()
+    if ranked.len() < 2 || at >= CARD_HEIGHT - 400.0 { return }
+    p.font = "600 44px $SERIF"
+    let titles: Vec<str> = []
+    for i in 0..std.num.min(5u64, ranked.len()) { if at + 64.0 + i.to_f64() * 60.0 < CARD_HEIGHT - 190.0 { titles.push(p.fit("${i + 1}. ${ranked[i].title}", WIDTH)) } }
+    if p.enter(t, 1.6, 0.8) { p.font("500 30px $MONO"); p.set("fillStyle", bright); p.write("TOP BOOKS", LEFT, at); p.font("600 44px $SERIF"); p.set("fillStyle", INK); for i in 0..titles.len() { p.write(titles[i], LEFT, at + 64.0 + i.to_f64() * 60.0) }; p.leave() }
+}

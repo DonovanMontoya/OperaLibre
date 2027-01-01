@@ -1,0 +1,7 @@
+/// The two facts about files that Blood's library does not tell: how many names a file has, and how much room is left.
+Package {
+    name: "links"
+    caps: [.Fs, .Random]
+    deps: [Dep { name: "boxes", caps: [.Fs, .Random] }]
+    ffi: Ffi { symbols: ["lstat", "statvfs"] }
+}

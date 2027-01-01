@@ -1,0 +1,172 @@
+/// Stretches of a book people save, and what the others have finished.
+namespace rules
+
+pub const CLIP_MIN: f64 = 1.0
+pub const CLIP_MAX: f64 = 300.0
+/// A clip reaches further back than ahead: what is worth keeping has just been heard.
+priv const CLIP_LEAD: f64 = 30.0
+priv const CLIP_TAIL: f64 = 10.0
+/// Trimmed clips sit on eighths of a second, which add up exactly, so none is refused over a rounding error.
+priv const TRIM_GRID: f64 = 8.0
+
+@derive(Copy, Eq, std.Json)
+pub struct ClipRange { @std.Json(rename_all: "camelCase") pub start_seconds: f64, pub end_seconds: f64 }
+
+pub fn clip_length(seconds: f64) -> str {
+    if !(seconds >= 60.0) { return "${number(seconds)}s" }
+    let left = number(rest(seconds, 60.0))
+    "${number(floor(seconds / 60.0))}m ${if left.len() < 2 { "0" } else { "" }}${left}s"
+}
+
+/// Both ends in whole seconds, and the length between those, so the three always agree.
+pub fn ClipRange.shown(c: ClipRange) -> (f64, f64, str) {
+    let (start, end) = (round(c.start_seconds), round(c.end_seconds))
+    (start, end, clip_length(most(1.0, end - start)))
+}
+
+pub fn clip_name(title: Option<str>, chapter: Option<str>) -> str { if title is .Some(t) { if t.len() > 0 { return t.clone() } }; if chapter is .Some(c) { if c.len() > 0 { return c.clone() } }; "Untitled clip" }
+
+/// Which clips of a list begin a run from one chapter, given each clip's chapter, so its name stands once above them.
+pub fn chapter_run_starts(chapters: [Option<str>]) -> Vec<bool> {
+    let last = ""
+    let out: Vec<bool> = []
+    for c in chapters { let name = or_empty(c); out.push(name.len() > 0 && name != last); last = name }
+    out
+}
+
+pub fn clip_around(at: f64, book: f64) -> Option<ClipRange> {
+    if !at.is_finite() { return .None }
+    let start = most(0.0, at - CLIP_LEAD)
+    let end = if book > 0.0 { least(book, at + CLIP_TAIL) } else { at + CLIP_TAIL }
+    if end - start >= CLIP_MIN { .Some(ClipRange { start_seconds: start, end_seconds: end }) } else { .None }
+}
+
+/// Moves a clip, keeping its length and staying in the book.
+pub fn ClipRange.slid(c: ClipRange, start: f64, book: f64) -> ClipRange {
+    let length = c.end_seconds - c.start_seconds
+    let latest = if book > 0.0 { most(0.0, floor((book - length) * TRIM_GRID) / TRIM_GRID) } else { INFINITY }
+    let s = least(latest, most(0.0, round(start * TRIM_GRID) / TRIM_GRID))
+    ClipRange { start_seconds: s, end_seconds: s + length }
+}
+
+/// Changes how long a clip runs. One at the end of the book grows backwards.
+pub fn ClipRange.resized(c: ClipRange, length: f64, book: f64) -> ClipRange {
+    let longest = least(CLIP_MAX, if book > 0.0 { floor(book * TRIM_GRID) / TRIM_GRID } else { INFINITY })
+    let n = least(longest, most(CLIP_MIN, round(length * TRIM_GRID) / TRIM_GRID))
+    ClipRange { start_seconds: 0.0, end_seconds: n }.slid(c.start_seconds, book)
+}
+
+pub fn pending_clips_key(server: str, user: str) -> str { "operalibre.pendingClips:$server:$user" }
+pub fn clip_preview_key(server: str, user: str, book: str) -> str { "operalibre.clipPreview:$server:$user:$book" }
+
+/// Clips saved out of the server's reach, oldest first.
+pub fn read_pending_clips(stored: Option<str>) -> Vec<Clip> {
+    let .Some(text) = stored else { return [] }
+    let r = Reader.new(text)
+    let out = read_clips(mut r)
+    if !r.ends() { out.clear() }
+    for c in mut out { c.pending = .Some(true) }
+    out
+}
+
+/// What to store, or none to remove the entry.
+pub fn write_pending_clips(clips: [Clip]) -> Option<str> {
+    if clips.len() == 0 { return .None }
+    let o = Out.new()
+    o.open('[')
+    for c in clips { c.write(mut o) }
+    o.close(']')
+    .Some(o.done())
+}
+
+/// Hearing a clip moves the player away from the listener's place. The place stays guarded until the player's own clock
+/// says that it is back.
+@derive(Eq)
+pub enum ClipPreview { Idle, Playing { book: str }, Returning { book: str, seconds: f64 } }
+
+/// The book whose place is guarded.
+pub fn ClipPreview.book(p: ClipPreview) -> Option<str> { match p { .Idle => .None, .Playing { book } => .Some(book.clone()), .Returning { book, .. } => .Some(book.clone()) } }
+
+/// Answers whether to note when it began, unless a time is noted already.
+pub fn ClipPreview.begin(mut p: ClipPreview, book: Option<str>) -> bool {
+    let next = or_empty(book)
+    if p is .Playing { book: b } { if b == next { return false } }
+    p = if next.len() > 0 { .Playing { book: next.clone() } } else { .Idle }
+    next.len() > 0
+}
+pub fn ClipPreview.return_to(mut p: ClipPreview, seconds: f64) { if p.book() is .Some(b) { p = .Returning { book: b, seconds } } }
+pub fn ClipPreview.confirm(mut p: ClipPreview, book: str, seconds: f64) -> bool {
+    let back = if p is .Returning { book: b, seconds: s } { seconds.is_finite() && b == book && !((s - seconds).abs() > 1.5) } else { false }
+    if back { p = .Idle }
+    back
+}
+pub fn preview_start(stored: Option<str>) -> Option<f64> { if stored is .Some(s) { let n = to_number(s); if n.is_finite() { return .Some(n) } }; .None }
+
+/// One book's clips in listening order: the server's, then those it lacks. A clip it has wins over its waiting copy,
+/// whose answer was only lost.
+pub fn clips_of_book(saved: [Clip], pending: [Clip], book: str) -> Vec<Clip> {
+    let (gone, known, all) = (Names.new(), Names.new(), Vec.new<Clip>())
+    for c in pending { if c.deleted == Option<bool>.Some(true) { let _ = gone.add(c.id) } }
+    for c in saved { let _ = known.add(c.id); if c.book_id == book && gone.find(c.id) is .None { all.push(c.clone()) } }
+    for c in pending { if c.book_id == book && c.deleted != Option<bool>.Some(true) && known.find(c.id) is .None { all.push(c.clone()) } }
+    [all[i].clone() for i in order_of(all.len(), { a, b => if all[a].start_seconds != all[b].start_seconds { compare_numbers(all[a].start_seconds, all[b].start_seconds) } else { compare_text(all[a].created_at, all[b].created_at) } })]
+}
+
+/// A file name for a shared clip that reads well in a message.
+pub fn clip_file_name(book: str, title: Option<str>, start: f64) -> str {
+    let raw = book.clone()
+    raw.push(" - ")
+    if title is .Some(t) { raw.push(t) } else {
+        let total = most(0.0, floor(start))
+        push_two(mut raw, floor(total / 3600.0)); raw.push("-"); push_two(mut raw, floor(rest(total, 3600.0) / 60.0)); raw.push("-"); push_two(mut raw, rest(total, 60.0))
+    }
+    // At most 96 characters as JavaScript counts them.
+    let (out, gap, room) = ("", false, 96u64)
+    for c in raw.chars() {
+        if is_blank(c) || c < 32 || (c < 128 && holds("\\/:*?\"<>|", c.to_u8())) { gap = true; continue }
+        let wide: u64 = if c > 0xFFFF { 2 } else { 1 }
+        if gap && out.len() > 0 { if room == 0 { break }; out.push(" "); room -= 1 }
+        gap = false
+        if room < wide { break }
+        room -= wide
+        std.text.push_char(mut out, c)
+    }
+    let (from, to) = (0u64, out.len())
+    while from < to && holds("-. ", out.byte(from)) { from += 1 }
+    while to > from && holds("-. ", out.byte(to - 1)) { to -= 1 }
+    "${if to > from { out[from..to].clone() } else { "clip" }}.m4a"
+}
+
+/// The finishes that came since the last look, newest first. None at the first look: what happened while the app was
+/// closed is not news, and a burst of banners is how people come to turn them off.
+pub fn new_finishes(before: Option<Vec<FinishEvent>>, now: [FinishEvent]) -> Vec<FinishEvent> {
+    let out: Vec<FinishEvent> = []
+    let .Some(old) = before else { return out }
+    let known = Names.new()
+    for e in old { let _ = known.add(e.id) }
+    for e in now { if e.unseen && known.find(e.id) is .None { out.push(e.clone()) } }
+    out
+}
+
+/// One banner at most; more than one finish is counted, not named.
+pub fn finish_banner(new: [FinishEvent]) -> Option<str> {
+    if new.len() == 0 { return .None }
+    let out = "${new[0].username} finished ${new[0].book_title}"
+    if new.len() > 1 { out.push(", and "); push_whole(mut out, new.len() - 1); out.push(if new.len() == 2 { " other finish" } else { " other finishes" }) }
+    .Some(out)
+}
+
+/// Roughly how long ago; the minute a book was finished never matters.
+pub fn finished_ago(at: str, now: f64) -> str {
+    let when = progress_timestamp(at)
+    if when == 0.0 { return "" }
+    let n = most(0.0, round((now - when) / 1000.0))
+    if n < 90.0 { return "just now" }
+    n = round(n / 60.0)
+    if n < 60.0 { return "${number(n)}m ago" }
+    n = round(n / 60.0)
+    if n < 24.0 { return "${number(n)}h ago" }
+    n = round(n / 24.0)
+    if n < 7.0 { return "${number(n)}d ago" }
+    "${number(round(n / 7.0))}w ago"
+}

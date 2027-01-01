@@ -1,0 +1,241 @@
+/// The two things an update needs of a SQLite database: a copy with everything in its log, and the number in
+/// `schema_version`. Only reads the original. The format is described at sqlite.org/fileformat2.html.
+namespace launcher
+
+priv const WAL_HEAD: u64 = 32
+priv const FRAME_HEAD: u64 = 24
+
+priv fn be16(b: [u8], at: u64) -> u64 { b[at].to_u64() << 8 | b[at + 1].to_u64() }
+priv fn be32(b: [u8], at: u64) -> u64 { be16(b, at) << 16 | be16(b, at + 2) }
+
+priv fn sql_wrong(why: str) -> Wrong { wrong("The database cannot be read: $why") }
+
+/// Exactly `n` bytes, or fewer at the end of the file.
+priv fn read_part(fd: std.os.Fd, at: u64, n: u64, mut into: std.bytes.Bytes) needs { std.sys.Fs } fails { Wrong } {
+    into.clear()
+    while into.len() < n {
+        let got = try { std.sys.Fs.read_at(fd, at + into.len(), n - into.len(), mut into)? } catch { std.sys.IoError { kind, .. } => fail sql_wrong(error_words(kind)) }
+        if got == 0 { break }
+    }
+}
+
+/// Pages that are in the log and committed: where each lies in it, and how many pages the database then has.
+struct Log { pages: Map<u64, u64>, count: u64, size: u64 }
+
+/// Adds to the two running sums a log is checked with. `big` says in which order its words are written.
+priv fn sum_up(b: [u8], from: u64, to: u64, big: bool, mut s: (u64, u64)) {
+    let i = from
+    while i + 8 <= to {
+        let (x, y) = if big { (be32(b, i), be32(b, i + 4)) } else { (le32(b, i), le32(b, i + 4)) }
+        s.0 = (s.0 + x + s.1) & 0xffffffff
+        s.1 = (s.1 + y + s.0) & 0xffffffff
+        i += 8
+    }
+}
+priv fn le32(b: [u8], at: u64) -> u64 { b[at].to_u64() | b[at + 1].to_u64() << 8 | b[at + 2].to_u64() << 16 | b[at + 3].to_u64() << 24 }
+
+/// Reads the log up to its last complete transaction. What follows was never finished and does not count.
+priv fn read_log(path: str) -> Log needs { std.sys.Fs } fails { Wrong } {
+    let log = Log { pages: Map.new(), count: 0, size: 0 }
+    if !is_file(path) { return log }
+    let fd = match move (try std.sys.Fs.open(path, .Read)) { .Ok(f) => move f, .Err(e) => fail sql_wrong(error_words(e.kind)) }
+    defer std.sys.close_quiet(move fd)
+    let head = std.bytes.Bytes.new()
+    read_part(fd, 0, WAL_HEAD, mut head)?
+    if head.len() < WAL_HEAD { return log }
+    let h = head.view_of()
+    let magic = be32(h, 0)
+    if magic != 0x377f0682 && magic != 0x377f0683 { return log }
+    let (big, size) = (magic == 0x377f0683, be32(h, 8))
+    if size < 512 || size > 65536 || size & (size - 1) != 0 { return log }
+    let s: (u64, u64) = (0, 0)
+    sum_up(h, 0, 24, big, mut s)
+    if s.0 != be32(h, 24) || s.1 != be32(h, 28) { return log }
+    let (salt, pepper) = (be32(h, 16), be32(h, 20))
+    log.size = size
+    let frame = std.bytes.Bytes.new()
+    let at = WAL_HEAD
+    let open: Vec<(u64, u64)> = []
+    loop {
+        read_part(fd, at, FRAME_HEAD + size, mut frame)?
+        if frame.len() < FRAME_HEAD + size { break }
+        let f = frame.view_of()
+        // Left over from before the log was last begun anew.
+        if be32(f, 8) != salt || be32(f, 12) != pepper || be32(f, 0) == 0 { break }
+        sum_up(f, 0, 8, big, mut s)
+        sum_up(f, FRAME_HEAD, FRAME_HEAD + size, big, mut s)
+        if s.0 != be32(f, 16) || s.1 != be32(f, 20) { break }
+        open.push((be32(f, 0), at + FRAME_HEAD))
+        if be32(f, 4) != 0 {
+            for p in open { log.pages.insert(p.0, p.1) }
+            open.truncate(0)
+            log.count = be32(f, 4)
+        }
+        at += FRAME_HEAD + size
+    }
+    log
+}
+
+/// What must stay the same while a database is copied: that the log was not begun anew, and, when there is none,
+/// that the database itself was not written.
+priv fn state_of(path: str) -> str needs { std.sys.Fs } fails { Wrong } {
+    let journal: Option<std.sys.Stat> = try std.sys.Fs.stat("$path-journal")
+    if journal is .Some(j) { if j.len > 0 { fail sql_wrong("another program did not finish writing it") } }
+    let out = ""
+    let wal: Option<std.sys.Stat> = try std.sys.Fs.stat("$path-wal")
+    if wal is .Some(w) { if w.len >= WAL_HEAD {
+        let fd = match move (try std.sys.Fs.open("$path-wal", .Read)) { .Ok(f) => move f, .Err(e) => fail sql_wrong(error_words(e.kind)) }
+        defer std.sys.close_quiet(move fd)
+        let head = std.bytes.Bytes.new()
+        read_part(fd, 0, WAL_HEAD, mut head)?
+        for b in head.view_of() { out.push("${b.to_u64()} ") }
+        return out
+    } }
+    match (try std.sys.Fs.stat(path)) { .Ok(s) => "${s.len} ${s.modified.ns} ${s.inode}", .Err(e) => fail sql_wrong(error_words(e.kind)) }
+}
+
+/// Copies the database at `from` to `to`, with everything committed in its log. The result is one file, on the disk.
+///
+/// Another program may move pages from the log to the database meanwhile: the log is read last and still holds them.
+/// Only when it begins the log anew would the two not fit together, and then it is done again.
+pub fn copy_database(from: str, to: str) needs { Host, std.sys.Fs, std.sys.Clock } fails { Wrong } {
+    let tried: u64 = 0
+    loop {
+        tried += 1
+        let before = state_of(from)?
+        copy_safely(from, to, "Could not copy the database")?
+        drop_path("$to-wal")?
+        if is_file("$from-wal") { copy_safely("$from-wal", "$to-wal", "Could not copy the database")? }
+        if state_of(from)? == before { break }
+        if tried >= 20 { fail wrong("Could not copy the database: another program keeps writing it") }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    let log = read_log("$to-wal")?
+    try {
+        let out = std.sys.Fs.open(to, .ReadWrite)?
+        defer std.sys.close_quiet(move out)
+        if log.count > 0 {
+            let source = std.sys.Fs.open("$to-wal", .Read)?
+            defer std.sys.close_quiet(move source)
+            let page = std.bytes.Bytes.new()
+            for number in log.pages.keys() {
+                let at = log.pages.get_cloned(number) ?? 0
+                if number > log.count { continue }
+                read_part(source, at, log.size, mut page)?
+                let done: u64 = 0
+                while done < page.len() { done += std.sys.Fs.write_at(out, (number - 1) * log.size + done, page.view_of()[done..])? }
+            }
+            std.sys.Fs.truncate(out, log.count * log.size)?
+        }
+        std.sys.Fs.sync(out, .Stable)?
+    } catch { std.sys.IoError { kind, .. } => fail wrong("Could not copy the database: ${error_words(kind)}"), Wrong { why } => fail Wrong { why } }
+    drop_path("$to-wal")?
+}
+
+// Reading one number.
+
+priv fn read_page(file: std.os.Fd, wal: std.os.Fd, log: Log, size: u64, n: u64, mut into: std.bytes.Bytes) needs { std.sys.Fs } fails { Wrong } {
+    if n == 0 { fail sql_wrong("it is damaged") }
+    if log.pages.get_cloned(n) is .Some(at) { read_part(wal, at, size, mut into)? } else { read_part(file, (n - 1) * size, size, mut into)? }
+    if into.len() < size { fail sql_wrong("it is damaged") }
+}
+
+/// A number of one to nine bytes, and where it ends.
+priv fn varint(b: [u8], at: u64) -> (u64, u64) fails { Wrong } {
+    let n: u64 = 0
+    for i in 0..9u64 {
+        if at + i >= b.len() { fail sql_wrong("it is damaged") }
+        let x = b[at + i].to_u64()
+        if i == 8 { return (n << 8 | x, at + 9) }
+        n = n << 7 | (x & 127)
+        if x < 128 { return (n, at + i + 1) }
+    }
+    (n, at + 9)
+}
+
+/// A field of a row: its kind as SQLite numbers them, and where it lies in the page.
+struct Field { kind: u64, at: u64, len: u64 }
+priv fn width_of(kind: u64) -> u64 { if kind >= 12 { (kind - 12) / 2 } else { match kind { 1 => 1, 2 => 2, 3 => 3, 4 => 4, 5 => 6, 6 | 7 => 8, _ => 0 } } }
+
+priv fn number_in(b: [u8], f: Field) -> Option<i64> fails { Wrong } {
+    if f.kind == 8 { return .Some(0) }
+    if f.kind == 9 { return .Some(1) }
+    if f.kind == 0 || f.kind > 6 { return .None }
+    if f.at + f.len > b.len() { fail sql_wrong("it is damaged") }
+    let n: i64 = if b[f.at] >= 128 { -1 } else { 0 }
+    for i in 0..f.len { n = n * 256 + b[f.at + i].to_i64() }
+    .Some(n)
+}
+
+/// The first `most` fields of the row at `at` in a leaf page. Only what lies in the page itself is ever needed.
+priv fn fields_at(b: [u8], at: u64, most: u64) -> Vec<Field> fails { Wrong } {
+    let (_, a) = varint(b, at)?
+    let (_, start) = varint(b, a)?
+    let (head, next) = varint(b, start)?
+    let (i, place) = (next, start + head)
+    let out: Vec<Field> = []
+    while i < start + head && out.len() < most {
+        let (kind, after) = varint(b, i)?
+        out.push(Field { kind, at: place, len: width_of(kind) })
+        place += width_of(kind)
+        i = after
+    }
+    out
+}
+
+/// Goes through the table that begins at `root`. With a name, where the table of that name begins; without one, the
+/// first number of the first row.
+priv fn first_in(file: std.os.Fd, wal: std.os.Fd, log: Log, size: u64, root: u64, wanted: str) -> Option<i64> needs { std.sys.Fs } fails { Wrong } {
+    let open: Vec<u64> = [root]
+    let page = std.bytes.Bytes.new()
+    let seen: u64 = 0
+    while open.len() > 0 {
+        let n = open[open.len() - 1]
+        open.truncate(open.len() - 1)
+        // A damaged database may lead round in circles.
+        seen += 1
+        if seen > 100000 { fail sql_wrong("it is damaged") }
+        read_page(file, wal, log, size, n, mut page)?
+        let b = page.view_of()
+        let h: u64 = if n == 1 { 100 } else { 0 }
+        let (kind, cells) = (b[h], be16(b, h + 3))
+        let list = h + (if kind == 5 { 12u64 } else { 8 })
+        if (kind != 5 && kind != 13) || list + cells * 2 > size { fail sql_wrong("it is damaged") }
+        if kind == 5 {
+            open.push(be32(b, h + 8))
+            for i in 0..cells { let at = be16(b, list + (cells - 1 - i) * 2); if at + 4 > size { fail sql_wrong("it is damaged") }; open.push(be32(b, at)) }
+            continue
+        }
+        for i in 0..cells {
+            let f = fields_at(b, be16(b, list + i * 2), 5)?
+            if wanted.len() == 0 { return if f.len() > 0 { number_in(b, f[0])? } else { .None } }
+            // type, name, table, root
+            if f.len() < 4 || f[1].at + f[1].len > size || f[0].len != 5 { continue }
+            if std.text.ascii_lower_str(std.text.from_utf8_lossy(b[f[1].at..f[1].at + f[1].len])) == wanted && b[f[0].at] == 't' && b[f[0].at + 1] == 'a' { return number_in(b, f[3])? }
+        }
+    }
+    .None
+}
+
+/// The version of the layout of the database at `path`, with what is in its log. Changes nothing.
+pub fn schema_of(path: str) -> i64 needs { std.sys.Fs } fails { Wrong } {
+    let fd = match move (try std.sys.Fs.open(path, .Read)) { .Ok(f) => move f, .Err(e) => fail wrong("Could not open $path: ${error_words(e.kind)}") }
+    defer std.sys.close_quiet(move fd)
+    let beside = is_file("$path-wal")
+    let wal = match move (try std.sys.Fs.open(if beside { "$path-wal" } else { path.clone() }, .Read)) { .Ok(f) => move f, .Err(e) => fail wrong("Could not open $path-wal: ${error_words(e.kind)}") }
+    defer std.sys.close_quiet(move wal)
+    let log = read_log("$path-wal")?
+    let head = std.bytes.Bytes.new()
+    read_part(fd, 0, 100, mut head)?
+    let size = log.size
+    if log.count == 0 {
+        if head.len() < 100 || !std.bytes.eq(head.view_of()[..15], std.bytes.of_str("SQLite format 3")) { fail wrong("Could not read the schema of $path: it is not a database") }
+        size = be16(head.view_of(), 16)
+        if size == 1 { size = 65536 }
+        if size < 512 || size & (size - 1) != 0 { fail wrong("Could not read the schema of $path: it is damaged") }
+    }
+    let root = first_in(fd, wal, log, size, 1, "schema_version")?
+    let .Some(r) = root else { fail wrong("Could not read the schema of $path: it has none") }
+    if r < 2 { fail wrong("Could not read the schema of $path: it is damaged") }
+    if first_in(fd, wal, log, size, r.to_u64(), "")? is .Some(n) { n } else { fail wrong("Could not read the schema of $path: it has none") }
+}

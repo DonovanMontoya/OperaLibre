@@ -1,0 +1,45 @@
+/** The server's address and sign-ins, the start of the app and kept answers. */
+import { id, int, list, odd, pick, r, some, text } from "./kit.mjs";
+export default async function ({ rule, load }) {
+  const m = {}; for (const n of ["serverAddress", "addressCredentials", "serverIdentity", "serverCapabilities", "removedServers", "startup", "etagCache", "responseSnapshots", "storagePath", "apiError"]) m[n] = await load(n);
+  const a = m.serverAddress, s = m.startup, yes = () => r() < .5, token = () => pick(null, "", "t1", "t2");
+  const HOSTS = ["localhost", "nas", "NAS.local", "10.0.0.5", "192.168.1.20", "172.16.0.1", "172.32.0.1", "100.64.0.1", "100.128.0.1", "169.254.1.1", "8.8.8.8", "books.example.com", "Books.Example.COM", "x.ts.net", "[::1]", "[fd00::1]", "[fe80::1]", "[feb0::1]", "[fec0::1]", "[2001:db8::1]", "[::ffff:192.168.0.1]", "::1", "fd12:3456::1", "a.home.arpa", "evil.local.com", "münchen.example", "127.1", "0x7f000001", "host.", "10.0.0.256", "user:pw@nas", "my server", "", "日本.lan", "01.02.03.04"];
+  const typed = () => pick("", "", "", "http://", "https://", "HTTP://", "ftp://", "https:/", "//") + pick(...HOSTS) + pick("", "", ":8080", ":80", ":443", ":4000", ":4920", ":99999", ":x") + pick("", "", "/", "//", "/books", "/Books/", "/a/../b/", "/?q=1#h", "/é") + pick("", " ");
+  rule("isPrivateServerHostname", a.isPrivateServerHostname, { random: () => [pick("", "") + pick(...HOSTS, "[::]", "::ffff:10.0.0.1", "::ffff:8.8.8.8", "::ffff:a00:1", "fc00:1::", "fcz0::1", "1.2.3", "1234.1.1.1", "...", "10.0.0.1.")], runs: 3000 });
+  for (const n of ["normalizeServerAddress", "upgradeStoredNativeServerAddress"]) rule(n, a[n], { random: () => [typed()], runs: 12000 });
+  rule("requireSecurePublicServerAddress", (x) => { try { return a.requireSecurePublicServerAddress(x); } catch (e) { return { error: e.message }; } }, { random: () => [typed()], runs: 6000 });
+  rule("browserApiBase", a.browserApiBase, { random: () => { const h = pick("nas", "10.0.0.5", "localhost"); return [pick("http://", "https://", "") + h + pick(":4000", ":4920", ":80", "", ":7000", ":5173"), pick("http://", "https://") + pick(h, h, "x") + pick(":5173", ":5173", ":80", ""), pick("", "7000", "80", "443")]; }, args: (x, y, z) => [x, y, z ?? ""] });
+  rule("usesSameOriginMediaCookieFor", a.usesSameOriginMediaCookieFor, { random: () => [pick("", "http://a", "http://b"), pick(undefined, "", "null", "http://a"), yes(), pick("operalibre", "jellyfin")] });
+  rule("vaultScript", (...x) => x[6].log, { random: () => vaultCase(m.addressCredentials, typed, token), runs: 1500 });
+  rule("readServerId", m.serverIdentity.readServerId, { random: () => [pick(null, 5, [], { serverId: pick(undefined, null, " a ", "", 5), Id: pick(undefined, "b", 7), x: { serverId: "no" } })] });
+  rule("refuseDifferentServer", (x, y) => { try { m.serverIdentity.refuseDifferentServer(x, y); return false; } catch { return true; } }, { random: () => [token(), token()] });
+  rule("serverCapabilities", (k, isAdmin, canDownload, local, demo) => m.serverCapabilities.serverCapabilities(k, { isAdmin, canDownload }, { local, demo }), { random: () => [pick("operalibre", "jellyfin"), yes(), yes(), yes(), yes()], recorded: (k, u, o) => [k, !!u.isAdmin, !!u.canDownload, !!o?.local, !!o?.demo] });
+  rule("oldConnection", (k, j) => { const gone = [], all = m.removedServers.dropRemovedServerConnection({ getItem: () => k, removeItem: (x) => gone.push(x) }, ["c"], j); return all ? 2 : gone.length ? 1 : 0; }, { fixed: [null, "operalibre", "jellyfin", "plex", ""].flatMap((k) => [[k, true], [k, false]]) });
+  rule("safePathSegment", m.storagePath.safePathSegment, { random: () => [pick(text(), "..", ".", "", "...", "a..", "../x", "é/😀")] });
+  rule("isMissingRoute", (n, t) => m.apiError.isMissingRoute(new m.apiError.ApiError(t, n)), { random: () => [pick(404, 404, 500), pick("Book not found", "Not found")] });
+  rule("launchCoverHoldMs", s.launchCoverHoldMs, { fixed: [[true], [false]], args: (x) => [x ?? true] }); rule("launchIntroRemainingMs", s.launchIntroRemainingMs, { random: () => [odd(1500), yes(), yes()], args: (x, y, z) => [x, y, z ?? true] });
+  rule("startupWithoutServer", s.startupWithoutServer, { random: () => [yes(), yes()], want: (x) => x === "local" }); rule("canRestoreCachedSession", s.canRestoreCachedSession, { random: () => [yes(), token(), yes()] });
+  rule("shouldRefreshMediaCredential", s.shouldRefreshMediaCredential, { random: () => [r() < .8, token(), token(), r() < .8, r() < .2, r() < .2] }); rule("canResolveStartupNavigation", s.canResolveStartupNavigation, { random: () => [token(), token(), yes(), yes()] });
+  rule("shouldAcceptNativeTrackChange", s.shouldAcceptNativeTrackChange, { random: () => [yes(), yes()] }); rule("startupDestinationAfterLoad", s.startupDestinationAfterLoad, { random: () => [yes(), r() < .3, token(), token(), yes(), yes()], want: (d) => { if (d && d.reveal !== (d.tab === "shelf")) throw new Error("reveal"); return d && d.tab; } });
+  rule("libraryReconnectDelayMs", s.libraryReconnectDelayMs, { random: () => [int(-2, 2000)] }); rule("libraryOfflineConfirmed", s.libraryOfflineConfirmed, { random: () => [int(0, 5), r() < .8, pick(0, 9999, 10000, r() * 2e4)] });
+  rule("etagScript", (...x) => x[1].log, { random: () => { const room = int(0, 4), c = new m.etagCache.EtagCache(room), steps = [], log = []; for (let i = 0; i < 40; i++) { const key = [pick("s", "t"), pick("/a", "/b", "/c")], e = pick("\"1\"", " 2 ", "", " "), v = String(i), o = pick(["get", ...key], ["get", ...key], ["set", ...key, e, v], ["set", ...key, e, v], ["seed", ...key, e, v], ["delete", ...key], ...(r() < .1 ? [["clear"]] : [])); if (o[0] === "get") { const x = c.get(...key); log.push(x ? [x.etag, x.value] : null); } else { c[o[0]](...o.slice(1)); log.push(0); } steps.push(o); } steps.log = log; return [room, steps]; }, runs: 500 });
+  const caches = new m.etagCache.ConditionalCaches(), sizes = (p) => caches.for(p).maxEntries;
+  rule("cacheFor", sizes, { random: () => [pick("/api/books", "/api/jobs", "/api/x") + pick("", "/", "/abc", "/a?b", "/a/b") + pick("", "/sync", "/clips", "/rating", "/chapter-notes", "/sync/", "?x")] });
+  let user = null; const snap = m.responseSnapshots.createResponseSnapshots({}, () => "scope", () => user); rule("snapshotKey", (_, u, p) => { user = u; return snap.keyFor(p); }, { random: () => ["scope", pick(null, "", "u"), pick("/api/libation/books", "/api/activity/finishes", "/api/books")] });
+  // keepSnapshot is asynchronous, so its answers are taken beforehand. A text of n letters is n + 2 long as JSON.
+  const kept = new Map(); for (const e of [null, "", " \"1\" ", "\"2\""]) for (const n of [2, 4194304, 4194305]) for (const k of [null, undefined, "\"1\"", "\"3\""]) { let did = "leave"; await m.responseSnapshots.keepSnapshot({ save: async () => { did = "save"; }, remove: async () => { did = "remove"; } }, "k", e, "x".repeat(n - 2), k); kept.set(JSON.stringify([e, n, k ?? null, k === undefined]), did); }
+  rule("keepSnapshot", (...x) => kept.get(JSON.stringify(x)), { fixed: [...kept.keys()].map((x) => JSON.parse(x)) });
+}
+function vaultCase({ CredentialVault, reconnectCandidates }, typed, token) {
+  const near = [typed(), typed(), typed(), "nas", "http://NAS/", "https://books.example.com"], url = () => pick(...near), entry = () => pick({ token: "a" }, { mediaToken: "m" }, { token: "b", mediaToken: "n", x: 1 }, { token: "" }, null, 5, { token: 7, mediaToken: "k" });
+  const stored = () => pick("{", "[]", "null", JSON.stringify(Object.fromEntries(list(3, () => [pick("http://nas", "https://books.example.com", "http://nas/tenant", "junk"), entry()]))));
+  const given = [pick(null, null, stored()), pick(null, null, stored()), token(), token()], keeps = r() < .6, first = url(), data = { "operalibre.credentials.v2": given[0], "operalibre.credentials": given[1], "operalibre.authToken": given[2], "operalibre.mediaToken": given[3] };
+  const v = new CredentialVault({ getItem: (k) => data[k] ?? null, setItem: (k, x) => { data[k] = x; }, removeItem: (k) => { delete data[k]; } }, () => keeps, () => first), now = () => JSON.parse(data["operalibre.credentials.v2"]), steps = [], log = [[v.migratedLegacySignIn, now()]];
+  for (let i = 0; i < 12; i++) {
+    const u = url(), s = pick(["update", u, token(), token()], ["update", u, token(), token()], ["forget", u], ["get", u], ["get", u], ["others", u, url(), list(4, url)], ...(r() < .1 ? [["forgetAll"]] : [])); steps.push(s);
+    // In Blood "" removes and null leaves alone; here null removes and undefined leaves alone.
+    if (s[0] === "update") v.update(u, { token: s[2] ?? undefined, mediaToken: s[3] ?? undefined }); else if (s[0] === "forget") v.forget(u); else if (s[0] === "forgetAll") v.forgetAll();
+    if (s[0] === "get") { const x = v.get(u); log.push([[x.token ?? "", x.mediaToken ?? ""], v.has(u)]); } else if (s[0] === "others") log.push(reconnectCandidates(u, s[2], s[3], (x) => v.has(x))); else log.push(now());
+  }
+  steps.log = log; return [...given, keeps, first, steps];
+}

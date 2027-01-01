@@ -1,0 +1,150 @@
+/// Serves a built web app and passes `/api` on to the server, as Vite does for the one it builds as it goes.
+namespace tools
+
+priv const HEAD_MOST: u64 = 65536
+priv const PIECE: u64 = 262144
+
+/// Without a server it is a folder of the website, which has no app in it.
+pub struct Front { folder: str, to: Option<Server> }
+
+/// Whether requests are signed in as the test account. The browser's own sign-in or sign-out ends that.
+pub shareable service Signed { fn token() -> Option<str>; fn over(); }
+pub layer Signed.Live(first: Option<str>): Signed {
+    let now: std.sync.Mutex<Option<str>> = kept(first)
+    fn token() -> Option<str> { now.with { t => t.clone() } }
+    fn over() { now.with { mut t => { t = .None } } }
+}
+
+priv fn kept(first: Option<str>) -> std.sync.Mutex<Option<str>> { std.sync.Mutex.new(first.clone()) }
+
+pub fn open_front(port: u16) -> std.os.Fd from {} needs { std.sys.Net } fails { Wrong } {
+    match move (try std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {})) {
+        .Ok(fd) => move fd,
+        .Err(e) => fail wrong("Port $port cannot be used: ${e.kind.message()}"),
+    }
+}
+
+/// So many connections at once. A page asks for a few at a time and keeps one open for news.
+priv const VISITORS: u64 = 64
+
+/// Answers until the program ends.
+pub fn serve(f: Front, listener: std.os.Fd) needs { std.tasks.Tasks, Signed, std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    scope {
+        let all = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..VISITORS { all.push_linear(fork { keep_answering(f, listener) }) }
+        Vec.drain_with(move all) { move t => std.tasks.Task.join_ok(move t) }
+    }
+}
+
+priv fn keep_answering(f: Front, listener: std.os.Fd) needs { std.tasks.Tasks, Signed, std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    while !std.tasks.scope_cancelled() { match move (try std.sys.Net.accept(listener)) { .Ok(fd) => visitor(f, move fd), .Err(_) => std.sys.Clock.sleep(std.time.millis(50)) } }
+}
+
+priv struct Head { method: str, path: str, lines: Vec<(str, str)> }
+priv fn Head.has(h: Head, name: str) -> Option<str> { for l in h.lines { if std.text.eq_ignore_ascii_case(l.0, name) { return .Some(l.1.clone()) } }; .None }
+
+/// One request to a connection, or a body would have to be followed to where the next one begins.
+priv fn visitor(f: Front, move fd: std.os.Fd) needs { std.tasks.Tasks, Signed, std.sys.Net, std.sys.Fs } {
+    defer std.sys.Net.close_quiet(move fd)
+    let got = std.bytes.Bytes.with_capacity(4096)
+    let end: Option<u64> = .None
+    while end is .None && got.len() < HEAD_MOST { if (std.sys.Net.recv_upto(fd, mut got, HEAD_MOST) ?? 0u64) == 0 { return }; end = head_end(got) }
+    let .Some(cut) = end else { return }
+    let .Some(h) = head_in(std.text.from_utf8_lossy(got.view_of()[0..cut])) else { let _ = try answer(fd, "400 Bad Request", "text/plain", std.bytes.of_str("This is not HTTP.")); return }
+    let .Some(to) = f.to else { let _ = try show_part(f.folder, fd, h.method, h.path, h.has("range")); return }
+    if h.path == "/api" || h.path.starts_with("/api/") || h.path.starts_with("/api?") {
+        if h.path.starts_with("/api/auth/logout") && Signed.token() is .Some(_) { Signed.over(); let _ = try std.sys.Net.send(fd, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"); return }
+        if (try pass_on(to, fd, h, got.view_of()[cut + 4..])).is_err() { let _ = try answer(fd, "502 Bad Gateway", "text/plain", std.bytes.of_str("The server does not answer.")) }
+        return
+    }
+    let _ = try show_file(f.folder, fd, h)
+}
+
+priv fn head_end(b: [u8]) -> Option<u64> { for i in 3..b.len() { if b[i] == 10 && b[i - 1] == 13 && b[i - 2] == 10 && b[i - 3] == 13 { return .Some(i - 3) } }; .None }
+priv fn head_in(text: str) -> Option<Head> {
+    let rows = text.split("\r\n")
+    let first = rows[0].split(" ")
+    if first.len() != 3 || !first[1].starts_with("/") { return .None }
+    let lines: Vec<(str, str)> = []
+    for r in rows.slice(1, rows.len()) { let p: Option<std.text.Pair> = try std.text.split_once(r, ":"); if p is .Some(x) { lines.push((x.before.trim().clone(), x.after.trim().clone())) } }
+    .Some(Head { method: first[0].clone(), path: first[1].clone(), lines })
+}
+
+/// The server only takes a change from a page of its own address, so it is told that this is one.
+priv fn head_for(to: Server, h: Head, token: Option<str>) -> str {
+    let out = "${h.method} ${h.path} HTTP/1.1\r\nHost: ${to.address()}\r\nConnection: close\r\n"
+    // An assistant that was pointed here brings its own.
+    let signed = token is .Some(_) && !(h.has("authorization") ?? "").starts_with("Bearer olagent_")
+    for (name, value) in h.lines {
+        match std.text.lower(name) {
+            "host" | "connection" | "keep-alive" => {},
+            "origin" => out.push("Origin: http://${to.address()}\r\n"),
+            "referer" => out.push("Referer: http://${to.address()}/\r\n"),
+            "cookie" | "authorization" => { if !signed { out.push("$name: $value\r\n") } },
+            _ => out.push("$name: $value\r\n"),
+        }
+    }
+    if signed { if token is .Some(t) { out.push("Authorization: Bearer $t\r\n") } }
+    out.push("\r\n")
+    out
+}
+
+priv fn pass_on(to: Server, visitor: std.os.Fd, h: Head, begun: [u8]) needs { std.tasks.Tasks, Signed, std.sys.Net } fails { std.sys.IoError } {
+    if h.path.starts_with("/api/auth/login") { Signed.over() }
+    let server = to.reach()?
+    defer std.sys.Net.close_quiet(move server)
+    std.sys.Net.send(server, head_for(to, h, Signed.token()))?
+    std.sys.Net.send(server, begun)?
+    // The rest of what is sent may take as long as the answer. It ends when either side is gone.
+    scope {
+        let sending = fork { flow(visitor, server) }
+        flow(server, visitor)
+        let _ = try std.sys.Net.shutdown_write(visitor)
+        std.tasks.Task.cancel(move sending)
+    }
+}
+priv fn flow(from: std.os.Fd, to: std.os.Fd) needs { std.sys.Net } {
+    let some = std.bytes.Bytes.with_capacity(PIECE)
+    while !std.tasks.scope_cancelled() {
+        some.clear()
+        if (std.sys.Net.recv_upto(from, mut some, PIECE) ?? 0u64) == 0 || (try std.sys.Net.send(to, some)).is_err() { return }
+    }
+}
+
+priv fn answer(fd: std.os.Fd, status: str, kind: str, body: [u8]) needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.send(fd, "HTTP/1.1 $status\r\nContent-Type: $kind\r\nContent-Length: ${body.len()}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n")?
+    std.sys.Net.send(fd, body)?
+}
+
+/// A file of the web app. Any other address without an ending is a page inside the app.
+priv fn show_file(folder: str, fd: std.os.Fd, h: Head) needs { std.sys.Net, std.sys.Fs } fails { std.sys.IoError } {
+    if h.method != "GET" && h.method != "HEAD" { return answer(fd, "405 Method Not Allowed", "text/plain", std.bytes.of_str("Only GET and HEAD work here."))? }
+    let asked = decoded(h.path.split("?")[0])
+    if asked.split("/").contains("..") || asked.contains("\0") { return answer(fd, "400 Bad Request", "text/plain", std.bytes.of_str("There is no such file."))? }
+    let name = if asked == "/" { "/index.html" } else { asked }
+    let body: Option<Vec<u8>> = try std.sys.Fs.read("$folder$name")
+    if body is .None && !last_part(name).contains(".") { name = "/index.html"; body = try std.sys.Fs.read("$folder$name") }
+    let .Some(b) = body else { return answer(fd, "404 Not Found", "text/plain", std.bytes.of_str("There is no such file."))? }
+    if h.method == "HEAD" { std.sys.Net.send(fd, "HTTP/1.1 200 OK\r\nContent-Type: ${kind_of(name)}\r\nContent-Length: ${b.len()}\r\nConnection: close\r\n\r\n")?; return }
+    answer(fd, "200 OK", kind_of(name), b)?
+}
+priv fn last_part(p: str) -> str { let all = p.split("/"); all[all.len() - 1].clone() }
+priv fn decoded(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let b = std.bytes.of_str(s)
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '%' && i + 2 < b.len() { if hex_digit(b[i + 1]) is .Some(x) { if hex_digit(b[i + 2]) is .Some(y) { out.push_byte((x * 16 + y).to_u8()); i += 3; continue } } }
+        out.push_byte(b[i])
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+/// A browser runs a script or a WebAssembly program only when it is called one.
+priv fn kind_of(name: str) -> str {
+    let parts = name.split(".")
+    match parts[parts.len() - 1] {
+        "html" => "text/html; charset=utf-8", "js" | "mjs" => "text/javascript; charset=utf-8", "css" => "text/css; charset=utf-8", "json" | "map" => "application/json", "webmanifest" => "application/manifest+json",
+        "wasm" => "application/wasm", "svg" => "image/svg+xml", "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "webp" => "image/webp", "ico" => "image/x-icon", "woff2" => "font/woff2", "woff" => "font/woff", "mp3" => "audio/mpeg", "txt" => "text/plain; charset=utf-8", _ => "application/octet-stream",
+    }
+}

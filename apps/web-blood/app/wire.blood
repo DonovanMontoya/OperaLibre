@@ -1,0 +1,60 @@
+/// What the server says about accounts and itself, read field by field, and what is written to it.
+namespace app
+
+/// Text for JSON, and lists of it.
+fn quoted(s: str) -> str { rules.json_text(s) }
+fn quoted_all(l: Vec<str>) -> str { let o = rules.Out.new(); o.open('['); for s in l { o.text(s) }; o.close(']'); o.done() }
+/// An object with this one text in it.
+fn one(key: str, s: str) -> str { "{\"$key\":${quoted(s)}}" }
+
+struct User {
+    id: str = ""
+    username: str = ""
+    is_admin: bool = false
+    is_owner: bool = false
+    share_progress: Option<bool> = .None
+    announce_finishes: Option<bool> = .None
+    notify_finishes: Option<bool> = .None
+    /// Seconds since 1970, as text.
+    created_at: str = ""
+    /// As JSON text: a server without pictures leaves it out, and null is an account that chose none.
+    avatar: str = ""
+}
+fn read_user(text: str) -> Option<User> {
+    let r = rules.Reader.new(text)
+    let u = User {}
+    if !r.object() { return .None }
+    while r.key() is .Some(k) { match k {
+        "id" => u.id = r.text(), "username" => u.username = r.text(), "isAdmin" => u.is_admin = r.maybe_flag() ?? false, "isOwner" => u.is_owner = r.maybe_flag() ?? false,
+        "shareProgress" => u.share_progress = r.maybe_flag(), "announceFinishes" => u.announce_finishes = r.maybe_flag(), "notifyFinishes" => u.notify_finishes = r.maybe_flag(), "avatar" => u.avatar = r.raw(), "createdAt" => u.created_at = r.text(), _ => r.skip(),
+    } }
+    if r.ends() && u.id.len() > 0 { .Some(u) } else { .None }
+}
+
+/// Who is signed in, or how to be. `user` is as it came, since it is kept as it came.
+struct Status { setup_required: bool = false, token_required: bool = false, local_only: bool = false, user: str = "", token: str = "", media_token: str = "" }
+fn read_status(text: str) -> Option<Status> {
+    let r = rules.Reader.new(text)
+    let s = Status {}
+    if !r.object() { return .None }
+    while r.key() is .Some(k) { match k {
+        "setupRequired" => s.setup_required = r.maybe_flag() ?? false, "setupTokenRequired" => s.token_required = r.maybe_flag() ?? false, "setupLocalOnly" => s.local_only = r.maybe_flag() ?? false,
+        "user" => s.user = r.raw(), "token" => s.token = r.text(), "mediaToken" => s.media_token = r.text(), _ => r.skip(),
+    } }
+    if r.ends() { .Some(s) } else { .None }
+}
+
+/// One text of an object, "" when it has none.
+fn text_in(json: str, key: str) -> str {
+    let r = rules.Reader.new(json)
+    let out = ""
+    if r.object() { while r.key() is .Some(k) { if k == key { out = r.text() } else { r.skip() } } }
+    out
+}
+fn flag_in(json: str, key: str) -> Option<bool> {
+    let r = rules.Reader.new(json)
+    let out: Option<bool> = .None
+    if r.object() { while r.key() is .Some(k) { if k == key { out = r.maybe_flag() } else { r.skip() } } }
+    out
+}
+fn text_of(json: str) -> str { let r = rules.Reader.new(json); r.text() }

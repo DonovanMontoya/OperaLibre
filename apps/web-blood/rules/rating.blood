@@ -1,0 +1,41 @@
+/// Which finished book to ask about: only the last one, only within two weeks, and only once.
+namespace rules
+
+priv const ASK_WITHIN_MS: f64 = 1209600000.0
+priv const ASKED_KEPT: u64 = 200
+
+pub fn asked_key(server: str, user: str) -> str { "operalibre.ratingPrompt.seen.$server.$user" }
+
+pub fn read_asked(stored: Option<str>) -> Vec<str> {
+    let .Some(text) = stored else { return [] }
+    let r = Reader.new(text)
+    let out = r.texts()
+    if r.ends() { out } else { [] }
+}
+
+/// The books asked about with this one last, and the oldest dropped.
+pub fn write_asked(all: Vec<str>, book: str) -> str {
+    let kept: Vec<str> = [x.clone() for x in all if x != book]
+    kept.push(book.clone())
+    let o = Out.new()
+    o.open('[')
+    for i in (if kept.len() > ASKED_KEPT { kept.len() - ASKED_KEPT } else { 0 })..kept.len() { o.text(kept[i]) }
+    o.close(']')
+    o.done()
+}
+
+/// Where the book to ask about is, if there is one.
+pub fn book_to_rate(books: [Book], asked: Vec<str>, now: f64) -> Option<u64> {
+    let (best, latest) = (Option<u64>.None, 0.0f64)
+    for i in 0..books.len() {
+        let .Some(p) = books[i].progress else { continue }
+        if p.status != "finished" { continue }
+        let n = to_number(p.updated_at)
+        // Unlike elsewhere, a bare number counts as milliseconds here, as it always has.
+        let at = if n.is_finite() && n > 0.0 && p.updated_at.len() > 0 { n } else { parse_date(p.updated_at, 0.0) }
+        if !at.is_finite() || now - at > ASK_WITHIN_MS || at - now > ASK_WITHIN_MS { continue }
+        if best is .None || at > latest { best = .Some(i); latest = at }
+    }
+    if best is .Some(i) { if asked.contains(books[i].id) { return .None } }
+    best
+}

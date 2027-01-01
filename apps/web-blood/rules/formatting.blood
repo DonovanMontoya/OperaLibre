@@ -1,0 +1,111 @@
+/// Lengths, sizes and counts in words.
+namespace rules
+
+priv fn push_two(mut out: str, n: f64) { if n < 10.0 { out.push("0") }; push_number(mut out, n) }
+
+priv fn floor(x: f64) -> f64 { std.f64.floor(x) }
+
+/// "1:02:03", or "2:03" under an hour.
+pub fn format_time(seconds: Option<f64>) -> str {
+    let s = seconds ?? NAN
+    if !s.is_finite() { return "--:--" }
+    let total = most(0.0, floor(s))
+    let (hours, minutes) = (floor(total / 3600.0), floor(rest(total, 3600.0) / 60.0))
+    let out = ""
+    if hours > 0.0 { push_number(mut out, hours); out.push(":"); push_two(mut out, minutes) } else { push_number(mut out, minutes) }
+    out.push(":")
+    push_two(mut out, rest(total, 60.0))
+    out
+}
+
+/// "1 reader", "2 readers".
+pub fn count_label(count: f64, one: str, many: Option<str>) -> str {
+    let out = number(count)
+    out.push(" ")
+    if many is .Some(m) { out.push(if count == 1.0 { one } else { m }) } else { out.push(one); if count != 1.0 { out.push("s") } }
+    out
+}
+
+pub fn format_file_size(bytes: f64) -> str {
+    if bytes >= 1073741824.0 { return "${fixed(bytes / 1073741824.0, 1)} GiB" }
+    if bytes >= 1048576.0 { return "${number(round(bytes / 1048576.0))} MiB" }
+    "${number(most(1.0, round(bytes / 1024.0)))} KiB"
+}
+
+/// What Libation says about itself, with advice where its own words would not help.
+pub fn libation_message(message: Option<str>, files_dir: Option<str>, server_url: str) -> Option<str> {
+    let .Some(m) = message else { return .None }
+    let words = trim(m).to_owned()
+    if words.len() == 0 { return .None }
+    if !has_text(plain_lower(words), "cannot find settings files at") { return .Some(words) }
+    let dir = if files_dir is .Some(d) { if d.len() > 0 { d.clone() } else { "libation_files_dir" } } else { "libation_files_dir" }
+    .Some("The connected OperaLibre server at $server_url cannot read Libation's settings files. Configure `$dir` on the server to point at the LibationFiles folder that contains AccountsSettings.json and Settings.json, then restart the server.")
+}
+
+/// Whether there is a text and it says something.
+@inline
+priv fn said(s: Option<str>) -> bool { if s is .Some(t) { t.len() > 0 } else { false } }
+
+pub fn Book.subtitle(b: Book) -> str {
+    let out = ""
+    if b.author is .Some(a) { out.push(a) }
+    if b.narrator is .Some(n) { if n.len() > 0 {
+        if out.len() > 0 { out.push(" • ") }
+        out.push("Narrated by ")
+        out.push(n)
+    } }
+    out
+}
+
+/// Which track this is, or the first when it is not in the book.
+pub fn Book.track_at(b: Book, id: str) -> u64 {
+    for i in 0..b.tracks.len() { if b.tracks[i].id == id { return i } }
+    0
+}
+
+/// Where a track begins on the book's clock.
+pub fn Book.track_start(b: Book, index: u64) -> f64 {
+    let sum = 0.0f64
+    for i in 0..std.num.min(index, b.tracks.len()) { sum += b.tracks[i].duration_seconds ?? 0.0 }
+    sum
+}
+
+pub fn Book.length_of_tracks(b: Book) -> f64 { b.track_start(b.tracks.len()) }
+
+pub fn format_minutes(minutes: Option<f64>) -> str {
+    let m = minutes ?? NAN
+    if !m.is_finite() { return "Unknown length" }
+    let total = most(0.0, round(m))
+    let hours = floor(total / 60.0)
+    if hours > 0.0 { "${number(hours)}h ${number(rest(total, 60.0))}m" } else { "${number(total)}m" }
+}
+
+/// How long something has been going on, or took.
+pub fn format_elapsed(started: Option<str>, finished: Option<str>, now: f64) -> Option<str> {
+    let .Some(s) = started else { return .None }
+    if s.len() == 0 { return .None }
+    let start = progress_timestamp(s)
+    let end = now
+    if finished is .Some(f) { if f.len() > 0 { end = progress_timestamp(f) } }
+    if !start.is_finite() || !end.is_finite() || end < start { return .None }
+    duration_label(.Some((end - start) / 1000.0))
+}
+
+/// "2h 5m", "2h" or "5m", never less than a minute.
+pub fn duration_label(seconds: Option<f64>) -> Option<str> {
+    let s = seconds ?? NAN
+    if !s.is_finite() { return .None }
+    let total = most(0.0, std.f64.ceil(s / 60.0))
+    let (hours, minutes) = (floor(total / 60.0), rest(total, 60.0))
+    .Some(if hours > 0.0 && minutes > 0.0 { "${number(hours)}h ${number(minutes)}m" } else if hours > 0.0 { "${number(hours)}h" } else { "${number(most(1.0, minutes))}m" })
+}
+
+pub fn Book.progress_label(b: Book) -> str {
+    let .Some(p) = b.progress else { return "Not started" }
+    if p.status == "notStarted" { return "Not started" }
+    if p.status == "finished" { return "Finished" }
+    let going = p.status == "inProgress"
+    if going && (p.remaining_seconds ?? 1.0) <= 0.0 { return "In progress" }
+    if duration_label(p.remaining_seconds) is .Some(left) { return "$left left" }
+    if going { "In progress" } else { "Not started" }
+}

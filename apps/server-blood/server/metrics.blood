@@ -1,0 +1,34 @@
+/// Numbers about the running server, for its owner.
+namespace operalibre
+
+priv fn folder_bytes(path: str) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    for e in std.sys.Fs.list(path) ?? [] { if e.kind == std.sys.FileKind.File { if (try std.sys.Fs.lstat("$path/${e.name}")) is .Ok(s) { n += s.len } } }
+    n
+}
+
+priv fn file_bytes(path: str) -> u64 needs { std.sys.Fs } { if (try std.sys.Fs.lstat(path)) is .Ok(s) { s.len } else { 0 } }
+
+/// Counts in the database, as one number each.
+priv fn counted(sql: str, values: Vec<bsqlite.OwnedVal>) -> i64 needs { Store } fails { StoreError } {
+    let rows = Store.rows(sql, values)?
+    if rows.is_empty() { return 0 }
+    if rows.cell(0, 0) is .Some(v) { v.as_i64() ?? 0 } else { 0 }
+}
+
+pub fn metrics(req: Req, me: User, root: str, web: WebSettings) -> Answer needs { Store, Catalogue, Jobs, Syncs, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
+    if !me.is_owner { fail stop_with(403, "Owner access is required.") }
+    let shelf = Catalogue.shelf()
+    let (books, tracks) = shelf.with { all => { let n: u64 = 0; for b in all { n += b.paths.len() }; (all.len(), n) } }
+    std.sync.Shared.release(move shelf)
+    let now = unix_now()
+    let working = Jobs.running()
+    for j in Jobs.all() { if j.status == "queued" { working += 1 } }
+    for j in Syncs.all() { if j.status == "queued" || j.status == "running" { working += 1 } }
+    // People whose place moved in the last five minutes.
+    let there: Map<str, bool> = Map.new()
+    let rows = Store.rows("SELECT user_id, updated_at FROM progress", [])?
+    for i in 0..rows.len() { if progress.stamp_millis(cell_text(rows, i, 1)) + 300000 >= unix_millis() { there.insert(cell_text(rows, i, 0), true) } }
+    let base = "${web.data}/operalibre.db"
+    json_answer(200, "{\"version\":\"$VERSION\",\"deploymentMode\":\"${web.mode}\",\"books\":$books,\"tracks\":$tracks,\"users\":${counted("SELECT COUNT(*) FROM users", [])?},\"activeSessions\":${counted("SELECT COUNT(*) FROM sessions WHERE created_at >= ?1", [number((now - SESSION_SECONDS).to_i64())])?},\"listeningNow\":${there.len()},\"runningJobs\":$working,\"databaseBytes\":${file_bytes(base) + file_bytes("$base-wal") + file_bytes("$base-shm")},\"coversBytes\":${folder_bytes("${web.data}/covers")},\"libraryRoot\":${std.json.encode(shown_path(root))}}", req)
+}

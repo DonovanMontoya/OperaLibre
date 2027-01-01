@@ -1,0 +1,6 @@
+/// Book gifts without any input or output: who may be asked, what is stored, what is told about a book, and the
+/// signed and encrypted messages.
+Package {
+    name: "gifts"
+    caps: []
+}

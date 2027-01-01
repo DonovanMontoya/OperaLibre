@@ -63,6 +63,8 @@ The status response reports `channel`, `currentChannel`, `currentVersion`, `late
 
 Install requests may include `{ "channel": "nightly", "version": "0.5.1-nightly.20260927.123" }` to pin the selection the owner reviewed. A changed channel or target version refuses the request before staging. Requests without a body remain compatible with older clients. Switching channels can offer an older version; the server checks the signed data-compatibility declaration before installation. Incompatible targets have `canAutoUpdate: false` and an explanatory `message`.
 
+`engine` says which server runs: `rust`, the standard one, or `blood`. When the release also has the other one for this platform, `otherServer` is `{ engine, version, canSwitch, message }`; otherwise it is `null`. An install request with `"engine"` set to that server puts it in this one's place, at the same version too. It needs the signed data-compatibility declaration, and the package has to name the same engine inside. Without `engine` an install never changes the kind of server. `GET /api/update/channel` reports `engine` as well, without asking the release server, so a page can tell when the other one has taken over.
+
 #### Web frontend updates
 
 | Method | Path | Description |

@@ -1,0 +1,184 @@
+/// Orrery: bodies fall into a vessel, and two alike become the next. Frames are only asked for while something moves.
+namespace app
+
+const ORRERY_SAVE: str = "operalibre.games.orrery"
+const COOLS_MS: f64 = 250.0
+
+struct Heavens {
+    o: Option<rules.Orrery> = .None
+    sky: rules.Sky = rules.Sky {}
+    pen: Option<rules.Pen> = .None
+    /// The watch over frames, and the moment of the last one; 0 before the first.
+    frames: u32 = 0
+    clock: f64 = 0.0
+    /// When the last body fell: 0 never or long ago, below that at the frame to come.
+    fell: f64 = 0.0
+    unsaved: bool = false
+    waited: f64 = 0.0
+    /// How many frames nothing has moved. A body that turns round stands still for one.
+    rested: u32 = 0
+    pulse: u32 = 0
+    asks: bool = false
+    confirm: u32 = 0
+    message: str = "Slide across the glass and lift to drop."
+}
+@derive(Copy)
+enum OrreryMsg { Frame, Down, Move, Up, Lost, Key, Swap, Fresh, Again, Doubt, Size }
+
+fn App.open_orrery(mut a: App, mut p: dom.Page<Msg>) {
+    let c = a.games.chance
+    let o = if a.stored(ORRERY_SAVE) is .Some(s) { rules.read_orrery(std.bytes.of_str(s), mut c) } else { rules.Orrery.new(0.0, 0.0, mut c) }
+    a.games.chance = c
+    a.games.sky = Heavens { o: .Some(o), sky: rules.Sky { calm: a.shell.calm }, pen: .Some(rules.Pen.new()) }
+    a.orrery_moves(mut p)
+}
+/// What is in the vessel is kept when the game is left, also in the middle of a fall.
+fn App.leave_orrery(mut a: App, mut p: dom.Page<Msg>) { if a.games.sky.o is .Some { a.keep_orrery(mut p) }; p.stop(a.games.sky.frames); a.games.sky.frames = 0; a.games.sky.o = .None }
+
+priv fn App.keep_orrery(mut a: App, mut p: dom.Page<Msg>) { let text = if a.games.sky.o is .Some(o) { o.write() } else { return }; a.keep(mut p, ORRERY_SAVE, text); a.games.sky.unsaved = false; a.games.sky.waited = 0.0 }
+priv fn App.orrery_moves(mut a: App, mut p: dom.Page<Msg>) {
+    if a.games.sky.frames != 0 { return }
+    a.games.sky.clock = 0.0
+    a.games.sky.frames = p.watch("stage", "{\"act\":\"frames\",\"on\":\".orrery-canvas\"}", .Games(.Orrery(a.games.round, .Frame)))
+}
+priv fn App.take_orrery(mut a: App) -> Option<rules.Orrery> { std.mem.replace(mut a.games.sky.o, .None) }
+
+priv fn App.orrery_frame(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    // Only the picture changes in most frames, not the page.
+    a.still = true
+    let n = h.text.split(" ")
+    if n.len() < 4 { return }
+    let (now, w, height, dots) = (rules.to_number(n[0]), rules.to_number(n[1]), rules.to_number(n[2]), rules.least(rules.to_number(n[3]), 3.0))
+    let .Some(o) = move a.take_orrery() else { return }
+    let seconds = if a.games.sky.clock > 0.0 { rules.between(0.0, (now - a.games.sky.clock) / 1000.0, 0.05) } else { 0.0 }
+    a.games.sky.clock = now
+    if a.games.sky.fell < 0.0 { a.games.sky.fell = now }
+    let was_over = o.over
+    let merges = o.step(seconds)
+    if merges.len() > 0 {
+        let best = merges[0]
+        let c = a.games.chance
+        for m in merges { if m.tier > best.tier || m.nova { best = m }; a.games.sky.sky.celebrate(m, mut c) }
+        a.games.chance = c
+        a.knock(mut p, if best.nova || best.combo >= 2.0 || best.tier >= 5 { "MEDIUM" } else { "LIGHT" })
+        let (name, points) = (rules.BODIES[best.tier].0, rules.number(best.points))
+        a.games.sky.message = if best.nova { "Solar Nova! Two suns fused for +$points." } else if best.combo > 1.0 { "$name cascade ×${rules.number(best.combo)}!" } else { "Formed $name (+$points)." }
+        a.games.sky.unsaved = true
+        a.games.sky.pulse += 1
+        a.still = false
+    } else if !was_over && o.over { a.knock(mut p, "MEDIUM"); a.games.sky.message = "The glass vessel is full. Pour a fresh run whenever you're ready."; a.games.sky.unsaved = true; a.games.sky.waited = 1.0; a.still = false }
+    a.games.sky.sky.pass(seconds)
+    a.games.sky.waited += seconds
+    a.games.sky.rested = if o.is_settled() { a.games.sky.rested + 1 } else { 0 }
+    let rests = a.games.sky.rested > 12
+    a.games.sky.sky.ready = !o.over && (a.games.sky.fell == 0.0 || now - a.games.sky.fell >= COOLS_MS)
+    a.games.sky.sky.aim = rules.drop_x(a.games.sky.sky.aim, o.current)
+    a.games.sky.sky.now = now
+    let (dw, dh) = (rules.most(1.0, rules.round(w * dots)), rules.most(1.0, rules.round(height * dots)))
+    if std.mem.replace(mut a.games.sky.pen, .None) is .Some(pen) {
+        let ops = o.paint(a.games.sky.sky, dw, dh, mut pen)
+        let _ = p.ask("stage", "{\"act\":\"paint\",\"on\":\".orrery-canvas\",\"w\":${rules.number(dw)},\"h\":${rules.number(dh)},\"ops\":$ops}", .None)
+        a.games.sky.pen = .Some(move pen)
+    }
+    let over = o.over
+    let quiet = rests && o.overflow == 0.0
+    a.games.sky.o = .Some(move o)
+    if a.games.sky.unsaved && (over || (rests && a.games.sky.waited > 0.7)) { a.keep_orrery(mut p) }
+    // Nothing moves and nothing fades: the last picture stays until somebody does something.
+    if (quiet || over) && !a.games.sky.unsaved && a.games.sky.sky.is_clear() && (over || a.games.sky.sky.ready) && !a.games.sky.sky.aiming { p.stop(a.games.sky.frames); a.games.sky.frames = 0; a.games.sky.fell = 0.0 }
+}
+
+priv fn App.orrery_drop(mut a: App, mut p: dom.Page<Msg>, x: f64) {
+    let still = a.games.sky.frames == 0
+    if !still && a.games.sky.fell != 0.0 && (a.games.sky.fell < 0.0 || a.games.sky.clock - a.games.sky.fell < COOLS_MS) { return }
+    let .Some(o) = move a.take_orrery() else { return }
+    let c = a.games.chance
+    if !o.over {
+        a.games.sky.sky.aim = rules.drop_x(x, o.current)
+        if o.drop(a.games.sky.sky.aim, mut c) { a.games.sky.fell = if still { -1.0 } else { a.games.sky.clock }; a.games.chance = c; a.knock(mut p, "LIGHT") }
+    }
+    a.games.sky.o = .Some(move o)
+    a.keep_orrery(mut p)
+    a.games.sky.unsaved = true
+}
+priv fn App.orrery_swap(mut a: App, mut p: dom.Page<Msg>) {
+    let .Some(o) = move a.take_orrery() else { return }
+    let done = o.swap()
+    if done { a.games.sky.sky.aim = rules.drop_x(a.games.sky.sky.aim, o.current); a.games.sky.message = "Swapped to ${rules.BODIES[o.current].0}." }
+    a.games.sky.o = .Some(move o)
+    if done { a.knock(mut p, "LIGHT"); a.keep_orrery(mut p) }
+}
+priv fn App.orrery_fresh(mut a: App, mut p: dom.Page<Msg>, sure: bool) {
+    let (best, highest, asks) = if a.games.sky.o is .Some(o) { (o.best, o.highest.to_f64(), !sure && o.orbs.len() > 0 && !o.over && !a.games.sky.asks) } else { return }
+    if asks { a.games.sky.asks = true; a.games.sky.confirm = after(mut p, 3000.0, .Games(.Orrery(a.games.round, .Doubt))); a.games.sky.message = "Tap again to pour a fresh vessel."; return }
+    a.knock(mut p, "LIGHT")
+    p.stop(a.games.sky.confirm); a.games.sky.asks = false
+    let c = a.games.chance
+    a.games.sky.o = .Some(rules.Orrery.new(best, highest, mut c))
+    a.games.chance = c
+    a.games.sky.sky = rules.Sky { calm: a.shell.calm }
+    a.keep_orrery(mut p)
+    a.games.sky.message = "A fresh vessel. Slide to aim and lift to drop."
+}
+/// Where in the world a place on the canvas is.
+priv fn world_x(h: dom.Heard) -> f64 { let scale = rules.least(h.w / rules.WORLD_WIDTH, h.h / rules.WORLD_HEIGHT); if scale > 0.0 { (h.x - (h.w - rules.WORLD_WIDTH * scale) * 0.5) / scale } else { rules.WORLD_WIDTH / 2.0 } }
+
+fn App.at_orrery(mut a: App, mut p: dom.Page<Msg>, m: OrreryMsg, h: dom.Heard) {
+    let (current, over) = if a.games.sky.o is .Some(o) { (o.current, o.over) } else { return }
+    match m {
+        .Frame => { a.orrery_frame(mut p, h); return }
+        .Down => if !over && !a.games.sky.sky.aiming { a.games.sky.sky.aiming = true; a.games.sky.sky.aim = rules.drop_x(world_x(h), current) }
+        .Move => if a.games.sky.sky.aiming { a.games.sky.sky.aim = rules.drop_x(world_x(h), current); a.still = true } else { a.still = true; return }
+        .Up => if a.games.sky.sky.aiming { a.games.sky.sky.aiming = false; a.orrery_drop(mut p, world_x(h)) }
+        .Lost => a.games.sky.sky.aiming = false
+        .Key => match h.text { "ArrowLeft" => a.games.sky.sky.aim = rules.drop_x(a.games.sky.sky.aim - 18.0, current), "ArrowRight" => a.games.sky.sky.aim = rules.drop_x(a.games.sky.sky.aim + 18.0, current), " " | "Enter" => a.orrery_drop(mut p, a.games.sky.sky.aim), _ => a.orrery_swap(mut p) }
+        .Swap => a.orrery_swap(mut p)
+        .Fresh => a.orrery_fresh(mut p, false)
+        .Again => a.orrery_fresh(mut p, true)
+        .Doubt => a.games.sky.asks = false
+        .Size => ()
+    }
+    a.orrery_moves(mut p)
+}
+
+priv fn ball(tier: u64) -> str { let b = rules.BODIES[tier]; "radial-gradient(circle at 32% 30%, ${b.4}, ${b.3} 55%, ${b.5})" }
+
+fn App.draw_orrery(a: App, mut v: dom.View<Msg>) {
+    let g = a.games.sky
+    let .Some(o) = g.o else { return }
+    let n = a.games.round
+    let off = !o.can_swap || o.over
+    let (held, next) = (rules.BODIES[o.current].0, rules.BODIES[o.next].0)
+    let (score, best) = (rules.number(o.score), rules.number(o.best))
+    v.attr("class", "game-card match-game orrery-game"); v.attr("aria-label", "Orrery game")
+    v.el("div", "game-title-row") { mut v =>
+        game_title(mut v, icon_orbit(), "Celestial merge", "Orrery")
+        v.el("span", "game-controls") { mut v =>
+            v.el("button", if off { "orrery-swap-pill used" } else { "orrery-swap-pill " }) { mut v =>
+                v.flag("disabled", off); plain(mut v, .Games(.Orrery(n, .Swap))); v.attr("aria-label", "Swap with next sphere: $next")
+                v.el("span", "orrery-next-orb") { mut v => v.attr("style", "background: ${ball(o.next)};"); v.attr("aria-hidden", "true") }
+                v.el("span", "orrery-next-label") { mut v => v.words("span", "", "Next"); icon(mut v, icon_arrow_left_right(), 11, true) }
+            }
+            v.el("button", if g.asks { "game-reset armed" } else { "game-reset " }) { mut v => plain(mut v, .Games(.Orrery(n, .Fresh))); v.attr("aria-label", if g.asks { "Tap again to restart Orrery" } else { "New vessel" }); icon(mut v, icon_rotate_ccw(), 16, true) }
+        }
+    }
+    v.el("div", "game-tallies") { mut v =>
+        v.el("div", "match-record") { mut v => v.words("span", "", "Best · Highest"); v.words("strong", "", "$best · ${rules.BODIES[o.highest].0}") }
+        v.el("div", "match-score") { mut v => v.words("span", "", "Score"); v.one_of("strong", "", "${g.pulse}") { mut v => v.attr("class", if g.pulse > 0 { "score-bump" } else { "" }); v.text(score) } }
+    }
+    v.el("div", "match-play-area") { mut v =>
+        v.el("div", "match-board-frame") { mut v => v.el("div", "match-board orrery-board") { mut v =>
+            v.attrs("tabindex=0|role=application"); v.attr("aria-label", "Orrery vessel. Holding $held, next $next. Arrow keys aim, Space drops, S swaps.")
+            v.on("keydown.own.prevent=ArrowLeft ArrowRight Space Enter s S", .Games(.Orrery(n, .Key)))
+            v.el("div", "orrery-stage") { mut v => v.on("size", .Games(.Orrery(n, .Size))); v.el("canvas", "orrery-canvas") { mut v =>
+                v.on("pointerdown.main.hold", .Games(.Orrery(n, .Down))); v.on("pointermove", .Games(.Orrery(n, .Move))); v.on("pointerup", .Games(.Orrery(n, .Up))); for e in ["pointercancel", "lostpointercapture"] { v.on(e, .Games(.Orrery(n, .Lost))) }
+            } }
+            v.el("div", "orrery-order") { mut v =>
+                v.attr("aria-hidden", "true")
+                for i in 0..10u64 { v.el("span", "orrery-order-dot${if i <= o.highest { " discovered" } else { "" }}${if i == o.current { " held" } else { "" }}") { mut v => let d = rules.number(rules.round(9.0 + i.to_f64() * 1.15)); v.attr("style", "width: ${d}px; height: ${d}px; background: ${ball(i)};") } }
+            }
+            if o.over { folio_done(mut v, "Vessel full", "Score $score · Best $best", "Pour again", .Orrery(n, .Again)) }
+        } }
+        v.el("p", "game-message") { mut v => v.attr("aria-live", "polite"); v.text(g.message) }
+    }
+}

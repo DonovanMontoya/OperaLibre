@@ -1,0 +1,199 @@
+33 classes, 99 messages, 41 C names, 5 protocols, 20 methods of our own
+class   NSAlert
+class   NSApplication
+class   NSArray   [not named in Swift]
+class   NSBundle   [not named in Swift]
+class   NSControl   [not named in Swift]
+class   NSDictionary   [not named in Swift]
+class   NSError   [not named in Swift]
+class   NSMenu
+class   NSMenuItem
+class   NSMutableArray   [not named in Swift]
+class   NSMutableDictionary   [not named in Swift]
+class   NSNumber   [not named in Swift]
+class   NSObject
+class   NSOpenPanel   [not named in Swift]
+class   NSSavePanel
+class   NSSecureTextField
+class   NSString   [not named in Swift]
+class   NSURL   [not named in Swift]
+class   NSURLRequest   [not named in Swift]
+class   NSView   [not named in Swift]
+class   NSWindow
+class   NSWorkspace
+class   WKDownload
+class   WKFrameInfo
+class   WKNavigationAction
+class   WKNavigationResponse
+class   WKOpenPanelParameters   [not named in Swift]
+class   WKScriptMessage
+class   WKUserContentController
+class   WKUserScript
+class   WKWebView (from 13.3)
+class   WKWebViewConfiguration
+class   WKWebsiteDataStore   [not named in Swift]
+message -[NSAlert addButtonWithTitle:] oo   [not named in Swift]
+message -[NSAlert runModal] q
+message -[NSAlert setAccessoryView:] vo
+message -[NSAlert setAlertStyle:] vq
+message -[NSAlert setInformativeText:] vo
+message -[NSAlert setMessageText:] vo
+message +[NSApplication sharedApplication] o
+message -[NSApplication activateIgnoringOtherApps:] vB
+message -[NSApplication run] v
+message -[NSApplication setActivationPolicy:] Bq
+message -[NSApplication setDelegate:] vo
+message -[NSApplication setMainMenu:] vo
+message -[NSApplication terminate:] vo
+message -[NSArray count] q
+message -[NSArray objectAtIndex:] oq
+message +[NSBundle mainBundle] o
+message -[NSBundle resourcePath] o
+message -[NSControl setStringValue:] vo
+message -[NSControl stringValue] o
+message -[NSDictionary objectForKey:] oo
+message -[NSError code] q
+message -[NSError domain] o   [not named in Swift]
+message -[NSError localizedDescription] o
+message -[NSMenu addItem:] vo
+message -[NSMenu addItemWithTitle:action:keyEquivalent:] oooo   [not named in Swift]
+message -[NSMenu initWithTitle:] oo
+message +[NSMenuItem separatorItem] o
+message -[NSMenuItem setSubmenu:] vo
+message -[NSMenuItem setTarget:] vo
+message +[NSMutableArray array] o
+message -[NSMutableArray addObject:] vo   [not named in Swift]
+message +[NSMutableDictionary dictionary] o   [not named in Swift]
+message -[NSMutableDictionary setObject:forKey:] voo
+message +[NSNumber numberWithBool:] oB
+message +[NSNumber numberWithDouble:] od
+message +[NSNumber numberWithLongLong:] oq
+message -[NSNumber boolValue] B
+message -[NSNumber doubleValue] d   [not named in Swift]
+message -[NSNumber integerValue] q   [not named in Swift]
+message +[NSObject alloc] o
+message +[NSObject new] o
+message -[NSObject description] o
+message -[NSObject isEqual:] Bo
+message -[NSObject isKindOfClass:] Bo   [not named in Swift]
+message -[NSObject respondsToSelector:] Bo   [not named in Swift]
+message +[NSOpenPanel openPanel] o
+message -[NSOpenPanel URLs] o
+message -[NSOpenPanel setAllowsMultipleSelection:] vB   [not named in Swift]
+message -[NSOpenPanel setCanChooseDirectories:] vB   [not named in Swift]
+message +[NSSavePanel savePanel] o
+message -[NSSavePanel URL] o
+message -[NSSavePanel beginSheetModalForWindow:completionHandler:] voo
+message -[NSSavePanel setCanCreateDirectories:] vB
+message -[NSSavePanel setNameFieldStringValue:] vo
+message -[NSString UTF8String] o   [not named in Swift]
+message +[NSURL URLWithString:] oo   [not named in Swift]
+message +[NSURL fileURLWithPath:] oo
+message -[NSURL absoluteString] o   [not named in Swift]
+message -[NSURL isFileURL] B
+message -[NSURL path] o
+message +[NSURLRequest requestWithURL:] oo
+message -[NSURLRequest URL] o
+message -[NSView initWithFrame:] oR
+message -[NSWindow center] v
+message -[NSWindow initWithContentRect:styleMask:backing:defer:] oRqqB
+message -[NSWindow makeKeyAndOrderFront:] vo
+message -[NSWindow setContentView:] vo
+message -[NSWindow setFrameAutosaveName:] Bo
+message -[NSWindow setMinSize:] vZ
+message -[NSWindow setReleasedWhenClosed:] vB   [not named in Swift]
+message -[NSWindow setTitle:] vo
+message +[NSWorkspace sharedWorkspace] o
+message -[NSWorkspace openURL:] Bo
+message -[WKDownload setDelegate:] vo
+message -[WKFrameInfo request] o
+message -[WKNavigationAction request] o
+message -[WKNavigationAction shouldPerformDownload] B
+message -[WKNavigationAction targetFrame] o
+message -[WKNavigationResponse canShowMIMEType] B   [not named in Swift]
+message -[WKOpenPanelParameters allowsDirectories] B
+message -[WKOpenPanelParameters allowsMultipleSelection] B
+message -[WKScriptMessage body] o
+message -[WKScriptMessage frameInfo] o
+message -[WKScriptMessage name] o
+message -[WKUserContentController addScriptMessageHandler:name:] voo   [not named in Swift]
+message -[WKUserContentController addUserScript:] vo
+message -[WKUserScript initWithSource:injectionTime:forMainFrameOnly:] ooqB
+message -[WKWebView URL] o
+message -[WKWebView initWithFrame:configuration:] oRo
+message -[WKWebView loadRequest:] oo
+message -[WKWebView reload] o
+message -[WKWebView setAllowsMagnification:] vB
+message -[WKWebView setInspectable:] vB (from 13.3)
+message -[WKWebView setNavigationDelegate:] vo
+message -[WKWebView setUIDelegate:] vo
+message -[WKWebViewConfiguration setMediaTypesRequiringUserActionForPlayback:] vq
+message -[WKWebViewConfiguration setWebsiteDataStore:] vo
+message -[WKWebViewConfiguration userContentController] o
+message +[WKWebsiteDataStore defaultDataStore] o
+symbol  CFDataCreate   [not named in Swift]
+symbol  CFDataGetBytes   [not named in Swift]
+symbol  CFDataGetLength   [not named in Swift]
+symbol  CFStringCreateWithBytes   [not named in Swift]
+symbol  NSHomeDirectory   [not named in Swift]
+symbol  NSLog
+symbol  _Block_copy   [not named in Swift]
+symbol  _NSConcreteStackBlock   [not named in Swift]
+symbol  _dispatch_main_q   [not named in Swift]
+symbol  calloc   [not named in Swift]
+symbol  class_addMethod   [not named in Swift]
+symbol  class_addProtocol   [not named in Swift]
+symbol  class_getClassMethod   [not named in Swift]
+symbol  class_getInstanceMethod   [not named in Swift]
+symbol  dispatch_after_f   [not named in Swift]
+symbol  dispatch_async_f   [not named in Swift]
+symbol  dispatch_queue_get_specific   [not named in Swift]
+symbol  dispatch_queue_set_specific   [not named in Swift]
+symbol  dispatch_time   [not named in Swift]
+symbol  dlsym   [not named in Swift]
+symbol  free   [not named in Swift]
+symbol  method_getTypeEncoding   [not named in Swift]
+symbol  objc_allocateClassPair   [not named in Swift]
+symbol  objc_autorelease   [not named in Swift]
+symbol  objc_autoreleasePoolPop   [not named in Swift]
+symbol  objc_autoreleasePoolPush   [not named in Swift]
+symbol  objc_getClass   [not named in Swift]
+symbol  objc_getProtocol   [not named in Swift]
+symbol  objc_registerClassPair   [not named in Swift]
+symbol  objc_release   [not named in Swift]
+symbol  objc_retain   [not named in Swift]
+symbol  object_getClass   [not named in Swift]
+symbol  protocol_getMethodDescription   [not named in Swift]
+symbol  pthread_attr_init   [not named in Swift]
+symbol  pthread_attr_setdetachstate   [not named in Swift]
+symbol  pthread_attr_setstacksize   [not named in Swift]
+symbol  pthread_create   [not named in Swift]
+symbol  pthread_main_np   [not named in Swift]
+symbol  sel_getName   [not named in Swift]
+symbol  sel_registerName   [not named in Swift]
+symbol  strstr   [not named in Swift]
+protocol NSApplicationDelegate
+protocol WKDownloadDelegate
+protocol WKNavigationDelegate
+protocol WKScriptMessageHandler
+protocol WKUIDelegate
+answers applicationDidFinishLaunching: v@:@
+answers applicationShouldTerminateAfterLastWindowClosed: B@:@
+answers applicationWillTerminate: v@:@
+answers download:decideDestinationUsingResponse:suggestedFilename:completionHandler: v@:@@@@?
+answers download:didFailWithError:resumeData: v@:@@@
+answers downloadDidFinish: v@:@
+answers operaCheckForUpdates: v@:@
+answers userContentController:didReceiveScriptMessage: v@:@@
+answers webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures: @@:@@@@
+answers webView:decidePolicyForNavigationAction:preferences:decisionHandler: v@:@@@@?
+answers webView:decidePolicyForNavigationResponse:decisionHandler: v@:@@@?
+answers webView:didCommitNavigation: v@:@@
+answers webView:didFinishNavigation: v@:@@
+answers webView:didStartProvisionalNavigation: v@:@@
+answers webView:navigationAction:didBecomeDownload: v@:@@@
+answers webView:navigationResponse:didBecomeDownload: v@:@@@
+answers webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler: v@:@@@@?
+answers webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler: v@:@@@@?
+answers webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler: v@:@@@@@?
+answers webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler: v@:@@@@?

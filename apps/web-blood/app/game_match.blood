@@ -1,0 +1,275 @@
+/// Chapter Match: two neighbours change places, and lines of three or more go.
+namespace app
+
+const MATCH_SAVE: str = "operalibre.games.chapter-match"
+/// How far a press goes before it is a swipe, and how far from the middle of the chosen piece a second tap was meant for
+/// the neighbour on that side. A wrong swap cannot be taken back, so this is generous.
+const SWIPE_FROM: f64 = 12.0
+const AIMED_FROM: f64 = 0.3
+
+@derive(Copy)
+struct Popup { id: u32, points: u64, cascade: u64, left: f64, top: f64 }
+@derive(Copy)
+struct Grip { cell: u64, x: f64, y: f64, swiped: bool }
+/// What the move under way waits for.
+@derive(Copy, Eq)
+enum MatchStep { Swapped, Returned, Back, Cleared, Fallen }
+
+struct Pairs {
+    board: rules.MatchBoard = rules.MatchBoard { cells: [0u8; 49] }
+    before: rules.MatchBoard = rules.MatchBoard { cells: [0u8; 49] }
+    score: f64 = 0.0
+    record: f64 = 0.0
+    chosen: Option<u64> = .None
+    message: str = "Tap two neighboring symbols to make a line of three."
+    busy: bool = false
+    step: MatchStep = .Swapped
+    turn: u32 = 0
+    /// The two of this move, and whether they are on their way.
+    first: u64 = 0
+    second: u64 = 0
+    moving: bool = false
+    /// One bit for each piece.
+    clearing: u64 = 0
+    falling: u64 = 0
+    invalid: u64 = 0
+    cascades: u64 = 0
+    /// These make parts of the page anew, so that they are seen to come in.
+    pulse: u32 = 0
+    tick: u32 = 0
+    epoch: u32 = 0
+    arriving: bool = true
+    popups: Vec<Popup> = []
+    shown: u32 = 0
+    grip: Option<Grip> = .None
+    tap: Option<(f64, f64)> = .None
+}
+@derive(Copy)
+enum MatchMsg { Down(u8), Move(u8), Up(u8), Lost(u8), Click(u8), Step(u32), Arrived(u32), Faded(u32), Reset }
+
+priv fn count_bits(x: u64) -> u64 { let (n, left) = (0u64, x); while left > 0 { left = left & (left - 1); n += 1 }; n }
+priv fn is_at(bits: u64, i: u64) -> bool { (bits >> i) & 1 == 1 }
+
+priv fn read_match(text: str, mut p: Pairs, mut c: rules.Chance) {
+    let r = rules.Reader.new(text)
+    let (grid, score, record): (Option<Vec<Vec<u8>>>, f64, f64) = (.None, 0.0, 0.0)
+    if r.kind() == "object" { if r.object() { while r.key() is .Some(k) { match k { "board" => grid = read_grid(mut r, 6.0), "score" => score = r.number(), "bestCascade" => record = r.number(), _ => r.skip() } } } }
+    let good = r.ends()
+    if good && record > 0.0 { p.record = std.f64.floor(record) }
+    if good && grid is .Some(g) {
+        let whole = g.len() == 7
+        for row in g { if row.len() != 7 { whole = false } }
+        if whole {
+            for i in 0..49u64 { p.board.cells[i] = g[i / 7][i % 7] }
+            if score > 0.0 { p.score = std.f64.floor(score) }
+            // A board where nothing goes would leave the player stuck, so there is a new one, but the score stays.
+            if p.board.has_move() { return }
+        }
+    }
+    p.board = rules.new_match_board(mut c)
+}
+
+fn App.open_match(mut a: App, mut p: dom.Page<Msg>) {
+    a.games.pairs = Pairs {}
+    let text = a.stored(MATCH_SAVE) ?? "null"
+    let g = a.games.pairs.clone()
+    let c = a.games.chance
+    read_match(text, mut g, mut c)
+    a.games.pairs = g
+    a.games.chance = c
+    a.keep_match(mut p)
+    a.match_after(mut p, 900, .Arrived(0))
+}
+
+priv fn App.keep_match(mut a: App, mut p: dom.Page<Msg>) {
+    let g = a.games.pairs
+    let o = rules.Out.new()
+    o.open('{'); o.key("board"); o.open('[')
+    for row in 0..7u64 { o.open('['); for col in 0..7u64 { o.number(g.board.cells[row * 7 + col].to_f64()) }; o.close(']') }
+    o.close(']'); o.field_number("score", g.score); o.field_number("bestCascade", g.record); o.close('}')
+    a.keep(mut p, MATCH_SAVE, o.done())
+}
+
+priv fn App.match_after(a: App, mut p: dom.Page<Msg>, ms: u64, m: MatchMsg) { let _ = p.ask("after", "{\"ms\":$ms}", .Some(.Games(.Match(a.games.round, m)))) }
+/// The next step of the move, at once when less motion is wanted.
+priv fn App.match_step(mut a: App, mut p: dom.Page<Msg>, s: MatchStep, ms: u64) { a.games.pairs.step = s; a.match_after(mut p, if a.shell.calm { 0 } else { ms }, .Step(a.games.pairs.turn)) }
+priv fn App.match_says(mut a: App, s: str) { a.games.pairs.message = s.clone(); a.games.pairs.tick += 1 }
+
+priv fn towards(cell: u64, x: f64, y: f64) -> Option<u64> {
+    let (row, col) = (cell / 7, cell % 7)
+    if x.abs() >= y.abs() { if x < 0.0 && col > 0 { .Some(cell - 1) } else if x > 0.0 && col < 6 { .Some(cell + 1) } else { .None } }
+    else { if y < 0.0 && row > 0 { .Some(cell - 7) } else if y > 0.0 && row < 6 { .Some(cell + 7) } else { .None } }
+}
+
+priv fn App.swap_pieces(mut a: App, mut p: dom.Page<Msg>, i: u64, k: u64) {
+    if a.games.pairs.busy { return }
+    a.games.pairs.turn += 1
+    a.games.pairs.busy = true
+    a.games.pairs.chosen = .None
+    a.games.pairs.first = i; a.games.pairs.second = k
+    a.games.pairs.moving = true
+    a.knock(mut p, "LIGHT")
+    a.match_step(mut p, .Swapped, 190)
+}
+
+priv fn App.next_cascade(mut a: App, mut p: dom.Page<Msg>) {
+    let n = a.games.pairs.cascades
+    let lines = if n < 12 { a.games.pairs.board.lines() } else { 0 }
+    if lines == 0 { a.match_over(mut p); return }
+    // One that nobody asked for lands harder than the line that was made.
+    a.knock(mut p, if n > 0 { "MEDIUM" } else { "LIGHT" })
+    a.games.pairs.clearing = lines
+    let (count, x, y) = (count_bits(lines), 0.0f64, 0.0f64)
+    for i in 0..49u64 { if is_at(lines, i) { x += (i % 7).to_f64() + 0.5; y += (i / 7).to_f64() + 0.5 } }
+    a.games.pairs.shown += 1
+    let id = a.games.pairs.shown
+    a.games.pairs.popups.push(Popup { id, points: count * 10, cascade: n, left: x / count.to_f64() / 7.0 * 100.0, top: y / count.to_f64() / 7.0 * 100.0 })
+    a.match_after(mut p, 900, .Faded(id))
+    a.match_says(if n > 0 { "Cascade ${n + 1}!" } else { "$count symbols aligned." })
+    a.match_step(mut p, .Cleared, 260)
+}
+
+priv fn App.match_over(mut a: App, mut p: dom.Page<Msg>) {
+    let n = a.games.pairs.cascades
+    let better = n.to_f64() > a.games.pairs.record
+    if better { a.games.pairs.record = n.to_f64() }
+    if !a.games.pairs.board.has_move() {
+        a.knock(mut p, "HEAVY")
+        a.new_page(mut p)
+        a.match_says("No moves remained — a fresh page is turned.")
+    } else if better && n > 1 { a.knock(mut p, "HEAVY"); a.match_says("New record — a $n chapter cascade!") } else { a.match_says(if n > 1 { "A $n chapter cascade!" } else { "Chapter cleared." }) }
+    a.games.pairs.busy = false
+}
+priv fn App.new_page(mut a: App, mut p: dom.Page<Msg>) {
+    let c = a.games.chance
+    a.games.pairs.board = rules.new_match_board(mut c)
+    a.games.chance = c
+    a.games.pairs.epoch += 1
+    a.games.pairs.arriving = true
+    a.match_after(mut p, 900, .Arrived(a.games.pairs.epoch))
+}
+
+priv fn App.match_goes_on(mut a: App, mut p: dom.Page<Msg>) {
+    let (i, k) = (a.games.pairs.first, a.games.pairs.second)
+    match a.games.pairs.step {
+        .Swapped => {
+            a.games.pairs.before = rules.MatchBoard { cells: a.games.pairs.board.cells }
+            a.games.pairs.board.swap(i, k)
+            a.games.pairs.moving = false
+            a.games.pairs.cascades = 0
+            if a.games.pairs.board.lines() > 0 { a.next_cascade(mut p); return }
+            a.knock(mut p, "MEDIUM")
+            a.games.pairs.invalid = (1u64 << i) | (1u64 << k)
+            a.match_says("No line there — returning those symbols.")
+            a.match_step(mut p, .Returned, 220)
+        }
+        .Returned => { a.games.pairs.invalid = 0; a.games.pairs.moving = true; a.match_step(mut p, .Back, 190) }
+        .Back => { a.games.pairs.board = rules.MatchBoard { cells: a.games.pairs.before.cells }; a.games.pairs.moving = false; a.games.pairs.busy = false }
+        .Cleared => {
+            let gone = a.games.pairs.clearing
+            let c = a.games.chance
+            a.games.pairs.board.collapse(gone, mut c)
+            a.games.chance = c
+            a.games.pairs.clearing = 0
+            // Everything from the top down to the lowest that went.
+            let falls = 0u64
+            for col in 0..7u64 { let low: Option<u64> = .None; for row in 0..7u64 { if is_at(gone, row * 7 + col) { low = .Some(row) } }; if low is .Some(n) { for row in 0..n + 1 { falls = falls | (1u64 << (row * 7 + col)) } } }
+            a.games.pairs.falling = falls
+            a.games.pairs.score += (count_bits(gone) * 10).to_f64()
+            a.games.pairs.pulse += 1
+            a.match_step(mut p, .Fallen, 310)
+        }
+        .Fallen => { a.games.pairs.falling = 0; a.games.pairs.cascades += 1; a.next_cascade(mut p) }
+    }
+}
+
+priv fn App.choose_piece(mut a: App, mut p: dom.Page<Msg>, cell: u64, tap: Option<(f64, f64)>) {
+    if a.games.pairs.busy { return }
+    let .Some(first) = a.games.pairs.chosen else { a.knock(mut p, "LIGHT"); a.games.pairs.chosen = .Some(cell); a.match_says("Now choose a neighboring symbol."); return }
+    if first == cell {
+        if tap is .Some(t) { if rules.most(t.0.abs(), t.1.abs()) > AIMED_FROM { if towards(cell, t.0, t.1) is .Some(k) { a.swap_pieces(mut p, cell, k); return } } }
+        a.games.pairs.chosen = .None
+        a.match_says("Selection cleared.")
+        return
+    }
+    if !rules.side_by_side(first, cell) { a.knock(mut p, "LIGHT"); a.games.pairs.chosen = .Some(cell); a.match_says("Choose one of the glowing neighbors."); return }
+    a.swap_pieces(mut p, first, cell)
+}
+
+fn App.at_match(mut a: App, mut p: dom.Page<Msg>, m: MatchMsg, h: dom.Heard) {
+    match m {
+        .Down(i) => if a.games.pairs.grip is .None { a.games.pairs.tap = .None; a.games.pairs.grip = .Some(Grip { cell: i.to_u64(), x: h.x, y: h.y, swiped: false }) }
+        .Move(i) => if a.games.pairs.grip is .Some(g) {
+            let (x, y) = (h.x - g.x, h.y - g.y)
+            if g.cell != i.to_u64() || rules.most(x.abs(), y.abs()) < SWIPE_FROM { return }
+            // A swipe says itself which neighbour is meant.
+            a.games.pairs.grip = .None
+            if towards(g.cell, x, y) is .Some(k) { a.swap_pieces(mut p, g.cell, k) }
+        }
+        .Up(i) => if a.games.pairs.grip is .Some(g) { if g.cell == i.to_u64() { a.games.pairs.grip = .None; if h.w > 0.0 && h.h > 0.0 { a.games.pairs.tap = .Some((h.x / h.w - 0.5, h.y / h.h - 0.5)) } } }
+        .Lost(i) => if a.games.pairs.grip is .Some(g) { if g.cell == i.to_u64() { a.games.pairs.grip = .None } }
+        // The click does the work, so that the keyboard and screen readers do the same as a finger.
+        .Click(i) => { let t = a.games.pairs.tap; a.games.pairs.tap = .None; a.choose_piece(mut p, i.to_u64(), t) }
+        .Step(n) => if n == a.games.pairs.turn { a.match_goes_on(mut p) }
+        .Arrived(n) => if n == a.games.pairs.epoch { a.games.pairs.arriving = false }
+        .Faded(id) => a.games.pairs.popups = [x for x in a.games.pairs.popups if x.id != id]
+        .Reset => {
+            a.knock(mut p, "LIGHT")
+            let g = a.games.pairs.clone()
+            a.games.pairs = Pairs { record: g.record, turn: g.turn + 1, pulse: g.pulse, tick: g.tick, epoch: g.epoch, shown: g.shown }
+            a.new_page(mut p)
+            a.match_says("A fresh volume is ready.")
+        }
+    }
+    a.keep_match(mut p)
+}
+
+fn App.draw_match(a: App, mut v: dom.View<Msg>) {
+    let g = a.games.pairs
+    let round = a.games.round
+    v.attr("class", "game-card match-game"); v.attr("aria-label", "Chapter Match game")
+    v.el("div", "game-title-row") { mut v => game_title(mut v, icon_grid3_x3(), "Endless play", "Chapter Match"); game_button(mut v, icon_rotate_ccw(), "Reset Chapter Match", false, .Match(round, .Reset)) }
+    v.el("div", "game-tallies") { mut v =>
+        v.el("div", "match-record") { mut v => v.words("span", "", "Best cascade"); v.words("strong", "", rules.number(g.record)) }
+        v.el("div", "match-score") { mut v => v.words("span", "", if g.busy { "Resolving" } else { "Score" }); let score = grouped(g.score); v.one_of("strong", "", "${g.pulse}") { mut v => v.attr("class", if g.pulse > 0 { "score-bump" } else { "" }); v.text(score) } }
+    }
+    v.el("div", "match-play-area") { mut v =>
+        v.el("div", "match-board-frame") { mut v => v.el("div", "match-board ${if g.busy { "busy" } else { "" }} ${if g.arriving { "arriving" } else { "" }}") { mut v =>
+            v.attrs("role=grid|aria-label=Matching board"); v.attr("aria-busy", yes_no(g.busy))
+            for i in 0..49u64 { a.draw_piece(mut v, i) }
+            for x in g.popups { v.one_of("span", if x.cascade > 0 { "match-popup cascade" } else { "match-popup " }, "popup ${x.id}") { mut v => v.attr("style", "left: ${rules.number(x.left)}%; top: ${rules.number(x.top)}%;"); v.attr("aria-hidden", "true"); v.text("${if x.cascade > 0 { "×${x.cascade + 1} " } else { "" }}+${x.points}") } }
+        } }
+        v.el("p", "game-message") { mut v => v.attr("aria-live", "polite"); v.one_of("span", "match-message", "${g.tick}") { mut v => v.text(g.message) } }
+    }
+}
+
+priv fn App.draw_piece(a: App, mut v: dom.View<Msg>, i: u64) {
+    let g = a.games.pairs
+    let round = a.games.round
+    let kind = g.board.cells[i].to_u64()
+    let (glyph, name) = rules.MATCH_GLYPHS[kind]
+    let active = g.chosen == Option<u64>.Some(i)
+    let beside = if g.chosen is .Some(k) { rules.side_by_side(k, i) } else { false }
+    let to: Option<u64> = if !g.moving { .None } else if g.first == i { .Some(g.second) } else if g.second == i { .Some(g.first) } else { .None }
+    let class = "match-piece kind-$kind"
+    if active { class.push(" selected") }
+    if beside { class.push(" neighbor") }
+    if to is .Some { class.push(" swapping") }
+    if is_at(g.clearing, i) { class.push(" clearing") }
+    if is_at(g.falling, i) { class.push(" falling") }
+    if is_at(g.invalid, i) { class.push(" invalid") }
+    let style = ""
+    if to is .Some(k) {
+        let (x, y) = ((k % 7).to_i64() - (i % 7).to_i64(), (k / 7).to_i64() - (i / 7).to_i64())
+        style.push("--match-x: ${x * 100}%; --match-y: ${y * 100}%; --match-mid-x: ${x * 55}%; --match-mid-y: ${y * 55}%; ")
+    }
+    style.push("--match-delay: ${(i / 7 + i % 7) * 22}ms;")
+    let n = i.to_u8()
+    v.one_of("button", "", "${g.epoch}:$i") { mut v =>
+        v.attr("class", class); v.attr("role", "gridcell"); v.attr("style", style); v.attr("aria-label", "$name, row ${i / 7 + 1}, column ${i % 7 + 1}"); v.attr("aria-selected", yes_no(active)); v.attr("aria-disabled", yes_no(g.busy))
+        plain(mut v, .Games(.Match(round, .Click(n))))
+        v.on("pointerdown.main.hold", .Games(.Match(round, .Down(n)))); v.on("pointermove", .Games(.Match(round, .Move(n)))); v.on("pointerup", .Games(.Match(round, .Up(n))))
+        v.on("pointercancel", .Games(.Match(round, .Lost(n)))); v.on("lostpointercapture", .Games(.Match(round, .Lost(n))))
+        v.text(glyph)
+    }
+}

@@ -1,0 +1,42 @@
+/// The place the player notes by itself, in the file and form of `NativeAudioCheckpointStore`.
+namespace sound
+
+@derive(std.Json, std.Eq)
+pub struct Checkpoint {
+    @std.Json(rename_all: "camelCase")
+    pub scope_key: str
+    pub track_id: str
+    pub position_seconds: f64
+    pub book_position_seconds: f64
+    @std.Json(omit_empty: true)
+    pub duration_seconds: Option<f64>
+    pub updated_at: f64
+}
+
+/// Where the note lies, and what an app before 1.1 kept in its settings instead.
+pub service Notes {
+    fn write(c: Checkpoint) -> Option<str>;
+    fn read() -> Option<Checkpoint>;
+}
+/// `folder` is `PlaybackRecovery` in Application Support. The file is replaced whole or not at all.
+pub layer Notes.In(folder: str, legacy: Option<str>): Notes needs { std.sys.Fs, Protect } {
+    fn write(c: Checkpoint) -> Option<str> {
+        let fresh = (try std.sys.Fs.lstat(folder)) is .Err(_)
+        let r = try { if fresh { std.sys.Fs.make_dir_all(folder)? }; std.sys.Fs.write_atomic("$folder/checkpoint.json", std.json.encode(c))? }
+        if fresh { Protect.keep_out_of_backups(folder) }
+        match r { .Ok(_) => { Protect.open_after_first_unlock("$folder/checkpoint.json"); .None }, .Err(e) => .Some(e.kind.message()) }
+    }
+    fn read() -> Option<Checkpoint> {
+        let r = try std.sys.Fs.read("$folder/checkpoint.json")
+        match r {
+            .Ok(b) => { let c: Option<Checkpoint> = try std.json.decode<Checkpoint>(std.text.from_utf8_lossy(b)); c }
+            .Err(e) => if e.kind is .NotFound { if legacy is .Some(l) { let c: Option<Checkpoint> = try std.json.decode<Checkpoint>(l); c } else { .None } } else { .None },
+        }
+    }
+}
+/// What only Apple's file system knows.
+pub service Protect {
+    fn keep_out_of_backups(path: str);
+    /// Readable while the phone is locked, once it was unlocked after its start. Without this, playing on behind the lock could not note anything.
+    fn open_after_first_unlock(path: str);
+}

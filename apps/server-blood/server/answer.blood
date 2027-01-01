@@ -1,0 +1,156 @@
+/// Requests as handlers read them, and the answers they build.
+namespace operalibre
+
+/// The first `name` header as text, or `.None`.
+pub fn Req.header(req: Req, name: str) -> Option<str> {
+    try {
+        let span = http.header(req.rx, req.head, name)?
+        let from = span.off.to_u64()
+        .Some(std.text.from_utf8_slice(req.rx.view_of()[from..from + span.len.to_u64()])?)
+    } catch {
+        std.NotFound { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+/// The request path as sent, without the query.
+pub fn Req.path(req: Req) -> str {
+    let from = req.head.target.off.to_u64()
+    std.text.from_utf8_lossy(req.rx.view_of()[from..from + req.head.path_len.to_u64()])
+}
+
+pub fn head_bytes(status: u16, length: u64, lines: str, keep: bool) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("HTTP/1.1 $status ${http.reason(status)}\r\ncontent-length: $length\r\n")
+    out.push_str(lines)
+    out.push_str(if keep { "\r\n" } else { "connection: close\r\n\r\n" })
+    out
+}
+
+/// A complete answer. `lines` are extra header lines, each ending in CRLF.
+pub fn answer(status: u16, lines: str, body: str, req: Req) -> Answer {
+    let bytes = head_bytes(status, body.len(), lines, req.head.keep_alive)
+    if req.head.method != http.Method.Head { bytes.push_str(body) }
+    Answer { bytes: move bytes, file: .None, keep: req.head.keep_alive }
+}
+
+pub fn json_answer(status: u16, body: str, req: Req) -> Answer {
+    answer(status, "content-type: application/json\r\n", body, req)
+}
+
+/// `{"message": ...}`, which every client reads.
+priv fn error_body(message: str) -> str { "{\"message\":${std.json.encode(message)}}" }
+
+pub fn error_answer(status: u16, message: str, req: Req) -> Answer {
+    let lines = "content-type: application/json\r\n"
+    if status == 503 || status == 429 { lines.push("retry-after: 5\r\n") }
+    answer(status, lines, error_body(message), req)
+}
+
+/// The refusal for a request too broken to reach a handler.
+pub fn refusal(status: u16, message: str) -> std.bytes.Bytes {
+    let body = error_body(message)
+    let out = head_bytes(status, body.len(), "content-type: application/json\r\n", false)
+    out.push_str(body)
+    out
+}
+
+pub fn Req.body(req: Req) -> [u8] from { req } {
+    req.rx.view_of()[req.body_at..req.body_at + req.body_len]
+}
+
+/// The query as sent, without its question mark.
+pub fn Req.query(req: Req) -> str {
+    let from = req.head.target.off.to_u64()
+    let query = std.text.from_utf8_lossy(req.rx.view_of()[from + req.head.path_len.to_u64()..from + req.head.target.len.to_u64()])
+    if query.len() == 0 { query } else { query[1..].clone() }
+}
+
+/// The first non-empty `name=` value in the query, as sent.
+pub fn Req.query_value(req: Req, name: str) -> Option<str> {
+    let from = req.head.target.off.to_u64()
+    let query = std.text.from_utf8_lossy(req.rx.view_of()[from + req.head.path_len.to_u64()..from + req.head.target.len.to_u64()])
+    if query.len() == 0 { return .None }
+    for pair in query[1..].clone().split("&") {
+        if pair.starts_with("$name=") && pair.len() > name.len() + 1 { return .Some(pair[name.len() + 1..].clone()) }
+    }
+    .None
+}
+
+/// Whether the client asked for this machine by a name that can only mean the one it runs on. A page of another site can
+/// have its own name point here, and then a browser takes this server for that site.
+pub fn Req.names_this_machine(req: Req) -> bool {
+    let host = std.text.ascii_lower_str((req.header("host") ?? "").trim().clone())
+    if host.starts_with("[") { return host == "[::1]" || host.starts_with("[::1]:") }
+    let name = host.split(":")[0].clone()
+    if name == "localhost" { return true }
+    let parts = name.split(".")
+    parts.len() == 4 && parts[0] == "127" && !(for p in parts { let n: Option<u8> = try std.num.parse_u8(p); if n is .None { break true } } else { false })
+}
+
+/// The path as a log may show it. Never the query, which can carry a media token, nor a gift's address, which holds the
+/// token that takes it back.
+pub fn Req.shown_path(req: Req) -> str { if req.path().starts_with("/api/shares/") { "/api/shares/" } else { req.path() } }
+
+/// Whether the body says it is JSON. A page of another site can send any other kind without asking first, also one that
+/// holds JSON, so without this it could set up a new server or sign a visitor in.
+pub fn Req.is_json(req: Req) -> bool {
+    let kind = std.text.ascii_lower_str((req.header("content-type") ?? "").split(";")[0].trim().clone())
+    kind == "application/json" || (kind.starts_with("application/") && kind.ends_with("+json"))
+}
+pub const NOT_JSON: str = "Expected request with `Content-Type: application/json`"
+
+pub fn is_loopback(address: str) -> bool { address.starts_with("127.") || address == "::1" }
+
+/// The client's address. A forwarded header counts only from this machine, where a proxy put it,
+/// and only its last entry, which that proxy wrote itself.
+pub fn Req.client(req: Req) -> str {
+    let peer = req.peer.clone()
+    if !is_loopback(peer) { return peer }
+    let last: Option<str> = .None
+    let at = req.head.headers.off.to_u64()
+    let lines = std.text.from_utf8_lossy(req.rx.view_of()[at..at + req.head.headers.len.to_u64()])
+    for line in lines.split("\r\n") {
+        let colon = std.text.find_byte_in(line, 0, line.len(), ':')
+        if colon < line.len() && std.text.eq_ignore_ascii_case(line[..colon].clone(), "x-forwarded-for") {
+            let parts = line[colon + 1..].clone().split(",")
+            last = .Some(parts[parts.len() - 1].trim().clone())
+        }
+    }
+    let .Some(forwarded) = last else { return peer }
+    if http.parse_ip(forwarded) is .Some(_) { plain_address(forwarded) } else { peer }
+}
+
+/// Whether `If-None-Match` already names `tag`.
+pub fn Req.has_tag(req: Req, tag: str) -> bool {
+    let .Some(value) = req.header("if-none-match") else { return false }
+    for part in value.split(",") {
+        let candidate = part.trim().clone()
+        while candidate.starts_with("W/") { candidate = candidate[2..].clone() }
+        if candidate == "*" || candidate == tag { return true }
+    }
+    false
+}
+
+/// JSON tagged with a hash of its bytes, or 304 when the client already holds them.
+pub fn tagged_json(body: str, req: Req) -> Answer { tagged_page(body, page_tag(body, .None), .None, req) }
+
+/// A hash of an answer, and of what to ask for after it when it is one page of a longer list.
+pub fn page_tag(body: [u8], next: Option<str>) -> str {
+    let tag = "\""
+    let h = std.crypto.Sha1.new()
+    h.update(body)
+    h.update(next ?? "")
+    for byte in h.finish() { std.text.push_hex_u64(mut tag, byte.to_u64(), 2) }
+    tag.push("\"")
+    tag
+}
+
+/// What a client that already holds this answer gets.
+pub fn same_page(tag: str, req: Req) -> Answer { answer(304, "etag: $tag\r\ncache-control: private, no-cache\r\n", "", req) }
+
+pub fn tagged_page(body: str, tag: str, next: Option<str>, req: Req) -> Answer {
+    if req.has_tag(tag) { return same_page(tag, req) }
+    let more = if next is .Some(n) { "x-next-cursor: $n\r\n" } else { "" }
+    answer(200, "etag: $tag\r\ncache-control: private, no-cache\r\n${more}content-type: application/json\r\n", body, req)
+}

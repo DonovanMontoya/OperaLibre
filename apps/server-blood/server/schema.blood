@@ -1,0 +1,201 @@
+/// The database schema, identical to the Rust server's.
+namespace operalibre
+
+pub const SCHEMA_VERSION: i64 = 5
+/// The rest of what is stored: documents, settings and files. Both numbers are the ones in release/data-compatibility.json,
+/// which a change of server rests on; `script/ci/check_repo_invariants.py` holds them together.
+pub const STORAGE_VERSION: u32 = 1
+
+pub const SCHEMA: str = r#"CREATE TABLE IF NOT EXISTS schema_version (
+    version INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    id                            TEXT PRIMARY KEY,
+    username                      TEXT NOT NULL,
+    password_hash                 TEXT NOT NULL,
+    is_admin                      INTEGER NOT NULL,
+    is_owner                      INTEGER NOT NULL,
+    can_approve_libation_requests INTEGER NOT NULL,
+    libation_access               TEXT NOT NULL,
+    share_progress                INTEGER NOT NULL,
+    announce_finishes             INTEGER NOT NULL DEFAULT 1,
+    notify_finishes               INTEGER NOT NULL DEFAULT 1,
+    created_at                    TEXT NOT NULL,
+    -- 0 means unrestricted. An empty book_access set for a user with
+    -- restrictions is meaningfully different from no restrictions at all,
+    -- which a join alone could not express.
+    restricted                    INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS users_username ON users (username COLLATE NOCASE);
+
+CREATE TABLE IF NOT EXISTS book_access (
+    user_id TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    book_id TEXT NOT NULL,
+    PRIMARY KEY (user_id, book_id)
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    -- Since schema 3 both key columns hold one-way digests, never a token a
+    -- client could present: session_id_for_token and media_token_lookup_key.
+    -- The column names predate that and are kept to avoid a table rebuild.
+    token       TEXT PRIMARY KEY,
+    user_id     TEXT NOT NULL,
+    created_at  INTEGER NOT NULL,
+    -- Indexed so the media-token route can look a session up directly
+    -- instead of hashing every session on every range request.
+    media_token TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS sessions_media_token ON sessions (media_token);
+
+CREATE TABLE IF NOT EXISTS progress (
+    user_id               TEXT NOT NULL,
+    book_id               TEXT NOT NULL,
+    track_id              TEXT NOT NULL,
+    position_seconds      REAL NOT NULL,
+    book_position_seconds REAL NOT NULL,
+    duration_seconds      REAL,
+    updated_at            TEXT NOT NULL,
+    finished_override     INTEGER,
+    recording             TEXT,
+    PRIMARY KEY (user_id, book_id)
+);
+
+CREATE TABLE IF NOT EXISTS progress_backups (
+    user_id     TEXT NOT NULL,
+    book_id     TEXT NOT NULL,
+    backed_up_at TEXT NOT NULL,
+    payload     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS progress_backups_key ON progress_backups (user_id, book_id);
+
+CREATE TABLE IF NOT EXISTS book_settings (
+    user_id     TEXT NOT NULL,
+    book_id     TEXT NOT NULL,
+    volume_gain REAL NOT NULL,
+    -- 0 when the row only records auto_volume and volume_gain is a
+    -- placeholder: the listener never set a level for this book.
+    manual      INTEGER NOT NULL DEFAULT 1,
+    -- 0 when the listener switched the suggested gain off for this book.
+    auto_volume INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (user_id, book_id)
+);
+
+-- Added without a schema bump: an older build opens this database and never
+-- touches the table, so moving between release channels stays possible.
+CREATE TABLE IF NOT EXISTS clips (
+    user_id       TEXT NOT NULL,
+    id            TEXT NOT NULL,
+    book_id       TEXT NOT NULL,
+    -- Whole-book seconds, like progress.book_position_seconds.
+    start_seconds REAL NOT NULL,
+    end_seconds   REAL NOT NULL,
+    title         TEXT,
+    note          TEXT,
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    PRIMARY KEY (user_id, id)
+);
+CREATE INDEX IF NOT EXISTS clips_book ON clips (user_id, book_id);
+
+-- Also added without a schema bump. A listener's rating of a finished book:
+-- loved, liked or "fine" (thumbs down; the word is kept from 0.5.8).
+CREATE TABLE IF NOT EXISTS book_ratings (
+    user_id  TEXT NOT NULL,
+    book_id  TEXT NOT NULL,
+    -- The work the book belonged to when rated, so another edition carries it.
+    work_id  TEXT,
+    rating   TEXT NOT NULL,
+    -- Unix milliseconds.
+    rated_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, book_id)
+);
+
+-- Small facts around listening: a sleep timer set again, a jump forward, why
+-- playback stopped, a gift sent, a book requested. `detail` is the event as
+-- JSON, tagged by `kind`, so a new kind needs no new columns.
+CREATE TABLE IF NOT EXISTS listening_events (
+    user_id           TEXT NOT NULL,
+    id                TEXT NOT NULL,
+    kind              TEXT NOT NULL,
+    book_id           TEXT,
+    at_ms             INTEGER NOT NULL,
+    tz_offset_minutes INTEGER NOT NULL,
+    detail            TEXT NOT NULL,
+    PRIMARY KEY (user_id, id)
+);
+CREATE INDEX IF NOT EXISTS listening_events_time ON listening_events (user_id, at_ms);
+CREATE INDEX IF NOT EXISTS listening_events_user_kind ON listening_events (user_id, kind, at_ms, id);
+-- Loudness measurements per book, derived from the audio and never written
+-- back to it. Rebuilt whenever the book's fingerprint changes, so it is not
+-- part of a backup.
+CREATE TABLE IF NOT EXISTS audio_analysis (
+    book_id            TEXT PRIMARY KEY,
+    fingerprint        TEXT NOT NULL,
+    analyzer_version   INTEGER NOT NULL,
+    analyzed_at        INTEGER NOT NULL,
+    sampled_seconds    REAL NOT NULL,
+    -- NULL when the book could not be measured.
+    integrated_lufs    REAL,
+    true_peak_dbtp     REAL,
+    track_spread_lu    REAL,
+    channel_balance_db REAL
+);
+
+CREATE TABLE IF NOT EXISTS activity (
+    user_id TEXT NOT NULL,
+    day     TEXT NOT NULL,
+    seconds REAL NOT NULL,
+    PRIMARY KEY (user_id, day)
+);
+
+CREATE TABLE IF NOT EXISTS documents (
+    name    TEXT PRIMARY KEY,
+    payload TEXT NOT NULL
+);
+"#
+
+/// `query` does not answer PRAGMA. Any other failure than a missing column shows when the column is added.
+priv fn has_column(mut db: bsqlite.Database, table: str, column: str) -> bool needs { std.sys.Fs } { (try db.query("SELECT $column FROM $table LIMIT 0")).is_ok() }
+
+/// The steps from `version` to this one. A column an interrupted upgrade already added is not added again.
+priv fn upgrades(mut db: bsqlite.Database, version: i64) -> Vec<Statement> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let out: Vec<Statement> = []
+    let new: Vec<(i64, str, str, str)> = [
+        (2, "users", "announce_finishes", "INTEGER NOT NULL DEFAULT 1"), (2, "users", "notify_finishes", "INTEGER NOT NULL DEFAULT 1"),
+        (4, "progress", "recording", "TEXT"), (5, "book_settings", "manual", "INTEGER NOT NULL DEFAULT 1"), (5, "book_settings", "auto_volume", "INTEGER NOT NULL DEFAULT 1"),
+    ]
+    for c in new { if version < c.0 && !has_column(mut db, c.1, c.2) { out.push(Statement { text: "ALTER TABLE ${c.1} ADD COLUMN ${c.2} ${c.3}", values: [] }) } }
+    if version < 3 {
+        // Tokens were stored as they are. Sessions live on: what is stored from now on is what they are looked up by.
+        let rows = db.query("SELECT token, media_token FROM sessions")?
+        for i in 0..rows.len() {
+            let token = cell_text(rows, i, 0)
+            out.push(Statement { text: "UPDATE sessions SET token = ?1, media_token = ?2 WHERE token = ?3", values: [text(session_id(token)), text(media_lookup_key(cell_text(rows, i, 1))), text(token)] })
+        }
+    }
+    out.push(Statement { text: "UPDATE schema_version SET version = ?1", values: [number(SCHEMA_VERSION)] })
+    out
+}
+
+/// Checked before setting the journal mode, creating tables or considering a legacy import.
+priv fn known_version(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error, StoreError } {
+    let rows = db.query("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1")?
+    let version = if rows.is_empty() { SCHEMA_VERSION } else { cell_number(rows, 0, 0) }
+    if version > SCHEMA_VERSION { fail StoreError { message: "This data directory was written by a newer OperaLibre (schema $version, this build understands $SCHEMA_VERSION). Upgrade the server or restore a backup." } }
+    version
+}
+
+/// Brings a database an older version made up to date, all or nothing.
+pub fn bring_up(mut db: bsqlite.Database) needs { std.sys.Fs } fails { StoreError } {
+    try {
+        let version = known_version(mut db)?
+        if version < SCHEMA_VERSION { let steps = upgrades(mut db, version)?; let _ = write_all(mut db, steps)? }
+        let _ = db.exec("DROP INDEX IF EXISTS progress_book;")?
+        // The database is the truth from now on. Without this note, old files that turn up later look like an import
+        // that was cut short, and the Rust server would replace the database with them.
+        // Record this before export can publish even the first JSON file.
+        let _ = db.exec("INSERT INTO documents (name, payload) VALUES ('json-import-complete', 'true') ON CONFLICT (name) DO UPDATE SET payload = 'true' WHERE payload <> 'true'")?
+    } catch { StoreError { message } => fail StoreError { message }, e => fail StoreError { message: bsqlite.error_text(e) } }
+}

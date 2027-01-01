@@ -1,0 +1,157 @@
+/// Looks for new pages and brings them, checked and unpacked, to where they only have to be put in place.
+namespace macrules
+
+pub const MANIFEST: str = "https://github.com/DonovanMontoya/OperaLibre/releases/latest/download/operalibre-manifest-v1.json"
+priv const MOST_PACKAGE: u64 = 52428800
+/// What the pages may take up unpacked.
+priv const MOST_PAGES: u64 = 536870912
+priv const MOST_FILES: u64 = 20000
+
+pub struct Trouble { pub why: str }
+priv fn trouble(why: str) -> Trouble { Trouble { why: why.clone() } }
+
+/// Where the app's own things are, and who may sign. Only tests use other addresses and keys.
+pub struct Source { pub manifest: str, pub keys: Vec<str>, pub support: str }
+pub fn Source.live(support: str) -> Source { Source { manifest: MANIFEST, keys: [k.clone() for k in trust.ROOT_KEYS], support: support.clone() } }
+
+pub struct Offer { pub current: str, pub latest: str, pub held: bool, pub package: Option<trust.Package> }
+pub fn Offer.is_new(o: Offer) -> bool { o.package is .Some(_) && !o.held }
+
+priv fn status_words(what: str, status: u64) -> str { if status == 403 { "$what returned HTTP 403. GitHub is likely rate limiting this network. Try again later." } else { "$what returned HTTP $status." } }
+
+/// Opens an address, going where it leads. Every step has to be HTTPS.
+priv fn open_page(first: str, what: str, longest_ms: u64) -> http.HttpStream from {} needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+    let url = first.clone()
+    for _ in 0..10u64 {
+        if !url.starts_with("https://") { fail trouble("The update manifest or frontend package address is not HTTPS.") }
+        let stream = try {
+            let r = http.ClientRequest.with_header(http.ClientRequest.get(url), "accept-encoding", "identity")?
+            r = http.ClientRequest.with_timeout(move r, http.ClientTimeout { connect_ms: 30000, headers_ms: 30000, total_ms: longest_ms, idle_ms: 60000 })
+            http.HttpStream.open(r, http.StreamConfig { allow_private_ips: true })?
+        } catch { _ => fail trouble("The release server could not be reached.") }
+        let status = stream.status()
+        if status >= 200 && status < 300 { return move stream }
+        let to = stream.header("location")
+        http.HttpStream.close(move stream)
+        if !(status == 301 || status == 302 || status == 303 || status == 307 || status == 308) { fail trouble(status_words(what, status.to_u64())) }
+        let .Some(t) = to else { fail trouble("The release server redirected without saying where.") }
+        url = led_to(url, t)
+    }
+    fail trouble("The update manifest redirected too many times.")
+}
+
+/// Where a redirect leads. The release server writes whole addresses, or a path of its own.
+priv fn led_to(from: str, to: str) -> str {
+    if to.contains("://") { return to.clone() }
+    let slash = std.text.find_byte_in(from, std.num.min(8u64, from.len()), from.len(), '/')
+    if to.starts_with("//") { "https:$to" } else if to.starts_with("/") { "${from[..slash]}$to" } else {
+        let end = std.text.find_byte_in(from, slash, from.len(), '?')
+        while end > slash && from.byte(end - 1) != '/' { end -= 1 }
+        "${if end > slash { from[..end].clone() } else { "${from[..slash]}/" }}$to"
+    }
+}
+
+/// Everything of a small answer. Counted while it arrives: an unsigned answer cannot make the app hold more than that.
+priv fn read_small(mut s: http.HttpStream) -> Vec<u8> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+    let out: Vec<u8> = []
+    if s.header("content-length") is .Some(h) { let n: Option<u64> = try std.num.parse_u64(h); if (n ?? 0) > trust.MOST_MANIFEST { fail trouble("The update manifest is too large.") } }
+    loop {
+        let more = try { s.next_chunk()? } catch { _ => fail trouble("The update manifest could not be read to its end.") }
+        let .Some(c) = more else { break }
+        if !add_small(mut out, c.view_of()) { fail trouble("The update manifest is too large.") }
+    }
+    out
+}
+priv fn add_small(mut out: Vec<u8>, more: [u8]) -> bool { if more.len() > trust.MOST_MANIFEST - out.len() { return false }; out.push_bytes(more); true }
+
+/// The manifest that holds for pages of this version, wherever redirects and bridges lead.
+priv fn manifest_for(s: Source, version: str) -> trust.Manifest needs { http.Tls, http.HostLookup, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+    let url = s.manifest.clone()
+    for _ in 0..trust.MOST_HOPS {
+        let stream = open_page(url, "The update manifest", 60000)?
+        let raw = try read_small(mut stream)
+        http.HttpStream.close(move stream)
+        let bytes = match raw { .Ok(b) => b, .Err(e) => fail trouble(e.why) }
+        let m = try { trust.opened(bytes, "${s.support}/${trust.ROOTS_FILE}", s.keys)? } catch { trust.Untrusted { why } => fail trouble(why) }
+        let .Some(next) = m.frontend_elsewhere(trust.plain_three(version)) else { return m }
+        if !next.starts_with("https://") { fail trouble("The update manifest or frontend package address is not HTTPS.") }
+        url = next.clone()
+    }
+    fail trouble("The update manifest redirected too many times.")
+}
+
+/// What a manifest means for pages of this version.
+pub fn offer_in(m: trust.Manifest, version: str, is_rejected: |str| -> bool) -> Offer {
+    let p = m.frontend()
+    let latest = if p is .Some(x) { x.version.clone() } else { m.version.clone() }
+    let news = if trust.plain_three(version) is .Some(a) { if trust.plain_three(latest) is .Some(b) { trust.is_newer(b, a) } else { true } } else { true }
+    let good = if news { p } else { Option<trust.Package>.None }
+    let held = if good is .Some(x) { is_rejected(release_key(x.version, x.sha256)) } else { false }
+    Offer { current: version.clone(), latest, held, package: good }
+}
+
+pub fn look(s: Source, u: Updater) -> Offer needs { http.Tls, http.HostLookup, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+    let version = u.version()
+    let m = manifest_for(s, version)?
+    offer_in(m, version, { k => u.is_rejected(k) })
+}
+
+/// Fetches a package into the working folder `work`, checks it and unpacks it. Answers the folder with the pages.
+pub fn bring(p: trust.Package, work: str) -> str needs { boxes.Room, http.Tls, http.HostLookup, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+    if p.size > MOST_PACKAGE { fail trouble("The frontend package is invalid: unexpected package size") }
+    try { std.sys.Fs.make_dir_all(work)? } catch { std.sys.IoError { kind, .. } => fail trouble("The update could not be stored: ${kind.message()}") }
+    let file = "$work/frontend.zip"
+    let stream = open_page(p.url, "The frontend package download", 3600000)?
+    let r = try receive(mut stream, p, file)
+    http.HttpStream.close(move stream)
+    r?
+    laid_out(p, file, "$work/extracted")?
+}
+
+priv fn receive(mut s: http.HttpStream, p: trust.Package, file: str) needs { http.Tls, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+    let fd = match move (try std.sys.Fs.open(file, .CreateNew)) { .Ok(f) => move f, .Err(e) => fail trouble("The update could not be stored: ${e.kind.message()}") }
+    defer std.sys.close_quiet(move fd)
+    let sum = std.crypto.Sha256.new()
+    let done: u64 = 0
+    loop {
+        let more = try { s.next_chunk()? } catch { _ => fail trouble("The download of the update was cut off.") }
+        let .Some(c) = more else { break }
+        if c.len() > p.size - done { fail trouble("The downloaded frontend package failed checksum verification.") }
+        done += c.len()
+        sum.update(c.view_of())
+        if (try std.sys.Fs.write_all(fd, c.view_of())) is .Err(e) { fail trouble("The update could not be stored: ${e.kind.message()}") }
+    }
+    if done != p.size || std.enc.hex_str(sum.finish()) != std.text.ascii_lower_str(p.sha256.clone()) { fail trouble("The downloaded frontend package failed checksum verification.") }
+}
+
+/// Unpacks a checked package and answers its folder of pages, if it is what its manifest says.
+pub fn laid_out(p: trust.Package, file: str, to: str) -> str needs { boxes.Room, std.sys.Fs } fails { Trouble } {
+    let done: Option<()> = try unpack_pages(file, to)
+    if done is .None { fail trouble("The frontend package is invalid: could not extract the downloaded package") }
+    let web = "$to/${p.root}/web"
+    if !there("$web/index.html") { fail trouble("The frontend package is invalid: missing index.html") }
+    if words_in("$web/VERSION.txt") != Option<str>.Some(p.version.clone()) { fail trouble("The frontend package is invalid: version marker does not match the release") }
+    web
+}
+
+/// Unpacks an archive with its folders. A name that leads anywhere else than below `to` refuses all of it.
+priv fn unpack_pages(file: str, to: str) needs { boxes.Room, std.sys.Fs } fails { boxes.Bad, std.sys.IoError } {
+    let fd = std.sys.Fs.open(file, .Read)?
+    defer std.sys.close_quiet(move fd)
+    let all = boxes.entries(fd, std.sys.Fs.size(fd)?, MOST_FILES, false)?
+    let total: u64 = 0
+    for e in all {
+        let folder = e.name.ends_with("/")
+        let name = if folder { e.name[..e.name.len() - 1].clone() } else { e.name.clone() }
+        for part in name.split("/") { if !boxes.name_fits(part) { fail boxes.Bad { why: "The archive holds an unsafe name." } } }
+        if e.size > MOST_PAGES - total { fail boxes.Bad { why: "The archive is too large." } }
+        total += e.size
+        let path = "$to/$name"
+        if folder { std.sys.Fs.make_dir_all(path)?; continue }
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? to)?
+        let out = std.sys.Fs.open(path, .CreateNew)?
+        let r = try boxes.unpack(fd, e, out)
+        std.sys.close_quiet(move out)
+        let _ = r?
+    }
+}

@@ -1,0 +1,2 @@
+/// A library with the names of the iPhone app's, for `held_test.c`: one of its calls goes wrong.
+Package { name: "refused", ffi: Ffi { symbols: ["*", "@indirect"] } }

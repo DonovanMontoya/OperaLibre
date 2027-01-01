@@ -1,0 +1,9 @@
+/// `shared` holds what both apps use and knows nothing of either. `mac` is the Mac app, `phone` the iPhone app.
+Workspace {
+    members: ["shared/kit", "shared/trust", "shared/boxes", "shared/links", "shared/downloads", "shared/trial", "mac/rules", "mac/trial", "mac/app", "phone/sound", "phone/car", "phone/unkind", "phone/loads", "phone/page", "phone/trial", "phone/tabs", "phone/app", "phone/test/refused"]
+    grants: [
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

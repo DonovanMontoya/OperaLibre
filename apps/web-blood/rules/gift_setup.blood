@@ -1,0 +1,127 @@
+/// The owner's own broker for gifts: what the server says of it, without its secrets, and what may be sent to change it.
+namespace rules
+
+pub struct GiftServer { pub urls: Vec<str> }
+pub struct GiftSetup {
+    pub configured: bool = false
+    pub origin: str = ""
+    pub has_secret: bool = false
+    pub readers: bool = false
+    pub keeps: bool = false
+    pub resumes: bool = false
+    pub cloudflare: bool = false
+    pub servers: Vec<GiftServer> = []
+    pub relay: bool = false
+    pub only_relay: bool = false
+}
+/// What the last check found, in the server's words.
+pub struct GiftCheck { pub broker: str, pub relay: str, pub address: str, pub at: f64 }
+
+/// The address of a broker: https, and nothing but a host. "" when it is no such thing.
+pub fn broker_origin(text: str) -> str {
+    let s = trim(text).clone()
+    if s.contains("?") || s.contains("#") || s.contains("@") { return "" }
+    let .Some(u) = web_url(s, "") else { return "" }
+    if !u.secure || u.signed || u.host.len() == 0 || u.path != "/" { "" } else { u.origin() }
+}
+
+priv fn is_bare(s: str, long: u64) -> bool { if s.len() > long * 3 { return false }; for i in 0..s.len() { if s.byte(i) <= 32 || s.byte(i) == 127 { return false } }; true }
+priv fn is_printable(s: str) -> bool { for i in 0..s.len() { if s.byte(i) < 33 || s.byte(i) > 126 { return false } }; true }
+
+pub fn read_gift_setup(text: str) -> Option<GiftSetup> {
+    let g = GiftSetup {}
+    let r = Reader.new(text)
+    // One bit for each field that has to be there as it should.
+    let (there, sound) = (0u64, true)
+    if r.object() { while r.key() is .Some(k) { match k {
+        "configured" => if r.maybe_flag() is .Some(b) { g.configured = b; there = there | 1 }, "ownerSecretConfigured" => if r.maybe_flag() is .Some(b) { g.has_secret = b; there = there | 2 },
+        "allowReaders" => if r.maybe_flag() is .Some(b) { g.readers = b; there = there | 4 }, "productionEnabled" => if r.maybe_flag() == Option<bool>.Some(false) { there = there | 8 },
+        "brokerOrigin" => { let kind = r.kind(); g.origin = r.text(); if kind == "null" || (kind == "text" && g.origin.len() > 0 && broker_origin(g.origin) == g.origin) { there = there | 16 } },
+        "retainSenderState" => if r.maybe_flag() is .Some(b) { g.keeps = b } else { sound = false }, "autoRecoverSenders" => if r.maybe_flag() is .Some(b) { g.resumes = b } else { sound = false },
+        "connectivity" => if r.kind() == "object" { if r.object() { while r.key() is .Some(c) { match c {
+            "relayAllowed" => if r.maybe_flag() is .Some(b) { g.relay = b; there = there | 32 }, "requireRelay" => if r.maybe_flag() is .Some(b) { g.only_relay = b; there = there | 64 }, "cloudflareTurnConfigured" => g.cloudflare = r.maybe_flag() ?? false,
+            "iceServers" => if r.kind() == "list" { there = there | 128; if r.list() { while r.more() { if g.servers.len() < 5 && read_gift_server(mut r) is .Some(x) { g.servers.push(x) } else { sound = false; if g.servers.len() >= 5 { r.skip() } } } } } else { r.skip() },
+            _ => r.skip(),
+        } } } } else { r.skip() },
+        _ => r.skip(),
+    } } }
+    if !r.ends() || !sound || there != 255 || g.servers.len() > 4 || (g.configured && g.origin.len() == 0) || (g.resumes && !g.keeps) { .None } else { .Some(g) }
+}
+priv fn read_gift_server(mut r: Reader) -> Option<GiftServer> {
+    if r.kind() != "object" { r.skip(); return .None }
+    let (x, flags, good) = (GiftServer { urls: [] }, 0u64, false)
+    if r.object() { while r.key() is .Some(k) { match k {
+        "urls" => if r.kind() == "list" { good = true; if r.list() { while r.more() { if r.maybe_text() is .Some(u) { if !is_bare(u, 512) { good = false }; x.urls.push(u) } else { good = false } } } } else { r.skip() },
+        "usernameConfigured" | "credentialConfigured" | "turnRestSecretConfigured" => if r.maybe_flag() is .Some { flags += 1 },
+        _ => r.skip(),
+    } } }
+    if good && flags == 3 && x.urls.len() <= 4 { .Some(x) } else { .None }
+}
+
+pub fn read_gift_check(text: str) -> Option<GiftCheck> {
+    let c = GiftCheck { broker: "", relay: "", address: "", at: NAN }
+    let r = Reader.new(text)
+    if r.object() { while r.key() is .Some(k) { match k { "broker" => c.broker = r.text(), "relay" => c.relay = r.text(), "publicAddress" => c.address = r.text(), "checkedAt" => c.at = r.maybe_number() ?? NAN, _ => r.skip() } } }
+    if !r.ends() || !is_one_of(c.broker, ["ready", "secretRejected", "unexpected", "unreachable"]) || !is_route(c.relay) || !is_route(c.address) || !is_whole(c.at) || c.at <= 0.0 { .None } else { .Some(c) }
+}
+priv fn is_one_of(s: str, all: [str]) -> bool { for x in all { if x == s { return true } }; false }
+priv fn is_route(s: str) -> bool { is_one_of(s, ["working", "notConfigured", "refused", "noAnswer", "notChecked"]) }
+
+/// The form of a broker the owner runs. `ice` is set when the connection servers are to be replaced.
+pub struct GiftForm {
+    pub origin: str = "", pub secret: str = "", pub readers: bool = false, pub keeps: bool = false, pub resumes: bool = false, pub sure: bool = false
+    pub ice: bool = false, pub stun: str = "", pub turn: str = "", pub turn_secret: str = "", pub relay: bool = false, pub only_relay: bool = false
+}
+
+/// "stun:host:port", or "turn:host:port?transport=udp". Only these are known to work.
+priv fn is_ice(s: str, turn: bool) -> bool {
+    if s.len() > 512 || !is_printable(s) || !s.starts_with(if turn { "turn:" } else { "stun:" }) { return false }
+    for i in 0..s.len() { let c = s.byte(i); if c == '@' || c == '#' || c == '/' || c == '%' || c == '\\' { return false } }
+    let rest = s[5u64..].clone()
+    if turn { if !rest.ends_with("?transport=udp") { return false }; rest = rest[0u64..rest.len() - 14].clone() }
+    let colon = rest.len()
+    while colon > 0 && rest.byte(colon - 1) != ':' { colon -= 1 }
+    if colon < 2 { return false }
+    let (host, port) = (rest[0u64..colon - 1].clone(), rest[colon..].clone())
+    if port.len() == 0 || port.len() > 5 { return false }
+    for i in 0..port.len() { if port.byte(i) < '0' || port.byte(i) > '9' { return false } }
+    let n = to_number(port)
+    if n < 1.0 || n > 65535.0 { return false }
+    if host.starts_with("[") { return host.ends_with("]") && web_url("http://$host", "") is .Some }
+    if host.ends_with(".") { host = host[0u64..host.len() - 1].clone() }
+    if host.len() == 0 || host.len() > 253 { return false }
+    for l in host.split(".") {
+        if l.len() == 0 || l.len() > 63 || l.starts_with("-") || l.ends_with("-") { return false }
+        for i in 0..l.len() { let c = l.byte(i); if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-') { return false } }
+    }
+    true
+}
+
+/// What to send, or why not.
+pub fn GiftForm.write(f: GiftForm, now: GiftSetup) -> (str, str) {
+    let origin = broker_origin(f.origin)
+    if origin.len() == 0 || !is_bare(f.origin, 512) || !f.sure { return ("", "Confirm an owner-controlled HTTPS broker origin without credentials, a path, query or fragment.") }
+    if f.secret.len() > 0 && (f.secret.len() < 32 || f.secret.len() > 1024 || !is_printable(f.secret)) { return ("", "The owner secret must be 32–1024 printable ASCII characters without spaces.") }
+    if f.secret.len() == 0 && (!now.has_secret || origin != now.origin) { return ("", "Enter the broker owner secret for a new setup or changed broker origin.") }
+    if f.ice {
+        if f.only_relay && (!f.relay || f.turn.len() == 0) { return ("", "Requiring relay needs relay permission and a UDP coturn TURN URL.") }
+        if f.relay && f.turn.len() == 0 { return ("", "Enter a UDP coturn TURN URL, or turn off relay permission for STUN/host-only configuration.") }
+        if f.stun.len() > 0 && !is_ice(f.stun, false) { return ("", "Enter a UDP STUN URL with a host and explicit port; TCP/TLS, credentials and extra URL components are unsupported.") }
+        if f.turn.len() > 0 {
+            if !is_ice(f.turn, true) { return ("", "Enter a UDP coturn TURN URL with a host and explicit port; TCP/TLS, credentials and extra URL components are unsupported.") }
+            if !f.relay { return ("", "Allow relay explicitly before configuring a UDP coturn TURN URL.") }
+            if f.turn_secret.len() < 32 || f.turn_secret.len() > 512 || !is_printable(f.turn_secret) { return ("", "Re-enter the full coturn TURN REST shared secret: 32–512 printable ASCII characters without spaces. Configured markers and masked placeholders cannot supply it.") }
+        } else if f.turn_secret.len() > 0 { return ("", "A coturn TURN REST secret needs a UDP TURN URL. Clear it before saving STUN/host-only settings.") }
+    }
+    let o = Out.new()
+    o.open('{'); o.field("brokerOrigin", origin); o.key("allowReaders"); o.flag(f.readers); o.key("ownerControlsBroker"); o.flag(true); o.key("retainSenderState"); o.flag(f.keeps); o.key("autoRecoverSenders"); o.flag(f.resumes)
+    if f.secret.len() > 0 { o.field("ownerSecret", f.secret) }
+    if f.ice {
+        o.key("connectivity"); o.open('{'); o.key("relayAllowed"); o.flag(f.relay); o.key("requireRelay"); o.flag(f.only_relay); o.key("iceServers"); o.open('[')
+        if f.stun.len() > 0 { o.open('{'); o.key("urls"); o.open('['); o.text(f.stun); o.close(']'); o.close('}') }
+        if f.turn.len() > 0 { o.open('{'); o.key("urls"); o.open('['); o.text(f.turn); o.close(']'); o.field("turnRestSecret", f.turn_secret); o.close('}') }
+        o.close(']'); o.close('}')
+    }
+    o.close('}')
+    (o.done(), "")
+}

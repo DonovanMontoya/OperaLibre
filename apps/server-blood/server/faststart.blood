@@ -1,0 +1,304 @@
+/// Moves the index of MP4 files to their front, so they start playing without a second request. ffmpeg
+/// rewrites the container beside the original; the original is replaced only after the copy checks out.
+namespace operalibre
+
+pub const FASTSTART: str = "library-faststart"
+priv const WORK_PREFIX: str = ".operalibre-faststart-"
+/// Someone whose place moved this recently is probably listening; their player is in the middle of the file.
+priv const LISTENING_MS: u64 = 900000
+priv const LEAST_FREE: u64 = 536870912
+priv const MIB_BYTES: u64 = 1048576
+
+@derive(Eq)
+priv enum Layout { Front, Back, Unknown }
+
+/// Where a file keeps its index.
+priv fn layout_of(fd: std.os.Fd, size: u64) -> Layout needs { std.sys.Fs } fails { std.sys.IoError } {
+    let head = std.bytes.Bytes.with_capacity(16)
+    let (at, media) = (0u64, false)
+    for i in 0..4096 {
+        if at + 8 > size { break }
+        head.clear()
+        if std.sys.Fs.read_at(fd, at, 16, mut head)? < 8 { break }
+        let d = head.view_of()
+        for k in 4..8 { if d[k] <= 32 || d[k] >= 127 { return .Unknown } }
+        let .Some(b) = sound.box_at(d, at, size) else { return .Unknown }
+        if i == 0 && b.kind != "ftyp" { return .Unknown }
+        if b.kind == "moov" { return if media { .Back } else { .Front } }
+        if b.kind == "mdat" { media = true }
+        at = b.end
+    }
+    .Unknown
+}
+
+priv struct Slow { book: str, title: str, path: str, bytes: u64 }
+priv struct Survey { files: u64, done: u64, unreadable: u64, slow: Vec<Slow> }
+
+/// Orders paths folder by folder.
+priv fn path_order(p: str) -> str { p.replace("/", "\x00") }
+
+priv fn survey(root: str, only: Option<str>) -> Survey needs { library.Whereabouts, std.os.Libc, Catalogue, std.sys.Fs } {
+    let s = Survey { files: 0, done: 0, unreadable: 0, slow: [] }
+    for b in Catalogue.all() {
+        if only is .Some(id) { if id != b.id { continue } }
+        for path in b.paths {
+            if media_type(path) != "audio/mp4" { continue }
+            s.files += 1
+            // A track replaced by a link since the scan is not looked into.
+            match move open_contained(path, root) {
+                .Some(fd) => {
+                    let size = std.sys.Fs.size(fd) ?? 0
+                    let found = layout_of(fd, size) ?? Layout.Unknown
+                    std.sys.close_quiet(move fd)
+                    if found == Layout.Back { s.slow.push(Slow { book: b.id.clone(), title: apply_edits(b.book, b.edits).title, path: path.clone(), bytes: size }) } else if found == Layout.Front { s.done += 1 } else { s.unreadable += 1 }
+                },
+                .None => s.unreadable += 1,
+            }
+        }
+    }
+    s.slow.sort_by { a, b => path_order(a.path).cmp(path_order(b.path)) }
+    s
+}
+
+/// Books anyone's place moved in lately.
+priv fn listened_lately() -> Vec<str> needs { Store, std.sys.Clock } fails { StoreError } {
+    let rows = Store.rows("SELECT book_id, updated_at FROM progress", [])?
+    let now = unix_millis()
+    [cell_text(rows, i, 0) for i in 0..rows.len() if progress.stamp_millis(cell_text(rows, i, 1)) + LISTENING_MS >= now]
+}
+
+@derive(std.Json)
+priv struct SlowBook { @std.Json(rename_all: "camelCase") book_id: str, title: str, pending_files: u64, pending_bytes: u64, in_use: bool }
+
+@derive(std.Json)
+priv struct FaststartStatus {
+    @std.Json(rename_all: "camelCase") enabled: bool
+    ffmpeg_path: Option<str>
+    ffprobe_path: Option<str>
+    /// Without ffprobe a copy is only checked by its layout and size.
+    verification_limited: bool
+    mp4_files: u64
+    optimized_files: u64
+    pending_files: u64
+    unreadable_files: u64
+    pending_bytes: u64
+    books: Vec<SlowBook>
+    active_job_id: Option<str>
+}
+
+@derive(std.Json)
+priv struct FaststartRequest {
+    @std.Json(rename_all: "camelCase", default: true) book_id: Option<str>
+    @std.Json(default: true) include_active: bool
+}
+
+pub fn faststart_route(req: Req, root: str, me: User) -> Answer needs { library.Whereabouts, std.os.Libc, Catalogue, Store, Jobs, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    require_admin(me)?
+    let tools = Packing.tools()
+    if req.head.method == http.Method.Post {
+        let r = read_body<FaststartRequest>(req)?
+        if tools is .None { fail stop_with(400, "ffmpeg was not found. Set ffmpeg_path in server.config or put ffmpeg on PATH.") }
+        if r.book_id is .Some(id) { if Catalogue.find(id) is .None { fail stop_with(404, "Book not found") } }
+        let id = new_job_id()?
+        return json_answer(200, "{\"jobId\":${std.json.encode(Jobs.add(FASTSTART, r.book_id, std.json.encode(r), id))}}", req)
+    }
+    let s = survey(root, .None)
+    let busy: Vec<str> = if s.slow.len() == 0 { [] } else { listened_lately()? }
+    let books: Vec<SlowBook> = []
+    let bytes: u64 = 0
+    for f in s.slow {
+        bytes += f.bytes
+        let at = for i in 0..books.len() { if books[i].book_id == f.book { break i } } else { books.len() }
+        if at == books.len() { books.push(SlowBook { book_id: f.book.clone(), title: f.title.clone(), pending_files: 0, pending_bytes: 0, in_use: busy.contains(f.book) }) }
+        books[at].pending_files += 1
+        books[at].pending_bytes += f.bytes
+    }
+    books.sort_by { a, b => a.title.cmp(b.title) }
+    let out = FaststartStatus { enabled: tools is .Some(_), ffmpeg_path: .None, ffprobe_path: .None, verification_limited: false, mp4_files: s.files, optimized_files: s.done, pending_files: s.slow.len(), unreadable_files: s.unreadable, pending_bytes: bytes, books, active_job_id: Jobs.active(FASTSTART) }
+    if tools is .Some(t) { out.ffmpeg_path = .Some(shown_path(t.ffmpeg)); if t.ffprobe is .Some(p) { out.ffprobe_path = .Some(shown_path(p)) }; out.verification_limited = t.ffprobe is .None }
+    json_answer(200, std.json.encode(out), req)
+}
+
+// Converting.
+
+/// Why a file was left as it was.
+priv struct Unconverted { why: str }
+
+priv struct Contents { seconds: Option<f64>, sounds: u64, pictures: u64, chapters: u64 }
+
+priv fn list_of(v: std.json.Value, name: str) -> u64 { if member(v, name) is .Some(.List { items }) { items.len() } else { 0 } }
+
+priv fn streams_of(v: std.json.Value, kind: str) -> u64 {
+    let n: u64 = 0
+    if member(v, "streams") is .Some(.List { items }) { for i in 0..items.len() { if text_of(member(items.get(i), "codec_type")) == Option<str>.Some(kind.clone()) { n += 1 } } }
+    n
+}
+
+priv fn minutes_of(seconds: u64) -> u64 { (seconds + 59) / 60 }
+
+/// Runs a program to its end, or says why it could not.
+priv fn finish_run(c: std.sys.Command, seconds: u64) -> std.sys.Output needs { Packing } fails { Unconverted } {
+    let run = c.clone()
+    std.sys.timeout(mut run, seconds * 1000000000)
+    let late = "${library.file_name(c.program)} did not finish within ${minutes_of(seconds)} minutes"
+    let out = try { Packing.run(run)? } catch { std.sys.IoError { kind, .. } => fail Unconverted { why: if kind == std.sys.IoKind.TimedOut { late } else { kind.message() } } }
+    if out.timed_out { fail Unconverted { why: late } }
+    out
+}
+
+priv fn look_inside(t: Tools, path: str) -> Option<Contents> needs { Packing } {
+    let .Some(probe) = t.ffprobe else { return .None }
+    let c = std.sys.command(probe)
+    for a in ["-v", "error", "-of", "json", "-show_format", "-show_streams", "-show_chapters"] { std.sys.arg(mut c, a) }
+    for a in TRACK_INPUT { std.sys.arg(mut c, a) }
+    std.sys.arg(mut c, path)
+    try {
+        let out = finish_run(c, 120)?
+        if !(out.status == std.sys.Exit.Code { code: 0 }) { return .None }
+        let v = std.json.decode<std.json.Value>(out.stdout)?
+        let seconds: Option<f64> = if text_of(member(member(v, "format") ?? std.json.Value.Null, "duration")) is .Some(s) { try std.num.parse_f64(s) } else { .None }
+        if seconds is .Some(n) { if n.is_nan() || n.is_infinite() || n <= 0.0 { seconds = .None } }
+        .Some(Contents { seconds, sounds: streams_of(v, "audio"), pictures: streams_of(v, "video"), chapters: list_of(v, "chapters") })
+    } catch { _ => .None }
+}
+
+priv fn reject(why: str) -> Unconverted { Unconverted { why: "conversion rejected: $why" } }
+
+/// Makes sure nothing was lost.
+priv fn check_copy(before: u64, after: u64, old: Option<Contents>, new: Option<Contents>) fails { Unconverted } {
+    if after == 0 { fail reject("the converted file was empty") }
+    if after < before / 2 { fail reject("the converted file is $after bytes against $before in the original") }
+    let .Some(a) = old else { return }
+    let .Some(b) = new else { return }
+    if a.sounds != b.sounds { fail reject("audio stream count changed from ${a.sounds} to ${b.sounds}") }
+    if b.pictures < a.pictures { fail reject("cover art or video streams dropped from ${a.pictures} to ${b.pictures}") }
+    if b.chapters < a.chapters { fail reject("chapter count dropped from ${a.chapters} to ${b.chapters}") }
+    let .Some(x) = a.seconds else { return }
+    let .Some(y) = b.seconds else { fail reject("the converted file reported no duration") }
+    let off = std.num.max(x - y, y - x)
+    if off > std.num.max(1.0, x * 0.005) { fail reject("duration changed from ${std.text.fmt_f64_fixed_ties_even(x, 1)}s to ${std.text.fmt_f64_fixed_ties_even(y, 1)}s") }
+}
+
+/// What a conversion did: sizes before and after, and whether the length was compared. `.None` when the file
+/// no longer needed one.
+priv struct Converted { before: u64, after: u64, timed: bool }
+
+priv fn convert(t: Tools, path: str, root: str, reserve: u64) -> Option<Converted> needs { library.Whereabouts, std.os.Libc, Packing, std.sys.Fs, std.sys.Random } fails { Unconverted } {
+    try {
+        let .Some(fd) = open_contained(path, root) else { fail Unconverted { why: "the file is no longer in the library" } }
+        let stat = try std.sys.Fs.stat_fd(fd)
+        let found = if stat is .Ok(s) { layout_of(fd, s.len) ?? Layout.Unknown } else { Layout.Unknown }
+        std.sys.close_quiet(move fd)
+        if found != Layout.Back { return .None }
+        let real_path = whole_path(path)?
+        let old = std.sys.Fs.lstat(real_path)?
+        let dir = folder_of(real_path) ?? root
+        let need = old.len + reserve
+        let free = Packing.room(dir) ?? 0
+        if free < need { fail Unconverted { why: "not enough free space: needs ${need / MIB_BYTES} MiB with ${free / MIB_BYTES} MiB available" } }
+        let before = look_inside(t, real_path)
+        let copy = "$dir/$WORK_PREFIX"
+        for x in std.sys.Random.bytes(8)? { std.text.push_hex_u64(mut copy, x.to_u64(), 2) }
+        let dot = real_path.len()
+        while dot > 0 && real_path.byte(dot - 1) != '.' { dot -= 1 }
+        copy.push(".${real_path[dot..]}")
+        errdefer { let _ = try std.sys.Fs.remove(copy) }
+        let c = std.sys.command(t.ffmpeg)
+        for a in ["-nostdin", "-hide_banner", "-loglevel", "error", "-y"] { std.sys.arg(mut c, a) }
+        for a in TRACK_INPUT { std.sys.arg(mut c, a) }
+        for a in ["-i", real_path.clone(), "-map", "0:a", "-map", "0:v?", "-map_metadata", "0", "-map_chapters", "0", "-c", "copy", "-movflags", "+faststart", copy.clone()] { std.sys.arg(mut c, a) }
+        let out = finish_run(c, 600 + old.len / MIB_BYTES)?
+        if !(out.status == std.sys.Exit.Code { code: 0 }) {
+            let lines = out.stderr.trim().clone().split("\n")
+            let last = lines[lines.len() - 1].clone()
+            fail Unconverted { why: "ffmpeg failed: ${if last.len() > 0 { last } else { "it stopped without saying why" }}" }
+        }
+        let new = std.sys.Fs.stat(copy)?
+        let made = std.sys.Fs.open(copy, .ReadNonBlockNoFollow)?
+        let shape = layout_of(made, new.len) ?? Layout.Unknown
+        // On the disk before it takes the original's place, so a power cut cannot leave neither.
+        let kept = try std.sys.Fs.sync(made, .Stable)
+        std.sys.close_quiet(move made)
+        if kept is .Err(_) { fail Unconverted { why: "the converted file could not be stored" } }
+        if shape != Layout.Front { fail reject("the converted file is not faststart (${if shape == Layout.Back { "Trailing" } else { "Unknown" }})") }
+        let after = look_inside(t, copy)
+        check_copy(old.len, new.len, before, after)?
+        Packing.copy_mode(old.mode.to_u32() & 4095, copy)
+        let now = std.sys.Fs.lstat(path)?
+        if now.kind != std.sys.FileKind.File || now.file_id() != old.file_id() || now.len != old.len || now.modified.ns != old.modified.ns || whole_path(path)? != real_path { fail reject("the file was replaced while it was being converted") }
+        std.sys.Fs.rename(copy, real_path)?
+        let timed = if before is .Some(a) { if after is .Some(b) { a.seconds is .Some(_) && b.seconds is .Some(_) } else { false } } else { false }
+        .Some(Converted { before: old.len, after: new.len, timed })
+    } catch {
+        std.sys.IoError { kind, .. } => fail Unconverted { why: kind.message() },
+        std.os.Errno { code } => fail Unconverted { why: "no randomness: $code" },
+        _ => ?,
+    }
+}
+
+priv fn sized(n: u64) -> str {
+    let mib = MIB_BYTES.to_f64()
+    if n >= 1024 * MIB_BYTES { "${std.text.fmt_f64_fixed_ties_even(n.to_f64() / (1024.0 * mib), 1)} GiB" } else if n >= MIB_BYTES { "${std.text.fmt_f64_fixed_ties_even(n.to_f64() / mib, 1)} MiB" } else { "${(n + 1023) / 1024} KiB" }
+}
+
+/// Clears what an interrupted run left beside the books it touched.
+priv fn sweep_work(files: Vec<Slow>) -> u64 needs { std.sys.Fs } {
+    let dirs: Vec<str> = []
+    for f in files { let d = folder_of(f.path) ?? "/"; if !dirs.contains(d) { dirs.push(d) } }
+    let n: u64 = 0
+    for d in dirs { for e in std.sys.Fs.list(d) ?? [] { if e.name.starts_with(WORK_PREFIX) && e.kind == std.sys.FileKind.File && (try std.sys.Fs.remove("$d/${e.name}")).is_ok() { n += 1 } } }
+    n
+}
+
+/// Answers how many files could not be converted.
+priv fn convert_all(t: Tools, root: str, reserve: u64, id: str, r: FaststartRequest) -> u64 needs { library.Whereabouts, std.os.Libc, Catalogue, Store, Jobs, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { StoreError } {
+    if t.ffprobe is .None { Jobs.say(id, "ffprobe was not found: conversions are verified by container layout and size only.\n") }
+    let files = survey(root, r.book_id).slow
+    if files.len() == 0 { Jobs.say(id, "Every MP4 file already starts fast.\n"); return 0 }
+    let busy: Vec<str> = if r.include_active { [] } else { listened_lately()? }
+    let swept = sweep_work(files)
+    if swept > 0 { Jobs.say(id, "Removed $swept leftover work file(s) from an interrupted run.\n") }
+    let bytes: u64 = 0
+    for f in files { bytes += f.bytes }
+    let total = files.len()
+    Jobs.say(id, "Converting $total file(s) to faststart (${sized(bytes)}).\n")
+    let base = below((try whole_path(root)).ok() ?? root, "")
+    let (converted, skipped, failed) = (0u64, 0u64, 0u64)
+    for i in 0..total {
+        if std.tasks.scope_cancelled() { fail StoreError { message: "The server stopped." } }
+        let f = files[i].clone()
+        let label = if f.path.starts_with(base) { f.path[base.len()..].clone() } else { f.path.clone() }
+        let line = if busy.contains(f.book) { skipped += 1; "skipped $label: somebody is listening to it." } else {
+            try {
+                match convert(t, f.path, root, std.num.max(reserve, LEAST_FREE))? {
+                    .Some(c) => { converted += 1; "converted $label: ${sized(c.before)} -> ${sized(c.after)}${if c.timed { "" } else { " (layout and size verified only)" }}" },
+                    .None => { skipped += 1; "skipped $label: no longer needs converting." },
+                }
+            } catch { Unconverted { why } => { failed += 1; "failed $label: $why" } }
+        }
+        Jobs.say(id, "[${i + 1}/$total] $line\n")
+    }
+    // Lengths, tags and fingerprints come from the files that just changed. Books keep their ids.
+    if converted > 0 { if (try Catalogue.rescan()) is .Err(e) { Jobs.say(id, "The library rescan after conversion failed: ${e.message}\n") } }
+    Jobs.say(id, "Done: $converted converted, $skipped skipped, $failed failed.\n")
+    failed
+}
+
+/// Runs conversions, one at a time.
+pub fn keep_converting(root: str, reserve: u64) needs { Bell, library.Whereabouts, std.os.Libc, Catalogue, Store, Jobs, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    while !std.tasks.scope_cancelled() {
+        let heard = Bell.rings()
+        let .Some((id, asked)) = Jobs.take(FASTSTART) else { Bell.wait(heard); continue }
+        let .Some(t) = Packing.tools() else { Jobs.finish(id, false, .None, .Some("ffmpeg was not found.")); continue }
+        let r = (try std.json.decode<FaststartRequest>(asked)).ok() ?? FaststartRequest { book_id: .None, include_active: false }
+        let end = try convert_all(t, root, reserve, id, r)
+        if end is .Ok(failed) {
+            let error: Option<str> = .None
+            if failed > 0 { error = .Some("$failed file${if failed == 1 { "" } else { "s" }} could not be converted and were left untouched.") }
+            Jobs.finish(id, failed == 0, .Some(0), error)
+        } else if end is .Err(e) {
+            Jobs.say(id, "${e.message}\n")
+            Jobs.finish(id, false, .None, .Some(e.message.clone()))
+        }
+    }
+}

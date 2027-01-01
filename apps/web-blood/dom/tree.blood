@@ -1,0 +1,282 @@
+/// A page as a tree of elements, drawn again from the state after everything that happens.
+namespace dom
+
+@derive(Copy)
+pub struct Span { at: u32 = 0, len: u32 = 0 }
+
+@derive(Copy, Eq)
+pub enum What { Element, Text, Part }
+
+pub struct Node {
+    what: What
+    /// The element's name, or the text.
+    name: Span
+    /// Tells siblings apart, so that one that moves keeps its focus and scroll position.
+    key: u64
+    attrs: u32
+    attrs_end: u32
+    /// The node after this one and everything in it.
+    end: u32
+    /// What the browser's side calls it.
+    id: u32 = 0
+    /// For a part, which one of `Parts` it is.
+    part: u32 = 0
+}
+
+@derive(Copy, Eq)
+pub enum Role {
+    Attr
+    Prop
+    /// Set once, when the element is made.
+    First
+    Event
+}
+@derive(Copy)
+pub struct Attr { role: Role, name: Span, value: Span, sends: u32 = 0 }
+
+/// One drawing of the page.
+pub struct Tree<M> {
+    nodes: Vec<Node>
+    attrs: Vec<Attr>
+    text: std.bytes.Bytes
+    sends: Vec<M>
+}
+
+/// A piece of the page with a drawing of its own, which is not drawn again while its stamp stays the same. It holds one
+/// element.
+pub struct Part<M> {
+    key: u64
+    stamp: u64
+    shown: Tree<M>
+    /// The new drawing, until the browser has it.
+    next: Option<Tree<M>> = .None
+    /// The drawing it was last part of.
+    round: u64 = 0
+}
+/// All parts by number, and those numbers by key. The first number stands for no part.
+pub struct Parts<M> { all: Vec<Part<M>>, by_key: Map<u64, u32>, free: Vec<u32> }
+pub fn Parts.new<M>() -> Parts<M> { Parts { all: [Part { key: 0, stamp: 0, shown: Tree.new<M>() }], by_key: Map.new(), free: [] } }
+
+pub fn Tree.new<M>() -> Tree<M> { Tree { nodes: [], attrs: [], text: std.bytes.Bytes.new(), sends: [] } }
+pub fn Tree.clear<M>(mut t: Tree<M>) { t.nodes.clear(); t.attrs.clear(); t.text.clear(); t.sends.clear() }
+pub fn Tree.keep<M>(mut t: Tree<M>, s: str) -> Span {
+    let at = t.text.len().to_u32()
+    t.text.push_str(s)
+    Span { at, len: s.len().to_u32() }
+}
+pub fn Tree.bytes<M>(t: Tree<M>, s: Span) -> [u8] from { t } { t.text.view_of()[s.at.to_u64()..s.at.to_u64() + s.len.to_u64()] }
+
+priv fn Tree.first_byte<M>(t: Tree<M>, i: u64) -> u64 { let b = t.bytes(t.nodes[i].name); if b.len() > 0 { b[0].to_u64() } else { 0 } }
+
+/// Takes down what a page looks like. Attributes belong to the element opened last and come before its children.
+pub struct View<M> {
+    priv tree: Tree<M>
+    /// Names the siblings that have no key by their place among each other.
+    priv place: u64 = 0
+    priv parts: Parts<M>
+    /// Names the element being drawn into by the way to it, so that a part belongs to one place.
+    priv path: u64 = 0
+    priv round: u64 = 0
+}
+
+priv fn mix(a: u64, b: u64) -> u64 {
+    let x = a.wrapping_mul(0x9E3779B97F4A7C15).wrapping_add(b)
+    (x ^ (x >> 29)).wrapping_mul(0xBF58476D1CE4E5B9)
+}
+priv fn hashed(s: str) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for i in 0..s.len() { h = (h ^ s.byte(i).to_u64()).wrapping_mul(0x100000001b3) }
+    h
+}
+
+@inline(never)
+priv fn View.start<M>(mut v: View<M>, tag: str, key: u64) -> u64 {
+    let at = v.tree.nodes.len()
+    let name = v.tree.keep(tag)
+    let a = v.tree.attrs.len().to_u32()
+    v.tree.nodes.push(Node { what: .Element, name, key, attrs: a, attrs_end: a, end: 0 })
+    at
+}
+
+priv fn View.inside<M>(mut v: View<M>, at: u64, body: |mut View<M>| -> ()) {
+    let (outer, path) = (v.place, v.path)
+    v.place = 0
+    v.path = mix(mix(path, v.tree.nodes[at].key), v.tree.nodes[at].name.len.to_u64() + v.tree.first_byte(at) * 256)
+    body(mut v)
+    v.place = outer
+    v.path = path
+    v.tree.nodes[at].end = v.tree.nodes.len().to_u32()
+}
+
+/// An element with this class, holding what `body` draws.
+pub fn View.el<M>(mut v: View<M>, tag: str, class: str, body: |mut View<M>| -> ()) {
+    v.place += 1
+    let at = v.start(tag, v.place)
+    if class.len() > 0 { v.attr("class", class) }
+    v.inside(at, body)
+}
+
+/// The same for one of many that can move, come and go. `key` is its name among its siblings.
+pub fn View.one_of<M>(mut v: View<M>, tag: str, class: str, key: str, body: |mut View<M>| -> ()) {
+    let at = v.start(tag, hashed(key) | (1u64 << 63))
+    if class.len() > 0 { v.attr("class", class) }
+    v.inside(at, body)
+}
+
+/// One of many like `one_of`, whose `body` draws exactly one element and runs only when `stamp` differs from last time.
+/// Everything the drawing depends on must be in the stamp, also what its messages carry. There are no parts within parts.
+pub fn View.part<M: std.Storable>(mut v: View<M>, key: str, stamp: u64, body: |mut View<M>| -> ()) {
+    let k = mix(v.path, hashed(key)) | (1u64 << 63)
+    let known = v.parts.by_key.get_cloned(k) ?? 0
+    // Two of the same name are two parts all the same, or one would be missing its elements.
+    while known != 0 && v.parts.all[known.to_u64()].round == v.round { k = mix(k, 1) | (1u64 << 63); known = v.parts.by_key.get_cloned(k) ?? 0 }
+    if known == 0 || v.parts.all[known.to_u64()].stamp != stamp {
+        let outer = std.mem.replace(mut v.tree, Tree.new<M>())
+        let place = v.place
+        v.place = 0
+        body(mut v)
+        v.place = place
+        let drawn = std.mem.replace(mut v.tree, move outer)
+        if known == 0 {
+            let p = Part { key: k, stamp, shown: Tree.new<M>(), next: Option<Tree<M>>.Some(move drawn), round: v.round }
+            if v.parts.free.len() > 0 { known = v.parts.free[v.parts.free.len() - 1]; v.parts.free.truncate(v.parts.free.len() - 1); v.parts.all[known.to_u64()] = move p } else { known = v.parts.all.len().to_u32(); v.parts.all.push(move p) }
+            v.parts.by_key.insert(k, known)
+        } else { v.parts.all[known.to_u64()].next = .Some(move drawn); v.parts.all[known.to_u64()].stamp = stamp }
+    }
+    v.parts.all[known.to_u64()].round = v.round
+    let a = v.tree.attrs.len().to_u32()
+    let end = v.tree.nodes.len().to_u32() + 1
+    v.tree.nodes.push(Node { what: .Part, name: Span {}, key: k, attrs: a, attrs_end: a, end, part: known })
+}
+
+/// Stirs one more number into a stamp.
+pub fn stamp(a: u64, b: u64) -> u64 { mix(a, b) }
+
+/// An element that only holds text.
+@inline(never)
+pub fn View.words<M>(mut v: View<M>, tag: str, class: str, text: str) {
+    // Not by way of `el`: a closure that holds the text would keep callers from passing one they just made.
+    v.place += 1
+    let at = v.start(tag, v.place)
+    if class.len() > 0 { v.attr("class", class) }
+    let outer = v.place
+    v.place = 0
+    v.text(text)
+    v.place = outer
+    v.tree.nodes[at].end = v.tree.nodes.len().to_u32()
+}
+
+/// Keeps a place for something that is not there now, so that what follows stays the same elements when it comes.
+pub fn View.skip<M>(mut v: View<M>) { v.place += 1 }
+
+/// An element with nothing in it.
+pub fn View.bare<M>(mut v: View<M>, tag: str, class: str) { v.el(tag, class) { mut _v => () } }
+
+@inline(never)
+pub fn View.text<M>(mut v: View<M>, s: str) {
+    if s.len() == 0 { return }
+    v.place += 1
+    let name = v.tree.keep(s)
+    let a = v.tree.attrs.len().to_u32()
+    let end = v.tree.nodes.len().to_u32() + 1
+    v.tree.nodes.push(Node { what: .Text, name, key: v.place, attrs: a, attrs_end: a, end })
+}
+
+@inline(never)
+priv fn View.set<M>(mut v: View<M>, role: Role, name: str, value: str, sends: u32) {
+    let (n, x) = (v.tree.keep(name), v.tree.keep(value))
+    v.tree.attrs.push(Attr { role, name: n, value: x, sends })
+    let last = v.tree.nodes.len() - 1
+    v.tree.nodes[last].attrs_end = v.tree.attrs.len().to_u32()
+}
+
+@inline(never)
+pub fn View.attr<M>(mut v: View<M>, name: str, value: str) { v.set(.Attr, name, value, 0) }
+/// Several fixed ones at once, as "name=value|name=value". Smaller in the program than a call for each.
+@inline(never)
+pub fn View.attrs<M>(mut v: View<M>, all: str) {
+    let at: u64 = 0
+    while at < all.len() {
+        let (is, end) = (at, at)
+        while all.byte(is) != '=' { is += 1 }
+        end = is
+        while end < all.len() && all.byte(end) != '|' { end += 1 }
+        v.set(.Attr, all[at..is], all[is + 1..end], 0)
+        at = end + 1
+    }
+}
+/// An attribute that is there or not.
+@inline(never)
+pub fn View.flag<M>(mut v: View<M>, name: str, on: bool) { if on { v.set(.Attr, name, "", 0) } }
+/// What a field holds. Only set in the browser when the page says something else than what is typed there.
+@inline(never)
+pub fn View.value<M>(mut v: View<M>, value: str) { v.set(.Prop, "value", value, 0) }
+@inline(never)
+pub fn View.checked<M>(mut v: View<M>, on: bool) { v.set(.Prop, "checked", if on { "1" } else { "" }, 0) }
+
+/// Moves the keyboard here when the element appears.
+@inline(never)
+pub fn View.focus_first<M>(mut v: View<M>) { v.set(.First, "focus", "", 0) }
+/// Something else the host does once to a new element, by the name it knows it by.
+@inline(never)
+pub fn View.first<M>(mut v: View<M>, what: str, with: str) { v.set(.First, what, with, 0) }
+
+/// The element stands at the end of the page's body instead of here, over everything else.
+pub fn View.beside<M>(mut v: View<M>) { v.set(.First, "beside", "", 0) }
+
+/// Sends `msg` when `event` happens here. The name may end in `.stop`, which keeps it from the elements around this one,
+/// or `.prevent`, which keeps the browser from doing what it would.
+@inline(never)
+pub fn View.on<M>(mut v: View<M>, event: str, move msg: M) {
+    let at = v.tree.sends.len().to_u32()
+    v.tree.sends.push(move msg)
+    v.set(.Event, event, "", at)
+}
+
+priv fn push_safe(mut out: std.bytes.Bytes, s: [u8], quoted: bool) {
+    for b in s {
+        if b == '&' { out.push_str("&amp;") } else if b == '<' { out.push_str("&lt;") } else if b == '>' { out.push_str("&gt;") } else if quoted && b == '"' { out.push_str("&quot;") } else { out.push_byte(b) }
+    }
+}
+
+priv const EMPTY: [str; 9] = ["input", "img", "br", "hr", "meta", "link", "source", "track", "wbr"]
+
+/// Writes a drawing as HTML, for tests that compare it with the other web app.
+pub fn html<M>(move v: View<M>) -> str {
+    let out = std.bytes.Bytes.new()
+    write(mut out, v.tree, v.parts)
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn write<M>(mut out: std.bytes.Bytes, t: Tree<M>, parts: Parts<M>) {
+    let open: Vec<(u32, Span)> = []
+    for i in 0..t.nodes.len() + 1 {
+        while open.len() > 0 && open[open.len() - 1].0.to_u64() <= i {
+            out.push_str("</")
+            out.push_bytes(t.bytes(open[open.len() - 1].1))
+            out.push_str(">")
+            open.truncate(open.len() - 1)
+        }
+        if i == t.nodes.len() { break }
+        let n = t.nodes[i]
+        if n.what == What.Text { push_safe(mut out, t.bytes(n.name), false); continue }
+        if n.what == What.Part { if parts.all[n.part.to_u64()].next is .Some(x) { write(mut out, x, parts) } else { write(mut out, parts.all[n.part.to_u64()].shown, parts) }; continue }
+        out.push_str("<")
+        out.push_bytes(t.bytes(n.name))
+        for a in n.attrs.to_u64()..n.attrs_end.to_u64() {
+            let x = t.attrs[a]
+            if x.role == Role.Event || x.role == Role.First || (x.role == Role.Prop && x.value.len == 0) { continue }
+            out.push_str(" ")
+            out.push_bytes(t.bytes(x.name))
+            out.push_str("=\"")
+            if !(x.role == Role.Prop && t.bytes(x.name) == b"checked") { push_safe(mut out, t.bytes(x.value), true) }
+            out.push_str("\"")
+        }
+        out.push_str(">")
+        let name = std.text.from_utf8_lossy(t.bytes(n.name))
+        let none = for e in EMPTY { if name == e { break true } } else { false }
+        if !none { open.push((n.end, n.name)) }
+    }
+}
+
+pub fn blank<M>() -> View<M> { View { tree: Tree.new<M>(), parts: Parts.new<M>(), round: 1 } }

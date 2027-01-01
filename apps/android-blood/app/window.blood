@@ -1,0 +1,277 @@
+/// The app's one window: the web view that fills it, the bars around it, and what a page may ask of it.
+namespace app
+
+pub fn sdk() -> i64 needs { Java } { constant("android/os/Build$$VERSION", "SDK_INT") }
+
+/// The number Android gave a resource when the app was packed.
+pub fn resource(kind: str, name: str) -> i32 needs { Java, Mem, std.sys.Clock } fails { JavaError } {
+    let r = Java.call(context(), "getResources", "()Landroid/content/res/Resources;", [])?
+    Java.int(r, "getIdentifier", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I", [t(name), t(kind), o(Java.call(context(), "getPackageName", "()Ljava/lang/String;", [])?)])?.to_i32()
+}
+
+pub fn pool(threads: i32) -> Obj needs { Java } fails { JavaError } { Java.keep(Java.on("java/util/concurrent/Executors", "newFixedThreadPool", "(I)Ljava/util/concurrent/ExecutorService;", [.I(threads)])?) }
+
+/// The parts that do not need a window. A job in the background can be the first thing the app does.
+pub fn wake(ctx: Obj) needs { Java, Mem, std.sys.Clock } fails { JavaError } {
+    if !context().is_none() { return }
+    let c = Java.keep(Java.call(ctx, "getApplicationContext", "()Landroid/content/Context;", [])?)
+    let (q, d, s) = (pool(1)?, pool(3)?, pool(1)?)
+    mem { mut m => { m.context = c; m.quick = q; m.disk = d; m.slow = s } }
+}
+
+pub fn open_window(host: Obj, intent: Obj) needs { Inside } fails { JavaError } {
+    wake(host)?
+    let _ = Java.call(host, "setTheme", "(I)V", [.I(resource("style", "App")?)])?
+    let web = Java.keep(Java.make("android/webkit/WebView", "(Landroid/content/Context;)V", [o(host)])?)
+    let me = Java.keep(host)
+    let old = mem { mut m => { let old = [m.activity, m.web]; m.activity = me; m.web = web; m.key = ""; m.retained = []; m.chooser = Obj.none(); m.sharing = false; old } }
+    for x in old { Java.free(x) }
+    let s = Java.call(web, "getSettings", "()Landroid/webkit/WebSettings;", [])?
+    for f in [("setJavaScriptEnabled", true), ("setDomStorageEnabled", true), ("setGeolocationEnabled", true), ("setMediaPlaybackRequiresUserGesture", false), ("setJavaScriptCanOpenWindowsAutomatically", true), ("setDisplayZoomControls", false), ("setBuiltInZoomControls", false)] { let _ = Java.call(s, f.0, "(Z)V", [.Z(f.1)])? }
+    // Servers at home often have no certificate, and the app's own page is https.
+    let _ = Java.call(s, "setMixedContentMode", "(I)V", [.I(0)])?
+    let _ = Java.call(web, "setBackgroundColor", "(I)V", [.I(-923696)])?
+    let _ = Java.int(web, "requestFocusFromTouch", "()Z", [])?
+    let info = Java.call(host, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;", [])?
+    let _ = Java.on("android/webkit/WebView", "setWebContentsDebuggingEnabled", "(Z)V", [.Z(debuggable(info))])?
+    let _ = Java.call(web, "setWebViewClient", "(Landroid/webkit/WebViewClient;)V", [o(Java.make("com/operalibre/mobile/Page", "()V", [])?)])?
+    let _ = Java.call(web, "setWebChromeClient", "(Landroid/webkit/WebChromeClient;)V", [o(Java.make("com/operalibre/mobile/Window", "()V", [])?)])?
+    let _ = Java.call(web, "addJavascriptInterface", "(Ljava/lang/Object;Ljava/lang/String;)V", [o(call_of(14, Obj.none())), t("operalibre")])?
+    let _ = Java.call(host, "setContentView", "(Landroid/view/View;)V", [o(web)])?
+    let _ = Java.call(decor()?, "setOnApplyWindowInsetsListener", "(Landroid/view/View$$OnApplyWindowInsetsListener;)V", [o(call_of(18, Obj.none()))])?
+    bars("DEFAULT")?
+    let uri = Java.call(intent, "getData", "()Landroid/net/Uri;", [])?
+    let launch: Option<str> = if uri.is_none() { .None } else { .Some(told(uri, "toString")) }
+    mem { mut m => m.launch = launch.clone() }
+    arrived(intent)
+    let _ = Java.call(web, "loadUrl", "(Ljava/lang/String;)V", [t(HOME)])?
+    // Books the app before this one, or a killed one, left waiting.
+    later(mem { mut m => m.disk }, 35, Obj.none())
+}
+
+priv fn debuggable(info: Obj) -> bool needs { Java } {
+    let r: Option<i64> = try { let f = Java.call(Java.class("android/content/pm/ApplicationInfo")?, "getField", "(Ljava/lang/String;)Ljava/lang/reflect/Field;", [t("flags")])?; Java.int(f, "getInt", "(Ljava/lang/Object;)I", [o(info)])? }
+    ((r ?? 0) & 2) != 0
+}
+
+priv fn frame() -> Obj needs { Java, Mem, std.sys.Clock } fails { JavaError } { Java.call(activity(), "getWindow", "()Landroid/view/Window;", [])? }
+priv fn decor() -> Obj needs { Java, Mem, std.sys.Clock } fails { JavaError } { Java.call(frame()?, "getDecorView", "()Landroid/view/View;", [])? }
+
+priv fn dark() -> bool needs { Java, Mem, std.sys.Clock } {
+    let r: Option<i64> = try {
+        let c = Java.call(Java.call(activity(), "getResources", "()Landroid/content/res/Resources;", [])?, "getConfiguration", "()Landroid/content/res/Configuration;", [])?
+        let f = Java.call(Java.class("android/content/res/Configuration")?, "getField", "(Ljava/lang/String;)Ljava/lang/reflect/Field;", [t("uiMode")])?
+        Java.int(f, "getInt", "(Ljava/lang/Object;)I", [o(c)])?
+    }
+    ((r ?? 0) & 48) == 32
+}
+
+/// Dark or light symbols in the bars above and below.
+pub fn bars(style: str) needs { Java, Mem, std.sys.Clock } fails { JavaError } {
+    let light = !(style == "DARK" || (style == "DEFAULT" && dark()))
+    if sdk() >= 30 {
+        let c = Java.call(frame()?, "getInsetsController", "()Landroid/view/WindowInsetsController;", [])?
+        if !c.is_none() { let _ = Java.call(c, "setSystemBarsAppearance", "(II)V", [.I(if light { 24 } else { 0 }), .I(24)])? }
+    } else {
+        let d = decor()?
+        let now = Java.int(d, "getSystemUiVisibility", "()I", [])?
+        let _ = Java.call(d, "setSystemUiVisibility", "(I)V", [.I((if light { now | 8208 } else { (now | 8208) - 8208 }).to_i32())])?
+    }
+}
+
+priv fn sides(i: Obj) -> (i64, i64, i64, i64) needs { Java } {
+    let r: Option<(i64, i64, i64, i64)> = try {
+        let c = Java.class("android/graphics/Insets")?
+        let out: Vec<i64> = []
+        for n in ["left", "top", "right", "bottom"] { let f = Java.call(c, "getField", "(Ljava/lang/String;)Ljava/lang/reflect/Field;", [t(n)])?; out.push(Java.int(f, "getInt", "(Ljava/lang/Object;)I", [o(i)])?) }
+        (out[0], out[1], out[2], out[3])
+    }
+    r ?? (0, 0, 0, 0)
+}
+
+priv fn web_version() -> i64 needs { Java } {
+    let r: Option<str> = try { let p = Java.on("android/webkit/WebView", "getCurrentWebViewPackage", "()Landroid/content/pm/PackageInfo;", [])?; text_field(p, "android/content/pm/PackageInfo", "versionName")? }
+    let v = r ?? ""
+    let n: Option<i64> = try std.num.parse_i64(v[..std.text.find_byte_in(v, 0, v.len(), '.')].clone())
+    n ?? 0
+}
+
+pub fn text_field(of: Obj, cls: str, name: str) -> str needs { Java } fails { JavaError } {
+    let f = Java.call(Java.class(cls)?, "getField", "(Ljava/lang/String;)Ljava/lang/reflect/Field;", [t(name)])?
+    Java.text(Java.call(f, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", [o(of)])?)
+}
+
+/// Keeps the page clear of the bars, the camera and the keyboard. A web view from version 140 on does it itself when
+/// the page says that it covers the whole screen; the page hears the sizes either way.
+pub fn insets(view: Obj, all: Obj) -> Obj needs { Java, Mem, std.sys.Clock } fails { JavaError } {
+    let pad = "(IIII)V"
+    if sdk() < 30 {
+        let n: Vec<i32> = []
+        for side in ["Left", "Top", "Right", "Bottom"] { n.push(Java.int(all, "getSystemWindowInset$side", "()I", [])?.to_i32()) }
+        let _ = Java.call(view, "setPadding", pad, [.I(n[0]), .I(n[1]), .I(n[2]), .I(n[3])])?
+        return Java.call(all, "consumeSystemWindowInsets", "()Landroid/view/WindowInsets;", [])?
+    }
+    // Android's own numbers: the bars are 7, the camera 128, the keyboard 8.
+    let bars = Java.call(all, "getInsets", "(I)Landroid/graphics/Insets;", [.I(135)])?
+    let b = sides(bars)
+    let k = sides(Java.call(all, "getInsets", "(I)Landroid/graphics/Insets;", [.I(8)])?)
+    let typing = Java.int(all, "isVisible", "(I)Z", [.I(8)])? == 1
+    let version = web_version()
+    let itself = version >= 140 && mem { mut m => m.cover }
+    let left = (0i64, 0i64, 0i64, 0i64)
+    if itself {
+        left = (b.0, b.1, b.2, if typing && version < 144 { 0 } else { b.3 })
+        let _ = Java.call(view, "setPadding", pad, [.I(0), .I(0), .I(0), .I(if typing { k.3.to_i32() } else { 0 })])?
+    } else {
+        let _ = Java.call(view, "setPadding", pad, [.I(b.0.to_i32()), .I(b.1.to_i32()), .I(b.2.to_i32()), .I((if typing { k.3 } else { b.3 }).to_i32())])?
+    }
+    let m = Java.call(Java.call(activity(), "getResources", "()Landroid/content/res/Resources;", [])?, "getDisplayMetrics", "()Landroid/util/DisplayMetrics;", [])?
+    let dpi = Java.int(Java.call(Java.class("android/util/DisplayMetrics")?, "getField", "(Ljava/lang/String;)Ljava/lang/reflect/Field;", [t("densityDpi")])?, "getInt", "(Ljava/lang/Object;)I", [o(m)])?
+    let css = ""
+    for s in [("top", left.1), ("right", left.2), ("bottom", if typing { 0i64 } else { left.3 }), ("left", left.0)] { css.push("e.setProperty('--safe-area-inset-${s.0}','${s.1 * 160 / std.num.max(dpi, 1i64)}px');") }
+    run_script("try{var e=document.documentElement.style;$css}catch(x){}")
+    let made = Java.make("android/view/WindowInsets$$Builder", "(Landroid/view/WindowInsets;)V", [o(all)])?
+    let i = Java.on("android/graphics/Insets", "of", "(IIII)Landroid/graphics/Insets;", [.I(left.0.to_i32()), .I(left.1.to_i32()), .I(left.2.to_i32()), .I(left.3.to_i32())])?
+    let _ = Java.call(made, "setInsets", "(ILandroid/graphics/Insets;)Landroid/view/WindowInsets$$Builder;", [.I(135), o(i)])?
+    Java.call(made, "build", "()Landroid/view/WindowInsets;", [])?
+}
+
+/// The page is there: it says that it covers the screen as soon as it is an app's.
+pub fn page_shown() needs { Java, Mem, std.sys.Clock } fails { JavaError } {
+    mem { mut m => m.cover = true }
+    let _ = Java.call(decor()?, "requestApplyInsets", "()V", [])?
+}
+
+pub fn stage(host: Obj, n: i64) needs { Inside } {
+    match n {
+        0 => {}
+        1 => {
+            let back = mem { mut m => { m.active = true; m.paused } }
+            tell("App", "appStateChange", "{\"isActive\":true}", false)
+            if back { tell("App", "resume", "", false) }
+        }
+        2 => { mem { mut m => m.paused = true }; tell("App", "pause", "", false) }
+        3 => { mem { mut m => { m.active = false; m.left = true } }; tell("App", "appStateChange", "{\"isActive\":false}", false) }
+        _ => {
+            // Android may have opened the next window already.
+            let still: Option<i64> = try Java.int(host, "equals", "(Ljava/lang/Object;)Z", [o(activity())])
+            if !(still is .Some(1)) { return }
+            let web = mem { mut m => { let w = m.web; m.key = ""; m.listeners = []; w } }
+            let _ = try Java.call(web, "destroy", "()V", [])
+        }
+    }
+}
+
+pub fn orientation() -> str needs { Java, Mem, std.sys.Clock } fails { JavaError } {
+    let d = if sdk() >= 30 { Java.call(activity(), "getDisplay", "()Landroid/view/Display;", [])? } else { Java.call(Java.call(activity(), "getWindowManager", "()Landroid/view/WindowManager;", [])?, "getDefaultDisplay", "()Landroid/view/Display;", [])? }
+    (match Java.int(d, "getRotation", "()I", [])? { 1 => "landscape-primary", 2 => "portrait-secondary", 3 => "landscape-secondary", _ => "portrait-primary" }).clone()
+}
+
+pub fn turned(now: i64) needs { Inside } {
+    let _ = try bars("DEFAULT")
+    let new = mem { mut m => { let new = m.turned != now; m.turned = now; new } }
+    if !new { return }
+    let r: Option<str> = try orientation()
+    let j = Json.new()
+    j.put("type", r ?? "portrait-primary")
+    tell("ScreenOrientation", "screenOrientationChange", j.done(), false)
+}
+
+/// The app was opened, or opened again, perhaps by a gift's link. The page checks the link before it uses it.
+pub fn arrived(intent: Obj) needs { Inside } {
+    let r: Option<str> = try {
+        let uri = Java.call(intent, "getData", "()Landroid/net/Uri;", [])?
+        if told(intent, "getAction") != "android.intent.action.VIEW" || uri.is_none() { return }
+        told(uri, "toString")
+    }
+    let .Some(url) = r else { return }
+    let j = Json.new()
+    j.put("url", url)
+    tell("App", "appUrlOpen", j.done(), true)
+}
+
+/// The camera and microphone, for reading someone's sign-in code and the like: the page gets what the person allows the app.
+pub fn page_permission(r: Obj) needs { Java, Mem, std.sys.Clock } fails { JavaError } {
+    // The app asks Android for neither, so a page cannot have them. Anything else is the page's own business.
+    let list = Java.call(r, "getResources", "()[Ljava/lang/String;", [])?
+    let refuse = false
+    for i in 0..length_of(list) { let n = Java.text(item_of(list, i)?); if n.ends_with("VIDEO_CAPTURE") || n.ends_with("AUDIO_CAPTURE") { refuse = true } }
+    let _ = if refuse { Java.call(r, "deny", "()V", [])? } else { Java.call(r, "grant", "([Ljava/lang/String;)V", [o(list)])? }
+}
+
+/// `alert`, `confirm` and `prompt`.
+pub fn ask_person(text: str, result: Obj, kind: i64) needs { Java, Mem, std.sys.Clock } fails { JavaError } {
+    let b = Java.make("android/app/AlertDialog$$Builder", "(Landroid/content/Context;)V", [o(activity())])?
+    let back = "Landroid/app/AlertDialog$$Builder;"
+    let _ = Java.call(b, "setMessage", "(Ljava/lang/CharSequence;)$back", [t(text)])?
+    let field = Obj.none()
+    if kind == 2 { field = Java.make("android/widget/EditText", "(Landroid/content/Context;)V", [o(activity())])?; let _ = Java.call(b, "setView", "(Landroid/view/View;)$back", [o(field)])? }
+    let both = list_of("java/lang/Object", [result, field])?
+    let heard = call_of(23, both)
+    let _ = Java.call(b, "setPositiveButton", "(Ljava/lang/CharSequence;Landroid/content/DialogInterface$$OnClickListener;)$back", [t("OK"), o(heard)])?
+    if kind > 0 { let _ = Java.call(b, "setNegativeButton", "(Ljava/lang/CharSequence;Landroid/content/DialogInterface$$OnClickListener;)$back", [t("Cancel"), o(heard)])? }
+    let _ = Java.call(b, "setOnCancelListener", "(Landroid/content/DialogInterface$$OnCancelListener;)$back", [o(heard)])?
+    let _ = Java.call(b, "show", "()Landroid/app/AlertDialog;", [])?
+}
+
+pub fn person_said(both: Obj, dialog: Obj, button: i64) needs { Java } fails { JavaError } {
+    let result = item_of(both, 0)?
+    let field = item_of(both, 1)?
+    let _ = if button != -1 { Java.call(result, "cancel", "()V", [])? } else if field.is_none() { Java.call(result, "confirm", "()V", [])? } else {
+        Java.call(result, "confirm", "(Ljava/lang/String;)V", [t(told(Java.call(field, "getText", "()Landroid/text/Editable;", [])?, "toString").trim())])?
+    }
+    let _ = Java.call(dialog, "dismiss", "()V", [])?
+}
+
+/// `<input type=file>`.
+pub fn choose_files(back: Obj, wants: Obj) needs { Java, Mem, std.sys.Clock } fails { JavaError } {
+    let i = Java.call(wants, "createIntent", "()Landroid/content/Intent;", [])?
+    if Java.int(wants, "getMode", "()I", [])? == 1 { let _ = Java.call(i, "putExtra", "(Ljava/lang/String;Z)Landroid/content/Intent;", [t("android.intent.extra.ALLOW_MULTIPLE"), .Z(true)])? }
+    let kinds = Java.call(wants, "getAcceptTypes", "()[Ljava/lang/String;", [])?
+    let first = told(i, "getType")
+    if length_of(kinds) > 1 || first.starts_with(".") {
+        let map = Java.on("android/webkit/MimeTypeMap", "getSingleton", "()Landroid/webkit/MimeTypeMap;", [])?
+        let names: Vec<str> = []
+        for k in 0..length_of(kinds) {
+            let n = Java.text(item_of(kinds, k)?)
+            if n.starts_with(".") { n = Java.text(Java.call(map, "getMimeTypeFromExtension", "(Ljava/lang/String;)Ljava/lang/String;", [t(n[1..].clone())])?) }
+            if n.len() > 0 && !names.contains(n) { names.push(n) }
+        }
+        if names.len() > 0 {
+            let _ = Java.call(i, "putExtra", "(Ljava/lang/String;[Ljava/lang/String;)Landroid/content/Intent;", [t("android.intent.extra.MIME_TYPES"), o(list_of("java/lang/String", [Java.string(n) for n in names])?)])?
+            if first.starts_with(".") { let _ = Java.call(i, "setType", "(Ljava/lang/String;)Landroid/content/Intent;", [t(names[0])])? }
+        }
+    }
+    let kept = Java.keep(back)
+    mem { mut m => m.chooser = kept }
+    if (try Java.call(activity(), "startActivityForResult", "(Landroid/content/Intent;I)V", [o(i), .I(99)])) is .Err(_) { chosen_files(Obj.none())? }
+}
+
+priv fn chosen_files(uris: Obj) needs { Java, Mem, std.sys.Clock } fails { JavaError } {
+    let back = mem { mut m => { let b = m.chooser; m.chooser = Obj.none(); b } }
+    if back.is_none() { return }
+    let _ = Java.call(back, "onReceiveValue", "(Ljava/lang/Object;)V", [o(uris)])?
+    Java.free(back)
+}
+
+/// What an intent carries: several files in its clip, or one as its data.
+pub fn files_in(i: Obj) -> Vec<Obj> needs { Java } fails { JavaError } {
+    let out: Vec<Obj> = []
+    if i.is_none() { return out }
+    let clip = Java.call(i, "getClipData", "()Landroid/content/ClipData;", [])?
+    if clip.is_none() { let d = Java.call(i, "getData", "()Landroid/net/Uri;", [])?; if !d.is_none() { out.push(d) } }
+    else { for k in 0..Java.int(clip, "getItemCount", "()I", [])? { out.push(Java.call(Java.call(clip, "getItemAt", "(I)Landroid/content/ClipData$$Item;", [.I(k.to_i32())])?, "getUri", "()Landroid/net/Uri;", [])?) } }
+    out
+}
+
+/// Another screen was closed.
+pub fn came_back(code: i64, result: i64, intent: Obj) needs { Inside } {
+    let good = result == 4294967295
+    if code == 99 {
+        let _ = try { let found = if good { files_in(intent)? } else { [] }; chosen_files(if found.len() == 0 { Obj.none() } else { list_of("android/net/Uri", found)? })? }
+        return
+    }
+    let .Some(w) = waited(code) else { return }
+    if w.asked.plugin == "Share" { answer(w.asked, shared_back(good || result != 0), false) }
+    if w.asked.plugin == "FilePicker" { answer(w.asked, picked(good, intent), false) }
+}

@@ -1,0 +1,53 @@
+namespace m4b
+
+priv fn encode_chpl(version: u8, starts: [u64], titles: [str]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(version)
+    for _ in 0..(if version == 1 { 7u64 } else { 3u64 }) { out.push_byte(0) }
+    out.push_byte(titles.len().to_u8())
+    for i in 0..titles.len() {
+        out.push_u64_be(starts[i])
+        out.push_byte(titles[i].len().to_u8())
+        out.push_str(titles[i])
+    }
+    out
+}
+
+test "parses v0 and v1 nero chapter lists in time order" {
+    for v in 0..2u64 {
+        let raw = encode_chpl(v.to_u8(), [25000000, 0, 10000000], ["Résumé", "Prologue", "雪"])
+        let .Some(got) = chapter_list(raw, 64) else { fail std.NotFound {} }
+        assert got.len() == 3
+        assert got[0].start_ticks == 0 && got[0].title == "Prologue"
+        assert got[1].start_ticks == 10000000 && got[1].title == "雪"
+        assert got[2].start_ticks == 25000000 && got[2].title == "Résumé"
+    }
+}
+
+test "rejects unknown versions, truncation, invalid utf8 and limits" {
+    assert chapter_list(b"\x02\x00\x00\x00\x00\x00\x00\x00\x00", 64) is .None
+    let valid = encode_chpl(1, [0, 10000000], ["One", "Two"])
+    assert chapter_list(valid.view_of()[..valid.len() - 1], 64) is .None
+    assert chapter_list(valid, 1) is .None
+    let bad = encode_chpl(1, [0], [""])
+    bad.truncate(bad.len() - 1)
+    bad.push_byte(2)
+    bad.push_byte(255)
+    bad.push_byte(254)
+    assert chapter_list(bad, 64) is .None
+}
+
+test "chapter parser accepts what it encodes and survives mutation" (seed: u64, mut random: std.Tape) {
+    let starts: Vec<u64> = []
+    let titles: Vec<str> = []
+    for _ in 0..random.pick(8) {
+        starts.push(random.pick(1000))
+        titles.push("Chapter ${random.pick(100)}")
+    }
+    let raw = encode_chpl(random.pick(2).to_u8(), starts, titles).into_vec()
+    let .Some(got) = chapter_list(raw, 64) else { fail std.NotFound {} }
+    assert got.len() == titles.len()
+    for i in 1..got.len() { assert got[i - 1].start_ticks <= got[i].start_ticks }
+    raw.items.set(random.pick(raw.len()), random.pick(256).to_u8())
+    assert (chapter_list(raw, 4) ?? []).len() <= 4
+}

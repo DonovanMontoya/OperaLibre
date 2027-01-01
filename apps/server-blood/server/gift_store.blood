@@ -1,0 +1,278 @@
+/// Gifts already sent: taking them back, cleaning up after them at the broker, and the copies kept to send on after
+/// a restart. Either server takes over what the other made.
+namespace operalibre
+
+priv const GIFTS_DOC: str = "share-invitations"
+/// Changes to the setup, and changes to stored gifts, each go one at a time. The setup's comes first.
+///
+/// Whoever takes a gift back never waits for a broker: sending is stopped first, then that is stored, and only then is
+/// the broker asked. So the gifts' turn is never held while a broker is asked.
+priv const SETUP_TURN: str = "gift-setup"
+priv const GIFTS_TURN: str = "gifts"
+priv const MOST_CLEANED: u64 = 16
+
+priv fn take_turn(name: str) needs { Libation, std.sys.Clock } fails { Refused } { if !hold(name, 60) { fail stop_with(503, "Another change to gifts is still under way. Try again shortly.") } }
+
+priv fn gifts_sent() -> Vec<gifts.Invitation> needs { Store } fails { StoreError } { document<Vec<gifts.Invitation>>(GIFTS_DOC)? ?? [] }
+priv fn keep_gifts(all: Vec<gifts.Invitation>) needs { Store } fails { StoreError } { keep_document(GIFTS_DOC, std.json.encode(all))? }
+
+/// The setup cannot change while a room still needs the secret it was made with.
+priv fn refuse_waiting_rooms() needs { Store, Libation, std.sys.Clock } fails { Refused, StoreError } {
+    take_turn(GIFTS_TURN)?
+    defer Libation.give(GIFTS_TURN)
+    for g in gifts_sent()? { if g.broker_rooms.len() > 0 { fail stop_with(409, "Existing share sessions require broker cleanup before changing setup.") } }
+}
+
+/// `DELETE /api/shares/TOKEN`. Only its sender may take a gift back.
+priv fn revoke_gift(req: Req, me: User, token: str) -> Answer needs { Store, Gifts, Senders, Libation, std.sys.Clock } fails { Refused, StoreError } {
+    let digest = gifts.token_digest(token)
+    let found = for g in gifts_sent()? { if std.crypto.ct_eq(g.token_digest, digest) { break Option<gifts.Invitation>.Some(g.clone()) } } else { .None }
+    let .Some(g) = found else { fail stop_with(404, "Share link not found.") }
+    if g.sender_user_id != me.id { fail stop_with(403, "You can only revoke your own share links.") }
+    Senders.stop(g.token_digest)
+    store_revoked([g.token_digest.clone()])?
+    let waits = if g.broker_rooms.len() == 0 { false } else if gift_setup()? is .Some(s) { clean_known(s, [g.token_digest.clone()], false)? } else { true }
+    if waits { fail stop_with(503, "Share revoked locally, but broker revocation is pending; retry with the owner broker configuration.") }
+    answer(204, "", "", req)
+}
+
+priv fn store_revoked(digests: Vec<str>) needs { Store, Libation, std.sys.Clock } fails { Refused, StoreError } {
+    take_turn(GIFTS_TURN)?
+    defer Libation.give(GIFTS_TURN)
+    let all = gifts_sent()?
+    for i in 0..all.len() { if digests.contains(all[i].token_digest) { all[i].revoked = true } }
+    keep_gifts(all)?
+}
+
+/// Whether the account that made a gift may still send this book. Not asked: whether readers may send at all, which
+/// only counts when a gift is made.
+priv fn may_still_send(g: gifts.Invitation) -> bool needs { Store } fails { StoreError } {
+    let who = users_where("WHERE id = ?1", [text(g.sender_user_id)])?.get_cloned(0)
+    if who is .Some(u) { u.may_open(g.manifest.book_id) } else { false }
+}
+
+/// Takes back what `id` sent and may no longer send, after their account changed or went, also while gifts are turned
+/// off: turned on again, the links would work once more. The change itself stands whatever happens here, and what
+/// could not be stored is found again by `withdraw_gone`.
+pub fn withdraw_gifts(id: str, was_owner: bool) needs { Store, Gifts, Senders, Libation, std.sys.Clock, std.sys.Stdio } {
+    try {
+        let now = users_where("WHERE id = ?1", [text(id)])?.get_cloned(0)
+        let shut = if now is .Some(u) { was_owner && !u.is_owner && readers_may_send() == Option<bool>.Some(false) } else { true }
+        withdraw([g.clone() for g in gifts_sent()? if g.sender_user_id == id && !g.revoked && (shut || !may_still_send(g)?)])?
+    } catch { StoreError { message } => std.sys.Stdio.eprintln("operalibre: could not revoke gifts after an account change: $message"), Refused { message, .. } => std.sys.Stdio.eprintln("operalibre: could not revoke gifts after an account change yet: $message") }
+}
+
+/// Finds gifts whose sender went or lost the book without that having been stored, and takes them back.
+priv fn withdraw_gone() needs { Store, Gifts, Senders, Libation, std.sys.Clock, std.sys.Stdio } {
+    try {
+        let now = unix_now().to_i64()
+        withdraw([g.clone() for g in gifts_sent()? if !g.revoked && g.expires_at > now && !may_still_send(g)?])?
+    } catch { _ => () }
+}
+
+priv fn withdraw(gone: Vec<gifts.Invitation>) needs { Store, Gifts, Senders, Libation, std.sys.Clock, std.sys.Stdio } fails { Refused, StoreError } {
+    if gone.len() == 0 { return }
+    let digests = [g.token_digest.clone() for g in gone]
+    for d in digests { Senders.stop(d) }
+    store_revoked(digests)?
+    let waiting = if gift_setup()? is .Some(s) { clean_known(s, digests, false)? } else { true }
+    if waiting { std.sys.Stdio.eprintln("operalibre: gifts were revoked after an account change, but broker cleanup is pending until the owner retries it") }
+}
+
+/// Has the broker clear a room. When making the reservation may never have reached it, that is done first; a room
+/// that belongs to someone else refuses both.
+priv fn clean_room(s: gifts.Setup, digest: str, r: gifts.Room) -> bool needs { Gifts } {
+    if r.reservation_version != 1 || !gifts.is_identifier(r.room) { return false }
+    let body = "{\"reservationId\":\"${gifts.reservation_id(s.owner_secret, digest, r.room)}\",\"expiresAt\":${r.expires_at}}"
+    room_did(s, "/cleanup/${r.room}", body) || (room_did(s, "/reserve/${r.room}", body) && room_did(s, "/cleanup/${r.room}", body))
+}
+
+priv fn room_did(s: gifts.Setup, path: str, body: str) -> bool needs { Gifts } {
+    let code = Gifts.ask_broker(s.broker_origin, path, s.owner_secret, body) ?? 0
+    code >= 200 && code < 300
+}
+
+/// When a gift's rooms at this broker were last tried, as the count of the least recent attempt.
+priv fn last_tried(g: gifts.Invitation, origin: str) -> u64 {
+    let low = std.u64.MAX
+    for r in g.broker_rooms { if r.origin == origin { low = std.num.min(low, r.last_cleanup_attempt ?? 0) } }
+    low
+}
+
+pub struct Cleaned { pub completed: u64, pub pending: u64 }
+
+/// A room to be cleaned up, and the gift it belongs to.
+priv struct Leftover { digest: str, room: gifts.Room }
+
+/// Takes rooms the broker has cleared off the record.
+priv fn drop_rooms(done: Vec<Leftover>) needs { Store, Senders, Libation, std.sys.Clock } fails { Refused, StoreError } {
+    if done.len() == 0 { return }
+    take_turn(GIFTS_TURN)?
+    defer Libation.give(GIFTS_TURN)
+    let all = gifts_sent()?
+    for i in 0..all.len() { for x in done { if x.digest == all[i].token_digest { all[i].broker_rooms = [r.clone() for r in all[i].broker_rooms if r.room != x.room.room || r.origin != x.room.origin] } } }
+    keep_gifts(all)?
+    for x in done { Senders.forget(x.digest, x.room.room) }
+}
+
+/// Cleans up to sixteen rooms, those tried longest ago first, so that one that never works holds up no other. Which
+/// ones is settled and stored before the broker is asked.
+priv fn clean_rooms(s: gifts.Setup) -> Cleaned needs { Store, Gifts, Senders, Packing, Libation, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
+    let out = Cleaned { completed: 0, pending: 0 }
+    let now: Vec<Leftover> = {
+        take_turn(GIFTS_TURN)?
+        defer Libation.give(GIFTS_TURN)
+        let picked: Vec<Leftover> = []
+        let resting = resting_rooms()?
+        let all = gifts_sent()?
+        let order: u64 = 0
+        for g in all { for r in g.broker_rooms { order = std.num.max(order, r.last_cleanup_attempt ?? 0) } }
+        all.sort_by { a, b => last_tried(a, s.broker_origin).cmp(last_tried(b, s.broker_origin)) }
+        for i in 0..all.len() {
+            all[i].broker_rooms.sort_by { a, b => (a.last_cleanup_attempt ?? 0).cmp(b.last_cleanup_attempt ?? 0) }
+            for k in 0..all[i].broker_rooms.len() {
+                let r = all[i].broker_rooms[k].clone()
+                // A gift that is being sent, or could still be sent on, keeps its room until someone gives it up.
+                if !all[i].revoked && !r.cleanup_pending && (Senders.is_live(all[i].token_digest, r.room) || resting.contains("${all[i].token_digest} ${r.origin} ${r.room}")) { continue }
+                if r.origin != s.broker_origin || picked.len() >= MOST_CLEANED { out.pending += 1; continue }
+                order = order.saturating_add(1)
+                all[i].broker_rooms[k].last_cleanup_attempt = .Some(order)
+                picked.push(Leftover { digest: all[i].token_digest.clone(), room: r })
+            }
+        }
+        if all.len() > 0 { keep_gifts(all)? }
+        picked
+    }
+    let done = [x.clone() for x in now if clean_room(s, x.digest, x.room)]
+    drop_rooms(done)?
+    out.completed = done.len()
+    out.pending += now.len() - done.len()
+    out
+}
+
+// Copies kept to send on after a restart. They hold a gift's keys, so the folder and its files are private.
+
+priv fn resting_folder() -> str needs { Gifts } { "${Gifts.settings().data}/gift-sender-recovery" }
+
+priv fn unreadable_gifts() -> Refused { stop_with(503, "Private sender recovery state is unreadable.") }
+
+/// Every kept gift. Anything odd about the folder or its index stops here: nothing is then changed or cleaned up.
+priv fn resting_gifts() -> Vec<gifts.Retained> needs { Gifts, std.sys.Fs } fails { Refused } {
+    let s = Gifts.settings()
+    let folder = resting_folder()
+    let bad = unreadable_gifts()
+    try {
+        if !std.sys.Fs.exists(folder)? { return [] }
+        if std.sys.Fs.lstat(folder)?.kind != std.sys.FileKind.Dir { fail bad }
+        let path = "$folder/index.json"
+        if !std.sys.Fs.exists(path)? { return [] }
+        if std.sys.Fs.lstat(path)?.mode.to_u32() & 63 != 0 { fail bad }
+        let whole = std.sys.Fs.read_regular_bounded_nofollow(path, 4194304)?
+        let index = std.json.decode<gifts.RetainedIndex>(std.text.from_utf8_slice(whole.view_of())?)?
+        if index.version != 1 || index.records.len() > 256 { fail bad }
+        let ids: Vec<str> = []
+        for r in index.records {
+            let id = r.id()
+            if !r.is_valid(s.server_id) || broker_origin(r.broker_origin, s.stand_in) != Option<str>.Some(r.broker_origin.clone()) || ids.contains(id) { fail bad }
+            ids.push(id)
+        }
+        index.records
+    } catch { Refused { status, message } => fail Refused { status, message }, _ => fail bad }
+}
+
+/// The new index is private before it takes the old one's place.
+priv fn keep_resting(all: Vec<gifts.Retained>) needs { Gifts, Packing, std.sys.Fs, std.sys.Clock } fails { Refused } {
+    let folder = resting_folder()
+    let part = "$folder/index-stage-${std.sys.Clock.now()}"
+    try {
+        errdefer { let _ = try std.sys.Fs.remove(part) }
+        std.sys.Fs.write_durable(part, std.json.encode(gifts.RetainedIndex { version: 1, records: all.clone() }), .Stable)?
+        Packing.copy_mode(384, part)
+        std.sys.Fs.rename(part, "$folder/index.json")?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(folder))?
+    } catch { _ => fail stop_with(503, "Private sender cleanup remains pending.") }
+}
+
+/// The rooms of kept gifts that could still be sent on, as `GIFT ORIGIN ROOM`.
+priv fn resting_rooms() -> Vec<str> needs { Gifts, std.sys.Fs, std.sys.Clock } fails { Refused } {
+    let now = unix_now()
+    let all = try { resting_gifts()? } catch { _ => fail stop_with(503, "Private sender state cannot be inspected; no dormant room was cleaned.") }
+    ["${r.invitation_digest} ${r.broker_origin} ${r.room}" for r in all if !r.cleanup_only && r.producer is .Some(_) && r.expires_at > now]
+}
+
+/// Forgets kept gifts whose rooms are cleaned up or whose time is over, and files an interrupted write left.
+priv fn drop_finished() needs { Store, Gifts, Packing, Libation, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
+    let folder = resting_folder()
+    if !(std.sys.Fs.exists(folder) ?? true) { return }
+    take_turn(GIFTS_TURN)?
+    defer Libation.give(GIFTS_TURN)
+    let all = resting_gifts()?
+    let sent = gifts_sent()?
+    let now = unix_now()
+    let (left, names): (Vec<gifts.Retained>, Vec<str>) = ([], [])
+    for r in all {
+        let waits = false
+        for g in sent { if g.token_digest == r.invitation_digest { for x in g.broker_rooms { if x.room == r.room && x.origin == r.broker_origin { waits = true } } } }
+        if waits && r.expires_at > now { left.push(r.clone()); names.push("${r.id()}.zip") } else {
+            // The book's copy goes first: a crash then leaves a record to clean up, not a stray file.
+            let copy = "$folder/${r.id()}.zip"
+            if (try std.sys.Fs.remove(copy)) is .Err(_) { if std.sys.Fs.exists(copy) ?? true { fail stop_with(503, "Private sender cleanup remains pending.") } }
+        }
+    }
+    if left.len() < all.len() { keep_resting(left)? }
+    for e in std.sys.Fs.list(folder) ?? [] {
+        let staged = e.name.starts_with("archive-stage-") || e.name.starts_with("index-stage-")
+        let copy = e.name.ends_with(".zip") && gifts.is_digest(e.name[..e.name.len() - 4].clone())
+        if e.kind == std.sys.FileKind.File && (staged || copy) && !names.contains(e.name) { let _ = try std.sys.Fs.remove("$folder/${e.name}") }
+    }
+}
+
+/// Gives up every kept gift at this broker. Taking them back is stored before anything else happens.
+priv fn abandon_gifts(origin: str) -> u64 needs { Store, Gifts, Senders, Packing, Libation, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
+    take_turn(GIFTS_TURN)?
+    defer Libation.give(GIFTS_TURN)
+    let kept = resting_gifts()?
+    if kept.len() == 0 { return 0 }
+    let digests = [r.invitation_digest.clone() for r in kept if r.broker_origin == origin]
+    let all = gifts_sent()?
+    let n: u64 = 0
+    for i in 0..all.len() {
+        if !digests.contains(all[i].token_digest) { continue }
+        all[i].revoked = true
+        for k in 0..all[i].broker_rooms.len() { if all[i].broker_rooms[k].origin == origin { all[i].broker_rooms[k].cleanup_pending = true } }
+        n += 1
+    }
+    keep_gifts(all)?
+    for d in digests { Senders.stop(d) }
+    for i in 0..kept.len() { if kept[i].broker_origin == origin { kept[i].cleanup_only = true } }
+    keep_resting(kept)?
+    n
+}
+
+/// Looks at every kept gift as a restart would, and marks those whose sender, book or invitation no longer allows
+/// it for cleanup. Answers how many wait, and how many of those could be sent on by a server that sends.
+priv fn review_resting(origin: str) -> (u64, u64) needs { Store, Catalogue, Gifts, Packing, Libation, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
+    take_turn(GIFTS_TURN)?
+    defer Libation.give(GIFTS_TURN)
+    let kept = resting_gifts()?
+    if kept.len() == 0 { return (0, 0) }
+    let sent = gifts_sent()?
+    let now = unix_now()
+    let (able, changed) = (0u64, false)
+    for i in 0..kept.len() {
+        let r = kept[i].clone()
+        if r.broker_origin != origin { continue }
+        let good = false
+        for g in sent {
+            if g.token_digest != r.invitation_digest || g.revoked || g.expires_at <= now.to_i64() || g.sender_user_id != r.sender_user_id || g.manifest.book_id != r.book_id { continue }
+            for x in g.broker_rooms { if x.room == r.room && x.origin == origin && x.expires_at == r.expires_at && !x.cleanup_pending { good = true } }
+        }
+        if good {
+            let who = users_where("WHERE id = ?1", [text(r.sender_user_id)])?.get_cloned(0)
+            good = Catalogue.find(r.book_id) is .Some(_) && (if who is .Some(u) { u.may_open(r.book_id) } else { false })
+        }
+        if good && !r.cleanup_only && r.expires_at > now && r.producer is .Some(_) { able += 1 } else if !r.cleanup_only { kept[i].cleanup_only = true; changed = true }
+    }
+    if changed { keep_resting(kept)? }
+    (kept.len(), able)
+}

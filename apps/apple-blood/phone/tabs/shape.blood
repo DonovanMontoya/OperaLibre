@@ -1,0 +1,86 @@
+/// Rectangles, with UIKit's rules for their edges.
+namespace tabs
+
+@derive(Copy, std.Eq) pub struct Rect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+@derive(Copy, std.Eq) pub struct Insets { pub top: f64 = 0.0, pub left: f64 = 0.0, pub bottom: f64 = 0.0, pub right: f64 = 0.0 }
+pub fn at(x: f64, y: f64, w: f64, h: f64) -> Rect { Rect { x, y, w, h } }
+pub fn Rect.right(r: Rect) -> f64 { r.x + r.w }
+pub fn Rect.bottom(r: Rect) -> f64 { r.y + r.h }
+pub fn Rect.mid_x(r: Rect) -> f64 { r.x + r.w / 2.0 }
+pub fn Rect.mid_y(r: Rect) -> f64 { r.y + r.h / 2.0 }
+pub fn Rect.has(r: Rect, x: f64, y: f64) -> bool { x >= r.x && x < r.right() && y >= r.y && y < r.bottom() }
+pub fn Rect.holds(r: Rect, o: Rect) -> bool { o.x >= r.x && o.y >= r.y && o.right() <= r.right() && o.bottom() <= r.bottom() }
+pub fn Rect.meets(r: Rect, o: Rect) -> bool { r.x < o.right() && o.x < r.right() && r.y < o.bottom() && o.y < r.bottom() }
+pub fn Rect.common(r: Rect, o: Rect) -> Rect {
+    let (x, y) = (most(r.x, o.x), most(r.y, o.y))
+    Rect { x, y, w: most(0.0, least(r.right(), o.right()) - x), h: most(0.0, least(r.bottom(), o.bottom()) - y) }
+}
+pub fn Rect.moved(r: Rect, x: f64, y: f64) -> Rect { Rect { x: r.x + x, y: r.y + y, ..r } }
+pub fn most(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+pub fn least(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+priv fn sane(v: f64) -> bool { v - v == 0.0 && v.abs() < 1.0e300 }
+
+/// Whether a fold parts the page: it must cross it, not merely touch an edge or lie beside it.
+pub fn divides(f: Rect, b: Rect) -> bool {
+    if b.w <= 0.0 || b.h <= 0.0 || !(f.w > 0.0 || f.h > 0.0) || !sane(f.x) || !sane(f.y) || !sane(f.right()) || !sane(f.bottom()) { return false }
+    if f.h >= f.w { return f.x > b.x && f.right() < b.right() && f.bottom() > b.y && f.y < b.bottom() }
+    f.y > b.y && f.bottom() < b.bottom() && f.right() > b.x && f.x < b.right()
+}
+@derive(Copy) pub struct Fold { pub frame: Rect, pub active: bool }
+/// What the page hears of the hinge. `posture` is closed, half-open, flat or unknown.
+pub fn fold_words(posture: str, angle: Option<f64>, folds: Vec<Fold>, page: Rect) -> str {
+    let j = sound.Json.new()
+    j.put("posture", posture)
+    if angle is .Some(a) { j.num("angle", a.round()) }
+    for f in folds { if divides(f.frame, page) {
+        let k = sound.Json.new()
+        k.num("x", f.frame.x)
+        k.num("y", f.frame.y)
+        k.num("width", f.frame.w)
+        k.num("height", f.frame.h)
+        k.put("axis", if f.frame.h >= f.frame.w { "vertical" } else { "horizontal" })
+        k.flag("active", f.active)
+        j.raw("fold", k.done())
+        break
+    } }
+    j.done()
+}
+
+// A turn of the phone, or another of its screens.
+
+@derive(Copy) pub struct Size { pub w: f64, pub h: f64 }
+priv fn alike(a: Size, b: Size) -> bool { (a.w - b.w).abs() < 1.0 && (a.h - b.h).abs() < 1.0 }
+priv fn alike_turned(a: Size, b: Size) -> bool { alike(a, b) || alike(a, Size { w: b.h, h: b.w }) }
+priv fn fits(s: Size, on: Size) -> bool { (s.w <= on.w + 1.0 && s.h <= on.h + 1.0) || (s.w <= on.h + 1.0 && s.h <= on.w + 1.0) }
+/// A turn of the same screen keeps or swaps the size and carries a transform.
+pub fn is_turn(from: Size, to: Size, transformed: bool) -> bool { transformed && alike_turned(to, from) }
+/// A foldable moving the app between its cover (under 500 points on its short side) and its inner screen. A window can cross
+/// that size on one screen, so the screens must differ too, or one of the sizes must not fit on the other screen.
+pub fn is_other_screen(from: Size, to: Size, turning: bool, before: Option<Size>, now: Option<Size>) -> bool {
+    if turning || (least(from.w, from.h) < 500.0) == (least(to.w, to.h) < 500.0) { return false }
+    if before is .Some(b) { if now is .Some(n) { if !alike_turned(b, n) { return true } }; if !fits(to, b) { return true } }
+    if now is .Some(n) { if !fits(from, n) { return true } }
+    false
+}
+
+// Colours, as the page writes them.
+
+@derive(Copy, std.Eq) pub struct Colour { pub r: f64, pub g: f64, pub b: f64, pub a: f64 = 1.0 }
+pub const SPINE: Colour = Colour { r: 26.0 / 255.0, g: 20.0 / 255.0, b: 16.0 / 255.0, a: 1.0 }
+pub const BRASS: Colour = Colour { r: 217.0 / 255.0, g: 181.0 / 255.0, b: 116.0 / 255.0, a: 1.0 }
+pub const PARCHMENT: Colour = Colour { r: 241.0 / 255.0, g: 231.0 / 255.0, b: 208.0 / 255.0, a: 1.0 }
+pub const OXBLOOD: Colour = Colour { r: 139.0 / 255.0, g: 46.0 / 255.0, b: 31.0 / 255.0, a: 1.0 }
+/// `#rrggbb`, or `#rrggbbaa`.
+pub fn colour(text: str) -> Option<Colour> {
+    let t = text.trim()
+    let s = if t.starts_with("#") { t[1..].clone() } else { t.clone() }
+    if s.len() != 6 && s.len() != 8 { return .None }
+    let v: Vec<f64> = []
+    for i in 0..s.len() / 2 {
+        let n = 0u64
+        for k in 0..2u64 { let c = s.byte(i * 2 + k); n = n * 16 + (if c >= '0' && c <= '9' { (c - '0').to_u64() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10 } else if c >= 'A' && c <= 'F' { (c - 'A').to_u64() + 10 } else { return .None }) }
+        v.push(n.to_f64() / 255.0)
+    }
+    .Some(Colour { r: v[0], g: v[1], b: v[2], a: if v.len() > 3 { v[3] } else { 1.0 } })
+}
+pub fn is_dark(c: Colour) -> bool { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b < 0.5 }

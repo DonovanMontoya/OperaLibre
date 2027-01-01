@@ -1,0 +1,20 @@
+/// Everything in group 3, on top of `wire`.
+namespace rulesize.three
+@export("use_three")
+pub fn use_three(text: [u8], which: u32, x: f64, y: f64) -> u64 {
+    if which == 1000 { return rulesize.wire.use_wire(text).to_u64() }
+    let t = std.text.from_utf8_lossy(text)
+    let ot = Option<str>.Some(t.clone())
+    let on = y > 0.0
+    let yes = match which {
+        0 => rules.is_private_host(t), 1 => rules.media_has_cookie(t, ot, on, t), 2 => rules.is_other_server(ot, ot), 3 => rules.capabilities(t, on, on, x > 0.0, x > 1.0).downloads, 4 => rules.old_connection(ot, on) == .Keep, 5 => rules.is_missing_route(which, t), 6 => rules.restores_session(on, ot, on),
+        7 => rules.needs_media_token(on, ot, ot, on, on, on), 8 => rules.first_page(on, on, ot, ot, on, on) == .Shelf, 9 => rules.is_offline(x, on, y), 10 => rules.answer_kind(t) == .Map, 11 => rules.snapshot_step(ot, which.to_u64(), .Set(t.clone())) == .Save, _ => false,
+    }
+    let n = match which {
+        20 => rules.server_address(t).len(), 21 => rules.api_base(t, t, t).len(), 22 => if rules.safe_server_address(t) is .Ok(s) { s.len() } else { 0 }, 23 => rules.upgraded_address(t).len(), 24 => if rules.read_server_id(text) is .Some(s) { s.len() } else { 0 }, 25 => rules.safe_segment(t).len(),
+        26 => (rules.intro_left_ms(x, on, on) + rules.reconnect_ms(x)).to_u64(), 27 => if rules.snapshot_key(t, ot, t) is .Some(s) { s.len() } else { 0 },
+        28 => { let v = rules.Vault.open(rules.StoredSignIns { current: ot.clone(), folded: ot.clone(), old_token: ot.clone(), old_media_token: ot.clone() }, on, t); v.update(t, ot, ot); v.forget(t); v.write(on).len() + v.others(t, t, []).len() },
+        29 => { let c = rules.EtagCache.new(4); c.set(t, t, t, t.clone()); c.seed(t, t, t, t.clone()); c.forget(t, t); c.get(t, t) ?? 0 }, _ => 0,
+    }
+    n + (if yes { 1 } else { 0 })
+}

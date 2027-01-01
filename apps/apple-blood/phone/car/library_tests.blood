@@ -1,0 +1,150 @@
+/// `CarLibraryTests.swift`.
+namespace car
+
+priv fn book(status: str, at: f64, long: Option<f64>) -> Book {
+    let t: Vec<LibTrack> = []
+    for i in 0..3u64 { t.push(LibTrack { id: ["one", "two", "three"][i].clone(), title: ["One", "Two", "Three"][i].clone(), url: "file:///${["one", "two", "three"][i]}", duration_seconds: .Some(1200.0), book_offset_seconds: 1200.0 * i.to_f64() }) }
+    Book { id: "book", title: "A Book", author: .Some("An Author"), artwork_url: .None, now_playing_artwork_url: .None, duration_seconds: long, position_seconds: at, status: status.clone(), downloaded: true, volume_gain: .None, tracks: t, chapters: [], server_revision: .None }
+}
+priv fn at(x: f64) -> Book { book("inProgress", x, .Some(3600.0)) }
+priv fn drive(when: f64, place: f64) -> Session { Session { book_id: "book", track_id: "two", position_seconds: 300.0, book_position_seconds: place, duration_seconds: .Some(3600.0), updated_at: when, finished: false, intentional_regression: false, base_updated_at: .None } }
+priv fn shelf(books: Vec<Book>, when: f64) -> Library { Library { scope_prefix: "server:user", playback_rate: 1.5, updated_at: when, books: books.clone() } }
+priv fn place(b: Option<Book>) -> f64 { if b is .Some(x) { x.position_seconds } else { -1.0 } }
+
+test "a place in the book is a place in a track" {
+    assert at(0.0).target(1500.0) == Option<(u64, f64)>.Some((1, 300.0)) && at(0.0).target(0.0) == Option<(u64, f64)>.Some((0, 0.0)) && at(0.0).target(1200.0) == Option<(u64, f64)>.Some((1, 0.0)) && at(0.0).target(-3.0) == Option<(u64, f64)>.Some((0, 0.0))
+    assert at(0.0).target(9999.0) is .Some(t) && t.0 == 2
+    let empty = at(10.0)
+    empty.tracks = []
+    assert empty.target(10.0) is .None
+}
+
+test "where a book is resumed" {
+    assert at(900.0).resumes_at() == 900.0 && book("finished", 3600.0, .Some(3600.0)).resumes_at() == 0.0 && at(3599.5).resumes_at() == 0.0 && at(-5.0).resumes_at() == 0.0 && book("inProgress", 1800.0, .None).resumes_at() == 1800.0
+    assert at(1800.0).share() == Option<f64>.Some(0.5) && book("inProgress", 1800.0, .None).share() is .None && at(7200.0).share() == Option<f64>.Some(1.0)
+}
+
+test "a newer drive counts for more than the library, an older one does not" {
+    let l = shelf([at(0.0)], 0.0)
+    assert l.scope_of("book") == "server:user:book" && l.book("missing") is .None && l.book_in("server:user:book") is .Some(_) && l.book_in("server:user2:book") is .None && Library.empty().book_in(":book") is .None
+    let first = drive(10.0, 1500.0)
+    assert l.resuming(at(100.0), [first.clone()]).resumes_at() == 1500.0
+    let back = Session { intentional_regression: true, ..drive(20.0, 200.0) }
+    assert l.resuming(at(100.0), [back.clone(), first.clone()]).resumes_at() == 200.0 && l.resuming(at(100.0), [first.clone(), back.clone()]).resumes_at() == 200.0
+    assert l.resuming(at(100.0), [Session { finished: true, ..first.clone() }]).resumes_at() == 0.0
+    assert l.resuming(at(100.0), [Session { book_id: "other", ..first.clone() }]).resumes_at() == 100.0
+    assert shelf([at(0.0)], 30.0).resuming(at(800.0), [back.clone()]).resumes_at() == 800.0
+}
+
+test "what the server has is let go of, what came later stays" {
+    let on = Session { intentional_regression: true, ..drive(30.0, 205.0) }
+    let left = after_acknowledgement([on.clone(), drive(10.0, 1500.0)], [("book", 20.0)], .Some("book"))
+    assert left.len() == 1 && left[0].updated_at == 30.0 && left[0].book_position_seconds == 205.0 && !left[0].intentional_regression
+    assert after_acknowledgement([on.clone()], [("book", 20.0)], .None)[0].intentional_regression
+    assert after_acknowledgement([on.clone()], [("other", 90.0)], .None).len() == 1 && after_acknowledgement([on.clone()], [("book", 30.0)], .None).len() == 0
+    // The clock was set back: still later than the one before.
+    for before in [10.0f64, 1.7e12, 9.0e15, 1.0e17, 4.0e18] { assert later_than(before, before - 1000.0) > before && later_than(before, before * 2.0) == before * 2.0 }
+}
+
+test "only one book can be meant by resume my audiobook" {
+    let l = shelf([at(0.0)], 0.0)
+    let back = drive(20.0, 200.0)
+    assert place(l.to_resume([back.clone()])) == 200.0 && place(shelf([at(0.0)], 30.0).to_resume([back.clone()])) == 0.0 && Library.empty().to_resume([back.clone()]) is .None
+    let two = shelf([at(0.0), Book { id: "other", ..at(700.0) }], 0.0)
+    assert two.to_resume([]) is .None && two.to_resume([back.clone()]) is .Some(b) && b.id == "book"
+    assert two.to_resume([Session { finished: true, ..back.clone() }]) is .None && two.to_resume([Session { book_position_seconds: 3600.0, ..back.clone() }]) is .None
+    let empty = at(10.0)
+    empty.tracks = []
+    assert shelf([empty], 0.0).to_resume([]) is .None && shelf([at(700.0)], 0.0).to_resume([]) is .Some(_)
+}
+
+test "sessions of another version of the app are kept as they are" {
+    let k = Kept.read(.Some("[${std.json.encode(drive(30.0, 205.0))},{\"bookId\":\"future\",\"listenedFrom\":\"a newer app\",\"n\":1.50}]"))
+    assert k.sessions.len() == 1 && k.sessions[0].book_position_seconds == 205.0
+    k.sessions = []
+    assert k.text() == "[{\"bookId\":\"future\",\"listenedFrom\":\"a newer app\",\"n\":1.50}]"
+    assert Kept.read(.Some("[]")).text() == "[]" && Kept.read(.None).text() == "[]" && Kept.read(.Some("broken")).text() == "[]"
+    // As Swift wrote it before it knew of a base, and with an empty one.
+    let old = Kept.read(.Some("[{\"bookId\":\"book\",\"trackId\":\"one\",\"positionSeconds\":5,\"bookPositionSeconds\":5,\"updatedAt\":1,\"finished\":false,\"intentionalRegression\":false}]"))
+    assert old.sessions[0].base_updated_at is .None && old.sessions[0].duration_seconds is .None
+    old.sessions[0].base_updated_at = .Some("")
+    assert Kept.read(.Some(old.text())).sessions[0].base_updated_at == Option<str>.Some("")
+}
+
+test "the car's lists and lines" {
+    let l = shelf([at(100.0), book("notStarted", 0.0, .Some(3600.0)), book("finished", 3600.0, .Some(3600.0))], 0.0)
+    let g = l.groups(2)
+    assert g.len() == 2 && g[0].0 == "Reading" && g[1].0 == "Not started" && l.groups(0).len() == 0 && l.groups(9).len() == 3
+    let some = [b.clone() for b in l.books]
+    for i in 0..some.len() { some[i].status = "inProgress"; some[i].duration_seconds = .Some(100.0); some[i].position_seconds = (i * 7 % 5).to_f64() }
+    some[0].status = "finished"
+    let more = l.clone()
+    more.books = some.clone()
+    let sorted = more.begun()
+    assert sorted.len() == some.len() - 1
+    for i in 1..sorted.len() { assert sorted[i - 1].position_seconds >= sorted[i].position_seconds }
+    assert at(900.0).line() == "An Author · 45m left" && at(0.0).line() == "An Author · 1h" && book("finished", 3600.0, .Some(3600.0)).line() == "An Author · Finished"
+    assert Book { author: .None, ..at(0.0) }.line() == "1h"
+    assert clock_words(0.0) == "0:00" && clock_words(42.0) == "0:42" && clock_words(342.4) == "5:42" && clock_words(3671.0) == "1:01:11" && clock_words(-5.0) == "0:00"
+    assert hours_and_minutes(3600.0) == "1h" && hours_and_minutes(3660.0) == "1h 1m" && hours_and_minutes(59.0) == "under a minute"
+    assert [rate_words(r) for r in RATES] == ["1×", "1.25×", "1.5×", "1.75×", "2×", "0.75×"]
+}
+
+test "the queue ends before a track that is missing" {
+    let b = at(0.0)
+    for x in [(0u64, 3u64), (1, 2), (3, 0), (9, 0)] { let r = b.run_from(x.0, { t => true }); assert r.0 == x.1 && r.1 is .None }
+    let gap = b.run_from(0, { t => t.id != "two" })
+    assert gap.0 == 1 && gap.1 is .Some(x) && x.id == "two"
+    let l = std.json.decode<Library>("{\"scopePrefix\": \"server:user-1\", \"playbackRate\": 1.5, \"updatedAt\": 1700000000000, \"books\": [{\"id\": \"book-1\", \"title\": \"A Book\", \"author\": \"An Author\", \"durationSeconds\": 1800, \"positionSeconds\": 0, \"status\": \"notStarted\", \"downloaded\": false, \"tracks\": [{\"id\": \"track-1\", \"title\": \"Track One\", \"url\": \"https://server/api/books/book-1/tracks/track-1/stream\", \"durationSeconds\": 600, \"bookOffsetSeconds\": 0}, {\"id\": \"track-2\", \"title\": \"Track Two\", \"url\": \"\", \"durationSeconds\": 600, \"bookOffsetSeconds\": 600}, {\"id\": \"track-3\", \"title\": \"Track Three\", \"url\": \"https://server/api/books/book-1/tracks/track-3/stream\", \"durationSeconds\": 600, \"bookOffsetSeconds\": 1200}], \"chapters\": [], \"serverRevision\": \"\"}]}")?
+    let .Some(g) = l.book("book-1") else { assert false; return }
+    assert g.tracks[1].url == "" && g.tracks[2].book_offset_seconds == 1200.0 && g.server_revision == Option<str>.Some("") && g.target(700.0) is .Some(t) && t.0 == 1
+    // Written and read again, it is the same, also for Swift: no member it needs is missing.
+    let again = std.json.encode(l)
+    assert std.json.encode(std.json.decode<Library>(again)?) == again && again.contains("\"serverRevision\":\"\"") && again.contains("\"url\":\"\"") && again.contains("\"chapters\":[]")
+}
+
+test "the widget's address opens only its own book" {
+    let link = "operalibre://widget-resume/${identity("server:reader:book")}"
+    assert widget_opens(link, "server:reader:book") && !widget_opens(link, "server:reader:next") && !widget_opens(link, "server:another-reader:book") && !widget_opens("https://x/${identity("server:reader:book")}", "server:reader:book")
+    assert identity("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+}
+
+test "a day counts from half a minute on" {
+    let h = History.new()
+    assert h.heard(18.0, 98) == .Added
+    h = std.json.decode<History>(std.json.encode(h))?
+    assert h.heard(12.0, 98) == .Added && h.streak(98).current == 0 && h.heard(1.0, 98) == .BecameActive && h.heard(30.0, 98) == .AlreadyActive && h.heard(31.0, 99) == .BecameActive
+    let s = h.streak(100)
+    assert s.current == 2 && s.longest == 2 && s.activity.len() == 28 && s.activity[25] && s.activity[26] && !s.activity[27]
+    assert h.streak(101).current == 0 && h.streak(101).longest == 2
+    // The keys are texts, as Swift writes numbers there.
+    assert std.json.encode(h).contains("\"99\":31")
+}
+
+test "the server's ledger corrects the days, and later listening goes on from it" {
+    let h = History.new()
+    let _ = h.heard(31.0, 999)
+    let fifty: Vec<i64> = []
+    for d in 951..1001i64 { fifty.push(d) }
+    assert h.correct(Ledger { requested_at: 2.0, day: 1000, current: 56, longest: 56, active_days: fifty })
+    assert !h.correct(Ledger { requested_at: 1.0, day: 1000, current: 0, longest: 0, active_days: [] })
+    h = std.json.decode<History>(std.json.encode(h))?
+    assert h.streak(1000).current == 56 && (for a in h.streak(1000).activity { if !a { break false } } else { true })
+    assert h.streak(1002).current == 0 && h.streak(1002).longest == 56
+    let _ = h.heard(31.0, 1001)
+    let s = h.streak(1002)
+    assert s.current == 57 && s.longest == 57 && s.activity[25] && s.activity[26] && !s.activity[27]
+    assert h.correct(Ledger { requested_at: 3.0, day: 1001, current: 1, longest: 56, active_days: [1000] })
+    let t = h.streak(1002)
+    assert t.current == 0 && t.longest == 56 && t.activity[25] && !t.activity[26]
+    let _ = h.heard(31.0, 1001)
+    assert h.streak(1002).current == 2
+    assert day_of(86399.0, 0.0) == 0 && day_of(86399.0, 1.0) == 1 && day_of(-1.0, 0.0) == -1 && day_of(1000.0, -3600.0) == -1
+}
+
+test "a cover is the same whatever leads to it" {
+    let (lan, wan, next) = ("http://mac.local:4920/api/books/b1/cover?v=rev1&size=thumb&token=first", "https://books.example.com/api/books/b1/cover?v=rev1&size=thumb&token=second", "https://books.example.com/api/books/b1/cover?v=rev2&size=thumb&token=second")
+    assert cover_identity(lan) == cover_identity(wan) && cover_identity(wan) != cover_identity(next) && cover_identity("file:///tmp/a.png") == "file:///tmp/a.png" && cover_identity(lan) == "/api/books/b1/cover?v=rev1&size=thumb"
+    // As Swift named them: 5381 * 33 + the letter, in base 36.
+    assert cover_name("a") == "a-3t3a" && cover_name("") == "-45h" && cover_name("x/y") != cover_name("x-y") && cover_name("é") == "--3t72"
+}

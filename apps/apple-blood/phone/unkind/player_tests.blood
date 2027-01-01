@@ -1,0 +1,699 @@
+/// `AudiobookPlayerTests.swift` on the phone of `fake.blood`, and what those tests did not cover.
+namespace unkind
+
+fn within(x: f64, low: f64, high: f64) -> f64 { if x < low { low } else if x > high { high } else { x } }
+
+test "it begins at the place, and pausing, seeking and changing books keep to it" {
+    let s = a_phone(0, 1)
+    provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+        s.may("first", 3.0)
+        let l = a_load("first", 3.0, true)
+        l.rate = 1.75
+        s.p.load(l)
+        s.pass(1.0)
+        let t = s.p.status()
+        assert t.playing && t.position > 3.0 && t.position < 5.0 && s.p.usual_rate() == 1.75 && t.length == Option<f64>.Some(10.0)
+        assert s.p.pause() is .None
+        assert near(s.noted(), s.clock()) && s.noted_track() == "first" && !s.p.status().playing
+        s.may("first", 5.0)
+        s.p.seek_to(5.0, false, false)
+        s.pass(0.3)
+        assert near(s.p.status().position, 5.0) && !s.p.status().playing && s.seen("intentionalSeek") == 0
+        s.p.seek_to(5.0, false, false)
+        s.may("first", 6.0)
+        s.p.skip(1.0)
+        s.pass(0.3)
+        assert near(s.p.status().position, 6.0) && !s.p.status().playing && s.seen("intentionalSeek") == 1
+        s.p.play()
+        s.pass(0.3)
+        assert s.p.status().playing
+        s.may("second", 2.0)
+        s.p.load(a_load("second", 2.0, true))
+        s.pass(0.5)
+        assert s.p.status().playing && s.p.status().track == Option<str>.Some("second") && s.p.status().position < 3.0
+        let _ = s.p.pause()
+        s.may("third", 4.0)
+        s.p.load(a_load("third", 4.0, false))
+        s.pass(1.0)
+        assert !s.p.status().playing && near(s.p.status().position, 4.0) && s.p.status().length is .Some(_)
+        s.collect()
+        let bad = s.trouble()
+        assert bad == ""
+    }
+}
+
+test "a queue goes on by itself with its speed, and the page hears of each track" {
+    let s = a_phone(0, 2)
+    provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+        s.may("a", 9.5)
+        let l = a_load("a", 9.5, true)
+        l.rate = 1.75
+        l.gain = 1.5
+        l.queue = [a_track("a", 0, 10), a_track("b", 1, 10)]
+        s.p.load(l)
+        s.pass(1.5)
+        let t = s.p.status()
+        assert t.track == Option<str>.Some("b") && t.playing && t.title == "Title b" && t.position < 2.5 && s.p.usual_rate() == 1.75 && s.seen("trackChanged") == 1
+        assert near(t.book_position, 10.0 + t.position)
+        s.pass(8.0)
+        assert s.seen("ended") == 1 && s.last("ended").contains("\"positionSeconds\":10") && !s.p.status().playing && s.noted_track() == "b" && near(s.noted(), 10.0)
+        assert fake(s.id, { mut f => f.gains.contains((f.items[1].id, 1.5)) })
+        let bad = s.trouble()
+        assert bad == ""
+    }
+}
+
+test "a pause that cannot be written down still pauses" {
+    let s = a_phone(0, 3)
+    provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+        s.may("first", 3.0)
+        s.p.load(a_load("first", 3.0, true))
+        s.pass(1.5)
+        fake(s.id, { mut f => f.refuses = true })
+        assert s.p.pause() is .Some(_) && !s.p.status().playing
+        let held_note = s.noted()
+        fake(s.id, { mut f => f.refuses = false })
+        s.p.hear(.Back)
+        assert near(s.noted(), s.clock()) && s.noted() >= held_note
+    }
+}
+
+test "play waits for the place, and a seek the queue overtook reaches nobody" {
+    let s = a_phone(0, 4)
+    provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+        fake(s.id, { mut f => f.hold_seeks = true })
+        s.may("a", 3.0)
+        let l = a_load("a", 3.0, false)
+        l.queue = [a_track("a", 0, 10), a_track("b", 1, 10)]
+        s.p.load(l)
+        s.pass(1.0)
+        assert near(s.p.status().position, 3.0) && s.clock() == 0.0
+        s.p.play()
+        s.pass(0.5)
+        assert !s.p.status().playing
+        s.p.tell_state()
+        s.collect()
+        assert s.last("state").contains("\"positionReady\":false")
+        fake(s.id, { mut f => { f.hold_seeks = false; if f.seek is .Some(k) { let x = k.clone(); x.due = 0.0; f.seek = .Some(x) } } })
+        s.pass(0.5)
+        assert s.p.status().playing && s.p.status().position >= 3.0
+        let _ = s.p.pause()
+        // The lock screen skips, and at that moment AVPlayer is on the next track already.
+        s.may("a", s.clock() + 1.0)
+        s.p.skip(1.0)
+        fake(s.id, { mut f => { f.seek = .None; f.pass_on(true) } })
+        s.pass(0.5)
+        assert s.p.status().track == Option<str>.Some("b") && s.last("state").contains("\"positionReady\":true") && s.seen("intentionalSeek") == 0
+        s.p.play()
+        s.pass(1.0)
+        let _ = s.p.pause()
+        assert s.noted_track() == "b" && near(s.noted(), s.clock()) && s.noted() > 0.5
+        let bad = s.trouble()
+        assert bad == ""
+    }
+}
+
+test "a missing next track lets the present one end, and is tried again in its turn" {
+    let s = a_phone(0, 5)
+    provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+        let tracks: Vec<sound.Track> = [a_track("a", 0, 8), a_track("b", 1, 8), a_track("c", 2, 8)]
+        fake(s.id, { mut f => f.gone.push(tracks[1].url.clone()) })
+        s.may("a", 0.0)
+        s.may("b", 0.0)
+        s.p.load(sound.Load { url: tracks[0].url.clone(), position: 0.0, autoplay: true, scope: .Some("me:book"), track: .Some("a"), queue: tracks.clone() })
+        s.pass(3.0)
+        assert s.p.status().playing && s.p.status().track == Option<str>.Some("a") && s.seen("error") == 0
+        fake(s.id, { mut f => f.gone = [] })
+        s.pass(6.0)
+        assert s.p.status().track == Option<str>.Some("b") && s.p.status().playing && s.p.status().position > 0.1 && s.seen("error") == 0 && s.seen("trackChanged") == 1
+        let bad = s.trouble()
+        assert bad == ""
+    }
+}
+
+test "without its server the book stays where it was, however far the queue runs on" {
+    for play in [false, true] {
+        let s = a_phone(0, 31)
+        provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+            let tracks: Vec<sound.Track> = [a_track("a", 0, 20), a_track("b", 1, 20), a_track("c", 2, 20)]
+            for i in 0..3u64 { tracks[i].url = far(["a", "b", "c"][i], 20) }
+            fake(s.id, { mut f => { f.leaves = true; f.offline = true } })
+            s.may("a", 4.0)
+            // Three starts of the app, each from what the last one noted.
+            for _ in 0..3 {
+                let from = fake(s.id, { mut f => if f.note is .Some(c) { c.clone() } else { sound.Checkpoint { scope_key: "me:book", track_id: "a", position_seconds: 4.0, book_position_seconds: 4.0, duration_seconds: .None, updated_at: 0.0 } } })
+                assert from.track_id == "a"
+                s.p.load(sound.Load { url: tracks[0].url.clone(), position: from.position_seconds, autoplay: play, scope: .Some("me:book"), track: .Some("a"), queue: tracks.clone() })
+                s.pass(3.0)
+                assert s.noted_track() == "a" && near(s.noted(), 4.0) && near(s.p.status().position, 4.0) && s.p.status().track == Option<str>.Some("a") && !s.p.status().playing
+                assert s.seen("trackChanged") == 0 && s.seen("error") > 0
+                assert s.p.pause() is .None && s.noted_track() == "a" && near(s.noted(), 4.0)
+            }
+            // Once it is back, play goes on from there.
+            fake(s.id, { mut f => f.offline = false })
+            s.p.play()
+            s.pass(2.0)
+            assert s.p.status().playing && s.p.status().track == Option<str>.Some("a") && s.p.status().position > 4.5
+            let bad = s.trouble()
+            assert bad == ""
+        }
+    }
+}
+
+test "what is sought after the queue ran on is sought in the file that failed" {
+    let s = a_phone(0, 32)
+    provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+        let tracks: Vec<sound.Track> = [a_track("a", 0, 20), a_track("b", 1, 3), a_track("c", 2, 3)]
+        fake(s.id, { mut f => { f.leaves = true; f.gone.push(tracks[0].url.clone()) } })
+        s.may("a", 14.0)
+        s.p.load(sound.Load { url: tracks[0].url.clone(), position: 14.0, autoplay: false, scope: .Some("me:book"), track: .Some("a"), queue: tracks.clone() })
+        s.pass(1.0)
+        assert s.noted_track() == "a" && near(s.noted(), 14.0)
+        // The length of the track the queue went on to is not shown for the one that failed.
+        assert fake(s.id, { mut f => f.at }) > 0
+        assert s.p.status().length is .None
+        let .Some(shown) = fake(s.id, { mut f => f.shown.clone() }) else { assert false; return }
+        assert near(shown.position, 14.0) && shown.length == 0.0
+        s.may("a", 12.0)
+        s.p.skip(-2.0)
+        s.pass(1.0)
+        assert s.noted_track() == "a" && near(s.noted(), 12.0) && near(s.p.status().position, 12.0)
+        s.may("a", 9.0)
+        s.p.drag(9.0)
+        s.pass(1.0)
+        assert s.noted_track() == "a" && near(s.noted(), 9.0) && s.seen("trackChanged") == 0
+        fake(s.id, { mut f => f.gone = [] })
+        s.p.play()
+        s.pass(1.0)
+        assert s.p.status().playing && s.p.status().track == Option<str>.Some("a") && s.p.status().position > 9.5
+        let bad = s.trouble()
+        assert bad == ""
+    }
+}
+
+test "a file that breaks stops both clocks at one place" {
+    let s = a_phone(0, 6)
+    provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+        s.may("a", 3.0)
+        let l = a_load("a", 3.0, true)
+        l.offset = 10.0
+        s.p.load(l)
+        s.pass(1.0)
+        let (turn, item) = fake(s.id, { mut f => (f.turn, f.items[0].id) })
+        s.p.hear(.Broke { turn, item, why: .Some("lost") })
+        s.collect()
+        assert !s.p.status().playing && s.seen("error") == 1 && near(s.noted(), s.p.status().position)
+        assert fake(s.id, { mut f => if f.shown is .Some(x) { x.rate == 0.0 && !x.playing } else { false } })
+        assert !s.last("error").contains("retryInNative")
+        // Play tries again from there.
+        s.p.play()
+        s.pass(1.0)
+        assert s.p.status().playing && s.p.status().position > 3.9
+        let bad = s.trouble()
+        assert bad == ""
+    }
+}
+
+test "loading the first track anew keeps its place, also after the queue went on" {
+    for k in 0..4u64 {
+        let (pending, clip) = (k % 2 == 1, k >= 2)
+        let s = a_phone(0, 7 + k)
+        provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+            s.may("a", 3.0)
+            let l = a_load("a", 3.0, true)
+            l.rate = 1.5
+            l.queue = [a_track("a", 0, 10), a_track("b", 1, 20)]
+            s.p.load(l)
+            s.pass(0.5)
+            let _ = s.p.pause()
+            s.pass(0.3)
+            if clip { s.p.seek_to(5.0, true, false); s.pass(0.3); assert s.p.clip && near(s.p.status().position, 5.0) }
+            let listened = s.noted()
+            if pending { if !clip { s.may("a", 7.0) }; fake(s.id, { mut f => f.hold_seeks = true }); s.p.seek_to(7.0, clip, false) }
+            let want = if pending { 7.0 } else { s.clock() }
+            let item = fake(s.id, { mut f => f.items[0].id })
+            assert s.p.retry_first(item) && near(s.p.status().position, want)
+            assert near(s.noted(), if clip { listened } else { want }) && s.noted_track() == "a"
+            fake(s.id, { mut f => f.hold_seeks = false })
+            s.pass(0.6)
+            assert near(s.p.status().position, want) && s.p.usual_rate() == 1.5 && !s.p.status().playing && s.p.clip == clip && near(s.noted(), if clip { listened } else { want })
+            let bad = s.trouble()
+            assert bad == ""
+        }
+    }
+}
+
+test "a seek that fails is tried again, then follows the sound" {
+    let s = a_phone(0, 11)
+    provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+        s.may("a", 3.0)
+        s.p.load(a_load("a", 3.0, false))
+        s.pass(0.5)
+        s.may("a", 6.0)
+        fake(s.id, { mut f => f.fail_seeks = 1 })
+        s.p.seek_to(6.0, false, false)
+        s.pass(0.5)
+        assert near(s.p.status().position, 6.0) && s.seen("error") == 0
+        s.may("a", 9.0)
+        fake(s.id, { mut f => f.fail_seeks = 3 })
+        s.p.seek_to(9.0, false, false)
+        s.pass(0.5)
+        assert near(s.p.status().position, 6.0) && near(s.noted(), 6.0) && s.seen("error") == 0 && s.last("state").contains("\"positionReady\":true")
+        // One that should begin the book must not begin elsewhere.
+        fake(s.id, { mut f => f.fail_seeks = 3 })
+        s.may("a", 4.0)
+        s.p.load(a_load("a", 4.0, false))
+        s.pass(0.6)
+        assert s.seen("error") == 1 && near(s.p.status().position, 4.0)
+        assert s.p.pause() is .None && near(s.noted(), 4.0)
+        let bad = s.trouble()
+        assert bad == ""
+    }
+}
+
+test "a queue that is suddenly empty is an error" {
+    let s = a_phone(0, 12)
+    provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+        s.may("a", 120.0)
+        s.p.load(a_load("a", 120.0, true))
+        let turn = fake(s.id, { mut f => { f.items = []; f.turn } })
+        s.p.hear(.Moved { turn })
+        s.collect()
+        assert s.last("error").contains("The audio track could not be loaded.")
+    }
+}
+
+test "a clip never moves the place in the book, and coming back returns to it" {
+    let s = a_phone(0, 13)
+    provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+        s.may("a", 2.0)
+        s.p.load(a_load("a", 2.0, true))
+        s.pass(1.0)
+        let _ = s.p.pause()
+        let place = s.noted()
+        s.p.seek_to(8.0, true, false)
+        s.p.play()
+        s.pass(1.0)
+        assert s.p.clip && s.p.status().position > 8.0 && s.noted() == place && s.last("state").contains("\"clipPreview\":true")
+        assert s.p.adoptable("me:book", "a", "file:///books/a~10.m4b") is .None
+        let _ = s.p.pause()
+        assert s.noted() == place
+        // Back to the book: if that fails, it stays a clip.
+        fake(s.id, { mut f => f.fail_seeks = 3 })
+        s.p.seek_to(place, false, false)
+        s.pass(0.5)
+        assert s.p.clip && s.noted() == place
+        s.may("a", place)
+        s.p.seek_to(place, false, false)
+        s.pass(0.5)
+        assert !s.p.clip && near(s.noted(), place) && near(s.p.status().position, place)
+        assert s.p.stop(false) is .Some(x) && near(x.position, place)
+    }
+}
+
+test "sleep by time and by chapter" {
+    let s = a_phone(0, 14)
+    provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+        s.may("a", 0.0)
+        let l = a_load("a", 0.0, true)
+        l.queue = [sound.Track { chapters: [sound.Chapter { title: "one", start: 0.0, length: 4.0 }, sound.Chapter { title: "two", start: 4.0, length: 6.0 }], ..a_track("a", 0, 10) }]
+        s.p.load(l)
+        s.p.set_sleep(2.0, false)
+        s.pass(1.0)
+        assert s.p.status().playing && s.p.sleep_left() < 1.5 && s.p.sleep_left() > 0.5
+        s.pass(2.0)
+        assert !s.p.status().playing && s.seen("sleepTimerEnded") == 1 && s.clock() < 2.6
+        // Paused time does not count.
+        s.p.set_sleep(1.0, false)
+        s.pass(3.0)
+        assert s.p.sleep_left() == 1.0
+        s.p.set_sleep(0.0, true)
+        s.p.play()
+        s.pass(3.0)
+        assert !s.p.status().playing && s.clock() > 3.9 && s.clock() < 4.5 && s.seen("sleepTimerEnded") == 2
+        // A seek over the border is no end of a chapter.
+        s.may("a", 1.0)
+        s.p.seek_to(1.0, false, false)
+        s.p.set_sleep(0.0, true)
+        s.p.play()
+        s.pass(0.6)
+        s.may("a", 6.0)
+        s.p.seek_to(6.0, false, false)
+        s.pass(1.0)
+        assert s.p.status().playing && s.seen("sleepTimerEnded") == 2
+        // Behind, it is told when the app is back.
+        fake(s.id, { mut f => f.stage = .Behind })
+        s.p.set_sleep(0.5, false)
+        s.pass(1.0)
+        assert !s.p.status().playing && s.seen("sleepTimerEnded") == 2
+        fake(s.id, { mut f => f.stage = .Active })
+        s.p.hear(.Front)
+        s.collect()
+        assert s.seen("sleepTimerEnded") == 3
+        let bad = s.trouble()
+        assert bad == ""
+    }
+}
+
+test "after an interruption it plays on only if it may, and tries for a while" {
+    let s = a_phone(0, 15)
+    provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+        s.may("a", 1.0)
+        s.p.load(a_load("a", 1.0, true))
+        s.pass(1.0)
+        s.p.hear(.Interrupted { route_gone: false })
+        assert !s.p.status().playing && near(s.noted(), s.clock())
+        fake(s.id, { mut f => f.sound_taken = true })
+        s.p.hear(.InterruptionOver { may_resume: true })
+        s.pass(1.0)
+        assert !s.p.status().playing
+        fake(s.id, { mut f => f.sound_taken = false })
+        s.pass(2.5)
+        assert s.p.status().playing && s.seen("error") == 0
+        s.p.hear(.Interrupted { route_gone: false })
+        s.p.hear(.InterruptionOver { may_resume: false })
+        s.pass(1.0)
+        assert !s.p.status().playing
+        s.p.play()
+        s.pass(0.5)
+        s.p.hear(.Route { old_gone: true, new_here: false })
+        s.pass(0.5)
+        assert !s.p.status().playing
+        s.p.hear(.Route { old_gone: false, new_here: true })
+        s.pass(0.5)
+        assert !s.p.status().playing
+        // It stays taken: given up after a few tries, and nothing keeps the phone awake.
+        s.p.play()
+        s.pass(0.5)
+        s.p.hear(.Interrupted { route_gone: false })
+        fake(s.id, { mut f => f.sound_taken = true })
+        s.p.hear(.InterruptionOver { may_resume: true })
+        s.pass(12.0)
+        assert !s.p.status().playing && fake(s.id, { mut f => f.works.len() }) == 0
+        fake(s.id, { mut f => f.sound_taken = false })
+        s.pass(3.0)
+        assert !s.p.status().playing
+        let bad = s.trouble()
+        assert bad == ""
+    }
+}
+
+test "an interruption that ended behind is resumed in front, but not hours later" {
+    for late in [false, true] {
+        let s = a_phone(0, 16)
+        provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+            s.may("a", 1.0)
+            s.p.load(a_load("a", 1.0, true))
+            s.pass(1.0)
+            fake(s.id, { mut f => f.stage = .Behind })
+            s.p.hear(.Interrupted { route_gone: false })
+            s.p.hear(.InterruptionOver { may_resume: false })
+            s.pass(1.0)
+            if late { fake(s.id, { mut f => f.wall += 3600.0 }) }
+            fake(s.id, { mut f => f.stage = .Active })
+            s.p.hear(.ComesForward)
+            s.p.hear(.Front)
+            s.pass(1.0)
+            assert s.p.status().playing == !late
+        }
+    }
+}
+
+test "a stalled stream is loaded anew once, then the page is asked" {
+    let s = a_phone(0, 17)
+    provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+        s.may("a", 40.0)
+        s.p.load(sound.Load { url: far("a", 300), position: 40.0, autoplay: true, scope: .Some("me:book"), track: .Some("a") })
+        s.pass(2.0)
+        assert s.p.status().playing && fake(s.id, { mut f => f.packets && f.opened == 1 })
+        fake(s.id, { mut f => { f.stuck = true; let t = f.turn; f.later(0.0, .Motion { turn: t }) } })
+        s.pass(1.0)
+        assert s.last("state").contains("\"isBuffering\":true")
+        s.pass(8.0)
+        // Without windows now, and from where it stood.
+        assert fake(s.id, { mut f => f.opened == 2 && !f.packets }) && s.p.status().position > 41.0 && s.seen("error") == 0
+        s.pass(21.0)
+        assert s.seen("error") == 1 && s.last("error").contains("\"retryInNative\":true") && s.p.status().position > 41.0 && s.noted() > 41.0
+        fake(s.id, { mut f => f.stuck = false })
+        s.p.play()
+        s.pass(2.0)
+        assert s.p.status().playing && s.p.status().position > 41.0
+        let bad = s.trouble()
+        assert bad == ""
+    }
+}
+
+test "a page that is loaded anew takes over what plays" {
+    let s = a_phone(0, 18)
+    provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+        s.may("a", 40.0)
+        s.p.load(sound.Load { url: far("a", 300), position: 40.0, autoplay: true, scope: .Some("me:book"), track: .Some("a") })
+        // Also while it still loads.
+        assert s.p.adoptable("me:book", "a", far("a", 300)) is .Some(x) && x.position == 40.0
+        s.pass(2.0)
+        s.p.set_sleep(100.0, false)
+        assert s.p.adoptable("me:book", "a", "${far("a", 300)}&token=new") is .Some(y) && near(y.position, s.clock()) && y.sleep == 100.0
+        assert s.p.adoptable("you:book", "a", far("a", 300)) is .None && s.p.adoptable("me:book", "b", far("a", 300)) is .None && s.p.adoptable("me:book", "a", "https://h/other") is .None
+        let _ = s.p.pause()
+        assert s.p.adoptable("me:book", "a", far("a", 300)) is .None
+        let .Some(x) = s.p.stop(false) else { assert false; return }
+        assert near(x.position, s.noted()) && x.track == "a" && s.p.stop(false) is .None
+    }
+}
+
+test "play pressed before the book is there counts" {
+    let s = a_phone(0, 19)
+    provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+        s.may("a", 1.0)
+        s.p.play()
+        s.pass(3.0)
+        s.p.load(a_load("a", 1.0, false))
+        s.pass(1.0)
+        assert s.p.status().playing
+        let _ = s.p.stop(true)
+        s.p.play()
+        s.pass(6.0)
+        s.p.load(a_load("a", 1.0, false))
+        s.pass(1.0)
+        assert !s.p.status().playing
+    }
+}
+
+test "the lock screen shows the chapter, and its bar moves within it" {
+    let s = a_phone(0, 20)
+    provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+        s.may("a", 5.0)
+        s.p.load(a_load("a", 5.0, false))
+        s.p.name(sound.Named { title: "T", artist: "A", album: "B", cover: .Some("https://h/c?token=1"), chapter_start: .None, chapter_length: .None, chapters: [sound.Chapter { title: "two", start: 4.0, length: 6.0 }, sound.Chapter { title: "one", start: 0.0, length: 4.0 }] })
+        s.pass(0.5)
+        let shown = fake(s.id, { mut f => f.shown.clone() })
+        let .Some(x) = shown else { assert false; return }
+        assert x.title == "two" && near(x.position, 1.0) && x.length == 6.0 && x.rate == 0.0 && x.usual_rate == 1.0
+        s.may("a", 7.0)
+        s.p.drag(3.0)
+        s.pass(0.5)
+        assert near(s.p.status().position, 7.0) && s.seen("intentionalSeek") == 1
+        s.p.name(sound.Named { title: "Given", artist: "A", album: "B", cover: .None, chapter_start: .Some(6.0), chapter_length: .Some(2.0), chapters: [] })
+        let again = fake(s.id, { mut f => f.shown.clone() })
+        assert again is .Some(y) && y.title == "Given" && near(y.position, 1.0) && y.length == 2.0
+    }
+}
+
+test "only listening counts for the days" {
+    let s = a_phone(0, 21)
+    provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+        s.may("a", 0.0)
+        let l = a_load("a", 0.0, true)
+        l.url = "file:///books/a~100.m4b"
+        l.rate = 2.0
+        s.p.load(l)
+        s.pass(10.0)
+        let ten = fake(s.id, { mut f => f.heard })
+        assert ten > 8.5 && ten < 10.1
+        s.may("a", 80.0)
+        s.p.seek_to(80.0, false, false)
+        s.pass(0.2)
+        let _ = s.p.pause()
+        s.pass(5.0)
+        assert fake(s.id, { mut f => f.heard }) - ten < 0.5
+    }
+}
+
+test "when Apple's audio is started anew, the book goes on where it was" {
+    let s = a_phone(0, 22)
+    provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+        s.may("a", 2.0)
+        s.p.load(a_load("a", 2.0, true))
+        s.pass(2.0)
+        let at = s.clock()
+        fake(s.id, { mut f => { f.wants = false } })
+        s.p.hear(.ServicesReset)
+        s.pass(1.0)
+        assert s.p.status().playing && s.p.status().position >= at && s.p.status().position < at + 1.5
+        let bad = s.trouble()
+        assert bad == ""
+    }
+}
+
+test "what each guard is there for" {
+    let s = a_phone(0, 23)
+    provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+        // The clock runs on after a pause, and where it comes to rest is noted without anybody asking.
+        fake(s.id, { mut f => f.drifts = true })
+        s.may("a", 1.0)
+        let l = a_load("a", 1.0, true)
+        l.url = "file:///books/a~60.m4b"
+        s.p.load(l)
+        s.pass(1.0)
+        let _ = s.p.pause()
+        let at_pause = s.noted()
+        s.pass(1.0)
+        assert s.clock() > at_pause + 0.1 && near(s.noted(), s.clock())
+        // AVPlayer says 0 for a moment, for no reason.
+        s.pass(0.5)
+        let at = s.clock()
+        fake(s.id, { mut f => f.clock = 0.0 })
+        assert near(s.p.status().position, at) && s.p.pause() is .None && near(s.noted(), at)
+        fake(s.id, { mut f => f.clock = at })
+        // A clip that begins while the book plays: the place up to then is noted first.
+        s.p.play()
+        s.pass(1.0)
+        let heard_to = s.clock()
+        assert !near(s.noted(), heard_to)
+        s.p.seek_to(50.0, true, false)
+        assert near(s.noted(), heard_to)
+        // The clock jumps by itself: no chapter has ended.
+        s.may("a", 5.0)
+        s.p.name(sound.Named { title: "T", artist: "A", album: "B", cover: .None, chapter_start: .None, chapter_length: .None, chapters: [sound.Chapter { title: "one", start: 0.0, length: 10.0 }, sound.Chapter { title: "two", start: 10.0, length: 50.0 }] })
+        s.p.seek_to(5.0, false, false)
+        s.p.set_sleep(0.0, true)
+        s.p.play()
+        s.pass(1.0)
+        fake(s.id, { mut f => f.clock = 30.0 })
+        s.pass(1.0)
+        assert s.p.status().playing && s.seen("sleepTimerEnded") == 0
+        let bad = s.trouble()
+        assert bad == ""
+    }
+}
+
+test "a track that turns out missing after it was passed over is gone back to" {
+    let s = a_phone(0, 24)
+    provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+        let tracks: Vec<sound.Track> = [a_track("a", 0, 8), a_track("b", 1, 8), a_track("c", 2, 8)]
+        s.may("a", 6.0)
+        s.may("b", 0.0)
+        s.p.load(sound.Load { url: tracks[0].url.clone(), position: 6.0, autoplay: true, scope: .Some("me:book"), track: .Some("a"), queue: tracks.clone() })
+        s.pass(1.0)
+        let turn = fake(s.id, { mut f => { f.items[1].ready = .Failed; f.at = 2; f.clock = 0.0; f.turn } })
+        s.p.hear(.Moved { turn })
+        s.pass(0.5)
+        assert s.p.status().track == Option<str>.Some("b") && s.p.status().playing && s.noted_track() == "b"
+        let bad = s.trouble()
+        assert bad == ""
+    }
+}
+
+/// Somebody listens, at random, on a phone that is not kind.
+fn Stage1.act(mut s: Stage1, mut d: Dice) needs { sound.World } {
+    let names = ["a", "b", "c"]
+    let pick = d.next() % 3
+    let there = (d.next() % 25).to_f64() + 0.5
+    match d.next() % 20 {
+        0 | 1 | 2 => {
+            let remote = d.next() % 2 == 0
+            let queue: Vec<sound.Track> = []
+            for i in pick..3 { let t = a_track(names[i], i, 30); if remote { t.url = far(names[i], 30) }; queue.push(t) }
+            s.may(names[pick], there)
+            for i in pick..3 { s.may(names[i], 0.0) }
+            s.p.load(sound.Load { url: queue[0].url.clone(), position: there, rate: 1.0 + (d.next() % 3).to_f64() / 2.0, autoplay: d.next() % 4 != 0, scope: .Some("me:book"), track: .Some(names[pick].clone()), offset: queue[0].offset, queue })
+        }
+        3 | 4 | 5 => s.p.play(),
+        6 | 7 => { let _ = s.p.pause() }
+        8 | 9 => { s.goal_here(there); s.p.seek_to(there, false, false) }
+        10 => { let by = if d.next() % 2 == 0 { 30.0 } else { -15.0 }; let l = s.p.status(); let end = l.length ?? 1.0e15; let to = l.position + by; s.goal_here(within(to, 0.0, end)); s.p.skip(by) }
+        11 => s.p.set_sleep((d.next() % 8).to_f64(), d.next() % 2 == 0),
+        12 => { fake(s.id, { mut f => f.stage = .Behind }); s.p.hear(.Back) }
+        13 | 14 => { fake(s.id, { mut f => f.stage = .Active }); s.p.hear(.ComesForward); s.p.hear(.Front) }
+        15 => { s.p.hear(.Interrupted { route_gone: false }); let (x, y) = (d.next() % 2 == 0, d.next() % 4 == 0); fake(s.id, { mut f => f.sound_taken = x }); s.pass(0.5); fake(s.id, { mut f => f.sound_taken = y }); s.p.hear(.InterruptionOver { may_resume: d.next() % 3 != 0 }) }
+        16 => s.p.hear(.Route { old_gone: d.next() % 2 == 0, new_here: d.next() % 2 == 0 }),
+        17 => { let x = d.next() % 2 == 0; fake(s.id, { mut f => f.stuck = !f.stuck && x }) }
+        18 => if d.next() % 3 == 0 { s.p.hear(.ServicesReset) } else { fake(s.id, { mut f => f.sound_taken = false }) },
+        _ => {
+            // A clip somewhere, and back. Its places may not be noted.
+            let l = s.p.status()
+            if !l.loaded || s.p.clip { return }
+            s.p.seek_to(27.25, true, false)
+            s.p.play()
+            s.pass((d.next() % 30).to_f64() / 10.0)
+            let _ = s.p.pause()
+            s.goal_here(l.position)
+            s.p.seek_to(l.position, false, false)
+        }
+    }
+    s.collect()
+}
+/// The place counts for the track the player is on, and nowhere else.
+fn Stage1.goal_here(s: Stage1, at: f64) { if s.p.track is .Some(t) { s.may(t, at) } }
+
+test "only real places are noted, whatever the phone does" {
+    let noted: u64 = 0
+    for round in 0..60u64 {
+        let s = a_phone(6, round + 1)
+        let d = Dice { s: round * 7919 + 12345 }
+        provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+            for step in 0..60u64 {
+                s.act(mut d)
+                s.pass((d.next() % 60).to_f64() / 10.0)
+                let bad = s.trouble()
+                let where = if bad.len() > 0 { "round $round, step $step: $bad" } else { "" }
+                assert where == ""
+            }
+            for w in s.words { if w is .Noted { .. } { noted += 1 } }
+        }
+        std.hot.box_drop<Fake>(s.id)
+    }
+    assert noted > 5000
+}
+
+test "where it stopped is what is noted, and nothing keeps the phone awake" {
+    for round in 0..60u64 {
+        let s = a_phone(6, round + 1000)
+        let d = Dice { s: round * 104729 + 777 }
+        provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+            for _ in 0..20u64 { s.act(mut d); s.pass((d.next() % 40).to_f64() / 10.0) }
+            fake(s.id, { mut f => { f.stuck = false; f.sound_taken = false; f.stage = .Active; f.odd = 0 } })
+            s.p.hear(.Front)
+            s.pass(12.0)
+            let _ = s.p.pause()
+            s.pass(12.0)
+            if !s.p.is_open() || s.p.clip { continue }
+            s.p.hear(.Back)
+            let (here, track) = (s.p.status().position, s.p.status().track ?? "")
+            let where = if near(s.noted(), here) && s.noted_track() == track && (!s.p.settled || near(here, s.clock())) { "" } else { "round $round: noted ${s.noted_track()} ${s.noted()}, it is $track $here, the clock ${s.clock()}" }
+            assert where == ""
+            assert fake(s.id, { mut f => f.works.len() }) == 0
+        }
+    }
+}
+
+test "with a kind phone again, play always plays" {
+    for round in 0..60u64 {
+        let s = a_phone(6, round + 5000)
+        let d = Dice { s: round * 31337 + 4242 }
+        provide { sound.Deck.Odd(s.id), sound.Phone.Odd(s.id), sound.Shade.Odd(s.id), sound.Notes.Odd(s.id), sound.Days.Odd(s.id) } {
+            for _ in 0..20u64 { s.act(mut d); s.pass((d.next() % 40).to_f64() / 10.0) }
+            fake(s.id, { mut f => { f.stuck = false; f.sound_taken = false; f.stage = .Active; f.odd = 0 } })
+            s.p.hear(.Front)
+            s.p.set_sleep(0.0, false)
+            s.pass(12.0)
+            if !s.p.is_open() { continue }
+            if s.p.status().position > 28.0 { s.goal_here(5.0); s.p.seek_to(5.0, false, false) }
+            s.p.play()
+            s.pass(1.0)
+            let ok = s.p.status().playing || s.p.status().position >= 29.9
+            let where = if ok { "" } else { "round $round: ${s.p.status().track ?? "?"} at ${s.p.status().position}" }
+            assert where == ""
+        }
+    }
+}

@@ -1,0 +1,63 @@
+/// What the phone's own player is given: every track from one on, from the device where it is there.
+namespace rules
+
+@derive(Eq, std.Json)
+pub struct Source { pub url: str, pub local: bool }
+
+pub fn local_first(local: Option<str>, remote: str) -> Source { if local is .Some(u) { if u.len() > 0 { return Source { url: u.clone(), local: true } } }; Source { url: remote.clone(), local: false } }
+
+@derive(Eq, std.Json)
+pub struct QueueChapter { @std.Json(rename_all: "camelCase") pub title: str, pub start_seconds: f64, pub duration_seconds: f64 }
+
+@derive(Eq, std.Json)
+pub struct QueueTrack {
+    @std.Json(rename_all: "camelCase") pub url: str
+    pub track_id: str
+    pub book_offset_seconds: f64
+    pub title: str
+    pub artist: str
+    pub album: str
+    pub chapters: Vec<QueueChapter>
+}
+
+/// `sources` has one entry for each track from `first` on.
+pub fn native_queue(b: Book, first: u64, segments: [Segment], sources: [Source]) -> Vec<QueueTrack> {
+    let out: Vec<QueueTrack> = []
+    let start = 0.0f64
+    for i in 0..b.tracks.len() {
+        let t = b.tracks[i]
+        if i >= first {
+            let inside: Vec<QueueChapter> = []
+            for s in segments { if b.chapters[s.at].track_id == t.id { inside.push(QueueChapter { title: b.chapters[s.at].title.clone(), start_seconds: s.start - start, duration_seconds: s.seconds }) } }
+            out.push(QueueTrack { url: sources[i - first].url.clone(), track_id: t.id.clone(), book_offset_seconds: start, title: t.title.clone(), artist: if b.author is .Some(a) { a.clone() } else { "Audiobook" }, album: b.title.clone(), chapters: inside })
+        }
+        start += t.duration_seconds ?? 0.0
+    }
+    out
+}
+
+/// Tracks from the server need the media sign-in first.
+pub fn can_publish_queue(sources: [Source], signed_in: bool) -> bool {
+    if signed_in { return true }
+    for s in sources { if !s.local { return false } }
+    true
+}
+
+/// Names what the player was given, to see whether it must be given again.
+pub fn queue_identity(book: Option<str>, track: Option<str>, downloaded: bool, signed_in: bool) -> Option<str> {
+    let .Some(b) = book else { return .None }
+    let .Some(t) = track else { return .None }
+    if b.len() == 0 || t.len() == 0 { return .None }
+    .Some("[${json_text(b)},${json_text(t)},$downloaded,$signed_in]")
+}
+
+pub fn queue_identity_after_restore(native: bool, book: Option<str>, track: Option<str>, restored: Option<str>, downloaded: bool, signed_in: bool) -> Option<str> {
+    if native && (!said(book) || restored != book) { return .None }
+    queue_identity(book, track, downloaded, signed_in)
+}
+
+pub fn restored_book_after(restored: Option<str>, acted: Option<str>, interrupts: bool) -> Option<str> { if interrupts && said(acted) { acted.clone() } else { restored.clone() } }
+
+pub fn queue_is_ready(native: bool, needed: Option<str>, given: Option<str>) -> bool { !native || (said(needed) && needed == given) }
+
+pub fn queue_refresh_resumes(native: bool, playing: bool, needed: Option<str>, given: Option<str>) -> bool { native && playing && said(needed) && said(given) && needed != given }

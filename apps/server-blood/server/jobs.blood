@@ -1,0 +1,167 @@
+/// Background jobs: what is waiting, running and done, for the pages that watch them. Kept in memory; a
+/// restart forgets them, and every kind of job is safe to ask for again.
+namespace operalibre
+
+priv const MOST_JOBS: u64 = 50
+priv const MOST_OUTPUT: u64 = 65536
+priv const LISTED_OUTPUT: u64 = 4096
+
+@derive(std.Json)
+pub struct JobProgress { step: str, @std.Json(default: true) fraction: Option<f64>, @std.Json(default: true) completed: Option<u64>, @std.Json(default: true) total: Option<u64> }
+
+@derive(std.Json)
+pub struct JobStatus {
+    /// Its place among syncs, when an administrator or a resumed sync set one.
+    @std.Json(rename_all: "camelCase", default: true, omit_empty: true) queue_position: Option<u64>
+    @std.Json(default: true) pause_requested: bool
+    id: str
+    kind: str
+    @std.Json(default: true) target_id: Option<str>
+    status: str
+    started_at: str
+    /// When it left the queue.
+    @std.Json(default: true) running_at: Option<str>
+    @std.Json(default: true) finished_at: Option<str>
+    @std.Json(default: true) exit_code: Option<i64>
+    output: str
+    @std.Json(default: true) error: Option<str>
+    @std.Json(default: true) progress: Option<JobProgress>
+    /// The only chapters a sync makes again.
+    @std.Json(default: true, omit_empty: true) chapters: Vec<readalong.NamedChapter>
+    @std.Json(default: true, omit_empty: true) failed_chapters: Vec<readalong.NamedChapter>
+    @std.Json(default: true, omit_empty: true) cause: Option<str>
+    @std.Json(default: true, omit_empty: true) heard_language: Option<str>
+}
+
+pub fn doing(step: str) -> JobProgress { JobProgress { step: step.clone(), fraction: .None, completed: .None, total: .None } }
+
+/// A job with what its worker needs to know.
+priv struct JobRow { status: JobStatus, started: u64, asked: str }
+
+pub shareable service Jobs {
+    /// Adds a job, or finds the unfinished one for the same thing. Answers its id.
+    fn add(kind: str, target: Option<str>, asked: str, id: str) -> str;
+    /// Adds a job of its own, whatever else is waiting. `running` when it starts at once.
+    fn add_alone(kind: str, target: Option<str>, id: str, running: bool);
+    fn begin(id: str);
+    /// The status and error of a job, if it is still remembered.
+    fn look(id: str) -> Option<(str, Option<str>)>;
+    /// Of these kinds, the one that has waited longest.
+    fn waiting(kinds: Vec<str>) -> Option<str>;
+    /// The longest waiting job of `kind`, now running, and what was asked.
+    fn take(kind: str) -> Option<(str, str)>;
+    /// While frozen no waiting job starts.
+    fn freeze(on: bool);
+    fn running() -> u64;
+    fn all() -> Vec<JobStatus>;
+    fn active(kind: str) -> Option<str>;
+    fn say(id: str, words: str);
+    /// What it is doing now, for a progress bar.
+    fn step(id: str, p: JobProgress);
+    fn finish(id: str, ok: bool, code: Option<i64>, error: Option<str>);
+}
+
+priv fn no_jobs() -> Vec<JobRow> { [] }
+
+priv fn tail(s: str, most: u64) -> str {
+    if s.len() <= most { return s.clone() }
+    let from = s.len() - most
+    while !s.is_char_boundary(from) { from += 1 }
+    s[from..].clone()
+}
+
+priv fn JobRow.is_active(r: JobRow) -> bool { r.status.status == "queued" || r.status.status == "running" }
+
+priv fn new_row(mut all: Vec<JobRow>, kind: str, target: Option<str>, asked: str, id: str, running: bool) needs { std.sys.Clock } {
+    // Never the same moment twice, so the order is certain.
+    let now = std.num.max(unix_millis(), if all.len() > 0 { all[0].started + 1 } else { 0 })
+    let status = JobStatus { queue_position: .None, chapters: [], failed_chapters: [], cause: .None, heard_language: .None, pause_requested: false, id: id.clone(), kind: kind.clone(), target_id: target.clone(), status: if running { "running" } else { "queued" }, started_at: "$now", running_at: if running { .Some("$now") } else { .None }, finished_at: .None, exit_code: .None, output: "", error: .None, progress: .None }
+    let _ = try all.insert(0, JobRow { status, started: now, asked: asked.clone() })
+    let i = all.len()
+    while i > 0 && all.len() > MOST_JOBS { i -= 1; if !all[i].is_active() { let _ = try all.remove(i) } }
+}
+
+pub fn new_job_id() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let id = ""
+    for x in std.sys.Random.bytes(8)? { std.text.push_hex_u64(mut id, x.to_u64(), 2) }
+    id
+}
+
+/// Kept with the newest first.
+pub layer Jobs.Live(): Jobs needs { Bell, std.sys.Clock } {
+    let rows: std.sync.Mutex<Vec<JobRow>> = std.sync.Mutex.new(no_jobs())
+    let still: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+
+    fn add(kind: str, target: Option<str>, asked: str, id: str) -> str {
+        defer Bell.ring()
+        rows.with { mut all =>
+            for r in all { if r.status.kind == kind && r.status.target_id == target && r.is_active() { return r.status.id.clone() } }
+            new_row(mut all, kind, target, asked, id, false)
+            id.clone()
+        }
+    }
+    fn add_alone(kind: str, target: Option<str>, id: str, running: bool) { rows.with { mut all => new_row(mut all, kind, target, "", id, running) }; Bell.ring() }
+    fn begin(id: str) { rows.with { mut all => for i in 0..all.len() { if all[i].status.id == id { all[i].status.status = "running"; all[i].status.running_at = .Some("${unix_millis()}") } } } }
+    fn look(id: str) -> Option<(str, Option<str>)> { rows.with { all => for r in all { if r.status.id == id { break Option<(str, Option<str>)>.Some((r.status.status.clone(), r.status.error.clone())) } } else { Option<(str, Option<str>)>.None } } }
+    fn waiting(kinds: Vec<str>) -> Option<str> { rows.with { all => { let found: Option<str> = .None; for r in all { if r.status.status == "queued" && kinds.contains(r.status.kind) { found = .Some(r.status.kind.clone()) } }; found } } }
+    fn freeze(on: bool) { still.store(on, std.sync.Ordering.Release); Bell.ring() }
+    fn running() -> u64 { rows.with { all => { let n: u64 = 0; for r in all { if r.status.status == "running" { n += 1 } }; n } } }
+    fn take(kind: str) -> Option<(str, str)> {
+        rows.with { mut all =>
+            if still.load(std.sync.Ordering.Acquire) { return .None }
+            for back in 0..all.len() {
+                let i = all.len() - 1 - back
+                if all[i].status.kind != kind || all[i].status.status != "queued" { continue }
+                all[i].status.status = "running"
+                all[i].status.running_at = .Some("${unix_millis()}")
+                return .Some((all[i].status.id.clone(), all[i].asked.clone()))
+            }
+            Option<(str, str)>.None
+        }
+    }
+    fn all() -> Vec<JobStatus> { rows.with { all => [r.status.clone() for r in all] } }
+    fn active(kind: str) -> Option<str> { rows.with { all => for r in all { if r.status.kind == kind && r.is_active() { break Option<str>.Some(r.status.id.clone()) } } else { Option<str>.None } } }
+    fn step(id: str, p: JobProgress) { rows.with { mut all => for i in 0..all.len() { if all[i].status.id == id { all[i].status.progress = .Some(p.clone()) } } } }
+    fn say(id: str, words: str) { rows.with { mut all => for i in 0..all.len() { if all[i].status.id == id { all[i].status.output = tail("${all[i].status.output}$words", MOST_OUTPUT) } } } }
+    fn finish(id: str, ok: bool, code: Option<i64>, error: Option<str>) {
+        defer Bell.ring()
+        rows.with { mut all => for i in 0..all.len() {
+            if all[i].status.id != id { continue }
+            all[i].status.status = if ok { "completed" } else { "failed" }
+            all[i].status.finished_at = .Some("${unix_millis()}")
+            all[i].status.exit_code = code
+            all[i].status.error = error.clone()
+            all[i].status.progress = .None
+        } }
+    }
+}
+
+/// When a job was asked for, in milliseconds.
+pub fn JobStatus.asked_at(j: JobStatus) -> u64 { let n: Option<u64> = try std.num.parse_u64(j.started_at); n ?? 0 }
+
+pub fn jobs_route(req: Req, me: User, path: str) -> Answer needs { Jobs, Syncs } fails { Refused } {
+    // Newest first, whichever list they come from.
+    let rows = Jobs.all()
+    for j in Syncs.all() { rows.push(j.clone()) }
+    rows.sort_by { a, b => b.asked_at().cmp(a.asked_at()) }
+    if path == "/api/jobs" {
+        require_admin(me)?
+        if req.query_value("kind") is .Some(k) { rows.retain { j => j.kind == k } }
+        for i in 0..rows.len() {
+            rows[i].output = tail(rows[i].output, LISTED_OUTPUT)
+            if rows[i].error is .Some(e) { rows[i].error = .Some(tail(e, LISTED_OUTPUT)) }
+        }
+        return tagged_json(std.json.encode(rows), req)
+    }
+    for row in rows {
+        if row.id != path[10..] { continue }
+        let j = row.clone()
+        if !is_admin(me) {
+            // Others only know a job by the id a request of theirs was given. Its output can name server paths.
+            j.output = ""
+            if j.error is .Some(_) { j.error = .Some("The background operation failed.") }
+        }
+        return tagged_json(std.json.encode(j), req)
+    }
+    fail stop_with(404, "Job not found")
+}

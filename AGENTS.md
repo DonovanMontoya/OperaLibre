@@ -2,6 +2,8 @@
 
 Audiobook server (`apps/server`, Rust), web/Capacitor frontend (`apps/web`, iOS/Android shells under `apps/web/{ios,android}`), macOS host (`apps/macos`), launcher (`apps/launcher`), read-along add-on (`addons/readalong-sync`).
 
+Folders ending in `-blood` are a second version of these in the Blood language, an experiment that no release contains. Changes to the originals don't have to be made there. Each has a `TRADEOFFS.md` with what differs and what is not tested.
+
 ## Safety
 
 - Never kill processes by name/pattern (`pkill -f`, `killall`); only kill PIDs you started.

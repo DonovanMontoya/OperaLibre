@@ -1,0 +1,480 @@
+/// Keeps a listener's place through lost connections, several devices and pages that are closed at the wrong moment.
+/// Random names and the clock come from the caller.
+namespace rules
+
+pub const MAX_SAFE: f64 = 9007199254740991.0
+priv const NEAR_START: f64 = 60.0
+pub const RESET_GUARD: f64 = 300.0
+/// Mirrors the server's own slack for places that differ by themselves.
+priv const ADOPTION_SLACK: f64 = 2.0
+
+/// A short name for one server, the same one the app has always stored things under.
+pub fn server_storage_key(kind: str, url: str) -> str {
+    let hash: u32 = 0x811c9dc5
+    for c in kind.chars() { hash = mix(hash, c) }
+    hash = mix(hash, ':')
+    for c in lower(url).chars() { hash = mix(hash, c) }
+    let out = kind.clone()
+    out.push("-")
+    for i in 0..8u32 {
+        let d = (hash >> (28 - i * 4)) & 15
+        std.text.push_byte(mut out, (if d < 10 { 48 + d } else { 87 + d }).to_u8())
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn mix(hash: u32, c: u32) -> u32 {
+    if c < 0x10000 { return (hash ^ c) * 0x01000193 }
+    let high = (hash ^ (0xD7C0 + (c >> 10))) * 0x01000193
+    (high ^ (0xDC00 + (c & 0x3FF))) * 0x01000193
+}
+
+/// `encodeURIComponent(s)`.
+pub fn percent(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8)
+    push_percent(mut out, s)
+    out.to_str() ?? ""
+}
+
+priv fn push_percent(mut out: std.bytes.Bytes, s: str) {
+    let bytes: [u8] = s
+    for b in bytes {
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '!' || b == '~' || b == '*' || b == '\'' || b == '(' || b == ')' { out.push_byte(b) } else {
+            out.push_byte('%')
+            out.push_byte(std.enc.hex_digit_upper((b >> 4).to_u64()))
+            out.push_byte(std.enc.hex_digit_upper((b & 15).to_u64()))
+        }
+    }
+}
+
+/// Where the last place in a book is kept on this device, for a page killed before it was saved anywhere else.
+pub fn checkpoint_key(server: str, user: str, book: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("operalibre.progressCheckpoint.v1.")
+    push_percent(mut out, server); out.push_byte('.')
+    push_percent(mut out, user); out.push_byte('.')
+    push_percent(mut out, book)
+    out.to_str() ?? ""
+}
+
+/// The stored place, if it is whole and of this book.
+pub fn read_checkpoint(stored: Option<str>, book: str) -> Option<Progress> {
+    let .Some(text) = stored else { return .None }
+    let r = Reader.new(text)
+    let sound = true
+    let read = read_place(mut r, mut sound)
+    if !r.ends() || !sound { return .None }
+    if read is .Some(p) { if p.book_id == book && p.position_seconds.is_finite() && p.book_position_seconds.is_finite() && (p.duration_seconds ?? 0.0).is_finite() { return read } }
+    .None
+}
+
+/// What this page knows of its own edits. `id` is a random name taken when it opened: a reload is a new writer.
+pub struct Writer { pub id: str, last_edit: str = "" }
+
+pub fn Writer.new(id: str) -> Writer { Writer { id: id.clone() } }
+
+/// A place written by another window of this device.
+pub fn Writer.is_other(w: Writer, p: Option<Progress>) -> bool {
+    if p is .Some(q) { if q.local_writer_id is .Some(id) { return id.len() > 0 && id != w.id } }
+    false
+}
+
+priv fn Writer.begin(mut w: Writer, fresh: str) -> Recording {
+    w.last_edit = fresh.clone()
+    Recording { id: fresh.clone(), sequence: 1.0, edit_id: .Some(fresh.clone()), parent_edit_id: .None, branch_id: .Some(fresh.clone()), prior_branches: .None, deliberate: .None }
+}
+
+priv fn is_hex_id(s: str) -> bool {
+    if s.len() != 32 { return false }
+    let bytes: [u8] = s
+    for b in bytes { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) { return false } }
+    true
+}
+
+/// The recording this device itself began; one fetched from the server is never taken over.
+priv fn Progress.own_recording(p: Progress) -> Option<Recording> {
+    if p.recording is .Some(r) { if p.local_recording_id is .Some(id) {
+        if id == r.id && is_hex_id(r.id) && r.sequence > 0.0 && r.sequence <= MAX_SAFE && floor(r.sequence) == r.sequence { return .Some(r.clone()) }
+    } }
+    .None
+}
+
+priv fn Progress.sign(mut p: Progress, w: Writer, move r: Recording) {
+    p.local_recording_id = .Some(r.id.clone())
+    p.local_writer_id = .Some(w.id.clone())
+    p.recording = .Some(move r)
+}
+
+/// Gives a place a recording if it has none of this device's. `fresh` is 32 random hexadecimal digits.
+pub fn Writer.identify(mut w: Writer, p: Progress, fresh: str) -> Progress {
+    let out = p.clone()
+    if p.own_recording() is .Some(_) { return out }
+    let r = w.begin(fresh)
+    out.sign(w, move r)
+    out
+}
+
+/// Which book the shelf opens on: the one asked for, else the fallback, else the last one heard, else the first.
+pub fn book_to_open(books: [Book], preferred: Option<str>, fallback: Option<str>) -> Option<str> {
+    if preferred is .Some(id) { if id.len() > 0 { for b in books { if b.id == id { return .Some(id.clone()) } } } }
+    if fallback is .Some(id) { if id.len() > 0 { for b in books { if b.id == id { return .Some(id.clone()) } } } }
+    let (best, latest) = (0u64, -INFINITY)
+    for i in 0..books.len() {
+        if books[i].progress is .Some(p) { if p.updated_at.len() > 0 {
+            let at = progress_timestamp(p.updated_at)
+            if at > latest { best = i; latest = at }
+        } }
+    }
+    if books.len() == 0 { .None } else { .Some(books[best].id.clone()) }
+}
+
+/// The book to go on playing. A finished or vanished one may stay chosen on the shelf without holding the player, but
+/// while sound is running only its disappearance ends the session: a listing may be older than what is heard.
+pub fn book_to_play(books: [Book], preferred: Option<str>, playing: bool) -> Option<str> {
+    let .Some(id) = preferred else { return .None }
+    if id.len() == 0 { return .None }
+    for b in books {
+        if b.id != id { continue }
+        if b.tracks.len() == 0 { return .None }
+        if !playing { if b.progress is .Some(p) { if p.status == "finished" { return .None } } }
+        return .Some(b.id.clone())
+    }
+    .None
+}
+
+/// The server's revision behind a summary, or none if it was made here without one.
+pub fn BookProgress.server_revision(p: BookProgress) -> Option<str> {
+    if p.server_updated_at.len() == 0 { return .Some(p.updated_at.clone()) }
+    p.known_revision()
+}
+
+fn BookProgress.known_revision(p: BookProgress) -> Option<str> {
+    if p.server_updated_at.len() == 0 { return .None }
+    let r = Reader.new(p.server_updated_at)
+    r.maybe_text()
+}
+
+/// A place to resume from when only the shelf's summary is left, as after installing the app again. It has no track:
+/// `place_in_tracks` finds it from the book's clock.
+pub fn progress_of_summary(book: str, summary: Option<BookProgress>) -> Option<Progress> {
+    let .Some(s) = summary else { return .None }
+    if s.status == "notStarted" { return .None }
+    let out = Progress {
+        book_id: book.clone(), track_id: "", position_seconds: 0.0, book_position_seconds: most(0.0, s.book_position_seconds), duration_seconds: s.duration_seconds, updated_at: s.updated_at.clone(),
+        accepted: .None, recording: .None, sync_status: .None, base_updated_at: .None, acknowledged_updated_at: .None, local_updated_at: .None, local_recording_id: .None, local_writer_id: .None, finished_override: .None,
+    }
+    let known = s.known_revision()
+    if s.base_updated_at is .Some(_) || (s.server_updated_at.len() > 0 && known != Option<str>.Some(s.updated_at.clone())) {
+        out.base_updated_at = .Some(if s.base_updated_at is .Some(b) { b.clone() } else if known is .Some(k) { k.clone() } else { "" })
+        out.acknowledged_updated_at = known
+    }
+    .Some(out)
+}
+
+/// Whether the shelf's button resumes: it reads the summary as its own label does.
+pub fn resumes(summary: Option<BookProgress>) -> bool { if summary is .Some(s) { s.status == "inProgress" && s.book_position_seconds > 0.0 } else { false } }
+
+priv fn Progress.is(p: Progress, status: str) -> bool { if p.sync_status is .Some(s) { s == status } else { false } }
+
+/// When this device made the edit.
+priv fn Progress.made_at(p: Progress) -> f64 { progress_timestamp(if p.local_updated_at is .Some(at) { at } else { p.updated_at }) }
+
+/// The copy to believe: the newest edit not yet acknowledged, else the newest of the others.
+pub fn freshest(candidates: [Option<Progress>]) -> Option<Progress> {
+    // What has been acknowledged keeps the time it was made, so an older mirror of it cannot outrank it.
+    let acknowledged = 0.0f64
+    for c in candidates { if c is .Some(p) { if p.is("synced") { if p.local_updated_at is .Some(at) { if at.len() > 0 { acknowledged = most(acknowledged, progress_timestamp(at)) } } } } }
+    let (best, latest, waiting) = (Option<u64>.None, -INFINITY, false)
+    for i in 0..candidates.len() {
+        if candidates[i] is .Some(p) {
+            if p.is("pending") {
+                let at = p.made_at()
+                if at > acknowledged && (!waiting || at > latest) { best = .Some(i); latest = at; waiting = true }
+            } else if !waiting {
+                let at = progress_timestamp(p.updated_at)
+                if best is .None || at > latest { best = .Some(i); latest = at }
+            }
+        }
+    }
+    if best is .Some(i) { candidates[i].clone() } else { .None }
+}
+
+/// A new edit, kept with the server revision it builds on until that server acknowledges it.
+/// `server` is the server's revision as last seen; `seek` says the listener chose this place, and `target` where that is.
+/// `fresh` as in `identify`.
+pub fn Writer.edit(mut w: Writer, p: Progress, previous: Option<Progress>, server: Option<str>, seek: bool, target: Option<f64>, fresh: str) -> Progress {
+    let (before, base) = (Option<str>.None, Option<str>.None)
+    let made = 0.0f64
+    let (own, waiting) = (Option<Recording>.None, false)
+    if previous is .Some(q) {
+        let synced = q.is("synced")
+        waiting = q.is("pending")
+        // Both are the server's revisions. A device's own clock never serves as a base.
+        before = if q.acknowledged_updated_at is .Some(_) { q.acknowledged_updated_at.clone() } else if synced { .Some(q.updated_at.clone()) } else { .None }
+        base = if !said(q.sync_status) { server.clone() } else if q.base_updated_at is .Some(_) { q.base_updated_at.clone() } else if synced { .Some(q.updated_at.clone()) } else { .None }
+        if q.local_updated_at is .Some(at) { made = progress_timestamp(at) }
+        own = q.own_recording()
+    } else { base = if server is .Some(s) { .Some(s.clone()) } else { .Some("") } }
+    let newer = if before is .Some(b) { if server is .Some(s) { progress_timestamp(s) > progress_timestamp(b) } else { false } } else { true }
+    let acknowledged = if newer { server.clone() } else { before.clone() }
+    let out = p.clone()
+    out.sync_status = .Some("pending")
+    // A refused save may know the new revision without the player having gone there, so only a chosen place builds on it.
+    out.base_updated_at = if seek && acknowledged is .Some(_) { acknowledged.clone() } else { base }
+    out.acknowledged_updated_at = acknowledged
+    out.local_updated_at = .Some(iso_date(most(progress_timestamp(p.updated_at), made + 1.0)))
+    let next = w.follow(own, waiting, fresh)
+    out.unanswered_seek = if seek { .Some(Unanswered { edit_id: next.edit_id.clone() ?? "", target_book_position: target }) } else if waiting { if previous is .Some(q) { q.unanswered_seek.clone() } else { .None } } else { .None }
+    out.sign(w, move next)
+    out
+}
+
+/// The recording of an edit made after `own`. Only the next edit of our own last one stays on its branch; anything
+/// read back later forks, just as a second window would.
+priv fn Writer.follow(mut w: Writer, own: Option<Recording>, waiting: bool, fresh: str) -> Recording {
+    let .Some(r) = own else { return w.begin(fresh) }
+    if r.sequence >= MAX_SAFE { return w.begin(fresh) }
+    let stays = said(r.branch_id) && (if r.edit_id is .Some(e) { e == w.last_edit && e.len() > 0 } else { false })
+    let prior: Option<Map<str, f64>> = if waiting { r.prior_branches.clone() } else { .None }
+    if !stays { if r.branch_id is .Some(b) { if b.len() > 0 {
+        let all: Map<str, f64> = if prior is .Some(m) { m.clone() } else { Map.new() }
+        all.insert(b.clone(), r.sequence)
+        prior = .Some(all)
+    } } }
+    w.last_edit = fresh.clone()
+    Recording {
+        id: r.id.clone(), sequence: r.sequence + 1.0, edit_id: .Some(fresh.clone()), parent_edit_id: .Some(if r.edit_id is .Some(e) { e.clone() } else { r.id.clone() }),
+        branch_id: if stays { r.branch_id.clone() } else { .Some(fresh.clone()) }, prior_branches: prior, deliberate: .None,
+    }
+}
+
+/// The server's answer as this device keeps it. `made` is when the edit was made, `attempted` what was sent.
+pub fn synced(p: Progress, made: str, attempted: Option<Progress>) -> Progress {
+    let out = p.clone()
+    out.local_recording_id = .None
+    out.local_writer_id = .None
+    if p.accepted == Option<bool>.Some(true) { if p.recording is .Some(r) { if attempted is .Some(a) { if a.recording is .Some(sent) {
+        if a.local_recording_id == Option<str>.Some(r.id.clone()) && r.sequence == sent.sequence && (!said(r.edit_id) || r.edit_id == sent.edit_id) {
+            out.local_recording_id = a.local_recording_id.clone()
+            out.local_writer_id = a.local_writer_id.clone()
+        }
+    } } } }
+    out.sync_status = .Some("synced")
+    out.base_updated_at = .Some(p.updated_at.clone())
+    out.acknowledged_updated_at = .Some(p.updated_at.clone())
+    out.local_updated_at = .Some(made.clone())
+    out
+}
+
+/// The place the player has really gone to: only then may its next report build on that revision.
+pub fn adopted(p: Option<Progress>, from_server: bool, now: str) -> Option<Progress> {
+    let .Some(q) = p else { return .None }
+    let out = q.clone()
+    // A place from the shelf's summary has no track, and its time may be that of an edit made offline.
+    if q.track_id.len() == 0 && q.base_updated_at is .Some(_) { out.sync_status = .Some("pending"); return .Some(out) }
+    if q.is("synced") { out.base_updated_at = .Some(q.updated_at.clone()); return .Some(out) }
+    .Some(if from_server { synced(q, now, .None) } else { out })
+}
+
+/// Journals from before edits were marked fall back on their time; what was acknowledged is never sent again.
+pub fn needs_sync(local: Option<Progress>, server_updated: Option<str>) -> bool {
+    let .Some(p) = local else { return false }
+    if p.is("synced") { return false }
+    if p.is("pending") { return true }
+    if server_updated is .Some(s) { progress_timestamp(p.updated_at) > progress_timestamp(s) } else { true }
+}
+
+/// Lets an edit made while an earlier one was being saved build on what the server accepted, without moving it.
+pub fn Writer.rebase(mut w: Writer, local: Progress, attempted: Progress, saved: Progress, fresh: str) -> Progress {
+    let out = local.clone()
+    // Any answer to a choice, a refusal too, settles it for what was noted since.
+    if local.unanswered_seek is .Some(own) { if attempted.unanswered_seek is .Some(sent) { if own.edit_id == sent.edit_id { out.unanswered_seek = .None } } }
+    if saved.accepted != Option<bool>.Some(true) || !local.is("pending") || local.base_updated_at != attempted.base_updated_at || saved.track_id != attempted.track_id { return out }
+    let own = local.own_recording()
+    if own is .Some(r) { if saved.recording is .Some(got) {
+        if said(r.branch_id) && said(got.branch_id) {
+            let through = 0.0f64
+            if r.prior_branches is .Some(m) { if got.branch_id is .Some(b) { through = m.lookup(b) ?? 0.0 } }
+            let follows = r.id == got.id && (r.branch_id == got.branch_id || r.parent_edit_id == got.edit_id || through >= got.sequence)
+            if !follows && (got.deliberate == Option<bool>.Some(true) || local.local_writer_id != attempted.local_writer_id) { return out }
+        }
+        // After a crash the journal read back may be older than the receipt; the edit then comes after that save.
+        if got.id == r.id && r.sequence <= got.sequence {
+            let next = r.clone()
+            if got.sequence < MAX_SAFE {
+                next.sequence = got.sequence + 1.0
+                next.parent_edit_id = .Some(if got.edit_id is .Some(e) { e.clone() } else { got.id.clone() })
+            } else { next = w.begin(fresh) }
+            own = .Some(next)
+        }
+    } }
+    out.base_updated_at = .Some(saved.updated_at.clone())
+    out.acknowledged_updated_at = .Some(saved.updated_at.clone())
+    if own is .Some(r) { out.local_recording_id = .Some(r.id.clone()); out.recording = .Some(r.clone()) }
+    out
+}
+
+priv fn Progress.same_revision(a: Progress, b: Progress) -> bool {
+    let same = if a.recording is .Some(r) { if b.recording is .Some(s) { r.id == s.id && r.sequence == s.sequence && r.edit_id == s.edit_id } else { false } } else { b.recording is .None }
+    same && a.updated_at == b.updated_at && a.local_updated_at == b.local_updated_at && a.track_id == b.track_id && a.position_seconds == b.position_seconds && a.book_position_seconds == b.book_position_seconds
+}
+
+/// Whether the server's answer replaces the local copy: it does while that is still what was sent, even with an older
+/// time. A place noted since then stays, whatever the answer says. Before sending, this also tells whether the attempt
+/// itself may be written to the journal.
+pub fn answer_wins(local: Option<Progress>, attempted: Option<Progress>) -> bool {
+    let .Some(p) = local else { return true }
+    if attempted is .Some(a) { p.same_revision(a) } else { false }
+}
+
+/// Whether to move a paused player to where another device has been: only for a newer revision, with nothing of our own
+/// waiting, and a real distance. One further back counts too; the server has already judged it.
+pub fn adopts_server(local: Option<Progress>, server: Option<Progress>) -> bool {
+    let .Some(s) = server else { return false }
+    let .Some(p) = local else { return true }
+    if p.is("pending") || progress_timestamp(s.updated_at) <= progress_timestamp(p.updated_at) { return false }
+    (s.book_position_seconds - p.book_position_seconds).abs() > ADOPTION_SLACK
+}
+
+/// Whether the server kept its own place over the one sent.
+pub fn overruled(attempted: Progress, saved: Progress) -> bool { (saved.book_position_seconds - attempted.book_position_seconds).abs() > ADOPTION_SLACK }
+
+/// Whether a chosen place also lifts the server's guard against lost places: only near the start or behind what the
+/// server last knew. Lifting it for every tap once let a stray zero that followed become the stored place.
+pub fn lifts_reset_guard(target: Option<f64>, acknowledged: Option<f64>) -> bool {
+    let .Some(t) = target else { return false }
+    if !t.is_finite() { return false }
+    if t < NEAR_START { return true }
+    if acknowledged is .Some(a) { a.is_finite() && t < a } else { false }
+}
+
+/// Whether a track "ended" well before the length the player itself gave: a stream cut short, not its end.
+pub fn ended_short(clock: f64, length: Option<f64>, tolerance: f64) -> bool {
+    let n = length ?? NAN
+    n.is_finite() && n > 0.0 && clock.is_finite() && n - clock > tolerance
+}
+
+/// A place at the very start that would replace a far one: the mark of a device that failed to restore.
+pub fn suspect_reset(local: Option<Progress>, reference: Option<Progress>) -> bool {
+    let .Some(p) = local else { return false }
+    let .Some(r) = reference else { return false }
+    p.book_position_seconds < NEAR_START && r.book_position_seconds - p.book_position_seconds > RESET_GUARD
+}
+
+/// A place within one track.
+@derive(Copy, Eq, std.Json)
+pub struct Place { pub track: u64, pub seconds: f64 }
+
+/// Finds a stored place, by the book's clock if its track is gone.
+pub fn place_in_tracks(tracks: [Track], p: Option<Progress>) -> Option<Place> {
+    if tracks.len() == 0 { return .None }
+    let .Some(q) = p else { return .Some(Place { track: 0, seconds: 0.0 }) }
+    for i in 0..tracks.len() {
+        if tracks[i].id != q.track_id { continue }
+        // Older catalogues say 0 for a length nobody could measure; only a real one is a limit.
+        let length = tracks[i].duration_seconds ?? 0.0
+        return .Some(Place { track: i, seconds: most(0.0, if length > 0.0 { least(q.position_seconds, length) } else { q.position_seconds }) })
+    }
+    place_on_clock(tracks, q.book_position_seconds)
+}
+
+/// Finds a place on the whole book's clock.
+pub fn place_on_clock(tracks: [Track], value: f64) -> Option<Place> {
+    if tracks.len() == 0 { return .None }
+    let (at, start) = (most(0.0, value), 0.0f64)
+    for i in 0..tracks.len() {
+        let length = most(0.0, tracks[i].duration_seconds ?? 0.0)
+        // A track of unknown length still has a known beginning.
+        if i + 1 == tracks.len() || at == start || (length > 0.0 && at < start + length) {
+            return .Some(Place { track: i, seconds: most(0.0, least(at - start, if length > 0.0 { length } else { at })) })
+        }
+        start += length
+    }
+    .None
+}
+
+/// The shelf's summary of a place.
+pub fn summarize_progress(seconds: Option<f64>, tracks: [Track], p: Option<Progress>) -> Option<BookProgress> {
+    let .Some(q) = p else { return .None }
+    let length = seconds ?? 0.0
+    if !(length > 0.0) {
+        // A sum with one length missing is not the book's: it would finish the book half way through.
+        length = 0.0
+        for t in tracks { let n = t.duration_seconds ?? 0.0; if !(n > 0.0) { length = 0.0; break }; length += n }
+    }
+    let known = length > 0.0
+    let position = most(0.0, q.book_position_seconds)
+    let (left, percent) = (Option<f64>.None, Option<f64>.None)
+    let done = false
+    if known {
+        position = least(length, position)
+        let (l, c) = (most(0.0, length - position), least(100.0, most(0.0, position / length * 100.0)))
+        done = l <= 30.0 || c >= 99.5
+        left = .Some(l)
+        percent = .Some(c)
+    }
+    let status = if q.finished_override ?? done { "finished" } else if position > 0.0 { "inProgress" } else { "notStarted" }
+    let revision = if q.acknowledged_updated_at is .Some(at) { json_text(at) } else if q.is("synced") { json_text(q.updated_at) } else { "null" }
+    .Some(BookProgress {
+        status, finished_override: q.finished_override, book_position_seconds: position, duration_seconds: if known { .Some(length) } else { .None }, remaining_seconds: left, percent_complete: percent,
+        updated_at: q.updated_at.clone(), server_updated_at: revision, base_updated_at: if q.is("pending") { q.base_updated_at.clone() } else { .None },
+    })
+}
+
+/// Only letters a to z and digits, in words one space apart.
+pub fn plain_title(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let gap = false
+    for c in s.chars() {
+        // Of all other characters only the Kelvin sign and the dotted I become plain letters in lower case.
+        let b: u8 = if c < 128 { c.to_u8() | (if c >= 65 && c <= 90 { 32 } else { 0 }) } else if c == 0x212A { 'k' } else if c == 0x130 { 'i' } else { ' ' }
+        if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') {
+            if gap && out.len() > 0 { out.push_byte(' ') }
+            out.push_byte(b)
+            gap = c == 0x130
+        } else { gap = true }
+    }
+    out.to_str() ?? ""
+}
+
+/// A file's name without its ending, in plain words.
+priv fn plain_track_name(s: str) -> str {
+    let end = s.len()
+    for i in 0..s.len() { if s.byte(s.len() - 1 - i) == '.' { if i > 0 { end = s.len() - 1 - i }; break } }
+    plain_title(s[0u64..end])
+}
+
+priv fn same_length(a: Option<f64>, b: Option<f64>) -> bool {
+    let (x, y) = (a ?? NAN, b ?? NAN)
+    x.is_finite() && y.is_finite() && (x - y).abs() <= most(2.0, most(x, y) * 0.005)
+}
+
+/// An Audible number in one spelling, or none.
+pub fn plain_asin(asin: Option<str>) -> Option<str> {
+    let .Some(a) = asin else { return .None }
+    let s = upper(trim(a).to_owned())
+    if s.len() == 0 { .None } else { .Some(s) }
+}
+
+/// Whether a book on the device is this one on the server.
+pub fn Book.is_copy_of(device: Book, server: Book) -> bool {
+    let (a, b) = (plain_asin(device.asin), plain_asin(server.asin))
+    if a is .Some(_) && b is .Some(_) { return a == b }
+    let n = device.tracks.len()
+    if device.track_count != server.track_count || n.to_f64() != device.track_count || server.tracks.len() != n { return false }
+    if !same_length(device.duration_seconds, server.duration_seconds) || plain_title(device.title) != plain_title(server.title) { return false }
+    for i in 0..n {
+        let x = device.tracks[i]
+        let y = server.tracks[i]
+        if !same_length(x.duration_seconds, y.duration_seconds) || plain_track_name(x.file_name) != plain_track_name(y.file_name) { return false }
+    }
+    true
+}
+
+/// Hours as whole hours and minutes, for large numerals.
+pub fn split_hours(hours: f64) -> (f64, f64) {
+    if !hours.is_finite() || hours <= 0.0 { return (0.0, 0.0) }
+    let total = round(hours * 60.0)
+    (floor(total / 60.0), rest(total, 60.0))
+}

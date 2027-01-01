@@ -1,0 +1,63 @@
+/// `streaming COMMAND ...`: how soon the phone app's player starts over each transport. See `script/performance/streaming`.
+namespace streaming
+
+priv const USAGE: str = """
+    streaming prepare FOLDER [--transport bootstrap|compact|packet] [--duration SECONDS] [--pairs N] [--continuous] [--source FILE]
+                             [--embedded-cover] [--baseline PROGRAM] [--rate N] [--gain N]
+        makes the audio. PROGRAM is an older build of this one, whose smaller index is then what the new one is held against.
+    streaming serve FOLDER       serves it at the pace of a slow line, until Ctrl-C
+    streaming build FOLDER       builds the app for an iPhone simulator (needs Xcode; run it in a checkout)
+    streaming report FILE        sums up the results.json the app's measurements went to
+    streaming compact|packet IN OUT      writes a file as the server would send it
+    """
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 2 { std.sys.Stdio.eprintln(USAGE); return 2 }
+    let out = args[1].clone()
+    try {
+        match args[0] {
+            "prepare" => { let .Some(w) = wish(args) else { std.sys.Stdio.eprintln(USAGE); return 2 }; prepare(w)? },
+            "serve" => provide { std.tasks.PoolTasks } { serve(out)? },
+            "build" => build(out, checkout(".")?)?,
+            "report" => follow.say(report(out)?),
+            "compact" | "packet" => { if args.len() != 3 { std.sys.Stdio.eprintln(USAGE); return 2 }; write_small(out, args[2], args[0])? },
+            _ => { std.sys.Stdio.eprintln(USAGE); return 2 },
+        }
+        0
+    } catch { follow.Wrong { why } => { std.sys.Stdio.eprintln(why); 1 } }
+}
+
+priv fn checkout(from: str) -> str needs { std.sys.Fs } fails { follow.Wrong } {
+    let at = follow.whole(from)
+    while !follow.is_there("$at/$HARNESS/main.swift") { if at == "/" || at == "." { fail follow.wrong("This has to run in a checkout of OperaLibre.") }; at = follow.folder_of(at) }
+    at
+}
+
+/// What `prepare` was asked for. None when it makes no sense.
+priv fn wish(args: Vec<str>) -> Option<Wish> {
+    let w = Wish { out: args[1].clone(), duration: 7200, pairs: 5, cover: false, baseline: .None, rate: 1.0, gain: 1.0, source: .None, continuous: false, transport: "bootstrap" }
+    let i: u64 = 2
+    while i < args.len() {
+        let name = args[i].clone()
+        i += 1
+        if name == "--embedded-cover" { w.cover = true; continue }
+        if name == "--continuous" { w.continuous = true; continue }
+        if i == args.len() { return .None }
+        let value = args[i].clone()
+        i += 1
+        let n: Option<f64> = try std.num.parse_f64(value)
+        match name {
+            "--duration" => { w.duration = number_in(value) ?? 0 },
+            "--pairs" => { w.pairs = number_in(value) ?? 0 },
+            "--baseline" => { w.baseline = .Some(value) },
+            "--rate" => { w.rate = n ?? 0.0 },
+            "--gain" => { w.gain = n ?? 0.0 },
+            "--source" => { w.source = .Some(value) },
+            "--transport" => { w.transport = value },
+            _ => return .None,
+        }
+    }
+    let fits = w.rate >= 0.75 && w.rate <= 2.0 && w.gain >= 1.0 && w.gain <= 4.0 && w.duration >= 120 && w.duration % 30 == 0 && w.pairs >= 1 && w.pairs <= 20
+    if fits && (w.transport == "bootstrap" || w.transport == "compact" || w.transport == "packet") && (w.baseline is .None || w.transport == "compact") { .Some(w) } else { .None }
+}

@@ -1,0 +1,134 @@
+/// The queue on disk. Every change happens under one file lock, so the page, the worker and a second copy of the app
+/// can never undo each other, and a killed app leaves no lock behind.
+namespace downloads
+
+/// Where the app's own files are. `files` and `cache` are the only folders a download may be written to.
+pub struct Places { pub files: str, pub cache: str, pub prefs: str, pub locks: str }
+
+@derive(std.Json)
+pub struct Item {
+    @std.Json(rename_all: "camelCase", default: true)
+    pub url: str
+    pub path: str
+    @std.Json(omit_empty: true)
+    pub label: Option<str>
+    @std.Json(default: true)
+    pub required: Option<bool>
+    /// How long the finished file was, so that a shortened one is noticed later.
+    @std.Json(omit_empty: true)
+    pub downloaded_bytes: Option<i64>
+}
+
+pub fn Item.needed(i: Item) -> bool { i.required ?? true }
+
+@derive(std.Json)
+pub struct Job {
+    @std.Json(rename_all: "camelCase", default: true)
+    pub attempt_id: str
+    @std.Json(default: true)
+    pub provider: str
+    @std.Json(default: true)
+    pub title: str
+    @std.Json(default: true)
+    pub server_origin: str
+    @std.Json(default: true)
+    pub state: str
+    @std.Json(omit_empty: true)
+    pub files: Option<Vec<Item>>
+    @std.Json(default: true)
+    pub completed_files: i64
+    @std.Json(default: true)
+    pub completed_required: i64
+    @std.Json(omit_empty: true)
+    pub required_total: Option<i64>
+    @std.Json(default: true)
+    pub attempts: i64
+    @std.Json(default: true)
+    pub queued_at: i64
+    @std.Json(default: true)
+    pub fraction: f64
+    @std.Json(omit_empty: true)
+    pub error: Option<str>
+    /// The file whose earlier copy has been cleared away, so what lies there now is this job's own.
+    @std.Json(omit_empty: true)
+    pub prepared_file_index: Option<i64>
+}
+
+pub fn Job.libro(j: Job) -> bool { j.provider == "libro" }
+pub fn Job.waiting(j: Job) -> bool { j.state == "queued" || j.state == "running" }
+pub fn Job.items(j: Job) -> Vec<Item> { if j.files is .Some(f) { f.clone() } else { [] } }
+pub fn Job.named(j: Job) -> str { if j.title.len() == 0 { "Audiobook" } else { j.title.clone() } }
+
+pub struct StoreFail { pub why: str }
+
+priv const FILE: str = "operalibre-background-downloads.xml"
+priv const PREFIX: str = "job."
+
+priv fn unkept() -> StoreFail { StoreFail { why: "The download list could not be read or saved." } }
+
+/// Runs `f` while nothing else changes the queue.
+pub fn alone<R>(p: Places, f: || -> R from { f } fails E) -> R needs { std.sys.Fs } fails { StoreFail, E } {
+    try { std.sys.Fs.with_lock(queue_lock(p), .Exclusive, f)? } catch { std.sys.IoError { .. } => fail unkept(), _ => ? }
+}
+
+priv fn queue_lock(p: Places) -> str { "${p.locks}/downloads.lock" }
+pub fn worker_lock(p: Places) -> str { "${p.locks}/downloads-worker.lock" }
+
+/// The whole file. Android moves the good copy to `.bak` before it writes, so where that exists the other was cut short.
+/// A file that is no longer one is put aside, not thrown away: refusing it would end all downloads for good.
+priv fn read_all(p: Places) -> Prefs needs { std.sys.Fs } fails { StoreFail } {
+    let file = "${p.prefs}/$FILE"
+    let bytes = try {
+        if std.sys.Fs.exists("$file.bak")? { std.sys.Fs.rename("$file.bak", file)? }
+        if !std.sys.Fs.exists(file)? { return Prefs { entries: [], others: "" } }
+        std.sys.Fs.read(file)?
+    } catch { std.sys.IoError { .. } => fail unkept() }
+    let text: Option<str> = try std.text.from_utf8(bytes)
+    if text is .Some(t) { if Prefs.read(t) is .Some(got) { return got.clone() } }
+    try { std.sys.Fs.rename(file, "$file.damaged")? } catch { std.sys.IoError { .. } => fail unkept() }
+    Prefs { entries: [], others: "" }
+}
+
+priv fn write_all(p: Places, all: Prefs) needs { std.sys.Fs } fails { StoreFail } {
+    let file = "${p.prefs}/$FILE"
+    try { std.sys.Fs.make_dir_all(p.prefs)?; std.sys.Fs.write_atomic(file, all.write())? } catch { std.sys.IoError { .. } => fail unkept() }
+}
+
+// The functions below are only called inside `alone`.
+
+/// A job's record. One that cannot be read counts as none for the worker, and `broken` tells the page.
+pub fn load(p: Places, id: str) -> Option<Job> needs { std.sys.Fs } fails { StoreFail } {
+    let .Some(text) = read_all(p)?.get("$PREFIX$id") else { return .None }
+    try { .Some(std.json.decode<Job>(text)?) } catch { std.json.Bad { .. } => fail StoreFail { why: "The background download status could not be read." } }
+}
+
+pub fn save(p: Places, id: str, j: Job) needs { std.sys.Fs } fails { StoreFail } {
+    let all = read_all(p)?
+    all.put("$PREFIX$id", std.json.encode(j))
+    write_all(p, all)?
+}
+
+pub fn remove(p: Places, id: str) needs { std.sys.Fs } fails { StoreFail } {
+    let all = read_all(p)?
+    let before = all.entries.len()
+    all.drop_entry("$PREFIX$id")
+    if all.entries.len() != before { write_all(p, all)? }
+}
+
+/// Whether the record is still the attempt the worker holds. A cancelled book that was asked for again is another one.
+pub fn current(p: Places, id: str, j: Job) -> bool needs { std.sys.Fs } fails { StoreFail } {
+    let now: Option<Job> = try { load(p, id)? } catch { StoreFail { why } => if why.starts_with("The background download status") { .None } else { fail StoreFail { why } } }
+    if now is .Some(n) { n.attempt_id == j.attempt_id } else { false }
+}
+
+/// Everything that still has to be downloaded, the longest waiting first.
+pub fn pending(p: Places) -> Vec<(str, Job)> needs { std.sys.Fs } fails { StoreFail } {
+    let out: Vec<(str, Job)> = []
+    for e in read_all(p)?.entries {
+        if !e.0.starts_with(PREFIX) { continue }
+        let job: Option<Job> = try std.json.decode<Job>(e.1)
+        if job is .Some(j) { if j.waiting() { out.push((e.0[PREFIX.len()..].clone(), j.clone())) } }
+    }
+    out.sort_by { a, b => if a.1.queued_at != b.1.queued_at { a.1.queued_at.cmp(b.1.queued_at) } else { a.0.cmp(b.0) } }
+    out
+}

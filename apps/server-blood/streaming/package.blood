@@ -1,0 +1,9 @@
+/// Measures how soon the phone app's player starts, over transports the server has or could have: makes the audio, serves it
+/// at the pace of a slow line, builds the app that plays it, and sums up what that measured.
+Package {
+    name: "streaming"
+    version: "0.1.0"
+    entry: "streaming.main"
+    ffi: Ffi {}
+    deps: [Dep { name: "follow", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }, Dep { name: "operalibre", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }, Dep { name: "sound", caps: [] }, Dep { name: "library", allow_ffi: true, caps: [.Fs, .Random, .Scheduler] }, Dep { name: "xml", caps: [] }]
+}

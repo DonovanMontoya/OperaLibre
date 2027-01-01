@@ -1,0 +1,10 @@
+/// The native part of the Android app. `downloads` and `boxes` hold the rules and know nothing of Android; `app` is the
+/// library Android loads.
+Workspace {
+    members: ["downloads", "trial", "boxes", "links", "jni", "app"]
+    grants: [
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

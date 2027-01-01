@@ -1,0 +1,89 @@
+/// Keeps one file from taking the server down on every start.
+///
+/// The scan notes each file before parsing it. If the process then dies, the note says which file
+/// it was on. A file that was being read at two such deaths is listed without its details until it
+/// changes. Two, because a request on another thread may have caused one of them.
+namespace library
+
+pub shareable service Caution {
+    /// Notes that `path` is about to be parsed. False when it should be left alone.
+    fn allows(path: str, size: u64, modified: u64) -> bool;
+    /// Whether `path` was found to end the process, without a note.
+    fn bars(path: str, size: u64, modified: u64) -> bool;
+    /// Whether the last process ended well. Only then may files be read without a note, and several at once.
+    fn calm() -> bool;
+    /// Nothing is being parsed any more.
+    fn done();
+}
+
+@derive(std.Json)
+priv struct Trouble { path: str, size: u64, modified: u64, deaths: u64 }
+
+priv fn load(file: str) -> Vec<Trouble> needs { std.sys.Fs } {
+    try { std.json.decode<Vec<Trouble>>(std.sys.Fs.read_text(file)?)? } catch { _ => [] }
+}
+
+/// Adds one death to the file the last process was parsing, if it was.
+priv fn blame(file: str, note: str) -> Vec<Trouble> needs { std.sys.Fs } {
+    let all = load(file)
+    let last: Option<Trouble> = try { .Some(std.json.decode<Trouble>(std.sys.Fs.read_text(note)?)?) } catch { _ => .None }
+    let .Some(t) = last else { return all }
+    let deaths = 1u64
+    for old in all { if old.path == t.path && old.size == t.size && old.modified == t.modified { deaths = old.deaths + 1 } }
+    all.retain { old => old.path != t.path }
+    all.push(Trouble { path: t.path.clone(), size: t.size, modified: t.modified, deaths })
+    let _ = try std.sys.Fs.write_atomic(file, std.json.encode(all))
+    all
+}
+
+/// Writes without waiting for the disk. The note has to outlive this process, not a power cut, and waiting
+/// for every file made a scan fifty times slower. The note stays open and is written over in one step; spaces
+/// cover what is left of a longer one.
+priv linear struct Pen { fd: Option<std.os.Fd>, longest: u64 }
+
+priv fn no_pen() -> Pen { Pen { fd: .None, longest: 0 } }
+
+priv fn Pen.jot(mut p: Pen, note: str, what: str) needs { std.sys.Fs } {
+    if p.fd is .None {
+        match move std.mem.replace(mut p.fd, try std.sys.Fs.open(note, .Truncate)) { .Some(old) => std.sys.close_quiet(move old), .None => () }
+    }
+    let line = what.clone()
+    while line.len() < p.longest { line.push(" ") }
+    p.longest = line.len()
+    if p.fd is .Some(fd) { let _ = try std.sys.Fs.write_at(fd, 0, line) }
+}
+
+priv fn close_pen(move pen: std.sync.Mutex<Pen>) needs { std.sys.Fs } {
+    let Pen { fd, .. } = std.sync.Mutex.into_inner(move pen)
+    match move fd { .Some(f) => std.sys.close_quiet(move f), .None => () }
+}
+
+priv fn is_barred(known: Vec<Trouble>, path: str, size: u64, modified: u64) -> bool {
+    for t in known { if t.path == path && t.size == size && t.modified == modified && t.deaths > 1 { return true } }
+    false
+}
+
+priv fn known_trouble(file: str, note: str, died: bool) -> Vec<Trouble> needs { std.sys.Fs } { if died { blame(file, note) } else { load(file) } }
+
+/// `died` says whether the last process ended in a trap; only then does its note count.
+pub layer Caution.Live(file: str, note: str, died: bool, fault: str): Caution needs { std.sys.Fs } {
+    let known: Vec<Trouble> = known_trouble(file, note, died)
+    let pen: std.sync.Mutex<Pen> = std.sync.Mutex.new(no_pen())
+    defer close_pen(move pen)
+
+    fn allows(path: str, size: u64, modified: u64) -> bool {
+        if is_barred(known, path, size, modified) { return false }
+        let line = std.json.encode(Trouble { path: path.clone(), size, modified, deaths: 0 })
+        pen.with { mut p => p.jot(note, line) }
+        // For tests: a file that cannot be read safely.
+        if fault.len() > 0 && path.contains(fault) { assert false }
+        true
+    }
+    fn bars(path: str, size: u64, modified: u64) -> bool {
+        if is_barred(known, path, size, modified) { return true }
+        if fault.len() > 0 && path.contains(fault) { assert false }
+        false
+    }
+    fn calm() -> bool { !died }
+    fn done() { pen.with { mut p => p.jot(note, "") } }
+}

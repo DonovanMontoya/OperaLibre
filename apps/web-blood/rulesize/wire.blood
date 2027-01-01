@@ -1,0 +1,10 @@
+/// What every group stands on: reading the server's books and places, and writing a place.
+namespace rulesize.wire
+@export("use_wire")
+pub fn use_wire(text: [u8]) -> u32 {
+    let n: u64 = 0
+    if rules.read_library(text) is .Some(all) { n += all.len() }
+    let r = rules.Reader.new(text)
+    if rules.read_progress(mut r) is .Some(p) { let o = rules.Out.new(); p.write(mut o); n += o.done().len() }
+    n.to_u32()
+}

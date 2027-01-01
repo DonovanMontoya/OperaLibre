@@ -1,0 +1,37 @@
+namespace rules
+
+priv fn options_at(intent: Option<SeekIntent>, at: str, clock: f64, server: Option<f64>) -> (bool, bool) {
+    let r = Reader.new("{\"bookId\":\"b\",\"trackId\":\"t\",\"positionSeconds\":$clock,\"bookPositionSeconds\":$clock,\"durationSeconds\":null,\"updatedAt\":${json_text(at)}}")
+    let .Some(p) = read_progress(mut r) else { assert false; return (false, false) }
+    seek_options(intent, p, server)
+}
+
+test "a chosen place comes back as it was kept" {
+    let s = SeekIntent { id: "1-2-3-4", recorded_at: 5000.0, target: .Some(12.5) }
+    assert read_seek_intent(.Some(s.write())) == Option<SeekIntent>.Some(s)
+    let open = SeekIntent { id: "x", recorded_at: 1.0, target: .None }
+    assert read_seek_intent(.Some(open.write())) == Option<SeekIntent>.Some(open)
+}
+
+test "a broken note is none" {
+    for s in ["", "null", "{}", "{\"id\":\"a\",\"recordedAt\":1}", "{\"id\":1,\"recordedAt\":1,\"targetBookPosition\":null}", "{\"id\":\"a\",\"recordedAt\":1,\"targetBookPosition\":\"2\"}", "{\"id\":\"a\",\"recordedAt\":1,\"targetBookPosition\":2"] { assert read_seek_intent(.Some(s.clone())) is .None }
+}
+
+test "a choice speaks only for places noted after it" {
+    let s: Option<SeekIntent> = .Some(SeekIntent { id: "a", recorded_at: 1700000001000.0, target: .Some(30.0) })
+    assert options_at(s, "2023-11-14T22:13:20.999Z", 30.0, .Some(900.0)) == (false, false)
+    assert options_at(s, "2023-11-14T22:13:21.000Z", 30.0, .Some(900.0)) == (true, true)
+    let far: Option<SeekIntent> = .Some(SeekIntent { id: "a", recorded_at: 0.0, target: .Some(1000.0) })
+    assert options_at(far, "2023-11-14T22:13:21.000Z", 1000.0, .Some(900.0)) == (true, false)
+    assert options_at(.None, "1", 1.0, .None) == (false, false)
+}
+
+test "only the last finish is asked about, and once" {
+    let r = Reader.new("[{\"id\":\"a\",\"progress\":{\"status\":\"finished\",\"updatedAt\":\"2023-11-10T00:00:00Z\"}},{\"id\":\"b\",\"progress\":{\"status\":\"finished\",\"updatedAt\":\"2023-11-12T00:00:00Z\"}},{\"id\":\"c\",\"progress\":{\"status\":\"inProgress\",\"updatedAt\":\"2023-11-13T00:00:00Z\"}}]")
+    let books: Vec<Book> = []
+    if r.list() { while r.more() { books.push(read_book(mut r)) } }
+    assert book_to_rate(books, [], 1700000000000.0) == Option<u64>.Some(1)
+    assert book_to_rate(books, ["b"], 1700000000000.0) is .None
+    assert book_to_rate(books, [], 1800000000000.0) is .None
+    assert read_asked(.Some(write_asked(["a", "b"], "a"))) == ["b", "a"]
+}

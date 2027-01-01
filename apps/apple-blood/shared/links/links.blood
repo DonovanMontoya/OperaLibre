@@ -1,0 +1,29 @@
+/// Android's version of this file read Linux's layout. Here both are read, so that the tests on Linux run the same code.
+namespace links
+
+@repr(C)
+priv struct Raw { words: [u64; 18] }
+
+pub shareable extern service Calls {
+    fn lstat(path: std.ffi.CStr, mut out: Raw) -> i32 fails { std.os.Errno } = "lstat";
+    fn statvfs(path: std.ffi.CStr, mut out: Raw) -> i32 fails { std.os.Errno } = "statvfs";
+}
+
+pub layer boxes.Links.Live: boxes.Links needs { Calls } {
+    fn count(path: str) -> u64 {
+        let r = Raw { words: [0u64; 18] }
+        try { provide { std.mem.Arena } { let _ = Calls.lstat(std.ffi.CStr.from_str(path)?, mut r)? }; names_in(r.words, std.os.macos(), std.os.host_cpu() is .Aarch64) } catch { _ => 0u64 }
+    }
+}
+
+/// Apple: device in 4 bytes, mode in 2, then the number of names in 2. Linux on ARM: the upper half of the third word.
+priv fn names_in(w: [u64; 18], apple: bool, arm: bool) -> u64 { if apple { w[0] >> 48 } else if arm { w[2] >> 32 } else { w[2] } }
+/// Apple counts blocks in 4 bytes each, after two whole words. Linux in whole words.
+priv fn room_in(w: [u64; 18], apple: bool) -> u64 { if apple { w[1].saturating_mul(w[3] & 4294967295) } else { w[1].saturating_mul(w[4]) } }
+
+/// Free bytes for an ordinary app where a path is.
+pub fn room(path: str) -> Option<u64> needs { Calls } {
+    let r = Raw { words: [0u64; 18] }
+    try { provide { std.mem.Arena } { let _ = Calls.statvfs(std.ffi.CStr.from_str(path)?, mut r)? }; Option.Some(room_in(r.words, std.os.macos())) } catch { _ => .None }
+}
+pub layer boxes.Room.At(path: str): boxes.Room needs { Calls } { fn free() -> Option<u64> { room(path) } }

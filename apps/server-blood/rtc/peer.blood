@@ -1,0 +1,132 @@
+/// One connection from offer to end, without a clock or a socket: datagrams and the time go in, datagrams come out.
+namespace rtc
+
+/// How long after the answer the channel has to be open.
+priv const OPENING: u64 = 45 * SECOND
+
+pub struct Peer {
+    priv ice: Ice
+    priv dtls: Dtls
+    priv sctp: Sctp
+    priv session: u64
+    priv fingerprint: str
+    priv heard: Vec<Heard>
+    priv answered: u64
+    priv most: u64
+    priv why: Option<str>
+}
+
+/// `seed` is 32 random bytes that are used for nothing else. `bases` are this machine's sockets, in order. `first` is
+/// for tests of what happens when the numbers of pieces start over.
+pub fn Peer.new(seed: [u8; 32], wall: std.time.Timestamp, bases: Vec<Place>, move servers: Vec<Server>, relay_only: bool, label: str, now: u64, first: Option<u32>) -> Option<Peer> {
+    if bases.len() > MOST_BASES || label.len() > 255 { return .None }
+    let dice = Dice.new(seed)
+    let .Some(id) = Identity.new(mut dice, wall) else { return .None }
+    let fingerprint = id.fingerprint.clone()
+    let session = (dice.u32().to_u64() << 20) + 1
+    let ice = Ice.new(mut dice, bases, move servers, relay_only, now)
+    let dtls = Dtls.new(move id, mut dice)
+    let sctp = Sctp.new(mut dice, label, first)
+    dice.wipe()
+    .Some(Peer { ice, dtls, sctp, session, fingerprint, heard: [], answered: 0, most: 0, why: .None })
+}
+
+pub fn Peer.is_gathered(p: Peer) -> bool { p.ice.is_gathered() }
+pub fn Peer.knows_public(p: Peer) -> bool { p.ice.knows_public() }
+pub fn Peer.candidates(p: Peer) -> Vec<Candidate> { p.ice.candidates() }
+/// The offer with every address found so far, in JSON of at most `most` bytes.
+pub fn Peer.offer(p: Peer, most: u64) -> Option<str> { describe(p.ice.user, p.ice.password, p.fingerprint, p.session, p.ice.candidates(), most) }
+
+/// Takes the other side's answer, which the caller has made sure is really from it: everything after this trusts the
+/// fingerprint in it.
+pub fn Peer.answer(mut p: Peer, text: str, now: u64) fails { BadAnswer } {
+    let a = read_answer(text)?
+    if p.answered != 0 { fail BadAnswer { why: "answered twice" } }
+    p.dtls.expect(a.fingerprint)
+    p.sctp.call(a.port)
+    p.most = a.most
+    p.answered = std.num.max(now, 1)
+    p.ice.answered(a.user, a.password, a.places, now)
+}
+
+pub fn Peer.is_open(p: Peer) -> bool { p.why is .None && p.sctp.is_open() }
+/// Why it is over, or `.None` while it is not. What was heard before can still be taken.
+pub fn Peer.over(p: Peer) -> Option<str> { p.why.clone() }
+pub fn Peer.route_kind(p: Peer) -> str { p.ice.route_kind() }
+pub fn Peer.resent(p: Peer) -> u64 { p.sctp.resent }
+/// Bytes sent that the other side has not acknowledged.
+pub fn Peer.waiting(p: Peer) -> u64 { p.sctp.waiting() }
+/// Everything heard since the last call.
+pub fn Peer.take_heard(mut p: Peer) -> Vec<Heard> { std.mem.take(mut p.heard) }
+
+/// Takes a datagram that came to socket `base`.
+pub fn Peer.receive(mut p: Peer, now: u64, base: u64, from: Place, d: [u8], mut out: Vec<Sent>) {
+    if p.why is .Some(_) { return }
+    let .Some(data) = p.ice.receive(now, base, from, d, mut out) else { return }
+    let (records, inside): (Vec<Vec<u8>>, Vec<Vec<u8>>) = ([], [])
+    p.dtls.receive(now, data, mut records, mut inside)
+    p.pass(move records, mut out)
+    let packets: Vec<Vec<u8>> = []
+    for i in inside { p.sctp.receive(now, i, mut packets, mut p.heard) }
+    p.pass_packets(packets, mut out)
+    p.look()
+}
+
+priv fn Peer.pass(mut p: Peer, move records: Vec<Vec<u8>>, mut out: Vec<Sent>) { for r in move records { let _ = p.ice.send(move r, mut out) } }
+
+priv fn Peer.pass_packets(mut p: Peer, packets: Vec<Vec<u8>>, mut out: Vec<Sent>) {
+    for k in packets {
+        if p.dtls.seal(k) is .Some(r) { let _ = p.ice.send(move r, mut out) }
+    }
+}
+
+/// Ends the whole when a part has ended.
+priv fn Peer.look(mut p: Peer) {
+    if p.why is .Some(_) { return }
+    let why = p.ice.over()
+    if why is .None { why = p.dtls.over() }
+    if why is .None { why = p.sctp.over() }
+    if why is .Some(_) { p.why = why; p.forget() }
+}
+
+priv fn Peer.forget(mut p: Peer) {
+    p.dtls.wipe()
+    p.ice.wipe()
+}
+
+/// Does what is due. Call it every few milliseconds.
+pub fn Peer.tick(mut p: Peer, now: u64, mut out: Vec<Sent>) {
+    if p.why is .Some(_) { return }
+    p.ice.tick(now, mut out)
+    let (records, packets): (Vec<Vec<u8>>, Vec<Vec<u8>>) = ([], [])
+    p.dtls.tick(now, mut records)
+    p.pass(move records, mut out)
+    p.sctp.tick(now, mut packets)
+    p.pass_packets(packets, mut out)
+    p.look()
+    if p.why is .None && p.answered != 0 && now > p.answered + OPENING && !p.is_open() { p.why = .Some("the channel did not open in time"); p.forget() }
+}
+
+/// Sends one message. False when it has to wait: try again after the next `receive` or `tick`.
+pub fn Peer.send(mut p: Peer, now: u64, text: bool, data: [u8], mut out: Vec<Sent>) -> bool {
+    if p.why is .Some(_) || data.len > p.most { return false }
+    let packets: Vec<Vec<u8>> = []
+    let taken = p.sctp.send(text, data)
+    if taken { p.sctp.flush(now, mut packets) }
+    p.pass_packets(packets, mut out)
+    taken
+}
+
+/// Ends it, tells the other side and gives relayed addresses back.
+pub fn Peer.close(mut p: Peer, mut out: Vec<Sent>) {
+    let (records, packets): (Vec<Vec<u8>>, Vec<Vec<u8>>) = ([], [])
+    if p.why is .None {
+        p.sctp.close(mut packets)
+        p.pass_packets(packets, mut out)
+        p.dtls.close(mut records)
+        p.pass(move records, mut out)
+        p.why = .Some("closed here")
+    }
+    p.ice.close(mut out)
+    p.forget()
+}

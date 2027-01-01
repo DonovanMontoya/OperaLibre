@@ -1,0 +1,270 @@
+/// Putting a new version in place of the old one, and the old one back when the new one does not come up.
+///
+/// What was there goes to `update-backups/TIME` first. The new server starts as a trial that changes nothing a
+/// rollback would not undo, until this program says that it stays.
+namespace launcher
+
+priv const NO_VERSION: str = "no-version"
+
+pub fn apply_update(args: Vec<str>) needs { Host, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.ProcSys } fails { Wrong } {
+    let .Some(given) = named(args, "--install-root") else { fail wrong("The --install-root update argument is missing.") }
+    let root = whole_path(given)
+    let lock = update_lock(root)?
+    defer std.sys.close_quiet(move lock)
+    let r = try update(args, root)
+    let p = try publish(root, if r is .Err(e) { "Failed: ${e.why}" } else { "Succeeded: ${version_of(root)}" })
+    if r is .Err(e) { fail wrong(e.why) }
+    if p is .Err(e) { fail wrong("Update installed, but could not publish its result: ${e.why}") }
+}
+
+priv fn version_of(root: str) -> str needs { std.sys.Fs } { let t: Option<str> = try std.sys.Fs.read_text("$root/VERSION.txt"); (t ?? "").trim().clone() }
+
+/// The program changes folder for the server, so nothing may depend on where it was started.
+priv fn whole_path(p: str) -> str needs { std.sys.Fs } { let r: Option<str> = try std.sys.Fs.resolve(p); plain_path(r ?? p) }
+
+/// For the server, which shows it in Administration.
+priv fn publish(root: str, message: str) needs { Host, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { Wrong } {
+    append_log(root, message)
+    std.sys.Stdio.eprintln(message)
+    let file = "${data_dir(root)}/update-result.txt"
+    if (try std.sys.Fs.write_atomic("$file.tmp", "$message\n")) is .Err(e) { fail wrong(error_words(e.kind)) }
+    let _ = set_mode("$file.tmp", 384)
+    if (try std.sys.Fs.rename("$file.tmp", file)) is .Err(e) { fail wrong(error_words(e.kind)) }
+}
+
+priv fn update(args: Vec<str>, root: str) needs { Host, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Process, std.sys.ProcSys } fails { Wrong } {
+    if args.len() < 2 { fail wrong("The update package argument is missing.") }
+    let package = whole_path(args[1])
+    let .Some(was) = named(args, "--server-pid") else { fail wrong("The --server-pid update argument is missing.") }
+    let .Some(pid) = whole_number(was, 4294967295) else { fail wrong("The update server process ID is invalid.") }
+    let .Some(at) = named(args, "--port") else { fail wrong("The --port update argument is missing.") }
+    let .Some(port) = whole_number(at, 65535) else { fail wrong("The update server port is invalid.") }
+    let layout = named(args, "--layout") ?? "combined"
+    if layout != "combined" && layout != "server-only" { fail wrong("The update layout $layout is not supported.") }
+    let web = layout == "combined"
+    check_places(package, root)?
+    let token: str = ""
+    try { for b in std.sys.Random.bytes(32)? { std.text.push_hex_u64(mut token, b.to_u64(), 2) } } catch { _ => fail wrong("Could not create the update token.") }
+    wait_for_exit(pid, server_address(root, port))?
+
+    let backups = "${data_dir(root)}/update-backups"
+    let backup: str = match (try prepare(root, backups, web)) {
+        .Ok(b) => b,
+        .Err(e) => match (try ready_start(root, .None)) {
+            .Ok(_) => fail wrong("Could not prepare the update; the previous server was restarted: ${e.why}"),
+            .Err(x) => fail wrong("Could not prepare the update (${e.why}), and could not restart the previous server (${x.why}). Check $backups."),
+        },
+    }
+    let refused = false
+    let installed = try install(package, root, web, token, mut refused)
+    if installed is .Err(e) { after_failure(root, backup, web, token, refused, e.why)? }
+
+    let _ = try std.sys.Fs.remove(record_of(root))
+    let _ = try std.sys.Fs.remove_tree("$backup/data")
+    let _ = try std.sys.Fs.remove("$backup/$MAY_RESTORE")
+    let _ = try std.sys.Fs.remove("$backup/$FAILED_PART")
+    if (try finish_keep(backup)) is .Err(e) { append_log(root, "could not finish pruning update backups: ${error_words(e.kind)}") }
+}
+
+priv fn check_places(package: str, root: str) needs { std.sys.Fs, std.sys.Env } fails { Wrong } {
+    if !is_folder(package) || !is_folder(root) { fail wrong("The update package or OperaLibre installation folder is missing.") }
+    if !is_file("$package/${program(SERVER)}") || !is_folder("$package/web") || !is_file("$package/VERSION.txt") { fail wrong("The staged update package is incomplete.") }
+    if !is_folder(data_dir(root)) || !is_file("$root/server.config") { fail wrong("The target is not a managed OperaLibre installation.") }
+}
+
+priv fn ready_start(root: str, trial: Option<str>) needs { Host, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.ProcSys } fails { Wrong } {
+    if !start_server(root, false, trial)? { fail wrong("The server did not finish loading its library before the startup timeout.") }
+}
+
+/// What this installation is made of.
+priv fn parts(web: bool) -> Vec<str> { if web { [program(SERVER), "web", "VERSION.txt"] } else { [program(SERVER), "VERSION.txt"] } }
+
+/// Makes the copy of the data and moves the installed files into a folder of their own. After a failure everything is
+/// where it was, or the message says otherwise.
+priv fn prepare(root: str, backups: str, web: bool) -> str needs { Host, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { Wrong } {
+    let when = (std.sys.Clock.wall().ns / 1000000000).to_u64()
+    let backup: str = ""
+    try {
+        std.sys.Fs.make_dir_all(backups)?
+        // Never one from before, or its mark of being finished would count for this one.
+        loop {
+            backup = "$backups/$when"
+            let r = try std.sys.Fs.create_dir_mode(backup, 493)
+            match r { .Ok(_) => break, .Err(e) => if e.kind == std.sys.IoKind.Exists { when += 1 } else { fail std.sys.IoError { kind: e.kind, path: e.path.clone() } } }
+        }
+    } catch { std.sys.IoError { kind, .. } => fail wrong("Could not create an update backup in $backups: ${error_words(kind)}") }
+    try {
+        // One from an earlier update would make it impossible to tell how this one went.
+        drop_path(record_of(root))?
+        snapshot_data(data_dir(root), "$backup/data")?
+        make_folder("$backup/$FAILED_PART")?
+        if (try std.sys.Fs.write_atomic("$backup/$MAY_RESTORE", "")) is .Err(e) { fail wrong("Could not create $backup/$MAY_RESTORE: ${error_words(e.kind)}") }
+        settle(backup)
+        set_aside(root, backup, web)?
+    } catch { Wrong { why } => { let _ = try std.sys.Fs.remove_tree("$backup/data"); fail Wrong { why } } }
+    backup
+}
+
+priv fn set_aside(root: str, backup: str, web: bool) needs { std.sys.Fs } fails { Wrong } {
+    if !is_there("$root/VERSION.txt") { if (try std.sys.Fs.write_atomic("$backup/$NO_VERSION", "")) is .Err(e) { fail wrong("Could not record the missing VERSION.txt: ${error_words(e.kind)}") } }
+    let moved: Vec<str> = []
+    for name in parts(web) {
+        if !is_there("$root/$name") { continue }
+        if (try move_path("$root/$name", "$backup/$name")) is .Err(e) {
+            let more: Vec<str> = []
+            for i in 0..moved.len() { let n = moved[moved.len() - 1 - i].clone(); if (try move_path("$backup/$n", "$root/$n")) is .Err(x) { more.push(x.why.clone()) } }
+            if more.len() == 0 { fail wrong(e.why) }
+            fail wrong("${e.why}; restoring staged files also failed: ${std.text.join(more, "; ")}. Backups remain in $backup.")
+        }
+        moved.push(name.clone())
+    }
+}
+
+priv fn install(package: str, root: str, web: bool, token: str, mut refused: bool) needs { Host, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.ProcSys } fails { Wrong } {
+    move_path("$package/${program(SERVER)}", "$root/${program(SERVER)}")?
+    if web { move_path("$package/web", "$root/web")? }
+    if !is_file("$package/${program(UPDATER)}") { fail wrong("The update launcher is missing.") }
+    for name in launchers() { copy_launcher("$package/${program(UPDATER)}", "$root/$name")? }
+    move_path("$package/VERSION.txt", "$root/VERSION.txt")?
+    make_runnable("$root/${program(SERVER)}")?
+    ready_start(root, .Some(token.clone()))?
+    match commit_trial(server_address(root, server_port(root)), token) {
+        .Kept => (),
+        .Unsupported => append_log(root, "this build predates update trials; changes made while it was starting are not protected by a rollback"),
+        .Refused(why) => { refused = true; fail wrong(why) },
+        .Unanswered(why) => fail wrong(why),
+    }
+}
+
+priv fn make_runnable(path: str) needs { Host } fails { Wrong } { if set_mode(path, 493) is .Some(why) { fail wrong("Could not make $path executable: $why") } }
+
+/// Replaces a launcher by a new file, because the old one may be running.
+priv fn copy_launcher(from: str, to: str) needs { Host, std.sys.Fs } fails { Wrong } {
+    make_folder(std.path.parent(to) ?? "/")?
+    try { let _ = std.sys.Fs.copy_file(from, "$to.new")? } catch { std.sys.IoError { kind, .. } => fail wrong("Could not refresh launcher $to: ${error_words(kind)}") }
+    make_runnable("$to.new")?
+    if (try std.sys.Fs.rename("$to.new", to)) is .Err(e) { fail wrong(error_words(e.kind)) }
+}
+
+// When it failed.
+
+/// The server's note that its trial is over. From then on it may have taken changes the copy of the data lacks.
+priv fn record_of(root: str) -> str needs { std.sys.Fs, std.sys.Env } { "${data_dir(root)}/update-trial-committed" }
+
+@derive(std.Eq)
+pub enum Record { Absent, Ours, Unknown(str) }
+
+priv fn read_record(root: str, token: str) -> Record needs { std.sys.Fs, std.sys.Env } {
+    let file = record_of(root)
+    match (try std.sys.Fs.read(file)) {
+        .Ok(b) => if std.bytes.eq(b, std.bytes.of_str(token)) { .Ours } else { .Unknown("$file is not this update's") },
+        .Err(e) => if e.kind == std.sys.IoKind.NotFound { .Absent } else { .Unknown("could not read $file: ${error_words(e.kind)}") },
+    }
+}
+
+@derive(std.Eq)
+pub enum Next { RollBack, KeepNew, LeaveRunning(str), Uncertain(str) }
+
+/// Only a server that has stopped and never opened can be rolled back without losing anything.
+pub fn what_next(stopped: Option<str>, record: Record, refused: bool) -> Next {
+    if stopped is .Some(why) { return .LeaveRunning(why.clone()) }
+    match record {
+        .Absent => .RollBack,
+        .Ours => if refused { .Uncertain("the new server refused the commit but left its record") } else { .KeepNew },
+        .Unknown(why) => .Uncertain(why.clone()),
+    }
+}
+
+/// Returns when the new version stays after all.
+priv fn after_failure(root: str, backup: str, web: bool, token: str, refused: bool, why: str) needs { Host, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.ProcSys } fails { Wrong } {
+    // The record is read once the server has stopped: written later, it would come after the decision.
+    let stop = try stop_server(root)
+    let stopped: Option<str> = if stop is .Err(e) { .Some(e.why.clone()) } else { .None }
+    match what_next(stopped, read_record(root, token), refused) {
+        .RollBack => {
+            if (try roll_back(root, backup, web, true)) is .Err(e) { fail wrong("The update failed ($why) and rollback also failed (${e.why}). The previous files remain in $backup.") }
+            fail wrong("The update failed and OperaLibre restored the previous version: $why")
+        },
+        .KeepNew => {
+            append_log(root, "the new build committed the update but its answer was lost ($why); keeping its data and starting it again")
+            if (try ready_start(root, .None)) is .Err(e) { fail wrong("The update was committed, but the new server could not be started again (${e.why}). Data was left as the new build saved it; the copy taken before the update is in $backup/data.") }
+        },
+        .LeaveRunning(e) => fail wrong("The update failed ($why), and the new server could not be stopped ($e), so nothing was rolled back. Data was left as it is; the copy taken before the update is in $backup."),
+        .Uncertain(reason) => {
+            append_log(root, "could not tell whether the new build accepted changes ($reason); keeping its data and the copy taken before the update")
+            if (try roll_back(root, backup, web, false)) is .Err(e) { fail wrong("The update failed ($why). OperaLibre could not tell whether the new build had accepted changes ($reason), so nothing was restored (${e.why}). The new build and its data were left in place; the copy taken before the update is in $backup.") }
+            fail wrong("The update failed ($why). OperaLibre could not tell whether the new build had accepted changes ($reason), so it restored the previous version without touching the data. The copy taken before the update is in $backup.")
+        },
+    }
+}
+
+/// Puts the previous version back and starts it. Without `may_restore`, data it cannot read stops this before anything
+/// is changed. Can be run again after it was cut short.
+pub fn roll_back(root: str, backup: str, web: bool, may_restore: bool) needs { Host, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.ProcSys } fails { Wrong } {
+    let data = data_dir(root)
+    if is_file("$backup/$MUST_RESTORE") || was_upgraded(data, "$backup/data") {
+        if !may_restore { fail wrong("the previous version cannot read the new build's data") }
+        roll_back_data(root, data, backup)?
+    }
+    put_back(root, backup, web)?
+    make_runnable("$root/${program(SERVER)}")?
+    ready_start(root, .None)?
+    if !may_restore { return }
+    let _ = try std.sys.Fs.remove_tree("$backup/data")
+    for name in [MUST_RESTORE, MAY_RESTORE, FAILED_PART] { let _ = try std.sys.Fs.remove("$backup/$name") }
+}
+
+priv fn put_back(root: str, backup: str, web: bool) needs { std.sys.Fs } fails { Wrong } {
+    if is_there("$backup/VERSION.txt") { put_one_back("$backup/VERSION.txt", "$root/VERSION.txt")? } else if is_there("$backup/$NO_VERSION") { drop_path("$root/VERSION.txt")? }
+    put_one_back("$backup/${program(SERVER)}", "$root/${program(SERVER)}")?
+    if web { put_one_back("$backup/web", "$root/web")? }
+}
+priv fn put_one_back(kept: str, place: str) needs { std.sys.Fs } fails { Wrong } {
+    // An earlier attempt has already put it back.
+    if !is_there(kept) { if is_there(place) { return }; fail wrong("The update is missing $kept.") }
+    drop_path(place)?
+    move_path(kept, place)?
+}
+
+// What was kept.
+
+/// A copy that holds one of these is never removed.
+priv const RECOVERY: [str; 5] = ["data", "restore-required", "restore-pending", "failed-data", "failed-data.partial"]
+
+priv fn finish_keep(backup: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.list(backup)?.len() == 0 { std.sys.Fs.remove(backup)? } else {
+        let fd = std.sys.Fs.open("$backup/.completed", .CreateNew)?
+        defer std.sys.close_quiet(move fd)
+        std.sys.Fs.sync(fd, .Stable)?
+    }
+    tidy_kept(std.path.parent(backup) ?? "/")?
+}
+
+/// What a kept folder is of, and when, going by its name.
+priv fn kept_name(name: str) -> Option<(u64, u64)> {
+    let (kind, digits) = if name.ends_with("-frontend") { (1u64, name[..name.len() - 9].clone()) } else if name.ends_with("-readalong-sync") { (2u64, name[..name.len() - 15].clone()) } else { (0u64, name.clone()) }
+    let .Some(when) = whole_number(digits, std.u64.MAX) else { return .None }
+    .Some((kind, when))
+}
+
+/// Whether a kept folder may go: a real folder, marked as finished, with nothing in it a rollback still needs.
+priv fn may_go(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.lstat(path)?.kind != std.sys.FileKind.Dir { return false }
+    for name in RECOVERY {
+        match (try std.sys.Fs.lstat("$path/$name")) { .Ok(_) => return false, .Err(e) => if e.kind != std.sys.IoKind.NotFound { fail std.sys.IoError { kind: e.kind, path: e.path.clone() } } }
+    }
+    match (try std.sys.Fs.lstat("$path/.completed")) { .Ok(s) => s.kind == std.sys.FileKind.File, .Err(e) => if e.kind == std.sys.IoKind.NotFound { false } else { fail std.sys.IoError { kind: e.kind, path: e.path.clone() } } }
+}
+
+/// Leaves only the newest finished copy of each kind.
+pub fn tidy_kept(all: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let newest: Vec<u64> = [0, 0, 0]
+    let found: Vec<(u64, u64, str)> = []
+    for e in std.sys.Fs.list(all)? {
+        let .Some(k) = kept_name(e.name) else { continue }
+        if !may_go("$all/${e.name}")? { continue }
+        newest[k.0] = std.num.max(newest[k.0], k.1)
+        found.push((k.0, k.1, "$all/${e.name}"))
+    }
+    for f in found { if f.1 < newest[f.0] && may_go(f.2)? { std.sys.Fs.remove_tree(f.2)? } }
+}

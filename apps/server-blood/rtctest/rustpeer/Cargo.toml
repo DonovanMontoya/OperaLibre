@@ -1,0 +1,26 @@
+[package]
+name = "rustpeer"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+anyhow = "1.0"
+async-trait = "0.1"
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+bytes = "1"
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+tokio = { version = "1.45", features = ["fs", "io-util", "io-std", "macros", "net", "process", "rt-multi-thread", "signal", "time"] }
+webrtc = { version = "0.21.1", default-features = false, features = ["runtime-tokio", "crypto-aws-lc-rs"] }
+
+# As apps/server's own release profile, so that speeds can be compared.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"

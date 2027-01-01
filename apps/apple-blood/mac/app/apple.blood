@@ -1,0 +1,101 @@
+/// What the Mac app asks of AppKit and WebKit. The class after `//` is the one the message is meant for.
+namespace macapp
+
+pub shareable extern service Mac {
+    @objc_class("NSApplication") fn c_app() -> kit.Obj;
+    @objc_class("NSWindow") fn c_window() -> kit.Obj;
+    @objc_class("NSMenu") fn c_menu() -> kit.Obj;
+    @objc_class("NSMenuItem") fn c_menu_item() -> kit.Obj;
+    @objc_class("NSAlert") fn c_alert() -> kit.Obj;
+    @objc_class("NSSecureTextField") fn c_secret() -> kit.Obj;
+    @objc_class("NSSavePanel") fn c_save() -> kit.Obj;
+    @objc_class("NSOpenPanel") fn c_open() -> kit.Obj;
+    @objc_class("NSWorkspace") fn c_workspace() -> kit.Obj;
+    @objc_class("WKWebView") fn c_web() -> kit.Obj;
+    @objc_class("WKWebViewConfiguration") fn c_config() -> kit.Obj;
+    @objc_class("WKWebsiteDataStore") fn c_store() -> kit.Obj;
+    @objc_class("WKUserScript") fn c_script() -> kit.Obj;
+    @objc_class("NSURLRequest") fn c_request() -> kit.Obj;
+
+    @objc("sharedApplication") fn app(cls: kit.Obj) -> Option<kit.Obj>; // +NSApplication
+    @objc("setDelegate:") fn set_app_delegate(o: Option<kit.Obj>, d: Option<kit.Obj>); // NSApplication
+    @objc("setActivationPolicy:") fn set_policy(o: Option<kit.Obj>, how: i64) -> bool; // NSApplication
+    @objc("activateIgnoringOtherApps:") fn to_front(o: Option<kit.Obj>, others: bool); // NSApplication
+    @objc("setMainMenu:") fn set_main_menu(o: Option<kit.Obj>, m: Option<kit.Obj>); // NSApplication
+    @objc("run") fn run(o: Option<kit.Obj>); // NSApplication
+    @objc("terminate:") fn end(o: Option<kit.Obj>, by: Option<kit.Obj>); // NSApplication
+
+    @objc("initWithContentRect:styleMask:backing:defer:") fn window(o: Option<kit.Obj>, move r: kit.Rect, style: u64, backing: u64, later: bool) -> Option<kit.Obj>; // NSWindow
+    @objc("setTitle:") fn set_title(o: Option<kit.Obj>, s: Option<kit.Obj>); // NSWindow
+    @objc("setMinSize:") fn set_least(o: Option<kit.Obj>, move s: kit.Size); // NSWindow
+    @objc("setContentView:") fn set_content(o: Option<kit.Obj>, v: Option<kit.Obj>); // NSWindow
+    @objc("setFrameAutosaveName:") fn set_autosave(o: Option<kit.Obj>, s: Option<kit.Obj>) -> bool; // NSWindow
+    @objc("setReleasedWhenClosed:") fn set_released(o: Option<kit.Obj>, yes: bool); // NSWindow
+    @objc("center") fn center(o: Option<kit.Obj>); // NSWindow
+    @objc("makeKeyAndOrderFront:") fn show(o: Option<kit.Obj>, by: Option<kit.Obj>); // NSWindow
+
+    @objc("initWithTitle:") fn menu(o: Option<kit.Obj>, s: Option<kit.Obj>) -> Option<kit.Obj>; // NSMenu
+    @objc("addItem:") fn add_item(o: Option<kit.Obj>, i: Option<kit.Obj>); // NSMenu
+    @objc("addItemWithTitle:action:keyEquivalent:") fn add_choice(o: Option<kit.Obj>, s: Option<kit.Obj>, sel: u64, key: Option<kit.Obj>) -> Option<kit.Obj>; // NSMenu
+    @objc("separatorItem") fn line(cls: kit.Obj) -> Option<kit.Obj>; // +NSMenuItem
+    @objc("setSubmenu:") fn set_submenu(o: Option<kit.Obj>, m: Option<kit.Obj>); // NSMenuItem
+    @objc("setTarget:") fn set_target(o: Option<kit.Obj>, t: Option<kit.Obj>); // NSMenuItem
+
+    @objc("setMessageText:") fn set_message(o: Option<kit.Obj>, s: Option<kit.Obj>); // NSAlert
+    @objc("setInformativeText:") fn set_more(o: Option<kit.Obj>, s: Option<kit.Obj>); // NSAlert
+    @objc("setAlertStyle:") fn set_style(o: Option<kit.Obj>, n: u64); // NSAlert
+    @objc("addButtonWithTitle:") fn add_button(o: Option<kit.Obj>, s: Option<kit.Obj>) -> Option<kit.Obj>; // NSAlert
+    @objc("setAccessoryView:") fn set_field(o: Option<kit.Obj>, v: Option<kit.Obj>); // NSAlert
+    @objc("runModal") fn ask(o: Option<kit.Obj>) -> i64; // NSAlert
+    @objc("initWithFrame:") fn framed(o: Option<kit.Obj>, move r: kit.Rect) -> Option<kit.Obj>; // NSView
+    @objc("setStringValue:") fn set_text(o: Option<kit.Obj>, s: Option<kit.Obj>); // NSControl
+    @objc("stringValue") fn text(o: Option<kit.Obj>) -> Option<kit.Obj>; // NSControl
+
+    @objc("savePanel") fn save_panel(cls: kit.Obj) -> Option<kit.Obj>; // +NSSavePanel
+    @objc("setNameFieldStringValue:") fn set_name(o: Option<kit.Obj>, s: Option<kit.Obj>); // NSSavePanel
+    @objc("setCanCreateDirectories:") fn set_folders(o: Option<kit.Obj>, yes: bool); // NSSavePanel
+    @objc("beginSheetModalForWindow:completionHandler:") fn save_over(o: Option<kit.Obj>, w: Option<kit.Obj>, done: Option<kit.Obj>); // NSSavePanel
+    @objc("URL") fn chosen(o: Option<kit.Obj>) -> Option<kit.Obj>; // NSSavePanel
+    @objc("isFileURL") fn is_file(o: Option<kit.Obj>) -> bool; // NSURL
+    @objc("openPanel") fn open_panel(cls: kit.Obj) -> Option<kit.Obj>; // +NSOpenPanel
+    @objc("setAllowsMultipleSelection:") fn set_several(o: Option<kit.Obj>, yes: bool); // NSOpenPanel
+    @objc("setCanChooseDirectories:") fn set_whole_folders(o: Option<kit.Obj>, yes: bool); // NSOpenPanel
+    @objc("URLs") fn all_chosen(o: Option<kit.Obj>) -> Option<kit.Obj>; // NSOpenPanel
+    @objc("allowsMultipleSelection") fn wants_several(o: Option<kit.Obj>) -> bool; // WKOpenPanelParameters
+    @objc("allowsDirectories") fn wants_folders(o: Option<kit.Obj>) -> bool; // WKOpenPanelParameters
+    @objc("sharedWorkspace") fn workspace(cls: kit.Obj) -> Option<kit.Obj>; // +NSWorkspace
+    @objc("openURL:") fn open(o: Option<kit.Obj>, u: Option<kit.Obj>) -> bool; // NSWorkspace
+
+    @objc("defaultDataStore") fn store(cls: kit.Obj) -> Option<kit.Obj>; // +WKWebsiteDataStore
+    @objc("setWebsiteDataStore:") fn set_store(o: Option<kit.Obj>, s: Option<kit.Obj>); // WKWebViewConfiguration
+    @objc("setMediaTypesRequiringUserActionForPlayback:") fn set_media(o: Option<kit.Obj>, n: u64); // WKWebViewConfiguration
+    @objc("userContentController") fn scripts(o: Option<kit.Obj>) -> Option<kit.Obj>; // WKWebViewConfiguration
+    @objc("addScriptMessageHandler:name:") fn hear(o: Option<kit.Obj>, by: Option<kit.Obj>, name: Option<kit.Obj>); // WKUserContentController
+    @objc("addUserScript:") fn add_script(o: Option<kit.Obj>, s: Option<kit.Obj>); // WKUserContentController
+    @objc("initWithSource:injectionTime:forMainFrameOnly:") fn script(o: Option<kit.Obj>, s: Option<kit.Obj>, when: i64, main: bool) -> Option<kit.Obj>; // WKUserScript
+    @objc("initWithFrame:configuration:") fn web(o: Option<kit.Obj>, move r: kit.Rect, c: Option<kit.Obj>) -> Option<kit.Obj>; // WKWebView
+    @objc("setNavigationDelegate:") fn set_navigation(o: Option<kit.Obj>, d: Option<kit.Obj>); // WKWebView
+    @objc("setUIDelegate:") fn set_ui(o: Option<kit.Obj>, d: Option<kit.Obj>); // WKWebView
+    @objc("setAllowsMagnification:") fn set_zoom(o: Option<kit.Obj>, yes: bool); // WKWebView
+    @objc("setInspectable:") fn set_inspectable(o: Option<kit.Obj>, yes: bool); // WKWebView 13.3
+    @objc("loadRequest:") fn load(o: Option<kit.Obj>, r: Option<kit.Obj>) -> Option<kit.Obj>; // WKWebView
+    @objc("reload") fn reload(o: Option<kit.Obj>) -> Option<kit.Obj>; // WKWebView
+    @objc("URL") fn page(o: Option<kit.Obj>) -> Option<kit.Obj>; // WKWebView
+    @objc("requestWithURL:") fn request(cls: kit.Obj, u: Option<kit.Obj>) -> Option<kit.Obj>; // +NSURLRequest
+    @objc("URL") fn asked(o: Option<kit.Obj>) -> Option<kit.Obj>; // NSURLRequest
+    @objc("name") fn message_name(o: Option<kit.Obj>) -> Option<kit.Obj>; // WKScriptMessage
+    @objc("body") fn message_body(o: Option<kit.Obj>) -> Option<kit.Obj>; // WKScriptMessage
+    @objc("frameInfo") fn message_frame(o: Option<kit.Obj>) -> Option<kit.Obj>; // WKScriptMessage
+    @objc("request") fn frame_request(o: Option<kit.Obj>) -> Option<kit.Obj>; // WKFrameInfo
+    @objc("request") fn action_request(o: Option<kit.Obj>) -> Option<kit.Obj>; // WKNavigationAction
+    @objc("targetFrame") fn action_target(o: Option<kit.Obj>) -> Option<kit.Obj>; // WKNavigationAction
+    @objc("shouldPerformDownload") fn is_download(o: Option<kit.Obj>) -> bool; // WKNavigationAction
+    @objc("canShowMIMEType") fn can_show(o: Option<kit.Obj>) -> bool; // WKNavigationResponse
+    @objc("setDelegate:") fn set_download_delegate(o: Option<kit.Obj>, d: Option<kit.Obj>); // WKDownload
+
+    @c_symbol("opera_mac_method") fn method_at() -> std.ffi.CFn<fn(u64, u64, u64, u64, u64, u64, u64, u64, f64, f64, f64, f64) -> u64>;
+    @c_symbol("opera_mac_block") fn block_at() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> u64>;
+    @c_symbol("opera_mac_soon") fn soon_at() -> std.ffi.CFn<fn(u64) -> ()>;
+    @c_symbol("opera_mac_late") fn late_at() -> std.ffi.CFn<fn(u64) -> ()>;
+    @c_symbol("opera_mac_thread") fn thread_at() -> std.ffi.CFn<fn(u64) -> u64>;
+}

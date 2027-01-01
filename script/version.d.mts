@@ -1,6 +1,6 @@
-export type VersionFile = "server" | "serverLock" | "launcher" | "launcherLock" | "android" | "ios";
+export type VersionFile = "server" | "serverLock" | "blood" | "launcher" | "launcherLock" | "android" | "ios";
 export type VersionField =
-  | "server" | "serverLock" | "launcher" | "launcherLock"
+  | "server" | "serverLock" | "bloodVersion" | "bloodMark" | "launcher" | "launcherLock"
   | "androidName" | "androidCode" | "iosVersion" | "iosBuild";
 /** Read from the files as text; a build change stores whole numbers. */
 export type VersionFields = Record<VersionField, string | number>;

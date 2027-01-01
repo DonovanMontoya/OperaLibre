@@ -1,0 +1,804 @@
+/// A book as one EPUB that reads itself aloud: the text, the audio, and Media Overlays saying which sentence is
+/// heard when. Made for KOReader's plugin, which wants double quotes, closed manifest items and plain paths.
+///
+/// The steps and every refusal follow `readalong_export` in the Rust server. The archive is written to the
+/// download folder once, front to back, one chapter in memory at a time.
+namespace operalibre
+
+priv const MOST_MAP: u64 = 67108864
+priv const OPF_URI: str = "http://www.idpf.org/2007/opf"
+
+@derive(Copy, Eq)
+priv enum Sound { Mp3, Mp4, Convert }
+
+priv struct Reel { path: str, start: u64, end: u64, sound: Sound, most: u64 }
+
+/// A sentence's word times. They are checked, since a map with bad ones is refused, but not kept.
+@derive(std.Default)
+priv struct Unheard { count: u64 }
+
+impl std.Json for Unheard {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { x.count.to_json(mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Unheard fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Unheard fails { std.json.Bad } {
+        let v: Vec<readalong.Timing> = std.Json.from_json_at(bytes, mut at, depth)?
+        for t in v { if t.at > 4294967295 || t.length > 4294967295 { fail std.json.Bad { at, field: .None, expected: "a word's place", found: .Other } } }
+        Unheard { count: v.len() }
+    }
+    fn absent() -> Unheard fails { std.json.Bad } { Unheard { count: 0 } }
+}
+
+@derive(std.Json)
+priv struct Cue {
+    @std.Json(rename_all: "camelCase") start_seconds: f64
+    end_seconds: f64
+    href: str
+    text: str
+    @std.Json(default: true) words: Unheard
+}
+
+@derive(std.Json)
+priv struct CueMap {
+    @std.Json(rename_all: "camelCase") version: u32
+    @std.Json(default: true) mapping_revision: u32
+    @std.Json(default: true) generator: Option<str>
+    @std.Json(default: true) generated_at: Option<str>
+    @std.Json(default: true) precision: Option<str>
+    fragments: Vec<Cue>
+    @std.Json(default: true) recovery_gaps: Vec<readalong.Gap>
+}
+
+priv fn Reel.name(t: Reel, i: u64) -> str { "audio-$i.${if t.sound == Sound.Mp4 { "m4a" } else { "mp3" }}" }
+
+/// A number of seconds or milliseconds as a whole number, held within what one can hold.
+priv fn rounded_whole(x: f64) -> u64 { let r = std.f64.round(x); if !(r > 0.0) { 0 } else if r >= 18446744073709549568.0 { std.u64.MAX } else { r.to_u64() } }
+priv fn in_millis(seconds: f64) -> u64 { rounded_whole(seconds * 1000.0) }
+
+priv fn padded(n: u64, width: u64) -> str { let s = "$n"; while s.len() < width { s = "0$s" }; s }
+priv fn clock_time(ms: u64) -> str { "${padded(ms / 3600000, 2)}:${padded(ms / 60000 % 60, 2)}:${padded(ms / 1000 % 60, 2)}.${padded(ms % 1000, 3)}" }
+
+// Editing.
+
+priv struct Edit { from: u64, to: u64, text: str }
+
+/// `s` with the edits made. Edits that overlap have no meaning.
+priv fn with_edits(s: str, edits: Vec<Edit>) -> str fails { Unfit } {
+    let order: Vec<u64> = [i for i in 0..edits.len()]
+    order.sort_by { x, y => if edits[x].from != edits[y].from { edits[x].from.cmp(edits[y].from) } else { x.cmp(y) } }
+    let out = std.text.with_capacity(s.len() + 64)
+    let at: u64 = 0
+    for i in order {
+        if edits[i].from < at || edits[i].to < edits[i].from { fail Unfit { why: "two edits overlap", broken: true } }
+        out.push(s[at..edits[i].from])
+        out.push(edits[i].text)
+        at = edits[i].to
+    }
+    out.push(s[at..])
+    out
+}
+
+/// Where the last `what` in `s[from..to]` starts.
+priv fn last_in(s: str, from: u64, to: u64, what: str) -> Option<u64> {
+    let i = to
+    while i >= from + what.len() {
+        i -= 1
+        if s.byte(i + 1 - what.len()) == what.byte(0) && s.matches_at(i + 1 - what.len(), what) { return .Some(i + 1 - what.len()) }
+    }
+    .None
+}
+
+priv fn before_end(d: xml.Doc, i: u64, text: str) -> Edit fails { Unfit } {
+    let .Some(at) = last_in(d.src, d.start(i), d.end(i), "</") else { fail unfit("Empty EPUB package section.") }
+    Edit { from: at, to: at, text: text.clone() }
+}
+
+/// The document with double quotes, and nothing between the tags of a manifest item.
+priv fn reader_markup(move s: str, key: std.crypto.SipKey) -> str fails { Unfit, xml.Fault } {
+    let d = xml.parse(move s, key)?
+    let edits: Vec<Edit> = []
+    for i in 0..d.len() {
+        let item = d.is_named(i, "item")
+        if !item && !d.is_named(i, "itemref") && !d.is_named(i, "rootfile") { continue }
+        let (first, last) = d.attrs_of(i)
+        for a in first..last { if d.src.byte(d.attr_quote(a)) == '\'' { edits.push(Edit { from: d.attr_quote(a), to: d.attr_end(a), text: "\"${xml.escape(d.value(a))}\"" }) } }
+        if !item { continue }
+        if last_in(d.src, d.start(i), d.end(i), "</") is .Some(close) {
+            let .Some(open) = last_in(d.src, d.start(i), close, ">") else { fail unfit("Invalid manifest item.") }
+            edits.push(Edit { from: open, to: d.end(i), text: "/>" })
+        }
+    }
+    with_edits(d.src, edits)?
+}
+
+// Paths.
+
+/// The file a link in the package means, going from the folder `base`.
+priv fn epub_place(base: str, href: str) -> str fails { Unfit } {
+    let raw = std.bytes.Bytes.with_capacity(href.len())
+    let i: u64 = 0
+    while i < href.len() {
+        let b = href.byte(i)
+        if b == '%' && i + 2 < href.len() {
+            let (h, l) = (hex_value(href.byte(i + 1)), hex_value(href.byte(i + 2)))
+            if h < 16 && l < 16 { raw.push_byte((h * 16 + l).to_u8()); i += 3; continue }
+        }
+        raw.push_byte(b)
+        i += 1
+    }
+    let path = try { std.text.from_utf8_slice(raw.view_of())? } catch { std.Malformed { .. } => fail Unfit { why: not_utf8(raw.view_of()) } }
+    if path.starts_with("/") || path.contains("\\") || path.contains(":") || path.contains("\0") { fail unfit("Invalid EPUB resource path.") }
+    let parts: Vec<str> = [p.clone() for p in base.split("/") if p.len() > 0]
+    for p in path.split("/") {
+        if p == "" || p == "." { continue }
+        if p != ".." { parts.push(p.clone()); continue }
+        if parts.len() == 0 { fail unfit("Resource outside EPUB.") }
+        parts.truncate(parts.len() - 1)
+    }
+    std.text.join(parts, "/")
+}
+
+priv fn hex_value(b: u8) -> u64 { if b >= '0' && b <= '9' { (b - '0').to_u64() } else if b >= 'a' && b <= 'f' { (b - 'a').to_u64() + 10 } else if b >= 'A' && b <= 'F' { (b - 'A').to_u64() + 10 } else { 16 } }
+
+/// What Rust says of bytes that are not text: where they go wrong and for how long.
+priv fn not_utf8(d: [u8]) -> str {
+    let i: u64 = 0
+    while i < d.len() {
+        let b = d[i]
+        let width: u64 = if b < 128 { 1 } else if b >= 194 && b < 224 { 2 } else if b >= 224 && b < 240 { 3 } else if b >= 240 && b < 245 { 4 } else { 0 }
+        if width == 0 { return "invalid utf-8 sequence of 1 bytes from index $i" }
+        for k in 1..width {
+            if i + k >= d.len() { return "incomplete utf-8 byte sequence from index $i" }
+            let c = d[i + k]
+            let least: u8 = if k > 1 { 128 } else if b == 224 { 160 } else if b == 240 { 144 } else { 128 }
+            let most: u8 = if k > 1 { 191 } else if b == 237 { 159 } else if b == 244 { 143 } else { 191 }
+            if c < least || c > most { return "invalid utf-8 sequence of $k bytes from index $i" }
+        }
+        i += width
+    }
+    "invalid utf-8"
+}
+
+/// How `member` is linked to from the folder `dir`, which ends in a slash. Everything special is escaped.
+priv fn link_to(dir: str, member: str) -> str {
+    let there = member.split("/")
+    let here = dir.split("/")
+    let n: u64 = 0
+    let deep = here.len() - 1
+    while n < deep && n < there.len() && here[n] == there[n] { n += 1 }
+    let out = ""
+    for _ in n..deep { out.push("../") }
+    for i in n..there.len() {
+        if i > n { out.push("/") }
+        for k in 0..there[i].len() {
+            let b = there[i].byte(k)
+            if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '.' || b == '_' || b == '~' { std.text.push_byte(mut out, b); continue }
+            out.push("%")
+            for h in [b / 16, b % 16] { let at = h.to_u64(); out.push("0123456789ABCDEF"[at..at + 1]) }
+        }
+    }
+    out
+}
+
+/// Notes the numbers `s` has at `at`: with 12 there, a name ending in 1 would be found in it as well as one in 12.
+priv fn note_numbers(s: str, at: u64, whole: bool, mut taken: Vec<u64>) {
+    let (n, i) = (0u64, at)
+    while i < s.len() && i < at + 12 && s.byte(i) >= '0' && s.byte(i) <= '9' {
+        n = n * 10 + (s.byte(i) - '0').to_u64()
+        if n == 0 { return }
+        i += 1
+        if !whole || (i < s.len() && s.byte(i) == '/') { taken.push(n) }
+    }
+}
+
+/// The first number, from 1, that is not taken.
+priv fn free_number(mut taken: Vec<u64>) -> u64 {
+    taken.sort()
+    let n: u64 = 1
+    for t in taken { if t == n { n += 1 } }
+    n
+}
+
+// Marking sentences.
+
+/// Where the search text came from: a text node, and where in the search text its characters start.
+@derive(Copy)
+priv struct Run { node: u32, at: u32 }
+
+/// A place that only moves forward: byte `at` of the text of run `run` is byte `seen` of the search text.
+@derive(Copy)
+priv struct Spot { run: u64, at: u64, seen: u64 }
+
+/// Markup to add at byte `at` of a run's text.
+priv struct Mark { run: u64, at: u64, text: str }
+
+/// How long the character at `i` is, and whether it is blank.
+priv fn char_at(s: str, i: u64) -> (u64, bool) {
+    let b = s.byte(i)
+    if b < 128 { return (1, b == ' ' || (b >= 9 && b <= 13)) }
+    let c = std.text.decode_char(s, i)
+    (c.len, std.text.is_whitespace(c.c))
+}
+
+/// Adds the characters of `s` that are not blank.
+priv fn push_solid(mut out: str, s: str) {
+    let (from, i) = (0u64, 0u64)
+    while i < s.len() {
+        let (n, blank) = char_at(s, i)
+        i += n
+        if blank { out.push(s[from..i - n]); from = i }
+    }
+    out.push(s[from..])
+}
+
+/// Moves `p` to the character that holds byte `target` of the search text. Answers how long it is.
+priv fn move_to(d: xml.Doc, runs: Vec<Run>, mut p: Spot, target: u64) -> u64 {
+    if p.run + 1 < runs.len() && runs[p.run + 1].at.to_u64() <= target {
+        while p.run + 1 < runs.len() && runs[p.run + 1].at.to_u64() <= target { p.run += 1 }
+        p.at = 0
+        p.seen = runs[p.run].at.to_u64()
+    }
+    let s = d.text(runs[p.run].node.to_u64())
+    while p.at < s.len() {
+        let (n, blank) = char_at(s, p.at)
+        if !blank { if p.seen + n > target { return n }; p.seen += n }
+        p.at += n
+    }
+    0
+}
+
+priv fn is_inline(d: xml.Doc, i: u64) -> bool {
+    for n in ["a", "b", "big", "cite", "code", "em", "i", "q", "s", "small", "span", "strong", "sub", "sup", "u"] { if d.is_named(i, n) { return true } }
+    false
+}
+
+/// `marker`, with the inline elements around `text` up to `common` closed before it and opened again after it.
+/// `.None` when one of them is not inline. Ids stay on the first part, so links to them still work.
+priv fn split_around(d: xml.Doc, text: u64, common: u64, marker: str) -> Option<str> {
+    let out = ""
+    let opens: Vec<str> = []
+    let i = d.parent(text)
+    while i != common {
+        if !is_inline(d, i) { return .None }
+        let (first, last) = d.attrs_of(i)
+        let at = d.start(i)
+        let open = ""
+        for a in first..last { if d.attr_name(a) == "id" { open.push(d.src[at..d.attr_start(a)]); at = d.attr_end(a) } }
+        open.push(d.src[at..d.start(d.first_child(i))])
+        let end: u64 = 1
+        while end < open.len() && open.byte(end) != '>' && !char_at(open, end).1 { end += char_at(open, end).0 }
+        out.push("</${open[1..end]}>")
+        opens.push(open)
+        i = d.parent(i)
+    }
+    out.push(marker)
+    while opens.len() > 0 { out.push(opens[opens.len() - 1]); opens.truncate(opens.len() - 1) }
+    .Some(out)
+}
+
+/// The chapter with a span around each sentence, and an empty one before it for the time until it starts.
+priv fn mark_sentences(move page: str, cues: [Cue], prefix: str, key: std.crypto.SipKey) -> str fails { Unfit, xml.Fault } {
+    let d = xml.parse(move page, key)?
+    let body: u64 = 0
+    for i in 1..d.len() { if d.is_named(i, "body") { body = i; break } }
+    if body == 0 { fail unfit("Chapter has no body.") }
+    let runs: Vec<Run> = []
+    let all = std.text.with_capacity(d.src.len() / 2)
+    // Style and script hold no text, and neither does a body inside one.
+    let skip = body
+    let up = d.parent(body)
+    while up != 0 { if d.is_named(up, "style") || d.is_named(up, "script") { skip = d.len() }; up = d.parent(up) }
+    for i in body..d.past(body) {
+        if i < skip { continue }
+        if d.is_text(i) { runs.push(Run { node: i.to_u32(), at: all.len().to_u32() }); push_solid(mut all, d.text(i)) } else if d.is_named(i, "style") || d.is_named(i, "script") { skip = d.past(i) }
+    }
+    let marks: Vec<Mark> = []
+    let (cursor, p) = (0u64, Spot { run: 0, at: 0, seen: 0 })
+    for k in 0..cues.len() {
+        let want = ""
+        push_solid(mut want, cues[k].text)
+        let hit: Option<u64> = if want.len() > 0 { std.text.find_sub_in(all, cursor, all.len(), want) } else { .None }
+        if (hit is .None) && cues[k].text.contains("&") {
+            // Older maps keep some of XHTML's character names as they were written. The sentence as it stands comes
+            // first, for books that print such names.
+            let plain = ""
+            xml.push_named(mut plain, cues[k].text, false)
+            want = ""
+            push_solid(mut want, plain)
+            if want.len() > 0 { hit = std.text.find_sub_in(all, cursor, all.len(), want) }
+        }
+        let .Some(start) = hit else { fail unfit("A mapped sentence does not match the paired EPUB in reading order.") }
+        cursor = start + want.len()
+        let _ = move_to(d, runs, mut p, start)
+        let from = p
+        let width = move_to(d, runs, mut p, cursor - 1)
+        let (first, last) = (runs[from.run].node.to_u64(), runs[p.run].node.to_u64())
+        // Nodes are numbered from the outside in, so the higher of two is never around the other.
+        let (common, other) = (d.parent(first), last)
+        while common != other { if common > other { common = d.parent(common) } else { other = d.parent(other) } }
+        let open = "<span id=\"$prefix-gap-$k\"></span><span id=\"$prefix-sentence-$k\">"
+        let (before, after) = (split_around(d, first, common, open), split_around(d, last, common, "</span>"))
+        if before is .Some(b) { if after is .Some(a) {
+            marks.push(Mark { run: from.run, at: from.at, text: b.clone() })
+            marks.push(Mark { run: p.run, at: p.at + width, text: a.clone() })
+            continue
+        } }
+        // A sentence across paragraphs. A span cannot hold those, so it covers the first piece of text only.
+        marks.push(Mark { run: from.run, at: from.at, text: open })
+        marks.push(Mark { run: from.run, at: d.text(first).len(), text: "</span>" })
+    }
+    let out = std.text.with_capacity(d.src.len() + marks.len() * 60)
+    let (at, m) = (0u64, 0u64)
+    while m < marks.len() {
+        let run = marks[m].run
+        let node = runs[run].node.to_u64()
+        out.push(d.src[at..d.start(node)])
+        let text = d.text(node)
+        let done: u64 = 0
+        while m < marks.len() {
+            if marks[m].run != run { break }
+            if marks[m].at < done { fail Unfit { why: "two sentences overlap", broken: true } }
+            xml.push_escaped(mut out, text[done..marks[m].at])
+            out.push(marks[m].text)
+            done = marks[m].at
+            m += 1
+        }
+        xml.push_escaped(mut out, text[done..])
+        // A text can be made of several pieces; all of them go.
+        if d.next(node) != 0 { at = d.start(d.next(node)); continue }
+        let .Some(close) = last_in(d.src, d.end(node), d.end(d.parent(node)), "</") else { fail unfit("Missing chapter closing tag.") }
+        at = close
+    }
+    out.push(d.src[at..])
+    out
+}
+
+/// What is heard from `from` to `to`, piece by piece. The whole recording is played, so stretches no sentence
+/// covers point at the gap before the next one.
+priv fn overlay(link: str, cues: [Cue], from: u64, to: u64, reels: Vec<Reel>, prefix: str, gaps: Vec<(u64, u64)>) -> str {
+    let out = "<smil xmlns=\"http://www.w3.org/ns/SMIL\" xmlns:epub=\"http://www.idpf.org/2007/ops\" version=\"3.0\"><body><seq epub:textref=\"$link\">"
+    let (at, reel, gap) = (from, 0u64, 0u64)
+    for k in 0..cues.len() {
+        let next = if k + 1 < cues.len() { in_millis(cues[k + 1].start_seconds) } else { to }
+        let (begin, end) = (in_millis(cues[k].start_seconds), in_millis(cues[k].end_seconds))
+        while at < next {
+            while reel < reels.len() && reels[reel].end <= at { reel += 1 }
+            if reel == reels.len() { break }
+            let stop = std.num.min(next, reels[reel].end)
+            let heard = at >= begin && at < end
+            if at < begin { stop = std.num.min(stop, begin) }
+            if heard { stop = std.num.min(stop, end) }
+            while gap < gaps.len() && gaps[gap].1 <= at { gap += 1 }
+            if gap < gaps.len() {
+                if gaps[gap].0 <= at { heard = false; stop = std.num.min(stop, gaps[gap].1) } else { stop = std.num.min(stop, gaps[gap].0) }
+            }
+            out.push("<par><text src=\"$link#$prefix-${if heard { "sentence" } else { "gap" }}-$k\"/><audio src=\"${reels[reel].name(reel)}\" clipBegin=\"${clock_time(at - reels[reel].start)}\" clipEnd=\"${clock_time(stop - reels[reel].start)}\"/></par>")
+            at = stop
+        }
+    }
+    out.push("</seq></body></smil>")
+    out
+}
+
+// The package.
+
+priv fn has_word(s: str, word: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let from = i
+        while i < s.len() && !char_at(s, i).1 { i += char_at(s, i).0 }
+        if i - from == word.len() && s.matches_at(from, word) { return true }
+        if i < s.len() { i += char_at(s, i).0 }
+    }
+    false
+}
+
+/// Checks that a map's times make sense for a recording that ends at `end`. Answers the gaps, joined.
+priv fn check_times(m: CueMap, end: u64) -> Vec<(u64, u64)> fails { Unfit } {
+    let before = 0.0
+    for c in m.fragments {
+        if !(c.start_seconds >= before && c.end_seconds > c.start_seconds && in_millis(c.start_seconds) < end && c.end_seconds * 1000.0 <= end.to_f64() + 100.0) { fail unfit("Sync map times do not match this audiobook.") }
+        before = c.start_seconds
+    }
+    let gaps: Vec<(u64, u64)> = []
+    for g in m.recovery_gaps {
+        if !(g.start_seconds >= 0.0 && g.end_seconds >= g.start_seconds) { fail unfit("Invalid recovery gap.") }
+        gaps.push((in_millis(g.start_seconds), in_millis(g.end_seconds)))
+    }
+    gaps.sort_by { x, y => if x.0 != y.0 { x.0.cmp(y.0) } else { x.1.cmp(y.1) } }
+    let out: Vec<(u64, u64)> = []
+    for g in gaps {
+        let n = out.len()
+        if n > 0 { if out[n - 1].1 >= g.0 { out[n - 1].1 = std.num.max(out[n - 1].1, g.1); continue } }
+        out.push(g)
+    }
+    out
+}
+
+/// Writes everything but the audio. Answers the folder that goes in, with a slash at its end.
+priv fn write_package(old: std.os.Fd, size: u64, m: CueMap, reels: Vec<Reel>, mut out: NewBook, key: std.crypto.SipKey) -> str needs { std.sys.Fs, std.sys.Clock } fails { Unfit, xml.Fault, std.sys.IoError } {
+    let book = open_epub(old, size)?
+    lie_apart(book, old)?
+    let left = library.EPUB_TEXT
+    let container = epub_text(book, old, "META-INF/container.xml", mut left)?
+    let opf_path = ""
+    {
+        let d = xml.parse(container.clone(), key)?
+        for i in 1..d.len() { if d.is_named(i, "rootfile") { if d.attr(i, "full-path") is .Some(p) { opf_path = p.clone() } else { fail unfit("No EPUB package document.") }; break } } else { fail unfit("No EPUB package document.") }
+    }
+    let cut = opf_path.len()
+    while cut > 0 && opf_path.byte(cut - 1) != '/' { cut -= 1 }
+    let base = if cut == 0 { "" } else { opf_path[..cut - 1].clone() }
+    let d = xml.parse(epub_text(book, old, opf_path, mut left)?, key)?
+    let package = d.root()
+    let .Some(version) = d.find(package, "version") else { fail unfit("Missing EPUB version.") }
+    let legacy = d.value(version).starts_with("2.")
+    let (manifest, metadata, spine) = (d.child(package, "manifest"), d.child(package, "metadata"), d.child(package, "spine"))
+    if manifest == 0 { fail unfit("EPUB is missing manifest.") }
+    if metadata == 0 { fail unfit("EPUB is missing metadata.") }
+    if spine == 0 { fail unfit("EPUB is missing spine.") }
+    // Of two items with one id the last counts.
+    let items: std.SecureMap<str, u64> = std.SecureMap.with_key(key)
+    let c = d.first_child(manifest)
+    while c != 0 { if d.is_named(c, "item") { if d.attr(c, "id") is .Some(id) { items.insert(id, c) } }; c = d.next(c) }
+    let listed = items.values()
+    for i in listed { if d.find(i, "media-overlay") is .Some(_) { fail unfit("This EPUB already contains media overlays.") } }
+    let taken: Vec<u64> = []
+    let mine = "ol-readalong-"
+    for i in 1..d.len() { if d.attr(i, "id") is .Some(id) { if id.starts_with(mine) { note_numbers(id, mine.len(), false, mut taken) } } }
+    let inside = if base.len() == 0 { mine.clone() } else { "$base/$mine" }
+    for f in book.files { if f.name.starts_with(inside) { note_numbers(f.name, inside.len(), true, mut taken) } }
+    let folder = "$mine${free_number(mut taken)}"
+    let dir = "${epub_place(base, folder)?}/"
+
+    if reels.len() == 0 { fail unfit("This book has no audio.") }
+    let end = reels[reels.len() - 1].end
+    if m.version < 1 || m.version > 2 || (m.precision ?? "sentence") != "sentence" || m.fragments.len() == 0 { fail unfit("A sentence sync map is required.") }
+    // Where each chapter's sentences are in the map.
+    let groups: std.SecureMap<str, (u64, u64)> = std.SecureMap.with_key(key)
+    let from: u64 = 0
+    for i in 1..m.fragments.len() + 1 {
+        if i < m.fragments.len() { if m.fragments[i].href == m.fragments[from].href { continue } }
+        if groups.contains_str(m.fragments[from].href) { fail unfit("The sync map revisits an earlier EPUB chapter.") }
+        groups.insert(m.fragments[from].href.clone(), (from, i))
+        from = i
+    }
+    let gaps = check_times(m, end)?
+
+    out.add("mimetype", "application/epub+zip", 0)?
+    out.add("META-INF/container.xml", reader_markup(move container, key)?, 8)?
+    let done: std.SecureMap<str, bool> = std.SecureMap.with_key(key)
+    for n in [opf_path.clone(), "mimetype", "META-INF/container.xml"] { done.insert(n.clone(), true) }
+    let (added, lengths, contents) = ("", "", "")
+    for i in 0..reels.len() { added.push("<item id=\"$folder-a$i\" href=\"$folder/${reels[i].name(i)}\" media-type=\"${if reels[i].sound == Sound.Mp4 { "audio/mp4" } else { "audio/mpeg" }}\"/>") }
+    let edits: Vec<Edit> = []
+    let (total, reached, n, used) = (0u64, 0u64, 0u64, 0u64)
+    c = d.first_child(spine)
+    while c != 0 {
+        let here = c
+        c = d.next(c)
+        if !d.is_named(here, "itemref") { continue }
+        let i = n
+        n += 1
+        let .Some(item) = items.get_cloned_str(d.attr(here, "idref") ?? "") else { fail unfit("Unknown EPUB spine item.") }
+        let .Some(href) = d.attr(item, "href") else { fail unfit("Missing chapter href.") }
+        contents.push("<li><a href=\"../${xml.escape(href)}\">Section $n</a></li>")
+        let .Some((first, last)) = groups.remove(href) else { continue }
+        used += 1
+        if first != reached { fail unfit("The sync map and EPUB chapter order differ.") }
+        reached = last
+        let stop = if last < m.fragments.len() { in_millis(m.fragments[last].start_seconds) } else { end }
+        let start = if first == 0 { 0 } else { in_millis(m.fragments[first].start_seconds) }
+        let cues: [Cue] = m.fragments.view_of()[first..last]
+        let path = epub_place(base, href)?
+        let page = epub_text(book, old, path, mut left)?
+        let numbers: Vec<u64> = []
+        let k = std.text.find_sub_in(page, 0, page.len(), "ol-cue-")
+        while k is .Some(q) { note_numbers(page, q + 7, false, mut numbers); k = std.text.find_sub_in(page, q + 7, page.len(), "ol-cue-") }
+        let prefix = "ol-cue-${free_number(mut numbers)}"
+        let smil = overlay(link_to(dir, path), cues, start, stop, reels, prefix, gaps)
+        let marked = mark_sentences(move page, cues, prefix, key)?
+        if done.contains_str(path) { fail unfit("Two spine items use the same chapter.") }
+        done.insert(path.clone(), true)
+        out.add(path, marked, 8)?
+        out.add("$dir$i.smil", smil, 8)?
+        added.push("<item id=\"$folder-s$i\" href=\"$folder/$i.smil\" media-type=\"application/smil+xml\"/>")
+        let .Some(id) = d.find(item, "id") else { fail unfit("Missing chapter ID.") }
+        edits.push(Edit { from: d.attr_end(id), to: d.attr_end(id), text: " media-overlay=\"$folder-s$i\"" })
+        lengths.push("<meta property=\"media:duration\" refines=\"#$folder-s$i\">${clock_time(stop - start)}</meta>")
+        total += stop - start
+    }
+    if groups.len() > 0 || total == 0 { fail unfit("The sync map does not point to playable text in this EPUB.") }
+    lengths.push("<meta property=\"media:duration\">${clock_time(total)}</meta>")
+    let has_contents = for i in listed { if has_word(d.attr(i, "properties") ?? "", "nav") { break true } } else { false }
+    if !has_contents {
+        out.add("${dir}contents.xhtml", "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><head><title>Contents</title></head><body><nav epub:type=\"toc\"><h1>Contents</h1><ol>$contents</ol></nav></body></html>", 8)?
+        added.push("<item id=\"$folder-nav\" href=\"$folder/contents.xhtml\" properties=\"nav\" media-type=\"application/xhtml+xml\"/>")
+    }
+    if legacy {
+        modern_metadata(d, metadata, folder, mut edits, mut lengths)
+        // Pages no sentence is in still lose their document type, whose character names EPUB 3 does not know.
+        for i in listed {
+            if (d.attr(i, "media-type") ?? "") != "application/xhtml+xml" { continue }
+            let .Some(href) = d.attr(i, "href") else { fail unfit("Missing XHTML resource href.") }
+            let path = epub_place(base, href)?
+            if done.contains_str(path) { continue }
+            done.insert(path.clone(), true)
+            out.add(path, epub_text(book, old, path, mut left)?, 8)?
+        }
+    }
+    edits.push(Edit { from: d.attr_quote(version) + 1, to: d.attr_end(version) - 1, text: "3.0" })
+    let modified = "<meta property=\"dcterms:modified\">${rfc3339(unix_now())}</meta>"
+    let known = d.first_child(metadata)
+    while known != 0 && (d.attr(known, "property") ?? "") != "dcterms:modified" { known = d.next(known) }
+    if known != 0 { edits.push(Edit { from: d.start(known), to: d.end(known), text: modified }) } else { lengths.push(modified) }
+    edits.push(before_end(d, manifest, added)?)
+    edits.push(before_end(d, metadata, lengths)?)
+    out.add(opf_path, reader_markup(with_edits(d.src, edits)?, key)?, 8)?
+    let piece = std.bytes.Bytes.with_capacity(PIECE)
+    for f in book.files {
+        try { f.check()? } catch { library.BadZip { why } => fail Unfit { why } }
+        if done.contains_str(f.name) { continue }
+        if !is_safe(f) { fail unfit("Invalid EPUB archive entry.") }
+        out.carry(old, f, mut piece)?
+    }
+    dir
+}
+
+/// Takes the attributes only EPUB 2 had off the metadata and says the same the EPUB 3 way.
+priv fn modern_metadata(d: xml.Doc, metadata: u64, folder: str, mut edits: Vec<Edit>, mut more: str) {
+    let (c, i) = (d.first_child(metadata), 0u64)
+    while c != 0 {
+        if d.is_element(c) {
+            let id = d.attr(c, "id")
+            let (first, last) = d.attrs_of(c)
+            for a in first..last {
+                if (d.attr_space(a) ?? "") != OPF_URI { continue }
+                edits.push(Edit { from: d.attr_start(a), to: d.attr_end(a), text: "" })
+                let name = d.attr_name(a)
+                if name != "role" && name != "file-as" { continue }
+                if id is .None {
+                    id = .Some("$folder-meta-$i")
+                    edits.push(Edit { from: d.attr_end(a), to: d.attr_end(a), text: " id=\"$folder-meta-$i\"" })
+                }
+                more.push("<meta refines=\"#${xml.escape(id ?? "")}\" property=\"$name\">${xml.escape(d.value(a))}</meta>")
+            }
+            i += 1
+        }
+        c = d.next(c)
+    }
+}
+
+// The answer.
+
+priv fn suffix_of(path: str) -> str {
+    let name = library.file_name(path)
+    let dot = name.len()
+    while dot > 0 && name.byte(dot - 1) != '.' { dot -= 1 }
+    if dot <= 1 { "" } else { std.text.ascii_lower_str(name[dot..].clone()) }
+}
+
+/// The tracks on one clock, and what becomes of each.
+priv fn reels_of(b: Shelved, root: str, tools: bool) -> Vec<Reel> fails { Refused } {
+    let out: Vec<Reel> = []
+    let at = 0.0
+    for i in 0..b.book.tracks.len() {
+        if i >= b.paths.len() { fail stop_with(404, "An audio track is missing.") }
+        let seconds = b.book.tracks[i].duration_seconds ?? 0.0
+        if !(seconds > 0.0) || seconds.is_infinite() { fail stop_with(400, "Every track needs a known duration to export its timing.") }
+        let kind = suffix_of(b.paths[i])
+        let sound = if kind == "mp3" { Sound.Mp3 } else if kind == "m4a" || kind == "m4b" || kind == "mp4" { Sound.Mp4 } else { Sound.Convert }
+        if sound == Sound.Convert && !tools { fail stop_with(400, "Install ffmpeg on the server to export this audio format.") }
+        let start = rounded_whole(at * 1000.0)
+        at += seconds
+        out.push(Reel { path: b.paths[i].clone(), start, end: rounded_whole(at * 1000.0), sound, most: 0 })
+    }
+    out
+}
+
+priv fn size_inside(path: str, root: str) -> u64 needs { library.Whereabouts, std.os.Libc, std.sys.Fs } fails { StoreError } {
+    match move open_contained(path, root) {
+        .Some(fd) => {
+            let size = try std.sys.Fs.size(fd)
+            std.sys.close_quiet(move fd)
+            (move size).ok() ?? fail StoreError { message: "$path: could not be read" }
+        },
+        .None => fail StoreError { message: "$path: is not in the library" },
+    }
+}
+
+/// Has ffmpeg add a track to the end of the archive as MP3. It reads and writes as it would through pipes,
+/// so the bytes are those the Rust server sends.
+priv fn convert_track(t: Reel, root: str, archive: str, mut out: NewBook, name: str, mut piece: std.bytes.Bytes) -> bool needs { Packing, std.sys.Fs } fails { std.sys.IoError, Unfit } {
+    let .Some(tools) = Packing.tools() else { return false }
+    let c = std.sys.command(tools.ffmpeg)
+    for a in ["-nostdin", "-v", "error"] { std.sys.arg(mut c, a) }
+    for a in TRACK_INPUT { std.sys.arg(mut c, a) }
+    for a in ["-seekable", "0", "-i", whole_path(t.path)?, "-map", "0:a:0", "-map_metadata", "-1", "-c:a", "libmp3lame", "-b:a", "128k", "-fs", "${t.most + 1}", "-f", "mp3", "pipe:1"] { std.sys.arg(mut c, a) }
+    out.start_track(name, t.most)?
+    c.stdout = std.sys.Stream.File { path: archive.clone(), append: true }
+    c.stderr = std.sys.Stream.Null
+    let done = Packing.run(c)?
+    done.status == std.sys.Exit.Code { code: 0 } && out.finish_track(t.most, mut piece)?
+}
+
+/// Writes the archive to `path` and answers its length. With `apart` its tracks stay where they are and are named instead.
+priv fn write_export(path: str, apart: bool, root: str, book: std.os.Fd, size: u64, m: CueMap, reels: Vec<Reel>) -> (u64, Vec<Apart>) needs { library.Whereabouts, std.os.Libc, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, Unfit, xml.Fault, std.sys.IoError, StoreError, std.os.Errno } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreateNew)?
+    defer std.sys.close_quiet(move file)
+    let key = std.crypto.SipKey.random()?
+    let out = new_book(file, key)
+    let dir = write_package(book, size, m, reels, mut out, key)?
+    let piece = std.bytes.Bytes.with_capacity(PIECE)
+    for i in 0..reels.len() {
+        let t = reels[i].clone()
+        let name = "$dir${t.name(i)}"
+        match move open_contained(t.path, root) {
+            .Some(fd) => {
+                defer std.sys.close_quiet(move fd)
+                if t.sound == Sound.Convert {
+                    if !convert_track(t, root, path, mut out, name, mut piece)? { fail StoreError { message: "Could not convert this audiobook track to MP3." } }
+                } else if apart {
+                    let s = std.sys.Fs.stat_fd(fd)?
+                    if s.len != t.most { fail StoreError { message: "Audio changed during export." } }
+                    let mark = file_mark(s)
+                    let crc = Packing.sum(t.path, mark) ?? read_sum(fd, t.path, mark, s.len)?
+                    out.leave_apart(name, Apart { at: 0, size: s.len, path: whole_path(t.path)?, dev: s.dev, inode: s.inode }, crc)?
+                } else if !out.track(name, fd, t.most, mut piece)? { fail StoreError { message: "Audio changed during export." } }
+            },
+            .None => fail StoreError { message: "${t.path}: is not in the library" },
+        }
+    }
+    let length = out.finish()?
+    (length, out.apart)
+}
+
+/// An archive as parts: what is in its own file, and between that its tracks.
+priv fn parts_of(length: u64, apart: Vec<Apart>) -> Vec<SentPart> {
+    let out: Vec<SentPart> = []
+    let (done, skipped) = (0u64, 0u64)
+    for t in apart {
+        out.push(SentPart { before: std.bytes.Bytes.new(), path: "", dev: 0, inode: 0, at: done, end: t.at - skipped })
+        out.push(SentPart { before: std.bytes.Bytes.new(), path: t.path.clone(), dev: t.dev, inode: t.inode, at: 0, end: t.size })
+        done = t.at - skipped
+        skipped += t.size
+    }
+    out.push(SentPart { before: std.bytes.Bytes.new(), path: "", dev: 0, inode: 0, at: done, end: length - skipped })
+    out
+}
+
+/// The book as an EPUB with its audio in it.
+pub fn export_readalong(req: Req, root: str, data: str, b: Shelved, limits: FileLimits) -> Answer needs { library.Whereabouts, std.os.Libc, Packing, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    if !req.archive { fail stop_with(429, "The configured number of book archives are already being prepared or downloaded. Try again shortly.") }
+    let .Some(ebook) = epub_of(b) else { fail stop_with(404, "This book needs a paired EPUB.") }
+    let .Some(m) = b.extras.map else { fail stop_with(404, "This book needs a sync map.") }
+    let reels = reels_of(b, root, Packing.tools() is .Some(_))?
+    try {
+        let old = match move open_contained(ebook, root) { .Some(f) => move f, .None => fail StoreError { message: "$ebook: is not in the library" } }
+        defer std.sys.close_quiet(move old)
+        let map = match move open_map(m, root, data) { .Some(f) => move f, .None => fail StoreError { message: "${m.path}: is not where maps may be" } }
+        defer std.sys.close_quiet(move map)
+        let (size, map_size) = (std.sys.Fs.size(old)?, std.sys.Fs.size(map)?)
+        let bytes = size + map_size
+        for i in 0..reels.len() {
+            let held = size_inside(reels[i].path, root)?
+            // 128 kbit/s, and room for what stands in front of it.
+            let length = reels[i].end - reels[i].start
+            reels[i].most = if reels[i].sound == Sound.Convert { std.num.min(length, std.u64.MAX / 64) * 16 + 65536 } else { held }
+            bytes = std.num.min(bytes, std.u64.MAX / 2) + std.num.min(std.num.max(held, reels[i].most), std.u64.MAX / 2)
+        }
+        check_size(bytes, limits)?
+        // Tracks that need no converting are sent from the library. The rest of the archive needs little room.
+        let apart = !(for t in reels { if t.sound == Sound.Convert { break true } } else { false })
+        check_room(if apart { size + map_size } else { bytes }, limits)?
+        if map_size > MOST_MAP { fail stop_with(413, "The sync map exceeds the 64 MiB export limit.") }
+        let cues = read_cues(map)?
+        let path = "${limits.folder}/$ARCHIVE_PREFIX${new_session_token()?}.zip"
+        errdefer { let _ = try std.sys.Fs.remove(path) }
+        let (end, tracks) = try { write_export(path, apart, root, old, size, cues, reels)? } catch {
+            Unfit { why, broken } => if broken { fail StoreError { message: why.clone() } } else { fail stop_with(400, "Could not export read-along EPUB: $why") },
+            xml.Fault { why, broken } => if broken { fail StoreError { message: why.clone() } } else { fail stop_with(400, "Could not export read-along EPUB: $why") },
+            _ => ?,
+        }
+        let title = apply_edits(b.book, b.edits).title
+        let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        let head = head_bytes(200, end, "content-type: application/epub+zip\r\ncache-control: private\r\n${attachment(safe_name(title), "epub")}", req.head.keep_alive)
+        if req.head.method == http.Method.Head {
+            std.sys.close_quiet(move file)
+            std.sys.Fs.remove(path)?
+            return Answer { bytes: move head, file: .None, keep: req.head.keep_alive }
+        }
+        Answer { bytes: move head, file: .Some(FileBody { fd: move file, path, at: 0, end, temporary: true }), keep: req.head.keep_alive, pieces: if tracks.len() > 0 { parts_of(end, tracks) } else { [] } }
+    } catch { std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" }, _ => ? }
+}
+
+/// Refuses an archive of `size` bytes that is over the owner's limit or would fill the disk.
+priv fn check_size(size: u64, limits: FileLimits) fails { Refused } {
+    if limits.download is .Some(most) { if size > most { fail stop_with(413, "Book downloads are limited to ${most / GIB_BYTES} GiB.") } }
+}
+
+priv fn check_room(size: u64, limits: FileLimits) needs { Packing } fails { Refused } {
+    let free = Packing.room(limits.folder) ?? 0
+    if free < limits.reserve || free - limits.reserve < size { fail stop_with(507, "Not enough archive space: this download needs ${size / GIB_BYTES + (if size % GIB_BYTES > 0 { 1u64 } else { 0u64 })} GiB while preserving the configured ${limits.reserve / GIB_BYTES} GiB free-space reserve.") }
+}
+
+/// Reads a map sentence by sentence, because its text is many times what an export needs of it. The rest of the
+/// map is read as one, with an empty list where the sentences were.
+priv fn read_cues(map: std.os.Fd) -> CueMap needs { std.sys.Fs } fails { Refused } {
+    let bad = stop_with(400, "Could not read the sentence sync map.")
+    let (rest, one, piece) = (std.bytes.Bytes.new(), std.bytes.Bytes.new(), std.bytes.Bytes.with_capacity(PIECE))
+    let cues: Vec<Cue> = []
+    let (at, depth, name_from) = (0u64, 0u64, 0u64)
+    let (quoted, escaped, named, inside, listing) = (false, false, false, false, false)
+    // In the list: 0 before the first sentence, 1 after one, 2 after a comma.
+    let place: u64 = 0
+    loop {
+        let got = try { read_piece(map, at, PIECE, mut piece)? } catch { std.sys.IoError { .. } => fail bad.clone() }
+        if got == 0 { break }
+        at += got
+        if at > MOST_MAP { fail bad.clone() }
+        for i in 0..got {
+            let c = piece.view_of()[i]
+            if listing && !inside {
+                if c == ' ' || c == '\n' || c == '\r' || c == '\t' { continue }
+                if c == ']' && place != 2 { listing = false; depth -= 1; rest.push_byte(c); continue }
+                if c == ',' && place == 1 { place = 2; continue }
+                if c != '{' || place == 1 { fail bad.clone() }
+                inside = true
+            }
+            if inside { one.push_byte(c) } else { rest.push_byte(c) }
+            if quoted {
+                if escaped { escaped = false } else if c == '\\' { escaped = true } else if c == '"' {
+                    quoted = false
+                    if !inside && depth == 1 { named = std.text.from_utf8_lossy(rest.view_of()[name_from..]) == "fragments\"" }
+                }
+                continue
+            }
+            if c == '"' { quoted = true; if !inside { name_from = rest.len() } } else if c == '{' || c == '[' {
+                depth += 1
+                if !inside && depth == 2 && c == '[' && named { listing = true; place = 0 }
+            } else if c == '}' || c == ']' {
+                if depth == 0 { fail bad.clone() }
+                depth -= 1
+                if inside && depth == 2 {
+                    cues.push(cue_of(one) ?? fail bad.clone())
+                    one.clear()
+                    inside = false
+                    place = 1
+                }
+            } else if c == ',' { named = false }
+        }
+    }
+    let text = std.text.from_utf8_slice(rest.view_of()) ?? fail bad.clone()
+    if has_half_character(text) { fail bad.clone() }
+    let m = try { std.json.decode<CueMap>(text)? } catch { std.json.Bad { .. } => fail bad.clone() }
+    if m.fragments.len() == 0 { m.fragments = move cues }
+    m
+}
+
+priv fn cue_of(d: std.bytes.Bytes) -> Cue fails { std.json.Bad, std.Malformed } {
+    let text = std.text.from_utf8_slice(d.view_of())?
+    if has_half_character(text) { fail std.json.Bad { at: 0, field: .None, expected: "text", found: .Str } }
+    std.json.decode<Cue>(text)?
+}
+
+/// Whether JSON text holds half of a character that takes two escapes. Blood's reader lets those pass, Rust's does not.
+priv fn has_half_character(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        i = std.text.find_byte_in(s, i, s.len(), '\\')
+        if i + 1 >= s.len() { return false }
+        if s.byte(i + 1) != 'u' { i += 2; continue }
+        let high = escape_kind(s, i)
+        if high == 2 || (high == 1 && escape_kind(s, i + 6) != 2) { return true }
+        i += if high == 1 { 12 } else { 6 }
+    }
+    false
+}
+
+/// 1 for an escape that is the first half of a character, 2 for the second half, 0 for anything else.
+priv fn escape_kind(s: str, at: u64) -> u64 {
+    if at + 4 > s.len() { return 0 }
+    if s.byte(at) != '\\' || s.byte(at + 1) != 'u' || (s.byte(at + 2) != 'd' && s.byte(at + 2) != 'D') { return 0 }
+    let v = hex_value(s.byte(at + 3))
+    if v < 8 || v > 15 { 0 } else if v < 12 { 1 } else { 2 }
+}

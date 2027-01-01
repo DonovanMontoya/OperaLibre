@@ -1,0 +1,296 @@
+/// Everything heard comes through here, from whichever thread, and the app hears it on the main one. While it does, and while
+/// its orders are carried out, whatever else is heard waits in the line.
+namespace phoneapp
+
+pub enum Heard {
+    In(page.In),
+    /// What the downloads' session says. The file of the first is gone once it has been heard.
+    Arrived { id: i64, note: str, status: i64, from: str, length: i64, file: str },
+    Failed { id: i64, note: str, by_us: bool, rest: Option<Vec<u8>> },
+    Grew { id: i64, note: str, so_far: i64, expected: i64 },
+    /// The car's button for the chapters.
+    CarChapters,
+}
+/// Work that would hold up the main thread. Each line has at most one thread and keeps its order.
+pub enum Job {
+    Files(page.Asked),
+    Slow { asked: page.Asked, page: u64 },
+    TakeSound(u64),
+    GiveSound,
+    /// The lock screen's cover.
+    Cover { ticket: u64, source: str },
+    /// The car's covers.
+    Covers { library: car.Library, all: bool, only: Option<str>, epoch: u64 },
+    DropCovers,
+}
+const FILES: u64 = 0
+const SLOW: u64 = 1
+const SOUND: u64 = 2
+const PICTURES: u64 = 3
+
+struct Line { jobs: Vec<Job>, runs: bool }
+struct Memory {
+    inbox: Vec<Heard> = []
+    /// The app is hearing something.
+    busy: bool = false
+    lines: Vec<Line>
+    /// Objects that are held on to, by what they are here.
+    things: Map<str, u64> = Map.new()
+    app: u64 = 0
+    tabs: u64 = 0
+    gifts: u64 = 0
+    windows: u64 = 0
+    homes: page.Homes
+    support: str = ""
+    resources: str = ""
+    legacy: Option<str> = .None
+    /// Something is loaded in the player.
+    open: bool = false
+    deck: DeckMemory = DeckMemory {}
+    works: Vec<(u64, u64)> = []
+    count: u64 = 0
+    shade: ShadeMemory = ShadeMemory {}
+    talks: Vec<Talk> = []
+    transfers: Vec<(i64, u64)> = []
+    waiting_answers: Vec<(u64, page.Asked)> = []
+    covers: CoverMemory = CoverMemory {}
+    screen: ScreenMemory = ScreenMemory {}
+}
+
+pub bundle Door = { kit.Apple, Av, Ui, Net, Road, Car, std.Unsafe, std.sys.Fs, std.sys.Clock, std.sys.Random, links.Calls }
+
+/// Looks at or changes what is remembered. Never calls Apple inside, so nobody waits here for long.
+fn mem<R>(f: |mut Memory| -> R from { f }) -> R needs { kit.Apple, std.sys.Clock } {
+    let id = kit.state()
+    loop (tries: u64 = 0) {
+        let r = std.hot.try_with_box_mut<Memory, R>(id, f)
+        if move r is .Some(v) { break move v }
+        assert tries < 1000000
+        if tries > 64 { std.sys.Clock.sleep(std.time.nanos(50000)) }
+        continue(tries + 1)
+    }
+}
+fn thing(name: str) -> Option<kit.Obj> needs { kit.Apple, std.sys.Clock } { kit.at(mem({ mut m => m.things.get_cloned(name) ?? 0 })) }
+/// Holds on to an object under a name, and lets go of the one before.
+fn hold(name: str, o: Option<kit.Obj>) needs { kit.Apple, std.sys.Clock } {
+    let kept = kit.raw(kit.keep(o))
+    let old = mem({ mut m => { let was = m.things.get_cloned(name) ?? 0; if kept == 0 { let _ = m.things.remove(name) } else { m.things.insert(name.clone(), kept) }; was } })
+    kit.drop(kit.at(old))
+}
+fn next_number() -> u64 needs { kit.Apple, std.sys.Clock } { mem({ mut m => { m.count += 1; m.count } }) }
+
+/// Hears at once on the main thread, unless it is in the middle of something, and soon from any other.
+fn hear(h: Heard) needs { Door } {
+    mem({ mut m => m.inbox.push(h.clone()) })
+    if kit.on_main() { Ui.pump(0) } else { kit.soon(Ui.pump_at(), 0) }
+}
+/// Hears in a turn of the main thread of its own. For what Apple says from inside a call of ours.
+fn hear_soon(h: Heard) needs { Door } { mem({ mut m => m.inbox.push(h.clone()) }); kit.soon(Ui.pump_at(), 0) }
+fn sound_hears(e: sound.Event) needs { Door } { hear(.In(.Player(e.clone()))) }
+
+bundle Living = { Door, page.All }
+
+fn pump() needs { Living } {
+    let begins = mem({ mut m => if m.busy || m.app == 0 { false } else { m.busy = true; true } })
+    if !begins { return }
+    let id = mem({ mut m => m.app })
+    let a = std.hot.box_take<page.App>(id)
+    loop {
+        let h = mem({ mut m => { let x: Option<Heard> = if m.inbox.len() > 0 { try m.inbox.remove(0) } else { .None }; x } })
+        let .Some(x) = h else { break }
+        match x {
+            .In(i) => a.hear(i),
+            .Arrived { id, note, status, from, length, file } => a.loads.arrived(id, note, status, from, length, file),
+            .Failed { id, note, by_us, rest } => a.loads.failed(id, note, by_us, rest),
+            .Grew { id, note, so_far, expected } => a.loads.grew(id, note, so_far, expected),
+            .CarChapters => show_chapters(mut a),
+        }
+        for o in a.take_out() { carry_out(mut a, o) }
+    }
+    let open = a.player.is_open()
+    std.hot.box_put(id, move a)
+    mem({ mut m => { m.open = open; m.busy = false } })
+}
+/// For Siri, who waits for the answer.
+fn resume_book() -> bool needs { Living } {
+    let begins = mem({ mut m => if m.busy || m.app == 0 { false } else { m.busy = true; true } })
+    if !begins { return false }
+    let id = mem({ mut m => m.app })
+    let a = std.hot.box_take<page.App>(id)
+    let ok = a.resume_book()
+    for o in a.take_out() { carry_out(mut a, o) }
+    std.hot.box_put(id, move a)
+    mem({ mut m => { m.open = true; m.busy = false } })
+    // Whatever was heard meanwhile.
+    kit.soon(Ui.pump_at(), 0)
+    ok
+}
+
+fn carry_out(mut a: page.App, o: page.Out) needs { Living } {
+    match o {
+        .Script(s) => run(s),
+        .Files(q) => if q.method == "downloadFile" { bring_file(q) } else { give(FILES, .Files(q.clone())) },
+        .Slow(q) => give(SLOW, .Slow { asked: q.clone(), page: a.page }),
+        .Screen(q) => { let r = screen_call(q); if r is .Later { return }; mem({ mut m => m.inbox.push(.In(.Answered { asked: q.clone(), reply: r.clone() })) }) }
+        .DrawCar => draw_car(mut a),
+        .ShowPlaying => show_playing(mut a),
+        .CarSpeedIs(r) => show_speed(r),
+        .ExplainInCar(w) => explain_in_car(w),
+    }
+}
+
+// The lines.
+
+fn give(line: u64, j: Job) needs { Door } {
+    let start = mem({ mut m => { m.lines[line].jobs.push(j.clone()); let idle = !m.lines[line].runs; m.lines[line].runs = true; idle } })
+    if start && !kit.thread(Ui.thread_at(), line) { mem({ mut m => m.lines[line].runs = false }); kit.note("No thread could be started.") }
+}
+bundle Working = { Door, car.Settings, car.Pictures, page.Vault, boxes.Links, boxes.Room }
+fn work(line: u64) needs { Working } {
+    loop {
+        let j = mem({ mut m => { let x: Option<Job> = if m.lines[line].jobs.len() > 0 { try m.lines[line].jobs.remove(0) } else { m.lines[line].runs = false; .None }; x } })
+        let .Some(x) = j else { return }
+        let pool = kit.Apple.pool()
+        do_job(x)
+        kit.Apple.drain(pool)
+    }
+}
+fn do_job(j: Job) needs { Working } {
+    let homes = mem({ mut m => m.homes.clone() })
+    match j {
+        .Files(q) => hear(.In(.Answered { asked: q.clone(), reply: page.file_call(homes, q) })),
+        .Slow { asked, page: at } => {
+            let r = if asked.plugin == "LibroDevice" { page.libro_call(asked, homes.media()) } else { gift_call(asked, homes.documents, at) }
+            hear(.In(.Answered { asked: asked.clone(), reply: r }))
+        }
+        .TakeSound(ticket) => { let trouble = take_the_sound(); hear(.In(.Player(.Activated { ticket, trouble }))) }
+        .GiveSound => give_the_sound(),
+        .Cover { ticket, source } => bring_cover(ticket, source),
+        .Covers { library, all, only, epoch } => { let (folder, res) = mem({ mut m => ("${m.support}/${car.LIBRARY_FOLDER}", "${m.resources}/public") }); if mem({ mut m => m.covers.epoch == epoch }) { car.keep_covers(folder, library, all, only, res) } }
+        .DropCovers => car.drop_covers(mem({ mut m => "${m.support}/${car.LIBRARY_FOLDER}" })),
+    }
+}
+/// Only this line's thread has the gifts, so taking them out for the whole call is safe.
+fn gift_call(q: page.Asked, documents: str, at: u64) -> page.Reply needs { Working } {
+    let id = mem({ mut m => m.gifts })
+    let g = std.hot.box_take<page.Gifts>(id)
+    g.only(at)
+    let r = g.call(q, documents, at)
+    std.hot.box_put(id, move g)
+    r
+}
+
+// What Apple calls, by way of `opera_...` in phone/swift/held.c.
+
+@c_fn("opera_phone_method")
+pub fn opera_phone_method(this: u64, sel: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, p: f64, q: f64, r: f64, s: f64) -> u64 {
+    provide { std.Unsafe } { provide { kit.Apple, Av, Ui, Net, Road, Car, links.Calls, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } { provide { car.Settings.Live } { told(kit.Heard { this, sel, a, b, c, d, e, f, p, q, r, s }) } } }
+}
+@c_fn("opera_phone_block")
+pub fn opera_phone_block(block: u64, a: u64, b: u64, c: u64) -> u64 {
+    provide { std.Unsafe } { provide { kit.Apple, Av, Ui, Net, Road, Car, links.Calls, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } { provide { car.Settings.Live } { answered(kit.caught(block), a, b, c) } } }
+}
+@c_fn("opera_phone_later")
+pub fn opera_phone_later(what: u64) {
+    provide { std.Unsafe } { provide { kit.Apple, Av, Ui, Net, Road, Car, links.Calls, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } { provide { car.Settings.Live } { later(what) } } }
+}
+@c_fn("opera_phone_due")
+pub fn opera_phone_due(ticket: u64) {
+    provide { std.Unsafe } { provide { kit.Apple, Av, Ui, Net, Road, Car, links.Calls, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } { sound_hears(.Due { ticket }) } }
+}
+@c_fn("opera_phone_windows")
+pub fn opera_phone_windows(what: u64) {
+    provide { std.Unsafe } { provide { kit.Apple, Av, Ui, Net, Road, Car, links.Calls, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } { windows_later() } }
+}
+@c_fn("opera_phone_pump")
+pub fn opera_phone_pump(with: u64) {
+    provide { std.Unsafe } { provide { kit.Apple, Av, Ui, Net, Road, Car, links.Calls, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        provide { sound.Protect.Live, car.Settings.Live } { provide { sound.Deck.Live, sound.Phone.Live, sound.Shade.Live, sound.Days.Live, sound.Notes.In("${support()}/PlaybackRecovery", legacy()), car.Shared.Live, car.Covers.Live, loads.Carrier.Live } { pump() } }
+    } }
+}
+@c_fn("opera_phone_thread")
+pub fn opera_phone_thread(line: u64) -> u64 {
+    provide { std.Unsafe } { provide { kit.Apple, Av, Ui, Net, Road, Car, links.Calls, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        provide { car.Settings.Live, car.Pictures.Live, page.Vault.Live, boxes.Links.Live, boxes.Room.At(documents()) } { work(line) }
+    } }
+    0
+}
+fn support() -> str needs { kit.Apple, std.sys.Clock } { mem({ mut m => m.support.clone() }) }
+fn documents() -> str needs { kit.Apple, std.sys.Clock } { mem({ mut m => m.homes.documents.clone() }) }
+fn legacy() -> Option<str> needs { kit.Apple, std.sys.Clock } { mem({ mut m => m.legacy.clone() }) }
+
+// What the Swift files call. All of it happens on the main thread.
+
+/// The app has been launched, perhaps by a car or a download alone, before there is any window.
+@c_fn("opera_phone_start")
+pub fn opera_phone_start() -> u64 {
+    provide { std.Unsafe } { provide { kit.Apple, Av, Ui, Net, Road, Car, links.Calls, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        prepare()
+        provide { sound.Protect.Live, car.Settings.Live } { provide { sound.Deck.Live, sound.Phone.Live, sound.Shade.Live, sound.Days.Live, sound.Notes.In("${support()}/PlaybackRecovery", legacy()), car.Shared.Live, car.Covers.Live, loads.Carrier.Live } { begin() } }
+    } }
+    0
+}
+@c_fn("opera_phone_resume")
+pub fn opera_phone_resume() -> u64 {
+    provide { std.Unsafe } { provide { kit.Apple, Av, Ui, Net, Road, Car, links.Calls, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        provide { sound.Protect.Live, car.Settings.Live } { provide { sound.Deck.Live, sound.Phone.Live, sound.Shade.Live, sound.Days.Live, sound.Notes.In("${support()}/PlaybackRecovery", legacy()), car.Shared.Live, car.Covers.Live, loads.Carrier.Live } { if resume_book() { 1 } else { 0 } } }
+    } }
+}
+/// 0: a window. 1: an address, as text. 2: the window's scene is in front. 3: the car's interface. 4: the car is gone.
+/// 5: the downloads' session has something to say, and this block is to be called after it.
+@c_fn("opera_phone_tell")
+pub fn opera_phone_tell(what: u64, o: u64) {
+    provide { std.Unsafe } { provide { kit.Apple, Av, Ui, Net, Road, Car, links.Calls, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } { provide { car.Settings.Live } {
+        let x = kit.at(o)
+        match what {
+            0 => put_in_window(x),
+            1 => hear(.In(.Opened(kit.words(x)))),
+            2 => tell_size(true),
+            3 => { hold("car", x); car_begins(); hear(.In(.CarHere)) }
+            4 => { car_ends(); hear(.In(.CarGone)) }
+            _ => { hold("session done", kit.at(kit.raw(kit.made(kit.Apple.copy_block(o))))); let _ = session() }
+        }
+    } } }
+}
+/// How `roll_call` is reached: the app started with `--roll-call`.
+@c_fn("opera_phone_roll_call")
+pub fn opera_phone_roll_call() -> u64 { provide { std.Unsafe } { provide { kit.Apple } { let pool = kit.Apple.pool(); let bad = kit.roll_call(ROLL); kit.Apple.drain(pool); bad } } }
+
+/// Before anything else can be heard.
+fn prepare() needs { Door } {
+    let pool = kit.Apple.pool()
+    let home = kit.words(kit.Apple.home())
+    let homes = page.Homes { documents: "$home/Documents", caches: "$home/Library/Caches", library: "$home/Library", temporary: "$home/tmp" }
+    let resources = kit.words(kit.Apple.resource_path(kit.Apple.main_bundle(kit.Apple.c_bundle())))
+    kit.set_state(std.hot.box_new_shared<Memory>(Memory {
+        homes, support: "$home/Library/Application Support", resources, lines: [Line { jobs: [], runs: false } for _ in 0..4u64],
+        tabs: std.hot.box_new_shared<tabs.Tabs>(tabs.Tabs.new()), gifts: std.hot.box_new_shared<page.Gifts>(page.Gifts.new()), windows: std.hot.box_new_shared<Windows>(Windows { all: [], todo: [], fetches: [] }),
+    }))
+    make_classes()
+    watch_the_phone()
+    kit.Apple.drain(pool)
+}
+fn begin() needs { Living, sound.Protect } {
+    let old = car.Settings.data(LEGACY_NOTE)
+    let (s, h, r) = mem({ mut m => { m.legacy = old.clone(); (m.support.clone(), m.homes.clone(), "${m.resources}/public") } })
+    let a = page.App.open(s, h, r)
+    let id = std.hot.box_new_shared<page.App>(a)
+    mem({ mut m => m.app = id })
+    pump()
+}
+
+/// Lets go of an object once the present turn of the main thread is over.
+fn drop_soon(o: u64) needs { Door } { kit.soon(Ui.release_at(), o) }
+/// From Fold.swift: -1 nobody knows, 0 closed, 1 half open, 2 flat, and the angle in degrees.
+@c_fn("opera_phone_hinge")
+pub fn opera_phone_hinge(how: i32, angle: f64) {
+    provide { std.Unsafe } { provide { kit.Apple, Av, Ui, Net, Road, Car, links.Calls, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        mem({ mut m => { m.screen.posture = match how { 0 => "closed", 1 => "half-open", 2 => "flat", _ => "unknown" }; m.screen.angle = if how < 0 { .None } else { .Some(angle) } } })
+        look_at_fold(true)
+    } }
+}
+/// A field of the page has the focus. WebKit is told that the listener did it.
+@c_fn("opera_phone_focus")
+pub fn opera_phone_focus(this: u64, sel: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 {
+    provide { std.Unsafe } { provide { kit.Apple, Ui, std.sys.Clock.Live } { let old = mem({ mut m => m.screen.focus }); Ui.focus(old, this, sel, a, 1, c, d, e) } }
+}

@@ -1,0 +1,444 @@
+/// Timing one stretch of a book's audio against its text. Long stretches are walked in windows of a few minutes:
+/// recognition hears a window, words that are certain fix where it ends in the text, and the aligner times that
+/// part exactly. Where nothing is certain, the walk searches on for the next sentence it knows and leaves a gap.
+/// The rules are the Rust server's.
+namespace operalibre
+
+priv const WINDOW: f64 = 240.0
+priv const MARGIN: f64 = 30.0
+priv const ONE_PASS: f64 = 360.0
+priv const LOOKAHEAD: f64 = 1.8
+priv const SEARCH: f64 = 60.0
+priv const SEARCH_OVERLAP: f64 = 15.0
+priv const OPENING_WORDS: u64 = 150
+
+/// Which models listen, and for which language.
+pub struct Hearing { pub model: str, pub retry: str, pub language: Option<str>, pub cloud: bool }
+
+pub fn hearing_for(language: Option<str>) -> Hearing {
+    let code = if language is .Some(l) { readalong.two_letters(l) } else { "" }
+    let en = code == "en"
+    Hearing { model: if en { "tiny.en" } else { "tiny" }, retry: if en { "base.en" } else { "base" }, language: if code.len() > 0 { .Some(code) } else { .None }, cloud: false }
+}
+
+pub fn model_words(model: str) -> str { if voice_of(model) is .Some(_) { model.clone() } else { "whisper $model" } }
+pub fn Hearing.words(h: Hearing) -> str { "${if h.cloud { "OpenAI ${h.model}" } else { model_words(h.model) }}, ${if h.language is .Some(l) { "language $l" } else { "language detected" }}" }
+pub fn Hearing.has_retry(h: Hearing) -> bool { h.retry != h.model }
+pub fn Hearing.swapped(h: Hearing) -> Hearing { Hearing { model: h.retry.clone(), retry: h.model.clone(), language: h.language.clone(), cloud: h.cloud } }
+/// A stronger model than this, if there is one.
+pub fn Hearing.larger(h: Hearing) -> Option<Hearing> {
+    if h.cloud { return .None }
+    let v = voice_of(h.model)
+    if v is .Some(n) { if n > 0 { return .None } }
+    let m = if v is .Some(_) && h.retry == VOICES[1] { VOICES[1].clone() } else if h.language == Option<str>.Some("en") { "small.en" } else { "small" }
+    .Some(Hearing { model: m.clone(), retry: m, language: h.language.clone(), cloud: false })
+}
+
+/// What a sync listens with, and what it has heard in the stretch it is on.
+pub struct Ear { pub b: Bench, pub h: Hearing, evidence: readalong.ScopeEvidence, words: Vec<readalong.HeardWord>, pub pieces: Vec<Piece> }
+
+pub fn ear_of(b: Bench, h: Hearing) -> Ear { Ear { b: b.clone(), h: h.clone(), evidence: readalong.no_evidence(), words: [], pieces: [] } }
+
+/// The evidence of a stretch, starting anew for the next.
+pub fn Ear.take_evidence(mut e: Ear, text: str) -> readalong.ScopeEvidence {
+    let out = e.evidence.clone()
+    let (runs, found) = readalong.runs_in_text(e.words, text)
+    out.recognized_words = e.words.len()
+    out.word_runs = runs
+    out.word_runs_in_text = found
+    out.opening = std.text.join([e.words[i].text.clone() for i in 0..std.num.min(e.words.len(), OPENING_WORDS)], " ")
+    e.evidence = readalong.no_evidence()
+    e.words = []
+    out
+}
+
+pub struct Aligned { pub sentences: Vec<readalong.Fragment>, pub gaps: Vec<readalong.Gap>, pub skipped: u64 }
+
+/// How far a sync is, for its progress bar.
+pub struct Stage { pub base: f64, pub span: f64, pub step: str, pub done: u64, pub total: u64 }
+
+priv fn unit_range(x: f64) -> f64 { std.num.min(std.num.max(x, 0.0), 1.0) }
+pub fn Stage.at(s: Stage, part: f64) -> JobProgress { JobProgress { step: s.step.clone(), fraction: .Some(unit_range(s.base + s.span * unit_range(part))), completed: .Some(s.done), total: .Some(s.total) } }
+
+pub fn Ear.say(e: Ear, words: str) needs { Syncs } { Syncs.say(e.b.job, words) }
+priv fn Ear.retry_failed(e: Ear, t: Trouble) needs { Syncs } { e.say("  Continuing without a failed recognition retry: ${t.why.split("\n")[0]}\n") }
+
+priv fn shifted(words: Vec<readalong.HeardWord>, by: f64) -> Vec<readalong.HeardWord> { [readalong.HeardWord { text: w.text.clone(), from: w.from + by, to: w.to + by } for w in words] }
+
+/// A word as the tools write it.
+@derive(std.Json)
+priv struct KeptWord { @std.Json(rename: "type") kind: str, text: str, @std.Json(rename: "startTime") start_time: f64, @std.Json(rename: "endTime") end_time: f64 }
+
+/// Has `audio` recognized with `model`. `mark` names its result file.
+priv fn hear_audio(b: Bench, h: Hearing, audio: str, mark: str, model: str) -> Vec<readalong.HeardWord> needs { Cloud, Voices, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Trouble, Paused } {
+    if h.cloud { return Cloud.hear(b.job, still_cloud()?, audio, h.language)? }
+    let name = "recognition-$mark.json"
+    let out = "${b.folder}/$name"
+    let served = if b.run.recognizer is .Some(script) { if voice_of(model) is .Some(v) { b.hear_with(script, v, model == h.model, audio, out)?; true } else { false } } else { false }
+    if !served {
+        let args: Vec<str> = ["transcribe", audio.clone(), out.clone(), "--engine=whisper", "--whisper.model=$model"]
+        if h.language is .Some(l) { args.push("--language=$l") }
+        b.tool(b.run.args, args, "Speech recognition")?
+    }
+    try { readalong.heard_words(readalong.read_timeline(b.take(name, "Speech recognition")?)?) } catch { readalong.BadTimeline { why } => fail Trouble { why }, _ => ? }
+}
+
+priv fn Ear.listen(e: Ear, audio: str, mark: str, model: str) -> Vec<readalong.HeardWord> needs { Cloud, Voices, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Trouble, Paused } { hear_audio(e.b, e.h, audio, mark, model)? }
+
+/// Recognizes a window, which begins at `base` in `audio`, and again with another model or in halves when what came back does not fit the text.
+priv fn Ear.hear(mut e: Ear, audio: str, base: f64, heard: Option<Vec<readalong.HeardWord>>, n: u64, w: u64, text: str, seconds: f64) -> Vec<readalong.HeardWord> needs { Cloud, Voices, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Trouble, Paused } {
+    let words = e.best_heard(audio, base, heard, n, w, text, seconds)?
+    e.note(words, seconds)
+    words
+}
+
+priv fn Ear.note(mut e: Ear, words: Vec<readalong.HeardWord>, seconds: f64) {
+    e.evidence.windows += 1
+    e.evidence.recognized_seconds += seconds
+    for w in words { e.words.push(w.clone()) }
+}
+
+priv fn Ear.best_heard(mut e: Ear, audio: str, base: f64, heard: Option<Vec<readalong.HeardWord>>, n: u64, w: u64, text: str, seconds: f64) -> Vec<readalong.HeardWord> needs { Cloud, Voices, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Trouble, Paused } {
+    let words = if heard is .Some(ready) { ready.clone() } else { e.listen(audio, "$n-$w", e.h.model)? }
+    if !readalong.needs_retry(words, text) { return words }
+    e.evidence.recognition_retries += 1
+    if e.h.has_retry() {
+        e.say("  Retrying uncertain speech recognition in this window.\n")
+        let again = try { e.listen(audio, "$n-$w", e.h.retry)? } catch { Trouble { why } => { e.retry_failed(Trouble { why }); return words }, _ => ? }
+        // The other model is not always the stronger one. One that is still uncertain has to place more of the text.
+        if !readalong.needs_retry(again, text) { return again }
+        if readalong.anchor_count(again, text) > readalong.anchor_count(words, text) { words = again }
+    }
+    let .Some(ffmpeg) = e.b.run.ffmpeg else { return words }
+    if !(seconds > 60.0) { return words }
+    e.say("  Checking uncertain recognition in two shorter windows.\n")
+    let middle = seconds / 2.0
+    let halves: Vec<readalong.HeardWord> = []
+    for left in [true, false] {
+        let part = if left { "left" } else { "right" }
+        let (from, to) = if left { (0.0f64, std.num.min(middle + 10.0, seconds)) } else { (std.num.max(middle - 10.0, 0.0), seconds) }
+        let half = e.b.cut(ffmpeg, audio, base + from, base + to, "$n-$w-$part")?
+        let got = try { e.listen(half, "$n-$w-$part", e.h.retry)? } catch { Trouble { why } => { drop_file(half); e.retry_failed(Trouble { why }); return words }, _ => ? }
+        drop_file(half)
+        for h in shifted(got, from) { if (h.from < middle) == left { halves.push(h.clone()) } }
+    }
+    if readalong.anchor_count(halves, text) <= readalong.anchor_count(words, text) { return words }
+    if e.b.kept is .Some(_) { e.b.keep("recognition-$n-$w.json", std.json.encode([KeptWord { kind: "word", text: h.text.clone(), start_time: h.from, end_time: h.to } for h in halves])) }
+    halves
+}
+
+/// Blanks text the narrator left out, between two places. Answers how much that was.
+priv fn Ear.blank(e: Ear, mut s: readalong.Script, words: Vec<readalong.HeardWord>, from: u64, to: u64) -> u64 needs { Syncs } {
+    let part = s.window(from, to)
+    let n = part.blank_unspoken(words)
+    if n == 0 { return 0 }
+    let (a, b) = (readalong.byte_at(s.text, from), readalong.byte_at(s.text, to))
+    let (before, after) = (readalong.ink(s.text[a..b].clone()), readalong.ink(part.text))
+    s.text = "${s.text[..a]}${part.text}${s.text[b..]}"
+    e.say("  Left $n unspoken text passage(s) unmatched.\n")
+    if before > after { before - after } else { 0 }
+}
+
+/// Keeps what the narrator says that the book does not have, so that it is not pressed onto the text.
+priv fn Ear.keep_extra(e: Ear, mut s: readalong.Script, words: Vec<readalong.HeardWord>, at_end: bool) needs { Syncs } {
+    let n = s.keep_asides(words)
+    if at_end { n += s.keep_closing(words) }
+    if n > 0 { e.say("  Kept $n additional narration passage(s) separate from EPUB text.\n") }
+}
+
+/// Has the aligner time `s` in `audio`, and puts right what it is known to get wrong.
+priv fn Ear.pass(e: Ear, audio: str, s: readalong.Script, later: f64, n: u64, w: u64, label: str, words: Vec<readalong.HeardWord>) -> Vec<readalong.Fragment> needs { VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Trouble, Paused } {
+    let end: u64 = 0
+    for p in s.parts { if p.href.len() > 0 { end = std.num.max(end, p.to) } }
+    let (script, sound) = (s.clone(), audio.clone())
+    let cut = false
+    if end < s.length() {
+        // What follows the book's own words is left out, so that the last of them cannot stretch into it.
+        let prose = s.window(0, end)
+        if e.b.run.ffmpeg is .Some(ffmpeg) { if prose.spoken_until(words) is .Some(stop) { sound = e.b.cut(ffmpeg, audio, 0.0, stop, "$n-$w-prose")?; script = prose; cut = true } }
+    }
+    let (from, out) = ("${e.b.folder}/transcript-$n-$w.txt", "${e.b.folder}/alignment-$n-$w.json")
+    write_scratch(from, script.text)?
+    let args: Vec<str> = ["align", sound.clone(), from.clone(), out.clone()]
+    if e.h.language is .Some(l) { args.push("--language=$l") }
+    let what = "Alignment of `$label`"
+    e.b.tool(e.b.run.args, args, what)?
+    let entries = try { readalong.read_timeline(e.b.take("alignment-$n-$w.json", what)?)? } catch { readalong.BadTimeline { why } => fail Trouble { why }, _ => ? }
+    drop_file(from)
+    if cut { drop_file(sound) }
+    readalong.time_short_sentences(mut entries, script.text, words)
+    readalong.settle_starts(mut entries, script.text, words)
+    readalong.settle_clocks(mut entries, script.text, words)
+    readalong.fragments_of(entries, script, later)
+}
+
+/// Not synced to disk: it is gone in a minute.
+priv fn write_scratch(path: str, text: str) needs { std.sys.Fs } fails { Trouble } {
+    let .Ok(fd) = move (try std.sys.Fs.open(path, .Truncate)) else { fail Trouble { why: "the sync's working folder cannot be written" } }
+    let done = (try std.sys.Fs.write_all(fd, text)).is_ok()
+    std.sys.close_quiet(move fd)
+    if !done { fail Trouble { why: "the sync's working folder cannot be written" } }
+}
+
+priv fn same_place(a: readalong.Stretch, b: readalong.Stretch) -> bool { a.from == b.from && a.to == b.to }
+
+/// Times one window. Where the narration skips part of the text, the parts around it are timed apart.
+priv fn Ear.align(e: Ear, audio: str, s: readalong.Script, later: f64, n: u64, w: u64, label: str, given: Vec<readalong.HeardWord>, seconds: f64) -> Aligned needs { Cloud, Voices, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Trouble, Paused } {
+    let words = given.clone()
+    let missing = readalong.skipped_passages(s, words)
+    let first = missing.clone()
+    if missing.len() > 0 && e.h.has_retry() {
+        e.say("  Verifying apparently missing narration before splitting alignment.\n")
+        let again = try { e.listen(audio, "$n-$w-interruption-check", e.h.retry)? } catch { Trouble { why } => { e.retry_failed(Trouble { why }); missing = []; [] }, _ => ? }
+        let sure = readalong.skipped_passages(s, again)
+        missing.retain { g => for o in sure { if same_place(g, o) { break true } } else { false } }
+        if readalong.anchor_count(again, s.text) > readalong.anchor_count(words, s.text) { words = again }
+    }
+    let unclear = readalong.unclear_openings(s, words)
+    if e.b.run.ffmpeg is .Some(ffmpeg) { if unclear.len() > 0 && e.h.has_retry() {
+        e.say("  Rechecking where narration resumes after apparently missing narration.\n")
+        for g in readalong.skipped_passages(s, words) { first.push(g.clone()) }
+        for k in 0..unclear.len() {
+            let (from, to) = unclear[k]
+            let clip = e.b.cut(ffmpeg, audio, from, to, "$n-$w-opening-$k")?
+            let heard: Option<Vec<readalong.HeardWord>> = try { .Some(e.listen(clip, "$n-$w-opening-$k", e.h.retry)?) } catch { Trouble { why } => { e.retry_failed(Trouble { why }); .None }, _ => ? }
+            drop_file(clip)
+            let .Some(more) = heard else { break }
+            words = readalong.with_clip(words, from, to, more)
+        }
+        for g in readalong.skipped_passages(s, words) { if !(for o in first { if same_place(g, o) { break true } } else { false }) { missing.push(g.clone()) } }
+        missing.sort_by { a, b => a.from.cmp(b.from) }
+    } }
+    let out = Aligned { sentences: [], gaps: [], skipped: 0 }
+    let tool = e.b.run.ffmpeg.clone()
+    let .Some(ffmpeg) = tool else { out.sentences = e.pass(audio, s, later, n, w, label, words)?; return out }
+    if missing.len() == 0 { out.sentences = e.pass(audio, s, later, n, w, label, words)?; return out }
+    let (at, from) = (0u64, 0.0f64)
+    for k in 0..missing.len() + 1 {
+        let last = k == missing.len()
+        let text_end = if last { s.length() } else { missing[k].from }
+        let to = std.num.min(if last { seconds } else { missing[k].start }, seconds)
+        if to > from + 0.1 {
+            let part = e.b.cut(ffmpeg, audio, from, to, "$n-$w-trusted-$k")?
+            let some = shifted([x.clone() for x in words if x.from >= from && x.to <= to], 0.0 - from)
+            for f in e.pass(part, s.window(at, text_end), later + from, n, w, label, some)? { out.sentences.push(f.clone()) }
+            drop_file(part)
+        }
+        if !last { at = missing[k].to; from = missing[k].end }
+    }
+    for g in missing {
+        let (start, stop) = (later, later + seconds)
+        for f in out.sentences { if f.end_seconds <= later + g.start + 0.001 { start = f.end_seconds } }
+        for f in out.sentences { if f.start_seconds >= later + g.end - 0.001 { stop = f.start_seconds; break } }
+        if stop > start { out.gaps.push(readalong.Gap { start_seconds: start, end_seconds: stop }) }
+    }
+    out
+}
+
+/// The window after this one, heard while this one is being aligned.
+priv struct Ahead { from: f64, to: f64, audio: str, words: Vec<readalong.HeardWord> }
+
+priv fn hear_ahead(b: Bench, h: Hearing, ffmpeg: str, source: str, from: f64, to: f64, n: u64, w: u64) -> Option<Ahead> needs { Cloud, Voices, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    // A failure is left for the walk to meet and report.
+    let audio = try { b.cut(ffmpeg, source, from, to, "$n-$w-ahead")? } catch { _ => return .None }
+    let words = try { hear_audio(b, h, audio, "$n-$w-ahead", h.model)? } catch { _ => { drop_file(audio); return .None } }
+    .Some(Ahead { from, to, audio, words })
+}
+
+/// Aligns a window and hears the next, side by side. The two take about as long as the slower one.
+priv fn Ear.align_and_hear(e: Ear, audio: str, s: readalong.Script, later: f64, n: u64, w: u64, label: str, words: Vec<readalong.HeardWord>, seconds: f64, ffmpeg: str, source: str, from: f64, to: f64) -> (Aligned, Option<Ahead>) needs { Cloud, Voices, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Trouble, Paused } {
+    scope {
+        let other = fork { hear_ahead(e.b, e.h, ffmpeg, source, from, to, n, w + 1) }
+        let mine = try { Option<Aligned>.Some(e.align(audio, s, later, n, w, label, words, seconds)?) } catch { Trouble { why } => {
+            if std.tasks.Task.join_ok(move other) is .Some(a) { drop_file(a.audio) }
+            fail Trouble { why }
+        }, Paused {} => { let _ = std.tasks.Task.join_ok(move other); fail Paused {} } }
+        let next = std.tasks.Task.join_ok(move other)
+        let .Some(done) = mine else { fail Trouble { why: "the alignment ended early" } }
+        (done, next)
+    }
+}
+
+/// The walk's place in one stretch.
+priv struct Walk { source: str, ffmpeg: str, n: u64, windows: u64, ahead: Option<Ahead> }
+
+/// Hears a window, taking what was heard ahead when it is the same one.
+priv fn Ear.window(mut e: Ear, mut k: Walk, from: f64, to: f64, text: str) -> Vec<readalong.HeardWord> needs { Cloud, Voices, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Trouble, Paused } {
+    if e.h.cloud { let words = e.from_pieces(k.ffmpeg, k.n, from, to)?; return e.hear(k.source, from, .Some(words), k.n, k.windows, text, to - from)? }
+    if k.ahead is .Some(a) {
+        let ready = a.clone()
+        k.ahead = .None
+        if ready.from == from && ready.to == to { let words = e.hear(ready.audio, 0.0, .Some(ready.words), k.n, k.windows, text, to - from)?; drop_file(ready.audio); return words }
+        drop_file(ready.audio)
+    }
+    let audio = e.b.cut(k.ffmpeg, k.source, from, to, "${k.n}-${k.windows}-window")?
+    let words = e.hear(audio, 0.0, .None, k.n, k.windows, text, to - from)?
+    drop_file(audio)
+    words
+}
+
+/// Listens to the next minute for a sentence that is certainly the book's.
+priv fn Ear.search(mut e: Ear, k: Walk, from: f64, to: f64, text: str, cursor: u64) -> Vec<readalong.HeardWord> needs { Cloud, Voices, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Trouble, Paused } {
+    let mark = "${k.n}-${k.windows}"
+    let audio = e.b.cut(k.ffmpeg, k.source, from, to, "$mark-recovery")?
+    let words = try { e.listen(audio, mark, e.h.retry)? } catch {
+        Trouble { why } => {
+            if !e.h.has_retry() { fail Trouble { why } }
+            e.retry_failed(Trouble { why })
+            e.listen(audio, mark, e.h.model)?
+        },
+        _ => ?,
+    }
+    if readalong.slow_start(words, text) is .Some(late) { if late > 0.0 && late < to - from - 0.5 {
+        // Recognition put the first words too early. Without the silence before them it gets them right.
+        let shorter = e.b.cut(k.ffmpeg, audio, late, to - from, "$mark-recovery-clock")?
+        let again = try { shifted(e.listen(shorter, "$mark-recovery-clock", e.h.retry)?, late) } catch { Trouble { .. } => [], _ => ? }
+        drop_file(shorter)
+        if readalong.find_again(again, text, cursor, to - from) is .Some(_) { words = again }
+    } }
+    drop_file(audio)
+    e.note(words, to - from)
+    words
+}
+
+/// Times one stretch of the book. `later` is where it starts in the book, `from` and `to` where in its file.
+pub fn Ear.walk(mut e: Ear, ffmpeg: str, source: str, given: readalong.Script, label: str, n: u64, from: f64, to: f64, later: f64, stage: Stage) -> Aligned needs { Cloud, Voices, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Trouble, Paused } {
+    let offset = later - from
+    let s = given.clone()
+    let size = s.length()
+    let pace = size.to_f64() / (to - from)
+    let k = Walk { source: source.clone(), ffmpeg: ffmpeg.clone(), n, windows: 0, ahead: .None }
+    let out = Aligned { sentences: [], gaps: [], skipped: 0 }
+    let (at, cursor, lost) = (from, 0u64, 0u64)
+    let searching = false
+    let lost_from: Option<f64> = .None
+    if e.h.cloud && !(for p in e.pieces { if p.n == n { break true } } else { false }) { e.pieces = pieces_of(n, source, from, to) }
+    let looks_ahead = !e.h.cloud && e.b.ahead && e.b.run.recognizer is .Some(_) && voice_of(e.h.model) is .Some(_)
+    while at < to - 0.5 && cursor < size {
+        k.windows += 1
+        if searching {
+            if lost_from is .None { lost_from = .Some(if out.sentences.len() > 0 { out.sentences[out.sentences.len() - 1].end_seconds } else { offset + from }) }
+            let end = std.num.min(at + SEARCH, to)
+            let words = e.search(k, at, end, s.text, cursor)?
+            if readalong.find_again(words, s.text, cursor, end - at) is .Some(found) {
+                let (a, b) = (at + found.start, at + found.end)
+                let audio = e.b.cut(ffmpeg, source, a, b, "$n-${k.windows}-recovered")?
+                let got = e.align(audio, s.window(found.from, found.to), offset + a, n, k.windows, label, shifted(words, 0.0 - found.start), b - a)?
+                drop_file(audio)
+                at = b
+                cursor = readalong.after_blanks(s.text, found.to)
+                if got.sentences.len() > 0 {
+                    let first = got.sentences[0].start_seconds
+                    let since = lost_from ?? first
+                    if first > since { out.gaps.push(readalong.Gap { start_seconds: since, end_seconds: first }) }
+                    lost_from = .None
+                    searching = false
+                    e.say("  Recovered at ${std.text.fmt_f64_fixed_ties_even(first, 1)} s using a unique sentence; uncertain audio was left unmatched.\n")
+                    for g in got.gaps { out.gaps.push(g.clone()) }
+                    for f in got.sentences { out.sentences.push(f.clone()) }
+                }
+            } else { at = if end >= to { to } else { end - SEARCH_OVERLAP } }
+            Syncs.step(e.b.job, stage.at((at - from) / (to - from)))
+            continue
+        }
+        let left = to - at
+        let (end, text_end, lead) = (to, size, 0.0f64)
+        let words: Vec<readalong.HeardWord> = []
+        if left <= ONE_PASS {
+            words = e.window(mut k, at, to, s.window(cursor, size).text)?
+            out.skipped += e.blank(mut s, words, cursor, size)
+            let rest = s.window(cursor, size).text
+            let fit = readalong.fit_window(words, s.text, cursor, size - cursor, left)
+            if readalong.spaced_words(rest).len() >= 10 && (fit.end is .None || readalong.misses_opening(words, rest)) {
+                lost += 1
+                e.evidence.unanchored_windows += 1
+                searching = true
+                continue
+            }
+            if fit.end is .Some(stop) { if readalong.misses_ending(words, rest) { end = at + stop.0; text_end = stop.1; lead = fit.lead_in } }
+        } else {
+            let length = WINDOW
+            let fit = readalong.Fit { lead_in: 0.0, end: .None }
+            loop {
+                let stop = std.num.min(at + length, to)
+                let look = ((stop - at) * pace * LOOKAHEAD).ceil().to_u64()
+                let until = std.num.min(cursor + look, size)
+                words = e.window(mut k, at, stop, s.window(cursor, until).text)?
+                out.skipped += e.blank(mut s, words, cursor, until)
+                fit = readalong.fit_window(words, s.text, cursor, look, stop - at - MARGIN)
+                if fit.end is .Some(_) || length >= WINDOW * 2.0 { break }
+                length *= 2.0
+            }
+            let sure = if readalong.misses_opening(words, s.window(cursor, size).text) { Option<(f64, u64)>.None } else { fit.end }
+            let .Some(stop) = sure else {
+                lost += 1
+                e.evidence.unanchored_windows += 1
+                searching = true
+                continue
+            }
+            end = at + stop.0
+            text_end = stop.1
+            lead = fit.lead_in
+        }
+        text_end = std.num.min(std.num.max(text_end, cursor), size)
+        if text_end <= cursor { fail Trouble { why: "Windowed alignment of `$label` stalled at ${std.text.fmt_f64_fixed_ties_even(at, 0)} s." } }
+        let start = at + lead
+        let next = readalong.after_blanks(s.text, text_end)
+        if end - start > 0.5 {
+            let audio = e.b.cut(ffmpeg, source, start, end, "$n-${k.windows}-segment")?
+            let part = s.window(cursor, text_end)
+            if cursor == 0 && lead == 0.0 { let _ = part.keep_opening(words) }
+            let far = end - to
+            e.keep_extra(mut part, words, text_end == size && far < 0.001 && far > -0.001)
+            let mine = shifted(words, 0.0 - lead)
+            let got = if looks_ahead && end < to - 0.5 && next < size {
+                let (done, heard) = e.align_and_hear(audio, part, offset + start, n, k.windows, label, mine, end - start, ffmpeg, source, end, if to - end <= ONE_PASS { to } else { std.num.min(end + WINDOW, to) })?
+                k.ahead = heard
+                done
+            } else { e.align(audio, part, offset + start, n, k.windows, label, mine, end - start)? }
+            drop_file(audio)
+            for f in got.sentences { out.sentences.push(f.clone()) }
+            for g in got.gaps { out.gaps.push(g.clone()) }
+        }
+        at = end
+        cursor = next
+        Syncs.step(e.b.job, stage.at((at - from) / (to - from)))
+    }
+    if k.ahead is .Some(a) { drop_file(a.audio) }
+    if lost_from is .Some(since) { if offset + to > since { out.gaps.push(readalong.Gap { start_seconds: since, end_seconds: offset + to }) } }
+    e.say("  Aligned in ${k.windows} windows${if lost > 0 { " ($lost without a recognized anchor)" } else { "" }}.\n")
+    out
+}
+
+/// Times a stretch in one go: a short one, or any when there is no ffmpeg to cut it.
+pub fn Ear.at_once(mut e: Ear, source: str, given: readalong.Script, label: str, n: u64, seconds: Option<f64>, later: f64) -> Aligned needs { Cloud, Voices, VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Trouble, Paused } {
+    let s = given.clone()
+    let words: Vec<readalong.HeardWord> = []
+    let out = Aligned { sentences: [], gaps: [], skipped: 0 }
+    if seconds is .Some(length) { if length <= ONE_PASS {
+        words = e.hear(source, 0.0, .None, n, 0, s.text, length)?
+        out.skipped = e.blank(mut s, words, 0, s.length())
+        let _ = s.keep_opening(words)
+        e.keep_extra(mut s, words, true)
+    } }
+    out.sentences = e.pass(source, s, later, n, 0, label, words)?
+    out
+}
+
+@derive(std.Json)
+priv struct SpokenLanguage { @std.Json(rename_all: "camelCase") language: str, @std.Json(default: true) language_name: str, probability: f64 }
+
+/// Which language half a minute of the narration is in, as a code and a name. `.None` when that is not clear.
+pub fn Ear.language_of(e: Ear, source: str, from: f64, to: f64, n: u64) -> Option<(str, str)> needs { VolumeSys, Syncs, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Trouble, Paused } {
+    let .Some(ffmpeg) = e.b.run.ffmpeg else { return .None }
+    let start = from + std.num.min((to - from) / 3.0, 60.0)
+    let audio = e.b.cut(ffmpeg, source, start, std.num.min(start + 30.0, to), "$n-0-language")?
+    let out = "${e.b.folder}/language.json"
+    e.b.tool(e.b.run.args, ["detect-speech-language", audio.clone(), out.clone()], "Language detection")?
+    drop_file(audio)
+    let all = try { std.json.decode<Vec<SpokenLanguage>>(take_output(out, "Language detection")?)? } catch { std.json.Bad { .. } => fail Trouble { why: "the detected language could not be read" }, _ => ? }
+    let best: Option<SpokenLanguage> = .None
+    for l in all { if best is .Some(b) { if l.probability < b.probability { continue } }; best = .Some(l.clone()) }
+    if best is .Some(b) { if b.probability >= 0.6 { return .Some((b.language.clone(), b.language_name.clone())) } }
+    .None
+}

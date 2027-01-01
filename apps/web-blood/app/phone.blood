@@ -1,0 +1,446 @@
+/// What the app is inside a phone's shell: which page is shown, the cover over a launch, how the phone folds and what
+/// follows from it. It loads as a part of its own before anything is shown there, and never in a browser; see parts.blood.
+/// host/phone.js measures and moves for it.
+namespace app
+
+@derive(Copy, Eq)
+enum Layout { Split, Player, Library }
+fn Layout.word(x: Layout) -> str { match x { .Split => "split", .Player => "player", .Library => "library" } }
+
+/// Over the page while the app opens, on its way out, and gone.
+@derive(Copy, Eq)
+enum Veil { Covers, Lifts, Gone }
+
+/// Where a phone's fold is, in the page's own measure.
+struct Fold { posture: str = "unknown", angle: Option<f64> = .None, there: bool = false, x: f64 = 0.0, y: f64 = 0.0, w: f64 = 0.0, h: f64 = 0.0, axis: str = "", active: bool = false }
+
+/// Where to go. What is none stays as it is.
+struct Way { layout: Option<Layout> = .None, book: Option<str> = .None, tab: Option<Tab> = .None, face: Option<Face> = .None, chapters: Option<bool> = .None, top: bool = false }
+
+struct Phone {
+    dressed: bool = false
+    /// The launch: whether there is something to show under the cover, and whether where to begin is settled. What the
+    /// listener chose meanwhile stands.
+    veil: Veil = .Covers
+    drawn_for: f64 = 0.0
+    line_for: f64 = 0.0
+    lift: u32 = 0
+    lift_for: str = ""
+    ready: bool = false
+    readying: bool = false
+    begun: bool = false
+    chosen: bool = false
+    /// An iPad's shelf and player side by side, or one of them alone.
+    layout: Layout = .Split
+    wide: bool = false
+    asked_wide: bool = false
+    landscape: bool = false
+    short: bool = false
+    before_wide: Option<ShelfView> = .None
+    /// A book's page opened while listening goes back there.
+    from_listening: bool = false
+    stood: Option<str> = .None
+    row_top: str = ""
+    gives_back: bool = false
+    way: Way = Way {}
+    fold: Fold = Fold {}
+    next_fold: Fold = Fold {}
+    fold_told: bool = false
+    /// The launch screen was told that the cover is there, and UIKit is told the colour of a page without a shell.
+    worded: bool = false
+    grounds: bool = false
+    bar: Bar = Bar {}
+    /// The tab, the layout and the page that were last settled, and what watches them.
+    settled: str = ""
+    settled_tab: Tab = .Shelf
+    watches: Vec<(str, u32)> = []
+    past: bool = false
+    jumps: bool = false
+    adding: bool = false
+    pulling: bool = false
+    /// The sheet that is leaving, and those of the shelf's menus.
+    leaving: Sheet = .None
+    leaving_for: u32 = 0
+    menu_leaves: Menus = .None
+    menu_for: u32 = 0
+    desk: Desk = Desk {}
+    files: Files = Files {}
+    own: Own = Own {}
+    engine: Engine = Engine {}
+    car: Car = Car {}
+    reader: Reader = Reader {}
+    /// What is asked of Libro.fm from here; 0 before anything was.
+    libro: u64 = 0
+    /// What is known of a Jellyfin server, in a box that only its part looks into; 0 without one.
+    jelly: u64 = 0
+    /// What phone_news.blood goes by, in a box too.
+    news: u64 = 0
+    /// Whether the app's own pages have begun: a gift that opens the app comes before them.
+    begun_app: bool = false
+    /// A gift was being unpacked when the app was closed, and that was looked after since.
+    unpacked: bool = false
+    /// The last server was of a kind the app does not know.
+    dropped: bool = false
+    mended: bool = false
+    /// Came to the page that asks for a server from the books of the phone.
+    returns: bool = false
+}
+
+/// The cards that hang below the buttons of the shelf.
+@derive(Copy, Eq)
+enum Menus { None, Add, Feed, Account }
+
+@derive(Copy)
+enum PhoneMsg {
+    Dressed, Known, Since, Lift, Lifted, Ready
+    Wide, Landscape, Short, Cover, Moved
+    Bar(BarMsg)
+    Fold, Folded
+    Tab(Tab), Back, Reveal, Hide, Pulled, Past, Jumps, JumpTop, StoodAt
+    Add, CloseAdd, AddFiles, AddUpload, AddRefresh, CloseMenu, MenuGone, SheetGone, Dragged
+    Hidden, Widget, ConnectNot
+    DeskMsg(DeskTurn)
+    /// To the settings of a store: Audible's, or Libro.fm's.
+    Store(bool)
+    Files(FilesMsg)
+    Own(OwnMsg)
+    CoverCame(u32, bool)
+    Read(ReadMsg)
+    Link(LinkMsg)
+    Here(HereMsg)
+    Sound(SoundMsg)
+    Car(CarMsg)
+    Jelly(JellyMsg)
+    News(NewsMsg)
+}
+
+fn App.is_ipad(a: App) -> bool { a.is_ios() && a.env.ipad }
+fn App.spread(a: App) -> bool { a.is_ipad() && a.phone.wide }
+/// An iPad shows the shelf and the player together on either tab, so there the layout says which of the two it is.
+fn App.shown_tab(a: App) -> Tab {
+    let t = a.settings.tab
+    if !a.spread() || !(t is .Shelf | .Reading) { return t }
+    if a.phone.layout == Layout.Library { .Shelf } else { .Reading }
+}
+fn App.is_folded(a: App) -> bool { !a.is_ipad() && a.phone.short || a.phone.layout == Layout.Library }
+fn App.is_landscape(a: App) -> bool { a.phone.landscape && (a.is_ipad() || a.phone.short) }
+
+/// Something for host/phone.js to do.
+@inline(never)
+fn phone_do(mut p: dom.Page<Msg>, what: str, more: str, move then: Option<Msg>) -> u32 { p.ask("phone", "{\"do\":\"$what\"${if more.len() > 0 { "," } else { "" }}$more}", then) }
+@inline(never)
+fn phone_watch(mut p: dom.Page<Msg>, what: str, more: str, m: PhoneMsg) -> u32 { p.watch("phone", "{\"do\":\"$what\"${if more.len() > 0 { "," } else { "" }}$more}", .Phone(m)) }
+@inline(never)
+fn plugin(mut p: dom.Page<Msg>, name: str, method: str, with_: str, move then: Option<Msg>) { let _ = p.ask("plugin", "{\"name\":\"$name\",\"method\":\"$method\"${if with_.len() > 0 { ",\"with\":" } else { "" }}$with_}", then) }
+@inline(never)
+fn after_phone(mut p: dom.Page<Msg>, ms: f64, m: PhoneMsg) -> u32 { after(mut p, ms, .Phone(m)) }
+
+/// Before anything is shown: the phone's stylesheet, and what the page is measured by.
+@inline(never)
+fn App.dress(mut a: App, mut p: dom.Page<Msg>) {
+    root(mut p, ".native-app", .Some("")); root(mut p, ".platform-${a.env.platform}", .Some(""))
+    let _ = phone_do(mut p, "dress", "\"ios\":${yes_no(a.is_ios())},\"sheet\":${quoted("${a.env.files}native-app-styles.css")}", .Some(.Phone(.Dressed)))
+    a.hear_fold(mut p)
+}
+
+/// What an account's pages need of the phone. Everything here ends with them.
+@inline(never)
+fn App.open_phone(mut a: App, mut p: dom.Page<Msg>) {
+    a.shell.phone = true
+    let _ = phone_do(mut p, "since", "", .Some(.Phone(.Since)))
+    let _ = p.watch("media", "{\"query\":\"(min-width: 720px) and (min-height: 500px)\"}", .Phone(.Wide))
+    let _ = p.watch("media", "{\"query\":\"(orientation: landscape)\"}", .Phone(.Landscape))
+    let _ = p.watch("media", "{\"query\":\"(orientation: landscape) and (max-height: 499px)\"}", .Phone(.Short))
+    let _ = phone_watch(mut p, "screen", "", .Cover)
+    let _ = p.watch("window", "{\"event\":\"resize\"}", .Player(.Clip(.Fit)))
+    let _ = phone_watch(mut p, "pull", "\"on\":\".library-pane\",\"sign\":\".pull-indicator\"", .Pulled)
+    a.open_bar(mut p)
+    a.open_sound(mut p)
+    a.open_car(mut p)
+    if !a.is_admin() { a.ask_access(mut p) }
+    a.look_at_phone(mut p)
+    if a.stored("operalibre.giftStaged.v1") is .Some { handle(mut a, mut p, .Take(.Sweeps), dom.Heard { now: a.now }) }
+}
+
+/// Whether the server has Audible, which the phone apps ask for readers too.
+@inline(never)
+fn App.ask_access(mut a: App, mut p: dom.Page<Msg>) { if !a.is_alone("") { a.ask(mut p, "GET", "/api/libation/access", .None, .Purchases(.Status)) } }
+
+/// The pages of an account are gone, and everything they had the phone watch was stopped before this.
+@inline(never)
+fn App.close_phone(mut a: App, mut p: dom.Page<Msg>) {
+    a.close_bar(mut p)
+    a.close_sound(mut p)
+    // AVPlayer has been asked once what it plays; what it was let go with is still on its way.
+    let engine = Engine { first: a.phone.engine.first, number: a.phone.engine.number }
+    let (fold, told) = (a.phone.fold.clone(), a.phone.fold_told)
+    let (dropped, returns) = (a.phone.dropped, a.phone.returns)
+    a.phone = Phone { dressed: true, begun_app: true, unpacked: a.phone.unpacked, jelly: a.phone.jelly, news: a.phone.news, fold, fold_told: told, dropped, mended: true, returns, engine }
+    a.hear_fold(mut p)
+    a.hear_links(mut p)
+    // A gift that is being looked at begins again, for what it waited for is gone too, and so is a part on its way.
+    a.parts.held = [y.clone() for y in a.parts.held if y.part != Part.Present]
+    if a.receiving.shown { handle(mut a, mut p, .Take(.Link), dom.Heard { now: a.now }) }
+}
+priv fn App.hear_fold(mut a: App, mut p: dom.Page<Msg>) {
+    if !a.is_ios() || !a.env.plugins.contains("DeviceFold") { return }
+    let _ = p.watch("phone", "{\"do\":\"hear\",\"name\":\"DeviceFold\",\"event\":\"change\"}", .Phone(.Fold))
+    if !a.phone.fold_told { plugin(mut p, "DeviceFold", "getState", "", .Some(.Phone(.Fold))) }
+}
+
+@inline(never)
+fn App.at_phone(mut a: App, mut p: dom.Page<Msg>, m: PhoneMsg, h: dom.Heard) {
+    match m {
+        .Dressed => { a.phone.dressed = true; a.look_for_gift(mut p) }
+        .Here(m) => a.at_libro_here(mut p, m, h)
+        .Link(l) => a.at_link(mut p, l, h)
+        // The server gave no name to the sign-in kept here, so it is asked outright. A refusal has ended it before this.
+        .Known => if went_well(h) { a.enter(mut p, h.text) } else if a.is_jelly() && h.status == 403 { a.signed_out(mut p) } else if !(no_server(h) && a.try_others(mut p)) { a.no_answer(mut p) }
+        .Since => {
+            let n = h.text.split(" ")
+            if n.len() < 2 { return }
+            a.phone.drawn_for = rules.to_number(n[0])
+            a.phone.line_for = rules.to_number(n[1])
+        }
+        // The first frames under the cover take the longest, and nobody should see them.
+        .Ready => { a.phone.readying = false; a.phone.ready = true }
+        .Lift => { a.phone.lift = 0; if a.phone.veil == Veil.Covers { a.phone.veil = .Lifts; a.open_invitation(mut p); let _ = after_phone(mut p, 260.0, .Lifted) } }
+        .Lifted => a.phone.veil = .Gone
+        .Wide => a.got_wide(h.status == 1)
+        .Landscape => a.phone.landscape = h.status == 1
+        .Short => a.phone.short = h.status == 1
+        .Cover => { a.phone.desk.on_cover = h.text.starts_with("1"); a.phone.desk.sideways = h.text.ends_with("1"); if a.phone.desk.on_cover { a.phone.desk.cover_sideways = a.phone.desk.sideways } }
+        .Moved => { let w = a.phone.way.clone(); a.phone.way = Way {}; a.take_way(mut p, w) }
+        .Bar(b) => a.at_bar(mut p, b, h)
+        .Fold => if h.status == 1 { a.phone.fold_told = true; a.got_fold(mut p, h.text) }
+        .Folded => { let f = a.phone.next_fold.clone(); a.show_fold(mut p, f) }
+        .Tab(t) => a.open_tab(mut p, t)
+        .Back => a.back_to_shelf(mut p)
+        .Reveal => { a.knock(mut p, "LIGHT"); a.lay_out(mut p, .Split, true) }
+        .Hide => { a.knock(mut p, "LIGHT"); a.lay_out(mut p, .Player, true) }
+        .Pulled => if h.status == 2 { a.knock(mut p, "LIGHT") } else if h.status == 1 { a.knock(mut p, "MEDIUM"); a.phone.pulling = true; a.pull_refresh(mut p) }
+        .Past => a.phone.past = h.status == 1
+        .Jumps => a.phone.jumps = h.status == 1
+        .JumpTop => { a.knock(mut p, "LIGHT"); a.phone.jumps = false; let _ = p.ask("scroll", "{\"on\":\"$PLAYER_PANE\",\"top\":0,\"behavior\":\"smooth\"}", .None) }
+        .StoodAt => { let l = h.text.split("\n"); a.phone.stood = if l.len() > 0 && l[0].len() > 0 { .Some(l[0].clone()) } else { .None }; a.phone.row_top = if l.len() > 1 { l[1].clone() } else { "" } }
+        .Add => a.phone.adding = true
+        .CloseAdd => a.phone.adding = false
+        .AddFiles => { a.phone.adding = false; a.at_own(mut p, .Import, h) }
+        .Own(o) => a.at_own(mut p, o, h)
+        .AddUpload => { a.phone.adding = false; a.at_office(mut p, .Later(.Upload), h) }
+        .AddRefresh => { a.phone.adding = false; if a.purchases.source == Source.Local { a.refresh_library(mut p) } else { a.at_rooms(mut p, .Purchases(.Refresh), h) } }
+        .CloseMenu => { a.phone.adding = false; a.feed.open = false; a.close_menu(mut p) }
+        .MenuGone => { a.phone.menu_for = 0; a.phone.menu_leaves = .None }
+        .Dragged => if a.has(.Rooms) { a.at_rooms(mut p, .Libro(.CloseDetails), h) }
+        .SheetGone => { a.phone.leaving_for = 0; a.phone.leaving = .None }
+        .Hidden | .Widget | .ConnectNot | .Jelly(_) => ()
+        .News(n) => a.at_news(mut p, n, h)
+        .Store(audible) => { a.open_tab(mut p, .Settings); let _ = phone_do(mut p, "unfold", "\"on\":\".purchase-provider-settings .store-settings-group:${if audible { "last" } else { "first" }}-of-type\"", .None) }
+        .DeskMsg(d) => a.at_desk(mut p, d, h)
+        .Files(f) => a.at_files(mut p, f, h)
+        .Sound(s) => a.at_sound(mut p, s, h)
+        .Car(c) => a.at_car(mut p, c, h)
+        .Read(r) => a.at_phone_reader(mut p, r, h)
+        .CoverCame(i, small) => a.at_files(mut p, .Came(i, small), h)
+    }
+}
+
+/// Whether the phone answers a message its own way, instead of what the page would do in a browser.
+@inline(never)
+fn App.phone_takes(mut a: App, mut p: dom.Page<Msg>, m: Msg, h: dom.Heard) -> bool {
+    a.feel(mut p, m)
+    match m {
+        .Phone(.Jelly(_)) => return false
+        .Phone(x) => a.at_phone(mut p, x, h)
+        .Shell(.Phone) | .Shell(.Wide) => ()
+        .Shell(.Online) => { a.mend_sign_in(mut p); return false }
+        .Shell(.Focus) => { if seen(h) && on_network(h) { a.mend_sign_in(mut p) }; return false }
+        .Library(.Listed) => { if went_well(h) || h.status == 304 { a.mend_sign_in(mut p) }; return false }
+        // The card over the page has a scrim to tap, and on iOS it holds the keyboard.
+        .Menu(.Close) | .Menu(.Escape) => ()
+        // The way to the shelf is a tab here.
+        .Shell(.OpenLibrary) => if a.is_ios() { a.show_source(.Local); a.open_tab(mut p, .Shelf) } else { return false }
+        .Shelf(.Pick(i)) => a.pick(mut p, i.to_u64(), false)
+        .Queue(.Open(i)) => { a.shell.library_open = false; a.pick(mut p, i.to_u64(), true) }
+        .Feed(.Pick(i)) => a.pick_news(mut p, i.to_u64())
+        // Every step of a drag ticks, and a step by itself bumps.
+        .Player(.Level(.Slide)) => {
+            let n = rules.to_number(h.text)
+            if n.is_finite() && rules.between(rules.GAIN_DB_MIN, n, if a.can_boost() { rules.GAIN_DB_MAX } else { 0.0 }) != a.level_db() { if a.phone.desk.levels { a.buzz(mut p, true) } else { a.knock(mut p, "LIGHT") } }
+            return false
+        }
+        .Player(.ToPlayer) => { a.knock(mut p, "LIGHT"); a.to_playing(mut p, .Now) }
+        .Player(.Chapter(i, k)) => { a.jump_to_chapter(mut p, i.to_u64(), k.to_u64()); a.take_way(mut p, Way { tab: .Some(.Reading), face: .Some(.Now), top: true }) }
+        .Door(.Connect) => {
+            // An address that means the phone itself, or that a stranger could listen to, is told apart before anything is sent.
+            let why: str = match a.checked_address(a.door.url) { .Ok(_) => "", .Err(e) => e }
+            if why.len() == 0 { return false }
+            a.door.error = why
+        }
+        .Player(.FullPage) => { a.player.sheet = .None; if a.playing_book() is .Some(i) { a.pick(mut p, i, true) } }
+        .Purchases(.Accounts) => { a.close_menu(mut p); a.show_source(.Audible); a.shell.library_open = true; a.open_tab(mut p, .Shelf) }
+        .Later(.Ledger) => { a.close_menu(mut p); a.open_tab(mut p, .Ledger) }
+        .Later(.Administration) => a.open_tab(mut p, .Admin)
+        .Settings(.Tab(t)) => a.open_tab(mut p, t)
+        .Games(.Open) => a.open_tab(mut p, .Games)
+        .Ledger(.Close) => a.open_tab(mut p, .Reading)
+        .Admin(.Close) => a.open_tab(mut p, .Settings)
+        _ => return false
+    }
+    true
+}
+
+/// The little knock of the phone that goes with a touch. Choices in the settings and the games knock by themselves.
+priv fn App.feel(a: App, mut p: dom.Page<Msg>, m: Msg) {
+    let how = match m {
+        .Player(x) => match x {
+            .Toggle | .Play(_) | .Clip(.Save) | .Clip(.Remove) | .Sample(.GoOn) => "MEDIUM"
+            .Back | .Ahead | .Chapter(_, _) | .SheetChapter(_) | .Open(_) | .CloseSheet | .Before | .SleepFor(_) | .SleepOff | .SleepChapter | .SleepCustom | .SleepCancel | .Level(.Auto) | .Rating(.Choose(_)) | .Done(.Ask(_)) => "LIGHT"
+            .Clip(.Play(_)) | .Clip(.PlayOther(_)) | .Clip(.Stop) | .Clip(.Edit(_)) | .Clip(.Back) | .Clip(.Sheet) | .Clip(.SheetOf(_)) | .Clip(.EditOf(_)) | .Clip(.GoOn) | .Clip(.Shorter) | .Clip(.Longer) => "LIGHT"
+            .Next => if a.clock() is .Some(c) { if c.chapter is .None || a.has_next(c) { "LIGHT" } else { "" } } else { "" }
+            .SleepStart => if rules.typed_sleep_minutes(a.player.sleep.draft) is .Some { "LIGHT" } else { "" }
+            .Done(.Confirm) | .Done(.Cancel) => if a.player.done.asks == Asking.Unplay { "LIGHT" } else { "" }
+            // Nothing is chosen anew by a tap on what is chosen.
+            .SpeedTo(k) => if rules.SPEED_PRESETS[k.to_u64()] != a.player.speed && a.player.sheet == Sheet.None { "LIGHT" } else { "" }
+            .Level(.Step(_)) => "LIGHT"
+            .Level(.Preset(n)) => if n.to_f64() != a.level_db() { "LIGHT" } else { "" }
+            _ => ""
+        }
+        .Queue(.Change(_)) | .Details(.WholeText) | .Details(.AllNarrators) | .Details(.Chapters) | .Details(.Tab(_)) | .Later(.EditBook) | .Later(.AddEbook) | .Later(.Finish) | .Later(.Unplay) | .Verdict(.Choose(_)) => "LIGHT"
+        .Reader(.Toggle) | .Reader(.TogglePlaying) | .Libro(.OpenBook(_)) | .Audible(.Bought(.Open(_))) => "LIGHT"
+        .Queue(.Continue(_)) => if a.menu.autoplay { "MEDIUM" } else { "" }
+        .Phone(.Files(.Get(_))) => "LIGHT"
+        .Phone(.Files(.Remove(_))) | .Phone(.Files(.Cancel(_))) => if a.settings.tab == Tab.Settings { "" } else { "LIGHT" }
+        .Feed(.Toggle) => if !a.feed.open { "LIGHT" } else { "" }
+        _ => ""
+    }
+    if how.len() > 0 { a.knock(mut p, how) }
+}
+
+/// What follows from whatever just happened.
+@inline(never)
+fn App.settle_phone(mut a: App, mut p: dom.Page<Msg>) {
+    let ios = a.is_ios() && a.env.plugins.contains("NativeTabs")
+    if ios && !a.phone.worded && (a.phase == Phase.Loading || a.phase == Phase.Ready) { a.phone.worded = true; let _ = phone_do(mut p, "word", "", .None) }
+    if ios && !a.phone.grounds && (a.phase is .Server | .Setup | .Login) { a.phone.grounds = true; let _ = phone_watch(mut p, "ground", "", .Hidden) }
+    if a.phase is .Server | .Setup | .Login && !a.phone.car.cleared { a.phone.car.cleared = true; a.clear_car(mut p) }
+    if a.phase != Phase.Ready || a.user is .None { return }
+    a.settle_files(mut p)
+    a.settle_own(mut p)
+    a.settle_sound(mut p)
+    if a.has(.Jelly) && a.is_jelly() { a.settle_jelly(mut p) }
+    a.settle_car(mut p)
+    a.settle_launch(mut p)
+    let t = a.settings.tab
+    // Playing, opening a book and the like go to the player's page, which the shelf alone has put away.
+    if a.phone.layout == Layout.Library && (t == Tab.Reading || a.shell.face != Face.Now) { a.lay_out(mut p, .Split, a.phone.veil != Veil.Covers) }
+    if a.shell.face != Face.Details {
+        a.phone.from_listening = false
+        if a.phone.gives_back { if a.phone.stood is .Some(y) { let _ = phone_do(mut p, "stand", "\"on\":\".library-pane\",\"at\":$y", .None) } }
+        a.phone.gives_back = false
+        a.phone.stood = .None
+    }
+    if t != a.phone.settled_tab { a.tab_changed(mut p) }
+    a.settle_sheets(mut p)
+    a.settle_watches(mut p)
+    a.settle_desk(mut p)
+    a.settle_phone_reader(mut p)
+    a.settle_bar(mut p)
+    a.settle_closing(mut p)
+}
+
+/// The cover lifts once there is something to see, and on iOS once the bar has its place too. Elsewhere it plays a short
+/// opening, once.
+priv fn App.settle_launch(mut a: App, mut p: dom.Page<Msg>) {
+    a.settle_begin(mut p)
+    if a.phone.veil != Veil.Covers || !a.phone.ready { return }
+    let still = a.bar_settled()
+    let state = "$still"
+    if a.phone.lift != 0 && a.phone.lift_for == state { return }
+    p.stop(a.phone.lift)
+    a.phone.lift_for = state
+    let opening = if a.is_ios() || a.shell.calm { 0.0 } else { rules.most(0.0, 980.0 - a.phone.drawn_for) }
+    a.phone.lift = after_phone(mut p, if still { opening } else { rules.most(opening, 600.0) }, .Lift)
+}
+
+/// Which page the app opens on: the one of the book being listened to, or the shelf.
+priv fn App.settle_begin(mut a: App, mut p: dom.Page<Msg>) {
+    if a.phone.ready { return }
+    let l = a.library
+    if l.books.len() == 0 && l.loading { return }
+    let wanted = a.player.book.clone()
+    let there = a.playing_book() is .Some
+    let sure = !l.loading && l.asking == 0
+    if !a.phone.begun {
+        if !(there || wanted is .None || sure) { return }
+        a.phone.begun = true
+        if !a.phone.chosen {
+            a.settings.tab = if there { .Reading } else { .Shelf }
+            if there { a.shell.selected = wanted }
+        }
+        if !there { a.phone.ready = true; return }
+    } else if !there { if !a.phone.chosen { a.settings.tab = .Shelf }; a.phone.ready = true; return }
+    // The page of the player waits for the place in the book.
+    if a.player.restored == a.player.book && !a.phone.readying { a.phone.readying = true; let _ = p.ask("after", "{\"ms\":100,\"painted\":true}", .Some(.Phone(.Ready))) }
+}
+
+priv fn App.tab_changed(mut a: App, mut p: dom.Page<Msg>) {
+    let (from, to) = (a.phone.settled_tab, a.settings.tab)
+    a.phone.settled_tab = to
+    if from == Tab.Ledger { a.close_ledger(mut p) }
+    if from == Tab.Admin { a.close_admin(mut p) }
+    // The pages of an open foldable ease in.
+    if a.is_ios() && a.phone.fold.axis == "vertical" && a.phone.fold.posture != "closed" && !a.shell.calm { let _ = phone_do(mut p, "brief", "\"attr\":\"data-duo-tab\",\"value\":\"arrive\",\"ms\":300", .None) }
+}
+
+/// What the page is watched for depends on what it shows. Each watch has a name that says when it is another one.
+priv fn App.settle_watches(mut a: App, mut p: dom.Page<Msg>) {
+    let book = a.settings.tab == Tab.Shelf && a.shell.face == Face.Details && a.details.at is .Some
+    let want: Vec<(str, str, PhoneMsg)> = []
+    if book {
+        want.push(("edge", "\"on\":\"$PLAYER_PANE\"", .Back))
+        want.push(("past", "\"on\":\"$PLAYER_PANE\",\"by\":90", .Past))
+        if a.details.chapters_open && a.viewing_playing() { want.push(("past", "\"on\":\"$PLAYER_PANE\",\"by\":140,\"of\":\".track-list-section\"", .Jumps)) }
+    }
+    if a.libro.details.len() > 0 { want.push(("drag", "\"on\":\".store-book-details\"", .Dragged)) }
+    if a.settings.tab == Tab.Admin { want.push(("past", "\"on\":\".admin-shell\",\"by\":90", .Past)) }
+    if a.now_playing() { want.push(("tall", "\"of\":\".mini-player\",\"on\":\".native-shell\",\"name\":\"--mini-player-height\"", .Hidden)) }
+    let left: Vec<(str, u32)> = []
+    let names: Vec<str> = ["${w.0}${w.1}" for w in want]
+    for w in a.phone.watches { if names.contains(w.0) { left.push(w.clone()) } else { p.stop(w.1) } }
+    if !book && a.settings.tab != Tab.Admin { a.phone.past = false }
+    if !(book && a.details.chapters_open && a.viewing_playing()) { a.phone.jumps = false }
+    for i in 0..want.len() {
+        let known = for w in left { if w.0 == names[i] { break true } } else { false }
+        if !known { left.push((names[i].clone(), phone_watch(mut p, want[i].0, want[i].1, want[i].2))) }
+    }
+    a.phone.watches = left
+}
+
+/// A sheet slides out again before it goes, and nothing on it can be touched meanwhile.
+priv fn App.settle_sheets(mut a: App, mut p: dom.Page<Msg>) {
+    let s = if a.playing_book() is .None && a.player.sheet is .Details | .Chapters { Sheet.None } else { a.player.sheet }
+    if s != Sheet.None { if a.phone.leaving_for != 0 { p.stop(a.phone.leaving_for); a.phone.leaving_for = 0 }; a.phone.leaving = s } else if a.phone.leaving != Sheet.None && a.phone.leaving_for == 0 {
+        if a.shell.calm { a.phone.leaving = .None } else { a.phone.leaving_for = after_phone(mut p, 200.0, .SheetGone) }
+    }
+    let m = a.open_menu_now()
+    if m == a.phone.menu_leaves && m != Menus.None && a.phone.menu_for == 0 { return }
+    if m != Menus.None {
+        if a.phone.menu_for != 0 { p.stop(a.phone.menu_for); a.phone.menu_for = 0 }
+        a.phone.menu_leaves = m
+        if a.is_ios() { a.hang_menu(mut p, m) }
+    } else if a.phone.menu_leaves != Menus.None && a.phone.menu_for == 0 {
+        for w in ["hang", "hold"] { a.stop_named(mut p, w) }
+        if a.shell.calm { a.phone.menu_leaves = .None } else { a.phone.menu_for = after_phone(mut p, 200.0, .MenuGone) }
+    }
+}
+fn App.open_menu_now(a: App) -> Menus { if a.phone.adding { .Add } else if a.feed.open { .Feed } else if a.menu.open { .Account } else { .None } }
+priv fn App.stop_named(mut a: App, mut p: dom.Page<Msg>, name: str) { for w in a.menu_watches() { if w.0 == name { p.stop(w.1) } }; a.phone.bar.menus = [w.clone() for w in a.phone.bar.menus if w.0 != name] }
+priv fn App.menu_watches(a: App) -> Vec<(str, u32)> { a.phone.bar.menus.clone() }
+/// The card hangs below its button, and keeps the keyboard.
+priv fn App.hang_menu(mut a: App, mut p: dom.Page<Msg>, m: Menus) {
+    for w in ["hang", "hold"] { a.stop_named(mut p, w) }
+    let from = match m { .Add => ".add-books-button", .Feed => ".finish-feed-button", _ => ".account-button" }
+    a.phone.bar.menus.push(("hang", phone_watch(mut p, "hang", "\"card\":\".sheet-presence:not([data-closing]) .shelf-menu-card\",\"from\":\"$from\",\"clear\":${yes_no(a.is_ipad())}", .Hidden)))
+    a.phone.bar.menus.push(("hold", p.watch("hold", "{\"on\":\".shelf-menu-layer\"}", .Phone(.CloseMenu))))
+}

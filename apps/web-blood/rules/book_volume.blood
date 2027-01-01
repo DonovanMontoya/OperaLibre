@@ -1,0 +1,131 @@
+/// One listener's own level for one book. Books are recorded at very different levels, so the volume that suits one
+/// leaves the next unheard. Shown in decibels, kept as the factor both sound engines want.
+namespace rules
+
+pub const GAIN_DB_MIN: f64 = -6.0
+pub const GAIN_DB_MAX: f64 = 24.0
+/// The server's own limits; its copy counts.
+pub const GAIN_MIN: f64 = 0.5
+pub const GAIN_MAX: f64 = 16.0
+
+/// Kept for each server and listener, so nobody inherits the last person's level on a shared browser.
+pub fn volume_key(server: str, user: str) -> str { "operalibre.bookVolume.$server.$user" }
+
+/// Levels the server has not yet confirmed.
+pub fn unsynced_volume_key(server: str, user: str) -> str { "operalibre.bookVolumeUnsynced.$server.$user" }
+
+pub fn plain_gain_db(db: f64) -> f64 { if db.is_finite() { round(between(GAIN_DB_MIN, db, GAIN_DB_MAX)) } else { 0.0 } }
+
+pub fn plain_gain(gain: f64) -> f64 { if gain.is_finite() && gain > 0.0 { between(GAIN_MIN, gain, GAIN_MAX) } else { 1.0 } }
+
+/// 10^(db / 20) for each step from -6 to 24, so that no power function has to come along.
+priv const GAINS: [f64; 31] = [
+    0.5011872336272722, 0.5623413251903491, 0.6309573444801932, 0.7079457843841379, 0.7943282347242815, 0.8912509381337456,
+    1.0, 1.1220184543019633, 1.2589254117941673, 1.4125375446227544, 1.5848931924611136, 1.7782794100389228,
+    1.9952623149688795, 2.2387211385683394, 2.51188643150958, 2.8183829312644537, 3.1622776601683795, 3.548133892335755,
+    3.9810717055349722, 4.466835921509632, 5.011872336272722, 5.623413251903491, 6.309573444801933, 7.079457843841379,
+    7.943282347242816, 8.912509381337454, 10.0, 11.220184543019634, 12.589254117941675, 14.12537544622754,
+    15.848931924611133,
+]
+
+pub fn gain_of_db(db: f64) -> f64 { GAINS[(plain_gain_db(db) + 6.0).to_u64()] }
+
+pub fn db_of_gain(gain: f64) -> f64 { plain_gain_db(20.0 * std.f64.log10(plain_gain(gain))) }
+
+/// "+6 dB", "−3 dB" with a real minus sign, which a hyphen at that size does not resemble, or "Original".
+pub fn gain_label(db: f64) -> str {
+    let n = plain_gain_db(db)
+    if n == 0.0 { return "Original" }
+    "${if n > 0.0 { "+" } else { "−" }}${number(n.abs())} dB"
+}
+
+/// The stored levels. A level of one says nothing, so it is left out unless `all` asks for it.
+pub fn read_gains(stored: Option<str>, all: bool) -> Map<str, f64> {
+    let out: Map<str, f64> = Map.new()
+    let .Some(text) = stored else { return out }
+    let r = Reader.new(text)
+    let read = r.numbers()
+    if r.ends() { read.for_each { id, x => if x.is_finite() && (all || plain_gain(x) != 1.0) { out.insert(id.clone(), plain_gain(x)) } } }
+    out
+}
+
+/// What to store. `all` keeps levels of one: a book set back to its own level offline is still news to the server.
+pub fn write_gains(gains: Map<str, f64>, all: bool) -> str {
+    let kept: Map<str, f64> = Map.new()
+    gains.for_each { id, x => if (all && x.is_finite()) || (!all && plain_gain(x) != 1.0) { kept.insert(id.clone(), plain_gain(x)) } }
+    let o = Out.new()
+    o.numbers(kept)
+    o.done()
+}
+
+/// The server's echo of a level may differ by a hair.
+priv fn same_gain(a: f64, b: f64) -> bool { (a - b).abs() <= 0.000001 * most(1.0, most(a.abs(), b.abs())) }
+
+/// Takes the server's levels into the device's. A book whose own change (`pending`) the server has not repeated yet is
+/// left alone, since a listing may be older than that change; once repeated, it follows the server again.
+/// Answers whether anything changed.
+pub fn merge_gains(mut local: Map<str, f64>, books: [Book], mut pending: Map<str, f64>) -> bool {
+    let changed = false
+    for b in books {
+        let .Some(sent) = b.volume_gain else { continue }
+        let g = plain_gain(sent)
+        if pending.lookup(b.id) is .Some(mine) {
+            if !same_gain(mine, g) { continue }
+            let _ = pending.shift_remove(b.id)
+        }
+        let have = local.lookup(b.id)
+        if g == 1.0 {
+            if have is .None { continue }
+            let _ = local.shift_remove(b.id)
+        } else {
+            if have == Option<f64>.Some(g) { continue }
+            local.insert(b.id.clone(), g)
+        }
+        changed = true
+    }
+    changed
+}
+
+@derive(Eq, std.Json)
+pub struct GainWrite { pub book: str, pub gain: f64 }
+
+/// What to do after a step: writes to send, and whether to store `owed` again.
+@derive(Eq, std.Json)
+pub struct GainWork { pub send: Vec<GainWrite>, pub store: bool }
+
+@derive(Copy, Eq)
+pub enum GainOutcome { Stored, Unconfirmable, Failed }
+
+/// Sends levels one at a time for each book, so the last one asked for is the last one written, however many a drag of
+/// the slider makes. `owed` is stored before a write goes out: the app may be gone before a failure is known.
+/// `pending` keeps listings from undoing a change (see `merge_gains`), also after a failure, until the server repeats it.
+pub struct GainSync { pub pending: Map<str, f64>, pub owed: Map<str, f64>, flying: Vec<str>, queued: Map<str, f64> }
+
+pub fn GainSync.new(owed: Map<str, f64>) -> GainSync { GainSync { pending: owed.clone(), owed: owed.clone(), flying: [], queued: Map.new() } }
+
+pub fn GainSync.write(mut s: GainSync, book: str, gain: f64) -> GainWork {
+    s.pending.insert(book.clone(), gain)
+    s.owed.insert(book.clone(), gain)
+    if s.flying.contains(book) { s.queued.insert(book.clone(), gain); return GainWork { send: [], store: true } }
+    s.flying.push(book.clone())
+    GainWork { send: [GainWrite { book: book.clone(), gain }], store: true }
+}
+
+/// The answer to a write.
+pub fn GainSync.settled(mut s: GainSync, book: str, gain: f64, outcome: GainOutcome) -> GainWork {
+    if s.queued.shift_remove(book) is .Some(next) { return GainWork { send: [GainWrite { book: book.clone(), gain: next }], store: false } }
+    for i in 0..s.flying.len() { if s.flying[i] == book { let _ = s.flying.try_remove(i); break } }
+    if outcome == .Failed { return GainWork { send: [], store: false } }
+    let had = s.owed.shift_remove(book)
+    // A server with nowhere to keep it will never repeat it.
+    if outcome == .Unconfirmable && s.pending.lookup(book) == Option<f64>.Some(gain) { let _ = s.pending.shift_remove(book) }
+    GainWork { send: [], store: had is .Some(_) }
+}
+
+/// Sends again what the server never received; to be called whenever it answers.
+pub fn GainSync.retry(mut s: GainSync) -> GainWork {
+    let send: Vec<GainWrite> = []
+    s.owed.for_each { book, gain => if !s.flying.contains(book) { send.push(GainWrite { book: book.clone(), gain }) } }
+    for w in send { s.flying.push(w.book.clone()) }
+    GainWork { send, store: false }
+}

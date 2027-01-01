@@ -1,0 +1,167 @@
+/// Makes XHTML with a document type readable without one: the type goes and HTML's character names become
+/// characters. This follows quick-xml 0.41, which the Rust server uses for it, in what it accepts and says.
+namespace xml
+
+/// Text safe between tags and in either kind of quotes. Characters XML cannot hold are dropped.
+pub fn escape(s: str) -> str { let out = ""; push_escaped(mut out, s); out }
+
+pub fn push_escaped(mut out: str, s: str) {
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        let width: u64 = if b == 0xef && i + 2 < s.len() && s.byte(i + 1) == 0xbf && s.byte(i + 2) >= 0xbe { 3 } else { 1 }
+        let instead = if b >= 63 && width == 1 { i += 1; continue } else if b == '&' { "&amp;" } else if b == '<' { "&lt;" } else if b == '>' { "&gt;" } else if b == '"' { "&quot;" } else if b == '\'' { "&apos;" } else if width == 1 && (b >= 32 || is_space(b)) { i += 1; continue } else { "" }
+        out.push(s[from..i])
+        out.push(instead)
+        i += width
+        from = i
+    }
+    out.push(s[from..])
+}
+
+/// Adds `raw` to `out` with the names only HTML knows made characters. Those XML knows stay.
+pub fn push_named(mut out: str, raw: str, escaped: bool) {
+    let at = std.text.find_byte_in(raw, 0, raw.len(), '&')
+    out.push(raw[..at])
+    while at < raw.len() {
+        let next = std.text.find_byte_in(raw, at + 1, raw.len(), '&')
+        let end = std.text.find_byte_in(raw, at + 1, next, ';')
+        let found: Option<str> = if end < next { html_entity(raw[at + 1..end]) } else { .None }
+        if found is .Some(c) {
+            if escaped { push_escaped(mut out, c) } else { out.push(c) }
+            out.push(raw[end + 1..next])
+        } else { out.push(raw[at..next]) }
+        at = next
+    }
+}
+
+priv fn unread(why: str) -> Fault { Fault { why: "syntax error: $why" } }
+priv fn ill(why: str) -> Fault { Fault { why: "ill-formed document: $why" } }
+priv fn never(what: str, mark: str) -> Fault { unread("$what not closed: `$mark` not found before end of input") }
+
+/// Where the tag at `at` ends, one past its `>`. One inside quotes does not count.
+priv fn tag_end(s: str, at: u64) -> u64 fails { Fault } {
+    let (i, quote) = (at, 0u8)
+    while i < s.len() {
+        let b = s.byte(i)
+        if quote != 0 { if b == quote { quote = 0 } } else if b == '>' { return i + 1 } else if b == '\'' || b == '"' { quote = b }
+        i += 1
+    }
+    if quote == 0 { fail never("tag", ">") }
+    fail never("attribute value", if quote == '"' { "\"" } else { "'" })
+}
+
+/// Where the first `mark` that ends at or after `least` ends.
+priv fn mark_end(s: str, least: u64, mark: str) -> Option<u64> {
+    if least < mark.len() || least - mark.len() > s.len() { return .None }
+    if std.text.find_sub_in(s, least - mark.len(), s.len(), mark) is .Some(i) { .Some(i + mark.len()) } else { .None }
+}
+
+/// Where the document type at `at` ends, reading over what it declares.
+priv fn type_end(s: str, at: u64) -> Option<u64> {
+    let n = s.len()
+    let i = at
+    // Up to the declarations, if there are any.
+    loop {
+        if i >= n { return .None }
+        let b = s.byte(i)
+        if b == '>' { return .Some(i + 1) }
+        if b == '[' { break }
+        if b == '\'' || b == '"' { i = std.text.find_byte_in(s, i + 1, n, b); if i >= n { return .None } }
+        i += 1
+    }
+    i += 1
+    loop {
+        i = first_of(s, i, n, ']', '<')
+        if i >= n { return .None }
+        if s.byte(i) == ']' { let end = std.text.find_byte_in(s, i, n, '>'); return if end < n { .Some(end + 1) } else { .None } }
+        i += 1
+        if s.matches_at(i, "?") {
+            let end = std.text.find_sub_in(s, i + 1, n, "?>")
+            let .Some(e) = end else { return .None }
+            i = e + 1
+        } else if s.matches_at(i, "!--") {
+            let .Some(e) = std.text.find_sub_in(s, i + 3, n, "-->") else { return .None }
+            i = e + 3
+        } else if s.matches_at(i, "!ENTITY") || s.matches_at(i, "!ATTLIST") || s.matches_at(i, "!NOTATION") {
+            let end: Option<u64> = try { .Some(tag_end(s, i)?) } catch { Fault { .. } => .None }
+            let .Some(e) = end else { return .None }
+            i = e - 1
+        } else {
+            i = std.text.find_byte_in(s, i, n, '>')
+            if i >= n { return .None }
+            i += 1
+        }
+    }
+}
+
+priv fn past_blank_end(s: str, from: u64, to: u64) -> u64 { let end = to; while end > from && is_space(s.byte(end - 1)) { end -= 1 }; end }
+
+/// The document without its type, or as it is when it has none.
+pub fn without_type(move s: str) -> str fails { Fault } {
+    if std.text.find_sub_in(s, 0, s.len(), "<!DOCTYPE") is .None { return move s }
+    let out = std.text.with_capacity(s.len())
+    let open: Vec<(u64, u64)> = []
+    // A byte order mark says nothing in UTF-8.
+    let i: u64 = if s.starts_with("\u{feff}") { 3 } else { 0 }
+    while i < s.len() {
+        let from = i
+        let (keep, names) = (true, false)
+        let b = s.byte(i)
+        if b == '&' {
+            let end = std.text.find_byte_in(s, i + 1, s.len(), ';')
+            if end == s.len() || first_of(s, i + 1, end, '&', '<') < end { fail ill("entity or character reference not closed: `;` not found before end of input") }
+            i = end + 1
+            names = true
+        } else if b != '<' {
+            i = first_of(s, i, s.len(), '<', '&')
+        } else {
+            let c: u8 = if i + 1 < s.len() { s.byte(i + 1) } else { fail never("tag", ">") }
+            if c == '!' {
+                let d: u8 = if i + 2 < s.len() { s.byte(i + 2) } else { 0 }
+                if d == '-' {
+                    let .Some(end) = mark_end(s, i + 7, "-->") else { fail never("comment", "-->") }
+                    if !s.matches_at(i, "<!--") { fail never("comment", "-->") }
+                    i = end
+                } else if d == '[' {
+                    let .Some(end) = mark_end(s, i + 6, "]]>") else { fail never("CDATA", "]]>") }
+                    if !s.matches_at(i, "<![CDATA[") { fail never("CDATA", "]]>") }
+                    i = end
+                } else if d == 'D' || d == 'd' {
+                    let .Some(end) = type_end(s, i) else { fail never("DOCTYPE", ">") }
+                    if end < i + 10 || !std.text.eq_ignore_ascii_case(std.text.from_utf8_lossy(bytes_of(s)[i..i + 9]), "<!doctype") { fail never("DOCTYPE", ">") }
+                    if past_blank_end(s, i + 9, end - 1) == i + 9 { fail ill("`<!DOCTYPE>` declaration does not contain a name of a document type") }
+                    if std.text.find_byte_in(s, i + 9, end, '[') < end { fail Fault { why: "Custom EPUB DTDs are unsupported." } }
+                    i = end
+                    keep = false
+                } else { fail unread("unknown or missed symbol in markup") }
+            } else if c == '/' {
+                i = tag_end(s, i)?
+                let end = past_blank_end(s, from + 2, i - 1)
+                // An end tag of nothing but blanks keeps them.
+                if end == from + 2 { end = i - 1 }
+                let .Some(last) = open.get_cloned(if open.len() > 0 { open.len() - 1 } else { 0 }) else { fail ill("close tag `</${s[from + 2..end]}>` does not match any open tag") }
+                if s[last.0..last.1] != s[from + 2..end] { fail ill("expected `</${s[last.0..last.1]}>`, but `</${s[from + 2..end]}>` was found") }
+                open.truncate(open.len() - 1)
+            } else if c == '?' {
+                let end = mark_end(s, i + 3, "?>")
+                let name = i + 5 >= s.len() || is_space(s.byte(i + 5)) || s.byte(i + 5) == '?'
+                let .Some(e) = end else { fail if s.matches_at(i, "<?xml") && name { never("XML declaration", "?>") } else { never("processing instruction", "?>") } }
+                if e < i + 4 { fail never("processing instruction", "?>") }
+                i = e
+            } else {
+                i = tag_end(s, i)?
+                names = true
+                if s.byte(i - 2) != '/' || i - 2 == from {
+                    let end = from + 1
+                    while end < i - 1 && !is_space(s.byte(end)) { end += 1 }
+                    open.push((from + 1, end))
+                }
+            }
+        }
+        if !keep { continue }
+        if names { push_named(mut out, s[from..i], true) } else { out.push(s[from..i]) }
+    }
+    out
+}

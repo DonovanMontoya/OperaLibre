@@ -1,0 +1,223 @@
+/// The files of a book, the order it is read in and its contents.
+namespace epub
+
+pub struct Item {
+    pub id: str
+    pub href: str
+    pub kind: str
+    /// Whether it is where the contents are.
+    pub contents: bool
+    /// From the top of the archive, beginning with a slash.
+    pub path: str
+}
+pub struct Section {
+    pub href: str
+    pub path: str
+    pub kind: str
+    /// Whether turning pages comes by here.
+    pub linear: bool
+    /// Its page has a size of its own, as a picture book's do.
+    pub fixed: bool
+    pub base: str
+}
+pub struct Line { pub label: str, pub href: str, pub depth: u32 }
+
+pub struct Book {
+    pub folder: str = ""
+    pub items: Vec<Item> = []
+    pub sections: Vec<Section> = []
+    /// Read from right to left.
+    pub backwards: bool = false
+    /// Where the contents are, "" where there are none, the newer way first.
+    pub contents: str = ""
+    pub old_contents: str = ""
+    pub lines: Vec<Line> = []
+    /// Items by path as it is without percent signs.
+    by_path: Map<str, u32> = Map.new<str, u32>()
+}
+
+const SECTIONS_MOST: u64 = 50000
+const LINES_MOST: u64 = 20000
+const DEPTH_MOST: u32 = 64
+
+@inline(never)
+pub fn folder_of(path: str) -> str { let n = path.len(); while n > 0 { n -= 1; if path.byte(n) == '/' { let from: u64 = if path.byte(0) == '/' { 1 } else { 0 }; return if n > from { path[from..n].clone() } else { "" } } }; "" }
+
+/// A link in a file of that folder, as a path from the top. It never leads out of the book.
+@inline(never)
+pub fn resolve(folder: str, href: str) -> str {
+    let to = rules.find_text(href, "#", 0) ?? href.len()
+    let all = if to > 0 && href.byte(0) == '/' { href[1u64..to].clone() } else if folder.len() > 0 { "$folder/${href[0u64..to]}" } else { href[0u64..to].clone() }
+    let parts: Vec<str> = []
+    for x in rules.pieces(all, '/') { if x.len() == 0 || x == "." { continue }; if x == ".." { if parts.len() > 0 { parts.truncate(parts.len() - 1) } } else { parts.push(x.clone()) } }
+    "/${rules.joined(parts, "/")}"
+}
+
+/// The same path as the package file would write it.
+priv fn seen_from(folder: str, path: str) -> str {
+    let (from, to) = ([x.clone() for x in rules.pieces(folder, '/') if x.len() > 0], [x.clone() for x in rules.pieces(path, '/') if x.len() > 0])
+    let n: u64 = 0
+    while n < from.len() && n < to.len() && from[n] == to[n] { n += 1 }
+    let out: Vec<str> = [".." for _ in n..from.len()]
+    for k in n..to.len() { out.push(to[k].clone()) }
+    rules.joined(out, "/")
+}
+
+/// Where the package file is, from META-INF/container.xml.
+pub fn read_container(d: [u8]) -> str fails { Broken } {
+    let t = read_tree(d, false)
+    let at = t.first(0, "rootfile")
+    let path = if at > 0 { t.said(at, "full-path") } else { "" }
+    if path.len() == 0 { fail broken("EPUB container.xml is missing rootfile full-path") }
+    if path.starts_with("/") { path } else { "/$path" }
+}
+
+@inline(never)
+priv fn has_word(s: str, w: str) -> bool { let from: u64 = 0; for i in 0..s.len() + 1 { if i == s.len() || is_space(s.byte(i)) { if s[from..i].clone() == w { return true }; from = i + 1 } }; false }
+
+pub fn read_package(d: [u8], path: str) -> Book {
+    let t = read_tree(d, false)
+    let b = Book { folder: folder_of(path) }
+    let (list, by_id) = (t.first(0, "manifest"), Map.new<str, u32>())
+    if list > 0 { for i in list + 1..t.nodes[list].end.to_u64() {
+        if t.nodes[i].name != "item" { continue }
+        let (id, href, kind) = (t.said(i, "id"), t.said(i, "href"), t.said(i, "media-type"))
+        if id.len() == 0 || href.len() == 0 { continue }
+        let contents = has_word(t.fact(i, "properties") ?? "", "nav")
+        if contents && b.contents.len() == 0 { b.contents = href.clone() }
+        if kind == "application/x-dtbncx+xml" && b.old_contents.len() == 0 { b.old_contents = href.clone() }
+        let whole = resolve(b.folder, href)
+        by_id.insert(id.clone(), b.items.len().to_u32())
+        let plain = rules.decoded(whole)
+        // Pages are never drawn into another page, so only what can be is found by its path.
+        if kind != "application/xhtml+xml" && kind != "text/html" && b.by_path.get_cloned(plain) is .None { b.by_path.insert(plain, b.items.len().to_u32()) }
+        b.items.push(Item { id, href, kind, contents, path: whole })
+    } }
+    let fixed = false
+    for i in 1..t.nodes.len() { if t.nodes[i].name == "meta" && t.fact(i, "property") == Option<str>.Some("rendition:layout") && t.fact(i, "refines") is .None && rules.trim(t.text_in(i)) == "pre-paginated" { fixed = true } }
+    let spine = t.first(0, "spine")
+    if spine == 0 { return b }
+    b.backwards = t.fact(spine, "page-progression-direction") == Option<str>.Some("rtl")
+    if b.old_contents.len() == 0 { if by_id.get_cloned(t.said(spine, "toc")) is .Some(k) { b.old_contents = b.items[k.to_u64()].href.clone() } }
+    for i in spine + 1..t.nodes[spine].end.to_u64() {
+        if t.nodes[i].name != "itemref" || b.sections.len() >= SECTIONS_MOST { continue }
+        let of = t.said(i, "idref")
+        let .Some(k) = by_id.get_cloned(of) else { continue }
+        let x = b.items[k.to_u64()]
+        let (own, how) = (t.said(i, "id"), t.fact(i, "properties") ?? "")
+        b.sections.push(Section {
+            href: x.href.clone(), path: x.path.clone(), kind: if x.kind.len() > 0 { x.kind.clone() } else { "application/xhtml+xml" }
+            linear: t.fact(i, "linear") != Option<str>.Some("no")
+            fixed: x.kind.starts_with("image/") || has_word(how, "rendition:layout-pre-paginated") || (fixed && !has_word(how, "rendition:layout-reflowable"))
+            base: "/6/${(b.sections.len() + 1) * 2}[${escape_id(if own.len() > 0 { own } else { of })}]"
+        })
+    }
+    b
+}
+
+/// One space for every stretch of them.
+@inline(never)
+priv fn tidy(s: str) -> str {
+    let (out, gap) = (std.bytes.Bytes.new(), false)
+    for c in s.chars() { if rules.is_blank(c) { gap = true } else { if gap && out.len() > 0 { out.push_byte(' ') }; gap = false; let one = ""; std.text.push_char(mut one, c); out.push_str(one) } }
+    out.to_str() ?? ""
+}
+
+/// The next section that pages are turned to, in that direction.
+pub fn Book.beside(b: Book, at: i64, by: i64) -> Option<u64> {
+    let i = at + by
+    while i >= 0 && i < b.sections.len().to_i64() { if b.sections[i.to_u64()].linear { return .Some(i.to_u64()) }; i += by }
+    .None
+}
+pub fn Book.beginning(b: Book) -> Option<u64> { if b.beside(-1, 1) is .Some(i) { .Some(i) } else if b.sections.len() > 0 { .Some(0) } else { .None } }
+
+/// The section a link leads to, however the link is written.
+@inline(never)
+pub fn Book.section_of(b: Book, href: str) -> Option<u64> {
+    let bare = href[0u64..rules.find_text(href, "#", 0) ?? href.len()].clone()
+    let plain = rules.decoded(bare)
+    let from: u64 = 0
+    while from < plain.len() && plain.byte(from) == '/' { from += 1 }
+    let short = plain[from..plain.len()].clone()
+    if short.len() == 0 { return .None }
+    // Where two sections are the same file, a link means the last, as it always did.
+    let hit: Option<u64> = .None
+    for i in 0..b.sections.len() { let s = b.sections[i]; if s.href == bare || s.href == plain || rules.decoded(s.href) == plain { hit = .Some(i) } }
+    if hit is .Some { return hit }
+    for i in 0..b.sections.len() { if rules.decoded(b.sections[i].path) == "/$short" { hit = .Some(i) } }
+    if hit is .Some { return hit }
+    for i in 0..b.sections.len() { let s = b.sections[i]; if s.href.ends_with("/$short") || s.path.ends_with("/$short") { return .Some(i) } }
+    .None
+}
+
+/// A link of the contents, which counts from the file it stands in, as the rest of the app writes it.
+priv fn Book.placed(b: Book, file: str, href: str) -> str {
+    if href.len() == 0 { return "" }
+    let hash = rules.find_text(href, "#", 0) ?? href.len()
+    let query = rules.find_text(href, "?", 0) ?? hash
+    let folder = folder_of(resolve(b.folder, file))
+    let path = if hash == 0 { resolve(b.folder, file) } else { resolve(folder, href[0u64..std.num.min(query, hash)].clone()) }
+    let own = seen_from(b.folder, path)
+    "${if b.section_of(own) is .Some(i) { b.sections[i].href.clone() } else { own }}${href[hash..href.len()]}"
+}
+
+/// Reads the contents as EPUB 3 has them. False when there are none in it.
+pub fn Book.read_contents(mut b: Book, d: [u8]) -> bool {
+    let t = read_tree(d, false)
+    let (at, first) = (0u64, 0u64)
+    for i in 1..t.nodes.len() {
+        if t.nodes[i].name != "nav" { continue }
+        if first == 0 { first = i }
+        if has_word(t.fact(i, "epub:type") ?? "", "toc") || t.fact(i, "role") == Option<str>.Some("doc-toc") { at = i; break }
+    }
+    if at == 0 { at = first }
+    let list = if at > 0 { t.first(at, "ol") } else { 0u64 }
+    b.lines = []
+    if list == 0 { return false }
+    let file = b.contents.clone()
+    // Entries in their order; how deep each is comes from the lists around it.
+    for i in list + 1..t.nodes[list].end.to_u64() {
+        if t.nodes[i].name != "li" || b.lines.len() >= LINES_MOST { continue }
+        let (depth, k) = (0u32, t.nodes[i].parent.to_u64())
+        while k != list && k > 0 && depth < DEPTH_MOST { if t.nodes[k].name == "ol" { depth += 1 }; k = t.nodes[k].parent.to_u64() }
+        let (link, plain, inner) = (t.child(i, "a"), t.child(i, "span"), t.child(i, "ol"))
+        if link == 0 { link = t.first(i, "a") }
+        let label = tidy(if link > 0 { t.text_in(link) } else if plain > 0 { t.text_in(plain) } else { "" })
+        let href = if link > 0 { t.said(link, "href") } else { "" }
+        if label.len() == 0 && href.len() == 0 && inner == 0 { continue }
+        b.lines.push(Line { label, href: b.placed(file, href), depth })
+    }
+    b.lines.len() > 0
+}
+
+/// The same as EPUB 2 has them.
+pub fn Book.read_old_contents(mut b: Book, d: [u8]) {
+    let t = read_tree(d, false)
+    b.lines = []
+    let map = t.first(0, "navmap")
+    if map == 0 { return }
+    let file = b.old_contents.clone()
+    for i in map + 1..t.nodes[map].end.to_u64() {
+        if t.nodes[i].name != "navpoint" || b.lines.len() >= LINES_MOST { continue }
+        let (depth, k) = (0u32, t.nodes[i].parent.to_u64())
+        while k != map && k > 0 && depth < DEPTH_MOST { depth += 1; k = t.nodes[k].parent.to_u64() }
+        let (label, to) = (t.child(i, "navlabel"), t.child(i, "content"))
+        let words = if label > 0 { t.first(label, "text") } else { 0u64 }
+        b.lines.push(Line { label: tidy(if words > 0 { t.text_in(words) } else { "" }), href: b.placed(file, if to > 0 { t.said(to, "src") } else { "" }), depth })
+    }
+}
+
+priv fn picture_kind(path: str) -> str {
+    let low = rules.plain_lower(path)
+    for k in ["png", "gif", "jpg", "jpeg", "webp", "avif"] { if low.ends_with(".$k") { return "image/${if k == "jpg" { "jpeg" } else { k.clone() }}" } }
+    ""
+}
+
+/// What a page may load by that link: a file the book lists, or a picture it forgot to. None for everything else.
+pub fn Book.asset(b: Book, folder: str, href: str, picture: bool) -> Option<(str, str)> {
+    let path = resolve(folder, href)
+    if b.by_path.get_cloned(rules.decoded(path)) is .Some(i) { let x = b.items[i.to_u64()]; return .Some((x.path.clone(), x.kind.clone())) }
+    if !picture { return .None }
+    let kind = picture_kind(rules.decoded(path))
+    if kind.len() > 0 { .Some((path, kind)) } else { .None }
+}

@@ -14,6 +14,8 @@ const NOT_IN_NIGHTLY = [
   /^com-operalibre-site\//,
   /^docs\//,
   /^verification\//,
+  // No nightly has a package with the Blood versions in it.
+  /^(apps\/[a-z]+|share-broker|script)-blood\//,
   /^script\/ci\/[^/]+\.py$/,
   // The release workflows hold packaging steps, so they still count.
   /^\.github\/(?!workflows\/(build-release|release)\.yml$)/,

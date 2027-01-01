@@ -1,0 +1,64 @@
+/// What the broker signs and later believes: that somebody may be the sender or the recipient in one room.
+namespace broker
+
+pub const LONGEST: i64 = 24 * 60 * 60
+priv const PRODUCER: str = "producer"
+priv const RECIPIENT: str = "recipient"
+
+/// `previous` is what stands in `previousNonce`: nothing at all, or a text, or something else that fits nothing.
+pub struct Claim { pub room: str, pub role: str, pub nonce: str, pub expires: i64, pub previous: Option<Option<str>> }
+
+pub fn is_url_text(t: str) -> bool { for i in 0..t.len() { let b = t.byte(i); if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '_' || b == '-') { return false } }; true }
+/// The name of a room, or a number used once.
+pub fn is_name(t: str) -> bool { t.len() >= 16 && t.len() <= 128 && is_url_text(t) }
+pub fn is_role(t: str) -> bool { t == PRODUCER || t == RECIPIENT }
+
+/// 32 bytes from 64 hexadecimal digits.
+priv fn bytes_of(t: str) -> Option<[u8; 32]> {
+    if t.len() != 64 { return .None }
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0u64..32 { out[i] = std.enc.hex_nibble(t.byte(i * 2))? * 16u8 + std.enc.hex_nibble(t.byte(i * 2 + 1))? }
+    .Some(out)
+}
+
+pub fn hexed(d: [u8]) -> str { let out = ""; for b in d { std.text.push_hex_u64(mut out, b.to_u64(), 2) }; out }
+
+/// JavaScript counts a text in pairs of bytes.
+pub fn length_there(t: str) -> u64 { let n: u64 = 0; for c in t.chars() { n = n + (if c >= 0x10000u32 { 2u64 } else { 1u64 }) }; n }
+
+pub fn can_sign(secret: str) -> bool { length_there(secret) >= 32 }
+pub fn signature(payload: str, secret: str) -> str { hexed(std.crypto.hmac_sha256(secret, payload)) }
+
+/// A claim as somebody sends it, with what the broker signed it with.
+pub struct Signed { payload: str, mark: str }
+pub fn signed(m: Members, payload: str, mark: str) -> Option<Signed> { .Some(Signed { payload: m.text(payload)?, mark: m.text(mark)? }) }
+
+/// The claim that is made, if the broker signed it, it is about this room, and it still counts.
+pub fn believed(room: str, s: Signed, secret: str, now: i64) -> Option<Claim> {
+    if length_there(s.payload) > 4096 || !can_sign(secret) { return .None }
+    for i in 0..s.mark.len() { if s.mark.byte(i) >= 'A' && s.mark.byte(i) <= 'F' { return .None } }
+    if !std.crypto.ct_eq(std.crypto.hmac_sha256(secret, s.payload), bytes_of(s.mark)?) { return .None }
+    let c = claim_in(s.payload)?
+    if c.room == room && c.expires > now { .Some(move c) } else { .None }
+}
+
+/// What a text claims, signed or not.
+pub fn claim_in(payload: str) -> Option<Claim> {
+    let m = members(payload)?
+    let role = m.text("role")?
+    if !is_role(role) { return .None }
+    .Some(Claim { room: m.text("room")?, role: move role, nonce: m.text("nonce")?, expires: m.whole("expiresAt")?, previous: if m.has("previousNonce") { .Some(m.text("previousNonce")) } else { .None } })
+}
+
+/// Whether `given` is the secret whose SHA-256 is known. How long this takes says nothing about how much was right.
+pub fn is_secret(given: str, digest: [u8]) -> bool { given.len() > 0 && digest.len() == 32 && std.crypto.ct_eq(std.crypto.sha256(given), digest) }
+
+/// The owner of the broker, by the header of a request.
+pub fn is_owner(authorization: str, digest: str) -> bool {
+    let .Some(d) = bytes_of(digest) else { return false }
+    is_secret(if authorization.starts_with("Bearer ") { authorization[7..] } else { "" }, d)
+}
+
+/// 32 bytes as 43 letters, the last of which has only four bits.
+pub fn is_recovery_secret(t: str) -> bool { t.len() == 43 && is_url_text(t) && ends_well(t.byte(42)) }
+priv fn ends_well(c: u8) -> bool { let ends = "AEIMQUYcgkosw048"; for i in 0..ends.len() { if ends.byte(i) == c { return true } }; false }

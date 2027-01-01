@@ -1,0 +1,192 @@
+/// Other addresses of the same server, such as one for at home and one for elsewhere. Each has its own sign-in.
+namespace app
+
+/// `raw` is it as JSON, so that nothing a newer version put there is lost.
+struct Alias { id: str, name: str, url: str, raw: str }
+struct Aliases {
+    all: Vec<Alias> = []
+    name: str = ""
+    url: str = ""
+    error: str = ""
+    /// The one being tried, and the one whose sign-in is asked for: "primary" or an id, "" for none.
+    trying: str = ""
+    asking: str = ""
+    to: str = ""
+    /// The password as typed. It goes to that address and nowhere else, and is let go of as it is sent.
+    word: str = ""
+    sending: str = ""
+}
+
+fn read_aliases(text: str) -> Vec<Alias> {
+    let r = rules.Reader.new(text)
+    let all: Vec<Alias> = []
+    if r.kind() != "list" { return all }
+    if r.list() { while r.more() {
+        let raw = r.raw()
+        let x = rules.Reader.new(raw)
+        let (id, name, url) = (Option<str>.None, Option<str>.None, Option<str>.None)
+        if x.object() { while x.key() is .Some(k) { match k { "id" => id = x.maybe_text(), "name" => name = x.maybe_text(), "url" => url = x.maybe_text(), _ => x.skip() } } }
+        if id is .Some(i) { if name is .Some(n) { if url is .Some(u) { all.push(Alias { id: i.clone(), name: n.clone(), url: u.clone(), raw: rules.json_again(raw) }) } } }
+    } }
+    if r.ends() { all } else { [] }
+}
+
+priv fn App.keep_aliases(mut a: App, mut p: dom.Page<Msg>) {
+    let o = rules.Out.new()
+    o.open('[')
+    for x in a.settings.aliases.all { o.raw(x.raw) }
+    o.close(']')
+    a.keep(mut p, ALIASES, o.done())
+}
+
+/// The address in its usual form, or why it cannot be one.
+@inline(never)
+fn App.checked_address(a: App, raw: str) -> Result<str, str> {
+    if !a.env.keeps_tokens() { return .Ok(rules.server_address(raw)) }
+    let good = rules.safe_server_address(raw)
+    if a.env.is_native() && good is .Ok(u) { if rules.web_url(u, "") is .Some(x) { if x.host == "localhost" || x.host == "127.0.0.1" || x.host == "[::1]" { return .Err("localhost points to this iPhone. Use the server computer's LAN address, for example http://My-Mac.local:${if a.is_jelly() || (a.phase == Phase.Server && a.door.jelly) { "8096" } else { "4920" }}.") } } }
+    good
+}
+
+priv fn App.ping_alias(mut a: App, mut p: dom.Page<Msg>, move then: SettingsMsg) {
+    let url = a.settings.aliases.to.clone()
+    let checked = a.checked_address(url)
+    let base = match checked { .Ok(u) => u.clone(), .Err(e) => { a.alias_failed(e); return } }
+    if a.is_jelly() { let _ = a.ask_jelly(mut p, base, "GET", "/api/health", "", 8000, .Settings(then)); return }
+    let r = Request { method: "GET", url: "${if base == a.env.origin { "" } else { base }}/api/health", timeout: 8000, credentials: if a.vault().has(url) { "include" } else { "same-origin" } }
+    let _ = p.ask("fetch", r.write(), .Some(.Settings(then)))
+}
+@inline(never)
+priv fn App.alias_failed(mut a: App, why: str) { a.settings.aliases.error = why.clone(); a.settings.aliases.trying = ""; a.settings.aliases.word = ""; a.settings.aliases.sending = "" }
+
+/// Whether what answered is the server this app is connected to.
+priv fn App.alias_answers(mut a: App, h: dom.Heard) -> bool {
+    if !went_well(h) { a.alias_failed(if h.status == 0 || a.is_jelly() { said(h, "Could not reach that address.") } else { "Server responded ${h.status}." }); return false }
+    if rules.is_other_server(a.stored(SERVER_ID), rules.read_server_id(h.text)) { a.alias_failed(rules.OTHER_SERVER); return false }
+    true
+}
+
+fn App.at_alias(mut a: App, mut p: dom.Page<Msg>, m: SettingsMsg, h: dom.Heard) {
+    match m {
+        .AliasName => a.settings.aliases.name = h.text.clone()
+        .AliasUrl => a.settings.aliases.url = h.text.clone()
+        .AliasWord => a.settings.aliases.word = h.text.clone()
+        .AddAlias => {
+            a.settings.aliases.error = ""
+            let name = rules.trim(a.settings.aliases.name).to_owned()
+            let raw = a.settings.aliases.url.clone()
+            let checked = a.checked_address(raw)
+            let url = match checked { .Ok(u) => u.clone(), .Err(e) => { a.settings.aliases.error = e.clone(); return } }
+            let why = if name.len() == 0 { "Alias name is required." } else if url.len() == 0 { "Alias URL is required." } else { "" }
+            for x in a.settings.aliases.all { if why.len() == 0 && rules.lower(x.name) == rules.lower(name) { why = "An alias with that name already exists." } }
+            for x in a.settings.aliases.all { if why.len() == 0 && rules.server_address(x.url) == rules.server_address(url) { why = "That server address is already saved." } }
+            if why.len() > 0 { a.settings.aliases.error = why; return }
+            a.settings.aliases.name = name
+            a.settings.aliases.to = url
+            let _ = p.ask("uuid", "{}", .Some(.Settings(.AliasId)))
+        }
+        .AliasId => {
+            let (name, url) = (a.settings.aliases.name.clone(), a.settings.aliases.to.clone())
+            // What is kept of the server goes by the first address. Name it before another can take its place.
+            if (a.stored(SERVER_IDENTITY) ?? "").len() == 0 { let own = a.server_url(); a.keep(mut p, SERVER_IDENTITY, own) }
+            let o = rules.Out.new()
+            o.open('{'); o.field("id", h.text); o.field("name", name); o.field("url", url); o.close('}')
+            a.settings.aliases.all.push(Alias { id: h.text.clone(), name, url, raw: o.done() })
+            a.keep_aliases(mut p)
+            a.settings.aliases.name = ""
+            a.settings.aliases.url = ""
+        }
+        .ForgetAlias(i) => {
+            let i = i.to_u64()
+            if i >= a.settings.aliases.all.len() { return }
+            let (id, url) = (a.settings.aliases.all[i].id.clone(), a.settings.aliases.all[i].url.clone())
+            // The address in use keeps its sign-in.
+            if rules.server_address(url) != rules.server_address(a.server_url()) { let v = a.vault(); v.forget(url); a.keep(mut p, CREDENTIALS, v.write(a.env.keeps_tokens())) }
+            a.settings.aliases.all = [x.clone() for x in a.settings.aliases.all if x.id != id]
+            a.keep_aliases(mut p)
+        }
+        .UseAlias(i) => {
+            let (id, url) = a.alias_at(i.to_u64())
+            a.settings.aliases.error = ""
+            if !a.vault().has(url) { a.settings.aliases.word = ""; a.settings.aliases.asking = id; return }
+            a.settings.aliases.trying = id
+            a.settings.aliases.to = url
+            a.ping_alias(mut p, .AliasReached)
+        }
+        .NoSignIn => { a.settings.aliases.asking = ""; a.settings.aliases.word = "" }
+        .AliasSignIn => {
+            let id = a.settings.aliases.asking.clone()
+            for i in 0..a.settings.aliases.all.len() + 1 { let (x, url) = a.alias_at(i); if x == id { a.settings.aliases.to = url } }
+            a.settings.aliases.error = ""
+            a.settings.aliases.trying = id
+            a.settings.aliases.sending = a.settings.aliases.word.clone()
+            a.settings.aliases.word = ""
+            a.ping_alias(mut p, .AliasThere)
+        }
+        .AliasThere => {
+            if !a.alias_answers(h) { return }
+            let o = rules.Out.new()
+            o.open('{'); o.field("username", if a.user is .Some(u) { u.username.clone() } else { "" }); o.field("password", a.settings.aliases.sending); o.close('}')
+            a.settings.aliases.sending = ""
+            let base = rules.server_address(a.settings.aliases.to)
+            if a.is_jelly() { let _ = a.ask_jelly(mut p, base, "POST", "/api/auth/login", o.done(), 8000, .Settings(.AliasIn)); return }
+            let r = Request { method: "POST", url: "${if base == a.env.origin { "" } else { base }}/api/auth/login", body: .Some(o.done()), credentials: a.cookies() }
+            let _ = p.ask("fetch", r.write(), .Some(.Settings(.AliasIn)))
+        }
+        .AliasIn => {
+            let got: Option<Status> = if went_well(h) { read_status(h.text) } else { .None }
+            let .Some(s) = got else { a.alias_failed(said(h, "Could not reach that address.")); return }
+            let v = a.vault()
+            v.update(a.settings.aliases.to, .Some(s.token.clone()), .Some(if s.media_token.len() > 0 { s.media_token.clone() } else { s.token.clone() }))
+            a.keep(mut p, CREDENTIALS, v.write(a.env.keeps_tokens()))
+            a.ping_alias(mut p, .AliasReached)
+        }
+        .AliasReached => {
+            if !a.alias_answers(h) { return }
+            let to = rules.server_address(a.settings.aliases.to)
+            a.keep(mut p, SERVER_URL, to)
+            let _ = p.ask("reload", "{}", .None)
+        }
+        _ => ()
+    }
+}
+
+/// The first is where the server was found at first, then the others.
+@inline(never)
+fn App.alias_at(a: App, i: u64) -> (str, str) { if i == 0 { ("primary", a.stored(SERVER_IDENTITY) ?? a.server_url()) } else { (a.settings.aliases.all[i - 1].id.clone(), a.settings.aliases.all[i - 1].url.clone()) } }
+
+fn App.draw_aliases(a: App, mut v: dom.View<Msg>, u: User) {
+    let l = a.settings.aliases
+    let here = a.server_url()
+    let signed = a.vault()
+    v.el("div", "server-aliases") { mut v =>
+        v.words("span", "settings-label", "Address aliases")
+        v.words("p", "settings-hint", "Other addresses for this server, such as Tailscale. Sign in at each once, and the app switches to one when the others are out of reach.")
+        for i in 0..l.all.len() + 1 {
+            let (id, url) = a.alias_at(i)
+            let name = if i == 0 { "Original address" } else { l.all[i - 1].name.clone() }
+            let active = url == here
+            let known = active || signed.has(url)
+            v.one_of("div", "server-alias-row", id) { mut v =>
+                v.el("span", "") { mut v => v.words("strong", "", name); v.words("small", "", url) }
+                v.el("div", "") { mut v =>
+                    if active { v.words("span", "server-alias-active", "Active") } else { v.el("button", "download-btn") { mut v => v.flag("disabled", l.trying.len() > 0); plain(mut v, .Settings(.UseAlias(i.to_u32()))); v.text(if l.trying == id { "Testing…" } else if known { "Use" } else { "Sign in" }) } }
+                    if i > 0 { v.el("button", "icon-btn") { mut v => v.attr("aria-label", "Remove $name alias"); plain(mut v, .Settings(.ForgetAlias((i - 1).to_u32()))); icon(mut v, icon_trash2(), 13, true) } }
+                }
+            }
+            if l.asking == id && !known { v.one_of("form", "server-alias-form server-alias-sign-in", "word-$id") { mut v =>
+                v.on("submit.prevent", .Settings(.AliasSignIn))
+                v.el("input", "") { mut v => v.attrs("type=password|autocomplete=current-password"); v.attr("placeholder", "Password for ${u.username}"); v.attr("aria-label", "Password for ${u.username} at $name"); v.flag("required", !a.is_jelly()); v.value(l.word); v.on("input", .Settings(.AliasWord)) }
+                v.el("button", "download-btn") { mut v => v.attr("type", "submit"); v.flag("disabled", l.trying.len() > 0); icon(mut v, icon_log_in(), 13, true); v.text(" Sign in and use") }
+                v.el("button", "download-btn") { mut v => plain(mut v, .Settings(.NoSignIn)); v.text("Cancel") }
+            } }
+        }
+        v.one_of("form", "server-alias-form server-alias-add", "add") { mut v =>
+            v.on("submit.prevent", .Settings(.AddAlias))
+            v.el("label", "") { mut v => v.words("span", "", "Name"); v.el("input", "") { mut v => v.attr("placeholder", "Tailscale"); v.flag("required", true); v.value(l.name); v.on("input", .Settings(.AliasName)) } }
+            v.el("label", "") { mut v => v.words("span", "", "Address"); v.el("input", "") { mut v => v.attrs("placeholder=http://100.x.x.x:4920|inputmode=url|autocapitalize=off|autocorrect=off"); v.flag("required", true); v.value(l.url); v.on("input", .Settings(.AliasUrl)) } }
+            v.el("button", "download-btn") { mut v => v.attr("type", "submit"); icon(mut v, icon_plus(), 13, true); v.text(" Add") }
+        }
+        if l.error.len() > 0 { v.words("p", "auth-error", l.error) }
+    }
+}

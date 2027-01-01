@@ -1,0 +1,61 @@
+/// The catalogue as OPDS, which third-party readers browse.
+namespace operalibre
+
+priv const FEED: str = "application/atom+xml;profile=opds-catalog;kind=acquisition"
+priv const NAVIGATION: str = "application/atom+xml;profile=opds-catalog;kind=navigation"
+
+/// Text for XML. Characters XML cannot hold are left out.
+pub fn xml(s: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let bad = b < 32 && b != 9 && b != 10 && b != 13
+        // U+FFFE and U+FFFF.
+        let last = b == 239 && i + 2 < s.len() && s.byte(i + 1) == 191 && s.byte(i + 2) >= 190
+        if !bad && !last && b != '&' && b != '<' && b != '>' && b != '"' && b != 39 { continue }
+        if i < from { continue }
+        out.push(s[from..i])
+        from = if last { i + 3 } else { i + 1 }
+        out.push(if bad || last { "" } else if b == '&' { "&amp;" } else if b == '<' { "&lt;" } else if b == '>' { "&gt;" } else if b == '"' { "&quot;" } else { "&apos;" })
+    }
+    out.push(s[from..])
+    out
+}
+
+priv fn feed(body: str, kind: str, req: Req) -> Answer { answer(200, "content-type: $kind\r\ncache-control: private, no-cache\r\n", body, req) }
+
+priv fn opds_entry(b: Shelved, now: str, token: str) -> str {
+    let k = apply_edits(b.book, b.edits)
+    let id = xml(b.id)
+    let out = "  <entry>\n    <id>urn:operalibre:book:$id</id>\n    <title>${xml(k.title)}</title>\n    <updated>$now</updated>\n"
+    if k.author is .Some(a) { out.push("    <author><name>${xml(a)}</name></author>\n") }
+    if k.metadata.published_date is .Some(d) { out.push("    <dc:issued>${xml(d)}</dc:issued>\n") }
+    for g in k.metadata.genres { out.push("    <category term=\"${xml(g)}\"/>\n") }
+    for t in shown_tags(b.edits) { out.push("    <category term=\"${xml(t.name)}\" label=\"Tag\"/>\n") }
+    let about = if k.narrator is .Some(n) { "Narrated by $n.\n\n" } else { "" }
+    about.push(k.metadata.description ?? "")
+    if k.seconds is .Some(s) { about.push("\n\n${k.tracks.len()} tracks, ${std.text.fmt_f64_fixed_ties_even(s / 3600.0, 1)} hours.") }
+    out.push("    <summary type=\"text\">${xml(about.trim().clone())}</summary>\n")
+    if b.cover is .Some(_) { out.push("    <link rel=\"http://opds-spec.org/image\" href=\"/api/books/$id/cover?token=$token\"/>\n") }
+    for t in k.tracks {
+        out.push("    <link rel=\"http://opds-spec.org/acquisition\" href=\"/api/books/$id/tracks/${xml(t.id)}/stream?token=$token\" type=\"${xml(media_type(t.file_name))}\" title=\"${xml(t.title)}\"/>\n")
+    }
+    out.push("  </entry>\n")
+    out
+}
+
+pub fn opds_root(req: Req, c: Caller) -> Answer needs { std.sys.Clock } {
+    let now = rfc3339(unix_now())
+    let link = "href=\"/api/opds?token=${c.media}\" type=\"$NAVIGATION\"/>\n"
+    feed("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<feed xmlns=\"http://www.w3.org/2005/Atom\" xmlns:opds=\"http://opds-spec.org/2010/catalog\">\n  <id>urn:operalibre:catalog</id>\n  <title>OperaLibre</title>\n  <updated>$now</updated>\n  <author><name>OperaLibre</name></author>\n  <link rel=\"self\" $link  <link rel=\"start\" $link  <entry>\n    <id>urn:operalibre:catalog:all</id>\n    <title>All audiobooks</title>\n    <updated>$now</updated>\n    <content type=\"text\">Everything ${xml(c.user.username)} can listen to.</content>\n    <link rel=\"subsection\" href=\"/api/opds/books?token=${c.media}\" type=\"$FEED\"/>\n  </entry>\n</feed>\n", NAVIGATION, req)
+}
+
+pub fn opds_books(req: Req, c: Caller) -> Answer needs { Catalogue, std.sys.Clock } {
+    if !Catalogue.ready() { return error_answer(503, "The library is still being scanned.", req) }
+    let now = rfc3339(unix_now())
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<feed xmlns=\"http://www.w3.org/2005/Atom\" xmlns:dc=\"http://purl.org/dc/terms/\" xmlns:opds=\"http://opds-spec.org/2010/catalog\">\n  <id>urn:operalibre:catalog:all</id>\n  <title>All audiobooks</title>\n  <updated>$now</updated>\n  <author><name>OperaLibre</name></author>\n  <link rel=\"self\" href=\"/api/opds/books?token=${c.media}\" type=\"$FEED\"/>\n  <link rel=\"start\" href=\"/api/opds?token=${c.media}\" type=\"$NAVIGATION\"/>\n"
+    for b in Catalogue.all() { if c.user.may_open(b.id) { out.push(opds_entry(b, now, c.media)) } }
+    out.push("</feed>\n")
+    feed(out, FEED, req)
+}

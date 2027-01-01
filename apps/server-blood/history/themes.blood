@@ -1,0 +1,19 @@
+/// Themes and the words in a genre tag that point to each. A word matches the start of a tag's word,
+/// or the whole word when it ends in a space. Horror and science fiction come before the broader
+/// themes that share their words. Copied from the Rust server.
+namespace history
+
+pub fn theme_words() -> Vec<(str, Vec<str>)> {
+    [
+        ("horror", ["horror", "gothic", "ghost", "supernatural", "paranormal", "occult", "vampire", "zombie", "haunt", "monster"]),
+        ("romance", ["romance", "romantic", "romantasy", "love stor"]),
+        ("scifi", ["science fiction", "sci-fi", "space opera", "cyberpunk", "first contact", "time travel", "dystopia", "post-apocalyptic", "apocalyptic", "alien", "galactic", "litrpg", "gamelit", "steampunk", "robot", "colonization", "space exploration", "military science"]),
+        ("fantasy", ["fantasy", "epic ", "dragon", "mythical", "sword", "fairy tale", "magic", "myth", "legend", "arthurian"]),
+        ("mystery", ["mystery", "mysteries", "thriller", "suspense", "crime", "detective", "sleuth", "noir", "espionage", "spy ", "spies", "psychological", "whodunit", "police", "legal "]),
+        ("comedy", ["comedy", "humor", "humour", "humorous", "satire", "parody", "funny"]),
+        ("history", ["history", "historical", "ancient", "medieval", "world war", "civil war", "victorian", "renaissance"]),
+        ("adventure", ["adventure", "action ", "military", "war ", "western", "survival", "pirate", "exploration"]),
+        ("literary", ["literary", "classics", "poetry", "drama", "plays ", "short stories", "anthologies"]),
+        ("nonfiction", ["science", "engineering", "technology", "computer", "philosophy", "psychology", "business", "politics", "social science", "sociology", "economics", "biograph", "memoir", "self-help", "self help", "personal development", "health", "wellness", "religion", "spirituality", "education", "nature", "essays", "money", "finance", "journalism", "career"]),
+    ]
+}

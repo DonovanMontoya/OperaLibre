@@ -1,0 +1,230 @@
+/// Review only: attackers that know the protocol, driven by a seed.
+namespace rtc
+
+priv fn pick(mut r: Dice, n: u64) -> u64 { r.u32().to_u64() % n }
+priv fn noise(mut r: Dice, n: u64) -> Vec<u8> { let v: Vec<u8> = []; while v.len() < n { for b in r.draw() { if v.len() < n { v.push(b) } } }; v }
+
+pub fn fuzz_parsers(seed: u64) {
+    let r = dice_of(seed + 1000000)
+    let id: [u8; 12] = [7; 12]
+    // STUN with a right checksum, so that what is inside gets read.
+    for _ in 0..40u64 {
+        let m = StunOut.new((pick(mut r, 0x4000)).to_u16(), id)
+        for _ in 0..pick(mut r, 30) { let k = [1u64, 6, 8, 9, 0xc, 0xd, 0x12, 0x13, 0x14, 0x15, 0x16, 0x20, 0x24, 0x25, 0x8028, 0x8029, 0x802a][pick(mut r, 17)]; let n = pick(mut r, 40); m.add(k.to_u16(), noise(mut r, n)) }
+        let d = m.finish(.Some("k"), true)
+        for turn in 0..3u64 {
+            let b = if turn == 0 { d.clone() } else { spoil(mut r, d) }
+            if Stun.read(b) is .Some(g) { for k in [1u16, 6, 9, 0xc, 0xd, 0x12, 0x13, 0x14, 0x15, 0x16, 0x20, 0x24] { let _ = g.get(b, k); let _ = g.get_u32(b, k); let _ = g.get_place(b, k) }; let _ = g.error(b); let _ = g.is_strange(); let _ = g.is_from(b, "k") }
+        }
+    }
+    let i = identity_of(5)
+    let der = i[0].der.clone()
+    let known = client_of(5)
+    let first = Client.hello(mut known)
+    let hello = first.view_of()[25..].to_vec()
+    for _ in 0..100u64 {
+        let c = spoil(mut r, der)
+        let _ = public_key(c)
+        let _ = first_certificate(c)
+        let _ = read_hello(spoil(mut r, hello))
+        let _ = signed_by(std.Vec.filled(65, 4u8), [1; 32], c)
+    }
+    let hash = fingerprint_text(std.crypto.sha256("x"))
+    let good = "{\"type\":\"answer\",\"sdp\":\"v=0\\r\\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\\r\\na=ice-ufrag:abcd\\r\\na=ice-pwd:0123456789012345678901\\r\\na=fingerprint:sha-256 $hash\\r\\na=setup:active\\r\\na=max-message-size:0\\r\\na=sctp-port:5000\\r\\na=candidate:1 1 udp 2130706431 10.77.0.1 5555 typ host\\r\\n\"}"
+    for _ in 0..200u64 {
+        let bad = spoil(mut r, good)
+        if (try std.text.from_utf8_slice(bad)) is .Ok(t) { if (try read_answer(t)) is .Ok(a) { assert a.fingerprint != [0u8; 32] && a.places.len() <= 32 && a.password.len() >= 22 } ; let _ = read_url(t); let _ = read_url("turn:$t"); let _ = read_url("stun:a:$t") }
+    }
+}
+
+/// Someone who holds the ICE password but not the certificate the answer names. They follow the protocol with their own
+/// keys and right hashes, in any order, repeated, left out, sealed or in the clear. They must never be let in.
+pub fn fuzz_stranger(seed: u64) -> bool {
+    let r = dice_of(seed + 2000000)
+    let c = client_of(5)
+    let own = identity_of(7)
+    let .Ok(id) = move (try own.swap_remove(0)) else { return false }
+    let s = dice_of(6)
+    let d = Dtls.new(move id, mut s)
+    let honest = pick(mut r, 8) == 0
+    let before = pick(mut r, 6) == 0
+    let (out, inside): (Vec<Vec<u8>>, Vec<Vec<u8>>) = ([], [])
+    if before { let early = Client.hello(mut c); d.receive(1, early, mut out, mut inside); assert out.len() == 0; c = client_of(5) }
+    d.expect(if honest { std.crypto.sha256(c.id[0].der) } else { std.crypto.sha256("someone else") })
+    // Applied a second time it must change nothing.
+    if pick(mut r, 3) == 0 { d.expect(std.crypto.sha256(c.id[0].der)); if !honest { assert d.expected == std.crypto.sha256("someone else") } }
+    let opening = Client.hello(mut c)
+    d.receive(2, opening, mut out, mut inside)
+    assert out.len() == 1
+    let flight = out[0].clone()
+    let lie = [Lie.None, Lie.OtherCertificate, Lie.OtherKey, Lie.BadProof, Lie.NoCertificate, Lie.BadPoint, Lie.SkipVerify, Lie.ClearFinished][pick(mut r, 8)]
+    let all = c.answer(flight, lie)
+    // The records one by one.
+    let parts: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while at < all.len() { let n = std.bytes.load_u16_be(all, at + 11).to_u64() + 13; parts.push(all.view_of()[at..at + n].to_vec()); at += n }
+    let straight = honest && lie == Lie.None && pick(mut r, 2) == 0
+    if straight { for p in parts { d.receive(3, p, mut out, mut inside) }; assert d.is_open(); return true }
+    let righted = false
+    for step in 0..(6 + pick(mut r, 30)) {
+        let p = parts[pick(mut r, parts.len())].clone()
+        let how = pick(mut r, 8)
+        if how == 0 { p = spoil(mut r, p) }
+        else if how == 1 && p.len() > 25 { let q = pick(mut r, 6).to_u8(); p[13 + 5] = q }
+        else if how == 2 && p.len() > 25 { let q = pick(mut r, 22).to_u8(); p[13] = q }
+        else if how == 3 { p = c.say([HANDSHAKE, APPLICATION, ALERT, CHANGE][pick(mut r, 4)], noise(mut r, pick(mut r, 60))) }
+        else if how == 4 {
+            // A last message that is right for what was said so far, under any number.
+            let proof: [u8; 12] = [0; 12]
+            expand(if pick(mut r, 2) == 0 { c.master } else { d.master }, "client finished", std.crypto.sha256(d.told.view_of()), mut proof)
+            let m = std.bytes.Bytes.new()
+            push_message(mut m, FINISHED, d.next_seq, proof)
+            p = if pick(mut r, 2) == 0 { c.say(HANDSHAKE, m.view_of()) } else { let f = std.bytes.Bytes.new(); push_header(mut f, HANDSHAKE, 99, m.len()); f.push_bytes(m.view_of()); f.into_vec() }
+        } else if how == 5 {
+            let m = std.bytes.Bytes.new()
+            push_message(mut m, [CLIENT_HELLO, CERTIFICATE, CLIENT_KEY, CERTIFICATE_VERIFY, 0u8, 14][pick(mut r, 6)], d.next_seq, noise(mut r, pick(mut r, 90)))
+            let f = std.bytes.Bytes.new(); push_header(mut f, HANDSHAKE, 99, m.len()); f.push_bytes(m.view_of()); p = f.into_vec()
+        }
+        d.receive(3 + step * 50 * MS, p, mut out, mut inside)
+        if pick(mut r, 5) == 0 { d.tick(3 + step * 700 * MS, mut out) }
+        assert d.parts.len() <= MOST_AHEAD
+        if !honest { assert !d.is_open() && inside.len() == 0 && d.seal("x") is .None }
+        else if lie == Lie.BadProof || lie == Lie.ClearFinished {
+            // The certificate and its key are the right ones, so a right last message, made above, may open it. Nothing else may.
+            if how == 4 { righted = true }
+            assert !d.is_open() || righted
+        } else if lie != Lie.None { assert !d.is_open() && inside.len() == 0 && d.seal("x") is .None }
+    }
+    d.is_open()
+}
+
+/// The recipient itself, who turns on the sender once the channel is open. Answers the most packets one datagram brought.
+pub fn fuzz_sctp(seed: u64) -> u64 {
+    let r = dice_of(seed + 3000000)
+    let (s, far, out) = join([5u32, 4294967200, 4294967295, 0][pick(mut r, 4)])
+    let heard: Vec<Heard> = []
+    let (now, tsn, most): (u64, u32, u64) = (1000, 4294967291, 0)
+    for _ in 0..150u64 {
+        now += pick(mut r, 900) * MS
+        if pick(mut r, 2) == 0 { let _ = s.send(false, noise(mut r, 1 + pick(mut r, 16384))); s.flush(now, mut out) }
+        let b = begin(5000, far.tag)
+        for _ in 0..1 + pick(mut r, 5) {
+            let how = pick(mut r, 12)
+            let on_way = s.sent.wrapping_sub(s.acked)
+            if how < 6 {
+                // Acknowledgements that are nearly true: any place, any gaps, in order or not.
+                let a = std.bytes.Bytes.new()
+                let up = s.acked.wrapping_add(pick(mut r, on_way.to_u64() + 2).to_u32())
+                a.push_u32_be(if pick(mut r, 12) == 0 { r.u32() } else { up })
+                a.push_u32_be([0u32, 1, 1500, 131072, 4294967295][pick(mut r, 5)])
+                let n = pick(mut r, 6)
+                a.push_u16_be(n.to_u16()); a.push_u16_be(if pick(mut r, 9) == 0 { 65535 } else { 0 })
+                let g: u32 = 1
+                for _ in 0..n { g += pick(mut r, 9).to_u32(); a.push_u16_be((g & 65535).to_u16()); g += pick(mut r, 9).to_u32(); a.push_u16_be((g & 65535).to_u16()); g += 1 }
+                push_chunk(mut b, SACK, 0, a.view_of())
+            } else if how < 9 {
+                let kind: u32 = [50u32, 51, 53, 0][pick(mut r, 4)]
+                push_chunk(mut b, DATA_CHUNK, pick(mut r, 8).to_u8(), piece(tsn.wrapping_add(pick(mut r, 5).to_u32()), [1u16, 1, 1, 0, 9][pick(mut r, 5)], kind, noise(mut r, pick(mut r, 200))))
+                if pick(mut r, 2) == 0 { tsn = tsn.wrapping_add(1) }
+            } else { push_chunk(mut b, [HEARTBEAT, RECONFIG, COOKIE_ECHO, INIT, 192u8, 9][pick(mut r, 6)], 0, noise(mut r, pick(mut r, 60))) }
+            if b.len() > 1100 { break }
+        }
+        let p = complete(move b)
+        if pick(mut r, 10) == 0 { p = { let q = spoil(mut r, p); if q.len() > 12 { let k = std.bytes.Bytes.new(); k.push_bytes(q); k.put_u32_le(8, 0); complete(move k) } else { q } } }
+        out.clear()
+        s.receive(now, p, mut out, mut heard)
+        most = std.num.max(most, out.len())
+        out.clear()
+        s.tick(now, mut out)
+        // What is counted is what is there.
+        let (lost, flight, waiting, t): (u64, u64, u64, u32) = (0, 0, 0, s.acked)
+        while t != s.last { t = t.wrapping_add(1); let k = slot_of(t); waiting += s.slots[k].size; if t.wrapping_sub(s.acked) <= s.sent.wrapping_sub(s.acked) { if s.slots[k].lost { lost += 1 } else if !s.slots[k].acked { flight += s.slots[k].size } } }
+        assert s.lost == lost && s.waiting == waiting && s.flight == flight && s.waiting <= MOST_WAITING && s.early.len() <= 64 && s.message.len() <= MOST_HEARD && heard.len() <= 64
+        heard.clear()
+        if s.over() is .Some(_) { break }
+    }
+    most
+}
+
+/// A relay that knows the password and lies, a STUN server that lies, and strangers, all at one agent.
+pub fn fuzz_ice(seed: u64) {
+    let r = dice_of(seed + 4000000)
+    let d = dice_of(seed)
+    let (relay, stun) = (Place { ip: 0x0a4d0009, port: 3478 }, Place { ip: 0x0a4d0008, port: 3478 })
+    let i = Ice.new(mut d, [Place { ip: 0x0a4d0001, port: 1000 }, Place { ip: 0x0a4d0002, port: 1001 }], [Server { place: relay, relay: true, user: "u", password: "p" }, Server { place: stun, relay: false, user: "", password: "" }], pick(mut r, 3) == 0, 0)
+    let key = std.crypto.md5("u:realm:p")
+    let (now, out): (u64, Vec<Sent>) = (1, [])
+    for step in 0..300u64 {
+        now += pick(mut r, 400) * MS
+        if step == 40 { i.answered("them", "their password 1234567", [(Place { ip: 0x0a4d0003, port: 2000 }, 5), (Place { ip: 0x7f000001, port: 53 }, 2147483647)], now) }
+        let asked = std.mem.take(mut out)
+        i.tick(now, mut out)
+        assert out.len() <= 7
+        for s in asked {
+            if pick(mut r, 4) == 0 { continue }
+            let from = s.to
+            let inner = if s.to == relay && s.data.len() > 4 && s.data[0] >= 0x40 { s.data.view_of()[4..].to_vec() } else { s.data.clone() }
+            let .Some(m) = Stun.read(inner) else { continue }
+            let k = m.kind | (if pick(mut r, 4) == 0 { 0x110 } else { 0x100 })
+            let a = StunOut.new(k, m.id)
+            if k & 0x110 == 0x110 || pick(mut r, 9) == 0 { a.add(ERROR_CODE, [0u8, 0, 4, [1u8, 38, 3, 37][pick(mut r, 4)]]); a.add(REALM, "realm"); a.add(NONCE, noise(mut r, pick(mut r, 80))) }
+            for n in [MAPPED_ADDRESS, RELAYED_ADDRESS] { if pick(mut r, 8) != 0 { a.add_place(n, Place { ip: r.u32(), port: (r.u32() & 65535).to_u16() }) } }
+            if pick(mut r, 2) == 0 { a.add_u32(LIFETIME, [0u32, 9, 10, 600, 4294967295][pick(mut r, 5)]) }
+            let whole = if s.to == relay && inner == s.data { a.finish(if pick(mut r, 9) == 0 { .None } else { .Some(key) }, true) } else { a.finish(.Some("their password 1234567"), true) }
+            if pick(mut r, 8) == 0 { whole = spoil(mut r, whole) }
+            if s.to == relay && inner != s.data { let w = std.bytes.Bytes.new(); w.push_bytes(s.data.view_of()[0..2]); w.push_u16_be(if pick(mut r, 9) == 0 { 65535 } else { whole.len().to_u16() }); w.push_bytes(whole); whole = w.into_vec() }
+            let _ = i.receive(now, s.base, from, whole, mut out)
+        }
+        // Strangers, through the relay or not, with and without the password.
+        let q = StunOut.new(BINDING, [step.to_u8(); 12])
+        q.add(USERNAME, "${i.user}:them")
+        if pick(mut r, 2) == 0 { q.add_u32(PRIORITY, r.u32()) }
+        if pick(mut r, 9) == 0 { q.add_u64(CONTROLLING, 5) }
+        let known = pick(mut r, 2) == 0
+        let from = Place { ip: r.u32(), port: (r.u32() & 65535).to_u16() }
+        let v = q.finish(.Some(if known { i.password.clone() } else { "guess" }), true)
+        let n = out.len()
+        let _ = i.receive(now, pick(mut r, 3), from, v, mut out)
+        if !known { assert out.len() == n; assert i.receive(now, 0, from, [22u8, 1, 2, 3], mut out) is .None }
+        let c = noise(mut r, pick(mut r, 60)); if c.len() > 3 { c[0] = 0x40; c[1] = (c[1] & 3) }
+        let _ = i.receive(now, pick(mut r, 2), relay, c, mut out)
+        assert i.pairs.len() <= MOST_PAIRS && i.callers.len() <= MOST_CALLERS
+        for l in i.relays { assert l.lanes.len() <= MOST_CHANNELS }
+    }
+    i.close(mut out)
+}
+
+/// What one datagram full of empty heartbeats makes this side send: its size, packets, bytes.
+pub fn heartbeats() -> (u64, u64, u64) {
+    let (s, far, out) = join(5)
+    let heard: Vec<Heard> = []
+    let b = begin(5000, far.tag)
+    while b.len() + 4 <= 2048 - 37 { push_chunk(mut b, HEARTBEAT, 0, b"") }
+    let p = complete(move b)
+    s.receive(9, p, mut out, mut heard)
+    let bytes: u64 = 0
+    for o in out { bytes += o.len() + RECORD_EXTRA }
+    (p.len() + RECORD_EXTRA, out.len(), bytes)
+}
+
+/// What one answer makes this side send to one address in 31 s: checks, bytes, the longest, how often one port in 0.2 s.
+pub fn checks(count: u64) -> (u64, u64, u64, u64) {
+    let d = dice_of(60)
+    let i = Ice.new(mut d, [Place { ip: 0x0a4d0001 + n.to_u32() * 65536, port: 1000 } for n in 0..count], [], false, 0)
+    let places = [(Place { ip: 0xc0a80101, port: (n + 1).to_u16() }, 5u32) for n in 0..32u64]
+    let (long, out): (str, Vec<Sent>) = ("", [])
+    while long.len() < 32 { long.push("A") }
+    i.answered(long, "their password 1234567", places, 1)
+    let (sent, bytes, first, one): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for t in 0..3100u64 { i.tick(1 + t * 10 * MS, mut out); for s in out { sent += 1; bytes += s.data.len(); if t < 20 && s.to.port == 1 { first += 1 }; one = std.num.max(one, s.data.len()) }; out.clear() }
+    (sent, bytes, one, first)
+}
+
+test "review: one datagram does not bring a flood of answers" { assert heartbeats().1 <= 4 }
+// With the longest name an answer may have; see `read_answer`.
+test "review: checks stay small" { assert checks(1).2 <= 170 }
+test "review: an address is asked at most every 50 ms, however many addresses there are here" { assert checks(8).3 <= 5 }
+test "review: nothing that arrives breaks a parser, a handshake, SCTP or ICE" {
+    for seed in 1..400u64 { fuzz_parsers(seed); let _ = fuzz_stranger(seed); let _ = fuzz_sctp(seed) }
+    for seed in 1..60u64 { fuzz_ice(seed) }
+}

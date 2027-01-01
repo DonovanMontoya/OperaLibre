@@ -1,0 +1,94 @@
+/// Starts what failed again when GitHub had no machine for a job, and nothing else was wrong.
+namespace tools
+
+priv const LOST: str = "was not acquired by Runner"
+/// Fails whenever a job it waits for did, so it says nothing by itself.
+priv const SUMMARY_JOB: str = "macOS app (Swift)"
+priv const MAX_ATTEMPTS: u64 = 3
+priv const HOURS: i64 = 6
+
+@derive(std.Json)
+pub struct Run {
+    id: Option<u64>, name: Option<str>, event: Option<str>, status: Option<str>,
+    @std.Json(rename: "workflow_id") workflow: Option<u64>, @std.Json(rename: "run_number") number: Option<u64>, @std.Json(rename: "run_attempt") attempt: Option<u64>,
+    @std.Json(rename: "head_sha") commit: Option<str>, @std.Json(rename: "head_branch") branch: Option<str>, @std.Json(rename: "html_url") page: Option<str>,
+}
+@derive(std.Json)
+priv struct Runs { @std.Json(rename: "workflow_runs") all: Vec<Run> }
+@derive(std.Json)
+priv struct Job { id: u64, name: str, conclusion: Option<str>, @std.Json(rename: "runner_name") runner: Option<str> }
+@derive(std.Json)
+priv struct Jobs { jobs: Vec<Job> }
+@derive(std.Json)
+priv struct Note { message: Option<str> }
+@derive(std.Json)
+priv struct PullHead { sha: str }
+@derive(std.Json)
+priv struct OpenPull { state: str, head: PullHead }
+
+priv fn runs_at(path: str) -> Vec<Run> needs { std.sys.Process } fails { Wrong } { let r: Option<Runs> = try std.json.decode<Runs>(ask_github(path, [])?); let .Some(x) = r else { fail unexpected(path) }; x.all }
+
+priv fn lost_runner(j: Job) -> bool needs { std.sys.Process } fails { Wrong } {
+    if (j.conclusion ?? "") != "cancelled" || (j.runner ?? "") != "" { return false }
+    let path = "check-runs/${j.id}/annotations"
+    let r: Option<Vec<Note>> = try std.json.decode<Vec<Note>>(ask_github(path, [])?)
+    let .Some(notes) = r else { fail unexpected(path) }
+    for n in notes { if (n.message ?? "").contains(LOST) { return true } }
+    false
+}
+
+priv fn only_lost_runners(run: Run) -> bool needs { std.sys.Process } fails { Wrong } {
+    let path = "actions/runs/${run.id ?? 0}/jobs?per_page=100"
+    let r: Option<Jobs> = try std.json.decode<Jobs>(ask_github(path, [])?)
+    let .Some(all) = r else { fail unexpected(path) }
+    let some = false
+    for j in all.jobs {
+        let end = j.conclusion ?? ""
+        if end == "success" || end == "skipped" || j.name == SUMMARY_JOB { continue }
+        some = true
+        if !lost_runner(j)? { return false }
+    }
+    some
+}
+
+priv fn still_wanted(run: Run) -> bool needs { std.sys.Process } fails { Wrong } {
+    let asked = run.event == Option<str>.Some("pull_request")
+    let commit = run.commit ?? ""
+    if asked {
+        let path = "commits/$commit/pulls"
+        let r: Option<Vec<OpenPull>> = try std.json.decode<Vec<OpenPull>>(ask_github(path, [])?)
+        let .Some(pulls) = r else { fail unexpected(path) }
+        if !(for p in pulls { if p.state == "open" && p.head.sha == commit { break true } } else { false }) { return false }
+    }
+    // Next to another run it could end that one: both can be in one group.
+    let runs = "actions/workflows/${run.workflow ?? 0}/runs"
+    for o in runs_at("$runs?branch=${as_query(run.branch ?? "")}&per_page=30")? { if o.id != run.id && ((o.number ?? 0) > (run.number ?? 0) || o.status != Option<str>.Some("completed")) { return false } }
+    if asked { return true }
+    // Releases and the documentation have one group for all branches.
+    for o in runs_at("$runs?per_page=100")? { if o.id != run.id && o.status != Option<str>.Some("completed") && o.event != Option<str>.Some("pull_request") { return false } }
+    true
+}
+
+pub fn runs_to_retry(now: std.time.Timestamp) -> Vec<Run> needs { std.sys.Process } fails { Wrong } {
+    let since = std.time.format_rfc3339(std.time.Timestamp { ns: (now.ns / 1000000000 - HOURS * 3600) * 1000000000 })
+    let failed: Vec<Run> = []
+    let page: u64 = 1
+    loop {
+        let some = runs_at("actions/runs?status=failure&created=%3E%3D$since&per_page=100&page=$page")?
+        for r in some { failed.push(r.clone()) }
+        if some.len() < 100 { break }
+        page += 1
+    }
+    let out: Vec<Run> = []
+    for r in failed { if (r.attempt ?? 1) < MAX_ATTEMPTS && only_lost_runners(r)? && still_wanted(r)? { out.push(r.clone()) } }
+    out
+}
+
+pub fn retry(dry: bool) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { Wrong } {
+    let found = runs_to_retry(std.sys.Clock.wall())?
+    for r in found {
+        say("${if dry { "Would rerun" } else { "Rerunning" }} ${r.name ?? ""} on ${r.branch ?? ""}, attempt ${(r.attempt ?? 1) + 1}: ${r.page ?? ""}")
+        if !dry { let _ = ask_github("actions/runs/${r.id ?? 0}/rerun-failed-jobs", ["-X", "POST"])? }
+    }
+    if found.len() == 0 { say("No run failed only for lack of a runner.") }
+}

@@ -1,0 +1,38 @@
+/// Addresses and the note on disk, from `AudiobookPlayerTests.swift`.
+namespace sound
+
+test "addresses keep their tokens" {
+    let s = "https://server.test/prefix/api/books/book/tracks/track/stream?token=private%2Bvalue&compact=0"
+    let c = compact_source(s)
+    assert c == "https://server.test/prefix/api/books/book/tracks/track/stream?token=private%2Bvalue&compact=1" && compact_source(c) == c && same_source(s, c)
+    assert packet_source(s) == Option<str>.Some("https://server.test/prefix/api/books/book/tracks/track/packet-stream?token=private%2Bvalue")
+    for u in ["file:///downloads/book.m4b", "https://server.test/Audio/id/stream", "https://server.test/api/books/book/download", "https://a/api/books/b/tracks/stream"] { assert compact_source(u) == u && packet_source(u) is .None }
+    assert same_source("file:///a/b%20c.m4b", "file:///a/./x/../b c.m4b") && !same_source("file:///a", "https://h/a") && !same_source("https://h/a", "https://h:1/a") && same_source("https://h/a?x", "https://h/a?y#z")
+}
+
+test "the page's own addresses become files" {
+    let there = ["/x/a b.m4b", "/x/100%.m4b", "/app/public/demo/a.mp3", "/x/twice%.m4b"]
+    let all = [("capacitor://localhost/_capacitor_file_/x/a%20b.m4b", "file:///x/a%20b.m4b"), ("capacitor://localhost/_capacitor_file_/x/100%25.m4b?v=1", "file:///x/100%25.m4b"), ("capacitor://localhost/_capacitor_file_/x/a%2520b.m4b", "file:///x/a%20b.m4b"),
+        ("capacitor://localhost/demo/a.mp3", "file:///app/public/demo/a.mp3"), ("capacitor://localhost/demo/none.mp3", ""), ("capacitor://localhost/demo/../secret", ""), ("capacitor://localhost/index.html", ""), ("https://h/x", "https://h/x"), ("file:///y", "file:///y"), ("nonsense", ""), ("", "")]
+    for x in all { let got = native_source(x.0, "/app/public", { p => (for t in there { if t == p { break true } } else { false }) }) ?? ""; assert got == x.1 }
+}
+
+test "the phone's note is read from its old place until there is a new one" {
+    provide { std.sys.MemFs, Protect.Not } {
+        let old = "{\"scopeKey\":\"account:book\",\"trackId\":\"track\",\"positionSeconds\":12,\"bookPositionSeconds\":112,\"durationSeconds\":90,\"updatedAt\":1}"
+        provide { Notes.In("/s/PlaybackRecovery", .Some(old)) } {
+            let .Some(a) = Notes.read() else { assert false; return }
+            assert a.position_seconds == 12.0
+            assert Notes.write(Checkpoint { position_seconds: 53.0, book_position_seconds: 153.5, updated_at: 2.0, ..a.clone() }) is .None
+            let .Some(b) = noted_for("account:book") else { assert false; return }
+            assert b.book_position_seconds == 153.5 && noted_for("another-account:book") is .None
+            // What Swift's decoder has to find again.
+            let text = std.sys.Fs.read_text("/s/PlaybackRecovery/checkpoint.json")?
+            for k in ["\"scopeKey\"", "\"trackId\"", "\"positionSeconds\":53", "\"bookPositionSeconds\":153.5", "\"durationSeconds\":90", "\"updatedAt\":2"] { assert text.contains(k) }
+            std.sys.Fs.write_atomic("/s/PlaybackRecovery/checkpoint.json", "{")?
+            assert Notes.read() is .None
+        }
+    }
+}
+priv layer Protect.Not: Protect { fn keep_out_of_backups(path: str) {} fn open_after_first_unlock(path: str) {} }
+

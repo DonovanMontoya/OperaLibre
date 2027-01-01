@@ -1,0 +1,142 @@
+/// `operalibre-entrypoint COMMAND ...`: starts the container's command as PUID:PGID, 1000:1000 without them, so that nobody has
+/// to prepare the owners of their folders before the first start. A container that was started with `--user` has no rights to
+/// give up, and is left alone.
+namespace container
+
+priv shareable extern service Owners {
+    @target(os: "linux") fn geteuid() -> u32 = "geteuid";
+    @target(os: "linux") fn lchown(path: std.ffi.CStr, user: u32, group: u32) -> i32 fails { std.os.Errno } = "lchown";
+    @target(os: "linux") fn fchown(fd: i32, user: u32, group: u32) -> i32 fails { std.os.Errno } = "fchown";
+    @target(os: "linux") fn setgroups(n: u64, list: Option<std.ffi.Ptr<u32>>) -> i32 fails { std.os.Errno } = "setgroups";
+    @target(os: "linux") fn setgid(group: u32) -> i32 fails { std.os.Errno } = "setgid";
+    @target(os: "linux") fn setuid(user: u32) -> i32 fails { std.os.Errno } = "setuid";
+}
+
+priv struct NoStart { why: str, code: u8 }
+priv fn no_start(why: str, code: u8 = 1) -> NoStart { NoStart { why: why.clone(), code } }
+
+@derive(std.Eq, Copy)
+priv struct Owner { user: u32, group: u32 }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let command = std.os.args()
+    if std.os.target() is .Linux {
+        provide { Owners, std.os.Libc, std.sys.ProcSys } {
+            return try { start(command)?; 0 } catch { NoStart { why, code } => { std.sys.Stdio.eprintln("operalibre: $why"); code } }
+        }
+    }
+    1
+}
+
+priv fn start(command: Vec<str>) needs { Owners, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Stdio } fails { NoStart } {
+    if command.len() == 0 { fail no_start("There is no command to start.") }
+    if Owners.geteuid() == 0 {
+        let to = Owner { user: id_in("PUID")?, group: id_in("PGID")? }
+        // The data folder belongs to the server. Docker makes a missing one as root, and a moved installation may have
+        // another owner.
+        let data = folder_in("OPERALIBRE_DATA_DIR", "/data")
+        if (try std.sys.Fs.make_dir_all(data)) is .Err(e) { fail no_start("Could not make $data: ${e.kind.message()}") }
+        if owner_of(data) != Option<Owner>.Some(to) {
+            std.sys.Stdio.eprintln("operalibre: giving $data to ${to.user}:${to.group}")
+            let refused = give_all(data, to)
+            if refused.len() > 0 { fail no_start("Could not give ${refused[0]} to ${to.user}:${to.group}${if refused.len() > 1 { ", nor ${refused.len() - 1} more" } else { "" }}.") }
+        }
+        // Owners inside a library are never changed. Only an empty folder that Docker has just made as root goes to the
+        // server, so that uploads work.
+        let library = folder_in("OPERALIBRE_LIBRARY", "/audiobooks")
+        if !give_new(library, to) { fail no_start("Could not give $library to ${to.user}:${to.group}.") }
+        become(to)?
+    }
+    let .Some(program) = std.sys.which(command[0], .BinaryOnly) else {
+        if command[0].contains("/") && owner_of(command[0]) is .Some(_) { fail no_start("${command[0]} is no program that can be started.", 126) }
+        fail no_start("There is no program ${command[0]}.", 127)
+    }
+    if (try std.sys.exec_replace(program, command, std.sys.Env.snapshot())) is .Err(e) { fail no_start("Could not start $program (error ${e.code}).", 126) }
+}
+
+/// Never back to root: the other groups go first, which only root can drop.
+priv fn become(to: Owner) needs { Owners } fails { NoStart } {
+    try {
+        let _ = Owners.setgroups(0, .None)?
+        let _ = Owners.setgid(to.group)?
+        let _ = Owners.setuid(to.user)?
+    } catch { std.os.Errno { code } => fail no_start("Could not run as ${to.user}:${to.group} (error $code).") }
+}
+
+priv fn id_in(name: str) -> u32 needs { std.sys.Env } fails { NoStart } {
+    let s = std.sys.Env.var(name) ?? ""
+    if s.len() == 0 { return 1000 }
+    let n: Option<u64> = try std.num.parse_u64(s)
+    // The last number means "leave it as it is" to the system.
+    if n is .Some(v) && v < 4294967295 { return v.to_u32() }
+    fail no_start("$name must be the number of a user or group, not '$s'.")
+}
+priv fn folder_in(name: str, usual: str) -> str needs { std.sys.Env } { let s = std.sys.Env.var(name) ?? ""; if s.len() > 0 { s } else { usual.clone() } }
+
+/// Whose it is. None when it is not there or cannot be asked.
+priv fn owner_of(path: str) -> Option<Owner> needs { std.os.Libc } {
+    let .Ok(s) = (try std.os.lstat(path)) else { return .None }
+    .Some(Owner { user: std.sys.stat_uid(s), group: std.sys.stat_gid(s) })
+}
+priv fn give(path: [u8], to: Owner) -> bool needs { Owners } {
+    try { provide { std.mem.Arena } { let _ = Owners.lchown(std.ffi.CStr.from_bytes(path)?, to.user, to.group)? }; true } catch { _ => false }
+}
+
+/// Gives a folder away that root owns and that is empty, also behind a link. False when that was called for and did not work.
+priv fn give_new(folder: str, to: Owner) -> bool needs { Owners, std.os.Libc } {
+    let .Ok(d) = move (try std.os.DirFd.open_dir(folder)) else { return true }
+    defer std.os.DirFd.close_quiet(move d)
+    let new = try { std.sys.stat_uid(d.borrow().fstat()?) == 0 && names_in(d)?.len() == 0 } catch { std.os.Errno { .. } => false }
+    !new || (try Owners.fchown(d.raw_fd(), to.user, to.group)) is .Ok(_)
+}
+
+/// Gives a folder away with all that is in it, and answers what could not be given. Links are given themselves, never what they
+/// lead to. A folder comes after what is in it, so that one interrupted halfway is taken up again at the next start.
+priv fn give_all(path: str, to: Owner) -> Vec<str> needs { Owners, std.os.Libc } {
+    let (refused, todo): (Vec<str>, Vec<(Vec<u8>, bool)>) = ([], [(std.bytes.of_str(path), false)])
+    while todo.len() > 0 {
+        let (at, seen) = todo[todo.len() - 1].clone()
+        todo.truncate(todo.len() - 1)
+        let given = true
+        if !seen {
+            match (try names_at(at.view_of())) {
+                .Ok(all) => {
+                    todo.push((at.clone(), true))
+                    for name in all { let next = at.clone(); next.push('/'); next.push_bytes(name.view_of()); todo.push((next, false)) }
+                    continue
+                },
+                .Err(e) => { given = e.code == std.os.ENOTDIR || e.code == std.os.ELOOP },
+            }
+        }
+        if !give(at.view_of(), to) || !given { refused.push(std.text.from_utf8_lossy(at.view_of()).clone()) }
+    }
+    refused
+}
+
+/// The names in a folder. A link to one is no folder.
+priv fn names_at(folder: [u8]) -> Vec<Vec<u8>> needs { std.os.Libc } fails { std.os.Errno } {
+    let d = std.os.DirFd.open_dir_nofollow_bytes(folder)?
+    defer std.os.DirFd.close_quiet(move d)
+    names_in(d)?
+}
+
+/// The names in an open folder, as the bytes they are: not every one has to be text.
+priv fn names_in(d: std.os.DirFd) -> Vec<Vec<u8>> needs { std.os.Libc } fails { std.os.Errno } {
+    let names: Vec<Vec<u8>> = []
+    provide { std.mem.Arena } {
+        let room = std.slice.new<u8>(32768, 0)
+        loop {
+            let got = provide { std.os.FdAtSys } { std.os.getdents64(d.raw_fd(), mut room)? }
+            if got <= 0 { break }
+            let at: u64 = 0
+            while at < got.to_u64() {
+                // An entry: 8 bytes for its number, 8 for its place, 2 for its length, 1 for its kind, then the name up to a zero.
+                let end = std.bytes.find_byte(room, at + 19, got.to_u64(), 0)
+                let name = room[at + 19..end]
+                if name != b"." && name != b".." { names.push(name.to_vec()) }
+                at += room[at + 16].to_u64() | (room[at + 17].to_u64() << 8)
+            }
+        }
+    }
+    names
+}

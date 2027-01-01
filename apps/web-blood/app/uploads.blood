@@ -1,0 +1,203 @@
+/// Adding books: sound files for a new one, and the text that belongs to one that is there. The files never come here:
+/// the browser holds them and reads them while it sends.
+namespace app
+
+const SOUNDS: [str; 10] = ["aac", "aiff", "flac", "m4a", "m4b", "mp3", "mp4", "ogg", "opus", "wav"]
+const DAY_MS: u64 = 86400000
+
+struct Uploads {
+    open: bool = false
+    name: str = ""
+    /// What of the chosen files is sent, by its place among them.
+    files: Vec<(u64, str, f64)> = []
+    busy: bool = false
+    error: str = ""
+    trap: u32 = 0
+    /// The book a text is added to, "" for none.
+    book: str = ""
+    title: str = ""
+    text: str = ""
+    text_busy: bool = false
+    text_error: str = ""
+    text_trap: u32 = 0
+    /// The book is one of the phone's own, and so is the text.
+    own: bool = false
+}
+
+@derive(Copy)
+enum UploadMsg { Close, Name, Files, Send, CloseText, Text, SendText }
+
+fn App.open_upload(mut a: App, mut p: dom.Page<Msg>) {
+    if !a.is_admin() || a.uploads.open { return }
+    a.uploads.open = true
+    a.uploads.trap = trap(mut p, ".upload-audiobook-card", .Upload(.Close))
+}
+fn App.open_text_upload(mut a: App, mut p: dom.Page<Msg>, at: u64) {
+    let own = a.library.books[at].source == "device"
+    a.uploads.own = own
+    if !(a.is_admin() || own) || a.uploads.text_busy { return }
+    a.uploads.book = a.library.books[at].id.clone(); a.uploads.title = a.library.books[at].title.clone(); a.uploads.text = ""; a.uploads.text_error = ""
+    a.uploads.text_trap = trap(mut p, ".upload-audiobook-card", .Upload(.CloseText))
+}
+priv fn App.close_upload(mut a: App, mut p: dom.Page<Msg>) { a.uploads.open = false; p.stop(a.uploads.trap) }
+priv fn App.close_text_upload(mut a: App, mut p: dom.Page<Msg>) { a.uploads.book = ""; p.stop(a.uploads.text_trap); do_with(mut p, "drop", "file", "ebook") }
+
+/// "m4b" of "The Book.M4B", "" for none of up to eight letters and digits.
+fn file_extension(name: str) -> str {
+    let end = name.len()
+    for i in 0..name.len() { if name.byte(i) == '?' || name.byte(i) == '#' { end = i; break } }
+    let at = end
+    while at > 0 { let b = name.byte(at - 1); if (b >= '0' && b <= '9') || ((b | 32) >= 'a' && (b | 32) <= 'z') { at -= 1 } else { break } }
+    if at == 0 || at == end || end - at > 8 || name.byte(at - 1) != '.' { return "" }
+    rules.plain_lower(name[at..end].clone())
+}
+priv fn is_sound(name: str) -> bool { let x = file_extension(name); for s in SOUNDS { if s == x { return true } }; false }
+/// The name without its last ".something".
+priv fn stem(name: str) -> str { let i = name.len(); while i > 0 { i -= 1; if name.byte(i) == '.' { return if i + 1 < name.len() { name[0u64..i].clone() } else { name.clone() } } }; name.clone() }
+
+fn App.at_upload(mut a: App, mut p: dom.Page<Msg>, m: UploadMsg, h: dom.Heard) {
+    match m {
+        .Close => if a.uploads.open && !a.uploads.busy { a.close_upload(mut p) }
+        .Name => a.uploads.name = h.text.clone()
+        .Files => {
+            let all = read_chosen(h.text)
+            let sent = Vec.new<(u64, str, f64)>()
+            let skipped = Vec.new<str>()
+            let first = ""
+            for i in 0..all.len() {
+                let sound = is_sound(all[i].name)
+                if sound && first.len() == 0 { first = all[i].name.clone() }
+                if sound || rules.lower(all[i].name).ends_with(".cue") { sent.push((i, all[i].name.clone(), all[i].size)) } else { skipped.push(all[i].name.clone()) }
+            }
+            if first.len() == 0 { sent = [] }
+            a.uploads.files = sent
+            a.uploads.error = if all.len() > 0 && first.len() == 0 { "Choose at least one audio file to upload." } else if skipped.len() > 0 { "Skipped unsupported files (${rules.joined(skipped, ", ")})." } else { "" }
+            if rules.trim(a.uploads.name).len() == 0 && first.len() > 0 { a.uploads.name = stem(first) }
+        }
+        .Send => {
+            if a.uploads.busy { return }
+            let name = rules.trim(a.uploads.name).to_owned()
+            if name.len() == 0 || a.uploads.files.len() == 0 { a.uploads.error = "Enter a book name and choose at least one audiobook file."; return }
+            a.uploads.busy = true; a.uploads.error = ""
+            let o = rules.Out.new()
+            o.open('['); o.open('{'); o.field("name", "bookName"); o.field("text", name); o.close('}')
+            for f in a.uploads.files { o.open('{'); o.field("name", "files"); o.field("file", "upload"); o.field_number("at", f.0.to_f64()); o.close('}') }
+            o.close(']')
+            let n = a.note(.UploadBook, 0, "", name, quoted_all([b.id.clone() for b in a.library.books]))
+            a.send_files(mut p, n, "/api/library/upload", o.done(), "", DAY_MS)
+        }
+        .CloseText => if a.uploads.book.len() > 0 && !a.uploads.text_busy { a.close_text_upload(mut p) }
+        .Text => {
+            let all = read_chosen(h.text)
+            a.uploads.text = ""; a.uploads.text_error = ""
+            if all.len() == 0 { return }
+            let f = all[0]
+            if !rules.lower(f.name).ends_with(".epub") { a.uploads.text_error = "Choose an EPUB (.epub) file." } else if f.size == 0.0 || f.size > 67108864.0 { a.uploads.text_error = "Choose a non-empty EPUB up to 64 MiB." } else { a.uploads.text = f.name.clone() }
+        }
+        .SendText => {
+            if a.uploads.text_busy || a.uploads.book.len() == 0 { return }
+            if a.uploads.own { a.send_text(mut p); return }
+            if a.uploads.text.len() == 0 { a.uploads.text_error = "Choose an EPUB (.epub) file."; return }
+            a.uploads.text_busy = true; a.uploads.text_error = ""
+            let n = a.note(.UploadEbook, 0, a.uploads.book, "", "")
+            a.send_files(mut p, n, "/api/books/${rules.percent(a.uploads.book)}/ebook", "[{\"name\":\"file\",\"file\":\"ebook\",\"at\":0}]", "", DAY_MS)
+        }
+    }
+}
+
+fn App.uploaded(mut a: App, mut p: dom.Page<Msg>, e: Errand, h: dom.Heard) {
+    let text = e.deed == Deed.UploadEbook
+    let got: Option<Vec<rules.Book>> = if went_well(h) { rules.read_library(h.text) } else { .None }
+    if text { a.uploads.text_busy = false } else { a.uploads.busy = false }
+    let .Some(books) = move got else {
+        if text { a.uploads.text_error = said(h, "The EPUB could not be uploaded.") } else { a.uploads.error = said(h, "The audiobook could not be uploaded.") }
+        return
+    }
+    if text {
+        for b in books {
+            if b.id != e.at { continue }
+            if !has_epub(b) { break }
+            // Listening may have gone on meanwhile, so only the files are taken over.
+            for i in 0..a.library.books.len() { if a.library.books[i].id == e.at { a.library.books[i].reading_file = b.reading_file.clone(); a.library.books[i].companions = b.companions.clone(); a.library.books[i].sync_file = b.sync_file.clone() } }
+            a.books_edited(mut p)
+            a.library.offline = false; a.library.error = ""
+            a.close_text_upload(mut p)
+            return
+        }
+        a.uploads.text_error = "The server has not paired the EPUB yet. Refresh the library to check its status."
+        return
+    }
+    let before = rules.Names.new()
+    let new = ""
+    let r = rules.Reader.new(e.more)
+    for id in r.texts() { let _ = before.add(id) }
+    for b in books { if before.find(b.id) is .None { new = b.id.clone(); break } }
+    let none: Vec<rules.Book> = []
+    let all = rules.library_after_upload(a.library.books, move books, none)
+    a.take_books(mut p, move all, true)
+    a.library.offline = false; a.library.error = ""
+    if new.len() > 0 { a.shell.selected = .Some(new) }
+    a.show_source(.Local)
+    a.close_upload(mut p)
+    a.uploads.name = ""; a.uploads.files = []
+    do_with(mut p, "drop", "file", "upload")
+}
+
+/// Some books say something else now, but it is still the same list.
+fn App.books_edited(mut a: App, mut p: dom.Page<Msg>) { a.library.version += 1; a.library.edition += 1; a.details.stale = true; a.shelf_books_changed(mut p) }
+
+priv fn upload_head(mut v: dom.View<Msg>, i: Icon, kicker: str, id: str, title: str, close: str, busy: bool, m: UploadMsg) {
+    v.el("div", "modal-head") { mut v =>
+        v.el("div", "") { mut v => v.el("span", "eyebrow") { mut v => icon(mut v, i, 13, true); v.text(" "); v.text(kicker) }; v.el("h2", "") { mut v => v.attr("id", id); v.text(title) } }
+        v.el("button", "icon-button") { mut v => v.attr("aria-label", close); v.flag("disabled", busy); plain(mut v, .Upload(m)); icon(mut v, icon_x(), 16, true) }
+    }
+}
+priv fn dialog_form(mut v: dom.View<Msg>, class: str, title: str, m: Msg) { v.attr("class", class); v.attr("tabindex", "-1"); v.attr("role", "dialog"); v.attr("aria-modal", "true"); v.attr("aria-labelledby", title); v.on("submit.prevent", m) }
+
+fn App.draw_upload(a: App, mut v: dom.View<Msg>) {
+    let d = a.uploads
+    let n = d.files.len()
+    v.el("div", "modal-scrim") { mut v => v.attr("role", "presentation"); v.el("form", "") { mut v =>
+        dialog_form(mut v, "modal-card upload-audiobook-card", "upload-audiobook-title", .Upload(.Send))
+        upload_head(mut v, icon_upload(), "Add to the collection", "upload-audiobook-title", "Upload audiobook", "Close upload", d.busy, .Close)
+        v.words("p", "upload-audiobook-hint", "Choose the audio files for one book. Include its CUE sheet if it has chapter times.")
+        v.el("label", "upload-audiobook-field") { mut v => v.words("span", "", "Book name"); v.el("input", "") { mut v => v.attr("placeholder", "The name of the library folder"); v.attr("maxlength", "200"); v.flag("required", true); v.flag("disabled", d.busy); v.value(d.name); v.on("input", .Upload(.Name)) } }
+        v.el("label", "upload-file-picker") { mut v =>
+            icon(mut v, icon_upload(), 22, true)
+            v.words("strong", "", if n > 0 { "$n file${many(n.to_f64())} selected" } else { "Choose audio files" })
+            v.words("span", "", "AAC, AIFF, FLAC, M4A, M4B, MP3, MP4, OGG, Opus, or WAV")
+            v.el("input", "") { mut v => v.attr("type", "file"); v.attr("accept", ".aac,.aiff,.flac,.m4a,.m4b,.mp3,.mp4,.ogg,.opus,.wav,.cue,audio/mp4,audio/x-m4a,audio/x-m4b,audio/*"); v.flag("multiple", true); v.flag("required", true); v.flag("disabled", d.busy); v.on("change.file-upload", .Upload(.Files)) }
+        }
+        if n > 0 { v.el("ul", "upload-file-list") { mut v => for f in d.files { v.words("li", "", f.1) } } } else { v.skip() }
+        line(mut v, "metadata-edit-error", "", d.error)
+        v.el("div", "metadata-edit-actions") { mut v =>
+            button(mut v, "", d.busy, .Upload(.Close)) { mut v => v.text("Cancel") }
+            sends(mut v, "", d.busy || n == 0) { mut v => busy_icon(mut v, d.busy, icon_upload(), 15); v.text(if d.busy { "Uploading…" } else { "Upload to library" }) }
+        }
+    } }
+}
+
+fn App.draw_text_upload(a: App, mut v: dom.View<Msg>) {
+    let d = a.uploads
+    v.el("div", "modal-scrim") { mut v => v.attr("role", "presentation"); v.el("form", "") { mut v =>
+        dialog_form(mut v, "modal-card upload-audiobook-card", "upload-ebook-title", .Upload(.SendText))
+        upload_head(mut v, icon_book_open(), "Pair with this audiobook", "upload-ebook-title", "Add matching EPUB", "Close ebook upload", d.text_busy, .CloseText)
+        v.el("p", "upload-audiobook-hint") { mut v => v.text(if d.own { "Choose an EPUB for " } else { "Upload the EPUB for " }); v.words("strong", "", d.title); v.text(". It stays beside this audiobook and becomes its reading copy.") }
+        if d.own { v.el("button", "upload-file-picker") { mut v =>
+            v.attr("type", "button"); v.flag("disabled", d.text_busy); plain(mut v, .Phone(.Own(.PickText)))
+            icon(mut v, icon_book_open(), 22, true)
+            v.words("strong", "", if d.text.len() > 0 { d.text } else { "Choose EPUB file" })
+            v.words("span", "", "Unencrypted EPUB · up to 64 MiB")
+        } } else { v.el("label", "upload-file-picker") { mut v =>
+            icon(mut v, icon_book_open(), 22, true)
+            v.words("strong", "", if d.text.len() > 0 { d.text } else { "Choose EPUB file" })
+            v.words("span", "", "Unencrypted EPUB · up to 64 MiB")
+            v.el("input", "") { mut v => v.attr("type", "file"); v.attr("accept", ".epub,application/epub+zip"); v.flag("required", true); v.flag("disabled", d.text_busy); v.on("change.file-ebook", .Upload(.Text)) }
+        } }
+        line(mut v, "metadata-edit-error", "", d.text_error)
+        v.el("div", "metadata-edit-actions") { mut v =>
+            button(mut v, "", d.text_busy, .Upload(.CloseText)) { mut v => v.text("Cancel") }
+            sends(mut v, "", d.text_busy || d.text.len() == 0) { mut v => busy_icon(mut v, d.text_busy, icon_upload(), 15); v.text(if d.text_busy { if d.own { "Adding…" } else { "Uploading…" } } else { "Add EPUB" }) }
+        }
+    } }
+}

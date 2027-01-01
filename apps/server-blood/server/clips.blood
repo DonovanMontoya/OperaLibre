@@ -1,0 +1,112 @@
+/// Clips: stretches of a book a listener saved. Private, and never a change to anyone's place.
+namespace operalibre
+
+priv const CLIPS_PER_BOOK: i64 = 500
+priv const CLIP_COLUMNS: str = "SELECT id, book_id, start_seconds, end_seconds, title, note, created_at, updated_at FROM clips "
+
+@derive(std.Json)
+priv struct ClipWrite {
+    /// Chosen by the client, so a save sent twice lands once.
+    @std.Json(rename_all: "camelCase", default: true) id: Option<str>
+    start_seconds: f64
+    end_seconds: f64
+    @std.Json(default: true) title: Option<str>
+    @std.Json(default: true) note: Option<str>
+}
+
+@derive(std.Json)
+priv struct Clip {
+    @std.Json(rename_all: "camelCase") id: str
+    book_id: str
+    start_seconds: f64
+    end_seconds: f64
+    title: Option<str>
+    note: Option<str>
+    created_at: str
+    updated_at: str
+}
+
+priv fn cell_maybe(rows: bsqlite.RowSet, row: u64, column: u64) -> Option<str> {
+    if rows.cell(row, column) is .Some(v) { if v.as_str() is .Some(s) { return .Some(s.clone()) } }
+    .None
+}
+
+priv fn clip_row(rows: bsqlite.RowSet, i: u64) -> Clip {
+    Clip {
+        id: cell_text(rows, i, 0), book_id: cell_text(rows, i, 1), start_seconds: cell_real(rows, i, 2) ?? 0.0, end_seconds: cell_real(rows, i, 3) ?? 0.0,
+        title: cell_maybe(rows, i, 4), note: cell_maybe(rows, i, 5), created_at: cell_text(rows, i, 6), updated_at: cell_text(rows, i, 7),
+    }
+}
+
+priv fn find_clip(user: str, id: str) -> Option<Clip> needs { Store } fails { StoreError } {
+    let rows = Store.rows("${CLIP_COLUMNS}WHERE user_id = ?1 AND id = ?2", [text(user), text(id)])?
+    if rows.is_empty() { .None } else { .Some(clip_row(rows, 0)) }
+}
+
+/// Fits a range to the book, or says why it cannot be a clip.
+priv fn clip_range(b: Shelved, from: f64, to: f64) -> (f64, f64) fails { Refused } {
+    let total = b.shape.seconds ?? 0.0
+    if b.shape.seconds is .None { for t in b.shape.tracks { total += t.seconds ?? 0.0 } }
+    let start = std.num.max(from, 0.0)
+    let end = if total > 0.0 { std.num.min(to, total) } else { to }
+    if end - start < 1.0 { fail stop_with(400, "A clip must be at least one second long.") }
+    if end - start > 300.0 { fail stop_with(400, "A clip can be at most five minutes long.") }
+    (start, end)
+}
+
+priv fn clip_text(s: Option<str>, most: u64, name: str) -> Option<str> fails { Refused } {
+    let .Some(raw) = s else { return .None }
+    let t = raw.trim().clone()
+    if t.len() == 0 { return .None }
+    let n: u64 = 0
+    for _ in std.text.chars(t) { n += 1 }
+    if n > most { fail stop_with(400, "The clip $name can be at most $most characters.") }
+    .Some(t)
+}
+
+pub fn list_clips(req: Req, user: User, book: str) -> Answer needs { Store, Packing } fails { StoreError } {
+    let rows = Store.rows("${CLIP_COLUMNS}WHERE user_id = ?1 AND book_id = ?2 ORDER BY start_seconds, created_at", [text(user.id), text(book)])?
+    let out: Vec<Clip> = [clip_row(rows, i) for i in 0..rows.len()]
+    json_answer(200, "{\"clips\":${std.json.encode(out)},\"canExportAudio\":${Packing.tools() is .Some(_)}}", req)
+}
+
+pub fn add_clip(req: Req, user: User, b: Shelved) -> Answer needs { Store, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    let w = read_body<ClipWrite>(req)?
+    let (start, end) = clip_range(b, w.start_seconds, w.end_seconds)?
+    let id = ""
+    if w.id is .Some(given) {
+        let plain = given.len() == 32
+        for i in 0..given.len() { let c = given.byte(i); if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { plain = false } }
+        if !plain { fail stop_with(400, "The clip id is not valid.") }
+        id = given.clone()
+    } else { for x in std.sys.Random.bytes(16)? { std.text.push_hex_u64(mut id, x.to_u64(), 2) } }
+    let title = clip_text(w.title, 200, "title")?
+    let note = clip_text(w.note, 2000, "note")?
+    let now = rfc3339(unix_now())
+    let added = Store.write([Statement {
+        text: "INSERT INTO clips (user_id, id, book_id, start_seconds, end_seconds, title, note, created_at, updated_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8 WHERE (SELECT count(*) FROM clips WHERE user_id = ?1 AND book_id = ?3) < ?9 AND NOT EXISTS (SELECT 1 FROM clips WHERE user_id = ?1 AND id = ?2)",
+        values: [text(user.id), text(id), text(b.id), real(start), real(end), maybe(title), maybe(note), text(now), number(CLIPS_PER_BOOK)],
+    }])?
+    // A repeated save answers with what the first one stored, even if it was trimmed since.
+    let .Some(kept) = find_clip(user.id, id)? else { fail stop_with(409, "This book already has $CLIPS_PER_BOOK clips. Remove one to save another.") }
+    if added == 0 && kept.book_id != b.id { fail stop_with(409, "That clip id is already in use.") }
+    json_answer(200, std.json.encode(kept), req)
+}
+
+pub fn change_clip(req: Req, user: User, b: Shelved, id: str) -> Answer needs { Store, std.sys.Clock } fails { Refused, StoreError } {
+    let w = read_body<ClipWrite>(req)?
+    let (start, end) = clip_range(b, w.start_seconds, w.end_seconds)?
+    let changed = Store.write([Statement {
+        text: "UPDATE clips SET start_seconds = ?1, end_seconds = ?2, title = ?3, note = ?4, updated_at = ?5 WHERE user_id = ?6 AND id = ?7 AND book_id = ?8",
+        values: [real(start), real(end), maybe(clip_text(w.title, 200, "title")?), maybe(clip_text(w.note, 2000, "note")?), text(rfc3339(unix_now())), text(user.id), text(id), text(b.id)],
+    }])?
+    if changed == 0 { fail stop_with(404, "Clip not found") }
+    let .Some(kept) = find_clip(user.id, id)? else { fail stop_with(404, "Clip not found") }
+    json_answer(200, std.json.encode(kept), req)
+}
+
+/// Removing a clip that is already gone is what the caller wanted.
+pub fn drop_clip(req: Req, user: User, book: str, id: str) -> Answer needs { Store } fails { StoreError } {
+    let _ = Store.write([Statement { text: "DELETE FROM clips WHERE user_id = ?1 AND id = ?2 AND book_id = ?3", values: [text(user.id), text(id), text(book)] }])?
+    answer(204, "", "", req)
+}

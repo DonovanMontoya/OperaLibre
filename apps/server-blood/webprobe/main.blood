@@ -1,0 +1,38 @@
+/// Fetches the addresses it is given and says how each went. Local ones are allowed, for test servers.
+namespace webprobe
+
+/// Trusts only the authorities in one file.
+priv layer OneAuthority(file: str): std.sys.TlsRoots needs { std.sys.Fs } {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        let pem = std.bytes.Bytes.new()
+        pem.push_str(std.sys.Fs.read_text(file) ?? "")
+        std.sys.RootSource.Pem { bytes: pem }
+    }
+}
+
+priv fn go(url: str) needs { shield.Lib, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } {
+    let began = std.sys.Clock.now()
+    let what = try {
+        provide { http.DnsLookup, shield.Live } {
+            let s = http.HttpStream.open(http.ClientRequest.get(url), http.StreamConfig { allow_private_ips: true })?
+            let n: u64 = 0
+            let end = try {
+                while true { if s.next_chunk()? is .Some(c) { n += c.len() } else { break } }
+                "whole"
+            } catch { _ => "cut off" }
+            let status = s.status()
+            http.HttpStream.close(move s)
+            "$status, $n bytes, $end"
+        }
+    } catch { e => match e { .Request { kind, .. } => "refused: $kind", .Response { kind, .. } => "bad answer: $kind" } }
+    std.sys.Stdio.eprintln("${(std.sys.Clock.now() - began) / 1000000} ms  $url  $what")
+}
+
+pub fn main() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let i: u64 = 0
+    provide { shield.Lib } { while std.sys.Env.arg(i) is .Some(u) {
+        if std.sys.Env.var("TRUST") is .Some(file) { provide { OneAuthority(file) } { go(u) } } else { go(u) }
+        i += 1
+    } }
+    0
+}

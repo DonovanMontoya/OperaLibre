@@ -1,0 +1,107 @@
+/// The shelf's rows on a phone. A list there says more of each book than in a browser, and an open foldable deals the rows
+/// out between its two leaves.
+namespace app
+
+/// Whether the shelf lies on both halves of an open phone.
+priv fn App.has_leaves(a: App) -> bool { a.phone.fold.posture != "closed" && a.phone.fold.axis == "vertical" }
+
+priv fn Run.weight(r: Run) -> f64 { (if r.folded { 0.0 } else { (r.to - r.from).to_f64() }) + 0.5 }
+/// Which leaf each heading and its books go to. An iPhone fills the left one first; elsewhere they stay as long as each
+/// other.
+priv fn App.leaf_of(a: App) -> Vec<bool> {
+    let runs = a.shelf.runs
+    let right: Vec<bool> = []
+    if !a.has_leaves() || a.shown_view() == ShelfView.Grid { return right }
+    let (l, r) = (0.0f64, 0.0f64)
+    if !a.is_ios() { for x in runs { let to = l > r; right.push(to); if to { r += x.weight() } else { l += x.weight() } }; return right }
+    let half = 0.0f64
+    for x in runs { half += x.weight() }
+    half /= 2.0
+    let turned = false
+    for i in 0..runs.len() { let w = runs[i].weight(); if i > 0 && l + w / 2.0 >= half { turned = true }; right.push(turned); l += w }
+    right
+}
+
+fn App.draw_phone_rows(a: App, mut v: dom.View<Msg>) {
+    let view = a.shown_view()
+    let lettered = a.lettered()
+    let staged = !a.shelf.drawn && a.shelf.visible.len() >= LONG
+    let right = a.leaf_of()
+    let two = a.has_leaves() && view != ShelfView.Grid
+    v.el("div", "book-list ${match view { .Grid => "is-grid", .Compact => "is-list is-compact", .List => "is-list" }} ${if lettered { "is-lettered" } else { "" }}") { mut v =>
+        for leaf in [false, true] {
+            if leaf && !two { continue }
+            v.el("div", "book-leaf") { mut v =>
+                let room = if staged { PAGE } else { a.shelf.visible.len() }
+                for r in 0..a.shelf.runs.len() {
+                    if two { if right[r] != leaf { continue } }
+                    if room == 0 && staged { break }
+                    let n = a.shelf.runs[r].to - a.shelf.runs[r].from
+                    let count = std.num.min(n, room)
+                    a.draw_run(mut v, r, if staged { count } else { n })
+                    if staged && !a.shelf.runs[r].folded { room -= count }
+                }
+            }
+        }
+        if lettered && !staged && a.shelf.runs.len() > 0 && !(a.is_ios() && view != ShelfView.Grid) { a.draw_letters(mut v) }
+    }
+}
+
+/// What a book has on this phone.
+@derive(Copy, Eq)
+enum OnPhone { None, Whole, Lacks }
+fn App.kept_here(a: App, at: u64) -> OnPhone {
+    let id = a.library.books[at].id
+    if a.phone.files.whole.get_cloned(id) is .None { return .None }
+    if a.phone.files.ready.get_cloned(id) is .Some(r) { if r.missing.len() > 0 { return .Lacks } }
+    .Whole
+}
+
+priv fn App.draw_place(a: App, mut v: dom.View<Msg>, at: u64) {
+    let b = a.library.books[at]
+    let kept = a.kept_here(at)
+    let here = a.is_demo() || kept != OnPhone.None
+    let there = !a.is_demo() && b.source != "device"
+    let words = if here { if there { "Available on the server and this device" } else { "Available on this device" } } else { "Available from the server" }
+    if kept == OnPhone.Lacks { words = "$words. Some offline files are missing. Open book details to retry." }
+    v.el("span", "book-availability ${if here { "has-device-copy" } else { "server-only" }} ${if here && there { "server-and-device" } else { "" }}") { mut v =>
+        v.attr("role", "img"); v.attr("aria-label", words); v.attr("title", words)
+        if there { glyph(mut v, icon_cloud(), 13, "1.8", "server-availability-icon") }
+        if here { glyph(mut v, icon_smartphone(), 13, "1.8", "device-availability-icon") }
+        if kept == OnPhone.Lacks { glyph(mut v, icon_triangle_alert(), 13, "1.8", "offline-warning-icon") }
+    }
+}
+
+fn App.draw_phone_row(a: App, mut v: dom.View<Msg>, k: u64) {
+    let at = a.shelf.visible[k]
+    let b = a.library.books[at]
+    let view = a.shown_view()
+    let (compact, grid, ios) = (view == ShelfView.Compact, view == ShelfView.Grid, a.is_ios())
+    let status = b.reading_status()
+    // On an iPhone nothing is chosen on the shelf until a book's page is open.
+    let selected = a.details.at == Option<u64>.Some(at) && !(ios && a.settings.tab == Tab.Shelf && a.shell.face != Face.Details)
+    let playing = a.player.book == Option<str>.Some(b.id.clone())
+    let kept = a.kept_here(at)
+    let away = a.library.offline && kept == OnPhone.None
+    let mark = dom.stamp(a.shelf.look, at * 16 + (if selected { 1 } else { 0 }) + (if playing { 2 } else { 0 }) + (match kept { .None => 0, .Whole => 4, .Lacks => 8 }))
+    mark = a.cover_mark(dom.stamp(mark, place_mark(b)), b.id)
+    v.part(b.id, mark) { mut v => v.el("button", "book-row ${if selected { "active" } else { "" }} ${if playing { "playing" } else { "" }} ${if status == rules.ReadingStatus.InProgress { "in-progress" } else { "" }} ${if away { "offline-unavailable" } else { "" }} ${if kept == OnPhone.Lacks { "has-offline-warning" } else { "" }}") { mut v =>
+        v.attr("data-book-id", b.id)
+        v.on("click", .Shelf(.Pick(at.to_u32())))
+        a.cover(mut v, at, true)
+        if ios && grid { v.skip() } else { a.draw_place(mut v, at) }
+        v.el("span", "book-text") { mut v =>
+            v.words("strong", "", b.title)
+            let (author, voice) = (b.author.clone() ?? "", b.narrator.clone() ?? "")
+            if view == ShelfView.List && author.len() > 0 && voice.len() > 0 { v.words("span", "", author); v.words("span", "book-row-narrator", "Narrated by $voice") } else {
+                let by = if !ios { b.subtitle() } else if author.len() == 0 { voice } else if grid || voice.len() == 0 { author } else { "$author • $voice" }
+                v.words("span", "", if by.len() > 0 { by } else { rules.count_label(b.track_count, "track", .None) })
+            }
+            if !compact { a.draw_facts(mut v, b, grid) }
+            a.draw_reading(mut v, b, compact || grid)
+            if ios && grid { a.draw_place(mut v, at) }
+            a.draw_progress(mut v, b, compact)
+            if !compact { a.draw_sharers(mut v, b, grid) }
+        }
+    } }
+}

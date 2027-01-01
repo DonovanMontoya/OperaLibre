@@ -1,0 +1,62 @@
+/// Small things every area draws with.
+namespace app
+
+@inline(never)
+fn icon(mut v: dom.View<Msg>, i: Icon, size: u64, _hidden: bool) { glyph(mut v, i, size, "2", "") }
+/// An icon with its own line width and class names of its own.
+@inline(never)
+fn glyph(mut v: dom.View<Msg>, i: Icon, size: u64, line: str, class: str) { shape(mut v, i, size, line, "none", class) }
+@inline(never)
+fn filled(mut v: dom.View<Msg>, i: Icon, size: u64) { shape(mut v, i, size, "2", "currentColor", "") }
+
+@inline(never)
+fn shape(mut v: dom.View<Msg>, i: Icon, size: u64, line: str, fill: str, class: str) {
+    v.el("svg", "") { mut v =>
+        let s = "$size"
+        v.attr("xmlns", "http://www.w3.org/2000/svg")
+        v.attr("width", s)
+        v.attr("height", s)
+        v.attr("viewBox", "0 0 24 24")
+        v.attr("fill", fill)
+        v.attr("stroke", "currentColor")
+        v.attr("stroke-width", line)
+        v.attrs("stroke-linecap=round|stroke-linejoin=round")
+        if class.len() > 0 { let c = "${i.class} $class"; v.attr("class", c) } else { v.attr("class", i.class) }
+        v.attr("aria-hidden", "true")
+        shapes(mut v, i.inside)
+    }
+}
+
+/// Where `c` is next in `s`, or its end.
+priv fn upto(s: str, from: u64, c: u8) -> u64 { let i = from; while i < s.len() && s.byte(i) != c { i += 1 }; i }
+
+/// Draws "tag|name=value|name=value~tag|...", as tools/icons.mjs and the pictures of accounts have it.
+@inline(never)
+fn shapes(mut v: dom.View<Msg>, all: str) {
+    let at: u64 = 0
+    while at < all.len() {
+        let end = upto(all, at, '~')
+        let name = std.num.min(upto(all, at, '|'), end)
+        v.el(all[at..name], "") { mut v =>
+            let k = name + 1
+            while k < end {
+                let stop = std.num.min(upto(all, k, '|'), end)
+                let is = upto(all, k, '=')
+                if is < stop { v.attr(all[k..is], all[is + 1..stop]) }
+                k = stop + 1
+            }
+        }
+        at = end + 1
+    }
+}
+
+/// A class that is there also when it is empty, as React writes it.
+fn classed(mut v: dom.View<Msg>, tag: str, class: str, body: |mut dom.View<Msg>| -> ()) { v.el(tag, "") { mut v => v.attr("class", class); body(mut v) } }
+
+@inline(never)
+fn yes_no(on: bool) -> str { if on { "true" } else { "false" } }
+/// A button of the usual kind.
+@inline(never)
+fn plain(mut v: dom.View<Msg>, m: Msg) { v.attr("type", "button"); v.on("click", m) }
+/// `s.length` as JavaScript has it.
+fn units(s: str) -> u64 { let n: u64 = 0; for i in 0..s.len() { let b = s.byte(i); if b < 0x80 || b >= 0xC0 { n += if b >= 0xF0 { 2 } else { 1 } } }; n }

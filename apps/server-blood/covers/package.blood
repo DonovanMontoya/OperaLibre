@@ -1,0 +1,6 @@
+/// Cover pictures: decoding, turning upright, resizing and naming.
+Package {
+    name: "covers"
+    caps: []
+    deps: [Dep { name: "image", source: .Blood, caps: [] }]
+}

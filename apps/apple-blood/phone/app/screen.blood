@@ -1,0 +1,724 @@
+/// The window: the web view, the tab bar over it, and what lies above both for a moment. `tabs` decides where things are.
+namespace phoneapp
+
+struct Host { id: str, page: u64, tab: u64 }
+struct Serve { task: u64, path: str, at: i64, end: i64 }
+struct TurnMemory { n: u64 = 0, still: u64 = 0, holder: u64 = 0, shown: bool = true }
+struct ScreenMemory {
+    size: Option<kit.Size> = .None
+    /// The screen the window was laid out on last.
+    screen: Option<tabs.Size> = .None
+    hosts: Vec<Host> = []
+    serves: Vec<Serve> = []
+    turn: TurnMemory = TurnMemory {}
+    cover: u64 = 0
+    touch: kit.Point = kit.Point { x: 0.0, y: 0.0 }
+    strayed: bool = false
+    /// What StatusBar.setStyle chose. 0 follows the phone.
+    status_style: i64 = 0
+    /// The turns the page allows, 0 while it has not said.
+    turns: u64 = 0
+    posture: str = "unknown"
+    angle: Option<f64> = .None
+    fold: str = "{\"posture\":\"unknown\"}"
+    focus: u64 = 0
+    rule_start: f64 = 0.0
+    /// The car is on its way to what is playing.
+    pushing: bool = false
+}
+
+const ON_FADE: i64 = 20
+const ON_FADED: i64 = 21
+const ON_GROUND: i64 = 22
+const ON_COLOUR: i64 = 23
+const ON_SNAP: i64 = 24
+const ON_RAIL: i64 = 25
+const ON_TURN_ALONG: i64 = 26
+const ON_TURN_OVER: i64 = 27
+const ON_TURN_DRAWN: i64 = 28
+const ON_TAB_PAGE: i64 = 29
+const ON_LAY: i64 = 30
+const ON_CHOOSE: i64 = 31
+const ON_SPINE: i64 = 32
+const ON_SAID: i64 = 33
+const ON_FIELD: i64 = 34
+
+/// What `later` is for. The rest of the number says which.
+const LATER_MIX: u64 = 1
+const LATER_SHADE: u64 = 2
+const LATER_COVER: u64 = 3
+const LATER_LAUNCH: u64 = 4
+const LATER_TURN: u64 = 5
+const LATER_LOOK: u64 = 6
+const LATER_COLOURS: u64 = 7
+const LATER_CHOSEN: u64 = 8
+const LATER_TOUCH: u64 = 9
+const LATER_LAY: u64 = 10
+const LATER_SERVE: u64 = 11
+const LATER_DROP: u64 = 12
+
+/// The tab bar's own memory. Only the main thread has it, and nothing of Apple's but the settings is called meanwhile.
+fn tab<R>(f: |mut tabs.Tabs| -> R from { f }) -> R needs { Door } {
+    let id = mem({ mut m => m.tabs })
+    let t = std.hot.box_take<tabs.Tabs>(id)
+    let r = f(mut t)
+    std.hot.box_put(id, move t)
+    move r
+}
+fn box(r: kit.Rect) -> tabs.Rect { tabs.at(r.x, r.y, r.w, r.h) }
+fn unbox(r: tabs.Rect) -> kit.Rect { kit.Rect { x: r.x, y: r.y, w: r.w, h: r.h } }
+fn rect(x: f64, y: f64, w: f64, h: f64) -> kit.Rect { kit.Rect { x, y, w, h } }
+fn insets(i: Insets) -> tabs.Insets { tabs.Insets { top: i.top, left: i.left, bottom: i.bottom, right: i.right } }
+fn dye(c: tabs.Colour) -> Option<kit.Obj> needs { Door } { Ui.colour(Ui.c_colour(), c.r, c.g, c.b, c.a) }
+fn faded(c: tabs.Colour, a: f64) -> Option<kit.Obj> needs { Door } { Ui.colour(Ui.c_colour(), c.r, c.g, c.b, a) }
+fn clear() -> Option<kit.Obj> needs { Door } { Ui.colour(Ui.c_colour(), 0.0, 0.0, 0.0, 0.0) }
+fn now() -> f64 needs { Door } { Av.wall() + 978307200.0 }
+fn on_pad() -> bool needs { Door } { Ui.idiom(Ui.device(Ui.c_device())) == 1 }
+fn draws_rule() -> bool needs { Door } { on_pad() && !Ui.less_motion() }
+fn either(a: Option<kit.Obj>, b: Option<kit.Obj>) -> Option<kit.Obj> { if a is .None { b } else { a } }
+fn root_view() -> Option<kit.Obj> needs { Door } { let r = thing("root"); if r is .None { .None } else { Ui.view(r) } }
+fn new_view(cls: Option<kit.Obj>, r: kit.Rect) -> Option<kit.Obj> needs { Door } { let v = kit.made(Ui.framed(kit.Apple.alloc(cls), r)); Ui.set_grows(v, 18); v }
+
+/// Runs a script in the page.
+fn run(script: str) needs { Door } { let w = thing("web"); if w is .Some(_) { Ui.run(w, kit.text(script), .None) } }
+
+/// The window's scene has appeared. There is one page, so a second window takes it over and the one before is closed.
+fn put_in_window(window: Option<kit.Obj>) needs { Door, car.Settings } {
+    // Held for as long as this takes: it is let go of below.
+    let old = kit.made(kit.keep(thing("window")))
+    hold("window", window)
+    if thing("root") is .None { make_root() }
+    let root = thing("root")
+    if old is .Some(_) && kit.raw(old) != kit.raw(window) {
+        Ui.set_root(old, kit.new_object(.Some(Ui.c_controller())))
+        let s = Ui.scene(old)
+        if s is .Some(_) { Ui.close_scene(Ui.app(Ui.c_app()), Ui.scene_session(s), .None, .None) }
+    }
+    Ui.set_root(window, root)
+}
+fn make_root() needs { Door, car.Settings } {
+    let start = (now() * 1000.0).round()
+    mem({ mut m => m.screen.rule_start = start })
+    let root = kit.new_object(kit.class("OperaRoot"))
+    hold("root", root)
+    let v = Ui.view(root)
+    Ui.set_ground(v, either(Ui.colour_named(Ui.c_colour(), kit.text("LaunchGround")), dye(tabs.SPINE)))
+    let bars = kit.new_object(.Some(Ui.c_bars()))
+    hold("bars", bars)
+    Ui.set_ground(Ui.view(bars), clear())
+    let p = recall()
+    paint_bar()
+    paint(p)
+    Ui.set_bars_delegate(bars, root)
+    // A plain bar, where the system could also make it a side bar.
+    if kit.can(bars, "setMode:") { Ui.set_mode(bars, 1) }
+    let inner = kit.new_object(.Some(Ui.c_controller()))
+    hold("page", inner)
+    let web = make_web(start)
+    Ui.set_view(inner, web)
+    Ui.add_child(root, inner)
+    Ui.set_grows_so(web, false)
+    Ui.add(v, web)
+    Ui.moved_to(inner, root)
+    paint_web()
+    let holds: Vec<Option<kit.Obj>> = [Ui.same(Ui.top(web), Ui.top(v)), Ui.same(Ui.bottom(web), Ui.bottom(v)), Ui.same(Ui.left(web), Ui.left(v)), Ui.same(Ui.right(web), Ui.right(v))]
+    let list = kit.list(holds)
+    hold("edges", list)
+    Ui.hold_so(Ui.c_constraint(), list)
+    hold_launch(v)
+    let over = new_view(kit.class("OperaOverlay"), Ui.bounds(v))
+    hold("overlay", over)
+    Ui.set_ground(over, clear())
+    let touch = kit.new_object(kit.class("OperaTouch"))
+    Ui.set_cancels(touch, false)
+    Ui.set_delays(touch, false)
+    Ui.add_touch(over, touch)
+    Ui.add(v, over)
+    let probe = new_view(kit.class("OperaProbe"), Ui.bounds(web))
+    hold("probe", probe)
+    Ui.set_touch(probe, false)
+    Ui.set_ground(probe, clear())
+    Ui.add(web, probe)
+    Ui.watch_fold(root, probe)
+    lay_out()
+    let _ = Ui.load(web, Net.request(Net.c_request(), kit.url(page.HOME)))
+}
+fn recall() -> tabs.Paint needs { Door, car.Settings } { let id = mem({ mut m => m.tabs }); let t = std.hot.box_take<tabs.Tabs>(id); let p = t.recall(); std.hot.box_put(id, move t); p }
+
+// The web view.
+
+fn make_web(start: f64) -> Option<kit.Obj> needs { Door } {
+    let ear = kit.new_object(kit.class("OperaWeb"))
+    hold("web ear", ear)
+    let c = kit.new_object(.Some(Ui.c_web_config()))
+    Ui.set_inline(c, true)
+    Ui.set_whole(c, false)
+    Ui.set_airplay(c, true)
+    Ui.set_must_tap(c, 0)
+    Ui.set_full(Ui.preferences(c), true)
+    Ui.set_mobile(Ui.page_preferences(c), 1)
+    Ui.set_scheme(c, ear, kit.text("capacitor"))
+    let s = Ui.scripts(c)
+    Ui.listen(s, ear, kit.text("bridge"))
+    Ui.add_script(s, kit.made(Ui.script(kit.Apple.alloc(.Some(Ui.c_script())), kit.text(page.BRIDGE), 0, true)))
+    // Read at the page's first drawing, before anything else runs.
+    if draws_rule() { Ui.add_script(s, kit.made(Ui.script(kit.Apple.alloc(.Some(Ui.c_script())), kit.text("document.documentElement.dataset.launchRuleStart = '${start.to_i64()}'"), 0, true))) }
+    let w = kit.made(Ui.web(kit.Apple.alloc(.Some(Ui.c_web())), rect(0.0, 0.0, 320.0, 480.0), c))
+    hold("web", w)
+    Ui.set_travel(w, ear)
+    Ui.set_asker(w, ear)
+    Ui.set_preview(w, false)
+    Ui.set_opaque(w, false)
+    let scroll = Ui.scroller(w)
+    Ui.set_bounces(scroll, false)
+    Ui.set_adjusts(scroll, 2)
+    if kit.can(scroll, "topEdgeEffect") { Ui.set_effect_hidden(Ui.top_effect(scroll), true) }
+    page_may_focus()
+    w
+}
+/// A page's own `focus()` opens the keyboard, as Capacitor has arranged it: WebKit has no public switch. Where the method
+/// is missing nothing changes but that a field has to be tapped.
+fn page_may_focus() needs { Door } {
+    if mem({ mut m => m.screen.focus != 0 }) { return }
+    let k = kit.Apple.method_in(kit.class("WKContentView"), kit.selector("_elementDidFocus:userIsInteracting:blurPreviousNode:activityStateChanges:userObject:"))
+    if k == 0 { return }
+    let old = Ui.method_code(k)
+    mem({ mut m => m.screen.focus = old })
+    let _ = Ui.set_method_code(k, Ui.focus_at())
+}
+
+/// One request of the page. Short files are answered at once, long ones a piece at a time, so that touches are not held up.
+const PIECE: i64 = 1048576
+fn scheme_asked(task: Option<kit.Obj>) needs { Door } {
+    let r = Ui.piece(task)
+    let u = Road.request_url(r)
+    let (homes, res) = mem({ mut m => (m.homes.clone(), m.resources.clone()) })
+    match page.serve(kit.words(kit.Apple.url_text(u)), kit.some_words(Ui.piece_header(r, kit.text("Range"))), res, homes) {
+        .Err(why) => Ui.refuse(task, an_error(why)),
+        .Ok(s) => {
+            if s.plain { Ui.head(task, kit.made(Ui.plain_answer(kit.Apple.alloc(.Some(Ui.c_plain_answer())), u, kit.text(s.kind), s.length, .None))) }
+            else {
+                let h = kit.Apple.new_dictionary(kit.Apple.c_dictionary())
+                for x in s.headers { kit.Apple.put(h, kit.text(x.1), kit.text(x.0)) }
+                Ui.head(task, kit.made(Ui.answer(kit.Apple.alloc(.Some(Ui.c_answer())), u, s.status, kit.text("HTTP/1.1"), h)))
+            }
+            let kept = kit.raw(kit.keep(task))
+            let one = Serve { task: kept, path: s.path.clone(), at: s.from, end: s.from + s.length }
+            mem({ mut m => m.screen.serves.push(one.clone()) })
+            if serve_piece(one) { kit.soon(Ui.later_at(), LATER_SERVE) }
+        }
+    }
+}
+/// Whether there is more.
+fn serve_piece(s: Serve) -> bool needs { Door } {
+    let task = kit.at(s.task)
+    let n = std.num.min(PIECE, s.end - s.at)
+    let b = std.bytes.Bytes.new()
+    let r = try { if n > 0 { let fd = std.sys.Fs.open(s.path, .Read)?; defer std.sys.close_quiet(move fd); while b.len().to_i64() < n { if std.sys.Fs.read_at(fd, s.at.to_u64() + b.len(), n.to_u64() - b.len(), mut b)? == 0 { break } } } }
+    let whole = b.len().to_i64() == n
+    if whole && n > 0 { Ui.give(task, kit.data(b.view_of())) }
+    let more = whole && s.at + n < s.end
+    // While it was handed over the page may have given up.
+    let there = mem({ mut m => { let f = false; for i in 0..m.screen.serves.len() { if m.screen.serves[i].task == s.task { f = true; m.screen.serves[i].at = s.at + n } }; if !more { m.screen.serves = [x.clone() for x in m.screen.serves if x.task != s.task] }; f } })
+    if !there { return false }
+    if !more { if whole { Ui.given(task) } else { Ui.refuse(task, an_error(match r { .Err(e) => e.kind.message(), .Ok(_) => "The file ended early." })) }; kit.drop(task) }
+    more
+}
+fn served(all: Vec<Serve>, task: u64) -> bool { for x in all { if x.task == task { return true } }; false }
+fn serve_more() needs { Door } { let all = mem({ mut m => m.screen.serves.clone() }); let more = false; for s in all { if mem({ mut m => served(m.screen.serves, s.task) }) { if serve_piece(s) { more = true } } }; if more { kit.soon(Ui.later_at(), LATER_SERVE) } }
+fn scheme_dropped(task: Option<kit.Obj>) needs { Door } {
+    let t = kit.raw(task)
+    if mem({ mut m => { let had = served(m.screen.serves, t); m.screen.serves = [x.clone() for x in m.screen.serves if x.task != t]; had } }) { kit.drop(task) }
+}
+
+fn page_said(m: Option<kit.Obj>) needs { Door } { if Ui.is_top(Ui.said_in(m)) { let b = Ui.said(m); if kit.Apple.is_a(b, .Some(kit.Apple.c_string())) { hear(.In(.Message(kit.words(b)))) } } }
+/// 1: go there, 0: stay.
+fn page_goes(action: Option<kit.Obj>) -> u64 needs { Door } {
+    let u = Road.request_url(Ui.wants(action))
+    let into = Ui.into(action)
+    match page.leads(kit.words(kit.Apple.url_text(u)), into is .None || Ui.is_top(into)) {
+        .Here => 1,
+        .Nowhere => 0,
+        .Outside => { let s: Option<kit.Obj> = { let w = thing("window"); if w is .None { .None } else { Ui.scene(w) } }; if s is .Some(_) && Ui.scene_state(s) == 0 { Ui.open(Ui.app(Ui.c_app()), u, kit.Apple.new_dictionary(kit.Apple.c_dictionary()), .None) }; 0 }
+    }
+}
+fn page_loaded() needs { Door } { let w = thing("web"); Ui.set_opaque(w, true); paint_web() }
+
+/// `alert`, `confirm` and `prompt`. `kind` 0, 1 and 2. The page waits for `done`, so it is called whatever happens.
+fn page_asks(kind: u64, text: str, first: str, done: Option<kit.Obj>) needs { Door } {
+    let a = Ui.alert(Ui.c_alert(), .None, kit.text(text), 1)
+    let d = kit.raw(kit.keep(done))
+    if kind == 2 { Ui.add_field(a, block(ON_FIELD, kit.raw(kit.keep(kit.text(first))), 0)) }
+    if kind > 0 { Ui.add_choice(a, Ui.choice(Ui.c_alert_action(), kit.text("Cancel"), 1, block(ON_SAID, d, kind << 1))) }
+    hold("alert", a)
+    Ui.add_choice(a, Ui.choice(Ui.c_alert_action(), kit.text("Ok"), 0, block(ON_SAID, d, (kind << 1) | 1)))
+    let c = top_controller()
+    if c is .None { page_asked(d, kind << 1); return }
+    Ui.present(c, a, true, .None)
+}
+fn page_asked(done: u64, how: u64) needs { Door } {
+    let yes = how & 1
+    match how >> 1 {
+        0 => kit.call(kit.at(done), 0, 0, 0),
+        1 => kit.call(kit.at(done), yes, 0, 0),
+        _ => { let text: Option<kit.Obj> = if yes == 1 { let f = Ui.fields(thing("alert")); if f is .Some(_) && kit.Apple.count(f) > 0 { Ui.field_text(kit.Apple.item(f, 0)) } else { .None } } else { .None }; kit.call(kit.at(done), kit.raw(text), 0, 0) }
+    }
+    kit.drop(kit.at(done))
+    hold("alert", .None)
+}
+/// Whoever is in front of everything now.
+fn top_controller() -> Option<kit.Obj> needs { Door } {
+    if thing("window") is .None { return .None }
+    let c = thing("root")
+    if c is .None { return .None }
+    loop { let o = Ui.over(c); if o is .None { break c }; c = o }
+}
+
+// Colours.
+
+fn paint(p: tabs.Paint) needs { Door } {
+    if p.bar { paint_bar() }
+    if p.ground is .None { return }
+    if p.first { paint_ground() } else { Ui.moves(Ui.c_view(), 0.26, 0.0, 0, block(ON_GROUND, 0, 0), .None) }
+}
+fn paint_ground() needs { Door } {
+    let .Some(c) = tab({ mut t => t.chrome }) else { return }
+    Ui.set_ground(root_view(), dye(c))
+    paint_web()
+    Ui.renew_status_bar(thing("root"))
+}
+fn paint_web() needs { Door } {
+    let .Some(c) = tab({ mut t => t.chrome }) else { return }
+    let w = thing("web")
+    if w is .None { return }
+    Ui.set_ground(w, dye(c))
+    Ui.set_ground(Ui.scroller(w), dye(c))
+}
+/// Liquid Glass draws the chosen tab again beneath its lens, and that copy keeps the colour it was given. One that follows
+/// the bar's own style is right there as well.
+fn by_style(dark: Option<kit.Obj>, light: Option<kit.Obj>) -> Option<kit.Obj> needs { Door } {
+    let c = Ui.colour_by(Ui.c_colour(), block(ON_COLOUR, kit.raw(dark), kit.raw(light)))
+    Av.tie(c, 1, dark, 1)
+    Av.tie(c, 2, light, 1)
+    c
+}
+fn inked(c: Option<kit.Obj>) -> Option<kit.Obj> needs { Door } { let d = kit.Apple.new_dictionary(kit.Apple.c_dictionary()); kit.Apple.put(d, c, kit.constant(Ui.a_colour())); d }
+fn paint_bar() needs { Door } {
+    let (accent, dark, bar, chrome) = tab({ mut t => (t.accent, t.dark, t.bar_tint, t.chrome) })
+    let bars = thing("bars")
+    if bars is .None { return }
+    let chosen = by_style(dye(tabs.BRASS), dye(accent ?? tabs.OXBLOOD))
+    let resting = by_style(faded(tabs.PARCHMENT, 0.75), faded(tabs.SPINE, 0.75))
+    Ui.set_style(bars, if dark { 2 } else { 1 })
+    Ui.set_tint(Ui.view(bars), chosen)
+    let look = kit.new_object(.Some(Ui.c_bar_look()))
+    Ui.usual_look(look)
+    let ground: Option<tabs.Colour> = if bar is .Some(_) { bar } else { chrome }
+    Ui.set_look_ground(look, if ground is .Some(c) { faded(c, 0.9) } else { .None })
+    Ui.set_look_shadow(look, clear())
+    for item in [Ui.stacked(look), Ui.inline_look(look), Ui.compact(look)] {
+        for s in [(Ui.at_rest(item), resting), (Ui.when_chosen(item), chosen)] {
+            Ui.set_icon_colour(s.0, s.1)
+            Ui.set_title_look(s.0, inked(s.1))
+            Ui.set_badge_ground(s.0, dye(tabs.OXBLOOD))
+            Ui.set_badge_look(s.0, inked(dye(tabs.PARCHMENT)))
+        }
+    }
+    let b = Ui.bar(bars)
+    Ui.set_look(b, look)
+    Ui.set_edge_look(b, look)
+    Ui.set_tint(b, chosen)
+    Ui.set_resting(b, resting)
+}
+
+// What lies over the page for a while.
+
+/// `how`: 1 slow at first, 2 slow at the end; 4 more: from where it is now. The view is let go of when it is over.
+fn fade(v: Option<kit.Obj>, to: f64, long: f64, late: f64, how: u64, leaves: bool) needs { Door } {
+    if v is .None { return }
+    let kept = kit.raw(kit.keep(v))
+    Ui.moves(Ui.c_view(), long, late, ((how & 3) << 16) | (how & 4), block(ON_FADE, kept, bits(to)), block(ON_FADED, kept, if leaves { 1 } else { 0 }))
+}
+fn snapshot(v: Option<kit.Obj>) -> Option<kit.Obj> needs { Door } {
+    let r = kit.made(Ui.drawing(kit.Apple.alloc(.Some(Ui.c_drawing())), Ui.bounds(v)))
+    kit.made(Ui.image_view(kit.Apple.alloc(.Some(Ui.c_image_view())), Ui.drawn(r, block(ON_SNAP, kit.raw(v), 0))))
+}
+fn cover_page() needs { Door } {
+    let v = root_view()
+    let b = Ui.bounds(v)
+    if thing("held page") is .Some(_) || b.w <= 0.0 || b.h <= 0.0 { return }
+    let s = snapshot(v)
+    Ui.set_frame(s, b)
+    Ui.set_grows(s, 18)
+    Ui.add(v, s)
+    hold("held page", s)
+    let n = next_number()
+    mem({ mut m => m.screen.cover = n })
+    kit.after(1000, Ui.later_at(), LATER_COVER | (n << 8))
+}
+/// The held frame leaves a little faster than the new page comes up through a veil of the ground, so that the two never show
+/// through each other and the screen is never empty.
+fn reveal() needs { Door } {
+    let c = thing("held page")
+    mem({ mut m => m.screen.cover = 0 })
+    if c is .None { return }
+    let v = root_view()
+    let veil = new_view(.Some(Ui.c_view()), Ui.bounds(v))
+    Ui.set_touch(veil, false)
+    Ui.set_ground(veil, Ui.ground(v))
+    Ui.add_below(v, veil, c)
+    fade(c, 0.0, 0.12, 0.0, 1, true)
+    fade(veil, 0.0, 0.18, 0.0, 2, true)
+    hold("held page", .None)
+}
+
+fn colour_for(name: str, traits: Option<kit.Obj>) -> Option<kit.Obj> needs { Door } { let x = Ui.colour_named(Ui.c_colour(), kit.text(name)); if x is .None { .None } else { Ui.colour_in(x, traits) } }
+/// Keeps the launch screen's word in place until the page's own cover has drawn it on the same spot.
+fn hold_launch(v: Option<kit.Obj>) needs { Door, car.Settings } {
+    let w = thing("window")
+    let dark = tabs.launch_is_dark(Ui.style(Ui.traits_of(if w is .Some(_) { w } else { v })) == 2)
+    let c = tabs.launch_colours(dark)
+    let traits = Ui.traits(Ui.c_traits(), if dark { 2 } else { 1 })
+    let b = Ui.bounds(v)
+    let hold_view = new_view(.Some(Ui.c_view()), b)
+    Ui.set_touch(hold_view, false)
+    Ui.set_ground(hold_view, if c.ground is .Some(x) { dye(x) } else { either(colour_for("LaunchGround", traits), dye(tabs.SPINE)) })
+    let word = kit.made(Ui.image_view(kit.Apple.alloc(.Some(Ui.c_image_view())), Ui.image_named(Ui.c_image(), kit.text("LaunchWordMask"))))
+    Ui.set_tint(word, if c.ink is .Some(x) { dye(x) } else { colour_for("LaunchInk", traits) })
+    Ui.set_centre(word, kit.Point { x: b.x + b.w / 2.0, y: b.y + b.h / 2.0 })
+    // Every side may give way, so it stays in the middle.
+    Ui.set_grows(word, 45)
+    Ui.add(hold_view, word)
+    if draws_rule() { Ui.add_layer(Ui.layer(hold_view), launch_rule(box(Ui.frame(word)), c.rule)) }
+    Ui.add(v, hold_view)
+    hold("launch", hold_view)
+    // A page that never says its cover is there must not stay hidden.
+    kit.after(8000, Ui.later_at(), LATER_LAUNCH)
+}
+/// The page's cover draws the same rule from the same moment, so it goes on across the change.
+fn launch_rule(word: tabs.Rect, gold: tabs.Colour) -> Option<kit.Obj> needs { Door } {
+    let g = kit.new_object(.Some(Ui.c_gradient()))
+    Ui.set_layer_frame(g, unbox(tabs.rule_under(word)))
+    Ui.set_start(g, kit.Point { x: 0.0, y: 0.5 })
+    Ui.set_end(g, kit.Point { x: 1.0, y: 0.5 })
+    let (full, none) = (Ui.core_colour(dye(gold)), Ui.core_colour(faded(gold, 0.0)))
+    Ui.set_colours(g, kit.list([none, full, full, none]))
+    Ui.set_places(g, kit.list([kit.num(0.0), kit.num(0.3), kit.num(0.7), kit.num(1.0)]))
+    let a = Ui.animation(Ui.c_move(), kit.text("transform.scale.x"))
+    Ui.set_from(a, kit.num(0.08))
+    Ui.set_to(a, kit.num(1.0))
+    Ui.set_long(a, 0.6)
+    Ui.set_pace(a, Ui.curve(Ui.c_pace(), 0.2f32, 0.6f32, 0.2f32, 1.0f32))
+    Ui.set_before(a, kit.constant(Ui.k_both()))
+    Ui.set_leaves(a, false)
+    let start = mem({ mut m => m.screen.rule_start })
+    Ui.set_begin(a, Ui.media_time() - tabs.most(0.0, now() - start / 1000.0))
+    Ui.animate(g, a, kit.text("draw"))
+    g
+}
+fn drop_launch() needs { Door } { let l = thing("launch"); if l is .Some(_) { Ui.remove(l); hold("launch", .None) } }
+
+// The page's size and turns.
+
+fn tell_size(force: bool) needs { Door } {
+    let w = thing("web")
+    if w is .None { return }
+    let b = Ui.bounds(w)
+    if b.w <= 0.0 || b.h <= 0.0 { return }
+    let s = kit.Size { w: b.w, h: b.h }
+    let same = mem({ mut m => { let x = m.screen.size == Option<kit.Size>.Some(s); m.screen.size = .Some(s); x } })
+    if force || !same { run(tabs.resized(s.w, s.h)) }
+}
+fn screen_size() -> Option<tabs.Size> needs { Door } {
+    let w = thing("window")
+    let s: Option<kit.Obj> = if w is .None { .None } else { Ui.scene(w) }
+    if s is .None { return .None }
+    let b = Ui.screen_bounds(Ui.scene_screen(s))
+    .Some(tabs.Size { w: b.w, h: b.h })
+}
+const SETTLED: str = "const until = Date.now() + 400; while (Math.abs(innerWidth - width) > 1 && Date.now() < until) { await new Promise(r => requestAnimationFrame(r)); } await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));"
+/// The window takes another size, by a turn of the phone or by moving to its other screen.
+fn turns_to(size: kit.Size, c: Option<kit.Obj>) needs { Door } {
+    let web = thing("web")
+    let b = Ui.bounds(web)
+    let t = Ui.turn_of(c)
+    let transformed = !(t.a == 1.0 && t.b == 0.0 && t.c == 0.0 && t.d == 1.0 && t.x == 0.0 && t.y == 0.0)
+    let (from, to) = (tabs.Size { w: b.w, h: b.h }, tabs.Size { w: size.w, h: size.h })
+    let turn = tabs.is_turn(from, to, transformed)
+    let before = mem({ mut m => m.screen.screen })
+    let other = tabs.is_other_screen(from, to, turn, before, screen_size())
+    let n = next_number()
+    if (turn || other) && b.w > 0.0 && b.h > 0.0 {
+        show_turned(mem({ mut m => m.screen.turn.n }))
+        let still: Option<kit.Obj> = if turn { snapshot(web) } else { .None }
+        let holder = Ui.holder(web)
+        if still is .Some(_) { Ui.set_frame(still, Ui.frame(web)); Ui.add_above(holder, still, web) }
+        let kept = kit.raw(kit.keep(still))
+        mem({ mut m => m.screen.turn = TurnMemory { n, still: kept, holder: 0, shown: false } })
+        Ui.set_alpha(web, 0.0)
+    }
+    let _ = Ui.along(c, block(ON_TURN_ALONG, n, bits(size.w)), block(ON_TURN_OVER, n, 0))
+}
+fn turn_along(n: u64, width: f64) needs { Door } {
+    let (mine, still) = mem({ mut m => (m.screen.turn.n == n && !m.screen.turn.shown, m.screen.turn.still) })
+    if !mine { return }
+    let v = root_view()
+    let b = Ui.bounds(v)
+    if still != 0 { Ui.set_centre(kit.at(still), kit.Point { x: b.x + b.w / 2.0, y: b.y + b.h / 2.0 }) }
+    Ui.at_once(Ui.c_view(), block(ON_LAY, kit.raw(v), 0))
+    let d = kit.Apple.new_dictionary(kit.Apple.c_dictionary())
+    kit.Apple.put(d, kit.num(width), kit.text("width"))
+    Ui.run_waiting(thing("web"), kit.text(SETTLED), d, .None, Ui.world(Ui.c_world()), block(ON_TURN_DRAWN, n, 0))
+}
+fn turn_over(n: u64) needs { Door } { tell_size(true); if mem({ mut m => m.screen.turn.n == n }) { kit.after(200, Ui.later_at(), LATER_TURN | (n << 8)) } }
+fn show_turned(n: u64) needs { Door } {
+    let (mine, still) = mem({ mut m => if m.screen.turn.n == n && !m.screen.turn.shown { m.screen.turn.shown = true; (true, m.screen.turn.still) } else { (false, 0u64) } })
+    if !mine { return }
+    if still != 0 { fade(kit.at(still), 0.0, 0.12, 0.0, 5, true); kit.drop(kit.at(still)) }
+    fade(thing("web"), 1.0, 0.18, 0.0, 6, false)
+}
+
+// The hinge.
+
+fn regions_of(v: Option<kit.Obj>, kind: i32) -> Vec<tabs.Fold> needs { Door } {
+    let out = Vec.filled(40u64, 0.0f64)
+    let n = Ui.regions(v, kind, mut out.slice_mut(0, 40), 8)
+    [tabs.Fold { frame: tabs.at(out[i * 5], out[i * 5 + 1], out[i * 5 + 2], out[i * 5 + 3]), active: out[i * 5 + 4] != 0.0 } for i in 0..(if n > 0 { n.to_u64() } else { 0u64 })]
+}
+fn fold_words() -> str needs { Door } {
+    let p = thing("probe")
+    let (posture, angle) = mem({ mut m => (m.screen.posture.clone(), m.screen.angle) })
+    if p is .None { return "{\"posture\":\"unknown\"}" }
+    tabs.fold_words(posture, angle, regions_of(p, 1), box(Ui.bounds(p)))
+}
+fn look_at_fold(tell: bool) needs { Door } {
+    let w = fold_words()
+    if mem({ mut m => { let same = m.screen.fold == w; m.screen.fold = w.clone(); !same } }) && tell { hear_soon(.In(.Event { plugin: "DeviceFold", event: "change", json: w, hold: true })) }
+}
+
+// The bar.
+
+fn attached() -> bool needs { Door } { let b = thing("bars"); b is .Some(_) && Ui.parent(b) is .Some(_) }
+/// The views under the bar's own that might be tabs.
+fn bar_views() -> Vec<tabs.Seen> needs { Door } {
+    let out: Vec<tabs.Seen> = []
+    let bars = thing("bars")
+    if bars is .None { return out }
+    let (top, space) = (Ui.view(bars), root_view())
+    let pages = mem({ mut m => [h.page for h in m.screen.hosts] })
+    let mine: Vec<u64> = []
+    for p in pages { let v = Ui.view_if(kit.at(p)); if v is .Some(_) { mine.push(kit.raw(v)) } }
+    let todo: Vec<(Option<kit.Obj>, i64)> = [(top, -1)]
+    let at = 0u64
+    while at < todo.len() {
+        let (v, up) = todo[at]
+        at += 1
+        let kids = Ui.views(v)
+        for i in 0..kit.Apple.count(kids) {
+            let k = kit.Apple.item(kids, i)
+            if Ui.hidden(k) || Ui.alpha(k) <= 0.01 || mine.contains(kit.raw(k)) { continue }
+            let control = kit.Apple.is_a(k, .Some(Ui.c_control()))
+            out.push(tabs.Seen { up, frame: box(Ui.seen_from(k, Ui.bounds(k), space)), control })
+            if !control { todo.push((k, out.len().to_i64() - 1)) }
+        }
+    }
+    out
+}
+fn lay_out() needs { Door } {
+    let (v, page, web, edges) = (root_view(), thing("page"), thing("web"), thing("edges"))
+    if v is .None || edges is .None { return }
+    let bars = thing("bars")
+    let on = tab({ mut t => t.visible }) && attached()
+    let host: Option<tabs.Rect> = .None
+    if on {
+        let h = Ui.chosen(bars)
+        if h is .Some(_) {
+            let hv = Ui.view_if(h)
+            // Its page has not been put in place yet; it will ask again when it is.
+            if hv is .None || !Ui.is_in(hv, v) { return }
+            host = .Some(box(Ui.seen_from(hv, Ui.guide_frame(Ui.safe_guide(hv)), v)))
+        }
+    }
+    let bar: Option<kit.Obj> = if on { Ui.bar(bars) } else { .None }
+    let edge = Ui.bar_edge(thing("root"))
+    let look = tabs.Look {
+        bounds: box(Ui.bounds(v)), safe: insets(Ui.safe(v)), host, attached: on,
+        bar: if on { box(Ui.seen_from(bar, Ui.bounds(bar), v)) } else { tabs.at(0.0, 0.0, 0.0, 0.0) },
+        bar_inside: on && Ui.is_in(bar, Ui.view(bars)),
+        floats: kit.class("UITab") is .Some(_),
+        views: if on { bar_views() } else { [] },
+        edge_left: if edge < 0 { .None } else { .Some(edge == 1) },
+        in_the_way: [r.frame for r in regions_of(v, 0)],
+        page: box(Ui.frame(web)), added: insets(Ui.added(page)),
+    }
+    let l = tab({ mut t => t.lay_out(look) })
+    if l.added != look.added { Ui.set_added(page, Insets { top: l.added.top, left: l.added.left, bottom: l.added.bottom, right: l.added.right }) }
+    let k = 0u64
+    for x in [l.top, l.bottom, l.left, l.right] { let e = kit.Apple.item(edges, k); if Ui.away(e) != x { Ui.set_away(e, x) }; k += 1 }
+    for s in l.scripts { run(s) }
+    if l.rail is .Some(r) { Ui.run(web, kit.text(r.1), block(ON_RAIL, r.0, 0)) }
+    if l.look_again { kit.soon(Ui.later_at(), LATER_LOOK) }
+}
+fn look_again() needs { Door } { let v = bar_views(); if tab({ mut t => t.moved(v) }) { Ui.lay_soon(root_view()) } }
+/// Where the tabs are. The bar can settle after the layout, so that is made good first: the page and the touches must go by
+/// the same place.
+fn tabs_area() -> Option<tabs.Rect> needs { Door } {
+    let v = root_view()
+    if v is .None { return .None }
+    let views = if attached() { bar_views() } else { [] }
+    if tab({ mut t => t.moved(views) }) { Ui.lay_soon(v); Ui.lay_now(v); Ui.lay_now(v) }
+    tab({ mut t => t.ground_of_tabs() })
+}
+fn overlay_hit(this: Option<kit.Obj>, p: kit.Point, event: Option<kit.Obj>) -> u64 needs { Door } {
+    let area = tabs_area()
+    if area is .None { return 0 }
+    let .Some(over) = this else { return 0 }
+    let .Some(cls) = kit.class("OperaOverlay") else { return 0 }
+    let h = Ui.super_hit(over, cls, p, event)
+    if h is .None || kit.raw(h) == kit.raw(this) { return 0 }
+    for page in mem({ mut m => [x.page for x in m.screen.hosts] }) { let v = Ui.view_if(kit.at(page)); if v is .Some(_) { if Ui.is_in(h, v) || Ui.is_in(v, h) { return 0 } } }
+    let f = box(Ui.seen_from(h, Ui.bounds(h), this))
+    if tab({ mut t => t.takes(area, p.x, p.y, .Some(f)) }) { kit.raw(h) } else { 0 }
+}
+fn touched(this: Option<kit.Obj>, what: str, touches: Option<kit.Obj>) needs { Door } {
+    let v = Ui.touch_view(this)
+    let t: Option<kit.Obj> = if touches is .None { .None } else { Ui.any(touches) }
+    let p = if t is .None || v is .None { kit.Point { x: 0.0, y: 0.0 } } else { Ui.touch_at(t, v) }
+    if what == "touchesBegan:withEvent:" { mem({ mut m => { m.screen.touch = p; m.screen.strayed = false } }); return }
+    let from = mem({ mut m => m.screen.touch })
+    let s = if what == "touchesCancelled:withEvent:" { true } else if t is .None || v is .None { false } else { tabs.strayed(from.x, from.y, p.x, p.y, Ui.hit(v, p, .None) is .Some(_)) }
+    mem({ mut m => m.screen.strayed = s })
+    // Failed: it only watches.
+    Ui.set_touch_state(this, 5)
+    kit.soon(Ui.later_at(), LATER_TOUCH)
+}
+
+fn chose(id: str) needs { Door } {
+    if !tab({ mut t => t.chosen(id) }) { return }
+    lay_out()
+    let j = sound.Json.new()
+    j.put("id", id)
+    hear_soon(.In(.Event { plugin: "NativeTabs", event: "select", json: j.done(), hold: false }))
+    kit.soon(Ui.later_at(), LATER_CHOSEN)
+}
+fn may_choose(t: Option<kit.Obj>) -> u64 needs { Door } {
+    let id = kit.words(Ui.tab_id(t))
+    let s = mem({ mut m => m.screen.strayed })
+    match tab({ mut x => x.may_choose(id, s) }) {
+        .No => 0,
+        .Yes => 1,
+        .AtOnce => { Ui.at_once(Ui.c_view(), block(ON_CHOOSE, kit.raw(t), 0)); chose(id); 0 }
+    }
+}
+
+fn wish_of(q: page.Asked) -> (tabs.Wish, u64) {
+    let all = q.list("tabs")
+    let list: Vec<tabs.Tab> = []
+    for t in all { if t.text("id") is .Some(id) { list.push(tabs.Tab { id: id.clone(), title: t.text("title") ?? id, symbol: t.text("symbol") ?? "circle", badge: t.text("badge") }) } }
+    let dim: Option<tabs.Dim> = .None
+    if q.part("dim") is .Some(d) { if d.part("card") is .Some(c) { if c.number("x") is .Some(x) { if c.number("y") is .Some(y) { if c.number("width") is .Some(w) { if c.number("height") is .Some(h) { if d.number("strength") is .Some(strength) { if d.number("at") is .Some(at) { dim = .Some(tabs.Dim { card: tabs.at(x, y, w, h), strength, at, closing: d.flag("closing") ?? false }) } } } } } } } }
+    (tabs.Wish { tabs: list, selected: q.text("selected") ?? "", visible: q.flag("visible") ?? false, blocked: q.flag("blocked") ?? false, dim, appearance: q.text("appearance") ?? "system", chrome: q.text("chrome"), bar: q.text("bar"), accent: q.text("accent"), uncovered: q.flag("uncovered") ?? false, status_bar_hidden: q.flag("statusBarHidden") ?? false }, all.len())
+}
+fn configure(q: page.Asked) -> page.Reply needs { Door, car.Settings } {
+    let root = thing("root")
+    if root is .None || thing("window") is .None { return page.no("Native navigation is unavailable.") }
+    let (w, sent) = wish_of(q)
+    if w.wrong(sent) { return page.no("Invalid navigation tabs.") }
+    let area = tabs_area()
+    let bars = thing("bars")
+    let there = attached()
+    let id = mem({ mut m => m.tabs })
+    let t = std.hot.box_take<tabs.Tabs>(id)
+    let s = t.configure(w, there, box(Ui.frame(thing("web"))), area, now())
+    let p: tabs.Paint = if s.recolour_later { tabs.Paint { bar: false, ground: .None, first: false } } else { t.colours(w.chrome, w.bar, w.accent) }
+    t.busy(true)
+    std.hot.box_put(id, move t)
+    paint(p)
+    // The page's launch cover lets go of the launch word itself, once its letters are there.
+    if s.cover { cover_page() }
+    Ui.set_style(root, match s.appearance { "dark" => 2, "light" => 1, _ => 0 })
+    if s.tabs_changed { set_tabs(w.tabs) }
+    for h in mem({ mut m => [(x.id.clone(), x.page, x.tab) for x in m.screen.hosts] }) {
+        for x in w.tabs { if x.id == h.0 {
+            let badge: Option<kit.Obj> = if x.badge is .Some(b) { kit.text(b) } else { .None }
+            Ui.set_badge(Ui.item_of(kit.at(h.1)), badge)
+            if h.2 != 0 { Ui.set_tab_badge(kit.at(h.2), badge) }
+        } }
+    }
+    if s.select is .Some(id) { for h in mem({ mut m => [(x.id.clone(), x.page, x.tab) for x in m.screen.hosts] }) { if h.0 == id { if h.2 != 0 { Ui.choose_tab(bars, kit.at(h.2)) } else { Ui.choose_page(bars, kit.at(h.1)) } } } }
+    if s.recolour_later {
+        // After the bar has shown the other tab in the old colours, or its lens would keep the new ones too early.
+        let c = [w.chrome.clone(), w.bar.clone(), w.accent.clone()]
+        for i in 0..3u64 { let x: Option<kit.Obj> = if c[i] is .Some(y) { kit.text(y) } else { .None }; hold("colour $i", x) }
+        kit.soon(Ui.later_at(), LATER_COLOURS)
+    }
+    let over = thing("overlay")
+    let layer = Ui.layer(over)
+    let dim = kit.text("operalibre.menuDim")
+    match s.fade {
+        .Stay => {}
+        .Follow { to, long, late, coming } => {
+            let shown = Ui.now(layer)
+            let from = Ui.opacity(if shown is .Some(_) { shown } else { layer })
+            Ui.still(layer, dim)
+            Ui.set_opacity(layer, to.to_f32())
+            if (from.to_f64() - to).abs() > 0.001 {
+                let a = Ui.animation(Ui.c_move(), kit.text("opacity"))
+                Ui.set_from(a, kit.num(from.to_f64()))
+                Ui.set_to(a, kit.num(to))
+                Ui.set_long(a, long)
+                Ui.set_pace(a, if coming { Ui.curve(Ui.c_pace(), 0.2f32, 0.8f32, 0.2f32, 1.0f32) } else { Ui.curve_named(Ui.c_pace(), kit.constant(Ui.k_ease_in())) })
+                Ui.set_before(a, kit.constant(Ui.k_backwards()))
+                Ui.set_begin(a, Ui.time_here(layer, Ui.media_time(), .None) - late)
+                Ui.animate(layer, a, dim)
+            }
+        }
+        .Away(long) => { Ui.still(layer, dim); fade(over, 0.0, long, 0.0, 2, false) }
+        // The first time it comes with the page's launch cover, whose hold and pace it follows.
+        .Back { launch } => { Ui.still(layer, dim); if launch { fade(over, 1.0, 0.18, 0.08, 1, false) } else { fade(over, 1.0, 0.22, 0.0, 2, false) } }
+    }
+    let bv = Ui.view(bars)
+    Ui.set_touch(bv, s.touch)
+    Ui.set_unspoken(bv, !s.touch)
+    if s.shown {
+        if !there {
+            Ui.add_child(root, bars)
+            Ui.set_frame(bv, Ui.bounds(over))
+            Ui.set_grows(bv, 18)
+            Ui.add(over, bv)
+            Ui.moved_to(bars, root)
+        }
+        Ui.renew_status_bar(root)
+        Ui.set_hidden(bv, false)
+        lay_out()
+    } else { hide_bar() }
+    if s.status_bar_changed {
+        // The places of the clock and the camera change without the safe area changing, so it is looked at again.
+        Ui.renew_status_bar(root)
+        Ui.lay_soon(root_view())
+        kit.soon(Ui.later_at(), LATER_LAY)
+    }
+    tab({ mut t => t.busy(false) })
+    .Done("")
+}
+fn hide_bar() needs { Door } { let b = thing("bars"); Ui.set_hidden(Ui.view(b), true); lay_out(); Ui.renew_status_bar(thing("root")) }
+fn set_tabs(all: Vec<tabs.Tab>) needs { Door } {
+    let bars = thing("bars")
+    let modern = kit.class("UITab") is .Some(_)
+    let new: Vec<Host> = []
+    let k = 0i64
+    for t in all {
+        let page = kit.new_object(kit.class("OperaTabPage"))
+        Ui.set_ground(Ui.view(page), clear())
+        let i = Ui.symbol(Ui.c_image(), kit.text(t.symbol))
+        Ui.set_item(page, kit.made(Ui.bar_item(kit.Apple.alloc(.Some(Ui.c_bar_item())), kit.text(t.title), i, k)))
+        k += 1
+        let one: Option<kit.Obj> = .None
+        if modern { one = kit.made(Ui.tab(kit.Apple.alloc(kit.class("UITab")), kit.text(t.title), i, kit.text(t.id), block(ON_TAB_PAGE, kit.raw(page), 0))); Ui.set_tab_place(one, 5) }
+        new.push(Host { id: t.id.clone(), page: kit.raw(kit.keep(page)), tab: kit.raw(kit.keep(one)) })
+    }
+    let old = mem({ mut m => { let o = m.screen.hosts.clone(); m.screen.hosts = new.clone(); o } })
+    if modern { Ui.set_tabs(bars, kit.list([kit.at(h.tab) for h in new]), false) } else { Ui.set_pages(bars, kit.list([kit.at(h.page) for h in new]), false) }
+    // The bar has let go of them by now, or will at the end of this turn.
+    for h in old { drop_soon(h.page); if h.tab != 0 { drop_soon(h.tab) } }
+}

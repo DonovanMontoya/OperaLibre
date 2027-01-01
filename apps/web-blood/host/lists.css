@@ -1,0 +1,6 @@
+/* Rows of long lists in administration, from the 30th on. The browser neither styles nor lays out those out of sight. The
+   lengths are what a row takes, until one has been seen. */
+:is(.admin-book-checks label, .admin-library-row, .admin-sync-book-entry):nth-child(n + 30) { content-visibility: auto; overflow-clip-margin: 6px; }
+.admin-book-checks label { contain-intrinsic-height: auto 19px; }
+.admin-library-row { contain-intrinsic-height: auto 60px; }
+.admin-sync-book-entry { contain-intrinsic-height: auto 70px; }

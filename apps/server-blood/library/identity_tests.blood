@@ -1,0 +1,28 @@
+namespace library
+
+test "pre-versioned paths keep both ids and only cached books set the shrink baseline" {
+    let raw = r#"{
+      "books": [
+        {"fingerprint":"abc","bookId":"my-book","paths":["Shelf"],"tracks":[
+          {"fingerprint":"def","trackId":"my-track","paths":["Shelf/01.m4b","Old/01.m4b"]}]},
+        {"fingerprint":"gone","bookId":"earlier","tracks":[
+          {"fingerprint":"old","trackId":"missing","paths":["Gone/02.m4b"]}]}
+      ],
+      "fingerprintCache":{"Shelf/01.m4b":{"fingerprint":"def","size":42,"modifiedMs":7}}
+    }"#
+    let (ids, migrated) = read_identities(raw)?
+    assert migrated && ids.version == FORMAT && ids.scan_counter == 0
+    assert ids.books.len() == 2 && ids.books[0].book_id == "my-book"
+    assert ids.books[0].paths == [place("Shelf")]
+    assert ids.books[0].tracks[0].track_id == "my-track"
+    assert ids.books[0].tracks[0].paths == [place("Shelf/01.m4b"), place("Old/01.m4b")]
+    assert ids.manifests.get_cloned("default") is .Some(m) && m.scan == 0 && m.book_fingerprints == ["abc"]
+    assert ids.fingerprint_cache.get_cloned("default") is .Some(cache) && cache.get_cloned("Shelf/01.m4b") is .Some(f) && f.size == 42
+    let (again, changed) = read_identities(std.json.encode(ids))?
+    assert !changed && what_is_known(again.books) == what_is_known(ids.books)
+}
+
+test "without a legacy cache there is no shrink baseline" {
+    let (ids, migrated) = read_identities(r#"{"version":0,"books":[{"fingerprint":"abc","bookId":"my-book"}]}"#)?
+    assert migrated && ids.manifests.len() == 0 && ids.books[0].book_id == "my-book"
+}

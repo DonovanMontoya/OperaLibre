@@ -1,0 +1,5 @@
+/// Rules with no network or file access: ranges, validators, passwords and tokens.
+Package {
+    name: "core"
+    caps: [.Random]
+}

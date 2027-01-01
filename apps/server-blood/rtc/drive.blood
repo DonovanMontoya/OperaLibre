@@ -1,0 +1,131 @@
+/// Runs a `Peer` over real sockets: one for each IPv4 address of this machine that others could reach.
+namespace rtc
+
+/// Datagrams taken from one socket before the others get their turn.
+priv const MOST_AT_ONCE: u64 = 64
+priv const TICK: u64 = 10 * MS
+
+/// A server as the owner wrote it: `stun:host:port` or `turn:host:port?transport=udp`.
+pub struct ServerWish { pub url: str, pub user: str, pub password: str }
+
+pub linear struct Link { priv peer: Peer, priv socks: Vec<std.os.Fd>, priv poller: std.sys.Poller, priv ready: Vec<std.sys.PollEvent>, priv ticked: u64 }
+
+pub struct NoLink { pub why: str }
+
+/// The parts of a server's address, or `.None` for a kind that is not UDP.
+pub fn read_url(url: str) -> Option<(str, u16, bool)> {
+    let relay = url.starts_with("turn:")
+    if !relay && !url.starts_with("stun:") { return .None }
+    let rest = url[5..].clone()
+    let mark = std.text.find_byte_in(rest, 0, rest.len(), '?')
+    if mark < rest.len() && rest[mark..].clone() != "?transport=udp" { return .None }
+    let place = rest[..mark].clone()
+    if place.starts_with("[") { return .None }
+    let at = std.text.find_byte_in(place, 0, place.len(), ':')
+    let port = if at == place.len() { 3478u64 } else { read_number(place[at + 1..].clone(), 65535)? }
+    if at == 0 || port == 0 { return .None }
+    .Some((place[..at].clone(), port.to_u16(), relay))
+}
+
+/// Looks the names up. One that is not known is left out, as if it did not answer.
+priv fn find_servers(wishes: Vec<ServerWish>) -> Vec<Server> needs { std.sys.Dns } {
+    let out: Vec<Server> = []
+    for w in wishes {
+        let .Some(u) = read_url(w.url) else { continue }
+        let found = if ip_from(u.0) is .Some(ip) { Option<u32>.Some(ip) } else {
+            let all = try { std.sys.Dns.resolve(u.0)? } catch { _ => [] }
+            for a in all { if ip_from(a) is .Some(ip) { break Option<u32>.Some(ip) } } else { .None }
+        }
+        if found is .Some(ip) { out.push(Server { place: Place { ip, port: u.1 }, relay: u.2, user: w.user.clone(), password: w.password.clone() }) }
+    }
+    out
+}
+
+/// Not this machine alone and not the addresses it gives itself when it has no other.
+priv fn is_worth_offering(ip: u32) -> bool { ip >> 24 != 127 && ip >> 16 != 0xa9fe && ip != 0 && ip >> 28 < 14 }
+
+/// Opens the sockets and begins to ask the servers.
+pub fn Link.open(wishes: Vec<ServerWish>, relay_only: bool, label: str, first: Option<u32>) -> Link needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns } fails { NoLink } {
+    let servers = find_servers(wishes)
+    let seed: [u8; 32] = tls.array32(std.sys.Random.bytes(32) catch { _ => fail NoLink { why: "no random numbers" } })
+    let here = std.sys.Net.local_addrs() catch { _ => fail NoLink { why: "this machine's addresses are not known" } }
+    let poller = std.sys.Poll.open() catch { _ => fail NoLink { why: "sockets cannot be watched" } }
+    errdefer close_poller(mut poller)
+    let socks = Vec.new_linear<std.os.Fd>()
+    errdefer close_all(move socks)
+    let bases: Vec<Place> = []
+    for ip in here {
+        if !is_worth_offering(ip.bits()) || bases.len() >= MOST_BASES { continue }
+        // An address may go away between the list and this.
+        let .Ok(fd) = move (try std.sys.bind_udp(std.sys.SocketAddr.v4(ip, 0))) else { continue }
+        let port = try { std.sys.Net.set_nonblocking(fd, true)?; std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: bases.len() }, std.sys.Interest.of(.Readable))?; std.sys.Net.local_port(fd)? } catch { _ => 0 }
+        if port == 0 { std.sys.Net.close_quiet(move fd); continue }
+        bases.push(Place { ip: ip.bits(), port })
+        socks.push_linear(move fd)
+    }
+    if bases.len() == 0 { fail NoLink { why: "this machine has no address to be reached at" } }
+    let now = std.sys.Clock.now()
+    let .Some(peer) = Peer.new(seed, std.sys.Clock.wall(), bases, move servers, relay_only, label, now, first) else { fail NoLink { why: "no certificate could be made" } }
+    std.mem.volatile_zero(mut seed)
+    Link { peer: move peer, socks: move socks, poller: move poller, ready: [], ticked: 0 }
+}
+
+priv fn close_poller(mut p: std.sys.Poller) needs { std.sys.Poll } { let _ = try std.sys.Poll.close(mut p) }
+priv fn close_all(move socks: Vec<std.os.Fd>) needs { std.sys.Net } { Vec.drain_with<std.os.Fd>(move socks) { move fd => std.sys.Net.close_quiet(move fd) } }
+
+pub fn Link.is_gathered(l: Link) -> bool { l.peer.is_gathered() }
+/// Whether some server has said what this machine's address is.
+pub fn Link.knows_public(l: Link) -> bool { l.peer.knows_public() }
+pub fn Link.candidates(l: Link) -> Vec<Candidate> { l.peer.candidates() }
+pub fn Link.offer(l: Link, most: u64) -> Option<str> { l.peer.offer(most) }
+pub fn Link.answer(mut l: Link, text: str) needs { std.sys.Clock } fails { BadAnswer } { l.peer.answer(text, std.sys.Clock.now())? }
+pub fn Link.is_open(l: Link) -> bool { l.peer.is_open() }
+pub fn Link.over(l: Link) -> Option<str> { l.peer.over() }
+pub fn Link.route_kind(l: Link) -> str { l.peer.route_kind() }
+pub fn Link.resent(l: Link) -> u64 { l.peer.resent() }
+pub fn Link.waiting(l: Link) -> u64 { l.peer.waiting() }
+pub fn Link.take_heard(mut l: Link) -> Vec<Heard> { l.peer.take_heard() }
+
+/// What cannot be sent is as good as lost on the way, which the protocols above expect.
+priv fn Link.post(l: Link, out: Vec<Sent>) needs { std.sys.Net } { for s in out { let _ = try std.sys.Net.send_to(l.socks[s.base], s.to.socket(), s.data) } }
+
+/// Waits for datagrams, at most `wait` nanoseconds, and does everything that is due.
+pub fn Link.step(mut l: Link, wait: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let count = std.sys.Poll.wait(mut l.poller, mut l.ready, .Some(std.num.min(wait, TICK))) catch { _ => { std.sys.Clock.sleep(std.time.millis(1)); 0 } }
+    let out: Vec<Sent> = []
+    let d = std.bytes.Bytes.with_capacity(2048)
+    for i in 0..count {
+        let base = l.ready[i].token.raw
+        if base >= l.socks.len() { continue }
+        for _ in 0..MOST_AT_ONCE {
+            d.clear()
+            let got = try std.sys.Net.recv_from(l.socks[base], mut d, 2048)
+            let from = match got {
+                .Ok(info) => Place.of(info.addr),
+                // Nothing left, or one too long to be meant for us.
+                .Err(e) => { if e.kind is .WouldBlock { break }; continue }
+            }
+            if from is .Some(p) { l.peer.receive(std.sys.Clock.now(), base, p, d.view_of(), mut out) }
+            l.post(out)
+            out.clear()
+        }
+    }
+    let now = std.sys.Clock.now()
+    if now - l.ticked >= TICK { l.ticked = now; l.peer.tick(now, mut out); l.post(out) }
+}
+
+pub fn Link.send(mut l: Link, text: bool, data: [u8]) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let out: Vec<Sent> = []
+    let taken = l.peer.send(std.sys.Clock.now(), text, data, mut out)
+    l.post(out)
+    taken
+}
+
+pub fn Link.close(move l: Link) needs { std.sys.Net, std.sys.Poll } {
+    let out: Vec<Sent> = []
+    l.peer.close(mut out)
+    l.post(out)
+    let Link { socks, poller, .. } = move l
+    close_all(move socks)
+    close_poller(mut poller)
+}

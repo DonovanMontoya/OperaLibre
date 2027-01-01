@@ -1,0 +1,131 @@
+/// Moving the library to another folder or drive.
+namespace app
+
+struct Moving { state: str = "", root: str = "", destination: str = "", message: str = "", done: f64 = 0.0, total: f64 = 0.0 }
+priv fn read_moving(text: str) -> Option<Moving> {
+    let r = rules.Reader.new(text)
+    let x = Moving {}
+    if !r.object() { return .None }
+    while r.key() is .Some(k) { match k {
+        "state" => x.state = r.text(), "libraryRoot" => x.root = r.text(), "destination" => x.destination = r.text(), "message" => x.message = r.text(), "completedBytes" => x.done = r.number(), "totalBytes" => x.total = r.number(), _ => r.skip(),
+    } }
+    if r.ends() { .Some(x) } else { .None }
+}
+
+struct Move {
+    round: u32 = 0
+    info: Option<Moving> = .None
+    to: str = ""
+    confirming: bool = false
+    sending: bool = false
+    error: str = ""
+    /// Another move was in the way, and for which folder that was said.
+    conflict: str = ""
+    conflict_root: Option<str> = .None
+    path_error: str = ""
+}
+
+@derive(Copy)
+enum MoveMsg { State, Again, To, Send, Cancel }
+
+fn App.open_move(mut a: App, mut p: dom.Page<Msg>) { a.moving = Move { round: a.moving.round + 1 }; a.ask_move(mut p) }
+fn App.close_move(mut a: App, mut p: dom.Page<Msg>) { p.stop_where { m => m is .Move(_) }; a.moving = Move { round: a.moving.round + 1 } }
+priv fn App.ask_move(a: App, mut p: dom.Page<Msg>) { p.stop_where { m => match m { .Move(.State) | .Move(.Again) => true, _ => false } }; a.ask(mut p, "GET", "/api/library/migration", .None, .Move(.State)) }
+
+fn App.at_move(mut a: App, mut p: dom.Page<Msg>, m: MoveMsg, h: dom.Heard) {
+    match m {
+        .Again => a.ask_move(mut p)
+        .To => { a.moving.to = h.text.clone(); a.moving.path_error = "" }
+        .Cancel => if !a.moving.sending { a.moving.confirming = false }
+        .State => {
+            let got: Option<Moving> = if went_well(h) { read_moving(h.text) } else { .None }
+            let .Some(x) = got else {
+                if no_server(h) { a.moving.error = "Waiting for the server to reconnect…"; let _ = after(mut p, 3000.0, .Move(.Again)) } else { a.moving.error = said(h, "Could not load the library location.") }
+                return
+            }
+            // What stood in the way is over once the folder is another one or a move goes on.
+            if x.state == "moving" || a.moving.conflict_root != Option<str>.Some(x.root.clone()) { a.moving.conflict = ""; a.moving.conflict_root = .None }
+            a.moving.error = ""
+            if x.state == "moving" { let _ = after(mut p, 750.0, .Move(.Again)) }
+            a.moving.info = .Some(x)
+        }
+        .Send => {
+            let to = rules.trim(a.moving.to).to_owned()
+            if a.moving.sending || to.len() == 0 { return }
+            a.moving.sending = true; a.moving.conflict = ""; a.moving.conflict_root = .None; a.moving.path_error = ""; a.moving.error = ""
+            let sure = a.moving.confirming
+            let n = a.note(if sure { .StartMove } else { .CheckMove }, a.moving.round, "", "", "")
+            let body = one("destination", to)
+            if sure { a.send(mut p, n, "POST", "/api/library/migration", .Some("${body[0u64..body.len() - 1]},\"confirmed\":true}")) } else { a.send(mut p, n, "POST", "/api/library/migration/validate", .Some(body)) }
+        }
+    }
+}
+
+fn App.move_done(mut a: App, mut p: dom.Page<Msg>, e: Errand, h: dom.Heard) {
+    if e.round != a.moving.round { return }
+    a.moving.sending = false
+    if went_well(h) {
+        if e.deed == Deed.CheckMove { a.moving.to = text_in(h.text, "destination"); a.moving.confirming = true; return }
+        a.moving.info = read_moving(h.text); a.moving.confirming = false; a.moving.to = ""
+        a.ask_move(mut p)
+        return
+    }
+    if h.status == 409 {
+        a.moving.conflict = said(h, ""); a.moving.conflict_root = if a.moving.info is .Some(x) { .Some(x.root.clone()) } else { .None }
+        a.moving.confirming = false; a.moving.info = .None
+        a.ask_move(mut p)
+        return
+    }
+    // The answer may be lost although the move began. Only looking tells; it is never sent a second time by itself.
+    if no_server(h) { a.moving.confirming = false; a.moving.info = .None; a.ask_move(mut p) }
+    if h.status == 400 { a.moving.path_error = said(h, ""); a.moving.confirming = false } else { a.moving.error = said(h, "Could not validate or start the library move.") }
+}
+
+priv fn move_error(mut v: dom.View<Msg>, id: str, title: str, words: str) {
+    v.el("div", "admin-message error") { mut v =>
+        v.attr("role", "alert"); if id.len() > 0 { v.attr("id", id) }
+        icon(mut v, icon_alert_triangle(), 18, true)
+        v.el("div", "") { mut v => v.words("strong", "", title); v.el("div", "") { mut v => v.text(words) } }
+    }
+}
+
+fn App.draw_move(a: App, mut v: dom.View<Msg>) {
+    let d = a.moving
+    let moving = if d.info is .Some(x) { x.state == "moving" } else { false }
+    v.el("section", "admin-card admin-library-location") { mut v =>
+        v.words("h2", "", "Library location")
+        if d.info is .Some(x) { v.el("p", "") { mut v => v.text("Current server folder "); v.words("code", "", x.root) } } else { v.skip() }
+        if moving && d.info is .Some(x) {
+            let known = x.total > 0.0
+            let n = std.f64.floor(100.0 * x.done / x.total)
+            v.el("div", "") { mut v =>
+                v.attr("role", "status")
+                v.el("p", "") { mut v => v.text("Moving the library to "); v.words("code", "", x.destination) }
+                v.el("progress", "") { mut v => v.attr("aria-label", "Library move progress"); v.attr("max", "100"); if known { v.attr("value", rules.number(n)) } }
+                v.words("p", "", if !known { "Preparing the move…" } else if n == 100.0 { "Switching to the verified copy…" } else { "Copying and verifying files · ${rules.number(n)}%" })
+            }
+        } else { v.skip() }
+        let state = if d.info is .Some(x) { x.state.clone() } else { "" }
+        line(mut v, "", "status", if state == "complete" { "Library moved. Check a book before removing the original folder." } else { "" })
+        if state == "failed" && d.info is .Some(x) { move_error(mut v, "", "Library move failed", x.message) } else { v.skip() }
+        let wrong = if d.error.len() > 0 { d.error.clone() } else { d.conflict.clone() }
+        if wrong.len() > 0 { move_error(mut v, "", "Library location error", wrong) } else { v.skip() }
+        if d.info is .None || moving { return }
+        v.el("form", "libro-folder-form") { mut v =>
+            v.on("submit.prevent", .Move(.Send))
+            v.el("label", "") { mut v => v.attr("for", "library-destination"); v.text("New folder on the server") }
+            v.el("input", "") { mut v =>
+                let bad = d.path_error.len() > 0
+                v.attr("id", "library-destination"); v.flag("disabled", d.confirming || d.sending); v.flag("required", true); v.attr("autocomplete", "off"); v.attr("spellcheck", "false")
+                v.attr("aria-invalid", yes_no(bad)); v.attr("aria-describedby", if bad { "library-path-error library-move-help" } else { "library-move-help" })
+                v.value(d.to); v.on("input", .Move(.To))
+            }
+            if d.path_error.len() > 0 { move_error(mut v, "library-path-error", "Cannot use this folder", d.path_error) } else { v.skip() }
+            v.el("p", "") { mut v => v.attr("id", "library-move-help"); v.text(if d.confirming { "Confirm to copy your library to this folder and use it for future playback and imports. Listening continues during the move. Your original files are kept." } else { "Enter the full path to a folder on this server or a mounted drive. Choose a new or empty folder whose parent already exists." }) }
+            v.el("div", "libro-actions") { mut v =>
+                sends(mut v, "", rules.trim(d.to).len() == 0 || d.sending) { mut v => v.text(if d.sending { if d.confirming { "Starting move…" } else { "Checking folder…" } } else if d.confirming { "Confirm move" } else { "Move library" }) }
+                if d.confirming { button(mut v, "", d.sending, .Move(.Cancel)) { mut v => v.text("Cancel") } }
+            }
+        }
+    }
+}

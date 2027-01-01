@@ -1,0 +1,145 @@
+/// What the pictures inside books become as covers, remembered from one start to the next. A scan needs only a cover's
+/// tag and size, but to learn them the picture has to be decoded and stored again as PNG.
+///
+/// The Rust server keeps a file of the same name and form. Everything in it can be worked out again: what cannot be read is
+/// dropped.
+namespace operalibre
+
+priv const PICTURES_FILE: str = "normalized.json"
+priv const MOST_PICTURES_BYTES: u64 = 16777216
+priv const MOST_PICTURES: u64 = 50000
+/// Raise it when `covers.normalize` accepts other pictures or makes something else of them. It is never one of Rust's, whose
+/// PNGs have other bytes: with a tag of Rust's for the cover, a loose copy of it would no longer be known as one. So after a
+/// change of servers each makes its covers anew.
+priv const PICTURES_FORMAT: u64 = 1000001
+
+/// A cover as it was stored.
+@derive(std.Json)
+priv struct MadeCover {
+    etag: str
+    len: u64
+    /// When its file was written, in nanoseconds. A file with this time and length is not read again to be sure of it.
+    @std.Json(default: true) written: i64
+}
+
+@derive(std.Json)
+priv struct PicturesFile {
+    normalizer: u64
+    /// The version that wrote it. Another one may read a picture that this one could not.
+    server: str
+    pictures: Map<str, Option<MadeCover>>
+}
+
+pub struct Pictures {
+    folder: str
+    /// By the SHA-256 of the picture as it is in the file. `.None` is a picture that cannot be read.
+    known: Map<str, Option<MadeCover>>
+    /// Whether this scan meets every picture there is, so that those it did not meet can go.
+    whole: bool
+    met: Set<str>
+    /// Those whose file was as noted, or was looked at. Two books with the same picture have a file each and one note.
+    sure: Set<str>
+    loaded: bool = false
+    changed: bool = false
+}
+
+/// `whole` when the scan looks into every book, as the first one after a start does.
+pub fn Pictures.new(folder: str, whole: bool) -> Pictures { Pictures { folder: folder.clone(), known: Map.new(), whole, met: Set.new(), sure: Set.new() } }
+
+/// Reads the file when the first picture needs it: a scan without new ones never does.
+priv fn Pictures.load(mut p: Pictures) needs { std.sys.Fs } {
+    if p.loaded { return }
+    p.loaded = true
+    let path = "${p.folder}/$PICTURES_FILE"
+    let read: Option<PicturesFile> = try {
+        if !std.sys.Fs.exists(path)? || std.sys.Fs.stat(path)?.len > MOST_PICTURES_BYTES { return }
+        .Some(std.json.decode<PicturesFile>(std.sys.Fs.read_text(path)?)?)
+    } catch { std.sys.IoError { .. } => .None, std.json.Bad { .. } => .None, std.Malformed { .. } => .None }
+    let .Some(f) = read else { return }
+    if f.normalizer != PICTURES_FORMAT { return }
+    p.known = f.pictures
+    if f.server != VERSION { p.known.retain { _, made => made is .Some(_) } }
+}
+
+/// What the picture with this key became. The outer `.None` says that nobody knows.
+priv fn Pictures.look(mut p: Pictures, key: str) -> Option<Option<MadeCover>> needs { std.sys.Fs } {
+    p.load()
+    if p.whole { let _ = p.met.insert(key.clone()) }
+    p.known.get_cloned(key)
+}
+
+priv fn Pictures.note(mut p: Pictures, key: str, made: Option<MadeCover>) {
+    if p.known.len() >= MOST_PICTURES && !p.known.contains(key) { return }
+    p.known.insert(key.clone(), made.clone())
+    p.changed = true
+}
+
+/// What a picture is called here.
+pub fn Pictures.key(d: [u8]) -> str { covers.hex(std.crypto.sha256(d)) }
+
+/// The tag of the stored form of a picture beside a book. `.None` when it cannot be read.
+pub fn Pictures.tag_of(mut p: Pictures, d: [u8]) -> Option<str> needs { std.sys.Fs } {
+    let key = Pictures.key(d)
+    let made = if p.look(key) is .Some(known) { known } else {
+        let now: Option<MadeCover> = try { let png = covers.normalize(d)?; .Some(MadeCover { etag: covers.tag_of(png), len: png.len(), written: 0 }) } catch { covers.Refused { .. } => .None }
+        p.note(key, now)
+        now
+    }
+    if made is .Some(m) { .Some(m.etag.clone()) } else { .None }
+}
+
+/// What is known about a book's cover before it is made.
+pub enum KnownCover { Known(Cover), Unreadable, Unknown }
+
+/// The cover of `book` that was made from this picture before, if its file is still there.
+pub fn Pictures.cover_of(mut p: Pictures, book: str, key: str) -> KnownCover needs { std.sys.Fs } {
+    let .Some(known) = p.look(key) else { return .Unknown }
+    let .Some(m) = known else { return .Unreadable }
+    let path = "${p.folder}/$book.cover"
+    // The file may be gone, damaged or from another picture.
+    let there = try std.sys.Fs.stat(path)
+    let .Ok(s) = there else { return .Unknown }
+    if s.len != m.len { return .Unknown }
+    if s.modified.ns != m.written {
+        let read = try std.sys.Fs.read(path)
+        let .Ok(bytes) = read else { return .Unknown }
+        if covers.tag_of(bytes) != m.etag { return .Unknown }
+        // Copied with the data folder, for one.
+        if !p.sure.contains(key) { m.written = s.modified.ns; p.note(key, .Some(m.clone())) }
+    }
+    let _ = p.sure.insert(key.clone())
+    .Known(Cover { tag: m.etag.clone(), path, len: m.len })
+}
+
+/// Stores the cover just made from this picture. `png` is `.None` when the picture could not be read.
+pub fn Pictures.store(mut p: Pictures, book: str, key: str, png: Option<Vec<u8>>) -> Option<Cover> needs { std.sys.Fs } {
+    let .Some(bytes) = png else { p.note(key, .None); return .None }
+    let path = "${p.folder}/$book.cover"
+    let c = Cover { tag: covers.tag_of(bytes), path: path.clone(), len: bytes.len() }
+    let wrote: Option<bool> = try {
+        std.sys.Fs.make_dir_all(p.folder)?
+        std.sys.Fs.write_atomic(path, bytes)?
+        .Some(true)
+    } catch { std.sys.IoError { .. } => if (try std.sys.Fs.read(path)) is .Ok(old) { if std.bytes.eq(old, bytes) { Option<bool>.Some(true) } else { .None } } else { .None } }
+    let there = try std.sys.Fs.stat(path)
+    p.note(key, .Some(MadeCover { etag: c.tag.clone(), len: c.len, written: if there is .Ok(s) { s.modified.ns } else { 0 } }))
+    if wrote is .Some(_) { .Some(c) } else { .None }
+}
+
+/// Keeps what was learned, and clears away the covers of books that have none any more. Failing costs the next start its
+/// shortcut, never this scan.
+pub fn Pictures.keep(mut p: Pictures, books: Vec<Shelved>) needs { std.sys.Fs, std.sys.Stdio } {
+    if p.whole {
+        let before = p.known.len()
+        let met = p.met.clone()
+        p.known.retain { key, _ => met.contains(key) }
+        if p.known.len() != before { p.changed = true }
+    }
+    let used: Set<str> = Set.new()
+    for b in books { if b.embedded is .Some(_) { let _ = used.insert("${b.id}.cover") } }
+    try {
+        if !std.sys.Fs.exists(p.folder)? { return }
+        for e in std.sys.Fs.list(p.folder)? { if e.name.ends_with(".cover") && !used.contains(e.name) { std.sys.Fs.remove("${p.folder}/${e.name}")? } }
+        if p.changed { std.sys.Fs.write_atomic("${p.folder}/$PICTURES_FILE", std.json.encode(PicturesFile { normalizer: PICTURES_FORMAT, server: VERSION.clone(), pictures: p.known.clone() }))? }
+    } catch { std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("operalibre: $path: ${kind.message()}") }
+}

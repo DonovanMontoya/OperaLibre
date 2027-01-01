@@ -1,0 +1,97 @@
+/// Packs the read-along add-on written in Blood: the program, its ffmpeg, the small speech model, notices and licences.
+namespace tools
+
+priv const ADDON: str = "addons/readalong-sync-blood"
+priv const SMALL: str = "parakeet-tdt-110m"
+priv const MODEL_FILES: [str; 4] = ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"]
+
+/// What this computer is called in the names of packages.
+pub fn this_platform() -> str needs { std.sys.Env } {
+    let machine = if std.os.uname_arch() == Option<std.os.CpuArch>.Some(.Aarch64) { "arm64" } else { "x64" }
+    "${if std.os.windows() { "windows" } else if std.os.linux() { "linux" } else { "macos" }}-$machine"
+}
+
+/// "2.0.0" or "2.0.0-beta.1", with no noughts in front.
+priv fn is_addon_version(v: str) -> bool {
+    let cut = find_byte(v, '-', 0) ?? v.len()
+    let .Some(parts) = version_parts(v[..cut].clone()) else { return false }
+    for p in parts { if p.len() > 1 && p.starts_with("0") { return false } }
+    if cut == v.len() { return true }
+    let rest = v[cut + 1..].clone()
+    rest != "" && (for i in 0..rest.len() { let b = rest.byte(i); if !is_letter(b) && !is_digit(b) && b != '.' && b != '-' { break false } } else { true })
+}
+
+priv struct Staging { out: str, end: str }
+priv fn Staging.put(s: Staging, from: str, name: str, runs: bool) needs { std.sys.Fs } fails { Wrong } {
+    if size_of(from) is .None { fail wrong("$from is missing.") }
+    if runs { copy_program(from, "${s.out}/$name")? } else { write_file("${s.out}/$name", from)? }
+}
+/// A copy that anybody may read, whatever the first one allows.
+priv fn write_file(to: str, from: str) needs { std.sys.Fs } fails { Wrong } { if (try std.sys.Fs.copy_file_with(from, to, std.sys.CopyOptions { mode: .Default })) is .Err(e) { fail wrong("$from could not be copied to $to: ${e.kind.message()}") } }
+
+/// Runs a packaged program with nothing of this computer to help it: an empty home, and no other programs but those
+/// that fetching needs.
+priv fn Staging.runs(s: Staging, what: str, name: str, args: Vec<str>, home: str, path: str) needs { std.sys.Env, std.sys.Process } fails { Wrong } {
+    let c = std.sys.command("${s.out}/$name")
+    c.args = args.clone()
+    let env: Vec<str> = ["HOME=$home", "USERPROFILE=$home", "LOCALAPPDATA=$home", "PATH=$path"]
+    for k in ["SYSTEMROOT", "TEMP", "TMP"] { if set(k) is .Some(v) { env.push("$k=$v") } }
+    c.env = .Some(env)
+    let o = match move (try std.sys.run_bytes(c, 67108864)) { .Ok(o) => o, .Err(e) => fail wrong("$what: ${e.kind.message()}") }
+    if o.status == (std.sys.Exit.Code { code: 0 }) { return }
+    let said = if o.stderr.len() > 0 { std.text.from_utf8_lossy(o.stderr) } else { std.text.from_utf8_lossy(o.stdout) }
+    fail wrong("$what: ${said.trim()}")
+}
+
+priv fn stage(s: Staging, o: Map<str, str>, root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Wrong } {
+    let (here, end) = ("$root/$ADDON", s.end.clone())
+    let facts = json_file("$here/ADDON.json")?
+    facts = with(with(facts, "version", .Str { value: option(o, "version")? }), "platform", .Str { value: option(o, "platform")? })
+    for k in ["cli", "ffmpeg", "recognizer"] { facts = with(facts, k, .Str { value: "${word(facts, k) ?? ""}$end" }) }
+    let program = word(facts, "cli") ?? ""
+    if o.get_view("quick") is .Some(q) { s.put(q, "recognizer-quick$end", true)? }
+    s.put(option(o, "program")?, program, true)?
+    let ffmpeg = option(o, "ffmpeg")?
+    s.put("$ffmpeg/ffmpeg$end", word(facts, "ffmpeg") ?? "", true)?
+    for n in ["ffmpeg.LICENSE", "ffmpeg.README"] { s.put("$ffmpeg/$n", n, false)? }
+    s.put(option(o, "license")?, "LICENSE.md", false)?
+    s.put("$here/notices/THIRD-PARTY.md", "THIRD-PARTY.md", false)?
+    make_folder("${s.out}/models/$SMALL")?
+    let models = o.get_view("models")
+    if models is .Some(m) { for n in MODEL_FILES { s.put("$m/$SMALL/$n", "models/$SMALL/$n", false)? } }
+    let home = new_folder("opl-package")?
+    defer { let _ = try std.sys.Fs.remove_tree(home) }
+    let path = if models is .Some(_) { "/nonexistent" } else { set("PATH") ?? "/usr/bin" }
+    if models is .None { s.runs("The speech model could not be fetched", program, ["fetch", SMALL, "${s.out}/models"], home, path)? }
+    s.runs("The speech model is not the pinned one", program, ["verify", SMALL, "${s.out}/models"], home, path)?
+    s.runs("The packaged ffmpeg does not start", word(facts, "ffmpeg") ?? "", ["-version"], home, path)?
+    s.runs("The packaged program does not hear", program, ["check"], home, path)?
+    s.put("$here/notices/MODELS.md", "models/NOTICE.md", false)?
+    write_text("${s.out}/ADDON.json", as_file(facts))?
+}
+
+pub fn package_addon(args: Vec<str>, root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { Wrong } {
+    let o = options_in(args)?
+    for n in ["program", "ffmpeg", "license", "version", "platform", "output"] { let _ = option(o, n)? }
+    let (platform, version, out) = (option(o, "platform")?, option(o, "version")?, absolute(option(o, "output")?))
+    let here = this_platform()
+    if platform != here { fail wrong("Build $platform on a machine of its own; this one is $here.") }
+    // The build for any processor starts the quick one where it can. Every Mac can, so there it would be there twice.
+    if platform.starts_with("macos") == (o.get_view("quick") is .Some(_)) { fail wrong("--quick belongs to Linux and Windows, and not to Macs.") }
+    if !is_addon_version(version) { fail wrong("$version is not a version.") }
+    if std.sys.Fs.exists(out) ?? true { fail wrong("Output already exists: $out. Choose a fresh staging directory.") }
+    let archive = o.get_cloned("archive") ?? ""
+    if archive != "" && (std.sys.Fs.exists(archive) ?? true) { fail wrong("Archive already exists: $archive.") }
+    make_folder(out)?
+    let s = Staging { out: out.clone(), end: if std.os.windows() { ".exe" } else { "" } }
+    if (try stage(s, o, root)) is .Err(e) { let _ = try std.sys.Fs.remove_tree(out); fail wrong(e.why) }
+    if archive == "" { return }
+    make_folder(folder_of(absolute(archive)))?
+    let names = all_below(out)?
+    sort_paths(mut names)
+    let size = write_zip(out, names, name_of(out), "$archive.part")?
+    move_file("$archive.part", archive)?
+    let whole_size: u64 = 0
+    for n in names { whole_size += size_of("$out/$n") ?? 0 }
+    say("$archive: ${(size + 500000) / 1000000} MB, ${(whole_size + 500000) / 1000000} MB unpacked")
+}

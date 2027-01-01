@@ -1,0 +1,1 @@
+Package { name: "broker", caps: [], ffi: Ffi { symbols: ["broker_*"] } }

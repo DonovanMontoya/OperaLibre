@@ -1,0 +1,9 @@
+/// Which release this is. `set_version.sh` writes this file, and a release has to call it before it builds: a server that
+/// does not know its own version is neither updated nor replaced by the other one.
+namespace operalibre
+
+/// As `apps/server/Cargo.toml` has it between releases.
+pub const VERSION: str = "0.5.9"
+/// What `--version` prints. The packager looks for it, to tell this server from the Rust one and to see that its version is
+/// the release's.
+pub const MARK: str = "operalibre-blood-server/0.5.9;"

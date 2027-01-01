@@ -1,0 +1,7 @@
+/// Archives that come from others: gifts from another listener, and books bought at Libro.fm. Everything in them is
+/// checked before it is believed. Copied from the Android app, where it knows nothing of Android; `pages.blood` is new here.
+Package {
+    name: "boxes"
+    caps: [.Fs, .Random]
+    test_caps: [.Env, .Fs, .Random]
+}

@@ -1,0 +1,26 @@
+/// Finds out where the server listens, from the settings it reads itself.
+namespace tools
+
+/// "http://127.0.0.1:4920", for the server that reads `settings`; `.None` when there is no such file.
+pub fn server_address(settings: Option<str>, port_set: Option<str>, host_set: Option<str>) -> (str, u16) fails { Wrong } {
+    let (port, host): (str, str) = ("", "")
+    for raw in (settings ?? "").split("\n") {
+        let line = raw.trim()
+        if line == "" || line.starts_with("#") { continue }
+        let cut: Option<std.text.Pair> = try std.text.split_once(line, "=")
+        let .Some(p) = cut else { fail wrong("Invalid server.config: expected key = value") }
+        let v = p.after.trim().clone()
+        if v.len() >= 2 && ((v.starts_with("\"") && v.ends_with("\"")) || (v.starts_with("'") && v.ends_with("'"))) { v = v[1..v.len() - 1].trim().clone() }
+        // The last one counts, as for the server.
+        match std.text.lower(p.before.trim()).replace("-", "_") { "port" => { port = v }, "host" => { host = v }, _ => {} }
+    }
+    if port == "" { port = (port_set ?? "").trim().clone() }
+    if port == "" { port = "4920" }
+    if host == "" { host = (host_set ?? "").trim().clone() }
+    if host == "" || host == "0.0.0.0" { host = "127.0.0.1" }
+    if host == "::" { host = "::1" }
+    let digits = if port.starts_with("+") { port[1..].clone() } else { port.clone() }
+    let n: Option<u16> = if digits.len() > 0 && digits.byte(0) >= '0' && digits.byte(0) <= '9' { try std.num.parse_u16(digits) } else { .None }
+    let .Some(number) = n else { fail wrong("Invalid development server port: expected an unsigned 16-bit integer") }
+    (host, number)
+}

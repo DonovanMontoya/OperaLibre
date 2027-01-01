@@ -1,0 +1,60 @@
+/// What the Mac app takes from a manifest: the package with the web pages, and where to look instead.
+namespace trust
+
+/// The keys this installation has accepted, beside the built-in ones. The Rust server and the Swift app write the same file.
+pub const ROOTS_FILE: str = "update-roots.json"
+
+/// Three numbers with dots between them, perhaps after a `v`, as the Swift app read them. "dev" is none.
+pub fn plain_three(raw: str) -> Option<(u64, u64, u64)> {
+    let s = raw.trim().clone()
+    if s.starts_with("v") || s.starts_with("V") { s = s[1..].clone() }
+    let n: Vec<u64> = []
+    for p in s.split(".") {
+        // Swift passed over empty parts.
+        if p.len() == 0 { continue }
+        for i in 0..p.len() { let b = p.byte(i); if b < '0' || b > '9' { return .None } }
+        let v: Option<u64> = try std.num.parse_u64(p)
+        let .Some(x) = v else { return .None }
+        n.push(x)
+    }
+    if n.len() == 3 { .Some((n[0], n[1], n[2])) } else { .None }
+}
+pub fn is_newer(a: (u64, u64, u64), b: (u64, u64, u64)) -> bool { if a.0 != b.0 { a.0 > b.0 } else if a.1 != b.1 { a.1 > b.1 } else { a.2 > b.2 } }
+
+/// The first package of web pages this build can use.
+pub fn Manifest.frontend(m: Manifest) -> Option<Package> {
+    for p in m.packages {
+        if p.component == "frontend" && p.platform == "any" && p.format == "zip" && p.url.starts_with("https://") && p.size > 0 && is_digest(p.sha256) && is_folder_name(p.root) { return .Some(p.clone()) }
+    }
+    .None
+}
+
+/// Where an app with these pages has to look instead, if anywhere.
+pub fn Manifest.frontend_elsewhere(m: Manifest, installed: Option<(u64, u64, u64)>) -> Option<str> {
+    if m.redirect is .Some(to) { return .Some(to.clone()) }
+    let .Some(mine) = installed else { return .None }
+    for b in m.bridges {
+        if (b.component ?? "frontend") != "frontend" { continue }
+        if plain_three(b.below) is .Some(below) { if is_newer(below, mine) { return .Some(b.manifest.clone()) } }
+    }
+    .None
+}
+
+/// The root advanced by what is kept in `file`. Every change there is checked again, so the file can only lead along
+/// changes the release keys signed. A missing or damaged one changes nothing.
+pub fn Root.with_kept(r: Root, file: str) -> Root needs { std.sys.Fs } {
+    let kept: Option<KeptRoots> = try { std.json.decode<KeptRoots>(std.sys.Fs.read_text(file)?)? }
+    if kept is .Some(k) { r.follow(k.rotations) } else { r.clone() }
+}
+
+/// Opens a manifest with the keys accepted so far, and keeps the new ones it moved on to before it is used.
+pub fn opened(raw: [u8], file: str, keys: Vec<str>) -> Manifest needs { std.sys.Fs } fails { Untrusted } {
+    if raw.len() > MOST_MANIFEST { fail untrusted("The update manifest is too large.") }
+    let root = root_of(1, 1, keys)?.with_kept(file)
+    let before = root.version
+    let m = open_manifest(raw, mut root)?
+    if root.version > before {
+        try { std.sys.Fs.make_dir_all(std.path.parent(file) ?? "/")?; std.sys.Fs.write_atomic(file, std.json.encode(KeptRoots { rotations: root.rotations.clone() }))? } catch { std.sys.IoError { kind, .. } => fail untrusted("Could not save the new update keys: ${kind.message()}") }
+    }
+    m
+}

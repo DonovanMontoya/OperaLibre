@@ -1,0 +1,84 @@
+namespace history
+
+test "dates round trip and agree with known days" {
+    assert date_of(0) == "1970-01-01"
+    assert date_of(19782) == "2024-02-29"
+    assert days_of("2026-12-22") == .Some(20809)
+    for i in -200000..200000i64 { if i % 97 == 0 { assert days_of(date_of(i)) == .Some(i) } }
+    assert days_of("2026-13-01") is .None
+    assert days_of("nonsense") is .None
+}
+
+test "streaks forgive a day still to come" {
+    let days: Vec<Day> = [Day { date: date_of(10), seconds: 60.0 }, Day { date: date_of(11), seconds: 60.0 }, Day { date: date_of(12), seconds: 5.0 }]
+    assert streaks(days, 12) == (2, 2)
+    assert streaks(days, 13) == (0, 2)
+    assert calendar(days, 8, 12).len() == 56
+}
+
+test "a quiet spell ends a sitting" {
+    let s = Sittings.new()
+    let h = Heard { user: "u", book: "b", work: .None, at: 1000000, seconds: 10.0, position: 30.0, speed: .Some(2.0), client: .None, offset: 0, day: "2026-01-01" }
+    assert Sittings.hear(mut s, h, "one").len() == 0
+    h.at += 60000
+    h.speed = .Some(1.0)
+    let saved = Sittings.hear(mut s, h, "x")
+    assert saved.len() == 1 && saved[0].id == "one" && saved[0].start_position_seconds == 20.0
+    h.at += 600001
+    assert Sittings.hear(mut s, h, "two").len() == 0
+    assert Sittings.end(mut s, .None).len() == 1
+}
+
+test "titles match without articles or punctuation" {
+    assert work_key("The  Hobbit!", .Some("J.R.R. Tolkien")) == work_key("Hobbit", .Some("j r r tolkien"))
+    assert work_key("The", .None) == "the|"
+}
+
+/// What `resolve` did before it had an index: every new edition against every work.
+priv fn resolve_slowly(mut w: Works, editions: Vec<Edition>, ids: Vec<str>) {
+    for n in 0..editions.len() {
+        let e = editions[n].clone()
+        let key = work_key(e.title, e.author)
+        let place = w.of(e.book_id)
+        if place is .None {
+            place = for i in 0..w.works.len() { if !w.works[i].excluded_book_ids.contains(e.book_id) && w.works[i].asins.contains(e.asin ?? "none") { break Option<u64>.Some(i) } } else { Option<u64>.None }
+        }
+        if place is .None {
+            place = for i in 0..w.works.len() { if !w.works[i].excluded_book_ids.contains(e.book_id) && w.works[i].keys.contains(key) && lengths_agree(w.works[i].duration_seconds, e.seconds) { break Option<u64>.Some(i) } } else { Option<u64>.None }
+        }
+        if place is .Some(i) { let _ = Work.join(mut w.works[i], e, key); continue }
+        for k in w.works.clone() {
+            if k.excluded_book_ids.contains(e.book_id) || !k.keys.contains(key) || lengths_agree(k.duration_seconds, e.seconds) { continue }
+            w.suggestions.push(Suggestion { book_id: e.book_id.clone(), work_id: k.id.clone(), book_title: "", work_title: "", book_duration_seconds: .None, work_duration_seconds: .None, reason: "", created_at_ms: 0 })
+        }
+        w.works.push(Work { id: ids[n].clone(), title: "", author: .None, asins: if e.asin is .Some(a) { [a.clone()] } else { [] }, isbns: [], keys: [key], duration_seconds: e.seconds, book_ids: [e.book_id.clone()], manual_book_ids: [], excluded_book_ids: [], created_at_ms: 0 })
+    }
+}
+
+priv fn suggested(w: Works, s: Suggestion) -> bool { for t in w.suggestions { if t.book_id == s.book_id && t.work_id == s.work_id { break true } } else { false } }
+
+test "books find the same works with the index as without it" {
+    let r = 7u64
+    for round in 0..60u64 {
+        let (a, b) = (Works { works: [], suggestions: [] }, Works { works: [], suggestions: [] })
+        for scan in 0..3u64 {
+            let editions: Vec<Edition> = []
+            let ids: Vec<str> = []
+            for n in 0..40u64 {
+                r = (r * 48271) % 2147483647
+                let (x, y, z) = (r % 7, r / 7 % 4, r / 28 % 9)
+                editions.push(Edition { book_id: "b${r / 252 % 60}", title: "The Title $x", author: if y == 0 { .None } else { .Some("A$y") }, asin: if z < 3 { .Some("B$z") } else { .None }, seconds: if z == 8 { .None } else { .Some((1000 + z * 90).to_f64()) } })
+                ids.push("w$round-$scan-$n")
+            }
+            let _ = Works.resolve(mut a, editions, 5, ids)
+            resolve_slowly(mut b, editions, ids)
+            b.suggestions.retain { s => for e in editions { if e.book_id == s.book_id { break true } } else { false } }
+            assert [w.id.clone() for w in a.works] == [w.id.clone() for w in b.works]
+            for i in 0..a.works.len() { assert a.works[i].book_ids == b.works[i].book_ids && a.works[i].keys == b.works[i].keys && a.works[i].asins == b.works[i].asins }
+            for s in a.suggestions { assert suggested(b, s) }
+            for t in b.suggestions { assert suggested(a, t) }
+            // A person's word: this book is not that work.
+            if a.works.len() > scan { let id = a.works[scan].id.clone(); let book = "b${r % 60}"; assert Works.reject(mut a, book, id) == Works.reject(mut b, book, id) }
+        }
+    }
+}

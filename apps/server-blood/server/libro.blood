@@ -1,0 +1,455 @@
+/// Libro.fm purchases. Each listener connects their own accounts; what Libro.fm sends for them is kept in a
+/// private file per listener, never in the database or a backup, and the sign-in token never leaves it.
+namespace operalibre
+
+pub const LIBRO_REFRESH: str = "libro-refresh"
+priv const LIBRO_GET: str = "libro-download"
+priv const MOST_REPLY: u64 = 8388608
+priv const LIBRO_FILES: u64 = 1000
+
+@derive(std.Json)
+pub struct LibroAccount {
+    @std.Json(default: true) pub nickname: str
+    pub email: str
+    pub token: str
+    pub books: Vec<library.LibroBook>
+    @std.Json(default: true) pub synced_at: Option<str>
+}
+
+/// Why something with Libro.fm did not work. Status 500 is a fault here, which its message does not tell.
+pub struct LibroFail { pub status: u16, pub why: str }
+
+priv fn libro_fail(status: u16, why: str) -> LibroFail { LibroFail { status, why: why.clone() } }
+
+pub fn libro_file(data: str, user: str) -> str {
+    let name = ""
+    for b in std.crypto.sha256(user) { std.text.push_hex_u64(mut name, b.to_u64(), 2) }
+    "$data/libro-accounts/$name.json"
+}
+
+priv fn libro_folder() -> str needs { Libation } { folder_of(Libation.settings().accounts) ?? "" }
+
+/// A listener's connected accounts. Older servers kept a single one without a list around it.
+pub fn libro_accounts(user: str) -> Vec<LibroAccount> needs { Libation, std.sys.Fs } fails { StoreError } {
+    let file = libro_file(libro_folder(), user)
+    try {
+        if !std.sys.Fs.exists(file)? { return [] }
+        let t = std.sys.Fs.read_text(file)?
+        if library.trimmed(t).starts_with("{") { return [std.json.decode<LibroAccount>(t)?] }
+        std.json.decode<Vec<LibroAccount>>(t)?
+    } catch { std.sys.IoError { kind, .. } => fail StoreError { message: "Libro.fm accounts: ${kind.message()}" }, _ => fail StoreError { message: "a listener's Libro.fm accounts cannot be read" } }
+}
+
+priv fn keep_libro(user: str, all: Vec<LibroAccount>) needs { Libation, Packing, std.sys.Fs } fails { StoreError } {
+    let file = libro_file(libro_folder(), user)
+    try {
+        if all.len() == 0 { if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }; return }
+        private_folder(folder_of(file) ?? "")?
+        std.sys.Fs.write_durable(file, std.json.encode(all), .Stable)?
+        Packing.copy_mode(384, file)
+    } catch { std.sys.IoError { kind, .. } => fail StoreError { message: "Libro.fm accounts: ${kind.message()}" } }
+}
+
+/// Runs in turn with everything else that touches this listener's accounts.
+priv fn hold_libro(user: str) needs { Libation, std.sys.Clock } fails { Refused } { if !hold("libro:$user", 80) { fail stop_with(503, "Your Libro.fm library is being loaded. Try again shortly.") } }
+
+/// Keep the original file and permissions until account deletion commits. The caller holds the listener's lock.
+priv fn set_aside_libro(file: str) -> Option<str> needs { std.sys.Fs, std.sys.Random } fails { StoreError, std.os.Errno } {
+    let .Ok(s) = try std.sys.Fs.lstat(file) else {
+        if !(std.sys.Fs.exists(file) ?? true) { return .None }
+        fail StoreError { message: "Libro.fm accounts cannot be read." }
+    }
+    if s.kind != std.sys.FileKind.File { fail StoreError { message: "Libro.fm accounts are not a regular file." } }
+    let held = "$file.removing-${new_short_id()?}"
+    if (try std.sys.Fs.rename(file, held)) is .Err(e) { fail StoreError { message: "Libro.fm accounts: ${e.kind.message()}" } }
+    .Some(held)
+}
+
+/// A handler can stop between the rename and the database commit. Once SQLite
+/// has recovered, only an account still in the database can reclaim a sign-in.
+priv fn recover_libro_deletions(data: str) needs { Store, std.sys.Fs } fails { StoreError } {
+    let dir = "$data/libro-accounts"
+    let entries = std.sys.Fs.list(dir) ?? []
+    let held = ["$dir/${e.name}" for e in entries if e.kind == std.sys.FileKind.File && e.name.contains(".json.removing-")]
+    if held.len() == 0 { return }
+    let rows = Store.rows("SELECT id FROM users", [])?
+    for i in 0..rows.len() {
+        let file = libro_file(data, cell_text(rows, i, 0))
+        let prefix = "$file.removing-"
+        let candidates = [path.clone() for path in held if path.starts_with(prefix) && path.len() == prefix.len() + 16]
+        if candidates.len() == 0 { continue }
+        // A newer sign-in takes precedence. Never overwrite an existing entry.
+        match (try std.sys.Fs.lstat(file)) {
+            .Ok(_) => continue,
+            .Err(e) => { if !(e.kind is .NotFound) { fail StoreError { message: "Inspecting Libro.fm accounts: ${e.kind.message()}" } } },
+        }
+        if candidates.len() != 1 { fail StoreError { message: "Multiple interrupted Libro.fm account deletions need attention." } }
+        if (try std.sys.Fs.rename(candidates[0], file)) is .Err(e) { fail StoreError { message: "Restoring Libro.fm accounts: ${e.kind.message()}" } }
+    }
+}
+
+// The service.
+
+priv fn said(h: Heard) -> std.json.Value fails { LibroFail } {
+    if h.status == 401 || h.status == 403 { fail libro_fail(400, "Libro.fm could not authorize this request. Reconnect your account.") }
+    if h.status == 429 { fail libro_fail(429, "Libro.fm is limiting requests. Wait a few minutes before trying again.") }
+    if h.status < 200 || h.status > 299 { fail libro_fail(502, "Libro.fm could not complete this request. Try again later.") }
+    try { std.json.decode<std.json.Value>(h.body)? } catch { _ => fail libro_fail(502, "Libro.fm returned an unreadable response.") }
+}
+
+priv fn libro_ask(path: str, token: str, json: Option<str>, unreached: str) -> Heard needs { Outside } fails { LibroFail } {
+    try { Outside.ask(path, token, json, MOST_REPLY)? } catch { e => match e {
+        .Interrupted => fail libro_fail(502, "The Libro.fm response was interrupted."),
+        .TooLarge => fail libro_fail(502, "Libro.fm returned too much data."),
+        _ => fail libro_fail(502, unreached),
+    } }
+}
+
+/// A whole number, or `.None`.
+priv fn whole_number(v: Option<std.json.Value>) -> Option<u64> { if v is .Some(.Number { value }) { try std.num.parse_u64(value.text) } else { .None } }
+
+priv fn libro_library(token: str) -> Vec<library.LibroBook> needs { Outside } fails { LibroFail } {
+    let out: Vec<library.LibroBook> = []
+    let seen: Set<str> = Set.new()
+    let bytes: u64 = 0
+    for page in 1..201 {
+        let h = libro_ask("api/v10/library?page=$page", token, .None, "Could not reach Libro.fm. Try again.")?
+        bytes += h.body.len()
+        let v = said(h)?
+        if bytes > 33554432 { fail libro_fail(502, "This Libro.fm catalog exceeds the supported metadata size.") }
+        let .Some(pages) = whole_number(member(v, "total_pages")) else { fail libro_fail(502, "Libro.fm returned an unexpected library response.") }
+        if pages > 200 { fail libro_fail(502, "This Libro.fm library exceeds the supported page limit.") }
+        match member(v, "audiobooks") ?? std.json.Value.Null {
+            .List { items } => for i in 0..items.len() {
+                let .Some(b) = library.libro_book(items.get(i)) else { fail libro_fail(502, "Libro.fm returned an unexpected book record.") }
+                if !seen.contains(b.isbn) { seen.insert(b.isbn.clone()); out.push(b) }
+            },
+            _ => fail libro_fail(502, "Libro.fm returned an unexpected book record."),
+        }
+        if out.len() > 20000 { fail libro_fail(502, "This Libro.fm library is too large to load.") }
+        if page >= pages { return out }
+    }
+    fail libro_fail(502, "Could not finish loading the Libro.fm library.")
+}
+
+// The listener's page.
+
+/// Its number, not its title, names the folder, so buying a renamed edition again finds it.
+priv fn libro_home(b: library.LibroBook) -> str { "Libro.fm [${b.isbn}]" }
+
+/// Books by their folder's name in the library.
+priv fn books_by_folder() -> Map<str, str> needs { Catalogue } {
+    let shelf = Catalogue.shelf()
+    let out: Map<str, str> = shelf.with { all => folders_of(all) }
+    std.sync.Shared.release(move shelf)
+    out
+}
+
+priv fn folders_of(all: Vec<Shelved>) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for b in all {
+        if b.paths.len() == 0 { continue }
+        let dir = folder_of(b.paths[0]) ?? ""
+        let top = folder_of(dir) ?? ""
+        out.insert(below(top, library.file_name(dir)), b.id.clone())
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct LibroShown { @std.Json(rename_all: "camelCase") nickname: str, email: str, synced_at: Option<str> }
+
+/// A purchase, with what is known about it here.
+pub struct Purchase { pub book: library.LibroBook, pub email: str, pub here: Option<str> }
+
+pub fn libro_purchases(me: User, all: Vec<LibroAccount>) -> Vec<Purchase> needs { Libation, Catalogue, std.sys.Fs } {
+    let root = whole_path(Libation.settings().root) ?? ""
+    let folders = books_by_folder()
+    let out: Vec<Purchase> = []
+    for a in all { for b in a.books {
+        let id = folders.get_cloned(below(root, libro_home(b)))
+        if id is .Some(i) { if me.allowed_book_ids is .Some(ids) { if !ids.contains(i) { id = .None } } }
+        out.push(Purchase { book: b.clone(), email: a.email.clone(), here: id })
+    } }
+    out
+}
+
+priv fn libro_page(req: Req, me: User) -> Answer needs { Libation, Jobs, Catalogue, std.sys.Fs } fails { StoreError } {
+    let all = libro_accounts(me.id)?
+    let books: Vec<str> = []
+    for p in libro_purchases(me, all) {
+        let b = std.json.encode(p.book)
+        books.push("${b[..b.len() - 1]},\"accountEmail\":${std.json.encode(p.email)},\"localBookId\":${std.json.encode(p.here)}}")
+    }
+    let jobs = Jobs.all()
+    jobs.retain { j => (j.target_id ?? "").starts_with("libro:${me.id}:") }
+    jobs.truncate(30)
+    let shown = [LibroShown { nickname: a.nickname.clone(), email: a.email.clone(), synced_at: a.synced_at.clone() } for a in all]
+    let first: Option<str> = if all.len() > 0 { .Some(all[0].email.clone()) } else { .None }
+    let synced: Option<str> = if all.len() > 0 { all[0].synced_at.clone() } else { .None }
+    json_answer(200, "{\"accounts\":${std.json.encode(shown)},\"connected\":${all.len() > 0},\"email\":${std.json.encode(first)},\"syncedAt\":${std.json.encode(synced)},\"books\":${list(books)},\"jobs\":${std.json.encode(jobs)}}", req)
+}
+
+@derive(std.Json)
+priv struct LibroLogin { email: str, password: str }
+
+priv fn connect_libro(req: Req, me: User) -> Answer needs { Libation, Outside, Packing, Jobs, Store, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    let l = read_body<LibroLogin>(req)?
+    let email = library.trimmed(l.email)
+    if email.len() == 0 || l.email.len() > 320 || l.password.len() == 0 || l.password.len() > 1024 { fail stop_with(400, "Enter your Libro.fm email and password.") }
+    hold_libro(me.id)?
+    let held = true
+    defer { if held { Libation.give("libro:${me.id}") } }
+    if Store.rows("SELECT 1 FROM users WHERE id = ?1", [text(me.id)])?.is_empty() { fail stop_with(404, "User no longer exists.") }
+    let body = "{\"grant_type\":\"password\",\"username\":${std.json.encode(email)},\"password\":${std.json.encode(l.password)}}"
+    let v = try { said(libro_ask("oauth/token", "", .Some(body), "Could not reach Libro.fm to sign in.")?)? } catch { LibroFail { status, why } => fail stop_with(status, why) }
+    let token = text_of(member(v, "access_token")) ?? ""
+    if token.len() == 0 || token.len() >= 16384 { fail stop_with(400, "Libro.fm did not provide a sign-in token. Check your credentials.") }
+    let all = libro_accounts(me.id)?
+    let at = for i in 0..all.len() { if std.text.eq_ignore_ascii_case(all[i].email, email) { break i } } else { all.len() }
+    if at < all.len() { all[at].token = token } else { all.push(LibroAccount { nickname: "", email, token, books: [], synced_at: .None }) }
+    keep_libro(me.id, all)?
+    Libation.give("libro:${me.id}")
+    held = false
+    refresh_libro(req, me)?
+}
+
+priv fn refresh_libro(req: Req, me: User) -> Answer needs { Libation, Jobs, std.sys.Fs, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    if libro_accounts(me.id)?.len() == 0 { fail stop_with(400, "Connect your Libro.fm account first.") }
+    job_answer(Jobs.add(LIBRO_REFRESH, .Some("libro:${me.id}:refresh"), me.id, new_job_id()?), req)
+}
+
+@derive(std.Json)
+priv struct LibroNickname { email: str, nickname: str }
+
+priv fn rename_libro(req: Req, me: User) -> Answer needs { Libation, Packing, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
+    let b = read_body<LibroNickname>(req)?
+    let name = library.trimmed(b.nickname)
+    let (n, control) = (0u64, false)
+    for c in name.chars() { n += 1; if c < 32 || (c >= 127 && c < 160) { control = true } }
+    if n > 80 || control { fail stop_with(400, "Use a nickname of at most 80 characters without control characters.") }
+    hold_libro(me.id)?
+    defer Libation.give("libro:${me.id}")
+    let all = libro_accounts(me.id)?
+    let at = for i in 0..all.len() { if std.text.eq_ignore_ascii_case(all[i].email, b.email) { break i } } else { fail stop_with(404, "Libro.fm account not found.") }
+    all[at].nickname = name
+    keep_libro(me.id, all)?
+    answer(204, "", "", req)
+}
+
+/// The `email` a query names, or `.None`.
+priv fn email_asked(req: Req) -> Option<str> {
+    for pair in req.query().split("&") { if pair.starts_with("email=") { return percent_decoded(pair[6..].clone().replace("+", " ")) } }
+    .None
+}
+
+priv fn disconnect_libro(req: Req, me: User) -> Answer needs { Libation, Packing, std.sys.Fs, std.sys.Clock } fails { Refused, StoreError } {
+    hold_libro(me.id)?
+    defer Libation.give("libro:${me.id}")
+    let all = libro_accounts(me.id)?
+    let left: Vec<LibroAccount> = []
+    if email_asked(req) is .Some(e) { for a in all { if !std.text.eq_ignore_ascii_case(a.email, e) { left.push(a.clone()) } } } else if all.len() > 1 { fail stop_with(400, "Choose the Libro.fm account to disconnect.") }
+    keep_libro(me.id, left)?
+    answer(204, "", "", req)
+}
+
+@derive(std.Json)
+priv struct LibroWish { user: str, email: str, isbn: str }
+
+priv fn import_libro(req: Req, me: User, isbn: str) -> Answer needs { Libation, Jobs, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    hold_libro(me.id)?
+    defer Libation.give("libro:${me.id}")
+    let asked = email_asked(req)
+    let from: Option<str> = .None
+    for a in libro_accounts(me.id)? {
+        if asked is .Some(e) { if !std.text.eq_ignore_ascii_case(a.email, e) { continue } }
+        if for b in a.books { if b.isbn == isbn { break true } } else { false } { from = .Some(a.email.clone()); break }
+    }
+    let .Some(email) = from else { fail stop_with(404, "This purchase is not in the selected Libro.fm account.") }
+    let target = "libro:${me.id}:$isbn"
+    let mine: u64 = 0
+    for j in Jobs.all() {
+        if j.kind != LIBRO_GET || (j.status != "queued" && j.status != "running") || !(j.target_id ?? "").starts_with("libro:${me.id}:") { continue }
+        if j.target_id == Option<str>.Some(target.clone()) { return job_answer(j.id, req) }
+        mine += 1
+    }
+    if mine >= 3 { fail stop_with(429, "Wait for one of your queued Libro.fm imports to finish.") }
+    job_answer(Jobs.add(LIBRO_GET, .Some(target), std.json.encode(LibroWish { user: me.id.clone(), email, isbn: isbn.clone() }), new_job_id()?), req)
+}
+
+pub fn libro_route(req: Req, me: User, path: str) -> Option<Answer> needs { Libation, Outside, Watched, Packing, Jobs, Catalogue, Store, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    let m = req.head.method
+    let get = m == http.Method.Get || m == http.Method.Head
+    let (post, put) = (m == http.Method.Post, m == http.Method.Put)
+    if path == "/api/me/libro" {
+        if get { return .Some(libro_page(req, me)?) }
+        if post { return .Some(connect_libro(req, me)?) }
+        if m == http.Method.Patch { return .Some(rename_libro(req, me)?) }
+        if m == http.Method.Delete { return .Some(disconnect_libro(req, me)?) }
+    }
+    if path == "/api/me/libro/refresh" && post { return .Some(refresh_libro(req, me)?) }
+    if path.starts_with("/api/me/libro/books/") && path.ends_with("/import") && post && path.len() > 27 { return .Some(import_libro(req, me, percent_decoded(path[20..path.len() - 7].clone()) ?? "")?) }
+    if path == "/api/libro" && get { require_admin(me)?; return .Some(watched_page(req)?) }
+    if path == "/api/libro" && put { return .Some(choose_folder(req, me)?) }
+    if path == "/api/libro/scan" && post { require_admin(me)?; return .Some(scan_folder_now(req)?) }
+    .None
+}
+
+// The work.
+
+priv fn end_libro(job: str, r: Option<LibroFail>) needs { Jobs, std.sys.Stdio } {
+    let .Some(e) = r else { Jobs.finish(job, true, .None, .None); return }
+    // The cause can name folders here, which readers have no business seeing.
+    if e.status == 500 { std.sys.Stdio.eprintln("operalibre: a Libro.fm job failed: ${e.why}") }
+    Jobs.finish(job, false, .None, .Some(if e.status == 500 { "The import could not finish. Check server storage and retry." } else { e.why.clone() }))
+}
+
+priv fn run_refresh(job: str, user: str) needs { Libation, Outside, Packing, Jobs, std.sys.Fs, std.sys.Clock } fails { LibroFail } {
+    if !hold("libro:$user", 604800) { fail libro_fail(500, "the server stopped") }
+    defer Libation.give("libro:$user")
+    let all = try { libro_accounts(user)? } catch { StoreError { message } => fail libro_fail(500, message) }
+    let failed: Option<LibroFail> = .None
+    Jobs.step(job, doing("Loading your Libro.fm library"))
+    for i in 0..all.len() {
+        let r = try libro_library(all[i].token)
+        if r is .Ok(books) { all[i].books = books.clone(); all[i].synced_at = .Some("${unix_millis()}") } else if r is .Err(e) { failed = .Some(e.clone()) }
+    }
+    if all.len() > 0 { try { keep_libro(user, all)? } catch { StoreError { message } => fail libro_fail(500, message) } }
+    if failed is .Some(e) { fail e.clone() }
+}
+
+pub fn keep_libro_fresh() needs { Bell, Libation, Outside, Packing, Jobs, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    while !std.tasks.scope_cancelled() {
+        let heard = Bell.rings()
+        let .Some((id, user)) = Jobs.take(LIBRO_REFRESH) else { Bell.wait(heard); continue }
+        let r = try run_refresh(id, user)
+        end_libro(id, if r is .Err(e) { .Some(e.clone()) } else { .None })
+    }
+}
+
+priv fn saved(url: str, file: str, most: u64, job: str) -> u64 needs { Libation, Outside } fails { LibroFail } {
+    let s = Libation.settings()
+    try { Outside.save(url, file, most, s.root, s.reserve, job)? } catch { e => match e {
+        .Refused { status, why } => fail libro_fail(status, why),
+        .Interrupted => fail libro_fail(502, "Download interrupted. You can retry this import."),
+        .TooLarge => fail libro_fail(400, "This book exceeds the server's import size limit."),
+        .NoRoom => fail libro_fail(400, "Not enough free space to import this book."),
+        .Disk { why } => fail libro_fail(500, why),
+        .Unreached => fail libro_fail(502, "The Libro.fm download could not be reached."),
+    } }
+}
+
+/// Whether a name in an archive stays inside the folder it is unpacked to.
+priv fn stays_inside(name: str) -> bool {
+    if name.contains("\0") || library.hides_a_path(name) { return false }
+    let deep: u64 = 0
+    for part in name.split("/") { if part == ".." { if deep == 0 { return false }; deep -= 1 } else if part.len() > 0 && part != "." { deep += 1 } }
+    true
+}
+
+/// Unpacks the tracks of one downloaded archive into `dir`. Answers how many bytes they take.
+priv fn unpack_tracks(archive: str, dir: str, most: u64) -> u64 needs { std.sys.Fs } fails { LibroFail } {
+    let used: u64 = 0
+    try {
+        let fd = std.sys.Fs.open(archive, .ReadNonBlockNoFollow)?
+        defer std.sys.close_quiet(move fd)
+        let len = std.sys.Fs.size(fd)?
+        let z = library.open_zip(fd, len)?
+        if z.files.len() > LIBRO_FILES { fail libro_fail(500, "Too many entries in the downloaded archive.") }
+        for i in 0..z.files.len() {
+            let f = z.files[i].clone()
+            if !stays_inside(f.name) { fail libro_fail(500, "Unsafe path in downloaded archive.") }
+            if f.is_link() { fail libro_fail(500, "Symbolic links are not permitted in downloaded archives.") }
+            let name = library.file_name(f.name)
+            if f.name.ends_with("/") || !std.text.ascii_lower_str(name).ends_with(".mp3") || name.len() <= 4 { continue }
+            if f.size > most - used { fail libro_fail(500, "Extracted audio exceeds the import size limit.") }
+            let out = std.sys.Fs.open("$dir/$name", .CreateNew)?
+            defer std.sys.close_quiet(move out)
+            z.extract(fd, i, out)?
+            if f.size == 0 { fail libro_fail(500, "Incomplete or oversized track in downloaded archive.") }
+            std.sys.Fs.sync(out, .Stable)?
+            used += f.size
+        }
+    } catch { LibroFail { status, why } => fail libro_fail(status, why), library.BadZip { why } => fail libro_fail(500, why), std.sys.IoError { kind, .. } => fail libro_fail(500, kind.message()) }
+    used
+}
+
+/// Fetches a purchase into a hidden folder in the library and moves it in when it is whole.
+priv fn fetch_purchase(job: str, w: LibroWish) needs { library.Whereabouts, std.os.Libc, Libation, Outside, Jobs, Catalogue, Store, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { LibroFail } {
+    let s = Libation.settings()
+    let found: Option<(str, library.LibroBook)> = .None
+    for a in try { libro_accounts(w.user)? } catch { StoreError { message } => fail libro_fail(500, message) } {
+        if a.email != w.email { continue }
+        for b in a.books { if b.isbn == w.isbn { found = .Some((a.token.clone(), b.clone())) } }
+    }
+    let .Some((token, book)) = found else { fail libro_fail(400, "This purchase is not in the selected Libro.fm account.") }
+    let home = below(s.root, libro_home(book))
+    try {
+        std.sys.Fs.make_dir_all(s.root)?
+        if std.sys.Fs.exists(home)? {
+            let same = if library.libro_record(s.root, home) is .Some(b) { b.isbn == book.isbn } else { false }
+            if !same { fail libro_fail(409, "An existing library folder conflicts with this import. Nothing was overwritten.") }
+        } else {
+            let dir = "${s.root}/$UPLOAD_PREFIX${new_session_token()?}"
+            std.sys.Fs.create_dir_mode(dir, 448)?
+            defer { clear_away(dir) }
+            download_to(dir, job, token, book)?
+            std.sys.Fs.write_atomic("$dir/${library.LIBRO_RECORD}", std.json.encode(book))?
+            if std.sys.Fs.exists(home)? { fail libro_fail(409, "A library folder appeared during import. Nothing was overwritten.") }
+            std.sys.Fs.rename(dir, home)?
+        }
+    } catch { LibroFail { status, why } => fail libro_fail(status, why), std.sys.IoError { kind, path } => fail libro_fail(500, "$path: ${kind.message()}"), std.os.Errno { .. } => fail libro_fail(500, "no randomness") }
+    Jobs.step(job, doing("Adding the book to your library"))
+    if (try Catalogue.rescan()) is .Err(e) { fail libro_fail(500, e.message) }
+    let root = whole_path(s.root) ?? s.root
+    let .Some(id) = books_by_folder().get_cloned(below(root, libro_home(book))) else { fail libro_fail(500, "The imported book could not be indexed. Retry the import.") }
+    try { give_book(w.user, id)? } catch { CliError { why } => fail libro_fail(404, why), StoreError { message } => fail libro_fail(500, message) }
+}
+
+priv fn download_to(dir: str, job: str, token: str, book: library.LibroBook) needs { Libation, Outside, Jobs, VolumeSys, std.sys.Fs } fails { LibroFail } {
+    let s = Libation.settings()
+    let left = s.limit ?? std.u64.MAX
+    Jobs.step(job, doing("Preparing your Libro.fm download"))
+    let h = libro_ask("api/v10/audiobooks/${book.isbn}/packaged_m4b", token, .None, "Could not prepare the Libro.fm download.")?
+    // Not every book comes as one file; those are sent as archives of tracks.
+    let one: Option<str> = if h.status == 404 { .None } else { text_of(member(said(h)?, "m4b_url")) }
+    if (one ?? "").len() > 0 { let _ = saved(one ?? "", "$dir/book.m4b", left, job)? } else {
+        let v = said(libro_ask("api/v10/download-manifest?isbn=${book.isbn}", token, .None, "Could not reach Libro.fm. Try again.")?)?
+        let parts: Vec<std.json.Value> = match member(v, "parts") ?? std.json.Value.Null { .List { items } => [items.get(i).clone() for i in 0..items.len()], _ => [] }
+        if parts.len() == 0 || parts.len() > 100 { fail libro_fail(502, "Libro.fm did not provide downloadable audio.") }
+        let room = left
+        for i in 0..parts.len() {
+            let .Some(url) = text_of(member(parts[i], "url")) else { fail libro_fail(502, "Libro.fm returned an invalid download manifest.") }
+            Jobs.step(job, doing("Downloading MP3 part ${i + 1} of ${parts.len()}"))
+            let archive = "$dir/part-$i.zip"
+            left -= saved(url, archive, left, job)?
+            let free = free_space(s.root) ?? 0
+            room -= unpack_tracks(archive, dir, std.num.min(room, if free > s.reserve { free - s.reserve } else { 0 }))?
+            let _ = try std.sys.Fs.remove(archive)
+        }
+    }
+    Jobs.step(job, doing("Checking downloaded audio"))
+    let n: u64 = 0
+    for e in std.sys.Fs.list(dir) ?? [] { if library.is_audio(e.name) { n += 1; if library.length_of("$dir/${e.name}") is .None { fail libro_fail(500, "Downloaded audio has no readable duration.") } } }
+    if n == 0 || n > LIBRO_FILES { fail libro_fail(500, "Download did not contain a complete audiobook.") }
+}
+
+priv fn keep_fetching_purchases() needs { Bell, library.Whereabouts, std.os.Libc, Libation, Outside, Jobs, Catalogue, Store, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    while !std.tasks.scope_cancelled() {
+        let heard = Bell.rings()
+        let .Some((id, asked)) = Jobs.take(LIBRO_GET) else { Bell.wait(heard); continue }
+        let w: Option<LibroWish> = try std.json.decode<LibroWish>(asked)
+        let .Some(wish) = w else { Jobs.finish(id, false, .None, .Some("The import was not understood.")); continue }
+        let r = try fetch_purchase(id, wish)
+        end_libro(id, if r is .Err(e) { .Some(e.clone()) } else { .None })
+    }
+}
+
+/// Fetches up to three purchases at once, fewer if the owner allows fewer downloads.
+pub fn fetch_purchases(allowed: u64) needs { Bell, library.Whereabouts, std.os.Libc, std.tasks.Tasks, Libation, Outside, Jobs, Catalogue, Store, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..std.num.clamp(allowed, 1, 3) { tasks.push_linear(fork { keep_fetching_purchases() }) }
+        Vec.drain_with(move tasks) { move task => std.tasks.Task.join_ok(move task) }
+    }
+}

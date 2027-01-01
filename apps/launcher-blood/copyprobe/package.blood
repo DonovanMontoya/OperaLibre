@@ -1,0 +1,8 @@
+/// Copies a database and says its version, for comparison with SQLite itself.
+Package {
+    name: "copyprobe"
+    version: "0.1.0"
+    entry: "copyprobe.main"
+    ffi: Ffi { symbols: ["kill", "chdir", "chmod"] }
+    deps: [Dep { name: "launcher", caps: [.Fs, .Clock, .Env, .Net, .Process, .Random, .Stdio] }]
+}

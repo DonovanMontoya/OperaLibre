@@ -1,0 +1,40 @@
+/// The one way into what surrounds the player: its sheets, clips, samples and the small window. They load as a part of
+/// their own; see parts.blood. Whoever is outside asks for them with the functions at the end.
+namespace app
+
+@inline(never)
+fn App.at_extras(mut a: App, mut p: dom.Page<Msg>, m: PlayerMsg, h: dom.Heard) {
+    match m {
+        .Open(s) => a.open_sheet(mut p, s)
+        .Preview(i) => a.sample_pressed(mut p, i.to_u64())
+        .Checked(n) => a.sample_checked(mut p, n, h)
+        .Sample(s) => a.at_sample(mut p, s, h)
+        .Clip(c) => a.at_clip(mut p, c, h)
+        .Pop(x) => a.at_popout(mut p, x, h)
+        _ => ()
+    }
+}
+
+/// What the player asks of them in between.
+@derive(Copy, Eq)
+enum Extra { Clips, PopOut, AskPlace, StopSample, Resume }
+@inline(never)
+fn App.do_extra(mut a: App, mut p: dom.Page<Msg>, x: Extra) {
+    match x { .Clips => a.settle_clips(mut p), .PopOut => a.settle_popout(mut p), .AskPlace => a.sample_ask(mut p), .StopSample => a.end_sample_sound(mut p), .Resume => a.popout_resumes(mut p) }
+}
+
+@derive(Copy)
+enum Shown { Sheets, PopOut, Ribbon, Clips(u64) }
+@inline(never)
+fn App.draw_extra(a: App, mut v: dom.View<Msg>, x: Shown) {
+    match x { .Sheets => a.draw_sheets(mut v), .PopOut => a.draw_popout(mut v), .Ribbon => a.draw_ribbon(mut v), .Clips(at) => a.draw_book_clips(mut v, at) }
+}
+@inline(never)
+fn App.count_clips(a: App) -> u64 { a.shown_clips().len() }
+
+/// Without them there is nothing under way that would need it. Clips are wanted on the page from the start.
+fn App.extra(mut a: App, mut p: dom.Page<Msg>, x: Extra) {
+    if a.has(.Extras) { a.do_extra(mut p, x) } else if a.menu.clipping && !a.parts.asked.contains(.Extras) { a.fetch_part(mut p, .Extras, false) }
+}
+fn App.extra_shown(a: App, mut v: dom.View<Msg>, x: Shown) { if a.has(.Extras) { a.draw_extra(mut v, x) } }
+fn App.clip_count(a: App) -> u64 { if a.has(.Extras) { a.count_clips() } else { 0 } }

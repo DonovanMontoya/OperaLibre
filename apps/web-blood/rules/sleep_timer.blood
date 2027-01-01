@@ -1,0 +1,71 @@
+/// How long until a book falls silent. Lengths a listener typed in are kept, so 22 minutes waits there the next night.
+namespace rules
+
+pub const SLEEP_KEY: str = "operalibre.sleepTimer.custom"
+pub const SLEEP_MAX: f64 = 600.0
+pub const SLEEP_KEPT: u64 = 3
+priv const SLEEP_PRESETS: [f64; 5] = [5.0, 15.0, 30.0, 45.0, 60.0]
+
+/// Whole minutes from one to ten hours, or none.
+pub fn sleep_minutes(minutes: f64) -> Option<f64> {
+    if !minutes.is_finite() { return .None }
+    let n = round(minutes)
+    if n < 1.0 || n > SLEEP_MAX { .None } else { .Some(n) }
+}
+
+/// The same for what somebody typed.
+pub fn typed_sleep_minutes(text: str) -> Option<f64> { sleep_minutes(to_number(text)) }
+
+pub fn sleep_label(minutes: f64) -> str {
+    let .Some(total) = sleep_minutes(minutes) else { return "Off" }
+    let (hours, left) = (floor(total / 60.0), rest(total, 60.0))
+    if hours == 0.0 { return count_label(left, "minute", .None) }
+    let out = count_label(hours, "hour", .None)
+    if left > 0.0 { out.push(" "); push_number(mut out, left); out.push(" min") }
+    out
+}
+
+priv fn keep_sleep(mut kept: Vec<f64>, minutes: f64) {
+    if kept.len() == SLEEP_KEPT { return }
+    let .Some(n) = sleep_minutes(minutes) else { return }
+    for p in SLEEP_PRESETS { if p == n { return } }
+    for k in kept { if k == n { return } }
+    kept.push(n)
+}
+
+/// The kept lengths with this one first, so the one unused for longest is dropped.
+pub fn keep_sleep_timer(kept: [f64], minutes: f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    keep_sleep(mut out, minutes)
+    for k in kept { keep_sleep(mut out, k) }
+    out
+}
+
+/// The whole menu, shortest first.
+pub fn sleep_choices(kept: [f64]) -> Vec<f64> {
+    let own: Vec<f64> = []
+    for k in kept { keep_sleep(mut own, k) }
+    let out = [p for p in SLEEP_PRESETS]
+    for n in own {
+        let at = out.len()
+        out.push(n)
+        while at > 0 && out[at - 1] > n { out[at] = out[at - 1]; at -= 1 }
+        out[at] = n
+    }
+    out
+}
+
+pub fn read_sleep_timers(stored: Option<str>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let .Some(text) = stored else { return out }
+    let r = Reader.new(text)
+    if r.list() { while r.more() { keep_sleep(mut out, if r.kind() == "text" { to_number(r.text()) } else { r.maybe_number() ?? NAN }) } }
+    if !r.ends() { out.clear() }
+    out
+}
+
+pub fn write_sleep_timers(kept: [f64]) -> str {
+    let own: Vec<f64> = []
+    for k in kept { keep_sleep(mut own, k) }
+    "[${joined([number(k) for k in own].view_of(), ",")}]"
+}

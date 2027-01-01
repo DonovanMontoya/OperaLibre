@@ -1,0 +1,225 @@
+/// After the optimizer: words that are only put on the stack to be handed over become fixed data, and a check whether a text
+/// has anything to free goes where the function that frees it checks the same.
+namespace slim
+
+/// The lines of a function and where each local name is in them.
+struct Body {
+    lines: Vec<str>
+    names: Map<str, u64>
+    /// By the numbers in `names`: the lines a name is in, once for each time, and the line that gives it its value.
+    uses: Vec<Vec<u64>>
+    made: Vec<Option<u64>>
+}
+
+/// `lines` without its first line, the head, is all there is to look at; labels name others only in remarks.
+fn Body.new(lines: Vec<str>) -> Body {
+    let b = Body { lines: lines.clone(), names: Map.new(), uses: [], made: [] }
+    for k in 1..lines.len() {
+        if !lines[k].starts_with(" ") { continue }
+        let first = true
+        for name in names_in(lines[k]) {
+            let i = b.names.lookup_str(name) ?? b.uses.len()
+            if i == b.uses.len() { b.names.insert(name.clone(), i); b.uses.push([]); b.made.push(.None) }
+            if first && lines[k].starts_with("  $name = ") { b.made[i] = .Some(k) }
+            b.uses[i].push(k)
+            first = false
+        }
+    }
+    b
+}
+fn Body.used(b: Body, name: str) -> Vec<u64> { if b.names.lookup_str(name) is .Some(i) { b.uses[i].clone() } else { [] } }
+/// What gives a name its value, without the name.
+fn Body.value(b: Body, name: str) -> str {
+    let .Some(i) = b.names.lookup_str(name) else { return "" }
+    let .Some(k) = b.made[i] else { return "" }
+    bare(b.lines[k][name.len() + 5..])
+}
+
+/// Where a name points to: another name, and how many bytes after it.
+priv fn Body.place(b: Body, name: str) -> (str, u64) {
+    let (base, at) = (name.clone(), 0u64)
+    while true {
+        let f = Found.new()
+        let v = b.value(base).replace("getelementptr inbounds nuw ", "getelementptr inbounds ")
+        if !fits(v, "getelementptr inbounds i8, ptr ~b, i32 ~o", mut f) { break }
+        let .Some(o) = (try { Option<u64>.Some(std.text.parse_u64(f.of('o'))?) } catch { _ => .None }) else { break }
+        base = f.of('b')
+        at += o
+    }
+    (base, at)
+}
+
+/// Whether `v`, a number, is what the room of the text at `p` says in this place, line `at` of the function: read from there,
+/// or put there in this very block.
+priv fn Body.is_room(b: Body, v: str, p: str, at: u64) -> bool {
+    let (base, from) = b.place(p)
+    let room = (base, from + 16)
+    let f = Found.new()
+    if fits(b.value(v), "load i64, ptr ~a, align 8", mut f) { return b.place(f.of('a')) == room }
+    let k = at
+    while k > 0 && b.lines[k].starts_with(" ") {
+        let g = Found.new()
+        if fits(bare(b.lines[k]), "  store i64 ~v, ptr ~a, align 8", mut g) && g.of('v') == v && b.place(g.of('a')) == room { return true }
+        k -= 1
+    }
+    false
+}
+
+/// Takes the check away from calls that free or copy a text: `__blood_drop_t_Str` and `__blood_retain_t_Str` begin with the
+/// same one. Only where the call stands alone in its block, and what follows does not depend on the way there.
+fn Body.uncheck(mut b: Body) -> u64 {
+    let count: u64 = 0
+    for k in 2..b.lines.len() - 1 {
+        let call = Found.new()
+        let line = if b.lines[k].starts_with("  tail call ") { "  ${b.lines[k][7..]}" } else { b.lines[k].clone() }
+        if !fits(bare(line), "  call void @__blood_~k_t_Str_~h(ptr nonnull ~p)", mut call) || b.lines[k - 1].starts_with(" ") { continue }
+        let end = Found.new()
+        if !fits(bare(b.lines[k + 1]), "  br label %~d", mut end) { continue }
+        let (name, done) = (b.lines[k - 1].split(":")[0].clone(), end.of('d'))
+        let from = b.used("%$name")
+        if from.len() != 1 { continue }
+        let way = Found.new()
+        if !fits(bare(b.lines[from[0]]), "  br i1 ~c, label %~a, label %~b", mut way) { continue }
+        let (one, two) = (way.of('a'), way.of('b'))
+        let calls_first = one == name && two == done
+        if !calls_first && !(one == done && two == name) { continue }
+        let depends = for i in 0..b.lines.len() - 1 { if b.lines[i].starts_with("$done:") { break b.lines[i + 1].contains(" = phi ") } } else { true }
+        if depends { continue }
+        let check = b.value(way.of('c'))
+        let room = Found.new()
+        let same = match call.of('k') {
+            "drop" => fits(check, if calls_first { "icmp sgt i64 ~v, 0" } else { "icmp slt i64 ~v, 1" }, mut room),
+            // Copied when it has memory of its own, or is a piece of a text that has.
+            "retain" => {
+                let (either, left) = (Found.new(), Found.new())
+                calls_first && fits(check, "or i1 ~a, ~b", mut either) && fits(b.value(either.of('a')), "icmp sgt i64 ~v, 0", mut room) && fits(b.value(either.of('b')), "icmp eq i64 ~v, -5764607523034234880", mut left) && room.of('v') == left.of('v')
+            },
+            _ => false,
+        }
+        if !same || !b.is_room(room.of('v'), call.of('p'), from[0]) { continue }
+        b.lines[from[0]] = "  br label %$name"
+        count += 1
+    }
+    count
+}
+
+/// The four parts of a text as they are put on the stack, each once and each a fixed value.
+struct Held { text: str = "", half: str = "", len: str = "", room: str = "" }
+/// Takes one more in. `line` puts it `at` bytes after the start by the name `p`. False when it is anything else.
+fn Held.take(mut h: Held, line: str, p: str, at: u64) -> bool {
+    let f = Found.new()
+    let l = bare(line)
+    if fits(l, "  store ptr ~v, ptr $p, align ~a", mut f) { if at != 0 || h.text.len() > 0 || !f.of('v').starts_with("@") { return false }; h.text = f.of('v'); return true }
+    f = Found.new()
+    if fits(l, "  store i32 ~v, ptr $p, align ~a", mut f) { if at != 4 || h.half.len() > 0 || !is_number(f.of('v')) { return false }; h.half = f.of('v'); return true }
+    f = Found.new()
+    if fits(l, "  store i64 ~v, ptr $p, align ~a", mut f) {
+        if !is_number(f.of('v')) { return false }
+        if at == 8 && h.len.len() == 0 { h.len = f.of('v'); return true }
+        if at == 16 && h.room.len() == 0 { h.room = f.of('v'); return true }
+        return false
+    }
+    let endless = h.len.len() == 0 && h.room.len() == 0
+    let both = at == 8 && endless
+    f = Found.new()
+    if fits(l, "  store <2 x i64> <i64 ~v, i64 ~w>, ptr $p, align ~a", mut f) { if !both || !is_number(f.of('v')) || !is_number(f.of('w')) { return false }; h.len = f.of('v'); h.room = f.of('w'); return true }
+    f = Found.new()
+    if fits(l, "  store <2 x i64> zeroinitializer, ptr $p, align ~a", mut f) { if !both { return false }; h.len = "0"; h.room = "0"; return true }
+    f = Found.new()
+    let rest = if l.starts_with("  tail call ") { "  ${l[7..]}" } else { l }
+    let zeros = for x in ["noundef nonnull align 4 dereferenceable(20)", "noundef nonnull align 8 dereferenceable(16)", "nonnull align 4", "nonnull align 8", "align 4", "align 8"] { if fits(rest, "  call void @llvm.memset.p0.i64(ptr $x $p, i8 0, i64 ~n, i1 false)", mut f) { break true } } else { false }
+    if !zeros { return false }
+    if at == 4 && f.of('n') == "20" && endless && h.half.len() == 0 { h.half = "0"; h.len = "0"; h.room = "0"; return true }
+    if at == 8 && f.of('n') == "16" && both { h.len = "0"; h.room = "0"; return true }
+    false
+}
+
+/// Which arguments a function promises only to read, from the line that begins it.
+priv fn reads_of(line: str) -> Option<(str, Vec<bool>)> {
+    let .Some(c) = called(line) else { return .None }
+    let .Some(all) = arguments(line, c.1) else { return .None }
+    .Some((c.0.clone(), [for x in a.split(" ") { if x == "readonly" { break true } } else { false } for a in all]))
+}
+
+/// Whether the line is a call that gets `name` only to read from.
+priv fn only_reads(line: str, name: str, reads: Map<str, Vec<bool>>) -> bool {
+    if !line.contains("call ") { return false }
+    let .Some(c) = called(line) else { return false }
+    let .Some(all) = arguments(line, c.1) else { return false }
+    let .Some(may) = reads.lookup_str(c.0) else { return false }
+    let seen: u64 = 0
+    for i in 0..all.len() { if all[i] == name || all[i].ends_with(" $name") { if i >= may.len() || !may[i] { return false }; seen += 1 } }
+    let there: u64 = 0
+    for n in names_in(line) { if n == name { there += 1 } }
+    seen > 0 && seen == there
+}
+
+/// Turns the words of a function that nobody changes into fixed data. `made` gets what has to be written down for them.
+fn Body.settle(mut b: Body, reads: Map<str, Vec<bool>>, mut made: Map<str, str>) -> u64 {
+    let gone: Vec<bool> = [false for _ in 0..b.lines.len()]
+    let count: u64 = 0
+    for at in 1..b.lines.len() {
+        let slot = Found.new()
+        if !fits(b.lines[at], "  ~s = alloca $WORD, align 8", mut slot) { continue }
+        let s = slot.of('s')
+        let h = Held {}
+        let (mine, calls): (Vec<u64>, Vec<u64>) = ([at], [])
+        let good = for k in b.used(s) {
+            if k == at || mine.contains(k) || calls.contains(k) { continue }
+            let line = b.lines[k].clone()
+            if line.contains("@llvm.lifetime.") { mine.push(k); continue }
+            if h.take(line, s, 0) { mine.push(k); continue }
+            if only_reads(line, s, reads) { calls.push(k); continue }
+            // A place within it, that is only put something in.
+            let g = Found.new()
+            if !fits(line, "  ~g = getelementptr inbounds i8, ptr $s, i32 ~o", mut g) && !fits(line, "  ~g = getelementptr inbounds nuw i8, ptr $s, i32 ~o", mut g) { break false }
+            let o: u64 = match g.of('o') { "4" => 4, "8" => 8, "16" => 16, _ => 0 }
+            if o == 0 { break false }
+            mine.push(k)
+            let taken = for u in b.used(g.of('g')) { if u == k { continue }; if !h.take(b.lines[u], g.of('g'), o) { break false }; mine.push(u) } else { true }
+            if !taken { break false }
+        } else { true }
+        if !good || calls.len() == 0 || h.text.len() == 0 || h.half.len() == 0 || h.len.len() == 0 || h.room.len() == 0 { continue }
+        let name = "@\"slim.${h.text.replace("@", "").replace("\"", "")}.${h.half}.${h.len}.${h.room}\""
+        if !made.contains_str(name) { made.insert(name.clone(), "$name = linkonce_odr hidden unnamed_addr constant $WORD { ptr ${h.text}, i32 ${h.half}, i64 ${h.len}, i64 ${h.room} }, align 8\n") }
+        for k in mine { gone[k] = true }
+        for k in calls { b.lines[k] = renamed(b.lines[k], s, name) }
+        count += 1
+    }
+    let left: Vec<str> = []
+    for k in 0..b.lines.len() { if !gone[k] { left.push(b.lines[k].clone()) } }
+    b.lines = left
+    count
+}
+
+/// A line in which one local name is another.
+fn renamed(line: str, from: str, to: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < line.len() {
+        let n = if line.byte(i) == '%' { names_in(line[i..].clone())[0].clone() } else { "" }
+        if n == from { out.push(to); i += from.len() } else { out.push(line[i..i + 1]); i += 1 }
+    }
+    out
+}
+
+/// What the linker gets to read, how many words are data now, and how many checks went.
+fn after(text: str) -> (str, u64, u64) {
+    let lines = text.split("\n")
+    let reads: Map<str, Vec<bool>> = Map.new()
+    for l in lines { if l.starts_with("declare ") || l.starts_with("define ") { if reads_of(l) is .Some(r) { reads.insert(r.0.clone(), r.1.clone()) } } }
+    let made: Map<str, str> = Map.new()
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let (words, checks, k) = (0u64, 0u64, 0u64)
+    while k < lines.len() {
+        if !lines[k].starts_with("define ") { out.push_str(lines[k]); k += 1; if k < lines.len() { out.push_byte('\n') }; continue }
+        let from = k
+        while k < lines.len() && lines[k] != "}" { k += 1 }
+        let b = Body.new([lines[i].clone() for i in from..k])
+        checks += b.uncheck()
+        words += b.settle(reads, mut made)
+        for l in b.lines { out.push_str(l); out.push_byte('\n') }
+    }
+    for x in made.values_view() { out.push_str(x) }
+    (std.text.from_utf8_lossy(out), words, checks)
+}

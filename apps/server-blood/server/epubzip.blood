@@ -1,0 +1,263 @@
+/// E-books as archives: reading one file at a time, and writing a new archive in one pass. What counts as
+/// damaged, and the words for it, follow the `zip` crate of the Rust server, version 9.
+///
+/// Files of the old archive go into the new one as they are packed, without being unpacked.
+namespace operalibre
+
+priv const FOUR_GIB: u64 = 4294967295
+
+/// Why an e-book cannot be exported. `broken` is for what is the server's fault, not the book's.
+pub struct Unfit { pub why: str, pub broken: bool = false }
+
+priv fn unfit(why: str) -> Unfit { Unfit { why: why.clone() } }
+priv fn bad_archive(why: str) -> Unfit { Unfit { why: "invalid Zip archive: $why" } }
+
+pub fn open_epub(fd: std.os.Fd, len: u64) -> library.Zip needs { std.sys.Fs } fails { Unfit } {
+    try { library.open_zip(fd, len)? } catch { library.BadZip { why } => fail Unfit { why } }
+}
+
+/// Refuses an archive whose files share bytes: it can hold far more than its size.
+pub fn lie_apart(z: library.Zip, fd: std.os.Fd) needs { std.sys.Fs } fails { Unfit } {
+    let spans: Vec<(u64, u64)> = Vec.with_capacity(z.files.len())
+    for f in z.files { spans.push((f.head, (try { f.start(fd)? } catch { library.BadZip { why } => fail Unfit { why } }) + f.packed)) }
+    spans.sort_by { x, y => if x.0 != y.0 { x.0.cmp(y.0) } else { x.1.cmp(y.1) } }
+    for i in 0..spans.len() {
+        let next = if i + 1 < spans.len() { spans[i + 1].0 } else { z.list }
+        if spans[i].1 > next || spans[i].1 > z.list { fail unfit("EPUB archive entries overlap.") }
+    }
+}
+
+/// The text of the file `name`, taken off what may still be read. Its document type, if any, is gone.
+pub fn epub_text(z: library.Zip, fd: std.os.Fd, name: str, mut left: u64) -> str needs { std.sys.Fs } fails { Unfit, xml.Fault } {
+    let missing = "Missing EPUB member $name."
+    let .Some(i) = z.find(name) else { fail Unfit { why: missing } }
+    if (try z.files[i].check()).is_err() { fail Unfit { why: missing } }
+    if z.files[i].size > std.num.min(left, 8388608u64) { fail unfit("EPUB text exceeds the reading limit.") }
+    let plain = try { z.read(fd, i)? } catch { library.BadZip { why } => fail Unfit { why } }
+    left -= plain.len()
+    let text = try { std.text.from_utf8(plain)? } catch { std.Malformed { .. } => fail unfit("stream did not contain valid UTF-8") }
+    xml.without_type(move text)?
+}
+
+// Writing.
+
+/// `wide` says that its sizes have eight bytes each, whatever they turn out to be.
+priv struct Entry { wide: bool, name: str, crc: u32, packed: u64, size: u64, at: u64, method: u64, when: u64, system: u64, attributes: u64 }
+
+/// A track that stays out of the archive's own file, and where in the archive it belongs.
+pub struct Apart { pub at: u64, pub size: u64, pub path: str, pub dev: u64, pub inode: u64 }
+
+/// A new archive. Everything is written at a place of its own, because another program may add to the file. Tracks in
+/// `apart` are counted in `at` but not in the file.
+pub struct NewBook { fd: view std.os.Fd, at: u64, pub apart: Vec<Apart>, missing: u64, files: Vec<Entry>, names: std.SecureMap<str, bool>, scratch: std.compress.deflate.CompressScratch }
+
+pub fn new_book(fd: std.os.Fd, key: std.crypto.SipKey) -> NewBook from { fd } { NewBook { fd, at: 0, apart: [], missing: 0, files: [], names: std.SecureMap.with_key(key), scratch: std.compress.deflate.CompressScratch.new() } }
+
+priv fn Entry.large(k: Entry) -> bool { k.wide || k.size >= FOUR_GIB || k.packed >= FOUR_GIB }
+
+/// The header in front of a file's contents.
+priv fn Entry.header(k: Entry) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    put32(mut b, 67324752)
+    put16(mut b, if k.large() { 45 } else { 20 })
+    put16(mut b, if is_ascii_name(k.name) { 0 } else { 2048 })
+    put16(mut b, k.method)
+    put32(mut b, k.when)
+    put32(mut b, k.crc.to_u64())
+    put32(mut b, if k.large() { FOUR_GIB } else { k.packed })
+    put32(mut b, if k.large() { FOUR_GIB } else { k.size })
+    put16(mut b, k.name.len())
+    put16(mut b, if k.large() { 20 } else { 0 })
+    b.push_str(k.name)
+    if k.large() { put16(mut b, 1); put16(mut b, 16); b.push_u64_le(k.size); b.push_u64_le(k.packed) }
+    b
+}
+
+/// Midnight on 1 January 1980, the first moment DOS knows.
+priv const NO_TIME: u64 = 2162688
+
+/// Whether a date and time packed as DOS does exist.
+priv fn is_moment(when: u64) -> bool {
+    let (year, month, day) = (1980 + (when >> 25), (when >> 21) & 15, (when >> 16) & 31)
+    let most: u64 = if month == 2 { if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 29 } else { 28 } } else if month == 4 || month == 6 || month == 9 || month == 11 { 30 } else { 31 }
+    month >= 1 && month <= 12 && day >= 1 && day <= most && ((when >> 11) & 31) < 24 && ((when >> 5) & 63) < 60 && (when & 31) < 30
+}
+
+priv fn is_ascii_name(s: str) -> bool { for i in 0..s.len() { if s.byte(i) >= 128 { return false } }; true }
+
+priv fn NewBook.put(mut n: NewBook, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    n.at += std.sys.Fs.write_at(n.fd, n.at - n.missing, bytes)?
+}
+
+/// Writes the header of `k` and notes the file for the list at the end.
+priv fn NewBook.begin(mut n: NewBook, k: Entry) needs { std.sys.Fs } fails { std.sys.IoError, Unfit } {
+    if k.name.len() + (if k.large() { 50u64 } else { 30u64 }) >= 65535 { fail bad_archive("ZipLocalBlock + filename + extra fields must be less than 64KiB when combined") }
+    if n.names.contains_str(k.name) { fail bad_archive("Duplicate filename: \"${k.name}\"") }
+    n.names.insert(k.name.clone(), true)
+    n.put(k.header())?
+    n.files.push(k.clone())
+}
+
+/// A name, no contents yet, and the rest as the Rust server has it: no time, and a file its owner can write.
+priv fn plain_file(name: str, method: u64, at: u64) -> Entry { Entry { wide: false, name: name.clone(), crc: 0, packed: 0, size: 0, at, method, when: NO_TIME, system: 3, attributes: 2175008768 } }
+
+/// Adds a file, packed unless `method` is 0.
+pub fn NewBook.add(mut n: NewBook, name: str, contents: str, method: u64) needs { std.sys.Fs } fails { std.sys.IoError, Unfit } {
+    let k = plain_file(name, method, n.at)
+    k.crc = std.hash.crc32_from(0, contents)
+    k.size = contents.len()
+    if method == 0 { k.packed = k.size; n.begin(k)?; n.put(contents)?; return }
+    let packed: Vec<u8> = []
+    let _ = std.compress.deflate.deflate_with_scratch_into(contents, mut n.scratch, mut packed)
+    k.packed = packed.len()
+    n.begin(k)?
+    n.put(packed)?
+}
+
+/// Takes over a file of the old archive as it is packed.
+pub fn NewBook.carry(mut n: NewBook, fd: std.os.Fd, m: library.Zipped, mut piece: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError, Unfit } {
+    n.begin(Entry { wide: false, name: m.name.clone(), crc: m.crc, packed: m.packed, size: m.size, at: n.at, method: m.method, when: if is_moment(m.when) { m.when } else { NO_TIME }, system: m.system, attributes: m.attributes })?
+    let from = try { m.start(fd)? } catch { library.BadZip { why } => fail Unfit { why, broken: true } }
+    let done: u64 = 0
+    while done < m.packed {
+        let got = read_piece(fd, from + done, m.packed - done, mut piece)?
+        if got == 0 { fail Unfit { why: "the archive is cut short", broken: true } }
+        n.put(piece.view_of())?
+        done += got
+    }
+}
+
+priv fn bare_hex(x: str) -> str { let i: u64 = 0; while i + 1 < x.len() && x.byte(i) == '0' { i += 1 }; x[i..].clone() }
+
+/// Copies a track of `size` bytes in. False when the file is of another size by now.
+pub fn NewBook.track(mut n: NewBook, name: str, from: std.os.Fd, size: u64, mut piece: std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { std.sys.IoError, Unfit } {
+    let k = plain_file(name, 0, n.at)
+    k.size = size
+    k.packed = size
+    n.begin(k)?
+    let (done, sum) = (0u64, 0u32)
+    while done < size {
+        let got = read_piece(from, done, size - done, mut piece)?
+        if got == 0 { return false }
+        sum = std.hash.crc32_from(sum, piece)
+        n.put(piece.view_of())?
+        done += got
+    }
+    piece.clear()
+    if std.sys.Fs.read_at(from, size, 1, mut piece)? > 0 { return false }
+    k.crc = sum
+    n.amend(k)?
+    true
+}
+
+/// Gives a track its place without copying it. `crc` is its checksum.
+pub fn NewBook.leave_apart(mut n: NewBook, name: str, t: Apart, crc: u32) needs { std.sys.Fs } fails { std.sys.IoError, Unfit } {
+    let k = plain_file(name, 0, n.at)
+    k.size = t.size
+    k.packed = t.size
+    k.crc = crc
+    n.begin(k)?
+    n.apart.push(Apart { at: n.at, size: t.size, path: t.path.clone(), dev: t.dev, inode: t.inode })
+    n.at += t.size
+    n.missing += t.size
+}
+
+/// Writes the header of the last file again, now that its contents are known.
+priv fn NewBook.amend(mut n: NewBook, k: Entry) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = std.sys.Fs.write_at(n.fd, k.at - n.missing, k.header().view_of())?
+    n.files[n.files.len() - 1] = k.clone()
+}
+
+/// Starts a file that another program writes. `finish_track` takes stock of it.
+pub fn NewBook.start_track(mut n: NewBook, name: str, most: u64) needs { std.sys.Fs } fails { std.sys.IoError, Unfit } {
+    let k = plain_file(name, 0, n.at)
+    k.wide = most >= FOUR_GIB
+    n.begin(k)?
+}
+
+/// Reads what the other program added to the end, up to `most` bytes, and completes the header. False when there is more.
+pub fn NewBook.finish_track(mut n: NewBook, most: u64, mut piece: std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let size = std.sys.Fs.size(n.fd)? + n.missing - n.at
+    if size > most { return false }
+    let (done, sum) = (0u64, 0u32)
+    while done < size {
+        let got = read_piece(n.fd, n.at - n.missing + done, size - done, mut piece)?
+        if got == 0 { return false }
+        sum = std.hash.crc32_from(sum, piece)
+        done += got
+    }
+    n.at += size
+    let k = n.files[n.files.len() - 1].clone()
+    k.crc = sum
+    k.size = size
+    k.packed = size
+    n.amend(k)?
+    true
+}
+
+/// Writes the list of files. Answers how long the archive is.
+pub fn NewBook.finish(mut n: NewBook) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.new()
+    for k in n.files {
+        let far = k.at >= FOUR_GIB
+        let more: u64 = if k.large() || far { 4 + (if k.large() { 16u64 } else { 0u64 }) + (if far { 8u64 } else { 0u64 }) } else { 0 }
+        put32(mut b, 33639248)
+        put16(mut b, k.system * 256 + (if more > 0 { 45u64 } else { 20u64 }))
+        put16(mut b, if more > 0 { 45 } else { 20 })
+        put16(mut b, if is_ascii_name(k.name) { 0 } else { 2048 })
+        put16(mut b, k.method)
+        put32(mut b, k.when)
+        put32(mut b, k.crc.to_u64())
+        put32(mut b, if k.large() { FOUR_GIB } else { k.packed })
+        put32(mut b, if k.large() { FOUR_GIB } else { k.size })
+        put16(mut b, k.name.len()); put16(mut b, more); put16(mut b, 0); put16(mut b, 0); put16(mut b, 0)
+        put32(mut b, k.attributes)
+        put32(mut b, if far { FOUR_GIB } else { k.at })
+        b.push_str(k.name)
+        if more > 0 { put16(mut b, 1); put16(mut b, more - 4) }
+        if k.large() { b.push_u64_le(k.size); b.push_u64_le(k.packed) }
+        if far { b.push_u64_le(k.at) }
+    }
+    let (count, size, at) = (n.files.len(), b.len(), n.at)
+    let large = count >= 65535 || size >= FOUR_GIB || at >= FOUR_GIB
+    if large {
+        put32(mut b, 101075792); b.push_u64_le(44); put16(mut b, 45); put16(mut b, 45); put32(mut b, 0); put32(mut b, 0)
+        b.push_u64_le(count); b.push_u64_le(count); b.push_u64_le(size); b.push_u64_le(at)
+        put32(mut b, 117853008); put32(mut b, 0); b.push_u64_le(at + size); put32(mut b, 1)
+    }
+    put32(mut b, 101010256); put16(mut b, 0); put16(mut b, 0)
+    put16(mut b, std.num.min(count, 65535u64)); put16(mut b, std.num.min(count, 65535u64)); put32(mut b, std.num.min(size, FOUR_GIB)); put32(mut b, std.num.min(at, FOUR_GIB)); put16(mut b, 0)
+    n.put(b.view_of())?
+    n.at
+}
+
+/// Whether a file stays inside the folder its archive is unpacked to, on Windows too, and is no link.
+pub fn is_safe(m: library.Zipped) -> bool {
+    if m.name.contains("\0") { return false }
+    let mode = m.attributes >> 16
+    // On DOS the upper half says nothing.
+    if m.system != 0 && m.attributes != 0 && mode & 0xa000 == 0xa000 { return false }
+    // After this prefix a slash is part of a name, and a name that holds one means different things to different programs.
+    let exact = m.name.starts_with("\\\\?\\")
+    if exact && m.name.contains("/") { return false }
+    let s = m.name.replace("\\", "/")
+    let at: u64 = 0
+    if exact {
+        at = next_slash(s, 4)
+        if s[4..at] == "UNC" { at = next_slash(s, next_slash(s, at + 1) + 1) }
+    } else if s.starts_with("//") {
+        // The name of another computer and of its folder, when both are there.
+        let first = next_slash(s, 2)
+        let second = next_slash(s, first + 1)
+        if first > 2 && second > first + 1 { at = second }
+    } else if s.len() > 1 { if s.byte(1) == ':' && ((s.byte(0) >= 'a' && s.byte(0) <= 'z') || (s.byte(0) >= 'A' && s.byte(0) <= 'Z')) { at = 2 } }
+    let depth: u64 = 0
+    for p in s[at..].clone().split("/") {
+        if p == "" || p == "." { continue }
+        if p == ".." { if depth == 0 { return false }; depth -= 1 } else { depth += 1 }
+    }
+    true
+}
+
+/// Where the next slash at or after `from` is, or the end.
+priv fn next_slash(s: str, from: u64) -> u64 { if from >= s.len() { s.len() } else { std.text.find_byte_in(s, from, s.len(), '/') } }

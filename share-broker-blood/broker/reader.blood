@@ -1,0 +1,175 @@
+/// Reads JSON as JavaScript's `JSON.parse` does, without making anything of the parts nobody asks for. A value is a stretch
+/// of the text, so that what is only passed on stays exactly as it came, down to halves of surrogate pairs.
+namespace broker
+
+@derive(Copy)
+pub struct Value { from: u64, to: u64 }
+
+@derive(Copy)
+pub struct Bad {}
+
+/// The members of an object, the last of those with the same name.
+pub struct Members { t: view str, all: Vec<(str, Value)> }
+
+@inline
+priv fn at(t: str, i: u64) -> u8 { if i < t.len() { t.byte(i) } else { 0u8 } }
+priv fn blank(t: str, from: u64) -> u64 { let i = from; while at(t, i) == ' ' || at(t, i) == '\t' || at(t, i) == '\n' || at(t, i) == '\r' { i = i + 1 }; i }
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+priv fn digits(t: str, from: u64) -> u64 fails { Bad } { let i = from; while is_digit(at(t, i)) { i = i + 1 }; if i == from { fail Bad {} }; i }
+
+/// The end of the string that begins at `from`.
+priv fn past_string(t: str, from: u64) -> u64 fails { Bad } {
+    if at(t, from) != '"' { fail Bad {} }
+    let i = from + 1
+    loop {
+        i = std.json.find_escape(t, i)
+        let c = at(t, i)
+        if c == '"' { return i + 1 }
+        // Also the end of the text.
+        if c < ' ' { fail Bad {} }
+        if c == '\\' {
+            let e = at(t, i + 1)
+            if e == 'u' { for k in 2u64..6 { if std.enc.hex_nibble(at(t, i + k)) is .None { fail Bad {} } }; i = i + 6; continue }
+            if !(e == '"' || e == '\\' || e == '/' || e == 'b' || e == 'f' || e == 'n' || e == 'r' || e == 't') { fail Bad {} }
+            i = i + 1
+        }
+        i = i + 1
+    }
+}
+
+priv fn past_number(t: str, from: u64) -> u64 fails { Bad } {
+    let i = if at(t, from) == '-' { from + 1 } else { from }
+    i = if at(t, i) == '0' { i + 1 } else { digits(t, i)? }
+    if at(t, i) == '.' { i = digits(t, i + 1)? }
+    if at(t, i) == 'e' || at(t, i) == 'E' { i = digits(t, if at(t, i + 1) == '+' || at(t, i + 1) == '-' { i + 2 } else { i + 1 })? }
+    i
+}
+
+/// From the name of a member to its value.
+priv fn past_name(t: str, from: u64) -> u64 fails { Bad } {
+    let i = blank(t, past_string(t, from)?)
+    if at(t, i) != ':' { fail Bad {} }
+    blank(t, i + 1)
+}
+
+/// The end of the value that begins at `from`, however deep it goes: this never calls itself.
+priv fn past(t: str, from: u64) -> u64 fails { Bad } {
+    let open: Vec<u8> = []
+    let i = from
+    loop {
+        let c = at(t, i)
+        let empty = false
+        if c == '{' || c == '[' {
+            i = blank(t, i + 1)
+            empty = at(t, i) == (if c == '{' { '}' } else { ']' })
+            open.push(c)
+            if !empty { if c == '{' { i = past_name(t, i)? }; continue }
+        } else if c == '"' { i = past_string(t, i)? }
+        else if t[i..].starts_with("true") || t[i..].starts_with("null") { i = i + 4 }
+        else if t[i..].starts_with("false") { i = i + 5 }
+        else { i = past_number(t, i)? }
+        // Behind a value: another one, or the end of what it is in.
+        loop {
+            if open.len() == 0 { return i }
+            i = blank(t, i)
+            let top = open[open.len() - 1]
+            if at(t, i) == ',' && !empty { i = blank(t, i + 1); if top == '{' { i = past_name(t, i)? }; break }
+            if at(t, i) != (if top == '{' { '}' } else { ']' }) { fail Bad {} }
+            open.truncate(open.len() - 1)
+            empty = false
+            i = i + 1
+        }
+    }
+}
+
+/// The parts of a list. `v` is known to be well-formed.
+pub fn parts(t: str, v: Value) -> Vec<Value> {
+    let out: Vec<Value> = []
+    let i = blank(t, v.from + 1)
+    while at(t, v.from) == '[' && at(t, i) != ']' {
+        let to = try { past(t, i)? } catch { Bad { .. } => { return out } }
+        out.push(Value { from: i, to })
+        i = blank(t, to)
+        if at(t, i) == ',' { i = blank(t, i + 1) }
+    }
+    out
+}
+
+/// The members of the object that is all of a text, but for blanks, `.None` for everything else.
+pub fn members(t: view str) -> Option<Members> from { t } {
+    let (m, to) = object(t, blank(t, 0))?
+    if blank(t, to) == t.len() { .Some(move m) } else { .None }
+}
+pub fn members_of(t: view str, v: Value) -> Option<Members> from { t } { .Some(object(t, v.from)?.0) }
+
+/// The object that begins at `from`, and where it ends.
+priv fn object(t: view str, from: u64) -> Option<(Members, u64)> from { t } {
+    if at(t, from) != '{' { return .None }
+    let all: Vec<(str, Value)> = []
+    let i = blank(t, from + 1)
+    if at(t, i) == '}' { return .Some((Members { t, all: move all }, i + 1)) }
+    loop {
+        let (value, to) = try { let f = past_name(t, i)?; (f, past(t, f)?) } catch { Bad { .. } => { return .None } }
+        let name = text_at(t, i)
+        let found = false
+        for k in 0..all.len() { if all[k].0 == name { all[k].1 = Value { from: value, to }; found = true } }
+        if !found { all.push((move name, Value { from: value, to })) }
+        i = blank(t, to)
+        if at(t, i) == '}' { return .Some((Members { t, all: move all }, i + 1)) }
+        if at(t, i) != ',' { return .None }
+        i = blank(t, i + 1)
+    }
+}
+
+priv fn four(t: str, from: u64) -> u32 { let n = 0u32; for i in from..from + 4 { n = n * 16u32 + (std.enc.hex_nibble(at(t, i)) ?? 0u8).to_u32() }; n }
+
+/// The text of the string that begins at `from`. Half of a surrogate pair becomes the sign for what cannot be shown, as when
+/// JavaScript turns such a text into bytes.
+priv fn text_at(t: str, from: u64) -> str {
+    let out = ""
+    let i = from + 1
+    let kept = i
+    loop {
+        // In a string that is well-formed this is the end of it, or a backslash.
+        i = std.json.find_escape(t, i)
+        if at(t, i) != '\\' { break }
+        out.push(t[kept..i])
+        let e = at(t, i + 1)
+        i = i + 2
+        let n = match e { 'b' => 8u32, 'f' => 12u32, 'n' => 10u32, 'r' => 13u32, 't' => 9u32, 'u' => four(t, i), _ => e.to_u32() }
+        if e == 'u' { i = i + 4 }
+        if n >= 0xd800u32 && n < 0xe000u32 {
+            let low = if n < 0xdc00u32 && at(t, i) == '\\' && at(t, i + 1) == 'u' { four(t, i + 2) } else { 0u32 }
+            if low >= 0xdc00u32 && low < 0xe000u32 { n = 0x10000u32 + (n - 0xd800u32) * 1024u32 + (low - 0xdc00u32); i = i + 6 } else { n = 0xfffdu32 }
+        }
+        out.push_scalar(n)
+        kept = i
+    }
+    out.push(t[kept..i])
+    out
+}
+
+pub fn text_of(t: str, v: Value) -> Option<str> { if at(t, v.from) == '"' { .Some(text_at(t, v.from)) } else { .None } }
+
+pub const MOST: i64 = 9007199254740991
+
+/// A whole number that JavaScript holds exactly, however it is written: `1e3` is one, `1.5` is not.
+pub fn whole_of(t: str, v: Value) -> Option<i64> {
+    if !is_digit(at(t, v.from)) && at(t, v.from) != '-' { return .None }
+    let x = try { std.num.parse_f64(t[v.from..v.to])? } catch { std.Malformed { .. } => { return .None } }
+    if x >= -9007199254740991.0 && x <= 9007199254740991.0 && std.f64.trunc(x) == x { .Some(x.to_i64()) } else { .None }
+}
+
+pub fn Members.get(m: Members, name: str) -> Option<Value> from {} { for p in m.all { if p.0 == name { return .Some(p.1) } }; .None }
+pub fn Members.has(m: Members, name: str) -> bool { m.get(name) is .Some(_) }
+/// A value as it stands in the text.
+pub fn Members.raw(m: Members, name: str) -> Option<view str> from { m } { let v = m.get(name)?; .Some(m.t[v.from..v.to]) }
+pub fn Members.text(m: Members, name: str) -> Option<str> { text_of(m.t, m.get(name)?) }
+pub fn Members.whole(m: Members, name: str) -> Option<i64> { whole_of(m.t, m.get(name)?) }
+/// Whether JavaScript takes it for true: everything but nothing, `null`, `false`, 0 and the empty text.
+pub fn Members.truthy(m: Members, name: str) -> bool {
+    let raw = m.raw(name) ?? "null"
+    !(raw == "null" || raw == "false" || raw == "\"\"" || (m.whole(name) ?? 1) == 0)
+}
+/// The object under a name.
+pub fn Members.inner(m: Members, name: str) -> Option<Members> from { m } { members_of(m.t, m.get(name)?) }

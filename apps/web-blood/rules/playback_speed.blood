@@ -1,0 +1,35 @@
+/// How fast a book plays: 0.75 to 2 times, in steps of 0.05.
+namespace rules
+
+pub const SPEED_KEY: str = "operalibre.playbackSpeed"
+pub const SPEED_PRESETS: [f64; 6] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
+
+/// The speed as a whole number of hundredths.
+priv fn hundredths(speed: f64) -> u64 {
+    if !speed.is_finite() { return 100 }
+    75 + round((between(0.75, speed, 2.0) - 0.75) / 0.05).to_u64() * 5
+}
+
+pub fn plain_speed(speed: f64) -> f64 { hundredths(speed).to_f64() / 100.0 }
+
+/// "1", "1.5" or "1.25".
+pub fn speed_label(speed: f64) -> str {
+    let n = hundredths(speed)
+    let part = n % 100
+    let out = whole(n / 100)
+    if part > 0 { out.push(if part < 10 { ".0" } else { "." }); push_whole(mut out, if part % 10 == 0 { part / 10 } else { part }) }
+    out
+}
+
+pub fn all_speeds() -> Vec<f64> { [plain_speed(0.75 + i.to_f64() * 0.05) for i in 0..26u64] }
+
+pub fn read_speed(stored: Option<str>) -> f64 {
+    let n = if stored is .Some(s) { to_number(s) } else { 0.0 }
+    if n >= 0.75 && n <= 2.0 { plain_speed(n) } else { 1.0 }
+}
+
+/// Seconds on the clock that a stretch of the book takes at this speed: "2h left" means two real hours.
+pub fn listening_seconds(seconds: f64, speed: f64) -> f64 {
+    if !seconds.is_finite() { return seconds }
+    std.f64.ceil(most(0.0, seconds) / (if speed.is_finite() && speed > 0.0 { speed } else { 1.0 }))
+}

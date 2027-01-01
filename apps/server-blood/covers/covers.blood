@@ -1,0 +1,158 @@
+/// Cover pictures. Only decoded pixels are ever stored or sent, so nothing hidden in an uploaded
+/// file reaches a browser.
+namespace covers
+
+pub const MAX_STORED: u64 = 12582912
+priv const MAX_PIXELS: u64 = 16000000
+priv const MAX_SIDE: u32 = 8192
+priv const KEPT_SIDE: u32 = 1600
+
+pub struct Refused { pub message: str }
+
+/// Which smaller copy a client asked for.
+@derive(Copy, Eq)
+pub enum Size { Display, Thumb }
+
+pub fn Size.folder(s: Size) -> str { if s == Size.Display { "display" } else { "thumb" } }
+
+pub fn Size.version(s: Size) -> str { if s == Size.Display { "display-v1" } else { "thumb-v1" } }
+
+priv fn is_png(d: [u8]) -> bool { d.len() > 8 && d[0] == 0x89 && d[1] == 'P' && d[2] == 'N' && d[3] == 'G' }
+
+priv fn is_jpeg(d: [u8]) -> bool { d.len() > 3 && d[0] == 0xff && d[1] == 0xd8 && d[2] == 0xff }
+
+priv fn is_webp(d: [u8]) -> bool { d.len() > 12 && d[0] == 'R' && d[1] == 'I' && d[2] == 'F' && d[3] == 'F' && d[8] == 'W' && d[9] == 'E' && d[10] == 'B' && d[11] == 'P' }
+
+priv fn unreadable() -> Refused { Refused { message: "Choose a readable JPEG, PNG, or WebP image." } }
+
+/// A two- or four-byte number in the photo's own byte order, or 0 past the end.
+priv fn number(d: [u8], at: u64, bytes: u64, little: bool) -> u64 {
+    if at > d.len() || d.len() - at < bytes { return 0 }
+    let n: u64 = 0
+    for i in 0..bytes { n = (n << 8) | d[at + (if little { bytes - 1 - i } else { i })].to_u64() }
+    n
+}
+
+/// The rotation a camera recorded, 1 to 8, from Exif data.
+priv fn exif_turn(d: [u8]) -> u64 {
+    if d.len() < 8 { return 1 }
+    let little = d[0] == 'I' && d[1] == 'I'
+    if !little && !(d[0] == 'M' && d[1] == 'M') { return 1 }
+    let at = number(d, 4, 4, little)
+    let count = number(d, at, 2, little)
+    for i in 0..std.num.min(count, 512) {
+        let entry = at + 2 + i * 12
+        if number(d, entry, 2, little) == 0x0112 {
+            let turn = number(d, entry + 8, 2, little)
+            return if turn >= 1 && turn <= 8 { turn } else { 1 }
+        }
+    }
+    1
+}
+
+priv fn turn_of(d: [u8]) -> u64 {
+    if is_jpeg(d) {
+        let at: u64 = 2
+        while at + 4 <= d.len() && d[at] == 0xff && d[at + 1] != 0xda {
+            let size = number(d, at + 2, 2, false)
+            if size < 2 || d.len() - at - 2 < size { return 1 }
+            if d[at + 1] == 0xe1 && size >= 8 && d[at + 4] == 'E' && d[at + 5] == 'x' && d[at + 6] == 'i' && d[at + 7] == 'f' { return exif_turn(d[at + 10..at + 2 + size]) }
+            at += 2 + size
+        }
+        return 1
+    }
+    // PNG chunks and WebP's both name their Exif block; they differ in order and byte order.
+    let webp = is_webp(d)
+    let at: u64 = if webp { 12 } else { 8 }
+    while d.len() - at >= 12 {
+        let size = number(d, if webp { at + 4 } else { at }, 4, webp)
+        let name = if webp { at } else { at + 4 }
+        if size > d.len() - at - 8 { return 1 }
+        let exif = if webp { d[name] == 'E' && d[name + 1] == 'X' && d[name + 2] == 'I' && d[name + 3] == 'F' } else { d[name] == 'e' && d[name + 1] == 'X' && d[name + 2] == 'I' && d[name + 3] == 'f' }
+        if exif {
+            let from = at + 8
+            if size > 6 && d[from] == 'E' && d[from + 1] == 'x' { from += 6 }
+            return exif_turn(d[from..at + 8 + size])
+        }
+        at += if webp { 8 + size + size % 2 } else { 12 + size }
+        if at > d.len() { return 1 }
+    }
+    1
+}
+
+/// Pixels moved so the picture stands upright.
+priv fn upright(p: image.Image, turn: u64) -> image.Image {
+    if turn == 1 { return p.clone() }
+    let w = p.w.to_u64()
+    let h = p.h.to_u64()
+    let swap = turn >= 5
+    let nw = if swap { h } else { w }
+    let nh = if swap { w } else { h }
+    let out: Vec<u8> = Vec.with_capacity(p.pixels.len())
+    for y in 0..nh {
+        for x in 0..nw {
+            let sx = if turn == 2 || turn == 3 { w - 1 - x } else if turn == 5 || turn == 6 { y } else if turn >= 7 { w - 1 - y } else { x }
+            let sy = if turn == 3 || turn == 4 { h - 1 - y } else if turn == 6 || turn == 7 { h - 1 - x } else if turn == 5 || turn == 8 { x } else { y }
+            let at = (sy * w + sx) * 4
+            for k in 0..4u64 { out.push(p.pixels[at + k]) }
+        }
+    }
+    image.Image { w: nw.to_u32(), h: nh.to_u32(), pixels: out }
+}
+
+priv fn scaled(n: u32, side: u32, longest: u32) -> u32 {
+    std.num.max((n.to_u64() * side.to_u64() * 2 + longest.to_u64()) / (longest.to_u64() * 2), 1).to_u32()
+}
+
+/// The picture upright, with neither side over `side`.
+priv fn decoded(d: [u8], side: u32) -> image.Image fails { Refused } {
+    if !is_png(d) && !is_jpeg(d) && !is_webp(d) { fail unreadable() }
+    let caps = image.Caps { max_pixels: MAX_PIXELS }
+    let head = try { image.inspect(d, caps)? } catch {
+        image.Error.PixelLimit { .. } => fail Refused { message: "Cover images must be at most 16 million pixels and 8192 pixels per side." },
+        _ => fail unreadable(),
+    }
+    if head.w == 0 || head.h == 0 { fail unreadable() }
+    if head.w > MAX_SIDE || head.h > MAX_SIDE { fail unreadable() }
+    let p = try { image.decode(d, caps)? } catch { _ => fail unreadable() }
+    if p.w > side || p.h > side {
+        let longest = std.num.max(p.w, p.h)
+        p = try { image.resample(p, scaled(p.w, side, longest), scaled(p.h, side, longest), .Box)? } catch { _ => fail unreadable() }
+    }
+    upright(p, turn_of(d))
+}
+
+/// The stored form of any accepted picture: a PNG of at most 1600 pixels a side.
+pub fn normalize(d: [u8]) -> Vec<u8> fails { Refused } {
+    let p = decoded(d, KEPT_SIDE)?
+    try { image.png_encode(p)? } catch { _ => fail Refused { message: "Could not encode the cover image." } }
+}
+
+/// A small JPEG on white for shelves and players.
+pub fn smaller(d: [u8], size: Size) -> Vec<u8> fails { Refused } {
+    let p = decoded(d, if size == Size.Display { 960 } else { 360 })?
+    try {
+        let flat = image.flatten_rgba(p, 0xffffff)?
+        image.jpeg_encode_420(flat, if size == Size.Display { 82 } else { 78 })?
+    } catch { _ => fail unreadable() }
+}
+
+pub fn hex(d: [u8]) -> str {
+    let out = ""
+    for b in d { std.text.push_hex_u64(mut out, b.to_u64(), 2) }
+    out
+}
+
+/// The name a chosen cover is stored under beside its book, bound to both by hash.
+pub fn chosen_name(book: str, png: [u8]) -> str { ".operalibre-cover-${hex(std.crypto.sha256(book))}-${hex(std.crypto.sha256(png))}.png" }
+
+/// Whether `name` is one this server could have written for `book`.
+pub fn is_chosen_name(book: str, name: str) -> bool {
+    let prefix = ".operalibre-cover-${hex(std.crypto.sha256(book))}-"
+    if !name.starts_with(prefix) || !name.ends_with(".png") || name.len() != prefix.len() + 68 { return false }
+    for i in prefix.len()..prefix.len() + 64 { let b = name.byte(i); if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false } }
+    true
+}
+
+/// `"` plus the SHA-1 of the bytes, as every cover is tagged.
+pub fn tag_of(d: [u8]) -> str { "\"${hex(std.crypto.sha1(d))}\"" }

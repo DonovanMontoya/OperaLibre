@@ -1,0 +1,251 @@
+/// E-books and extras over HTTP: whole files, single pages of an EPUB, and pairing one with a book.
+namespace operalibre
+
+priv const MOST_ENTRY: u64 = 33554432
+/// A longer file inside an EPUB is sent from the EPUB as it lies there, so that a slow reader costs no memory.
+priv const SMALL_ENTRY: u64 = 65536
+priv const MOST_TAGGED: u64 = 33554432
+pub const MAX_EPUB: u64 = 67108864
+
+/// A document may be opened outside the app, so nothing in it may run.
+priv const INERT_PAGE: str = "content-security-policy: sandbox; default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; font-src data:\r\n"
+priv const INERT_ENTRY: str = "content-security-policy: sandbox; default-src 'none'; style-src 'unsafe-inline'\r\n"
+
+/// `"` and the SHA-1 of an open file, unless it is large.
+priv fn contents_tag(fd: std.os.Fd, size: u64) -> Option<str> needs { std.sys.Fs } {
+    if size > MOST_TAGGED { return .None }
+    let d = std.bytes.Bytes.with_capacity(size)
+    while d.len() < size {
+        let got = (try std.sys.Fs.read_at(fd, d.len(), size - d.len(), mut d)).ok() ?? 0u64
+        if got == 0 { return .None }
+    }
+    .Some("\"${covers.hex(std.crypto.sha1(d))}\"")
+}
+
+priv fn b_ext(path: str) -> str { let dot = path.len(); while dot > 0 && path.byte(dot - 1) != '.' { dot -= 1 }; std.text.ascii_lower_str(path[dot..].clone()) }
+
+priv fn serve_extra(req: Req, root: str, path: str) -> Answer needs { library.Whereabouts, std.os.Libc, std.sys.Fs } fails { Refused } {
+    match move open_contained(path, root) {
+        .None => fail stop_with(404, "Media file not found"),
+        .Some(file) => {
+            let size = (try std.sys.Fs.size(file)).ok() ?? 0u64
+            let tag = contents_tag(file, size)
+            let ext = std.text.ascii_lower_str(path)
+            let lines = "cache-control: private, no-cache\r\n${if ext.ends_with(".html") || ext.ends_with(".htm") { INERT_PAGE } else { "" }}"
+            if tag is .Some(t) { if req.has_tag(t) {
+                std.sys.close_quiet(move file)
+                return answer(304, "etag: $t\r\n$lines", "", req)
+            } }
+            ranged(move file, size, tag, library.kind_of_file(b_ext(path)), lines, path, req)
+        },
+    }
+}
+
+/// The type of a file inside an EPUB.
+priv fn entry_type(path: str) -> str {
+    let dot = path.len()
+    while dot > 0 && path.byte(dot - 1) != '.' && path.byte(dot - 1) != '/' { dot -= 1 }
+    if dot == 0 || path.byte(dot - 1) != '.' { return "application/octet-stream" }
+    let e = std.text.ascii_lower_str(path[dot..].clone())
+    for t in [("xhtml", "application/xhtml+xml"), ("html", "text/html"), ("htm", "text/html"), ("css", "text/css"), ("js", "text/javascript"), ("ncx", "application/x-dtbncx+xml"), ("svg", "image/svg+xml"), ("ttf", "font/ttf"), ("otf", "font/otf"), ("woff", "font/woff"), ("woff2", "font/woff2"), ("xml", "text/xml"), ("opf", "application/oebps-package+xml"), ("txt", "text/plain"), ("jpg", "image/jpeg"), ("jpeg", "image/jpeg"), ("png", "image/png"), ("gif", "image/gif"), ("webp", "image/webp"), ("mp3", "audio/mpeg"), ("smil", "application/smil+xml")] { if t.0 == e { return t.1.clone() } }
+    std.mime.from_extension(e) ?? "application/octet-stream"
+}
+
+priv fn serve_entry(req: Req, root: str, path: str, entry: str) -> Answer needs { library.Whereabouts, std.os.Libc, std.sys.Fs } fails { Refused } {
+    let fd = match move open_contained(path, root) { .Some(f) => move f, .None => fail stop_with(404, "EPUB not found") }
+    defer std.sys.close_quiet(move fd)
+    let .Ok(stat) = (try std.sys.Fs.stat_fd(fd)) else { fail stop_with(404, "EPUB not found") }
+    let zip = try { library.open_zip(fd, stat.len)? } catch { library.BadZip { .. } => fail stop_with(400, "Invalid EPUB archive") }
+    let .Some(i) = zip.find(entry) else { fail stop_with(404, "EPUB entry not found") }
+    let f = zip.files[i].clone()
+    try { f.check()?; let _ = f.start(fd)? } catch { library.BadZip { .. } => fail stop_with(404, "EPUB entry not found") }
+    if entry.ends_with("/") || f.size > MOST_ENTRY { fail stop_with(400, "EPUB entry is too large or is a directory") }
+    let lines = "cache-control: private, no-cache\r\nx-content-type-options: nosniff\r\nreferrer-policy: no-referrer\r\n$INERT_ENTRY"
+    if resume_etag(stat.len, stat.modified.ns, 0) is .Some(whole) {
+        let tag = whole[..whole.len() - 3].clone()
+        tag.push("-")
+        push_hex(mut tag, f.crc.to_u64())
+        tag.push("-")
+        push_hex(mut tag, f.size)
+        tag.push("\"")
+        lines.push("etag: $tag\r\n")
+        if req.has_tag(tag) { return answer(304, lines, "", req) }
+    }
+    lines.push("content-type: ${entry_type(entry)}\r\n")
+    let keep = req.head.keep_alive
+    if req.head.method == http.Method.Head { return Answer { bytes: head_bytes(200, f.size, lines, keep), file: .None, keep } }
+    let packed = f.method != 0
+    try {
+        if f.size > SMALL_ENTRY && (!packed || accepts(req, "gzip")) {
+            zip.sound(fd, i)?
+            let at = f.start(fd)?
+            let whole = SentPart { before: std.bytes.Bytes.new(), path: path.clone(), dev: stat.dev, inode: stat.inode, at, end: at + f.packed }
+            if !packed { return Answer { bytes: head_bytes(200, f.packed, lines, keep), file: .None, keep, pieces: [whole] } }
+            // What gzip puts around the same packing.
+            whole.before.push_bytes(b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03")
+            let last = SentPart { before: std.bytes.Bytes.new(), path: "", dev: 0, inode: 0, at: 0, end: 0 }
+            for n in [f.crc.to_u64(), f.size] { for q in 0..4u64 { last.before.push_byte(((n >> (q * 8)) & 255).to_u8()) } }
+            let bytes = head_bytes(200, f.packed + 18, "${lines}content-encoding: gzip\r\nvary: accept-encoding\r\n", keep)
+            return Answer { bytes: move bytes, file: .None, keep, pieces: [whole, last] }
+        }
+        let d = zip.read(fd, i)?
+        if d.len() > SMALL_ENTRY { return Answer { bytes: head_bytes(200, d.len(), "${lines}vary: accept-encoding\r\n", keep), file: .None, keep, body: .Some(std.bytes.Bytes.from_vec(move d)) } }
+        let bytes = head_bytes(200, d.len(), lines, keep)
+        bytes.push_bytes(d)
+        Answer { bytes: move bytes, file: .None, keep }
+    } catch { library.BadZip { .. } => fail stop_with(500, "Internal server error.") }
+}
+
+/// `readalong`, `companions/ID` and `companions/ID/entries/…` under a book.
+pub fn get_extra(req: Req, root: str, user: User, parts: Vec<str>) -> Answer needs { library.Whereabouts, std.os.Libc, Catalogue, std.sys.Fs } fails { Refused } {
+    if !user.may_open(parts[3]) { fail stop_with(404, "Book not found") }
+    let entry = ""
+    if parts.len() > 6 {
+        let raw = ""
+        for i in 7..parts.len() { if i > 7 { raw.push("/") }; raw.push(parts[i]) }
+        let .Some(e) = percent_decoded(raw) else { fail stop_with(400, "Invalid EPUB entry path") }
+        entry = e
+        let climbs = for p in entry.split("/") { if p == ".." { break true } } else { false }
+        if entry.len() == 0 || entry.starts_with("/") || entry.contains("\\") || climbs { fail stop_with(400, "Invalid EPUB entry path") }
+    }
+    let .Some(b) = Catalogue.find(parts[3]) else { fail stop_with(404, "Book not found") }
+    let id = if parts.len() == 5 {
+        let .Some(c) = library.reading_copy(b.extras.files) else { fail stop_with(404, "Readalong file not found") }
+        c.id
+    } else { parts[5].clone() }
+    for i in 0..b.extras.files.len() {
+        if b.extras.files[i].id != id { continue }
+        if entry.len() == 0 { return serve_extra(req, root, b.extras.paths[i])? }
+        if b.extras.files[i].extension == "epub" { return serve_entry(req, root, b.extras.paths[i], entry)? }
+    }
+    fail stop_with(404, if entry.len() > 0 { "EPUB companion not found" } else { "Companion file not found" })
+}
+
+/// The book to pair with, if it has no EPUB yet.
+priv fn unpaired(id: str, late: bool) -> Shelved needs { Catalogue } fails { Refused } {
+    let .Some(b) = Catalogue.find(id) else { fail stop_with(404, "Book not found") }
+    if library.reading_copy(b.extras.files) is .Some(c) { if c.extension == "epub" { fail stop_with(409, if late { "This book's reading copy changed during the upload. Refresh and try again." } else { "This book already has a paired EPUB." }) } }
+    if b.extras.map is .Some(_) { fail stop_with(409, "This book has an existing sync map. Remove it before pairing a different reading copy.") }
+    b
+}
+
+pub fn admit_ebook(req: Req, root: str, me: User, id: str) -> Answer needs { Catalogue, std.sys.Fs, std.sys.Random } fails { Refused, StoreError, std.os.Errno } {
+    if !is_admin(me) { fail stop_with(403, "Administrator access is required.") }
+    if form_boundary(req.header("content-type") ?? "") is .None { return answer(400, "content-type: text/plain; charset=utf-8\r\n", "Invalid `boundary` for `multipart/form-data` request", req) }
+    let _ = unpaired(id, false)?
+    if req.body_len > MAX_EPUB + 1048576 { fail too_large() }
+    let_in(root, 511)?
+}
+
+priv fn too_large() -> Refused { stop_with(413, "EPUB uploads are limited to 64.0 MiB.") }
+
+/// The one EPUB in a form, put at `to`. Answers its name.
+priv fn take_epub(req: Req, body: std.os.Fd, to: str) -> str needs { VolumeSys, std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let .Some(boundary) = form_boundary(req.header("content-type") ?? "") else { fail torn() }
+    let w = Window { bytes: std.bytes.Bytes.new(), at: 0, size: std.sys.Fs.size(body)? }
+    w.fill(body)?
+    if !matches_at(w.bytes, 0, "--$boundary") { fail torn() }
+    w.drop(boundary.len() + 2)
+    let name: Option<str> = .None
+    loop {
+        while w.bytes.len() < MAX_PART_HEAD + 8 && !w.is_last() { w.fill(body)? }
+        if matches_at(w.bytes, 0, "--") { break }
+        if !matches_at(w.bytes, 0, "\r\n") { fail torn() }
+        let end = find_in(w.bytes, 2, "\r\n\r\n")
+        if end == w.bytes.len() || end > MAX_PART_HEAD { fail torn() }
+        let (field, file) = part_names(std.text.from_utf8_lossy(w.bytes.view_of()[2..end]))
+        w.drop(end + 4)
+        if (field ?? "") != "file" { fail stop_with(400, "Only one EPUB file is accepted.") }
+        if name is .Some(_) { fail stop_with(400, "Choose exactly one EPUB file.") }
+        let .Some(given) = file else { fail stop_with(400, "The EPUB needs a file name.") }
+        let safe = safe_name(given)
+        if safe.len() > 255 || !std.text.ascii_lower_str(safe).ends_with(".epub") { fail stop_with(400, "Choose an EPUB (.epub) file.") }
+        let fd = std.sys.Fs.open(to, .CreateNew)?
+        let out: Option<std.os.Fd> = .Some(move fd)
+        defer close_maybe(move out)
+        if take_part(mut w, body, "\r\n--$boundary", out, MAX_EPUB, too_large())? == 0 { fail stop_with(400, "The EPUB is empty.") }
+        name = .Some(safe)
+    }
+    let .Some(n) = name else { fail stop_with(400, "Choose one EPUB file to upload.") }
+    n
+}
+
+/// Reads all of an EPUB once, so a damaged or oversized one is refused before it joins the library.
+priv fn check_epub(path: str) needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.close_quiet(move fd)
+    let len = std.sys.Fs.size(fd)?
+    try {
+        let zip = library.open_zip(fd, len)?
+        if zip.files.len() > 4096 { fail library.BadZip { why: "The EPUB contains too many files." } }
+        let left = MAX_EPUB
+        for i in 0..zip.files.len() {
+            let most = std.num.min(left, 8388608)
+            zip.files[i].check()?
+            let _ = zip.files[i].start(fd)?
+            if zip.files[i].size > most { fail library.BadZip { why: "The EPUB's expanded contents are too large." } }
+            left -= zip.read(fd, i)?.len()
+        }
+        let e = library.read_epub(fd, len)?
+        if !(for s in e.sections { if s.text.trim().len() > 0 { break true } } else { false }) { fail library.BadZip { why: "The EPUB has no readable text. Choose an unencrypted ebook with a readable spine." } }
+    } catch { library.BadZip { why } => fail stop_with(400, "The EPUB could not be read: $why") }
+}
+
+/// Puts a received EPUB beside its book. Nothing already there is ever replaced.
+pub fn finish_ebook(req: Req, root: str, me: User, id: str) -> Answer needs { VolumeSys, Catalogue, Store, History, std.sys.Fs } fails { Refused, StoreError } {
+    if !is_admin(me) { fail stop_with(403, "Administrator access is required.") }
+    let body = req.spool ?? ""
+    let dir = folder_of(body) ?? ""
+    if !dir.starts_with("$root/$UPLOAD_PREFIX") { fail torn() }
+    let name = ""
+    try {
+        defer { clear_away(dir) }
+        let fd = std.sys.Fs.open(body, .ReadNonBlockNoFollow)?
+        defer std.sys.close_quiet(move fd)
+        let staged = "$dir/book.epub"
+        name = take_epub(req, fd, staged)?
+        check_epub(staged)?
+        let b = unpaired(id, true)?
+        let base = whole_path(root)?
+        // The folder may have been swapped for a link since the scan.
+        let .Some(place) = cover_folder(root, b.book) else { fail stop_with(403, "The book path is outside the managed library.") }
+        if place == base {
+            // Books at the library's root are told apart by name alone.
+            let own = library.stem(library.file_name(b.paths[0]))
+            name = "$own.epub"
+            let key = library.match_key(own)
+            for o in Catalogue.all() {
+                if o.id == id || o.paths.len() == 0 || (folder_of(o.paths[0]) ?? "") != base { continue }
+                if library.match_key(apply_edits(o.book, o.edits).title) == key || library.match_key(library.stem(library.file_name(o.paths[0]))) == key {
+                    fail stop_with(409, "This EPUB name would also match another audiobook. Put the audiobooks in separate folders before pairing.")
+                }
+            }
+        }
+        if name.len() > 255 { fail stop_with(400, "The paired EPUB file name is too long.") }
+        copy_new(staged, "$place/$name")?
+        errdefer { let _ = try std.sys.Fs.remove("$place/$name") }
+        let _ = Catalogue.edit(id, .Ebook(name.clone()))?
+    } catch { std.sys.IoError { kind, path } => fail StoreError { message: "$path: ${kind.message()}" }, _ => ? }
+    if (try Catalogue.rescan()) is .Err(_) { fail stop_with(503, "The EPUB was saved, but the library could not refresh. Rescan the library to finish pairing.") }
+    let found = if Catalogue.find(id) is .Some(b) { if library.reading_copy(b.extras.files) is .Some(c) { c.file_name == name } else { false } } else { false }
+    if !found { fail stop_with(503, "The EPUB was saved, but the library has not adopted it yet. Rescan the library to finish pairing.") }
+    every_book(req, me)?
+}
+
+/// Copies `from` to a path that must not exist yet.
+priv fn copy_new(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    let source = std.sys.Fs.open(from, .ReadNonBlockNoFollow)?
+    defer std.sys.close_quiet(move source)
+    if (try std.sys.Fs.lstat(to)).is_ok() { fail stop_with(409, "An EPUB with this name already exists. Existing files are never replaced.") }
+    let out = std.sys.Fs.open(to, .CreateNew)?
+    defer std.sys.close_quiet(move out)
+    errdefer { let _ = try std.sys.Fs.remove(to) }
+    let piece = std.bytes.Bytes.new()
+    let at: u64 = 0
+    loop {
+        let got = read_piece(source, at, PIECE, mut piece)?
+        if got == 0 { break }
+        std.sys.Fs.write_all(out, piece)?
+        at += got
+    }
+}

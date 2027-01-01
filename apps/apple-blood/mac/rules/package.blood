@@ -1,0 +1,14 @@
+/// Everything the Mac app decides, stores and fetches: the pages it serves, their updates and the way back from a bad one.
+/// Knows nothing of AppKit.
+Package {
+    name: "macrules"
+    ffi: Ffi { symbols: ["chmod"] } // For the tests, which take away the right to write.
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    test_caps: [.Env, .Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "trust", caps: [.Fs] }
+        Dep { name: "boxes", caps: [.Fs, .Random] }
+        Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

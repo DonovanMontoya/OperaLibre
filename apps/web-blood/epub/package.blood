@@ -1,0 +1,7 @@
+/// The inside of an EPUB: the archive, its list of files and contents, its pages made harmless, and places in them. No
+/// browser and no services. All that comes in here was made by a stranger, so nothing is believed that can be counted.
+Package {
+    name: "epub"
+    caps: []
+    deps: [Dep { name: "rules" }]
+}

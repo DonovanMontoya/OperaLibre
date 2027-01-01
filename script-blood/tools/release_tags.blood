@@ -1,0 +1,82 @@
+/// Version numbers as release tags write them: "0.5.0", also "v0.5.0", and "0.5.1-nightly.20260927.12".
+namespace tools
+
+pub fn all_digits(s: str) -> bool { s.len() > 0 && (for i in 0..s.len() { if !is_digit(s.byte(i)) { break false } } else { true }) }
+priv fn without_v(tag: str) -> str { if tag.starts_with("v") { tag[1..].clone() } else { tag.clone() } }
+
+/// The three numbers of "1.3.2", as they are written.
+pub fn version_parts(s: str) -> Option<Vec<str>> {
+    let parts: Vec<str> = [p.clone() for p in s.split(".")]
+    if parts.len() == 3 && (for p in parts { if !all_digits(p) { break false } } else { true }) { .Some(parts) } else { .None }
+}
+pub fn is_stable(tag: str) -> bool { version_parts(without_v(tag)) is .Some(_) }
+
+/// "0.5.1", day and number of "v0.5.1-nightly.20260927.12".
+priv fn nightly_parts(tag: str) -> Option<(str, str, str)> {
+    let bare = without_v(tag)
+    let mark = "-nightly."
+    let .Some(cut) = find(bare, mark, 0) else { return .None }
+    let rest = bare[cut + mark.len()..].clone()
+    if version_parts(bare[..cut].clone()) is .None || rest.len() < 10 || rest.byte(8) != '.' || !all_digits(rest[..8].clone()) || !all_digits(rest[9..].clone()) { return .None }
+    .Some((bare[..cut].clone(), rest[..8].clone(), rest[9..].clone()))
+}
+/// The release a nightly leads up to.
+pub fn nightly_base(tag: str) -> Option<str> { if nightly_parts(tag) is .Some(n) { .Some(n.0.clone()) } else { .None } }
+
+priv fn without_noughts(s: str) -> str { let i: u64 = 0; while i < s.len() && s.byte(i) == '0' { i += 1 }; s[i..].clone() }
+/// Compares numbers of any length, as they are written.
+priv fn compare_numbers(a: str, b: str) -> i64 {
+    let (x, y) = (without_noughts(a), without_noughts(b))
+    if x.len() != y.len() { return if x.len() < y.len() { -1 } else { 1 } }
+    match x.cmp(y) { .Less => -1, .Equal => 0, .Greater => 1 }
+}
+priv fn compare_all(a: Vec<str>, b: Vec<str>) -> i64 { for i in 0..std.num.min(a.len(), b.len()) { let c = compare_numbers(a[i], b[i]); if c != 0 { return c } }; 0 }
+/// Below, at or above nought, as `a` is older than `b`, the same or newer. Both are stable.
+pub fn compare_stable(a: str, b: str) -> i64 { compare_all(version_parts(without_v(a)) ?? [], version_parts(without_v(b)) ?? []) }
+
+priv fn numbers_of(tag: str, channel: str) -> Option<Vec<str>> {
+    if channel == "stable" { return version_parts(without_v(tag)) }
+    if channel != "nightly" { return .None }
+    let .Some(n) = nightly_parts(tag) else { return .None }
+    let all = version_parts(n.0) ?? []
+    all.push(n.1.clone())
+    all.push(n.2.clone())
+    .Some(all)
+}
+
+/// The newest release of the channel before `tag`, or for the first nightly the stable one. "" when there is none.
+pub fn previous_tag(tags: Vec<str>, channel: str, tag: str, stable: str) -> str fails { Wrong } {
+    let .Some(own) = numbers_of(tag, channel) else { fail wrong("Invalid release channel or tag.") }
+    let best: Option<(str, Vec<str>)> = .None
+    for t in tags {
+        let .Some(n) = numbers_of(t, channel) else { continue }
+        if compare_all(n, own) >= 0 { continue }
+        if best is .Some(b) { if compare_all(n, b.1) <= 0 { continue } }
+        best = .Some((t.clone(), n))
+    }
+    if best is .Some(b) { b.0.clone() } else if channel == "nightly" { stable.clone() } else { "" }
+}
+
+pub fn git(args: Vec<str>) -> str needs { std.sys.Process } fails { Wrong } { trimmed(run_text("git", args)?) }
+pub fn all_tags() -> Vec<str> needs { std.sys.Process } fails { Wrong } { [t.clone() for t in git(["tag"])?.split("\n")] }
+
+/// Where the changes since `tag` begin. History that was rewritten after a release leaves its tag beside it, still with
+/// the files it released: then it is the newest commit with the same files. To list from a tag that has nothing to do
+/// with this history would put most of it into the notes.
+pub fn changes_from(tag: str) -> str needs { std.sys.Process } fails { Wrong } {
+    if tag == "" { return "" }
+    let commit = git(["rev-parse", "$tag^{commit}"])?
+    let tree = git(["rev-parse", "$tag^{tree}"])?
+    let alike: Option<str> = .None
+    for line in git(["log", "--format=%H %T", "HEAD"])?.split("\n") {
+        let parts = line.split(" ")
+        if parts[0] == commit { return tag.clone() }
+        if alike is .None && parts.len() > 1 && parts[1] == tree { alike = .Some(parts[0].clone()) }
+    }
+    let .Some(found) = alike else { fail wrong("No commit in this history matches release $tag; its changelog has no starting point.") }
+    found
+}
+
+pub fn previous_release() needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Wrong } {
+    say(changes_from(previous_tag(all_tags()?, set_text("RELEASE_CHANNEL"), set_text("RELEASE_TAG"), set_text("STABLE_TAG"))?)?)
+}

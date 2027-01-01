@@ -1,0 +1,30 @@
+namespace gifts
+
+priv fn a_map(fragments: str, more: str) -> str { "{\"version\":2,\"mappingRevision\":1,\"precision\":\"sentence\",\"fragments\":[$fragments]$more}" }
+priv fn one(from: str, to: str, text: str) -> str { "{\"startSeconds\":$from,\"endSeconds\":$to,\"href\":\"c.xhtml\",\"text\":\"$text\"}" }
+
+priv fn worded(a: str, book: Vec<(str, str)>, s: str) -> bool { map_fits(a_map(a.replace("ran past.\"", "ran past.\",\"words\":[$s]"), ""), book, 3.0) }
+
+/// The rules are `validate_map` in apps/server/src/share_alignment.rs.
+test "a read-along map has to fit its book" {
+    let book: Vec<(str, str)> = [("c.xhtml", "The River\n ran past.  Nobody saw it."), ("d%20e.xhtml", "More."), ("c.xhtml", "At last.")]
+    let (a, b) = (one("0", "1.5", "The river ran past."), one("1.5", "3", "Nobody saw it."))
+    assert map_fits(a_map("$a,$b", ""), book, 3.0) && map_fits(a_map("$a,$b,${one("3", "4", "at last")}", ""), book, 4.0) && map_fits(a_map(a, ""), book, 1.46)
+    for bad in [a_map("$b,$a", ""), a_map("", ""), a_map("$a,$a", ""), a_map(a, ",\"note\":\"private\""), a_map(a.replace("c.xhtml", "../c.xhtml"), ""), a_map(a.replace("c.xhtml", "x.xhtml"), ""), a_map(one("1", "1", "The river"), ""), a_map(one("-1", "1", "The river"), ""), a_map(one("0", "9", "The river"), ""), a_map(one("0", "1", " "), ""), a_map(a, "").replace("sentence", "word"), a_map(a, "").replace("\"version\":2", "\"version\":3"), "{}", ""] { assert !map_fits(bad, book, 3.0) }
+    assert worded(a, book, "[0,0.5,0,3],[0.5,1,4,5]") && !worded(a, book, "[0,0.5,0,3],[0.4,1,2,5]") && !worded(a, book, "[0,0.5,0,99]") && !worded(a, book, "[0.5,0.2,0,3]") && !worded(a, book, "[0,0.5,0.5,3]") && !worded(a, book, "[0,0.5,0]")
+    // A gap over everything leaves nothing to read along with.
+    assert !map_fits(a_map("$a,$b", ",\"recoveryGaps\":[{\"startSeconds\":0,\"endSeconds\":2},{\"startSeconds\":1,\"endSeconds\":3}]"), book, 3.0) && map_fits(a_map("$a,$b", ",\"recoveryGaps\":[{\"startSeconds\":0,\"endSeconds\":2}]"), book, 3.0)
+}
+
+test "each side of a gift gets words of its own that end with it" {
+    let secret = "owner-turn-rest-secret-0123456789012345"
+    let c = Connectivity { ice_servers: [IceServer { urls: ["stun:a.example"] }, IceServer { urls: ["turn:b.example"], turn_rest_secret: .Some(secret.clone()) }], relay_allowed: true, require_relay: true }
+    let r: Vec<[u8; 16]> = [[1; 16], [2; 16], [3; 16], [4; 16]]
+    let (mine, theirs) = c.meeting("gift____________", 200, r)?
+    assert theirs.ice_transport_policy == "relay" && theirs.ice_servers.len() == 2 && mine.len() == 2 && mine[0].username is .None
+    let (a, b) = ((mine[1].username ?? "").clone(), (theirs.ice_servers[1].username ?? "").clone())
+    assert a.starts_with("200:operalibre:gift____________:sender:") && b.starts_with("200:operalibre:gift____________:recipient:") && a.split(":")[4] != b.split(":")[4]
+    assert (mine[1].credential ?? "") == std.enc.base64_str(std.crypto.hmac_sha1(secret, a), .Standard) && !std.json.encode(theirs).contains(secret)
+    c.ice_servers[1] = IceServer { urls: ["turn:b.example"], username: .Some("me"), credential: .Some("mine") }
+    assert (try c.meeting("gift____________", 200, r)) is .Err(_)
+}

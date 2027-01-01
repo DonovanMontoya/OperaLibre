@@ -1,0 +1,14 @@
+/// The library Android loads: the bridge to the page, its plugins, and the work in the background.
+Package {
+    name: "app"
+    entry: "app.start"
+    ffi: Ffi { symbols: ["opera_*", "getaddrinfo", "freeaddrinfo", "memcpy", "@indirect"] }
+    deps: [
+        Dep { name: "downloads", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "boxes", caps: [.Fs, .Random] }
+        Dep { name: "links", caps: [.Fs, .Random], allow_ffi: true }
+        Dep { name: "jni", caps: [], allow_ffi: true }
+        Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

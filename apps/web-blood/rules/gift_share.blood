@@ -1,0 +1,161 @@
+/// What of a book can be given away, and what goes together. The server says what there is; nothing about it is guessed.
+namespace rules
+
+pub struct GiftPart { pub id: str, pub kind: str, pub name: str, pub size: f64, pub there: bool, pub why: Option<str>, pub needs: Vec<str> }
+pub struct GiftParts { pub title: str, pub parts: Vec<GiftPart>, pub first: Vec<str>, pub most: f64 }
+/// A gift that was made. `manage` takes it back and is never shown or kept.
+pub struct MadeGift { pub url: str, pub until: f64, pub manage: str }
+
+priv const NO_MAP: str = "The map must bind the matching EPUB and complete audio set; subset maps are not supported."
+
+/// Text for people: something, not too much, and without control characters. Lengths count as JavaScript does.
+priv fn is_plain(s: str, most_long: u64) -> bool {
+    let n = 0u64
+    for c in s.chars() { if c.to_u64() < 32 || c.to_u64() == 127 { return false }; n += if c.to_u64() > 0xffff { 2 } else { 1 } }
+    n > 0 && n <= most_long
+}
+priv fn no_twice(l: Vec<str>) -> bool { for i in 0..l.len() { for k in 0..i { if l[i] == l[k] { return false } } }; true }
+
+priv fn read_gift_part(mut r: Reader) -> Option<GiftPart> {
+    let x = GiftPart { id: "", kind: "", name: "", size: NAN, there: false, why: .None, needs: [] }
+    let (known, sound) = (false, true)
+    if r.kind() != "object" { r.skip(); return .None }
+    if r.object() { while r.key() is .Some(k) { match k {
+        "id" => x.id = r.text(), "kind" => x.kind = r.text(), "fileName" => x.name = r.text(), "sizeBytes" => x.size = r.maybe_number() ?? NAN,
+        "available" => if r.maybe_flag() is .Some(b) { x.there = b; known = true },
+        "disabledReason" => { let kind = r.kind(); if kind == "text" { let s = r.text(); if !is_plain(s, 2000) { sound = false }; x.why = .Some(s) } else { if kind != "null" { sound = false }; r.skip() } },
+        "requiresAssetIds" => if r.kind() == "list" { x.needs = r.texts() } else { sound = false; r.skip() },
+        _ => r.skip(),
+    } } }
+    let kinds = ["metadata", "ebook", "cover", "audio", "alignment"]
+    let of = false
+    for k in kinds { if k == x.kind { of = true } }
+    for n in x.needs { if !is_plain(n, 256) || n == x.id { sound = false } }
+    if known && sound && of && is_plain(x.id, 256) && is_plain(x.name, 512) && is_whole(x.size) && x.size >= 0.0 && x.needs.len() <= 256 && no_twice(x.needs) { .Some(x) } else { .None }
+}
+
+/// None unless everything about it makes sense.
+pub fn read_gift_parts(text: str, book: str) -> Option<GiftParts> {
+    let g = GiftParts { title: "", parts: [], first: [], most: NAN }
+    let r = Reader.new(text)
+    let (of, sound, first) = ("", true, false)
+    if r.object() { while r.key() is .Some(k) { match k {
+        "bookId" => of = r.text(), "title" => g.title = r.text(), "maxBytes" => g.most = r.maybe_number() ?? NAN,
+        "defaultSelectedAssetIds" => if r.kind() == "list" { g.first = r.texts(); first = true } else { r.skip() },
+        "assets" => if r.kind() == "list" { if r.list() { while r.more() { if g.parts.len() < 257 && read_gift_part(mut r) is .Some(x) { g.parts.push(x) } else { sound = false; if g.parts.len() >= 257 { r.skip() } } } } } else { r.skip() },
+        _ => r.skip(),
+    } } }
+    if !r.ends() || !sound || !first || of != book || !is_plain(of, 256) || !is_plain(g.title, 2000) || g.parts.len() == 0 || g.parts.len() > 256 || !is_whole(g.most) || g.most <= 0.0 || g.first.len() > 256 || !no_twice(g.first) { return .None }
+    let ids = [x.id.clone() for x in g.parts]
+    if !no_twice(ids) { return .None }
+    let meta = false
+    for x in g.parts { if x.kind == "metadata" { meta = true }; for n in x.needs { if !ids.contains(n) { return .None } } }
+    for n in g.first { if !ids.contains(n) { return .None } }
+    if meta { .Some(g) } else { .None }
+}
+
+/// Why it cannot be given, or none.
+pub fn GiftPart.refusal(x: GiftPart) -> Option<str> { if x.why is .Some(w) { return .Some(w.clone()) }; if x.there { .None } else { .Some("This asset is not available for sharing.") } }
+priv fn GiftParts.part(g: GiftParts, id: str) -> Option<GiftPart> { for x in g.parts { if x.id == id { return .Some(x.clone()) } }; .None }
+priv fn GiftParts.in_order(g: GiftParts, ids: Vec<str>) -> Vec<str> { [x.id.clone() for x in g.parts if ids.contains(x.id)] }
+
+/// The details and all the sound, one text and one cover.
+pub fn GiftParts.usual(g: GiftParts) -> Vec<str> {
+    // A map only goes along when somebody asks for it.
+    let out: Vec<str> = []
+    for x in g.parts { let free = x.refusal() is .None && x.kind != "alignment"; if (g.first.contains(x.id) && free) || x.kind == "metadata" || (x.kind == "audio" && free) { out.push(x.id.clone()) } }
+    for kind in ["ebook", "cover"] {
+        let has = false
+        for x in g.parts { if x.kind == kind && out.contains(x.id) { has = true } }
+        if !has { for x in g.parts { if x.kind == kind && x.refusal() is .None { out.push(x.id.clone()); break } } }
+    }
+    g.in_order(out)
+}
+
+
+/// What has to come along with a map: exactly its text and all the sound. Or why it cannot.
+pub fn GiftParts.with_map(g: GiftParts, map: GiftPart, chosen: Vec<str>) -> (Vec<str>, str) {
+    let nothing: Vec<str> = []
+    let (sounds, texts) = (0u64, 0u64)
+    let text = ""
+    for x in g.parts {
+        if x.kind == "audio" { sounds += 1; if !map.needs.contains(x.id) { return (nothing, NO_MAP) } }
+        if x.kind == "ebook" && map.needs.contains(x.id) { texts += 1; text = x.id.clone(); if !std.text.ascii_lower_str(x.name).ends_with(".epub") { return (nothing, NO_MAP) } }
+    }
+    if sounds == 0 || texts != 1 { return (nothing, NO_MAP) }
+    let out: Vec<str> = [x.id.clone() for x in g.parts if x.kind == "metadata" || (x.kind == "cover" && chosen.contains(x.id))]
+    for id in map.needs {
+        let .Some(x) = g.part(id) else { return (nothing, "The server returned an unsupported alignment dependency.") }
+        if x.kind != "metadata" && x.kind != "audio" && x.id != text { return (nothing, "The server returned an unsupported alignment dependency.") }
+        if x.refusal() is .Some(w) { return (nothing, "${x.name}: $w") }
+        out.push(id.clone())
+    }
+    out.push(map.id.clone())
+    (g.in_order(out), "")
+}
+
+/// How large the choice is and what is wrong with it.
+pub fn GiftParts.judge(g: GiftParts, chosen: Vec<str>) -> (f64, Vec<str>) {
+    let wrong: Vec<str> = []
+    let (size, count, texts, maps, content) = (0.0f64, 0u64, 0u64, 0u64, false)
+    for x in g.parts { if chosen.contains(x.id) { size += x.size; count += 1; if x.kind == "ebook" { texts += 1; content = true } else if x.kind == "audio" { content = true } else if x.kind == "alignment" { maps += 1 } } }
+    if count != chosen.len() { wrong.push("Selection contains duplicate or unknown assets. Reload the inventory.") }
+    for x in g.parts {
+        if x.kind == "metadata" && !chosen.contains(x.id) { wrong.push("Metadata must be included.") }
+        if !chosen.contains(x.id) { continue }
+        if x.refusal() is .Some(w) { wrong.push("${x.name}: $w") }
+        for id in x.needs { if !chosen.contains(id) { wrong.push("${x.name} requires ${if g.part(id) is .Some(y) { y.name.clone() } else { "a matching asset" }}.") } }
+        if x.kind != "alignment" { continue }
+        let (all, why) = g.with_map(x, chosen)
+        if why.len() > 0 { wrong.push(why); continue }
+        let short = false
+        for id in all { if !chosen.contains(id) { short = true } }
+        if short { wrong.push("Alignment requires the matching EPUB and complete audio set; subset maps are not supported.") }
+        if texts != 1 || maps != 1 { wrong.push("Choose exactly the matching EPUB and one alignment map.") }
+    }
+    if !content { wrong.push("Choose an available ebook or audio file.") }
+    if !is_whole(size) || size > g.most { wrong.push("The selected assets exceed the server's gift size limit.") }
+    let once: Vec<str> = []
+    for w in wrong { if !once.contains(w) { once.push(w.clone()) } }
+    (size, once)
+}
+
+/// Characters as people count them, more or less: one for each code point.
+pub fn letter_count(s: str) -> u64 { let n = 0u64; for _ in s.chars() { n += 1 }; n }
+
+/// What is asked of the server, or why it is not.
+pub fn GiftParts.request(g: GiftParts, book: str, chosen: Vec<str>, message: str, seconds: f64) -> (str, str) {
+    let (_, wrong) = g.judge(chosen)
+    if wrong.len() > 0 { return ("", wrong[0].clone()) }
+    if letter_count(message) > 1000 { return ("", "The personal message must be at most 1000 characters.") }
+    if message.contains("\0") { return ("", "The personal message contains an unsupported character.") }
+    let o = Out.new()
+    o.open('{'); o.field("bookId", book); o.key("selectedAssetIds"); o.open('['); for id in g.in_order(chosen) { o.text(id) }; o.close(']')
+    if trim(message).len() > 0 { o.field("personalMessage", message) }
+    o.field_number("expiresInSeconds", seconds); o.close('}')
+    (o.done(), "")
+}
+
+/// A link that leads to a gift and to nothing else.
+pub fn read_made_gift(text: str) -> Option<MadeGift> {
+    let g = MadeGift { url: "", until: NAN, manage: "" }
+    let (r, sound) = (Reader.new(text), true)
+    if r.object() { while r.key() is .Some(k) { match k { "giftUrl" => g.url = r.text(), "expiresAt" => g.until = r.maybe_number() ?? NAN, "managementToken" => { if r.kind() == "text" { g.manage = r.text(); if g.manage.len() < 32 || g.manage.len() > 4096 { sound = false }; for i in 0..g.manage.len() { let c = g.manage.byte(i); if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') { sound = false } } } else { sound = false; r.skip() } }, _ => r.skip() } } }
+    if !r.ends() || !sound || !is_whole(g.until) || g.until <= 0.0 || g.until > 8640000000000.0 || g.url.len() > 16384 || !g.url.starts_with("https://") { return .None }
+    for i in 0..g.url.len() { let c = g.url.byte(i); if c <= 32 || c == 127 || c == '?' || c == '@' || c == '\\' { return .None } }
+    let hash = g.url.find("#") ?? 0
+    if hash == 0 || g.url.len() - hash < 2 || g.url.len() - hash > 8193 { return .None }
+    let front = g.url[8u64..hash].clone()
+    let path = front.find("/") ?? 0
+    if path == 0 || front[path..].clone() != "/gift" { return .None }
+    if g.manage.len() > 0 && g.url.contains(g.manage) { return .None }
+    .Some(g)
+}
+
+pub fn gift_size(bytes: f64) -> str {
+    if !is_whole(bytes) || bytes < 0.0 { return "Size unavailable" }
+    if bytes < 1024.0 { return "${number(bytes)} B" }
+    let (x, k) = (bytes / 1024.0, 1u64)
+    while x >= 1024.0 && k < 3 { x /= 1024.0; k += 1 }
+    "${fixed(x, 1)} ${["B", "KiB", "MiB", "GiB"][k]}"
+}

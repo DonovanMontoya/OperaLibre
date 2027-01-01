@@ -1,0 +1,159 @@
+/// The routes.
+namespace operalibre
+
+pub layer Handler.Live(root: str, web: WebSettings, limits: FileLimits): Handler needs { Bell, library.Whereabouts, std.os.Libc, Gifts, Senders, Trial, Updates, std.sys.Process, Mover, VolumeSys, Notes, Syncs, Addon, Maps, Store, Libation, Outside, Watched, Jobs, Packing, History, Accounts, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    fn handle(req: Req) -> Answer {
+        Updates.enter()
+        defer Updates.leave()
+        if between_versions(req) is .Some(why) { return dress(error_answer(503, why, req), req, web) }
+        // Files of the library may not change while it is being copied.
+        let changes = req.changes_files()
+        if changes && !Mover.enter() { return dress(error_answer(409, "A library move is in progress.", req), req, web) }
+        defer { if changes { Mover.leave() } }
+        let found = try { route(root, web, limits, req)? } catch {
+            Refused { status, message } => error_answer(status, message, req),
+            // The cause stays on the server; clients only learn that it failed.
+            StoreError { message } => failed(req, message),
+            std.os.Errno { code } => failed(req, "error $code, ${std.sys.io_of(code, "").kind.message()}"),
+            _ => error_answer(500, "Internal server error.", req),
+        }
+        dress(move found, req, web)
+    }
+}
+
+priv fn failed(req: Req, why: str) -> Answer needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("operalibre: ${http.method_name(req.head.method)} ${req.shown_path()} failed: $why")
+    error_answer(500, "Internal server error.", req)
+}
+
+/// Players may prepend /abs to a root-relative link or use the items download alias.
+/// The listener and the handler must agree about which requests produce archives.
+priv fn shelf_book_path(path: str) -> Option<str> {
+    if path.starts_with("/abs/api/books/") { return .Some(path[4..].clone()) }
+    if path.starts_with("/abs/api/items/") && path.ends_with("/download") { return .Some("/api/books/${path[15..]}") }
+    .None
+}
+
+/// Whether a request writes to the library, or replaces what is known about it.
+priv fn Req.changes_files(req: Req) -> bool {
+    if req.head.method == http.Method.Get || req.head.method == http.Method.Head { return false }
+    let p = req.path()
+    // The worker writes later. Admit the request under the same guard so the mover can drain its queue.
+    if p.starts_with("/api/me/libro/books/") && p.ends_with("/import") { return true }
+    p == "/api/library/upload" || p == "/api/library/rescan" || p == "/api/library/faststart" || p == "/api/admin/backup" || (p.starts_with("/api/books/") && (p.ends_with("/cover") || p.ends_with("/ebook") || p.ends_with("/download")))
+}
+
+/// Accounts and purchases may be others now, so a sign-in under way ends and lists are read again.
+priv fn restored(move a: Answer) -> Answer needs { Libation } {
+    Libation.login_stop()
+    Libation.set_session(.None)
+    Libation.forget_exports()
+    move a
+}
+
+priv fn route(root: str, web: WebSettings, limits: FileLimits, req: Req) -> Answer needs { Bell, library.Whereabouts, std.os.Libc, Gifts, Senders, Trial, Updates, std.sys.Process, Mover, VolumeSys, Notes, Syncs, Addon, Maps, Store, Libation, Outside, Watched, Jobs, Packing, History, Accounts, Catalogue, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Refused, StoreError, std.os.Errno, std.crypto.Argon2Error } {
+    match move preflight(req) { .Some(found) => return move found, .None => () }
+    let path = req.path()
+    let get = req.head.method == http.Method.Get || req.head.method == http.Method.Head
+    let post = req.head.method == http.Method.Post
+    if path == "/api/health" && get { return json_answer(200, "{\"ok\":true,\"serverId\":${std.json.encode(web.server_id)},\"scanning\":${Catalogue.scanning()},\"ready\":${Catalogue.ready()},\"catalogueError\":${Catalogue.missing()}}", req) }
+    if path == COMMIT_PATH { return commit_route(req)? }
+    if path == "/api/auth/status" && get { return auth_status(req)? }
+    if path == "/api/auth/setup" && post { return setup(req)? }
+    if path == "/api/auth/login" && post { return login(req)? }
+    if path == "/abs/status" && get { return json_answer(200, "{\"isInit\":${has_users()?},\"language\":\"en-us\",\"authMethods\":[\"local\"]}", req) }
+    if path == "/abs/ping" && get { return json_answer(200, "{\"success\":true}", req) }
+    if path == "/abs/login" && post { return shelf_login(req)? }
+    if path == "/api/agent/mcp" { return assistant_endpoint(req)? }
+    let shelf = path == "/abs/logout" || path.starts_with("/abs/api/")
+    let books = path == "/api/books" || path.starts_with("/api/books/")
+    let people = path == "/api/users" || path.starts_with("/api/users/") || path == "/api/me/progress-sharing" || path == "/api/me/avatar"
+    let past = path.starts_with("/api/profile/") || path == "/api/works" || path.starts_with("/api/works/") || path.starts_with("/api/activity/") || path == "/api/me/listening-events"
+    let shown = path == "/api/opds" || path == "/api/opds/books" || path == "/api/alignment/status" || path == "/api/library/faststart" || path == "/api/jobs" || path.starts_with("/api/jobs/")
+    let given = path.starts_with("/api/experimental-features/book-gifts") || path.starts_with("/api/shares/") || path.starts_with("/api/admin/shares/config") || path.ends_with("/gift-inventory")
+    let audible = path.starts_with("/api/libation/")
+    let libro = path == "/api/libro" || path == "/api/libro/scan" || path == "/api/me/libro" || path.starts_with("/api/me/libro/")
+    let syncs = path == "/api/alignment/status" || path.starts_with("/api/experimental-features/readalong-sync") || path.starts_with("/api/sync-jobs/") || path == "/api/sync-schedules" || path.starts_with("/api/sync-schedules/") || path == "/api/sync-sweep" || path == "/api/sync-sweep/run" || path == "/api/metrics" || path == "/api/library/migration" || path == "/api/library/migration/validate" || path.starts_with("/api/experimental-features/chapter-notes")
+    let news = path == "/api/update" || path.starts_with("/api/update/") || path == "/api/frontend-update" || path == "/api/frontend-update/install"
+    let helpers = path.starts_with("/api/experimental-features/agent-access") || path == "/api/me/agent-tokens" || path.starts_with("/api/me/agent-tokens/")
+    if !people && !given && !news && !syncs && !audible && !libro && !helpers && !past && !shown && !shelf && path != "/api/auth/logout" && path != "/api/auth/me" && path != "/api/library/rescan" && path != "/api/library/upload" && path != "/api/admin/backup" && !books && !path.starts_with("/media/") {
+        let api = path == "/api" || path.starts_with("/api/") || path.starts_with("/abs/")
+        if !api && get { if web.root is .Some(folder) { return web_file(folder, req) } }
+        return error_answer(404, "Unknown API route", req)
+    }
+    let caller = authenticate(req)?
+    if shelf {
+        if get && shelf_book_path(path) is .Some(book) { match move book_route(root, web.data, limits, req, caller.user, book)? { .Some(found) => return move found, .None => () } }
+        match move shelf_route(req, caller, root, web.data)? { .Some(found) => return move found, .None => () }
+        return error_answer(404, "Unknown API route", req)
+    }
+    if path == "/api/auth/logout" && post { return logout(req)? }
+    if path == "/api/auth/me" && get { return tagged_json(std.json.encode(caller.user.public("")), req) }
+    let put = req.head.method == http.Method.Put
+    if news { match move updates_route(req, caller.user, path)? { .Some(found) => return move found, .None => () } }
+    if syncs {
+        if path == "/api/experimental-features/readalong-sync/cloud-recognition" { match move cloud_route(req, caller.user)? { .Some(found) => return move found, .None => () } }
+        if path == "/api/metrics" && get { return metrics(req, caller.user, root, web)? }
+        match move mover_route(req, caller.user, path)? { .Some(found) => return move found, .None => () }
+        match move notes_route(req, web.data, caller.user, path)? { .Some(found) => return move found, .None => () }
+        match move addon_route(req, caller.user, path)? { .Some(found) => return move found, .None => () }
+        match move schedules_route(req, web.data, caller.user, path)? { .Some(found) => return move found, .None => () }
+        if path.starts_with("/api/sync-jobs/") && path.split("/").len() == 4 { match move sync_job_route(req, web.data, caller.user, path[15..].clone())? { .Some(found) => return move found, .None => () } }
+    }
+    if path == "/api/me/progress-sharing" && put { return change_sharing(req, caller.user)? }
+    if path == "/api/me/avatar" && put { return change_avatar(req, caller.user)? }
+    if path == "/api/library/faststart" && (get || post) { return faststart_route(req, root, caller.user)? }
+    if shown && get {
+        if path.starts_with("/api/jobs") { return jobs_route(req, caller.user, path)? }
+        if path == "/api/opds" { return opds_root(req, caller) }
+        if path == "/api/opds/books" { return opds_books(req, caller) }
+    }
+    if libro {
+        match move libro_route(req, caller.user, path)? { .Some(found) => return move found, .None => () }
+    }
+    if audible {
+        match move libation_route(req, caller.user, path)? { .Some(found) => return move found, .None => () }
+    }
+    if helpers {
+        match move assistants_route(req, caller, path)? { .Some(found) => return move found, .None => () }
+    }
+    if past {
+        if path == "/api/profile/stats" && get { return profile_stats(req, caller.user)? }
+        if path == "/api/profile/wrapped" && get { return get_year(req, caller.user)? }
+        if path == "/api/profile/sessions" && get { return list_sessions(req, caller.user)? }
+        if path == "/api/profile/completions" && get { return list_completions(req, caller.user)? }
+        if path == "/api/activity/finishes" && get { return get_finishes(req, caller.user)? }
+        if path == "/api/activity/finishes/seen" && post { return see_finishes(req, caller.user)? }
+        if path == "/api/me/listening-events" && post { return post_event(req, caller.user)? }
+        if path == "/api/works" && get { return works_route(req, caller.user, "")? }
+        if (path == "/api/works/link" || path == "/api/works/reject") && post { return works_route(req, caller.user, path[11..].clone())? }
+    }
+    if given {
+        match move gifts_route(req, caller.user, path)? { .Some(found) => return move found, .None => () }
+    }
+    if people {
+        let sender = sender_changed(req, path)
+        match move people_route(req, caller)? {
+            .Some(found) => {
+                if sender is .Some((id, was_owner)) { withdraw_gifts(id, was_owner) }
+                return move found
+            },
+            .None => (),
+        }
+    }
+    if path == "/api/books" && get { return list_books(req, caller.user)? }
+    let copying = path == "/api/admin/backup" && (get || (post && !req.asking))
+    if copying { if Updates.backup_begin() is .Some(why) { fail stop_with(409, why) } }
+    defer { if copying { Updates.backup_end() } }
+    if path == "/api/admin/backup" && get { return export_backup(req, web.data, caller.user)? }
+    if path == "/api/admin/backup" && post { return if req.asking { admit_backup(req, web.data, caller.user)? } else { restored(import_backup(req, web.data, caller)?) } }
+    if path == "/api/library/upload" && post { return if req.asking { admit_upload(req, root, caller.user, limits)? } else { finish_upload(req, root, caller.user, limits)? } }
+    if path == "/api/library/rescan" && post { return rescan_books(req, caller.user)? }
+    if books {
+        match move book_route(root, web.data, limits, req, caller.user, path)? {
+            .Some(found) => return move found,
+            .None => (),
+        }
+    }
+    error_answer(404, "Unknown API route", req)
+}

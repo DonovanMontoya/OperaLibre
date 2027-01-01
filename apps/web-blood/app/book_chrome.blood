@@ -1,0 +1,295 @@
+/// What is around the page: the bars, the contents, the sheet for how it looks, and the column beside it. Wide windows read
+/// in a room of three columns, narrow ones and focus mode fill the window with the page.
+namespace app
+
+fn far_in(x: Volume) -> str { if x.place is .Some(l) { rules.number(rules.between(0.0, l.share * 100.0, 100.0)) } else { "0" } }
+priv fn Volume.location(x: Volume) -> str { if x.place is .Some(l) { "${rules.number(rules.round(l.share * 100.0))}%" } else if x.ready { "Ready" } else { "Loading" } }
+priv fn Volume.page_words(x: Volume) -> str { if x.place is .Some(l) { "Page ${l.page} of ${l.pages}" } else { "" } }
+/// The chapter that is heard, or the one that is read.
+priv fn Volume.chapter_words(x: Volume, a: App) -> str {
+    if a.viewing_playing() { if a.listening_chapter() is .Some(t) { return t } }
+    if x.line_now() is .Some(i) { x.epub.lines[i].label.clone() } else { "" }
+}
+/// The address the contents show as open.
+priv fn Volume.chosen(x: Volume) -> str { if x.line_now() is .Some(i) { x.epub.lines[i].href.clone() } else { x.asked_link.clone() } }
+
+fn Volume.draw(x: Volume, a: App, mut v: dom.View<Msg>) {
+    let .Some(i) = a.selected_at() else { return }
+    if x.key.len() == 0 || x.book != a.library.books[i].id || !x.told { return }
+    if x.waits { return }
+    if x.phone && !a.fills_screen() { x.draw_panel(a, mut v, i); return }
+    if x.url.len() == 0 { x.draw_paper(a, mut v, i); return }
+    let full = x.full()
+    let aside = x.beside && x.fits && !x.phone
+    let ios = x.phone && a.is_ios()
+    let class = "epub-reader theme-${x.theme_now()} ${if full { "fullscreen" } else { "room" }} ${if !full && aside { "has-aside" } else { "" }} ${if x.phone { "immersive" } else { "" }} ${if full && x.hidden { "chrome-hidden" } else { "" }} ${if x.spread(a) { "book-spread" } else { "" }}"
+    v.one_of("div", class, x.key) { mut v =>
+        if x.phone { v.beside() }
+        v.attr("tabindex", "0")
+        v.on("keydown.own.prevent=ArrowRight PageDown ArrowLeft PageUp", .Reader(.Key))
+        if full { x.draw_top(a, mut v, i, ios) } else { x.draw_bar(a, mut v, i, aside) }
+        v.el("div", "epub-stage-wrap") { mut v =>
+            v.one_of("div", "epub-stage", "stage") { mut v =>
+                v.el("span", "epub-page-curl") { mut v => v.attr("aria-hidden", "true") }
+                if full { v.skip() } else { v.el("span", "epub-progress") { mut v => v.attr("style", "width: ${far_in(x)}%;") } }
+                if !x.ready && x.error.len() == 0 { v.words("span", "epub-loading", if x.slow { "Still opening the ebook… a large book takes a moment on a slow connection." } else { "Loading EPUB…" }) } else { v.skip() }
+                if x.error.len() > 0 { v.el("span", "epub-error") { mut v => v.text(x.error); if x.detail.len() > 0 { v.words("small", "", x.detail) } } }
+            }
+            if full { v.el("div", "epub-tapzones") { mut v =>
+                if !x.phone { v.on("pointerdown.hold", .Reader(.Down)); v.on("pointerup", .Reader(.Up)); v.on("pointercancel", .Reader(.Cancel)) }
+                v.attr("aria-hidden", "true")
+                v.bare("span", "epub-tapzone epub-tapzone-prev"); v.bare("span", "epub-tapzone epub-tapzone-next")
+            } }
+        }
+        if full { x.draw_bottom(a, mut v, ios) } else { x.draw_foot(a, mut v, aside) }
+        if x.leaf != OverPage.None { x.draw_sheet(a, mut v, i, full, aside, ios) } else { v.skip() }
+        if !full { x.draw_rail(a, mut v, i) } else { v.skip() }
+        if !full && aside { x.draw_aside(a, mut v) }
+    }
+}
+
+priv fn Volume.follow_words(x: Volume) -> str { if x.tale.follow { "Stop following narration" } else { "Follow narration" } }
+
+/// What is behind a sheet, or faded out, is out of reach there.
+priv fn Volume.out_of_reach(x: Volume, ios: bool) -> bool { ios && (x.hidden || x.leaf != OverPage.None) }
+priv fn Volume.draw_top(x: Volume, a: App, mut v: dom.View<Msg>, i: u64, ios: bool) {
+    v.el("header", "epub-topbar") { mut v =>
+        v.flag("inert", x.out_of_reach(ios))
+        icon_press(mut v, "epub-icon-button", "Close the reader", .Reader(.Leave), icon_x(), 20)
+        v.el("div", "epub-topbar-title") { mut v => v.words("strong", "", a.library.books[i].title); let c = x.chapter_words(a); if c.len() > 0 { v.words("span", "", c) } }
+        v.el("div", "epub-topbar-actions") { mut v =>
+            if x.tale.has_map(a) { v.el("button", "epub-icon-button ${if x.tale.follow { "selected" } else { "" }}") { mut v => plain(mut v, .Reader(.Follow)); v.attr("aria-pressed", yes_no(x.tale.follow)); v.attr("aria-label", x.follow_words()); icon(mut v, icon_locate_fixed(), 19, true) } } else { v.skip() }
+            for k in [false, true] { v.el("button", "epub-icon-button") { mut v => v.attr("aria-label", if k { "Appearance and sync" } else { "Contents" }); if ios { v.attr("aria-expanded", yes_no(x.leaf == (if k { OverPage.Look } else { OverPage.Contents }))) }; plain(mut v, .Reader(if k { .Look } else { .Contents })); if k { icon(mut v, icon_alarge_small(), 22, true) } else { icon(mut v, icon_list(), 20, true) } } }
+        }
+    }
+}
+priv fn Volume.draw_bar(x: Volume, a: App, mut v: dom.View<Msg>, i: u64, aside: bool) {
+    v.el("header", "epub-roombar") { mut v =>
+        v.el("div", "epub-roombar-files") { mut v => x.draw_tabs(a, mut v, i) }
+        v.el("div", "epub-roombar-actions") { mut v =>
+            if x.tale.has_map(a) && !aside { v.el("button", "epub-room-button ${if x.tale.follow { "selected" } else { "" }}") { mut v => plain(mut v, .Reader(.Follow)); v.attr("aria-pressed", yes_no(x.tale.follow)); v.attr("aria-label", x.follow_words()); v.attr("title", x.follow_words()); icon(mut v, icon_locate_fixed(), 17, true) } } else { v.skip() }
+            let open = x.leaf == OverPage.Look
+            v.el("button", "epub-room-button epub-room-type ${if open { "selected" } else { "" }}") { mut v => plain(mut v, .Reader(.Look)); v.attr("aria-label", if aside { "Appearance" } else { "Appearance and sync" }); v.attr("aria-expanded", yes_no(open)); v.attr("title", "Theme and text size"); v.text("Aa") }
+            v.el("button", "epub-room-button") { mut v => plain(mut v, .Reader(.Focus)); v.attrs("aria-label=Open reader focus mode|title=Focus mode"); icon(mut v, icon_maximize2(), 16, true) }
+            v.el("button", "epub-room-button") { mut v => plain(mut v, .Reader(.Close)); v.attrs("aria-label=Close the reader|title=Close the reader"); icon(mut v, icon_x(), 17, true) }
+        }
+    }
+}
+
+priv fn listen_button(mut v: dom.View<Msg>) { v.el("button", "epub-audiobar-listen") { mut v => plain(mut v, .Reader(.Listen)); icon(mut v, icon_play(), 15, true); v.words("span", "", "Listen while you read") } }
+
+/// An iPhone says apart how far in the book this is and which page of its chapter.
+priv fn Volume.book_words(x: Volume) -> str { if x.place is .Some(l) { if l.share > 0.0 && l.share < 0.01 { "Book <1%" } else { glue("Book ", x.location()) } } else { x.location() } }
+priv fn Volume.section_words(x: Volume, map: bool) -> str {
+    let .Some(l) = x.place else { return "" }
+    let s = if l.pages > 1 { "Section page ${l.page} of ${l.pages}" } else { "" }
+    if map { if s.len() > 0 { glue3(x.book_words(), " · ", s) } else { x.book_words() } } else { s }
+}
+priv fn Volume.draw_bottom(x: Volume, a: App, mut v: dom.View<Msg>, ios: bool) {
+    v.el("footer", "epub-bottombar") { mut v =>
+        v.flag("inert", x.out_of_reach(ios))
+        v.el("div", "epub-pagebar") { mut v => v.attr("aria-hidden", "true"); v.el("i", "") { mut v => v.attr("style", "width: ${far_in(x)}%;") } }
+        v.el("div", "epub-pageinfo") { mut v => let map = x.tale.has_map(a); v.words("span", "", if map { x.tale_bar() } else if ios { x.book_words() } else { x.location() }); let w = if ios { x.section_words(map) } else { x.page_words() }; if w.len() > 0 { v.words("span", "", w) } else if !ios { v.words("span", "", x.location()) } }
+        if !a.viewing_playing() { listen_button(mut v); return }
+        v.el("div", "epub-audiobar") { mut v =>
+            v.el("button", "epub-icon-button epub-skip") { mut v => plain(mut v, .Player(.Back)); v.attr("aria-label", "Back 15 seconds"); icon(mut v, icon_rotate_ccw(), 19, true); v.words("small", "", "15") }
+            let on = a.player.playing
+            v.el("button", "epub-audiobar-play") { mut v => plain(mut v, .Player(.Toggle)); v.attr("aria-label", if on { "Pause" } else { "Play" }); icon(mut v, if on { icon_pause() } else { icon_play() }, 22, true) }
+            v.el("button", "epub-icon-button epub-skip") { mut v => plain(mut v, .Player(.Ahead)); v.attr("aria-label", "Forward 30 seconds"); icon(mut v, icon_rotate_cw(), 19, true); v.words("small", "", "30") }
+            v.el("div", "epub-audiobar-status") { mut v => v.attr("role", "status"); v.words("span", "epub-audiobar-time", if a.clock() is .Some(c) { time(c.shown) } else { "" }) }
+            v.el("div", "epub-audiobar-extras") { mut v =>
+                let speed = glue(rules.number(a.player.speed), "×")
+                v.el("button", "epub-icon-button epub-audiobar-speed") { mut v => plain(mut v, .Player(.Open(.Speed))); v.attr("aria-label", glue("Playback speed, ", speed)); v.words("span", "", speed) }
+                v.el("button", "epub-icon-button") { mut v => plain(mut v, .Player(.Open(.Sleep))); v.attr("aria-label", a.sleep_words()); icon(mut v, icon_timer(), 18, true); let s = a.sleep_short(); if s.len() > 0 { v.words("small", "", s) } }
+                v.el("button", "epub-icon-button") { mut v => plain(mut v, .Player(.Open(.Chapters))); v.attr("aria-label", "Chapters"); icon(mut v, icon_list_music(), 18, true) }
+            }
+        }
+    }
+}
+priv fn Volume.draw_foot(x: Volume, a: App, mut v: dom.View<Msg>, aside: bool) {
+    v.el("footer", "epub-pagefoot") { mut v =>
+        v.el("button", "") { mut v => plain(mut v, .Reader(.Turn(false))); v.attr("aria-label", "Previous page"); icon(mut v, icon_chevron_left(), 17, true) }
+        v.el("p", "") { mut v =>
+            v.attr("aria-live", "polite")
+            if x.tale.has_map(a) && !aside { v.words("span", "", x.tale_state()) } else { v.skip() }
+            let c = x.chapter_words(a)
+            if c.len() > 0 { v.words("span", "", c) } else { v.skip() }
+            let w = x.page_words()
+            v.words("span", "", if w.len() > 0 { w } else { x.location() })
+        }
+        v.el("button", "") { mut v => plain(mut v, .Reader(.Turn(true))); v.attr("aria-label", "Next page"); icon(mut v, icon_chevron_right(), 17, true) }
+    }
+}
+
+priv fn Volume.draw_lines(x: Volume, mut v: dom.View<Msg>) {
+    // A long list is only drawn again when another chapter is open.
+    let chosen = x.chosen()
+    let s: u64 = x.epub.lines.len() + 1
+    for b in std.bytes.of_str(chosen) { s = dom.stamp(s, b.to_u64()) }
+    v.part("lines", s) { mut v => v.el("ul", "epub-toc") { mut v =>
+        for i in 0..x.epub.lines.len() {
+            let l = x.epub.lines[i]
+            let open = rules.same_page(chosen, l.href)
+            v.one_of("li", "", "$i") { mut v =>
+                v.attr("style", "padding-left: ${l.depth * 16}px;")
+                classed(mut v, "button", if open { "current" } else { "" }) { mut v => plain(mut v, .Reader(.Go(i.to_u32()))); if open { v.attr("aria-current", "location") }; v.text(l.label) }
+            }
+        }
+    } }
+}
+
+priv fn Volume.draw_rail(x: Volume, a: App, mut v: dom.View<Msg>, i: u64) {
+    v.el("nav", "epub-rail") { mut v =>
+        v.attr("aria-label", "Contents")
+        v.el("button", "epub-rail-back") { mut v => plain(mut v, .Reader(.Close)); v.attr("title", "Back to the book"); icon(mut v, icon_arrow_left(), 15, true); v.words("span", "", a.library.books[i].title) }
+        v.words("h3", "", "Contents")
+        if x.epub.lines.len() == 0 { v.words("p", "epub-sheet-hint", if x.ready { "This book has no table of contents." } else { "Opening the book…" }) } else { x.draw_lines(mut v) }
+    }
+}
+
+priv fn Volume.draw_catch_up(x: Volume, a: App, mut v: dom.View<Msg>) {
+    v.el("div", "epub-catch-up") { mut v =>
+        v.attr("aria-label", "Reading and listening place")
+        let busy = x.goal is .Some
+        if x.can_catch_up() { v.el("button", "") { mut v => plain(mut v, .Reader(.CatchUp)); v.flag("disabled", busy); v.text("Go to listening chapter"); if a.listening_chapter() is .Some(t) { v.text(" · $t") } } } else { v.skip() }
+        if x.back_to is .Some { v.el("button", "") { mut v => plain(mut v, .Reader(.Return)); v.flag("disabled", !x.ready || busy); v.text("Return to previous reading place") } } else { v.skip() }
+        if x.notice.len() > 0 { v.el("span", "") { mut v => v.attr("role", "status"); v.text(x.notice) } } else { v.skip() }
+        if x.offers { v.el("span", "") { mut v => v.text("Open at your listening chapter next time? "); v.el("button", "") { mut v => plain(mut v, .Reader(.Prefer(true))); v.text("Yes") }; v.text(" "); v.el("button", "") { mut v => plain(mut v, .Reader(.Prefer(false))); v.text("Not now") } } }
+    }
+}
+priv fn Volume.draw_follow(x: Volume, mut v: dom.View<Msg>) { v.el("button", "epub-tool-button ${if x.tale.follow { "selected" } else { "" }}") { mut v => plain(mut v, .Reader(.Follow)); v.attr("aria-pressed", yes_no(x.tale.follow)); v.attr("aria-label", x.follow_words()); v.attr("title", x.follow_words()); icon(mut v, icon_locate_fixed(), 15, true); v.words("span", "", "Follow") } }
+
+priv fn Volume.draw_sheet(x: Volume, a: App, mut v: dom.View<Msg>, i: u64, full: bool, aside: bool, ios: bool) {
+    v.el("div", "epub-sheet-layer") { mut v =>
+        v.attr("role", "presentation")
+        v.el("button", "epub-sheet-scrim") { mut v => plain(mut v, .Reader(.CloseSheet)); v.attr("aria-label", if ios { "Dismiss reader sheet" } else { "Close" }); if ios { v.attr("tabindex", "-1") } }
+        v.el("section", "epub-sheet") { mut v =>
+            v.attrs("role=dialog|aria-modal=true")
+            let list = x.leaf == OverPage.Contents
+            v.attr("aria-label", if list { "Contents" } else if !full && aside { "Appearance" } else { "Appearance and sync" })
+            v.el("div", "epub-sheet-grabber") { mut v => v.attr("aria-hidden", "true") }
+            if ios { v.el("header", "epub-sheet-heading") { mut v => v.words("h2", "", if list { "Contents" } else { "Appearance" }); icon_press(mut v, "epub-icon-button", "Close reader sheet", .Reader(.CloseSheet), icon_x(), 18) } }
+            if list {
+                if !ios { v.words("h3", "", "Contents") }
+                if x.epub.lines.len() == 0 { v.words("p", "epub-sheet-hint", "This book has no table of contents.") } else { x.draw_lines(mut v) }
+                if has_tabs(a, i) { v.words("h3", "", "Other files"); x.draw_tabs(a, mut v, i) }
+                return
+            }
+            if !ios { v.words("h3", "", "Appearance") }
+            v.el("div", "epub-sheet-row") { mut v => v.el("div", "epub-theme-options") { mut v =>
+                v.attr("aria-label", "Reading theme")
+                for k in 0..THEMES.len() { let on = x.theme == THEMES[k]; classed(mut v, "button", if on { "selected" } else { "" }) { mut v => plain(mut v, .Reader(.Theme(k.to_u32()))); v.attr("aria-pressed", yes_no(on)); if k == 0 { v.attr("title", "Follows the app: ${x.theme_now()} right now") }; v.text(THEMES[k]) } }
+            } }
+            v.el("div", "epub-sheet-row") { mut v => v.el("div", "epub-font-controls") { mut v =>
+                let n = rules.number(x.scale)
+                v.el("button", "") { mut v => plain(mut v, .Reader(.Size(false))); v.attr("aria-label", "Decrease reader text size"); v.flag("disabled", x.scale <= 50.0); icon(mut v, icon_minus(), 15, true) }
+                v.el("span", "") { mut v => v.attr("aria-label", "Reader text size $n%"); v.text("Aa\u{a0} $n%") }
+                v.el("button", "") { mut v => plain(mut v, .Reader(.Size(true))); v.attr("aria-label", "Increase reader text size"); v.flag("disabled", x.scale >= 300.0); icon(mut v, icon_plus(), 15, true) }
+            } }
+            if x.phone && lies_flat(a.phone.fold) { v.el("div", "epub-sheet-row") { mut v => v.el("div", "epub-theme-options") { mut v =>
+                v.attrs("role=group|aria-label=Pages when fully open")
+                for two in [false, true] { let on = x.two == two; classed(mut v, "button", if on { "selected" } else { "" }) { mut v => v.attr("aria-pressed", yes_no(on)); plain(mut v, .Reader(.Pages(two))); v.text(if two { "Two pages" } else { "One page" }) } }
+            } } } else { v.skip() }
+            if full || !aside { if !ios { v.words("h3", "", "Reading place") }; x.draw_catch_up(a, mut v) }
+            if !ios { v.words("h3", "", "When opening") }
+            v.el("label", "epub-sheet-row epub-starting-place") { mut v => v.words("span", "", "Starting place"); v.el("select", "") { mut v => v.on("change", .Reader(.Opening)); v.value(if x.listening { "listening" } else { "reading" }); option(mut v, "reading", "Resume reading"); option(mut v, "listening", "Open at listening chapter") } }
+            v.words("p", "epub-sheet-hint", if ios && !x.listening { "Opens where you last stopped reading. This setting is saved for your account on this device." } else { "Opens at the beginning of your listening chapter when it is ahead. Your previous page stays available. Follow is controlled separately. Saved for this account on this device." })
+            let map = x.tale.has_map(a)
+            if (full || !aside) && (map || x.sync_tools(a)) {
+                v.words("h3", "", "Narration")
+                if map {
+                    if full { v.el("div", "epub-sheet-row") { mut v => x.draw_follow(mut v) } }
+                    v.words("p", "epub-sheet-hint", if x.is_away() { "Reading freely. The narration marker is off while you turn pages yourself." } else { "Tap any sentence to play from there. Turning a page pauses following." })
+                }
+                x.draw_sync_tools(a, mut v)
+            }
+        }
+    }
+}
+
+priv fn Volume.draw_aside(x: Volume, a: App, mut v: dom.View<Msg>) {
+    v.el("aside", "epub-aside") { mut v =>
+        v.attr("aria-label", "Narration and sync")
+        if x.tale.has_map(a) { v.el("section", "epub-aside-follow") { mut v =>
+            v.el("h3", "") { mut v => v.attr("role", "status"); v.text(x.tale_state()) }
+            v.words("p", "", if x.tale.follow { "Turning a page pauses following. Tap any sentence to play from there." } else { "You’re turning pages yourself. Tap any sentence to play from there." })
+            x.draw_follow(mut v)
+        } } else { v.skip() }
+        if !a.viewing_playing() { listen_button(mut v) } else { v.skip() }
+        v.el("section", "") { mut v =>
+            v.words("h3", "", "Your place")
+            v.el("p", "epub-aside-place") { mut v =>
+                let c = x.chapter_words(a)
+                if c.len() > 0 { v.words("strong", "", c) } else { v.skip() }
+                v.words("span", "", if x.place is .Some { "${x.page_words()} · ${x.location()} of the book" } else { x.location() })
+            }
+            x.draw_catch_up(a, mut v)
+        }
+        if x.sync_tools(a) { v.el("section", "") { mut v => v.words("h3", "", "Sync"); x.draw_sync_tools(a, mut v) } } else { v.skip() }
+        away(mut v, "epub-aside-file", x.url) { mut v => icon(mut v, icon_external_link(), 13, true); v.words("span", "", "Open the EPUB file") }
+    }
+}
+
+@inline(never)
+fn no_preview(mut v: dom.View<Msg>, extension: str) { glyph(mut v, icon_scroll_text(), 36, "1.4", ""); v.words("p", "", "${rules.upper(extension)} files are available to open, but this browser cannot preview them inline yet.") }
+fn has_tabs(a: App, i: u64) -> bool { let b = a.library.books[i]; papers(b).len() + (if b.companion_groups().pictures.len() > 0 { 1 } else { 0 }) > 1 }
+/// The other files of the book.
+@inline(never)
+fn Volume.draw_tabs(x: Volume, a: App, mut v: dom.View<Msg>, i: u64) {
+    if !has_tabs(a, i) { return }
+    let b = a.library.books[i]
+    let (all, pictures) = (papers(b), b.companion_groups().pictures.len())
+    let open = if x.gallery(b) { "" } else if x.paper(b) is .Some(c) { c.id.clone() } else { "" }
+    v.el("div", "readalong-tabs") { mut v =>
+        v.attrs("role=tablist|aria-label=Companion files")
+        for k in 0..all.len() {
+            let c = all[k]
+            let on = c.id == open
+            classed(mut v, "button", if on { "selected" } else { "" }) { mut v =>
+                plain(mut v, .Reader(.Companion(k.to_u32()))); v.attr("role", "tab"); v.attr("aria-selected", yes_no(on)); v.attr("title", words_of(b, c))
+                icon(mut v, if c.kind == "book" { icon_book_open() } else { icon_file_text() }, 12, true)
+                v.words("span", "", if c.kind == "supplement" { "Extras" } else if std.text.ascii_lower_str(c.extension) == "epub" { "Ebook" } else { "Text" })
+                v.words("small", "", c.name)
+            }
+        }
+        if pictures > 0 { let on = x.gallery(b); classed(mut v, "button", if on { "selected" } else { "" }) { mut v => plain(mut v, .Reader(.Pictures)); v.attr("role", "tab"); v.attr("aria-selected", yes_no(on)); icon(mut v, icon_images(), 12, true); v.words("span", "", "Pictures"); v.words("small", "", "$pictures") } }
+    }
+}
+@inline(never)
+priv fn words_of(b: rules.Book, c: Paper) -> str { for y in b.companions ?? [] { if y.id == c.id { return y.describe() } }; rules.upper(c.extension) }
+
+/// A file that is no EPUB: shown as the browser shows it, fenced in, or offered as a link. And loose pictures.
+priv fn Volume.draw_paper(x: Volume, a: App, mut v: dom.View<Msg>, i: u64) {
+    let b = a.library.books[i]
+    let pictures = x.gallery(b)
+    let c = x.paper(b) ?? Paper { id: "", name: "", extension: "", url: "", kind: "" }
+    if c.id.len() == 0 && !pictures { return }
+    let url = a.media_url(c.url)
+    let all = b.companions ?? []
+    let loose = b.companion_groups().pictures.clone()
+    v.one_of("div", "epub-reader room theme-${x.theme_now()}", "file") { mut v =>
+        v.el("header", "epub-roombar") { mut v =>
+            v.el("div", "epub-roombar-files") { mut v => x.draw_tabs(a, mut v, i) }
+            v.el("div", "epub-roombar-actions") { mut v =>
+                if !pictures { away(mut v, "epub-room-button", url) { mut v => v.attrs("aria-label=Open in a new tab|title=Open in a new tab"); icon(mut v, icon_external_link(), 16, true) } } else { v.skip() }
+                v.el("button", "epub-room-button") { mut v => plain(mut v, .Reader(.Close)); v.attrs("aria-label=Close the reader|title=Close the reader"); icon(mut v, icon_x(), 17, true) }
+            }
+        }
+        v.el("div", "reading-room-content") { mut v =>
+            if pictures { v.one_of("div", "readalong-gallery", "pictures") { mut v => for k in loose {
+                let to = a.media_url(all[k].url)
+                away(mut v, "", to) { mut v => v.el("img", "") { mut v => v.attr("src", to); v.attr("alt", all[k].file_name); v.attr("loading", "lazy") }; v.words("span", "", all[k].file_name) }
+            } }; return }
+            let kind = std.text.ascii_lower_str(c.extension)
+            if kind == "pdf" || kind == "txt" || kind == "html" || kind == "htm" {
+                v.one_of("iframe", "readalong-frame", c.id) { mut v => v.attr("sandbox", ""); v.attr("referrerpolicy", "no-referrer"); v.attr("title", "${b.title} ${if c.kind == "supplement" { "extras" } else { "readalong" }}"); v.attr("src", url) }
+            } else { v.el("div", "readalong-fallback") { mut v => no_preview(mut v, c.extension) } }
+        }
+        v.el("nav", "epub-rail") { mut v =>
+            v.attr("aria-label", "This file")
+            v.el("button", "epub-rail-back") { mut v => plain(mut v, .Reader(.Close)); v.attr("title", "Back to the book"); icon(mut v, icon_arrow_left(), 15, true); v.words("span", "", b.title) }
+            v.words("h3", "", if pictures { "Pictures" } else if c.kind == "supplement" { "Extras" } else { "Read along" })
+            v.words("p", "epub-sheet-hint", if pictures { "${loose.len()} ${if loose.len() == 1 { "picture" } else { "pictures" }} found beside the audio." } else { "${c.name}. ${words_of(b, c)}" })
+        }
+    }
+}

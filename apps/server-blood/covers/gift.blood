@@ -1,0 +1,39 @@
+/// The small cover in a gift's preview. Like every cover it is drawn again from its pixels, so nothing else in the
+/// file travels along.
+namespace covers
+
+priv const GIFT_FILE: u64 = 4194304
+priv const GIFT_PIXELS: u64 = 4000000
+priv const GIFT_SIDE: u32 = 4096
+priv const GIFT_MOST: u64 = 32768
+
+pub struct GiftCover { pub jpeg: Vec<u8>, pub width: u32, pub height: u32 }
+
+/// At most 256 pixels a side and 32 KiB, or `.None` when the picture is not one to send.
+pub fn gift_cover(d: [u8]) -> Option<GiftCover> {
+    if d.len() == 0 || d.len() > GIFT_FILE { return .None }
+    try {
+        let head = image.inspect(d, image.Caps { max_pixels: GIFT_PIXELS })?
+        if head.w > GIFT_SIDE || head.h > GIFT_SIDE { return .None }
+        let whole = decoded(d, 256)?
+        for side in [256u32, 192, 128, 96, 64] {
+            let p = whole.clone()
+            if p.w > side || p.h > side {
+                let longest = std.num.max(p.w, p.h)
+                p = image.resample(p, scaled(p.w, side, longest), scaled(p.h, side, longest), .Box)?
+            }
+            let out = image.jpeg_encode_420(image.flatten_rgba(p, 0xffffff)?, 72)?
+            if out.len() <= GIFT_MOST { return .Some(GiftCover { jpeg: out, width: p.w, height: p.h }) }
+        }
+        .None
+    } catch { _ => .None }
+}
+
+test "a gift's cover is small, upright pixels only" {
+    let pixels: Vec<u8> = []
+    for i in 0..600u64 * 300 { pixels.push((i % 251).to_u8()); pixels.push((i / 600 % 256).to_u8()); pixels.push(90); pixels.push(255) }
+    let png = image.png_encode(image.Image { w: 600, h: 300, pixels })?
+    let .Some(c) = gift_cover(png) else { assert false; return }
+    assert c.width == 256 && c.height == 128 && c.jpeg.len() <= GIFT_MOST && is_jpeg(c.jpeg)
+    assert gift_cover("<svg></svg>") is .None && gift_cover("") is .None && gift_cover(png[..60]) is .None
+}

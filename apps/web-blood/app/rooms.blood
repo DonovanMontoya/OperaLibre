@@ -1,0 +1,64 @@
+/// The one way into the pages beside the shelf and the player: settings, the ledger, the stores and all
+/// windows. They load as a part of their own; see parts.blood.
+namespace app
+
+@inline(never)
+fn App.at_rooms(mut a: App, mut p: dom.Page<Msg>, m: Msg, h: dom.Heard) {
+    match m {
+        .Settings(s) => a.at_settings(mut p, s, h)
+        .Ledger(l) => a.at_ledger(mut p, l, h)
+        .Sharing(s) => a.at_sharing(mut p, s, h)
+        .Later(.Ledger) => a.open_ledger(mut p)
+        .Later(l) => a.open_window(mut p, l)
+        .Purchases(.Refresh) => a.refresh_stores(mut p, h)
+        .Purchases(b) => a.at_purchases(mut p, b, h)
+        .Sure(n) => a.at_sure(mut p, n, h)
+        .Done(n) => if a.end_errand(n) is .Some(e) { a.done(mut p, e, h) }
+        .Window(x) => a.at_window(mut p, x, h)
+        .Libro(x) => a.at_libro(mut p, x, h)
+        .Gift(x) => a.at_gift(mut p, x, h)
+        .Audible(x) => a.at_audible(mut p, x, h)
+        .Notes(x) => a.at_chapter_notes(mut p, x, h)
+        _ => ()
+    }
+}
+
+/// After everything that happens.
+@inline(never)
+fn App.settle_rooms(mut a: App, mut p: dom.Page<Msg>) {
+    if a.parts.audible is .Some(h) { let kept = h.clone(); a.parts.audible = .None; a.audible_status_came(mut p, kept) }
+    a.settle_windows(mut p)
+    a.settle_ledger()
+    a.settle_notes(mut p)
+}
+
+priv fn App.refresh_stores(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    if a.audible_shown() { if a.can_look_at_audible() { a.at_audible(mut p, .Refresh, h) } else { a.load_catalog(mut p, false) } }
+    if a.libro.open && !a.libro.admin { if a.libro.state is .Some(x) { if x.owners.len() > 0 { a.at_libro(mut p, .Refresh, h) } } }
+}
+
+/// Where in the page something of the rooms is drawn.
+@derive(Copy, Eq)
+enum Corner { Accounts, Counted, SyncTools, Resync, Ledger, Windows, Settings, Store, StoreSettings, Notes, SheetNotes }
+
+@inline(never)
+fn App.draw_room(a: App, mut v: dom.View<Msg>, r: Corner) {
+    match r {
+        .Accounts => a.draw_accounts(mut v)
+        .Counted => a.draw_counted(mut v)
+        .Notes => a.draw_chapter_notes(mut v, PAGE_NOTES)
+        .SheetNotes => a.draw_chapter_notes(mut v, SHEET_NOTES)
+        .Resync => a.draw_resync(mut v)
+        .SyncTools => a.draw_sync_tools(mut v)
+        .Ledger => a.draw_ledger(mut v)
+        .Windows => a.draw_windows(mut v)
+        .Settings => a.draw_settings(mut v)
+        // What a store has, and above it the accounts and what is being fetched.
+        .Store => { if a.purchases.source != Source.Audible { a.draw_libro(mut v, false) } else { v.skip() }; if a.audible_shown() { a.draw_bought(mut v) } }
+        .StoreSettings => { let on = a.audible_shown(); if on && !a.env.is_native() { a.draw_audible(mut v) } else { v.skip() }; if a.is_ios() { v.skip() } else { a.draw_accounts(mut v) }; if on { a.draw_audible_activity(mut v) } }
+    }
+}
+/// The same from outside, where the part may still be missing.
+fn App.room(a: App, mut v: dom.View<Msg>, r: Corner) { if a.has(.Rooms) { a.draw_room(mut v, r) } else { v.skip() } }
+@inline(never)
+fn App.stores_busy(a: App) -> bool { a.audible_shown() && a.audible_refreshing() }

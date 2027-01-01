@@ -1,0 +1,78 @@
+/// `tools serve`: the server and the web app of this checkout, next to each other.
+namespace tools
+
+/// Only a checkout has it.
+pub const SERVER_CRATE: str = "apps/server/Cargo.toml"
+
+pub fn listen_for_signals() -> std.sys.SignalWatcher needs { std.sys.Signals } fails { Wrong } {
+    match move (try std.sys.Signals.open([std.sys.Signal.Term, .Int])) { .Ok(w) => move w, .Err(e) => fail wrong("Ctrl-C cannot be heard: ${e.kind.message()}") }
+}
+
+priv fn wish(args: Vec<str>, made_up: bool) -> Wish fails { Wrong } {
+    let w = Wish { reset: false, login: false, user: .None, server: .None, web: .None, blood: false }
+    let i: u64 = 0
+    while i < args.len() {
+        let cut: Option<std.text.Pair> = try std.text.split_once(args[i], "=")
+        let (name, given): (str, Option<str>) = if cut is .Some(p) { (p.before.clone(), .Some(p.after.clone())) } else { (args[i].clone(), .None) }
+        i += 1
+        let takes = name == "--as" || name == "--server" || name == "--web"
+        if takes && given is .None { if i == args.len() { fail wrong("$name needs a value.") }; given = .Some(args[i].clone()); i += 1 }
+        if !takes && given is .Some(_) { fail wrong("$name takes no value.") }
+        match name {
+            "--reset" if made_up => { w.reset = true },
+            "--login" if made_up => { w.login = true },
+            "--as" if made_up => { w.user = given.clone() },
+            "--server" => { w.server = given.clone() },
+            "--web" => { w.web = given.clone() },
+            "--blood" => { w.blood = true },
+            _ => fail wrong("There is no $name."),
+        }
+    }
+    if w.user is .Some(u) { if u != "owner" && u != "reader" { fail wrong("--as takes owner or reader.") }; if w.login { fail wrong("--as and --login cannot be combined.") } }
+    w
+}
+
+/// The server and the web app next to each other, with the settings the server reads itself.
+priv fn serve_checkout(root: str, w: Wish, asked: std.sys.SignalWatcher) -> u8 needs { std.sys.Signals, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let env = std.sys.inherited_env()
+    let named = set("OPERALIBRE_SERVER_CONFIG")
+    // Each of the two runs in a folder of its own, and both are to mean the same file.
+    if named is .Some(file) { env = [e.clone() for e in env if !e.starts_with("OPERALIBRE_SERVER_CONFIG=")]; env.push("OPERALIBRE_SERVER_CONFIG=${absolute(file)}") }
+    let built = if w.blood || w.web is .Some(_) { "$root/apps/web-blood/.blood" } else { root.clone() }
+    let web = web_folder(root, built, w)?
+    let server: Vec<str> = if w.blood || w.server is .Some(_) { [server_program(root, built, w)?] } else { ["cargo", "run", "--manifest-path", "apps/server/Cargo.toml"] }
+    let server_running = start("server", server, root, env, true, .None)?
+    let family = Vec.new_linear<Member>()
+    family.push_linear(move server_running)
+    let .Some(folder) = web else {
+        match move (try start("web dev server", ["npm", "run", "dev", "-w", "@operalibre/web"], root, env, true, .None)) { .Ok(m) => family.push_linear(move m), .Err(e) => { see_off(move family); fail e } }
+        return watch(move family, asked)
+    }
+    let opened = try {
+        let file = absolute(named ?? "$root/server.config")
+        let settings = text_of(file)
+        if settings is .None && named is .Some(_) { fail wrong("$file cannot be read.") }
+        let (host, port) = server_address(settings, set("PORT"), set("HOST"))?
+        (Server { host, port }, open_front(5173)?)
+    }
+    let (to, listener) = match move opened { .Ok((s, fd)) => (s, move fd), .Err(e) => { see_off(move family); fail e } }
+    say("\n  OperaLibre: http://localhost:5173, from ${to.address()}\n")
+    let f = Front { folder, to: .Some(to) }
+    provide { Signed.Live(.None) } {
+        scope {
+            let front = fork { serve(f, listener) }
+            // The front waits for visitors, and nothing but the end of the program ends that.
+            std.sys.Process.exit(watch(move family, asked))
+            std.tasks.Task.cancel(move front)
+        }
+    }
+    std.sys.Net.close_quiet(move listener)
+    0
+}
+
+/// `serve` or, with a library that is made up, `testenv`.
+pub fn run_checkout(args: Vec<str>, made_up: bool, asked: std.sys.SignalWatcher) -> u8 needs { std.sys.Signals, std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio, std.tasks.Tasks } fails { Wrong } {
+    let w = wish(args, made_up)?
+    let root = folder_with(SERVER_CRATE)?
+    if made_up { test_environment(root, w, asked)? } else { serve_checkout(root, w, asked)? }
+}

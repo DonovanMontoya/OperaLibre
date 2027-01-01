@@ -1,0 +1,53 @@
+/// JSON as a tree, for words that come from strangers: every key can be looked at and every kind asked for. The rest of
+/// the app reads JSON with `Reader`, which is quicker and forgives.
+namespace rules
+
+pub enum Json { Null, Flag(bool), Number(f64), Text(str), List(Vec<Json>), Object(Vec<(str, Json)>) }
+
+/// None for what is not JSON. A key that stands twice counts where it first stood, with its last value, as JavaScript has it.
+pub fn read_json(text: str) -> Option<Json> {
+    let r = Reader.new(text)
+    let x = read_tree_of(mut r)
+    if r.ends() { .Some(move x) } else { .None }
+}
+priv fn read_tree_of(mut r: Reader) -> Json {
+    match r.kind() {
+        "text" => .Text(r.text())
+        "number" => .Number(r.maybe_number() ?? NAN)
+        "flag" => if r.maybe_flag() is .Some(b) { .Flag(b) } else { .Null }
+        "list" => { let l: Vec<Json> = []; if r.list() { while r.more() { l.push(read_tree_of(mut r)) } }; .List(move l) }
+        "object" => {
+            let l: Vec<(str, Json)> = []
+            if r.object() { while r.key() is .Some(k) {
+                let v = read_tree_of(mut r)
+                let at = for i in 0..l.len() { if l[i].0 == k { break i } } else { l.len() }
+                if at < l.len() { l[at] = (k, move v) } else { l.push((k, move v)) }
+            } }
+            .Object(move l)
+        }
+        _ => { r.skip(); .Null }
+    }
+}
+
+pub fn Json.write(x: Json, mut o: Out) {
+    match x {
+        .Null => o.null(), .Flag(b) => o.flag(b), .Number(n) => o.number(n), .Text(s) => o.text(s)
+        .List(l) => { o.open('['); for y in l { y.write(mut o) }; o.close(']') }
+        .Object(l) => { o.open('{'); for y in l { o.key(y.0); y.1.write(mut o) }; o.close('}') }
+    }
+}
+/// As JSON.stringify writes it.
+pub fn Json.said(x: Json) -> str { let o = Out.new(); x.write(mut o); o.done() }
+
+pub fn Json.has(x: Json, key: str) -> bool { if x is .Object(l) { for y in l { if y.0 == key { return true } } }; false }
+/// Null too when there is none.
+pub fn Json.at(x: Json, key: str) -> Json { if x is .Object(l) { for y in l { if y.0 == key { return y.1.clone() } } }; .Null }
+pub fn Json.is_object(x: Json) -> bool { x is .Object(_) }
+pub fn Json.is_null(x: Json) -> bool { x is .Null }
+pub fn Json.words(x: Json) -> Option<str> { if x is .Text(s) { .Some(s.clone()) } else { .None } }
+pub fn Json.amount(x: Json) -> Option<f64> { if x is .Number(n) { .Some(n) } else { .None } }
+pub fn Json.items(x: Json) -> Option<Vec<Json>> { if x is .List(l) { .Some(l.clone()) } else { .None } }
+/// Whether it has no keys but these.
+pub fn Json.only(x: Json, keys: [str]) -> bool { if x is .Object(l) { for y in l { let known = for k in keys { if y.0 == k { break true } } else { false }; if !known { return false } }; true } else { false } }
+/// Whether these and no others.
+pub fn Json.exactly(x: Json, keys: [str]) -> bool { if !x.only(keys) { return false }; for k in keys { if !x.has(k) { return false } }; true }

@@ -1,0 +1,348 @@
+/// Turns a file's tags into what a book page shows.
+namespace library
+
+@derive(Eq, std.Json)
+pub struct Field {
+    pub key: str
+    pub value: str
+    pub description: Option<str>
+}
+
+@derive(std.Json)
+pub struct Summary {
+    @std.Json(rename_all: "camelCase") pub album: Option<str> = .None
+    pub subtitle: Option<str> = .None
+    pub publisher: Option<str> = .None
+    pub published_date: Option<str> = .None
+    pub description: Option<str> = .None
+    pub language: Option<str> = .None
+    pub series: Option<str> = .None
+    pub series_position: Option<str> = .None
+    pub genres: Vec<str> = []
+    pub raw_fields: Vec<Field> = []
+}
+
+pub struct TrackInfo {
+    pub title: Option<str> = .None
+    pub author: Option<str> = .None
+    pub narrator: Option<str> = .None
+    pub seconds: Option<f64> = .None
+    pub asin: Option<str> = .None
+    pub chapters: Vec<tags.Chapter> = []
+    pub has_art: bool = false
+    pub summary: Summary
+}
+
+/// Unicode white space.
+pub fn is_space(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 32 || c == 0x85 || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a)
+        || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000
+}
+
+/// `s` without white space at either end.
+pub fn trimmed(s: str) -> str {
+    let from: u64 = s.len()
+    let to: u64 = 0
+    let at: u64 = 0
+    for c in s.chars() {
+        let next = at + char_len(c)
+        if !is_space(c) {
+            if from == s.len() { from = at }
+            to = next
+        }
+        at = next
+    }
+    if to <= from { "" } else { s[from..to].clone() }
+}
+
+pub fn char_len(c: u32) -> u64 { if c < 128 { 1 } else if c < 2048 { 2 } else if c < 65536 { 3 } else { 4 } }
+
+/// The same as `clean_all` for what a file's tags say, of which at most 16 KiB are read.
+pub fn clean(raw: str) -> str {
+    let end = std.num.min(raw.len(), 16384)
+    while !raw.is_char_boundary(end) { end -= 1 }
+    clean_all(raw[..end].clone())
+}
+
+/// Plain text on one line: markup removed, white space collapsed.
+pub fn clean_all(raw: str) -> str {
+    let from: u64 = 0
+    let text = raw.replace("<br />", "\n").replace("<br/>", "\n").replace("<br>", "\n")
+    let stop = text.len()
+    while from < stop && text.byte(from) == 0 { from += 1 }
+    while stop > from && text.byte(stop - 1) == 0 { stop -= 1 }
+    let out = ""
+    let markup = false
+    let gap = false
+    for c in text[from..stop].clone().chars() {
+        if c == 60 { markup = true } else if c == 62 { markup = false } else if !markup {
+            if is_space(c) { gap = out.len() > 0 } else {
+                if gap { out.push(" ") }
+                gap = false
+                std.text.push_char(mut out, std.text.Char(c))
+            }
+        }
+    }
+    out
+}
+
+/// The first value stored under `key`.
+priv fn value_of(items: Vec<tags.Item>, key: str) -> Option<str> {
+    for i in items { if i.key == key { return .Some(i.value.clone()) } }
+    .None
+}
+
+priv fn filled(s: str) -> Option<str> { if s.len() == 0 { .None } else { .Some(s.clone()) } }
+
+/// The first of `keys` that is present, cleaned. One that cleans to nothing ends the search.
+priv fn first_of(items: Vec<tags.Item>, keys: [str]) -> Option<str> {
+    for k in keys { if value_of(items, k) is .Some(v) { return filled(clean(v)) } }
+    .None
+}
+
+priv fn named(items: Vec<tags.Item>, names: [str]) -> Option<str> {
+    for i in items {
+        let key = std.text.lower(i.key)
+        let about = std.text.lower(i.description)
+        for n in names { if key.contains(n) || about.contains(n) { return filled(clean(i.value)) } }
+    }
+    .None
+}
+
+pub fn is_isbn10(s: str) -> bool {
+    if s.len() != 10 { return false }
+    let sum: u64 = 0
+    for i in 0..10u64 {
+        let b = s.byte(i)
+        let digit: u64 = if b >= '0' && b <= '9' { (b - '0').to_u64() } else if b == 'X' && i == 9 { 10 } else { return false }
+        sum += (10 - i) * digit
+    }
+    sum % 11 == 0
+}
+
+priv fn alphanumeric(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+/// An Amazon id, or a book number standing in for one.
+pub fn asin(raw: str) -> Option<str> {
+    let s = trimmed(raw)
+    while s.ends_with("\0") { s = s[..s.len() - 1].clone() }
+    while s.starts_with("\0") { s = s[1..].clone() }
+    if s.len() != 10 { return .None }
+    for i in 0..10u64 { if !alphanumeric(s.byte(i)) { return .None } }
+    let upper = std.text.upper(s)
+    if upper.starts_with("B") || is_isbn10(upper) { .Some(upper) } else { .None }
+}
+
+/// An id guessed from a name must look like Amazon's own.
+pub fn guessed_asin(raw: str) -> Option<str> {
+    let .Some(id) = asin(raw) else { return .None }
+    if id.starts_with("B") { .Some(id) } else { .None }
+}
+
+priv fn asin_in_name(name: str) -> Option<str> {
+    let from: u64 = 0
+    for at in 0..name.len() + 1 {
+        if at < name.len() && alphanumeric(name.byte(at)) { continue }
+        // Runs are plain ASCII, so slicing one cannot split a character.
+        if at - from == 10 { if guessed_asin(name[from..at].clone()) is .Some(id) { return .Some(id.clone()) } }
+        from = at + 1
+    }
+    .None
+}
+
+/// Audible-style details some tools store as base64 JSON in a tag.
+priv fn vendor_details(items: Vec<tags.Item>) -> Option<std.json.Value> {
+    for i in items {
+        let s = trimmed(i.value)
+        if s.len() <= 128 || s.len() % 4 != 0 { continue }
+        let odd = for k in 0..s.len() { let b = s.byte(k); if !alphanumeric(b) && b != '+' && b != '/' && b != '=' { break true } } else { false }
+        if odd { continue }
+        let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(std.text.from_utf8(std.enc.base64_decode_vec(s, .Standard)?)?)?) } catch { _ => .None }
+        if parsed is .Some(v) { if v is .Object { .. } { return .Some(v.clone()) } }
+    }
+    .None
+}
+
+priv fn detail(v: std.json.Value, keys: [str]) -> Option<str> {
+    for k in keys {
+        if v.get_view(k) is .Some(found) {
+            if found is .Str(s) { if filled(clean(s)) is .Some(text) { return .Some(text.clone()) } }
+        }
+    }
+    .None
+}
+
+priv fn shortened(s: str) -> str {
+    let at: u64 = 0
+    let count: u64 = 0
+    for c in s.chars() {
+        if count == 1600 { return "${s[..at]}… [truncated]" }
+        count += 1
+        at += char_len(c)
+    }
+    s.clone()
+}
+
+priv fn summarize(items: Vec<tags.Item>) -> Summary {
+    let genres: Vec<str> = []
+    let seen: u64 = 0
+    for i in items {
+        if i.key != "Genre" { continue }
+        for part in i.value.replace(",", ";").split(";") {
+            if seen == 100 { break }
+            seen += 1
+            let g = clean(part)
+            if g.len() > 0 { genres.push(g) }
+        }
+    }
+    let raw: Vec<Field> = []
+    for n in 0..std.num.min(items.len(), 100) {
+        let value = shortened(clean(items[n].value))
+        if value.len() == 0 { continue }
+        raw.push(Field { key: items[n].key.clone(), value, description: if items[n].description.len() == 0 { .None } else { .Some(clean(items[n].description)) } })
+    }
+    Summary {
+        album: first_of(items, ["AlbumTitle"]),
+        subtitle: first_of(items, ["SetSubtitle", "TrackSubtitle"]),
+        publisher: first_of(items, ["Publisher", "Label"]),
+        published_date: first_of(items, ["ReleaseDate", "RecordingDate", "Year", "OriginalReleaseDate"]),
+        description: first_of(items, ["Description", "PodcastDescription", "Comment", "Lyrics"]),
+        language: first_of(items, ["Language"]),
+        genres,
+        raw_fields: raw,
+    }
+}
+
+priv fn vendor_summary(v: std.json.Value) -> Summary {
+    let genres: Vec<str> = []
+    if detail(v, ["genre"]) is .Some(g) { genres.push(g.clone()) }
+    Summary {
+        album: detail(v, ["title", "title_short", "filename"]),
+        subtitle: detail(v, ["subtitle", "series_name"]),
+        publisher: detail(v, ["publisher"]),
+        published_date: detail(v, ["release_date", "purchase_date"]),
+        description: detail(v, ["summary", "description"]),
+        language: detail(v, ["language"]),
+        series: detail(v, ["series", "series_name"]),
+        series_position: detail(v, ["series_position", "series_sequence"]),
+        genres,
+    }
+}
+
+priv fn either(a: Option<str>, b: Option<str>) -> Option<str> { if a is .Some(_) { a.clone() } else { b.clone() } }
+
+/// A summary put together from others, the first of them counting most.
+priv struct Joined {
+    out: Summary
+    genres: Set<str>
+    fields: Set<str>
+}
+
+priv fn Joined.new() -> Joined { Joined { out: Summary {}, genres: Set.new(), fields: Set.new() } }
+
+/// Fills in what is missing so far.
+priv fn Joined.add(mut j: Joined, s: Summary) {
+    j.out.album = either(j.out.album, s.album)
+    j.out.subtitle = either(j.out.subtitle, s.subtitle)
+    j.out.publisher = either(j.out.publisher, s.publisher)
+    j.out.published_date = either(j.out.published_date, s.published_date)
+    j.out.description = either(j.out.description, s.description)
+    j.out.language = either(j.out.language, s.language)
+    j.out.series = either(j.out.series, s.series)
+    j.out.series_position = either(j.out.series_position, s.series_position)
+    for g in s.genres { if j.genres.insert(std.text.ascii_lower_str(g)) { j.out.genres.push(g.clone()) } }
+    for f in s.raw_fields {
+        let about = if f.description is .Some(d) { "\u{1}$d" } else { "" }
+        if j.fields.insert("${f.key.len()} ${f.value.len()} ${f.key}${f.value}$about") { j.out.raw_fields.push(f.clone()) }
+    }
+}
+
+/// `a`, with `b` filling what it lacks.
+pub fn merged(a: Summary, b: Summary) -> Summary {
+    let j = Joined.new()
+    j.add(a)
+    j.add(b)
+    j.out
+}
+
+/// What a book says, from all of its tracks in order.
+pub fn book_summary(tracks: Vec<TrackInfo>) -> Summary {
+    let j = Joined.new()
+    for t in tracks { j.add(t.summary) }
+    if j.out.album is .None { j.out.album = for t in tracks { if t.title is .Some(_) { break t.title.clone() } } else { Option<str>.None } }
+    j.out
+}
+
+/// A track's details from its tags. `name` is the file name, which may carry an id.
+pub fn describe(found: tags.Found, name: str) -> TrackInfo {
+    let items = found.items
+    let summary = summarize(items)
+    let vendor = vendor_details(items)
+    if vendor is .Some(v) { summary = merged(summary, vendor_summary(v)) }
+    let author = first_of(items, ["TrackArtist", "AlbumArtist", "Writer", "Composer"])
+    if author is .None { if value_of(items, "TrackArtist") is .Some(a) { author = .Some(clean(a)) } }
+    let narrator = first_of(items, ["Performer", "Conductor"])
+    if narrator is .None { narrator = named(items, ["narrator", "narrated by", "reader", "read by"]) }
+    if narrator is .None { if vendor is .Some(v) { narrator = detail(v, ["narrated_by", "narrator"]) } }
+    if narrator is .None {
+        // A composer who is not the author is where many tools put the reader.
+        if first_of(items, ["Composer"]) is .Some(c) { if author is .Some(a) { if !std.text.eq_ignore_ascii_case(c, a) { narrator = .Some(c.clone()) } } }
+    }
+    let title: Option<str> = .None
+    if value_of(items, "TrackTitle") is .Some(t) { title = .Some(clean(t)) } else { title = summary.album.clone() }
+    let id: Option<str> = .None
+    let told = false
+    if vendor is .Some(v) {
+        if detail(v, ["asin", "audible_product_id", "product_id"]) is .Some(raw) {
+            told = true
+            id = asin(raw)
+        }
+    }
+    if !told {
+        for i in items {
+            if std.text.lower(i.key).contains("asin") || std.text.lower(i.description).contains("asin") {
+                id = asin(i.value)
+                if id is .Some(_) { break }
+            }
+        }
+    }
+    if id is .None { id = asin_in_name(name) }
+    TrackInfo {
+        title,
+        author,
+        narrator,
+        seconds: if found.millis > 0 { .Some(found.millis.to_f64() / 1000.0) } else { .None },
+        asin: id,
+        chapters: ordered(found.chapters),
+        has_art: found.pictures.len() > 0,
+        summary,
+    }
+}
+
+/// Chapters by start time, without repeats of the one before.
+priv fn ordered(chapters: Vec<tags.Chapter>) -> Vec<tags.Chapter> {
+    let sorted = chapters.clone()
+    sorted.sort_by { a, b => if a.start < b.start { Ordering.Less } else if a.start > b.start { Ordering.Greater } else { Ordering.Equal } }
+    let out: Vec<tags.Chapter> = []
+    for c in sorted {
+        let repeat = if out.len() == 0 { false } else {
+            let last = out[out.len() - 1]
+            c.start - last.start < 0.001 && std.text.eq_ignore_ascii_case(c.title, last.title)
+        }
+        if !repeat { out.push(c.clone()) }
+    }
+    out
+}
+
+/// A title without the `[B0…]` id Audible tools append.
+pub fn clean_title(raw: str) -> str {
+    let s = trimmed(raw)
+    let open: u8 = if s.ends_with("]") { '[' } else if s.ends_with(")") { '(' } else { return s }
+    let at = s.len() - 1
+    while at > 0 && s.byte(at - 1) != open { at -= 1 }
+    if at == 0 || guessed_asin(s[at..s.len() - 1].clone()) is .None { return s }
+    let end = at - 1
+    while end > 0 && (s.byte(end - 1) == ' ' || s.byte(end - 1) == '-' || s.byte(end - 1) == '_') { end -= 1 }
+    let title = trimmed(s[..end].clone())
+    if title.len() == 0 { s } else { title }
+}

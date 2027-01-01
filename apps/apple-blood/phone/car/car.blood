@@ -1,0 +1,317 @@
+/// The car's part in playing, as `CarPlayCoordinator.swift` had it: whose book the car plays, what of a drive the page
+/// still has to hear, and the book the widget offers.
+///
+/// It works on what the player has said since the last time (`listen`), after the player is done with an event. Nothing
+/// here calls Apple; what the car's screens and the page should do is left in `todo`, in order.
+namespace car
+
+pub enum Todo {
+    /// An event for the page: from the player or from here.
+    Tell { plugin: str, event: str, json: str },
+    /// The car's lists show something that is no longer so.
+    Redraw,
+    /// Why a book does not play, for the car's screen.
+    Explain(str),
+}
+
+pub struct Car {
+    pub todo: Vec<Todo> = []
+    pub connected: bool = false
+    pub owner: Option<str> = .None
+    /// Whether a car screen is there to be drawn on.
+    listed: Option<(Option<str>, bool)> = .None
+    written_at: f64 = 0.0
+    /// The track the car's queue ends before because it cannot be played. Getting there is a stop, not the end of the book.
+    stops_before: Option<(str, LibTrack)> = .None
+    went_back: bool = false
+    went_back_at: Option<f64> = .None
+    library: Option<Library> = .None
+    folder: str = ""
+    widget: Option<(str, str)> = .None
+    widget_at: f64 = -1.0e12
+    widget_shows: Option<WidgetBook> = .None
+    widget_cover: u64 = 0
+    widget_book: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq)
+pub struct WidgetBook { @std.Json(rename_all: "camelCase") pub identity: str, pub title: str, @std.Json(omit_empty: true) pub author: Option<str>, @std.Json(omit_empty: true) pub remaining: Option<str>, @std.Json(omit_empty: true) pub percent: Option<i64>, @std.Json(omit_empty: true) pub artwork: Option<str> }
+
+pub bundle Around = { Settings, Shared, Covers, std.sys.Fs, sound.World }
+
+priv const WRITE_EVERY: f64 = 15.0
+priv const WIDGET_EVERY: f64 = 300.0
+priv const NAME: str = "CarPlayBridge"
+
+pub fn Car.in_folder(support: str) -> Car { Car { folder: "$support/$LIBRARY_FOLDER" } }
+
+// The library.
+
+pub fn Car.shelf(mut c: Car) -> Library needs { Settings, std.sys.Fs } {
+    if c.library is .Some(l) { return l.clone() }
+    if Settings.flag(INVALIDATED) { return Library.empty() }
+    let r: Option<Library> = try { std.json.decode<Library>(std.sys.Fs.read_text("${c.folder}/$LIBRARY_FILE")?)? }
+    if r is .Some(l) { c.library = .Some(l.clone()); return l.clone() }
+    Library.empty()
+}
+pub fn Car.set_shelf(mut c: Car, l: Library, p: sound.Player) needs { Around } {
+    c.library = .Some(l.clone())
+    let r = try { std.sys.Fs.make_dir_all(c.folder)?; std.sys.Fs.write_atomic("${c.folder}/$LIBRARY_FILE", std.json.encode(l))? }
+    // Only a library that is on disk ends the mark an earlier sign-out left.
+    if r is .Ok(_) { Settings.set_flag(INVALIDATED, false) }
+    c.look_for_covers()
+    c.offer(p)
+    c.todo.push(.Redraw)
+}
+priv fn Car.look_for_covers(mut c: Car) needs { Settings, Covers, std.sys.Fs } { let l = c.shelf(); Covers.refresh(l, c.connected, c.widget_book) }
+/// A cover has changed.
+pub fn Car.covers_changed(mut c: Car, p: sound.Player) needs { Around } { c.offer(p); c.todo.push(.Redraw) }
+
+/// Somebody has signed out. Nothing of theirs stays.
+pub fn Car.forget(mut c: Car, mut p: sound.Player) needs { Around } {
+    c.owner = .None
+    c.widget = .None
+    c.library = .Some(Library.empty())
+    Settings.set_flag(INVALIDATED, true)
+    let _ = try std.sys.Fs.remove("${c.folder}/$LIBRARY_FILE")
+    Settings.set_data(SESSIONS, .Some("[]"))
+    Covers.forget()
+    c.offer(p)
+    let _ = p.stop(true)
+    c.tell("carPlaybackEnded", "{}")
+    c.listed = .None
+    c.todo.push(.Redraw)
+}
+
+// Sessions.
+
+pub fn sessions() -> Vec<Session> needs { Settings } { Kept.read(Settings.data(SESSIONS)).sessions }
+pub fn sessions_text() -> str needs { Settings } { std.json.encode(sessions()) }
+
+/// Notes a session and answers the time it was given. That is always later than any before it, whatever the phone's clock says.
+priv fn note_session(s: Session) -> f64 needs { Settings } {
+    let k = Kept.read(Settings.data(SESSIONS))
+    let before = Settings.number(SESSION_CLOCK)
+    for x in k.sessions { if x.updated_at > before { before = x.updated_at } }
+    let n = s.clone()
+    n.updated_at = later_than(before, s.updated_at)
+    Settings.set_number(SESSION_CLOCK, n.updated_at)
+    k.sessions = [x.clone() for x in k.sessions if x.book_id != s.book_id]
+    let when = n.updated_at
+    k.sessions.push(n)
+    Settings.set_data(SESSIONS, .Some(k.text()))
+    when
+}
+
+/// Keeps where the car's book stands, for the page to send to the server. A seek that has not arrived is no place yet.
+priv fn Car.record(mut c: Car, p: sound.Player, must: bool, finished: bool) needs { Around } {
+    if p.clip || p.on_the_way { return }
+    let .Some(book) = c.owner.clone() else { return }
+    let now = sound.Phone.uptime()
+    if !must && now - c.written_at < WRITE_EVERY { return }
+    let l = c.shelf()
+    let .Some(at) = sound.noted_for(l.scope_of(book)) else { return }
+    c.written_at = now
+    let base: Option<str> = if l.book(book) is .Some(b) { b.server_revision.clone() } else { .None }
+    let when = note_session(Session { book_id: book, track_id: at.track_id.clone(), position_seconds: at.position_seconds, book_position_seconds: at.book_position_seconds, duration_seconds: at.duration_seconds, updated_at: at.updated_at, finished, intentional_regression: c.went_back, base_updated_at: base })
+    if c.went_back && c.went_back_at is .None { c.went_back_at = .Some(when) }
+}
+
+/// The page says what the server has. Only once that includes the jump back does the jump stop counting.
+pub fn Car.acknowledge(mut c: Car, had: Vec<(str, f64)>) needs { Settings } {
+    let clear: Option<str> = .None
+    if c.owner is .Some(b) { if c.went_back_at is .Some(since) { for h in had { if h.0 == b && h.1 >= since { clear = .Some(b.clone()) } } } }
+    let k = Kept.read(Settings.data(SESSIONS))
+    k.sessions = after_acknowledgement(k.sessions, had, clear)
+    Settings.set_data(SESSIONS, .Some(k.text()))
+    if clear is .Some(_) { c.not_back() }
+}
+priv fn Car.not_back(mut c: Car) { c.went_back = false; c.went_back_at = .None }
+
+// The car's screen.
+
+pub fn Car.connect(mut c: Car) needs { Around } { c.connected = true; c.listed = .None; c.look_for_covers() }
+pub fn Car.disconnect(mut c: Car, p: sound.Player) needs { Around } { c.connected = false; c.record(p, true, false); c.tell("carDisconnected", "{}") }
+
+priv fn Car.tell(mut c: Car, event: str, json: str) { c.todo.push(.Tell { plugin: NAME, event: event.clone(), json: json.clone() }) }
+priv fn about(book: str) -> str { let j = sound.Json.new(); j.put("bookId", book); j.done() }
+
+/// The book the player is on, if it is of this library.
+pub fn Car.playing(mut c: Car, p: sound.Player) -> Option<Book> needs { Around } { let .Some(s) = p.status().scope else { return .None }; c.shelf().book_in(s) }
+
+/// Plays a book, from a chosen place or where it was left.
+pub fn Car.play(mut c: Car, mut p: sound.Player, wanted: Book, at: Option<f64>, mind_sessions: bool, resources: str) -> bool needs { Around } {
+    let l = c.shelf()
+    let b = if mind_sessions { l.resuming(wanted, sessions()) } else { wanted.clone() }
+    let .Some(t) = b.target(at ?? b.resumes_at()) else { c.explain("This book has no playable files on this phone."); return false }
+    let run = b.run_from(t.0, { x => x.url.len() > 0 && source_of(x.url, resources) is .Some(_) })
+    if run.0 == 0 { c.explain("${if run.1 is .Some(x) { x.title.clone() } else { "This part of the book" }} is not available on this phone, so playback cannot start here."); return false }
+    let author = (b.author ?? "Audiobook").clone()
+    let queue: Vec<sound.Track> = []
+    for i in t.0..t.0 + run.0 { let x = b.tracks[i].clone(); queue.push(sound.Track { url: source_of(x.url, resources) ?? "", id: x.id.clone(), offset: x.book_offset_seconds, title: x.title.clone(), artist: author.clone(), album: b.title.clone(), chapters: chapters_in(b, x) }) }
+
+    // The book before this one, up to now.
+    c.record(p, true, false)
+    if c.owner != Option<str>.Some(b.id.clone()) { c.not_back() }
+    c.owner = .Some(b.id.clone())
+    c.stops_before = if run.1 is .Some(x) { .Some((b.id.clone(), x.clone())) } else { .None }
+    let back = at is .Some(_) || b.finished()
+    if !back { c.not_back() }
+    let first = queue[0].clone()
+    p.load(sound.Load { url: first.url.clone(), position: t.1, rate: l.playback_rate, volume: 1.0, gain: b.volume_gain ?? 1.0, autoplay: true, scope: .Some(l.scope_of(b.id)), track: .Some(first.id.clone()), offset: first.offset, queue, by_car: back })
+    p.name(sound.Named { title: first.title.clone(), artist: author.clone(), album: b.title.clone(), cover: if b.now_playing_artwork_url is .Some(u) { .Some(u.clone()) } else { b.artwork_url.clone() }, chapter_start: .None, chapter_length: .None, chapters: first.chapters.clone() })
+    let j = sound.Json.new()
+    j.put("bookId", b.id)
+    j.put("trackId", first.id)
+    j.num("bookPositionSeconds", first.offset + t.1)
+    c.tell("carPlaybackStarted", j.done())
+    true
+}
+priv fn Car.explain(mut c: Car, why: str) { c.todo.push(.Explain(why.clone())) }
+/// Whether a file lies on the phone is found out when it is opened, so only the form of the address counts here.
+priv fn source_of(url: str, resources: str) -> Option<str> { sound.native_source(url, resources, { f => true }) }
+priv fn chapters_in(b: Book, t: LibTrack) -> Vec<sound.Chapter> { [sound.Chapter { title: c.title.clone(), start: c.start_seconds - t.book_offset_seconds, length: c.duration_seconds } for c in b.chapters if c.track_id is .None || c.track_id == Option<str>.Some(t.id.clone())] }
+
+pub fn Car.seek(mut c: Car, mut p: sound.Player, b: Book, to: f64, resources: str) -> bool needs { Around } {
+    let s = p.status()
+    if s.loaded && c.playing(p) is .Some(now) && now.id == b.id {
+        for t in b.tracks {
+            if s.track != Option<str>.Some(t.id.clone()) { continue }
+            if to >= t.book_offset_seconds && (if t.duration_seconds is .Some(d) { to < t.book_offset_seconds + d } else { true }) { p.seek_to(to - t.book_offset_seconds, false, true); return true }
+            break
+        }
+    }
+    c.play(mut p, b, .Some(to), true, resources)
+}
+/// A tap on the book that is loaded already.
+pub fn Car.resume(mut c: Car, mut p: sound.Player, resources: str) needs { Around } { if p.clip { let _ = c.resume_book(mut p, resources) } else { p.play() } }
+
+/// "Resume my audiobook": from Siri, a shortcut or the car.
+pub fn Car.resume_book(mut c: Car, mut p: sound.Player, resources: str) -> bool needs { Around } {
+    let .Some(b) = c.candidate(p) else { return false }
+    if !p.clip && p.is_open() && c.playing(p) is .Some(now) && now.id == b.id { p.play(); return true }
+    c.play(mut p, b, .None, false, resources)
+}
+priv fn Car.candidate(mut c: Car, p: sound.Player) -> Option<Book> needs { Around } {
+    let l = c.shelf()
+    if !p.clip && p.is_open() { if c.playing(p) is .Some(b) {
+        let now = b.clone()
+        now.position_seconds = p.status().book_position
+        if now.duration_seconds is .Some(d) { if now.position_seconds >= d - 1.0 { return .None } }
+        return .Some(now)
+    } }
+    let all: Vec<Session> = []
+    if sound.Notes.read() is .Some(n) { if l.book_in(n.scope_key) is .Some(b) { all.push(Session { book_id: b.id.clone(), track_id: n.track_id.clone(), position_seconds: n.position_seconds, book_position_seconds: n.book_position_seconds, duration_seconds: n.duration_seconds, updated_at: n.updated_at, finished: false, intentional_regression: false, base_updated_at: .None }) } }
+    l.to_resume(all)
+}
+
+/// The page takes over: from now on it keeps the place itself.
+pub fn Car.page_takes(mut c: Car, p: sound.Player) needs { Around } { if c.owner is .Some(_) { c.record(p, true, false); c.owner = .None } }
+
+/// The page wants the car's book for itself.
+pub fn Car.stop(mut c: Car, mut p: sound.Player, book: str) needs { Around } {
+    if c.owner != Option<str>.Some(book.clone()) { return }
+    let _ = p.stop(true)
+    c.record(p, true, false)
+    c.owner = .None
+    c.tell("carPlaybackEnded", about(book))
+    c.listed = .None
+    c.todo.push(.Redraw)
+}
+
+pub const RATES: [f64; 6] = [1.0, 1.25, 1.5, 1.75, 2.0, 0.75]
+pub fn Car.next_rate(c: Car, mut p: sound.Player) -> f64 needs { Around } {
+    let now = p.usual_rate()
+    let i = for k in 0..6u64 { if (RATES[k] - now).abs() < 0.01 { break k } } else { 0u64 }
+    let next = RATES[(i + 1) % 6]
+    p.set_rate(next)
+    next
+}
+pub fn rate_words(r: f64) -> str { let n = (r * 100.0).round().to_i64(); if n % 100 == 0 { "${n / 100}×" } else if n % 10 == 0 { "${n / 100}.${n % 100 / 10}×" } else { "${n / 100}.${two(n % 100)}×" } }
+
+// The widget.
+
+/// The address the widget opens, for a book only this phone can tell from it.
+pub fn widget_opens(url: str, scope: str) -> bool { url == "operalibre://widget-resume/${identity(scope)}" }
+pub fn Car.tapped(mut c: Car, p: sound.Player, url: str) needs { Around } {
+    if c.candidate(p) is .Some(b) { let l = c.shelf(); if widget_opens(url, l.scope_of(b.id)) { c.widget = .Some((l.scope_prefix.clone(), b.id.clone())); c.tell("widgetResumeRequested", "{}"); return } }
+    c.offer(p)
+}
+pub fn Car.take_tap(mut c: Car, p: sound.Player, scope: str) -> Option<str> needs { Around } {
+    let w = c.widget.clone()
+    c.widget = .None
+    let .Some(x) = w else { return .None }
+    if x.0 == scope && c.candidate(p) is .Some(b) && b.id == x.1 { .Some(x.1.clone()) } else { .None }
+}
+
+/// Writes the book the widget offers, when it has changed.
+pub fn Car.offer(mut c: Car, p: sound.Player) needs { Around } {
+    c.widget_at = sound.Phone.wall()
+    let .Some(folder) = Shared.folder() else { return }
+    let file = "$folder/$RESUME_FILE"
+    let .Some(b) = c.candidate(p) else {
+        if (try std.sys.Fs.lstat(file)) is .Ok(_) { if (try std.sys.Fs.remove(file)) is .Err(_) { return }; Shared.redraw(RESUME_KIND) }
+        c.widget_shows = .None
+        c.widget_cover = 0
+        return
+    }
+    if c.widget_book != Option<str>.Some(b.id.clone()) { c.widget_book = .Some(b.id.clone()); c.look_for_covers() }
+    let mark = Covers.mark_of(b)
+    let cover: Option<str> = if mark == c.widget_cover && c.widget_shows is .Some(w) { w.artwork.clone() } else if Covers.small(b) is .Some(j) { .Some(std.enc.base64_str(j, .Standard)) } else { .None }
+    let left: Option<str> = if b.duration_seconds is .Some(d) { if d > 0.0 { .Some(hours_and_minutes(d - b.position_seconds)) } else { .None } } else { .None }
+    let show = WidgetBook { identity: identity(c.shelf().scope_of(b.id)), title: b.title.clone(), author: b.author.clone(), remaining: left, percent: if b.share() is .Some(s) { .Some((s * 100.0).to_i64()) } else { .None }, artwork: cover }
+    if c.widget_shows == Option<WidgetBook>.Some(show.clone()) { return }
+    if (try std.sys.Fs.write_atomic(file, std.json.encode(show))) is .Err(_) { return }
+    c.widget_shows = .Some(show)
+    c.widget_cover = mark
+    Shared.redraw(RESUME_KIND)
+}
+
+// What the player says.
+
+/// Takes in all the player has said, in order, and what that makes it say in turn.
+pub fn Car.listen(mut c: Car, mut p: sound.Player) needs { Around } {
+    loop {
+        let all = p.words()
+        if all.len() == 0 { return }
+        for w in all { match w {
+            .Page { event, json } => c.todo.push(.Tell { plugin: "NativeAudio", event: event.clone(), json: json.clone() }),
+            .Noted { .. } => { c.record(p, false, false); if sound.Phone.wall() - c.widget_at >= WIDGET_EVERY { c.offer(p) } }
+            .Changed => c.changed(p),
+            .Finished { clip } => c.finished(mut p, clip),
+            .Failed(why) => { c.record(p, true, false); c.explain(why) }
+            .Chose { scope } => if c.owner is .Some(b) { if c.shelf().scope_of(b) == scope { c.went_back = true; c.went_back_at = .None; c.record(p, true, false) } },
+        } }
+    }
+}
+priv fn Car.changed(mut c: Car, p: sound.Player) needs { Around } {
+    c.record(p, true, false)
+    c.offer(p)
+    let now: (Option<str>, bool) = (if c.playing(p) is .Some(b) { .Some(b.id.clone()) } else { .None }, p.status().playing)
+    if c.listed is .Some(l) { if l.0 == now.0 && l.1 == now.1 { return } }
+    c.listed = .Some(now)
+    c.todo.push(.Redraw)
+}
+priv fn Car.finished(mut c: Car, mut p: sound.Player, clip: bool) needs { Around } {
+    if !clip && c.stops_before is .Some(s) { if c.owner == Option<str>.Some(s.0.clone()) {
+        let (book, title) = (s.0.clone(), s.1.title.clone())
+        c.stops_before = .None
+        // Ending it notes the end of the track once more, should that have failed; only then is the session kept, while
+        // the book is still the car's. And another tap on the book explains the gap instead of playing nothing.
+        let _ = p.stop(true)
+        c.record(p, true, false)
+        c.owner = .None
+        c.listed = .None
+        c.todo.push(.Redraw)
+        c.tell("carPlaybackEnded", about(book))
+        c.explain("Playback stopped before $title, which is not available on this phone.")
+        return
+    } }
+    c.record(p, true, true)
+    let was = c.owner.clone()
+    c.owner = .None
+    c.listed = .None
+    c.todo.push(.Redraw)
+    if was is .Some(b) { c.tell("carPlaybackEnded", about(b)) }
+}
+pub fn Car.take_todo(mut c: Car) -> Vec<Todo> { let out = c.todo.clone(); c.todo = []; out }

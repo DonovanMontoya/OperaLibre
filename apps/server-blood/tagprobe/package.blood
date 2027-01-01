@@ -1,0 +1,6 @@
+/// Prints what `tags` finds in each file named on standard input.
+Package {
+    name: "tagprobe"
+    entry: "tagprobe.main"
+    deps: [Dep { name: "tags", caps: [.Fs] }]
+}

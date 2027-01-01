@@ -1,0 +1,232 @@
+/// Signs releases, and checks them the way an installation does. The contract is docs/update-manifest.md.
+namespace tools
+
+/// The oldest servers look for a signature beside each package.
+priv const LEGACY_MARK: str = "operalibre-release-asset-v1"
+priv const MARK: str = "operalibre-signed-v1"
+priv const KEY_SET: str = "OPERALIBRE_RELEASE_SIGNING_KEY"
+
+@derive(std.Json)
+pub struct Trust { @std.Json(rename: "rootKeys") root_keys: Vec<str>, rotations: Vec<std.json.Value> }
+@derive(std.Json)
+priv struct RootKey { keyid: str, @std.Json(rename: "publicKey") public: str }
+@derive(std.Json)
+priv struct KeySet { @std.Json(rename: "type") kind: str, version: u64, threshold: u64, keys: Vec<RootKey> }
+/// As strict as an installation, which takes nothing from a file with half a signature in it.
+@derive(std.Json)
+priv struct Mark { keyid: str, sig: str }
+@derive(std.Json)
+priv struct Envelope { payload: str, @std.Json(default: true) signatures: Vec<Mark>, @std.Json(default: true) roots: Vec<Envelope> }
+
+pub fn hex(bytes: [u8]) -> str { let out = ""; for b in bytes { std.text.push_hex_u64(mut out, b.to_u64(), 2) }; out }
+
+/// A secret or public key: 32 bytes in base64.
+priv fn key_of(text: str) -> Option<[u8; 32]> {
+    let raw: [u8; 32] = [0; 32]
+    let n: Option<u64> = try std.enc.base64_decode_into(std.bytes.of_str(text), .Standard, mut raw)
+    if n == Option<u64>.Some(32) { .Some(raw) } else { .None }
+}
+pub fn seed_of(text: str) -> [u8; 32] fails { Wrong } {
+    let .Some(seed) = key_of(text.trim().clone()) else { fail wrong("The release signing key must be the base64 of a 32-byte Ed25519 seed.") }
+    seed
+}
+pub fn public_of(seed: [u8; 32]) -> str { std.enc.base64_str(std.crypto.ed25519_public(seed), .Standard) }
+/// The beginning of the SHA-256 of a public key.
+pub fn key_id(public: [u8; 32]) -> str { let all = hex(std.crypto.sha256(public)); all[..16].clone() }
+
+priv fn trust_in(root: str) -> Trust needs { std.sys.Fs } fails { Wrong } {
+    let file = "$root/release/update-trust.json"
+    let t: Option<Trust> = try std.json.decode<Trust>(needed_text(file)?)
+    let .Some(trust) = t else { fail wrong("$file is not what it should be.") }
+    trust
+}
+priv fn key_set_in(payload: str) -> Option<KeySet> { let k: Option<KeySet> = try std.json.decode<KeySet>(payload); k }
+
+/// Whether installations would take these keys: enough of them for the threshold, each under its own name.
+priv fn is_sound_set(s: KeySet) -> bool {
+    if s.kind != "root" || s.threshold == 0 || s.threshold > s.keys.len() { return false }
+    for k in s.keys { if key_of(k.public) is .Some(raw) { if k.keyid != key_id(raw) { return false } } else { return false } }
+    true
+}
+
+/// The key of this run. It is never shown.
+priv fn own_seed() -> [u8; 32] needs { std.sys.Env } fails { Wrong } {
+    let text = set_text(KEY_SET)
+    if text.trim() == "" { fail wrong("$KEY_SET is not set; refusing to publish unsigned updates.") }
+    seed_of(text)?
+}
+/// Installations take nothing that another key signed.
+priv fn must_be_root(root: str, seed: [u8; 32]) needs { std.sys.Fs } fails { Wrong } {
+    let trust = trust_in(root)?
+    let now: Vec<str> = trust.root_keys.clone()
+    if trust.rotations.len() > 0 {
+        let last = key_set_in(word(trust.rotations[trust.rotations.len() - 1], "payload") ?? "")
+        now = if last is .Some(s) { [k.public.clone() for k in s.keys] } else { [] }
+    }
+    if !now.contains(public_of(seed)) { fail wrong("$KEY_SET is not one of the current update root keys.") }
+}
+
+pub fn signature(seed: [u8; 32], words: str) -> str { std.enc.base64_str(std.crypto.ed25519_sign_bytes(seed, std.bytes.of_str(words)), .Standard) }
+
+/// The kind is signed too, so that new keys never pass for a release.
+pub fn covered(kind: str, payload: str) -> str { "$MARK\n$kind\n$payload" }
+
+/// Whether enough different keys of `by` signed this.
+priv fn is_signed(e: Envelope, kind: str, by: KeySet) -> bool {
+    let message = covered(kind, e.payload)
+    let found: Vec<str> = []
+    for m in e.signatures {
+        if found.contains(m.keyid) { continue }
+        for k in by.keys {
+            if k.keyid != m.keyid { continue }
+            let raw: [u8; 64] = [0; 64]
+            let n: Option<u64> = try std.enc.base64_decode_into(std.bytes.of_str(m.sig.trim().clone()), .Standard, mut raw)
+            if n == Option<u64>.Some(64) { if key_of(k.public) is .Some(key) { if std.crypto.ed25519_verify_bytes(key, std.bytes.of_str(message), raw) is .Valid { found.push(m.keyid.clone()); break } } }
+        }
+    }
+    found.len() >= by.threshold
+}
+
+/// The manifest an installation would accept that knows only the keys it was built with.
+pub fn verified_manifest(text: str, root: str) -> std.json.Value needs { std.sys.Fs } fails { Wrong } {
+    let e: Option<Envelope> = try std.json.decode<Envelope>(text)
+    let .Some(envelope) = e else { fail wrong("The manifest is not a signed file.") }
+    let keys: Vec<RootKey> = []
+    for k in trust_in(root)?.root_keys { if key_of(k) is .Some(raw) { keys.push(RootKey { keyid: key_id(raw), public: k.clone() }) } }
+    let now = KeySet { kind: "root", version: 1, threshold: 1, keys }
+    for r in envelope.roots {
+        let .Some(next) = key_set_in(r.payload) else { continue }
+        // Both the old keys and the new ones have to agree to a change.
+        if next.version == now.version + 1 && is_sound_set(next) && is_signed(r, "root", now) && is_signed(r, "root", next) { now = next.clone() }
+    }
+    if !is_signed(envelope, "manifest", now) { fail wrong("The manifest is not signed by a current update root key.") }
+    let m = json_in(envelope.payload, "The signed manifest")?
+    if !says(m, "type", "manifest") || whole(m, "schema") != Option<u64>.Some(1) { fail wrong("The signed file is not a schema 1 manifest.") }
+    m
+}
+
+/// The SHA-256 of a file of any size.
+pub fn sum_of(path: str) -> str needs { std.sys.Fs } fails { Wrong } {
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.close_quiet(move fd)
+        let sum = std.crypto.Sha256.new()
+        let some = std.bytes.Bytes.with_capacity(1048576)
+        let at: u64 = 0
+        loop {
+            some.clear()
+            let n = std.sys.Fs.read_at(fd, at, 1048576, mut some)?
+            if n == 0 { break }
+            sum.update(some.view_of())
+            at += n
+        }
+        hex(sum.finish())
+    } catch { std.sys.IoError { kind, .. } => fail wrong("$path cannot be read: ${kind.message()}") }
+}
+/// How long the file is that `path` leads to, or `.None` when that is no file.
+pub fn size_of(path: str) -> Option<u64> needs { std.sys.Fs } {
+    let s: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    if s is .Some(x) { if x.kind is .File { return .Some(x.len) } }
+    .None
+}
+/// The names in a folder, sorted.
+pub fn names_in(folder: str) -> Vec<str> needs { std.sys.Fs } fails { Wrong } {
+    let all: Vec<str> = match (try std.sys.Fs.list(folder)) { .Ok(l) => [e.name.clone() for e in l], .Err(e) => fail wrong("$folder cannot be read: ${e.kind.message()}") }
+    all.sort_by { a, b => a.cmp(b) }
+    all
+}
+
+priv fn verify(file: str, folder: Option<str>, root: str) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let m = verified_manifest(needed_text(file)?, root)?
+    let packages = items_of(member(m, "packages") ?? .Null)
+    for p in packages {
+        let .Some(url) = word(p, "url") else { fail wrong("A package has no address.") }
+        let cut: Option<std.text.Pair> = try std.text.split_once(url, "?")
+        let name = ""
+        if (try std.url.decode_component(name_of(if cut is .Some(c) { c.before.clone() } else { url }), mut name)) is .Err(_) || name == "" || name.contains("/") { fail wrong("$url does not name a file.") }
+        let .Some(at) = folder else { continue }
+        let .Some(size) = size_of("$at/$name") else { continue }
+        if whole(p, "size") != Option<u64>.Some(size) || !says(p, "sha256", sum_of("$at/$name")?) { fail wrong("$name does not match its manifest entry.") }
+    }
+    say("Verified the ${word(m, "version") ?? ""} manifest and its ${packages.len()} packages.")
+}
+
+/// Adds this run's signature to the envelope, which may hold that of another key already.
+priv fn sign_envelope(kind: str, payload_file: str, file: str, root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    if kind != "manifest" && kind != "root" { fail wrong("Unknown envelope type: $kind") }
+    let payload = needed_text(payload_file)?
+    if !says(json_in(payload, payload_file)?, "type", kind) { fail wrong("The payload is not a $kind.") }
+    if kind == "root" && !(if key_set_in(payload) is .Some(s) { is_sound_set(s) } else { false }) { fail wrong("A root needs a threshold from 1 to its key count, and each key under its own key id.") }
+    let seed = own_seed()?
+    // New keys sign for themselves next to the current ones, so only a release has to come from a current one.
+    if kind == "manifest" { must_be_root(root, seed)? }
+    let id = key_id(std.crypto.ed25519_public(seed))
+    let made = std.json.object()
+    made.push("payload", .Str { value: payload.clone() })
+    let envelope = made.finish()
+    let kept: Vec<std.json.Value> = []
+    if text_of(file) is .Some(before) {
+        envelope = json_in(before, file)?
+        if !says(envelope, "payload", payload) { fail wrong("$file holds a different payload; remove it or sign the same payload.") }
+        kept = [s.clone() for s in items_of(member(envelope, "signatures") ?? .Null) if !says(s, "keyid", id)]
+    }
+    let own = std.json.object()
+    own.push("keyid", .Str { value: id.clone() })
+    own.push("sig", .Str { value: signature(seed, covered(kind, payload)) })
+    kept.push(own.finish())
+    envelope = with(envelope, "signatures", list_of(kept))
+    if kind == "manifest" { envelope = with(envelope, "roots", list_of(trust_in(root)?.rotations)) }
+    write_text(file, as_file(envelope))?
+    say("Signed the $kind with key $id.")
+}
+
+/// "operalibre-1.2.3-frontend.zip" and "operalibre-1.2.3-update-linux-x64.zip": what the oldest servers download.
+pub fn is_legacy(name: str) -> bool {
+    if !name.starts_with("operalibre-") || !name.ends_with(".zip") { return false }
+    let middle = name[11..name.len() - 4].clone()
+    if middle.ends_with("-frontend") && middle.len() > 9 { return true }
+    let parts = middle.split("-")
+    let n = parts.len()
+    if n < 4 || parts[n - 3] != "update" || (n == 4 && parts[0] == "") { return false }
+    for p in [parts[n - 2].clone(), parts[n - 1].clone()] { if p == "" || !(for i in 0..p.len() { if !is_digit(p.byte(i)) && !is_small(p.byte(i)) { break false } } else { true }) { return false } }
+    true
+}
+
+pub fn legacy_words(tag: str, name: str, sum: str) -> str { "$LEGACY_MARK\n$tag\n$name\n$sum" }
+
+priv fn sign_folder(folder: str, tag: str, root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let seed = own_seed()?
+    must_be_root(root, seed)?
+    let signed: u64 = 0
+    for name in names_in(folder)? {
+        if !is_legacy(name) || size_of("$folder/$name") is .None { continue }
+        write_text("$folder/$name.sig", "${signature(seed, legacy_words(tag, name, sum_of("$folder/$name")?))}\n")?
+        signed += 1
+    }
+    if signed == 0 { fail wrong("No legacy updater packages to sign in $folder.") }
+    say("Signed $signed legacy updater packages for $tag.")
+}
+
+/// Only its owner may read the file, and one that is there is never replaced.
+priv fn make_key(file: str) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Wrong } {
+    let seed: [u8; 32] = [0; 32]
+    let drawn = match (try std.sys.Random.bytes(32)) { .Ok(b) => b, .Err(_) => fail wrong("This computer gives no random numbers.") }
+    for i in 0..32u64 { seed[i] = drawn[i] }
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(file), .CreateNew, 384)?
+        defer std.sys.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str("${std.enc.base64_str(seed, .Standard)}\n"))?
+    } catch { std.sys.IoError { kind, .. } => fail wrong("$file could not be made: ${kind.message()}") }
+    say(public_of(seed))
+}
+
+pub fn signing(args: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Wrong } {
+    let command = if args.len() > 0 { args[0].clone() } else { "" }
+    match command {
+        "generate" if args.len() == 2 => make_key(args[1])?,
+        "sign-envelope" if args.len() == 4 => sign_envelope(args[1], args[2], args[3], folder_with(SERVER_CRATE)?)?,
+        "verify-manifest" if args.len() == 2 || args.len() == 3 => verify(args[1], if args.len() == 3 { .Some(args[2].clone()) } else { .None }, folder_with(SERVER_CRATE)?)?,
+        "sign" if args.len() == 3 => sign_folder(args[1], args[2], folder_with(SERVER_CRATE)?)?,
+        _ => fail wrong("Usage: tools signing generate PRIVATE-KEY-FILE | sign-envelope manifest|root PAYLOAD ENVELOPE | verify-manifest ENVELOPE [FOLDER] | sign FOLDER TAG"),
+    }
+}

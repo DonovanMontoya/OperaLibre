@@ -1,0 +1,255 @@
+/// Reads and writes JSON. std's derived readers are quicker to declare, but each field costs about a kilobyte in the
+/// browser; here it is a line and some thirty bytes. A value of the wrong kind reads as if it were missing, so one odd
+/// field never hides a whole library. Text that is not JSON makes the reader `bad`.
+namespace rules
+
+pub struct Reader { text: [u8], at: u64, first: bool, pub bad: bool, depth: u64 }
+
+pub fn Reader.new(text: [u8]) -> Reader { Reader { text, at: 0, first: true, bad: false, depth: 0 } }
+
+/// After the last value: whether the whole text was sound.
+pub fn Reader.ends(mut r: Reader) -> bool { r.peek() == 0 && !r.bad && r.at >= r.text.len() }
+
+/// The next byte that is not a blank, or 0 at the end or after a mistake.
+priv fn Reader.peek(mut r: Reader) -> u8 {
+    let (t, i) = (r.text, r.at)
+    while i < t.len() {
+        let b = t[i]
+        if b > ' ' || (b != ' ' && b != '\n' && b != '\r' && b != '\t') { r.at = i; return b }
+        i += 1
+    }
+    r.at = i
+    0
+}
+
+@inline(never)
+priv fn Reader.fail(mut r: Reader) { r.bad = true; r.at = r.text.len() }
+
+priv fn Reader.open(mut r: Reader, b: u8) -> bool {
+    if r.peek() != b { r.skip(); return false }
+    if r.depth >= 200 { r.fail(); return false }
+    r.at += 1
+    r.depth += 1
+    r.first = true
+    true
+}
+
+/// Goes into an object. Anything else is passed over.
+pub fn Reader.object(mut r: Reader) -> bool { r.open('{') }
+pub fn Reader.list(mut r: Reader) -> bool { r.open('[') }
+
+/// Whether another entry follows; if not, the object or list is behind us.
+@inline(never)
+priv fn Reader.entry(mut r: Reader, close: u8) -> bool {
+    let b = r.peek()
+    if b == close { r.at += 1; r.depth -= 1; r.first = false; return false }
+    if !r.first {
+        if b != ',' { r.fail(); return false }
+        r.at += 1
+        let _ = r.peek()
+    }
+    r.first = false
+    if r.at >= r.text.len() { r.fail(); return false }
+    true
+}
+
+pub fn Reader.more(mut r: Reader) -> bool { r.entry(']') }
+
+/// The next key of an object, or none after the last.
+pub fn Reader.key(mut r: Reader) -> Option<str> {
+    if !r.entry('}') { return .None }
+    if r.peek() != '"' { r.fail(); return .None }
+    let k = r.quoted()
+    if r.peek() != ':' { r.fail(); return .None }
+    r.at += 1
+    .Some(k)
+}
+
+/// The first byte from `at` on that ends a plain stretch of a text: a quote, a backslash or a control byte.
+priv fn plain_end(t: [u8], at: u64) -> u64 { let i = at; while i < t.len() { let b = t[i]; if b == '"' || b == '\\' || b < 32 { break }; i += 1 }; i }
+
+priv fn Reader.quoted(mut r: Reader) -> str {
+    let from = r.at + 1
+    let i = plain_end(r.text, from)
+    if i >= r.text.len() || r.text[i] < 32 { r.fail(); return "" }
+    if r.text[i] == '"' { r.at = i + 1; return std.text.from_utf8_lossy(r.text[from..i]) }
+    let out = std.bytes.Bytes.with_capacity(i - from + 32)
+    while true {
+        out.push_bytes(r.text[from..i])
+        if i >= r.text.len() || r.text[i] < 32 { r.fail(); return "" }
+        if r.text[i] == '"' { break }
+        i += 1
+        let b: u8 = if i < r.text.len() { r.text[i] } else { 0 }
+        i += 1
+        if b == 'u' {
+            let c = r.hex(mut i)
+            if c >= 0xD800 && c < 0xDC00 && i + 1 < r.text.len() && r.text[i] == '\\' && r.text[i + 1] == 'u' {
+                let k = i + 2
+                let low = r.hex(mut k)
+                if low >= 0xDC00 && low < 0xE000 { c = 0x10000 + ((c - 0xD800) << 10) + (low - 0xDC00); i = k }
+            }
+            // Half a character stands for none; our texts cannot hold it.
+            push_char(mut out, std.text.Char.check(c) ?? std.text.Char(0xFFFD))
+        } else {
+            let plain: u8 = match b { 'n' => 10, 't' => 9, 'r' => 13, 'b' => 8, 'f' => 12, '"' | '\\' | '/' => b, _ => 0 }
+            if plain == 0 { r.fail(); return "" }
+            out.push_byte(plain)
+        }
+        if r.bad { return "" }
+        from = i
+        i = plain_end(r.text, i)
+    }
+    r.at = i + 1
+    out.to_str() ?? ""
+}
+
+priv fn Reader.hex(mut r: Reader, mut i: u64) -> u32 {
+    let n: u32 = 0
+    for _ in 0..4u64 {
+        let b: u8 = if i < r.text.len() { r.text[i] } else { 0 }
+        let d: u32 = if b >= '0' && b <= '9' { (b - '0').to_u32() } else if b >= 'a' && b <= 'f' { (b - 'a').to_u32() + 10 } else if b >= 'A' && b <= 'F' { (b - 'A').to_u32() + 10 } else { r.fail(); 0 }
+        n = n * 16 + d
+        i += 1
+    }
+    n
+}
+
+@inline(never)
+pub fn Reader.maybe_text(mut r: Reader) -> Option<str> { if r.peek() == '"' { .Some(r.quoted()) } else { r.skip(); .None } }
+@inline(never)
+pub fn Reader.text(mut r: Reader) -> str { if r.peek() == '"' { r.quoted() } else { r.skip(); "" } }
+
+@inline(never)
+pub fn Reader.maybe_number(mut r: Reader) -> Option<f64> {
+    let b = r.peek()
+    if b != '-' && (b < '0' || b > '9') { r.skip(); return .None }
+    let start = r.at
+    r.pass_number()
+    if r.bad { return .None }
+    .Some(read_decimal(r.text, mut start))
+}
+pub fn Reader.number(mut r: Reader) -> f64 { r.maybe_number() ?? 0.0 }
+
+priv fn Reader.digits(mut r: Reader) {
+    let from = r.at
+    while r.at < r.text.len() && r.text[r.at] >= '0' && r.text[r.at] <= '9' { r.at += 1 }
+    if r.at == from { r.fail() }
+}
+priv fn Reader.next_is(r: Reader, a: u8, b: u8) -> bool { r.at < r.text.len() && (r.text[r.at] == a || r.text[r.at] == b) }
+
+priv fn Reader.pass_number(mut r: Reader) {
+    if r.next_is('-', '-') { r.at += 1 }
+    if r.next_is('0', '0') { r.at += 1 } else { r.digits() }
+    if r.next_is('.', '.') { r.at += 1; r.digits() }
+    if r.next_is('e', 'E') { r.at += 1; if r.next_is('-', '+') { r.at += 1 }; r.digits() }
+}
+
+priv fn Reader.word(mut r: Reader, w: str) -> bool {
+    if r.at + w.len() > r.text.len() { return false }
+    for i in 0..w.len() { if r.text[r.at + i] != w.byte(i) { return false } }
+    r.at += w.len()
+    true
+}
+
+@inline(never)
+pub fn Reader.maybe_flag(mut r: Reader) -> Option<bool> {
+    let b = r.peek()
+    if b == 't' { if r.word("true") { return .Some(true) } }
+    if b == 'f' { if r.word("false") { return .Some(false) } }
+    r.skip()
+    .None
+}
+
+/// Passes over one value.
+@inline(never)
+pub fn Reader.skip(mut r: Reader) {
+    let b = r.peek()
+    if b == '"' { let _ = r.quoted() } else if b == '{' { if r.open('{') { while r.key() is .Some(_) { r.skip() } } } else if b == '[' { if r.open('[') { while r.more() { r.skip() } } }
+    else if b == '-' || (b >= '0' && b <= '9') { r.pass_number() } else if !(r.word("null") || r.word("true") || r.word("false")) { r.fail() }
+}
+
+/// "text", "number", "object", "list", "flag" or "null": what comes next.
+pub fn Reader.kind(mut r: Reader) -> str {
+    match r.peek() { '"' => "text", '{' => "object", '[' => "list", 't' | 'f' => "flag", 'n' => "null", 0 => "", _ => "number" }
+}
+
+/// One value as its own text.
+pub fn Reader.raw(mut r: Reader) -> str {
+    let _ = r.peek()
+    let from = r.at
+    r.skip()
+    if r.bad { "" } else { std.text.from_utf8_lossy(r.text[from..r.at]) }
+}
+
+pub fn Reader.texts(mut r: Reader) -> Vec<str> {
+    let out: Vec<str> = []
+    if r.list() { while r.more() { if r.maybe_text() is .Some(s) { out.push(s) } } }
+    out
+}
+
+/// The numbers of an object, by key.
+pub fn Reader.numbers(mut r: Reader) -> Map<str, f64> {
+    let out: Map<str, f64> = Map.new()
+    if r.object() { while r.key() is .Some(k) { if r.maybe_number() is .Some(n) { out.insert(k, n) } else { let _ = out.shift_remove(k) } } }
+    out
+}
+
+/// Writes one JSON value after another; objects and lists put in their own commas.
+pub struct Out { text: std.bytes.Bytes, fresh: bool }
+
+pub fn Out.new() -> Out { Out { text: std.bytes.Bytes.new(), fresh: true } }
+pub fn Out.done(o: Out) -> str { o.text.to_str() ?? "" }
+
+@inline(never)
+priv fn Out.next(mut o: Out) { if !o.fresh { o.text.push_byte(',') }; o.fresh = false }
+pub fn Out.open(mut o: Out, b: u8) { o.next(); o.text.push_byte(b); o.fresh = true }
+pub fn Out.close(mut o: Out, b: u8) { o.text.push_byte(b); o.fresh = false }
+
+@inline(never)
+pub fn Out.key(mut o: Out, k: str) { o.text(k); o.text.push_byte(':'); o.fresh = true }
+
+@inline(never)
+pub fn Out.text(mut o: Out, s: str) {
+    o.next()
+    o.text.push_byte('"')
+    let bytes: [u8] = s
+    let from: u64 = 0
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b >= 32 && b != '"' && b != '\\' { continue }
+        o.text.push_bytes(bytes[from..i])
+        from = i + 1
+        o.text.push_byte('\\')
+        let short: u8 = match b { 10 => 'n', 9 => 't', 13 => 'r', 8 => 'b', 12 => 'f', '"' | '\\' => b, _ => 'u' }
+        o.text.push_byte(short)
+        if short == 'u' { o.text.push_str("00"); o.text.push_byte('0' + (b >> 4)); o.text.push_byte((std.enc.hex_digit_lower((b & 15).to_u64()))) }
+    }
+    o.text.push_bytes(bytes[from..bytes.len()])
+    o.text.push_byte('"')
+}
+
+@inline(never)
+pub fn Out.number(mut o: Out, x: f64) { o.next(); let s = ""; if x.is_finite() { push_number(mut s, x) } else { s.push("null") }; o.text.push_str(s) }
+pub fn Out.flag(mut o: Out, b: bool) { o.next(); o.text.push_str(if b { "true" } else { "false" }) }
+pub fn Out.null(mut o: Out) { o.next(); o.text.push_str("null") }
+/// A value that is already JSON.
+pub fn Out.raw(mut o: Out, s: str) { o.next(); o.text.push_str(s) }
+
+/// Fields, the optional ones only when there is something to say.
+@inline(never)
+pub fn Out.field(mut o: Out, k: str, s: str) { o.key(k); o.text(s) }
+@inline(never)
+pub fn Out.field_number(mut o: Out, k: str, x: f64) { o.key(k); o.number(x) }
+@inline(never)
+pub fn Out.field_if(mut o: Out, k: str, s: Option<str>) { if s is .Some(t) { o.field(k, t) } }
+@inline(never)
+pub fn Out.field_or_null(mut o: Out, k: str, s: Option<str>) { if s is .Some(t) { o.field(k, t) } else { o.key(k); o.null() } }
+pub fn Out.field_flag_if(mut o: Out, k: str, b: Option<bool>) { if b is .Some(x) { o.key(k); o.flag(x) } }
+
+pub fn Out.numbers(mut o: Out, m: Map<str, f64>) {
+    o.open('{')
+    m.for_each { k, x => o.field_number(k, x) }
+    o.close('}')
+}
+
+pub fn json_text(s: str) -> str { let o = Out.new(); o.text(s); o.done() }

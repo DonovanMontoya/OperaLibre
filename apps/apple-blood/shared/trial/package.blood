@@ -1,0 +1,7 @@
+/// See main.blood.
+Package {
+    name: "boxtrial"
+    entry: "boxtrial.main"
+    ffi: Ffi {}
+    deps: [Dep { name: "boxes", caps: [.Fs, .Random] }, Dep { name: "links", caps: [.Fs, .Random], allow_ffi: true }]
+}

@@ -1,0 +1,12 @@
+/// Writes `{"name":value,...}` one member at a time.
+namespace sound
+
+pub struct Json { text: str }
+pub fn Json.new() -> Json { Json { text: "{" } }
+pub fn Json.raw(mut j: Json, name: str, value: str) { if j.text.len() > 1 { j.text.push(",") }; j.text.push(std.json.encode(name)); j.text.push(":"); j.text.push(value) }
+pub fn Json.put(mut j: Json, name: str, value: str) { j.raw(name, std.json.encode(value)) }
+/// A fraction that is none would make all of it unreadable.
+pub fn Json.num(mut j: Json, name: str, value: f64) { j.raw(name, if value - value == 0.0 { std.json.encode(value) } else { "0" }) }
+pub fn Json.whole(mut j: Json, name: str, value: i64) { j.raw(name, "$value") }
+pub fn Json.flag(mut j: Json, name: str, value: bool) { j.raw(name, if value { "true" } else { "false" }) }
+pub fn Json.done(j: Json) -> str { "${j.text}}" }

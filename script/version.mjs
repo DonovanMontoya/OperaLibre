@@ -1,7 +1,7 @@
 // The one place OperaLibre's versions are changed. There are two independent
 // lines; AGENTS.md "Versions" describes them.
 //
-//   server: the server and launcher crates. It follows the stable release
+//   server: the Rust and Blood servers and the launcher. It follows the stable release
 //           tags (0.5.0, then 0.5.1-nightly.* until 0.5.1). Release builds
 //           report the tag they ship as; the crate version is what a source
 //           build reports.
@@ -26,6 +26,7 @@ const MAX_BUILD = 99;
 const FILES = {
   server: "apps/server/Cargo.toml",
   serverLock: "apps/server/Cargo.lock",
+  blood: "apps/server-blood/server/version.blood",
   launcher: "apps/launcher/Cargo.toml",
   launcherLock: "apps/launcher/Cargo.lock",
   android: "apps/web/android/app/build.gradle",
@@ -55,6 +56,8 @@ const CARGO_VERSION = /^(version = ")([^"]+)(")/m;
 const FIELDS = {
   server: [CARGO_VERSION, "server"],
   serverLock: [/(name = "operalibre-server"\r?\nversion = ")([^"]+)(")/, "serverLock"],
+  bloodVersion: [/^(pub const VERSION: str = ")([^"]+)(")/m, "blood"],
+  bloodMark: [/^(pub const MARK: str = "operalibre-blood-server\/)([^;"]+)(;")/m, "blood"],
   launcher: [CARGO_VERSION, "launcher"],
   launcherLock: [/(name = "operalibre-launcher"\r?\nversion = ")([^"]+)(")/, "launcherLock"],
   androidName: [/(versionName ")([^"]+)(")/, "android"],
@@ -65,7 +68,7 @@ const FIELDS = {
 // The fields that carry each line's version. The app line's build lives in
 // iosBuild and androidCode.
 export const LINES = {
-  server: ["server", "serverLock", "launcher", "launcherLock"],
+  server: ["server", "serverLock", "bloodVersion", "bloodMark", "launcher", "launcherLock"],
   app: ["iosVersion", "androidName"]
 };
 

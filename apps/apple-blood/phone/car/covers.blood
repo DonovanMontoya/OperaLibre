@@ -1,0 +1,86 @@
+/// The covers of the car's lists, kept as small files so that a list is there before the network is. The upkeep runs on a
+/// thread of its own, one at a time, and says of each cover that is new.
+namespace car
+
+pub enum Fetched {
+    Loaded(Vec<u8>),
+    Missing,
+    /// Nobody answers; the other covers would fare the same.
+    Nobody,
+}
+pub service Pictures {
+    fn fetch(url: str) -> Fetched;
+    /// The picture as a JPEG no larger than this, or nothing when it is no picture.
+    fn shrink(picture: Vec<u8>, side: f64) -> Option<Vec<u8>>;
+    fn ready(book: str, identity: str);
+    fn gone(book: str);
+}
+
+/// What a cover is, whatever address and token lead to it. The same cover is then not fetched again after a new sign-in,
+/// or from the server's other address.
+pub fn cover_identity(source: str) -> str {
+    let .Some(p) = sound.parts_of(source) else { return source.clone() }
+    if p.scheme != "http" && p.scheme != "https" { return source.clone() }
+    let q = [x.clone() for x in (p.query ?? "").split("&") if x.len() > 0 && x != "token" && !x.starts_with("token=")]
+    "${p.path}${if q.len() > 0 { "?${std.text.join(q, "&")}" } else { "" }}${p.hash}"
+}
+
+/// The name of a book's cover, without its ending. Two books never share one: a number made from the whole id follows.
+pub fn cover_name(book: str) -> str {
+    let plain = ""
+    let hash: u64 = 5381
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < book.len() {
+        let b = book.byte(i)
+        let size: u64 = if b < 128 { 1 } else if b < 224 { 2 } else if b < 240 { 3 } else { 4 }
+        let c: u64 = if b < 128 { b.to_u64() } else if b < 224 { (b & 31).to_u64() } else if b < 240 { (b & 15).to_u64() } else { (b & 7).to_u64() }
+        for k in 1..size { c = c * 64 + (book.byte(i + k) & 63).to_u64() }
+        hash = wrapped(hash, c)
+        if n < 48 { if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') { plain.push(book[i..i + 1]) } else { plain.push("-") } }
+        n += 1
+        i += size
+    }
+    let digits = ""
+    while hash > 0 || digits.len() == 0 { let d = hash % 36; digits = "${"0123456789abcdefghijklmnopqrstuvwxyz"[d..d + 1]}$digits"; hash = hash / 36 }
+    "$plain-$digits"
+}
+@overflow(wrap) priv fn wrapped(h: u64, c: u64) -> u64 { h * 33 + c }
+
+/// The file with a book's cover, if there is one.
+pub fn cover_file(folder: str, book: str) -> Option<str> needs { std.sys.Fs } { let base = "$folder/artwork/${cover_name(book)}"; for end in ["jpg", "png"] { if (try std.sys.Fs.lstat("$base.$end")) is .Ok(_) { return .Some("$base.$end") } }; .None }
+priv fn drop_cover(folder: str, book: str) needs { std.sys.Fs } { let base = "$folder/artwork/${cover_name(book)}"; for end in ["jpg", "png"] { let _ = try std.sys.Fs.remove("$base.$end") } }
+
+/// One round of upkeep. `only`: without a car, just this book's cover is fetched.
+pub fn keep_covers(folder: str, l: Library, all: bool, only: Option<str>, resources: str) needs { Pictures, Settings, std.sys.Fs } {
+    let known = Settings.texts(COVER_SOURCES)
+    let wanted: Vec<(str, str)> = []
+    let gone: Vec<str> = []
+    for b in l.books { let u = (b.artwork_url ?? "").clone(); if u.len() > 0 { wanted.push((b.id.clone(), u)) } else { gone.push(b.id.clone()) } }
+    for k in known { if (for w in wanted { if w.0 == k.0 { break false } } else { true }) && !gone.contains(k.0) { gone.push(k.0.clone()) } }
+    for g in gone { drop_cover(folder, g) }
+    let sources = [(k.0.clone(), k.1.clone()) for k in known if !gone.contains(k.0)]
+    for w in wanted {
+        let is = cover_identity(w.1)
+        let at = for i in 0..sources.len() { if sources[i].0 == w.0 { break i } } else { sources.len() }
+        let there = cover_file(folder, w.0)
+        // Older apps kept the whole address, with its token.
+        if at < sources.len() && there is .Some(_) && cover_identity(sources[at].1) == is { sources[at].1 = is; continue }
+        if !all && only != Option<str>.Some(w.0.clone()) {
+            // Another cover than the one we have. Until it can be fetched the placeholder shows, not the old one.
+            if at < sources.len() { let _ = try sources.remove(at); drop_cover(folder, w.0); Pictures.gone(w.0) }
+            continue
+        }
+        let .Some(url) = sound.native_source(w.1, resources, { f => true }) else { continue }
+        let data: Vec<u8> = match Pictures.fetch(url) { .Loaded(d) => d.clone(), .Missing => continue, .Nobody => break }
+        let .Some(small) = Pictures.shrink(data, 160.0) else { continue }
+        let base = "$folder/artwork/${cover_name(w.0)}"
+        if (try { std.sys.Fs.make_dir_all("$folder/artwork")?; std.sys.Fs.write_atomic("$base.jpg", small)? }) is .Err(_) { continue }
+        let _ = try std.sys.Fs.remove("$base.png")
+        if at < sources.len() { sources[at].1 = is.clone() } else { sources.push((w.0.clone(), is.clone())) }
+        Pictures.ready(w.0, is)
+    }
+    Settings.set_texts(COVER_SOURCES, .Some(sources))
+}
+/// After a sign-out.
+pub fn drop_covers(folder: str) needs { Settings, std.sys.Fs } { let _ = try std.sys.Fs.remove_tree("$folder/artwork"); Settings.set_texts(COVER_SOURCES, .None) }

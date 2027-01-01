@@ -1,0 +1,94 @@
+/// WebKit needs a name that does not exist. Give it one in a private directory beside the save panel's choice.
+namespace macrules
+
+pub struct Download {
+    target: str, folder: str, owner: std.sys.FileId, before: Option<std.sys.Stat>,
+    // Pin both identities across callbacks. Deleted files and directories can immediately give up their inode numbers.
+    directory: i32, held: i32,
+}
+
+pub fn Download.prepare(target: str) -> Download needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let wrong = std.sys.IoError { kind: .Invalid, path: target.clone() }
+    if !target.starts_with("/") || target.contains("\0") || std.path.normalize(target) != target { fail wrong }
+    let parent = std.path.parent(target) ?? fail wrong
+    let before: Option<std.sys.Stat> = match (try std.sys.Fs.lstat(target)) {
+        .Ok(s) => {
+            if s.kind != std.sys.FileKind.File || s.file_id() is .None { fail wrong }
+            Option.Some(s)
+        }
+        .Err(e) => if e.kind == std.sys.IoKind.NotFound { .None } else { fail e },
+    }
+    let id = std.Uuid.v4() ?? fail wrong
+    let folder = std.path.join(parent, ".operalibre-${id.text()}")
+    std.sys.Fs.create_dir_mode(folder, 448)?
+    errdefer { let _ = try std.sys.Fs.remove(folder) }
+    let directory = std.sys.Fs.open(folder, .ReadNonBlockNoFollow)?
+    errdefer std.sys.close_quiet(move directory)
+    let dir = std.sys.Fs.stat_fd(directory)?
+    if dir.kind != std.sys.FileKind.Dir || dir.mode & 63 != 0 { fail wrong }
+    let owner = dir.file_id() ?? fail wrong
+    if std.sys.Fs.lstat(folder)?.file_id() != .Some(owner) || std.sys.Fs.exists("$folder/download")? { fail wrong }
+    let held: i32 = -1
+    if before is .Some(s) {
+        let file = std.sys.Fs.open(target, .ReadNonBlockNoFollow)?
+        errdefer std.sys.close_quiet(move file)
+        if std.sys.Fs.stat_fd(file)? != s { fail wrong }
+        held = std.os.into_raw(move file)
+    }
+    Download { target: target.clone(), folder, owner, before, directory: std.os.into_raw(move directory), held }
+}
+
+pub fn Download.part(d: Download) -> str { "${d.folder}/download" }
+
+priv fn Download.ours(d: Download) -> bool needs { std.sys.Fs } {
+    let .Ok(dir) = try std.sys.Fs.lstat(d.folder) else { return false }
+    dir.kind == std.sys.FileKind.Dir && dir.file_id() == .Some(d.owner) && dir.mode & 63 == 0
+}
+
+/// Exchanging names can change ctime. The identity and contents must still match after the exchange.
+priv fn still_at(path: str, expected: std.sys.Stat) -> bool needs { std.sys.Fs } {
+    let .Ok(s) = try std.sys.Fs.lstat(path) else { return false }
+    s.file_id() == expected.file_id() && s.kind == expected.kind && s.mode == expected.mode && s.len == expected.len && s.modified == expected.modified
+}
+
+pub enum DownloadResult { Saved, Discarded, Recover(str) }
+
+/// An exchange keeps both files if someone wins the race between the last check and the move.
+fn Download.swap(d: Download, old: std.sys.Stat, incoming: std.sys.Stat) -> DownloadResult needs { std.sys.Fs } {
+    let part = d.part()
+    if (try std.sys.Fs.exchange(part, d.target)) is .Err(_) { return .Discarded }
+    if !d.ours() || !still_at(d.target, incoming) { return .Recover(part) }
+    if still_at(part, old) { return .Saved }
+    if (try std.sys.Fs.exchange(part, d.target)) is .Ok(_) && still_at(part, incoming) { return .Discarded }
+    .Recover(part)
+}
+
+priv fn Download.publish(d: Download) -> DownloadResult needs { std.sys.Fs } {
+    let .Ok(incoming) = try std.sys.Fs.lstat(d.part()) else { return .Discarded }
+    if incoming.kind != std.sys.FileKind.File || incoming.file_id() is .None { return .Discarded }
+    if d.before is .Some(old) {
+        let .Ok(now) = try std.sys.Fs.lstat(d.target) else { return .Discarded }
+        if now != old || incoming.file_id() == old.file_id() { return .Discarded }
+        return d.swap(old, incoming)
+    }
+    // A hard link creates the new name only if it is still free, even if another save just finished.
+    let linked = try std.sys.Fs.link_os(std.path.OsPath.from_str(d.part()), std.path.OsPath.from_str(d.target))
+    if linked is .Ok(_) { .Saved } else { .Discarded }
+}
+
+/// Only a successful download may replace the selected file. Never sweep a directory or delete the target on failure.
+pub fn Download.finish(move d: Download, complete: bool) -> DownloadResult needs { std.sys.Fs } {
+    defer std.sys.close_quiet(std.os.from_raw(d.directory))
+    defer { if d.held >= 0 { std.sys.close_quiet(std.os.from_raw(d.held)) } }
+    if !d.ours() { return .Discarded }
+    let result = if complete { d.publish() } else { DownloadResult.Discarded }
+    if result is .Recover(_) { return result }
+    if !d.ours() { return .Recover(d.folder.clone()) }
+    if (try std.sys.Fs.remove(d.part())) is .Err(e) {
+        if e.kind != std.sys.IoKind.NotFound { return .Recover(d.part()) }
+    }
+    if (try std.sys.Fs.remove(d.folder)) is .Err(e) {
+        if e.kind != std.sys.IoKind.NotFound { return .Recover(d.folder.clone()) }
+    }
+    result
+}

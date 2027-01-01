@@ -1,0 +1,49 @@
+/// Looks, and only looks, at the settings on GitHub that no file here holds.
+namespace tools
+
+priv const RELEASE_SECRETS: [str; 2] = ["ANTHROPIC_API_KEY", "OPERALIBRE_RELEASE_SIGNING_KEY"]
+
+@derive(std.Json, Copy)
+priv struct Actions { @std.Json(rename: "sha_pinning_required") pinned: bool }
+@derive(std.Json)
+priv struct Token { @std.Json(rename: "default_workflow_permissions") may: str, @std.Json(rename: "can_approve_pull_request_reviews") approves: bool }
+@derive(std.Json)
+priv struct Named { name: str, @std.Json(rename: "type") kind: Option<str> }
+@derive(std.Json, Copy)
+priv struct Policy { @std.Json(rename: "custom_branch_policies") custom: bool, @std.Json(rename: "protected_branches") guarded: bool }
+@derive(std.Json)
+priv struct Place { name: str, @std.Json(rename: "deployment_branch_policy") policy: Option<Policy> }
+@derive(std.Json)
+priv struct Page { secrets: Option<Vec<Named>>, environments: Option<Vec<Place>>, @std.Json(rename: "branch_policies") rules: Option<Vec<Named>> }
+
+/// Long lists come in pages, and `--slurp` makes one list of them.
+priv fn pages(path: str) -> Vec<Page> needs { std.sys.Process } fails { Wrong } { let r: Option<Vec<Page>> = try std.json.decode<Vec<Page>>(ask_github(path, ["--paginate", "--slurp"])?); let .Some(x) = r else { fail unexpected(path) }; x }
+priv fn secrets_at(path: str) -> Vec<str> needs { std.sys.Process } fails { Wrong } {
+    let out: Vec<str> = []
+    for p in pages(path)? { let .Some(some) = p.secrets else { fail unexpected(path) }; for s in some { out.push(s.name.clone()) } }
+    out
+}
+
+pub fn check_settings() -> Vec<str> needs { std.sys.Process } fails { Wrong } {
+    let out: Vec<str> = []
+    let a: Option<Actions> = try std.json.decode<Actions>(ask_github("actions/permissions", [])?)
+    let .Some(actions) = a else { fail unexpected("actions/permissions") }
+    if !actions.pinned { out.push("Require full commit SHAs for actions.") }
+    let t: Option<Token> = try std.json.decode<Token>(ask_github("actions/permissions/workflow", [])?)
+    let .Some(token) = t else { fail unexpected("actions/permissions/workflow") }
+    if token.may != "read" || token.approves { out.push("Use read-only default workflow permissions and disable PR approval.") }
+    if secrets_at("actions/secrets")?.len() > 0 { out.push("Repository secrets remain accessible to branch workflows.") }
+
+    let release: Option<Place> = .None
+    for p in pages("environments")? { let .Some(some) = p.environments else { fail unexpected("environments") }; for e in some { if e.name == "release" && release is .None { release = .Some(e.clone()) } } }
+    let .Some(place) = release else { out.push("Missing release environment."); return out }
+    if place.policy is .Some(policy) && policy.custom && !policy.guarded {
+        let rules: Vec<Named> = []
+        let path = "environments/release/deployment-branch-policies"
+        for p in pages(path)? { let .Some(some) = p.rules else { fail unexpected(path) }; for r in some { rules.push(r.clone()) } }
+        if rules.len() != 1 || rules[0].name != "main" || rules[0].kind != Option<str>.Some("branch") { out.push("Allow only the main branch and no tags for release.") }
+    } else { out.push("Configure selected deployment branches for release.") }
+    let there = secrets_at("environments/release/secrets")?
+    for s in RELEASE_SECRETS { if !there.contains(s) { out.push("Missing release environment secret $s.") } }
+    out
+}

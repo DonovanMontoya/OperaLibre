@@ -1,0 +1,75 @@
+/// Release versions, strict SemVer 2.0.0, in the order the Rust server puts them.
+namespace trust
+
+@derive(Eq)
+pub struct Release { pub major: u64, pub minor: u64, pub patch: u64, pub pre: str, pub build: str }
+
+priv fn all_digits(s: str) -> bool { for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }; true }
+
+/// Dot-separated names of letters, digits and dashes. Before the `+`, numbers may not start with a zero.
+priv fn names_fit(s: str, strict: bool) -> bool {
+    for part in s.split(".") {
+        if part.len() == 0 { return false }
+        for i in 0..part.len() { let b = part.byte(i); if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '-') { return false } }
+        if strict && part.len() > 1 && part.byte(0) == '0' && all_digits(part) { return false }
+    }
+    true
+}
+
+pub fn read_release(text: str) -> Option<Release> {
+    let plus = std.text.find_byte_in(text, 0, text.len(), '+')
+    let dash = std.text.find_byte_in(text, 0, plus, '-')
+    let build = if plus < text.len() { text[plus + 1..].clone() } else { "" }
+    let pre = if dash < plus { text[dash + 1..plus].clone() } else { "" }
+    if (plus < text.len() && !names_fit(build, false)) || (dash < plus && !names_fit(pre, true)) { return .None }
+    let parts = text[..dash].clone().split(".")
+    if parts.len() != 3 { return .None }
+    let n: Vec<u64> = []
+    for p in parts {
+        if p.len() == 0 || !all_digits(p) || (p.len() > 1 && p.byte(0) == '0') { return .None }
+        let v: Option<u64> = try std.num.parse_u64(p)
+        let .Some(x) = v else { return .None }
+        n.push(x)
+    }
+    .Some(Release { major: n[0], minor: n[1], patch: n[2], pre, build })
+}
+
+pub fn Release.text(r: Release) -> str { "${r.major}.${r.minor}.${r.patch}${if r.pre.len() > 0 { "-${r.pre}" } else { "" }}${if r.build.len() > 0 { "+${r.build}" } else { "" }}" }
+
+priv fn order_of_numbers(a: u64, b: u64) -> i64 { if a < b { -1 } else if a > b { 1 } else { 0 } }
+priv fn order_of_text(a: str, b: str) -> i64 { if a < b { -1 } else if a > b { 1 } else { 0 } }
+
+priv fn without_zeros(s: str) -> str { let i: u64 = 0; while i < s.len() && s.byte(i) == '0' { i += 1 }; s[i..].clone() }
+
+/// Numbers by value, before names; a shorter list comes first. Lengths are compared first, so no number is too long.
+priv fn order_of_names(a: str, b: str) -> i64 {
+    let (x, y) = (a.split("."), b.split("."))
+    for i in 0..std.num.min(x.len(), y.len()) {
+        let (p, q) = (x[i].clone(), y[i].clone())
+        let (m, n) = (all_digits(p), all_digits(q))
+        let o: i64 = if m && n {
+            let (v, w) = (without_zeros(p), without_zeros(q))
+            let first = order_of_numbers(v.len(), w.len())
+            let second = if first != 0 { first } else { order_of_text(v, w) }
+            if second != 0 { second } else { order_of_numbers(p.len(), q.len()) }
+        } else if m { -1 } else if n { 1 } else { order_of_text(p, q) }
+        if o != 0 { return o }
+    }
+    order_of_numbers(x.len(), y.len())
+}
+
+/// Below zero when `a` comes before `b`, zero when they are the same. What follows a `+` counts last.
+pub fn Release.order(a: Release, b: Release) -> i64 {
+    for pair in [(a.major, b.major), (a.minor, b.minor), (a.patch, b.patch)] { let o = order_of_numbers(pair.0, pair.1); if o != 0 { return o } }
+    if a.pre != b.pre { return if a.pre.len() == 0 { 1 } else if b.pre.len() == 0 { -1 } else { order_of_names(a.pre, b.pre) } }
+    if a.build == b.build { 0 } else if a.build.len() == 0 { -1 } else if b.build.len() == 0 { 1 } else { order_of_names(a.build, b.build) }
+}
+
+pub fn Release.is_nightly(r: Release) -> bool { r.pre.starts_with("nightly.") }
+
+/// ` v1.2.3 ` as `1.2.3`.
+pub fn plain_version(raw: str) -> str {
+    let s = raw.trim().clone()
+    while s.starts_with("v") || s.starts_with("V") { s = s[1..].clone() }
+    s
+}

@@ -1,0 +1,125 @@
+/// What tells Apple and Google that a link to `/gift` may open the app. The owner writes down which app that is in a setting;
+/// nothing of it is ever taken from a request.
+namespace broker
+
+priv const APPLE: str = "/.well-known/apple-app-site-association"
+priv const ANDROID: str = "/.well-known/assetlinks.json"
+
+/// Why nothing is told.
+priv struct Refused { status: u64, why: str }
+priv fn invalid() -> Refused { Refused { status: 503, why: "App association configuration is invalid." } }
+
+/// The answer to a request for one of the two files, `.None` for any other.
+pub fn links(m: Members) -> Option<Answer> {
+    let path = m.text("path") ?? ""
+    if path != APPLE && path != ANDROID { return .None }
+    let method = m.text("method") ?? ""
+    let told = try declared(m, method, path == APPLE)
+    let (status, body) = match move told { .Ok(t) => (200u64, move t), .Err(r) => (r.status, "{\"error\":\"${r.why}\"}") }
+    let a = plain(status).with("content-type", "application/json").with("cache-control", if status == 200 { "public, max-age=300" } else { "no-store" })
+    a = (move a).with("x-content-type-options", "nosniff").with("referrer-policy", "no-referrer")
+    if method != "HEAD" { a.body = .Some(move body) }
+    .Some(move a)
+}
+
+/// Whether an object has no other members than these.
+priv fn only(m: Members, names: [str]) -> bool { for p in m.all { let known = false; for n in names { if p.0 == n { known = true } }; if !known { return false } }; true }
+
+/// The texts of a list, all different and all as they should be, `.None` if anything about it is not.
+priv fn texts(m: Members, name: str, good: fn(str) -> bool) -> Option<Vec<str>> {
+    let v = m.get(name)?
+    if m.t.byte(v.from) != '[' { return .None }
+    let out: Vec<str> = []
+    for x in parts(m.t, v) {
+        let t = text_of(m.t, x)?
+        for o in out { if o == t { return .None } }
+        if out.len() == 4 || !good(t) { return .None }
+        out.push(move t)
+    }
+    .Some(move out)
+}
+
+priv fn listed(all: [str]) -> str { list(["\"$t\"" for t in all]) }
+
+priv fn declared(m: Members, method: str, apple: bool) -> str fails { Refused } {
+    if method != "GET" && method != "HEAD" { fail Refused { status: 405, why: "Method not allowed." } }
+    let raw = m.text("links") ?? ""
+    if raw == "" { fail Refused { status: 404, why: "App associations are not configured." } }
+    let here = m.text("origin") ?? ""
+    if length_there(raw) > 8192 || !here.starts_with("https://") || m.truthy("extra") { fail invalid() }
+    let .Some(c) = members(raw) else { fail invalid() }
+    if !only(c, ["origin", "appleAppIds", "androidApps", "matchingAppBuildAcknowledged"]) || c.raw("matchingAppBuildAcknowledged") != .Some("true") { fail invalid() }
+    let origin = c.text("origin") ?? ""
+    if !is_origin(origin) { fail invalid() }
+    if origin != here { fail Refused { status: 404, why: "Association host does not match." } }
+    let (.Some(ids), .Some(apps)) = (texts(c, "appleAppIds", is_apple_id), android_apps(c)) else { fail invalid() }
+    if ids.len() == 0 && apps.len() == 0 { fail invalid() }
+    if (if apple { ids.len() } else { apps.len() }) == 0 { fail Refused { status: 404, why: "Platform association is not configured." } }
+    // Apple is told of `/gift` alone. Android trusts the whole host, and the app's own manifest has to keep it to `/gift`.
+    if apple { "{\"applinks\":{\"details\":[{\"appIDs\":${listed(ids)},\"components\":[{\"/\":\"/gift\"}]}]}}" } else { list(apps) }
+}
+
+/// What Android is told about each app.
+priv fn android_apps(c: Members) -> Option<Vec<str>> {
+    let v = c.get("androidApps")?
+    if c.t.byte(v.from) != '[' { return .None }
+    let (out, names): (Vec<str>, Vec<str>) = ([], [])
+    for x in parts(c.t, v) {
+        let app = members_of(c.t, x)?
+        let name = app.text("packageName")?
+        for n in names { if n == name { return .None } }
+        if out.len() == 4 || !only(app, ["packageName", "sha256Fingerprints"]) || !is_package(name) { return .None }
+        let prints = texts(app, "sha256Fingerprints", is_print)?
+        if prints.len() == 0 { return .None }
+        out.push("{\"relation\":[\"delegate_permission/common.handle_all_urls\"],\"target\":{\"namespace\":\"android_app\",\"package_name\":\"$name\",\"sha256_cert_fingerprints\":${listed(prints)}}}")
+        names.push(move name)
+    }
+    .Some(move out)
+}
+
+@inline
+priv fn is_letter(b: u8) -> bool { b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
+
+/// Two or more names with dots between them: how many there are, 0 if one is empty or has a wrong letter.
+priv fn dotted(t: str, android: bool) -> u64 {
+    let (n, first) = (1u64, true)
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b == '.' && !first { n = n + 1; first = true; continue }
+        if !(is_letter(b) || !(android && first) && (is_digit(b) || b == (if android { '_' } else { '-' }))) { return 0 }
+        first = false
+    }
+    if first { 0 } else { n }
+}
+priv fn is_package(t: str) -> bool { t.len() <= 256 && dotted(t, true) >= 2 }
+
+/// The ten letters of a team, then the name of the app.
+priv fn is_apple_id(t: str) -> bool {
+    if t.len() > 256 || t.len() < 12 || t.byte(10) != '.' { return false }
+    for i in 0u64..10 { if !(is_digit(t.byte(i)) || t.byte(i) >= 'A' && t.byte(i) <= 'Z') { return false } }
+    dotted(t, false) >= 3
+}
+
+/// The SHA-256 of a certificate as Android writes it, `AB:CD:…`.
+priv fn is_print(t: str) -> bool {
+    if t.len() != 95 { return false }
+    for i in 0u64..95 { let b = t.byte(i); if (i % 3 == 2) != (b == ':') || b != ':' && !(is_digit(b) || b >= 'A' && b <= 'F') { return false } }
+    true
+}
+
+/// `https://` and the name of a host as a browser would write it, with a dot in it and nothing behind it.
+priv fn is_origin(t: str) -> bool {
+    if t.len() > 512 || !t.starts_with("https://") { return false }
+    // Where the part behind the last dot begins, 0 if there is no dot.
+    let last: u64 = 0
+    for i in 8..t.len() {
+        let b = t.byte(i)
+        if b == '.' { last = i + 1 }
+        if b <= ' ' || b >= 0x7fu8 || b >= 'A' && b <= 'Z' || b == '#' || b == '%' || b == '/' || b == ':' || b == '<' || b == '>' || b == '?' || b == '@' || b >= '[' && b <= '^' || b == '|' || b == '*' { return false }
+    }
+    if last == 0 || last == t.len() { return false }
+    // A name that ends in a number is an address, and has to be one.
+    let (digits, hex) = (true, t[last..].starts_with("0x"))
+    for i in last..t.len() { let b = t.byte(i); if !is_digit(b) { digits = false; if i > last + 1 && !(b >= 'a' && b <= 'f') { hex = false } } }
+    !digits && !hex
+}

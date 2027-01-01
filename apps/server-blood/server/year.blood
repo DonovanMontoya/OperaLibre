@@ -1,0 +1,60 @@
+/// The year in review, from everything stored about one listener.
+namespace operalibre
+
+@derive(std.Json)
+priv struct Asked { asin: str }
+
+priv fn year_signals(me: User, shelf: Vec<Shelved>) -> history.Signals needs { Store } fails { StoreError } {
+    let out = history.Signals { ratings: Map.new(), clips: Map.new(), series: [], requests: [] }
+    let given = Store.rows("SELECT book_id, rating, rated_at FROM book_ratings WHERE user_id = ?1 ORDER BY book_id", [text(me.id)])?
+    for i in 0..given.len() { if is_rating(cell_text(given, i, 1)) { out.ratings.insert(cell_text(given, i, 0), (cell_text(given, i, 1), std.num.max(cell_number(given, i, 2), 0).to_u64())) } }
+    let clips = Store.rows("SELECT book_id, COUNT(*) FROM clips WHERE user_id = ?1 GROUP BY book_id", [text(me.id)])?
+    for i in 0..clips.len() { out.clips.insert(cell_text(clips, i, 0), std.num.max(cell_number(clips, i, 1), 0).to_u64()) }
+    let asked = Store.rows("SELECT at_ms, detail FROM listening_events WHERE user_id = ?1 AND kind = 'bookRequested' ORDER BY at_ms, id", [text(me.id)])?
+    for i in 0..asked.len() {
+        let e: Option<Asked> = try { .Some(std.json.decode<Asked>(cell_text(asked, i, 1))?) } catch { std.json.Bad { .. } => .None }
+        if e is .Some(a) { out.requests.push((a.asin.clone(), std.num.max(cell_number(asked, i, 0), 0).to_u64())) }
+    }
+    for b in shelf {
+        let k = apply_edits(b.book, b.edits)
+        let .Some(series) = history.series_key(k.metadata.series ?? "") else { continue }
+        let .Some(place) = history.series_number(k.metadata.series_position ?? "") else { continue }
+        out.series.push(history.InSeries { book: b.id.clone(), series, place, asin: k.asin.clone() })
+    }
+    out
+}
+
+pub fn get_year(req: Req, me: User) -> Answer needs { Store, Catalogue, History, std.sys.Clock } fails { Refused, StoreError } {
+    let offset = offset_asked(req)?
+    let this = history.year_of(history.date_of(today_days(sane_offset(offset)))) ?? 1970
+    let asked: Option<i64> = .None
+    if req.query_value("year") is .Some(s) {
+        let n: Option<i64> = try std.num.parse_i64(s)
+        let .Some(v) = n else { fail stop_with(400, "The query does not fit this route.") }
+        if v >= 1970 && v <= this + 1 { asked = .Some(v) }
+    }
+    let rows = Store.rows("SELECT day, seconds FROM activity WHERE user_id = ?1 ORDER BY day", [text(me.id)])?
+    let days: Vec<history.Day> = [history.Day { date: cell_text(rows, i, 0), seconds: cell_real(rows, i, 1) ?? 0.0 } for i in 0..rows.len()]
+    let log = History.log()
+    let own: Vec<history.Session> = [s.clone() for s in log.sessions if s.user_id == me.id]
+    let sessions = history.compact(own)
+    let finishes: Vec<history.Finish> = [f.clone() for f in log.completions if f.user_id == me.id]
+    let shelf = books_where { b => me.may_open(b.id) }
+    let books: Map<str, history.Known> = Map.new()
+    for b in shelf {
+        let k = apply_edits(b.book, b.edits)
+        books.insert(b.id.clone(), history.Known { title: k.title, author: k.author, narrator: k.narrator, genres: k.metadata.genres, cover: b.cover_url(), seconds: k.seconds, series: k.metadata.series, place: k.metadata.series_position })
+    }
+    // A book that is gone, or closed to them now, is still described by their newest finish.
+    let newest = finishes.clone()
+    newest.sort_by { a, b => b.finished_at_ms.cmp(a.finished_at_ms) }
+    for f in newest {
+        if books.get_view(f.book_id) is .Some(_) { continue }
+        let k = f.snapshot.clone()
+        books.insert(f.book_id.clone(), history.Known { title: k.title, author: k.author, narrator: k.narrator, genres: k.genres, cover: .None, seconds: k.duration_seconds, series: k.series, place: k.series_position })
+    }
+    let years = history.years_with(days, sessions, finishes)
+    // In an empty new year the last one with a story is shown.
+    let year = if asked is .Some(v) { v } else if years.len() == 0 || years.contains(this) { this } else { years[0] }
+    json_answer(200, std.json.encode(history.build_year(history.YearInput { year, years, days, sessions, finishes, books, work_of: History.works().by_book(), signals: year_signals(me, shelf)? })), req)
+}

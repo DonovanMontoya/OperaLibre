@@ -1,0 +1,27 @@
+[package]
+name = "opera-shield"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license-file = "../../../../LICENSE.md"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+# The same library, provider and roots as `apps/server/crates/http-client`.
+[dependencies]
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = "1"
+
+[lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = "debuginfo"
+
+[workspace]

@@ -1,0 +1,121 @@
+/// Files, programs and JSON of any shape. What a failure could not do is told in words.
+namespace follow
+
+/// Why a check could not be made.
+pub struct Wrong { pub why: str }
+pub fn wrong(why: str) -> Wrong { Wrong { why: why.clone() } }
+
+pub fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
+
+/// The path from the root of the disk, through no links.
+pub fn whole(p: str) -> str needs { std.sys.Fs } {
+    let known: Option<str> = try std.sys.Fs.resolve(p)
+    if known is .Some(k) { return k.clone() }
+    let at: Option<u64> = try std.text.rfind(p, "/")
+    if at is .Some(i) { if i > 0 { return "${whole(p[..i].clone())}/${p[i + 1..]}" }; return p.clone() }
+    "${std.sys.Fs.resolve(".") ?? ""}/$p"
+}
+pub fn folder_of(p: str) -> str { let at: Option<u64> = try std.text.rfind(p, "/"); if at is .Some(i) { if i == 0 { "/" } else { p[..i].clone() } } else { "." } }
+/// The end of a file's name from its last dot, in small letters.
+pub fn ending_of(p: str) -> str { let n = library.file_name(p); let at: Option<u64> = try std.text.rfind(n, "."); if at is .Some(i) { if i > 0 { return std.text.lower(n[i..].clone()) } }; "" }
+pub fn stem_of(p: str) -> str { let n = library.file_name(p); n[..n.len() - ending_of(p).len()].clone() }
+
+pub fn is_there(p: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(p) ?? true }
+/// Makes a folder that must not be there yet.
+pub fn new_folder(p: str) needs { std.sys.Fs } fails { Wrong } {
+    if !is_there(folder_of(p)) { open_folder(folder_of(p))? }
+    if (try std.sys.Fs.create_dir_mode(p, 448)) is .Err(e) { fail wrong("$p could not be made: ${e.kind.message()}") }
+}
+/// The same for one that may be there already, or that another book's worker makes at this moment.
+pub fn open_folder(p: str) needs { std.sys.Fs } fails { Wrong } { if !is_there(p) { try { new_folder(p)? } catch { Wrong { why } => if !is_there(p) { fail wrong(why) } } } }
+pub fn text_in(p: str) -> str needs { std.sys.Fs } fails { Wrong } {
+    try { std.sys.Fs.read_text(p)? } catch { std.sys.IoError { kind, .. } => fail wrong("$p cannot be read: ${kind.message()}"), std.Malformed { .. } => fail wrong("$p is not text.") }
+}
+/// A file is there whole or not at all, and only its owner may read it.
+pub fn write_text(p: str, text: str) needs { std.sys.Fs } fails { Wrong } { if (try std.sys.Fs.write(p, std.bytes.of_str(text))) is .Err(e) { fail wrong("$p could not be written: ${e.kind.message()}") } }
+pub fn copy_file(from: str, to: str) needs { std.sys.Fs } fails { Wrong } { if (try std.sys.Fs.copy_file_with(from, to, std.sys.CopyOptions { mode: .Default })) is .Err(e) { fail wrong("$from could not be copied: ${e.kind.message()}") } }
+
+/// The SHA-256 of a file of any size.
+pub fn digest_of(path: str) -> str needs { std.sys.Fs } fails { Wrong } {
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.close_quiet(move fd)
+        let sum = std.crypto.Sha256.new()
+        let some = std.bytes.Bytes.with_capacity(1048576)
+        let at: u64 = 0
+        loop {
+            some.clear()
+            let n = std.sys.Fs.read_at(fd, at, 1048576, mut some)?
+            if n == 0 { break }
+            sum.update(some.view_of())
+            at += n
+        }
+        readalong.hex_text(sum.finish())
+    } catch { std.sys.IoError { kind, .. } => fail wrong("$path cannot be read: ${kind.message()}") }
+}
+pub fn digest_of_text(s: str) -> str { readalong.hex_text(std.crypto.sha256(std.bytes.of_str(s))) }
+
+/// Every file below `at`, with those of a folder in the order of their names. Links to folders are not followed.
+pub fn all_below(at: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let here = std.sys.Fs.list(at) ?? []
+    here.sort_by { a, b => a.name.cmp(b.name) }
+    for e in here { let p = "$at/${e.name}"; out.push(p.clone()); if e.kind is .Dir { for x in all_below(p) { out.push(x.clone()) } } }
+    out
+}
+
+/// Runs a program to its end. `log` takes what it writes; without one it goes to this program's own output.
+pub fn run(program: str, args: Vec<str>, log: Option<str>, seconds: u64) needs { std.sys.Process } fails { Wrong } {
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    c.stdout = if log is .Some(p) { std.sys.Stream.File { path: p.clone() } } else { std.sys.Stream.Inherit }
+    c.stderr = if log is .Some(_) { std.sys.Stream.MergeStdout } else { std.sys.Stream.Inherit }
+    c.timeout_ns = seconds * 1000000000
+    let o = match move (try std.sys.run_bytes(c, 65536)) { .Ok(o) => o, .Err(e) => fail wrong("$program: ${e.kind.message()}") }
+    if !(o.status == std.sys.Exit.Code { code: 0 }) { fail wrong("$program ended with ${o.status}") }
+}
+/// Runs a program and hands back what it writes.
+pub fn told(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Wrong } {
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    c.stderr = .Inherit
+    let o = match move (try std.sys.run_bytes(c, 268435456)) { .Ok(o) => o, .Err(e) => fail wrong("$program: ${e.kind.message()}") }
+    if !(o.status == std.sys.Exit.Code { code: 0 }) { fail wrong("$program ended with ${o.status}") }
+    std.text.from_utf8_lossy(o.stdout)
+}
+
+// JSON. The library keeps the order of what it reads and the way its numbers are written.
+
+pub fn json_in(p: str) -> std.json.Value needs { std.sys.Fs } fails { Wrong } { try { std.json.Value.parse(text_in(p)?)? } catch { std.json.Bad { .. } => fail wrong("$p is not JSON."), _ => ? } }
+pub fn save(p: str, v: std.json.Value) needs { std.sys.Fs } fails { Wrong } { write_text(p, "${std.json.encode_pretty(v)}\n")? }
+
+pub fn member(v: std.json.Value, key: str) -> Option<std.json.Value> { let m: Option<std.json.Value> = try v.get(key); m }
+pub fn word(v: std.json.Value, key: str) -> Option<str> { if v.get_view(key) is .Some(m) { m.as_str() } else { .None } }
+pub fn number(v: std.json.Value, key: str) -> Option<f64> { if v.get_view(key) is .Some(m) { m.as_f64() } else { .None } }
+pub fn needed(v: std.json.Value, key: str) -> str fails { Wrong } { let .Some(s) = word(v, key) else { fail wrong("`$key` is missing.") }; s }
+pub fn items_of(v: std.json.Value) -> Vec<std.json.Value> { let out: Vec<std.json.Value> = []; if v is .List { items } { for i in 0..items.len() { out.push(items[i].clone()) } }; out }
+pub fn list_at(v: std.json.Value, key: str) -> Vec<std.json.Value> { if member(v, key) is .Some(m) { items_of(m) } else { [] } }
+
+pub fn text(s: str) -> std.json.Value { .Str { value: s.clone() } }
+pub fn count(n: u64) -> std.json.Value { std.json.Value.from_u64(n) }
+pub fn real(x: f64) -> std.json.Value { std.json.Value.from_f64(x) }
+pub fn maybe_real(x: Option<f64>) -> std.json.Value { if x is .Some(n) { real(n) } else { .Null } }
+pub fn value_of<T: std.Json>(x: T) -> std.json.Value { let v: Option<std.json.Value> = try std.json.Value.parse(std.json.encode(x)); v ?? .Null }
+pub fn list_of(all: Vec<std.json.Value>) -> std.json.Value { value_of(all) }
+
+/// `v` with these members set, each in its old place if it had one.
+pub fn with(v: std.json.Value, new: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let made = std.json.object()
+    let put: Vec<str> = []
+    if v is .Object { keys, values } { for i in 0..keys.len() {
+        let to = values[i].clone()
+        for n in new { if n.0 == keys[i] { to = n.1.clone(); put.push(n.0.clone()) } }
+        made.push(keys[i], to)
+    } }
+    for n in new { if !put.contains(n.0) { made.push(n.0, n.1) } }
+    made.finish()
+}
+pub fn object_of(all: Vec<(str, std.json.Value)>) -> std.json.Value { let made = std.json.object(); for n in all { made.push(n.0, n.1) }; made.finish() }
+
+/// Seconds since 1970.
+pub fn now() -> std.json.Value needs { std.sys.Clock } { real((std.sys.Clock.wall().ns / 1000).to_f64() / 1000000.0) }

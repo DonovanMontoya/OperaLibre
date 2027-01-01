@@ -1,0 +1,157 @@
+/// The library as the page last sent it, and what can be told from it without a page. The records are `CarLibrary.swift`'s.
+namespace car
+
+@derive(std.Json)
+pub struct Library { @std.Json(rename_all: "camelCase") pub scope_prefix: str, pub playback_rate: f64, pub updated_at: f64, pub books: Vec<Book> }
+@derive(std.Json)
+pub struct Book {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub title: str
+    @std.Json(omit_empty: true) pub author: Option<str>
+    @std.Json(omit_empty: true) pub artwork_url: Option<str>
+    /// Large, for the lock screen. Older libraries have only the small one.
+    @std.Json(omit_empty: true) pub now_playing_artwork_url: Option<str>
+    @std.Json(omit_empty: true) pub duration_seconds: Option<f64>
+    pub position_seconds: f64
+    pub status: str
+    pub downloaded: bool
+    @std.Json(omit_empty: true) pub volume_gain: Option<f64>
+    pub tracks: Vec<LibTrack>
+    pub chapters: Vec<LibChapter>
+    /// What the server last had. Empty for a book nobody began, which is not the same as not known.
+    @std.Json(default: true) pub server_revision: Option<str>
+}
+@derive(std.Json)
+pub struct LibTrack {
+    @std.Json(rename_all: "camelCase") pub id: str
+    pub title: str
+    /// Empty for a track this phone cannot play. It keeps its place in the book.
+    pub url: str
+    @std.Json(omit_empty: true) pub duration_seconds: Option<f64>
+    pub book_offset_seconds: f64
+}
+@derive(std.Json)
+pub struct LibChapter { @std.Json(rename_all: "camelCase") pub title: str, pub start_seconds: f64, pub duration_seconds: f64, @std.Json(omit_empty: true) pub track_id: Option<str> }
+/// A stretch of listening in the car, kept until the page says that the server has it.
+@derive(std.Json)
+pub struct Session {
+    @std.Json(rename_all: "camelCase") pub book_id: str
+    pub track_id: str
+    pub position_seconds: f64
+    pub book_position_seconds: f64
+    @std.Json(omit_empty: true) pub duration_seconds: Option<f64>
+    pub updated_at: f64
+    pub finished: bool
+    /// The listener went back on purpose, so an earlier place may replace a later one.
+    pub intentional_regression: bool
+    @std.Json(default: true) pub base_updated_at: Option<str>
+}
+
+pub fn Library.empty() -> Library { Library { scope_prefix: "", playback_rate: 1.0, updated_at: 0.0, books: [] } }
+pub fn Library.scope_of(l: Library, book: str) -> str { "${l.scope_prefix}:$book" }
+pub fn Library.book(l: Library, id: str) -> Option<Book> { for b in l.books { if b.id == id { return .Some(b.clone()) } }; .None }
+/// The book a player's scope stands for, if it is one of this account's.
+pub fn Library.book_in(l: Library, scope: str) -> Option<Book> { if l.scope_prefix.len() == 0 || !scope.starts_with("${l.scope_prefix}:") { return .None }; l.book(scope[l.scope_prefix.len() + 1..].clone()) }
+
+pub fn Book.finished(b: Book) -> bool { b.status == "finished" }
+pub fn Book.reading(b: Book) -> bool { b.status == "inProgress" }
+pub fn Book.resumes_at(b: Book) -> f64 {
+    if b.finished() { return 0.0 }
+    if b.duration_seconds is .Some(d) { if d > 0.0 && b.position_seconds >= d - 1.0 { return 0.0 } }
+    if b.position_seconds > 0.0 { b.position_seconds } else { 0.0 }
+}
+/// The track that holds a place of the book, and the seconds in it.
+pub fn Book.target(b: Book, at: f64) -> Option<(u64, f64)> {
+    if b.tracks.len() == 0 { return .None }
+    let to = if at > 0.0 { at } else { 0.0 }
+    let i = b.tracks.len()
+    while i > 0 { i -= 1; if to >= b.tracks[i].book_offset_seconds { return .Some((i, to - b.tracks[i].book_offset_seconds)) } }
+    .Some((0, to))
+}
+/// How many tracks play one after another from `from` on. It ends before the first that cannot be played, for skipping
+/// that one would jump ahead in the book.
+pub fn Book.run_from(b: Book, from: u64, plays: |LibTrack| -> bool) -> (u64, Option<LibTrack>) {
+    let n: u64 = 0
+    for i in from..std.num.max(from, b.tracks.len()) { if !plays(b.tracks[i]) { return (n, .Some(b.tracks[i].clone())) }; n += 1 }
+    (n, .None)
+}
+pub fn Book.share(b: Book) -> Option<f64> { let .Some(d) = b.duration_seconds else { return .None }; if d <= 0.0 { return .None }; let s = b.position_seconds / d; .Some(if s > 1.0 { 1.0 } else if s > 0.0 { s } else { 0.0 }) }
+
+pub fn hours_and_minutes(s: f64) -> str {
+    let total = if s > 0.0 { s.round().to_i64() } else { 0i64 }
+    let (h, m) = (total / 3600, total % 3600 / 60)
+    if h > 0 { if m > 0 { "${h}h ${m}m" } else { "${h}h" } } else if m > 0 { "${m}m" } else { "under a minute" }
+}
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+pub fn clock_words(s: f64) -> str { let t = if s > 0.0 { s.round().to_i64() } else { 0i64 }; let (h, m, r) = (t / 3600, t % 3600 / 60, t % 60); if h > 0 { "$h:${two(m)}:${two(r)}" } else { "$m:${two(r)}" } }
+/// The line under a title.
+pub fn Book.line(b: Book) -> str {
+    let p: Vec<str> = []
+    if b.author is .Some(a) { if a.len() > 0 { p.push(a.clone()) } }
+    if b.finished() { p.push("Finished") } else if b.duration_seconds is .Some(d) { if d > 0.0 { p.push(if b.resumes_at() > 0.0 { "${hours_and_minutes(d - b.resumes_at())} left" } else { hours_and_minutes(d) }) } }
+    std.text.join(p, " · ")
+}
+
+/// A drive that is newer than the library counts for more.
+pub fn Library.resuming(l: Library, b: Book, sessions: Vec<Session>) -> Book {
+    let best: Option<Session> = .None
+    for s in sessions { if s.book_id == b.id && s.updated_at > l.updated_at && s.book_position_seconds - s.book_position_seconds == 0.0 { if best is .Some(x) { if x.updated_at >= s.updated_at { continue } }; best = .Some(s.clone()) } }
+    let r = b.clone()
+    if best is .Some(s) { r.position_seconds = s.book_position_seconds; r.status = if s.finished { "finished" } else { "inProgress" } }
+    r
+}
+/// The one book "resume my audiobook" can only mean. Nothing when that is not certain.
+pub fn Library.to_resume(l: Library, sessions: Vec<Session>) -> Option<Book> {
+    if l.scope_prefix.len() == 0 { return .None }
+    let last: Option<Session> = .None
+    for s in sessions { if l.book(s.book_id) is .Some(_) { if last is .Some(x) { if x.updated_at >= s.updated_at { continue } }; last = .Some(s.clone()) } }
+    let c: Option<Book> = if last is .Some(s) { if l.book(s.book_id) is .Some(b) { .Some(l.resuming(b, sessions)) } else { .None } } else { let open = [b.clone() for b in l.books if b.reading()]; if open.len() == 1 { .Some(open[0].clone()) } else { .None } }
+    let .Some(b) = c else { return .None }
+    if b.finished() || b.tracks.len() == 0 || b.position_seconds - b.position_seconds != 0.0 || (b.position_seconds != 0.0 && b.resumes_at() <= 0.0) { return .None }
+    .Some(b)
+}
+/// The library's parts for the car, which shows only so many rows in all.
+pub fn Library.groups(l: Library, most: u64) -> Vec<(str, Vec<Book>)> {
+    let left = most
+    let out: Vec<(str, Vec<Book>)> = []
+    for k in 0..3u64 {
+        let rows: Vec<Book> = []
+        for b in l.books { let mine = match k { 0 => b.reading(), 1 => !b.reading() && !b.finished(), _ => b.finished() }; if mine && left > 0 { rows.push(b.clone()); left -= 1 } }
+        if rows.len() > 0 { out.push((match k { 0 => "Reading", 1 => "Not started", _ => "Finished" }, rows)) }
+    }
+    out
+}
+/// The books that are being read, the furthest first.
+pub fn Library.begun(l: Library) -> Vec<Book> { let out = [b.clone() for b in l.books if b.reading()]; out.sort_by { a, b => let (x, y) = (a.share() ?? 0.0, b.share() ?? 0.0); if x > y { .Less } else if x < y { .Greater } else { .Equal } }; out }
+
+/// What is left once the server has some of it. A jump back that was taken in must not be claimed a second time.
+pub fn after_acknowledgement(all: Vec<Session>, had: Vec<(str, f64)>, clear: Option<str>) -> Vec<Session> {
+    let out: Vec<Session> = []
+    for s in all {
+        let at: Option<f64> = .None
+        for h in had { if h.0 == s.book_id { at = .Some(h.1) } }
+        let .Some(saved) = at else { out.push(s.clone()); continue }
+        if s.updated_at <= saved { continue }
+        let r = s.clone()
+        if clear is .Some(c) { if c == s.book_id { r.intentional_regression = false } }
+        out.push(r)
+    }
+    out
+}
+/// The number that comes right after another, so that no two sessions are ever equally old.
+pub fn later_than(before: f64, wanted: f64) -> f64 {
+    let next = before + 1.0
+    let n = if next > before { next } else { before * 1.0000000000000005 }
+    if wanted > n { wanted } else { n }
+}
+
+/// A list on disk whose members a newer or older app may have written. What cannot be read is kept as it is and written back.
+pub struct Kept { pub sessions: Vec<Session>, strange: Vec<str> }
+pub fn Kept.read(text: Option<str>) -> Kept {
+    let out = Kept { sessions: [], strange: [] }
+    let .Some(t) = text else { return out }
+    let v: Option<std.json.Value> = try std.json.decode_value_bytes(t, 32)
+    if v is .Some(.List { items }) { for x in std.buf.view_of(items) { let raw = std.json.encode(x); let s: Option<Session> = try std.json.decode<Session>(raw); if s is .Some(y) { out.sessions.push(y.clone()) } else { out.strange.push(raw) } } }
+    out
+}
+pub fn Kept.text(k: Kept) -> str { let all = [std.json.encode(s) for s in k.sessions]; for x in k.strange { all.push(x.clone()) }; "[${std.text.join(all, ",")}]" }

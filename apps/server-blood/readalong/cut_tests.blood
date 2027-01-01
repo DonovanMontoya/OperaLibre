@@ -1,0 +1,95 @@
+namespace readalong
+
+@derive(std.Json)
+priv struct Decoded { fragments: Vec<Fragment> }
+
+/// What decoding a map's sentences and writing them again gives, or `.None` when that fails.
+priv fn rewritten(map: str, bare: bool) -> Option<str> {
+    let d = try { std.json.decode<Decoded>(map)? } catch { std.json.Bad { .. } => return .None }
+    if bare { for i in 0..d.fragments.len() { d.fragments[i].words = [] } }
+    .Some(std.json.encode(d.fragments))
+}
+
+/// The same from the cut.
+priv fn recut(map: str, bare: bool) -> Option<str> {
+    let .Some(c) = cut_text(map) else { return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    for i in 0..c.pieces.len() {
+        if i > 0 { out.push_str(",") }
+        let _ = try { push_sentence(map, 0, c.pieces[i], bare, mut out)? } catch { std.json.Bad { .. } => return .None }
+    }
+    out.push_str("]")
+    .Some(std.text.from_utf8_lossy(out))
+}
+
+priv const NUMBERS: [str; 34] = ["0.0", "0", "-0.0", "-0", "1", "1.0", "1.5", "1.50", "10.0", "10.00", "100", "0.10", "0.1", "0.00001", "0.000012", "0.0000012", "0.00000", "1e0", "1E3", "1.5e-7", "2e+2", "123456789012345.0", "12345678901234.5", "1234567890123456.0", "12345678901234567.0", "0.15000000000000002", "3.0000000000000004", "2999.9999999999995", "0.30000000000000001", "123456789.123456", "1234567890.1234567", "9007199254740993", "1e16", "1e308"]
+priv const BROKEN: [str; 12] = ["01.0", "1.", ".5", "+1", "1e", "1e999", "null", "\"1\"", "-", "1.5.1", "NaN", "00"]
+priv const TEXTS: [str; 14] = ["\"\"", "\"plain\"", "\"é ’ 日本 😀\"", "\"\\u00e9\"", "\"a\\/b\"", "\"\\ud83d\\ude00\"", "\"say \\\"so\\\"\"", "\"back\\\\slash\"", "\"tab\\tline\\n\"", "\"\\u0001\\u001f\\u000a\"", "\"\\b\\f\\r\"", "\"\u{7f}\"", "\"a [1,2], {b: 3}\"", "\"\\u0041\""]
+priv const PLAIN: str = ",\"words\":[[0.0,0.25,0,3],[0.25,1.5,4,10]]"
+
+priv fn map_with(from: str, to: str, href: str, text: str, words: str) -> str {
+    let s = "{\"startSeconds\":$from,\"endSeconds\":$to,\"href\":$href,\"text\":$text$words}"
+    "{\"version\":2,\"fragments\":[$s,$s]}"
+}
+
+/// The cut must be there and be right, with words and without.
+priv fn agrees(map: str) -> bool {
+    let (a, b) = (rewritten(map, false), rewritten(map, true))
+    a is .Some(_) && recut(map, false) == a && recut(map, true) == b
+}
+
+test "sentences are written as decoding and encoding them would" {
+    for n in NUMBERS {
+        assert agrees(map_with(n, "2.5", "\"a\"", "\"t\"", PLAIN))
+        assert agrees(map_with("0.5", n, "\"a\"", "\"t\"", PLAIN))
+        assert agrees(map_with("0.5", "1.5", "\"a\"", "\"t\"", ",\"words\":[[$n,1.0,0,1],[1.0,$n,1,2]]"))
+        assert agrees(map_with("0.5", "1.5", "\"a\"", "\"t\"", ",\"words\" : [ [ $n , $n\t,\n0 , 4294967295 ] , [1.0 ,2.0,1,2] ]"))
+    }
+    for t in TEXTS { assert agrees(map_with("0.5", "1.5", t, "\"t\"", PLAIN)) && agrees(map_with("0.5", "1.5", "\"a\"", t, "")) && agrees(map_with("0.5", "1.5", t, t, ",\"words\":[]")) }
+    assert agrees(" {\n \"version\" : 2 , \"other\" : {\"fragments\":[1]} , \"fragments\" : [ { \"startSeconds\" : 1.50 , \"endSeconds\" : 2 , \"href\" : \"a\" , \"text\" : \"b\" , \"words\" : [ ] } ] , \"more\":[] } \n")
+    assert agrees("{\"fragments\":[],\"version\":2}")
+}
+
+test "what cannot be decoded is not cut" {
+    for n in BROKEN {
+        for m in [map_with(n, "2.5", "\"a\"", "\"t\"", PLAIN), map_with("0.5", n, "\"a\"", "\"t\"", PLAIN), map_with("0.5", "1.5", "\"a\"", "\"t\"", ",\"words\":[[0.0,$n,0,1]]")] { assert cut_text(m) is .None && rewritten(m, false) is .None }
+    }
+    for w in ["1.0", "-1", "4294967296", "01", "\"1\"", "null", ""] { assert cut_text(map_with("0.5", "1.5", "\"a\"", "\"t\"", ",\"words\":[[0.0,1.0,$w,1]]")) is .None }
+    let good = map_with("0.5", "1.5", "\"a\"", "\"t\"", PLAIN)
+    assert cut_text(good) is .Some(_)
+    // Cut short anywhere, or with something after it.
+    for n in 0..good.len() { assert cut_text(good[..n].clone()) is .None }
+    assert cut_text("$good,") is .None
+    for m in ["{\"version\":2}", "{\"fragments\":[]}", "{\"version\":2,\"version\":2,\"fragments\":[]}", "{\"version\":-1,\"fragments\":[]}", "{\"version\":2,\"fragments\":[],\"fragments\":[]}", "{\"version\":2,\"fragments\":[],}", "[]", ""] { assert cut_text(m) is .None }
+}
+
+test "a cut knows the map and its chapters" {
+    let .Some(c) = cut_text("{\"version\":2,\"mappingRevision\":1,\"generator\":\"x\",\"generatedAt\":null,\"precision\":\"sentence\",\"fragments\":[{\"startSeconds\":3,\"endSeconds\":4,\"href\":\"a\",\"text\":\"\"},{\"startSeconds\":1,\"endSeconds\":2,\"href\":\"b\",\"text\":\"\"},{\"startSeconds\":2,\"endSeconds\":9,\"href\":\"\\u0061\",\"text\":\"\"}],\"recoveryGaps\":[{\"startSeconds\":1,\"endSeconds\":2}]}") else { assert false; return }
+    assert c.version == 2 && c.revision == 1 && c.generator == Option<str>.Some("x") && c.made is .None && c.gaps.len() == 1
+    assert c.places.len() == 2 && c.places[0].href == "a" && c.places[0].from == 2.0 && c.places[0].to == 9.0 && c.places[0].count == 2 && c.places[1].count == 1
+}
+
+test "a map longer than the window is cut the same from its file" {
+    provide { std.sys.MemFs } {
+        let one = map_with("0.1", "12.50", "\"é.xhtml\"", "\"Words \\u00e9 enough to fill a line of the book.\"", PLAIN)
+        let s = one[26..one.len() - 2].clone()
+        let map = std.text.with_capacity(3000000)
+        map.push("{\"version\":2,\"fragments\":[")
+        map.push(s)
+        while map.len() < 2500000 { map.push(if map.len() % 3 == 0 { " , " } else { "," }); map.push(s) }
+        // One sentence that is larger than a window by itself.
+        map.push(",{\"startSeconds\":1.0,\"endSeconds\":2.0,\"href\":\"b\",\"text\":\"${std.text.repeat("long ", 500000)}\"}],\"precision\":\"sentence\",\"recoveryGaps\":[]}")
+        try {
+            let path = "/map.json"
+            std.sys.write_text(path, map)?
+            let fd = std.sys.Fs.open(path, .Read)?
+            let a = cut_file(fd, map.len())
+            std.sys.close_quiet(move fd)
+            let b = cut_text(map)
+            let (.Some(x), .Some(y)) = (a, b) else { assert false; return }
+            assert x.pieces.len() == y.pieces.len() && x.pieces.len() > 10000 && x.places.len() == 2 && x.precision == y.precision
+            for i in 0..x.pieces.len() { assert x.pieces[i].from == y.pieces[i].from && x.pieces[i].to == y.pieces[i].to && x.pieces[i].words == y.pieces[i].words && x.pieces[i].place == y.pieces[i].place }
+        } catch { std.sys.IoError { .. } => assert false }
+    }
+}

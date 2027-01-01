@@ -1,0 +1,200 @@
+/// Reads an archive from disk piece by piece, however large. The index at its end decides what is in it; every number
+/// there is checked against the file before it is used.
+namespace boxes
+
+pub const MOST: u64 = 26843545600
+pub const RESERVE: u64 = 268435456
+
+pub struct Bad { pub why: str }
+priv fn bad(why: str) -> Bad { Bad { why: why.clone() } }
+
+pub struct Entry {
+    pub name: str
+    pub size: u64
+    pub crc: u32
+    /// Where its packed bytes start, how many there are and how they are packed: 0 plain, 8 deflated.
+    from: u64
+    packed: u64
+    method: u64
+}
+
+/// Free bytes where the unpacked files go.
+pub service Room { fn free() -> Option<u64>; }
+
+priv const SHORT: u64 = 65535
+priv const LONG: u64 = 4294967295
+
+/// Exactly `n` bytes at `at`.
+priv fn piece(fd: std.os.Fd, at: u64, n: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { Bad } {
+    let out = std.bytes.Bytes.with_capacity(n)
+    while out.len() < n {
+        let got = try { std.sys.Fs.read_at(fd, at + out.len(), n - out.len(), mut out)? } catch { std.sys.IoError { .. } => 0u64 }
+        if got == 0 { fail bad("The archive is cut short.") }
+    }
+    out
+}
+
+priv fn number(d: [u8], at: u64, bytes: u64) -> u64 fails { Bad } {
+    if d.len() < bytes || at > d.len() - bytes { fail bad("The archive is damaged.") }
+    let n: u64 = 0
+    for i in 0..bytes { n = n | (d[at + i].to_u64() << (i * 8)) }
+    n
+}
+
+priv fn less(a: u64, b: u64) -> u64 fails { Bad } { if a < b { fail bad("The archive is damaged.") }; a - b }
+
+/// A plain file name: one that cannot lead anywhere.
+pub fn name_fits(name: [u8]) -> bool {
+    if name.len() == 0 || name.len() > 255 { return false }
+    let text: Option<str> = try std.text.from_utf8_slice(name)
+    let .Some(s) = text else { return false }
+    if s == "." || s == ".." { return false }
+    for i in 0..name.len() {
+        let b = name[i]
+        if b < 32 || b == 127 || b == '/' || b == '\\' { return false }
+        // The control characters above ASCII, U+0080 to U+009F.
+        if b == 194 && i + 1 < name.len() && name[i + 1] < 160 { return false }
+    }
+    true
+}
+
+/// Fills in the numbers too large for their usual places. They must all be there, once, with nothing left over.
+priv fn widened(extra: [u8], mut values: [u64; 4]) fails { Bad } {
+    let needed = values[0] == LONG || values[1] == LONG || values[2] == LONG || values[3] == SHORT
+    let found = false
+    let at: u64 = 0
+    while at < extra.len() {
+        let (kind, len) = (number(extra, at, 2)?, number(extra, at + 2, 2)?)
+        let (from, end) = (at + 4, at + 4 + len)
+        if end > extra.len() { fail bad("The archive is damaged.") }
+        at = end
+        if kind != 1 { continue }
+        if found { fail bad("The archive is damaged.") }
+        found = true
+        for i in 0..4u64 {
+            if values[i] != (if i == 3 { SHORT } else { LONG }) { continue }
+            let w: u64 = if i == 3 { 4 } else { 8 }
+            if from + w > end { fail bad("The archive is damaged.") }
+            values[i] = number(extra, from, w)?
+            from += w
+        }
+        if from != end { fail bad("The archive is damaged.") }
+    }
+    if needed && !found { fail bad("The archive is damaged.") }
+}
+
+/// Where the index lies: its start, its end and how many entries it has.
+priv fn index_of(fd: std.os.Fd, length: u64) -> (u64, u64, u64) needs { std.sys.Fs } fails { Bad } {
+    if length < 22 || length > MOST { fail bad("This is not a ZIP archive.") }
+    let tail = std.num.min(length, 22 + SHORT)
+    let end = piece(fd, length - tail, tail)?
+    let d = end.view_of()
+    let at = tail - 22
+    while !(number(d, at, 4)? == 0x06054b50 && number(d, at + 20, 2)? == tail - at - 22) { if at == 0 { fail bad("This is not a ZIP archive.") }; at -= 1 }
+    if number(d, at + 4, 4)? != 0 { fail bad("The archive is spread over several disks.") }
+    let values = [number(d, at + 8, 2)?, number(d, at + 10, 2)?, number(d, at + 12, 4)?, number(d, at + 16, 4)?]
+    let full = [SHORT, SHORT, LONG, LONG]
+    let stop = length - tail + at
+    let locator = if stop >= 20 { piece(fd, stop - 20, 20)? } else { std.bytes.Bytes.new() }
+    if locator.len() == 20 && number(locator, 0, 4)? == 0x07064b50 {
+        if number(locator, 4, 4)? != 0 || number(locator, 16, 4)? != 1 { fail bad("The archive is spread over several disks.") }
+        let place = number(locator, 8, 8)?
+        let size = less(less(stop, 32)?, place)?
+        if size < 44 || size > 65536 { fail bad("The archive is damaged.") }
+        let r = piece(fd, place, 56)?
+        if number(r, 0, 4)? != 0x06064b50 || number(r, 4, 8)? != size || number(r, 14, 2)? < 45 || number(r, 16, 8)? != 0 { fail bad("The archive is damaged.") }
+        for i in 0..4u64 {
+            let wide = number(r, 24 + 8 * i, 8)?
+            if values[i] != full[i] && values[i] != wide { fail bad("The archive is damaged.") }
+            values[i] = wide
+        }
+        stop = place
+    } else { for i in 0..4u64 { if values[i] == full[i] { fail bad("The archive is damaged.") } } }
+    if values[0] != values[1] || less(stop, values[3])? != values[2] { fail bad("The archive is damaged.") }
+    (values[3], stop, values[0])
+}
+
+/// Everything in the archive, in the order of its index. `most` entries at the utmost, `MOST` bytes unpacked. The index
+/// and the note in front of each file must agree. `plain` also demands plain names, no two alike, and no folders.
+pub fn entries(fd: std.os.Fd, length: u64, most: u64, plain: bool) -> Vec<Entry> needs { std.sys.Fs } fails { Bad } {
+    let (start, end, count) = index_of(fd, length)?
+    if count > most { fail bad("The archive holds too many files.") }
+    let seen: Set<str> = Set.new()
+    let out: Vec<Entry> = []
+    let total: u64 = 0
+    let at = start
+    for _ in 0..count {
+        let h = piece(fd, at, 46)?
+        let (n, e) = (number(h, 28, 2)?, number(h, 30, 2)?)
+        let next = at + 46 + n + e + number(h, 32, 2)?
+        if number(h, 0, 4)? != 0x02014b50 || n == 0 || next > end { fail bad("The archive is damaged.") }
+        let name = piece(fd, at + 46, n)?
+        if plain && !name_fits(name) { fail bad("The archive holds an unsafe name.") }
+        let extra = piece(fd, at + 46 + n, e)?
+        let v = [number(h, 24, 4)?, number(h, 20, 4)?, number(h, 42, 4)?, number(h, 34, 2)?]
+        widened(extra, mut v)?
+        if v[0] > MOST - total || v[1] > MOST || v[3] != 0 || less(start, v[2])? < 30 { fail bad("The archive is damaged.") }
+        total += v[0]
+        let l = piece(fd, v[2], 30)?
+        let (ln, le) = (number(l, 26, 2)?, number(l, 28, 2)?)
+        let from = v[2] + 30 + ln + le
+        if number(l, 0, 4)? != 0x04034b50 || ln != n || v[1] > less(start, from)? { fail bad("The archive is damaged.") }
+        if number(l, 6, 2)? != number(h, 8, 2)? || number(l, 8, 2)? != number(h, 10, 2)? { fail bad("The archive is damaged.") }
+        let again = piece(fd, v[2] + 30, n)?
+        if again.view_of() != name.view_of() { fail bad("The archive is damaged.") }
+        let lv = [number(l, 22, 4)?, number(l, 18, 4)?, 0u64, 0u64]
+        widened(piece(fd, v[2] + 30 + n, le)?, mut lv)?
+        // Without a note after the file, the one before it has to be right.
+        if number(l, 6, 2)? & 8 == 0 && (lv[0] != v[0] || lv[1] != v[1] || number(l, 14, 4)? != number(h, 16, 4)?) { fail bad("The archive is damaged.") }
+        let (flags, method) = (number(h, 8, 2)?, number(h, 10, 2)?)
+        if flags & 1 != 0 { fail bad("The archive is encrypted.") }
+        if method != 0 && method != 8 || method == 0 && v[0] != v[1] { fail bad("The archive uses a packing this app does not read.") }
+        let text = std.text.from_utf8_lossy(name)
+        if plain && !seen.insert(text.clone()) { fail bad("The archive holds a file twice.") }
+        out.push(Entry { name: text, size: v[0], crc: number(h, 16, 4)?.to_u32(), from, packed: v[1], method })
+        at = next
+    }
+    if at != end { fail bad("The archive is damaged.") }
+    out
+}
+
+/// Unpacks one entry into `out` and answers its SHA-256. A small archive that unpacks to more than its index says is
+/// stopped at the first byte too many, and the reserve of free storage is never touched.
+pub fn unpack(fd: std.os.Fd, e: Entry, out: std.os.Fd) -> str needs { std.sys.Fs, Room } fails { Bad } {
+    let (done, wrote, sum) = (0u64, 0u64, 0u32)
+    let hash = std.crypto.Sha256.new()
+    // The streaming decoder reads gzip, which is the same packing between a fixed start and the checksum and size.
+    let d = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: e.size })
+    let plain: Vec<u8> = []
+    if e.method == 8 { let _ = try { std.compress.gzip.Decoder.push_bounded(mut d, b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03", 0, mut plain)? } catch { _ => fail bad("A file in the archive is damaged.") } }
+    while done < e.packed {
+        let p = piece(fd, e.from + done, std.num.min(262144, e.packed - done))?
+        done += p.len()
+        if e.method == 0 { keep(p.view_of(), e, mut wrote, mut sum, mut hash, out)?; continue }
+        if done == e.packed { for n in [e.crc.to_u64(), e.size & LONG] { for q in 0..4u64 { p.push_byte(((n >> (q * 8)) & 255).to_u8()) } } }
+        while true {
+            plain.clear()
+            let (_, made) = try { std.compress.gzip.Decoder.push_bounded(mut d, p.view_of(), 1048576, mut plain)? } catch { _ => fail bad("A file in the archive is damaged.") }
+            p = std.bytes.Bytes.new()
+            if made == 0 { break }
+            keep(plain, e, mut wrote, mut sum, mut hash, out)?
+        }
+    }
+    while e.method == 8 && e.packed > 0 {
+        plain.clear()
+        let made = try { std.compress.gzip.Decoder.finish_bounded(mut d, 1048576, mut plain)? } catch { _ => fail bad("A file in the archive is damaged.") }
+        if made == 0 { break }
+        keep(plain, e, mut wrote, mut sum, mut hash, out)?
+    }
+    if wrote != e.size || sum != e.crc { fail bad("A file in the archive is damaged.") }
+    std.enc.hex_str(hash.finish())
+}
+
+priv fn keep(b: [u8], e: Entry, mut wrote: u64, mut sum: u32, mut hash: std.crypto.Sha256, out: std.os.Fd) needs { std.sys.Fs, Room } fails { Bad } {
+    if b.len() > e.size - wrote { fail bad("A file in the archive is damaged.") }
+    if (Room.free() ?? std.u64.MAX) < RESERVE { fail bad("Not enough free space.") }
+    sum = std.hash.crc32_from(sum, b)
+    hash.update(b)
+    try { std.sys.Fs.write_all(out, b)? } catch { std.sys.IoError { .. } => fail bad("The file could not be written.") }
+    wrote += b.len()
+}

@@ -1,0 +1,185 @@
+/// The client's side of a relay (TURN, RFC 8656) over UDP: one address there for one of our sockets, and a channel
+/// for each place it sends to. The relay's answers are only believed with the password's hash on them.
+namespace rtc
+
+pub const MOST_RELAYS: u64 = 16
+priv const MOST_CHANNELS: u64 = 48
+priv const MINUTE: u64 = 60 * SECOND
+
+priv const ALLOCATE: u16 = 0x0003
+priv const REFRESH: u16 = 0x0004
+priv const BIND: u16 = 0x0009
+priv const INCOMING: u16 = 0x0017
+priv const OK: u16 = 0x0100
+priv const REFUSED: u16 = 0x0110
+
+@derive(Copy, Eq)
+priv enum Lease { Asking, Held, Lost }
+
+priv struct Lane { to: Place, ready: bool, dead: bool, id: [u8; 12], tries: u64, next: u64 }
+
+pub struct Relay {
+    pub base: u64
+    pub server: u64
+    pub relayed: Option<Place>
+    /// What the relay saw as our address.
+    pub mapped: Option<Place>
+    priv lease: Lease
+    priv realm: Vec<u8>
+    priv nonce: Vec<u8>
+    priv key: [u8; 16]
+    priv keyed: bool
+    priv refused: u64
+    priv id: [u8; 12]
+    priv tries: u64
+    priv next: u64
+    priv lanes: Vec<Lane>
+}
+
+pub fn Relay.new(base: u64, server: u64, now: u64) -> Relay { Relay { base, server, relayed: .None, mapped: .None, lease: .Asking, realm: [], nonce: [], key: [0; 16], keyed: false, refused: 0, id: [0; 12], tries: 0, next: now, lanes: [] } }
+
+pub fn Relay.is_decided(r: Relay) -> bool { r.lease != Lease.Asking }
+
+/// A request with what proves who asks, when the relay has said how.
+priv fn Relay.request(r: Relay, kind: u16, id: [u8; 12], user: str) -> StunOut {
+    let q = StunOut.new(kind, id)
+    if r.keyed { q.add(USERNAME, user); q.add(REALM, r.realm); q.add(NONCE, r.nonce) }
+    q
+}
+
+priv fn Relay.seal(r: Relay, move q: StunOut) -> Vec<u8> { if r.keyed { q.finish(.Some(r.key), true) } else { q.finish(.None, true) } }
+
+/// Asks for a channel to `to`, unless there is one.
+pub fn Relay.reach(mut r: Relay, to: Place, now: u64) {
+    for l in r.lanes { if l.to == to { return } }
+    if r.lanes.len() < MOST_CHANNELS && r.lease == Lease.Held { r.lanes.push(Lane { to, ready: false, dead: false, id: [0; 12], tries: 0, next: now }) }
+}
+
+/// The next request that is due, if any.
+pub fn Relay.tick(mut r: Relay, now: u64, s: Server, id: [u8; 12]) -> Option<Vec<u8>> {
+    r.learn_key(s)
+    if r.lease == Lease.Lost { return .None }
+    if now >= r.next {
+        if r.tries >= 6 { r.lose(); return .None }
+        r.next = now + (500 * MS << std.num.min(r.tries, 3))
+        r.tries += 1
+        r.id = id
+        let q = r.request(if r.lease == Lease.Held { REFRESH } else { ALLOCATE }, id, s.user)
+        if r.lease == Lease.Asking { q.add(TRANSPORT, [17u8, 0, 0, 0]) }
+        return .Some(r.seal(move q))
+    }
+    if r.lease != Lease.Held { return .None }
+    for n in 0..r.lanes.len() {
+        if r.lanes[n].dead || now < r.lanes[n].next { continue }
+        if r.lanes[n].tries >= 6 { r.lanes[n].dead = true; r.lanes[n].ready = false; continue }
+        r.lanes[n].next = now + (500 * MS << std.num.min(r.lanes[n].tries, 3))
+        r.lanes[n].tries += 1
+        r.lanes[n].id = id
+        let q = r.request(BIND, id, s.user)
+        q.add_u32(CHANNEL_NUMBER, (0x4000 + n.to_u32()) << 16)
+        q.add_place(PEER_ADDRESS, r.lanes[n].to)
+        return .Some(r.seal(move q))
+    }
+    .None
+}
+
+priv fn Relay.lose(mut r: Relay) { r.lease = .Lost; r.relayed = .None; r.lanes.clear() }
+
+/// Takes an answer to one of our requests. False when it is not one.
+pub fn Relay.take_answer(mut r: Relay, now: u64, d: [u8]) -> bool {
+    if !is_stun(d) || r.lease == Lease.Lost { return false }
+    let .Some(m) = Stun.read(d) else { return false }
+    let lane = for n in 0..r.lanes.len() { if r.lanes[n].tries > 0 && r.lanes[n].id == m.id { break Option<u64>.Some(n) } } else { .None }
+    if lane is .None && (r.tries == 0 || m.id != r.id) { return false }
+    let verb = m.kind & 0xfeef
+    let fine = m.kind & 0x0110 == OK
+    if (!fine && m.kind & 0x0110 != REFUSED) || (lane is .Some(_) && verb != BIND) || (lane is .None && verb != ALLOCATE && verb != REFRESH) { return true }
+    if !fine {
+        let code = m.error(d)
+        // It asks who we are, or its question has grown old. Ask again with the new one, though not for ever.
+        if (code == 401 && !r.keyed) || (code == 438 && r.keyed) {
+            r.refused += 1
+            if m.get(d, REALM) is .Some(v) { if r.realm.len() == 0 && v.len > 0 && v.len <= 763 { r.realm = v.to_vec() } }
+            if m.get(d, NONCE) is .Some(v) { if v.len > 0 && v.len <= 763 { r.nonce = v.to_vec() } }
+            if r.refused > 64 || r.realm.len() == 0 || r.nonce.len() == 0 { r.lose(); return true }
+            if lane is .Some(n) { r.lanes[n].next = now; r.lanes[n].tries = 0 } else { r.next = now; r.tries = 0 }
+            r.keyed = false
+            return true
+        }
+        if !r.keyed || !m.is_from(d, r.key) { return true }
+        if lane is .Some(n) { r.lanes[n].dead = true; r.lanes[n].ready = false } else { r.lose() }
+        return true
+    }
+    if !r.keyed || !m.is_from(d, r.key) || m.is_strange() { return true }
+    if lane is .Some(n) {
+        // A channel lasts ten minutes and the permission it brings five.
+        r.lanes[n].ready = true
+        r.lanes[n].tries = 0
+        r.lanes[n].next = now + 4 * MINUTE
+        return true
+    }
+    if verb == ALLOCATE {
+        let .Some(p) = m.get_place(d, RELAYED_ADDRESS) else { r.lose(); return true }
+        if !p.is_usable() { r.lose(); return true }
+        r.relayed = .Some(p)
+        r.mapped = m.get_place(d, MAPPED_ADDRESS)
+        r.lease = .Held
+    }
+    let life = std.num.min(m.get_u32(d, LIFETIME) ?? 600, 3600).to_u64()
+    if life < 10 { r.lose(); return true }
+    r.tries = 0
+    r.next = now + life * SECOND / 2
+    true
+}
+
+/// Learns the password's key once the relay has named its realm. RFC 8489 makes it with MD5.
+pub fn Relay.learn_key(mut r: Relay, s: Server) {
+    if r.keyed || r.realm.len() == 0 { return }
+    let told = std.bytes.Bytes.new()
+    told.push_str("${s.user}:")
+    told.push_bytes(r.realm)
+    told.push_str(":${s.password}")
+    r.key = std.crypto.md5(told.view_of())
+    r.keyed = true
+}
+
+/// `data` as it goes to the relay for `to`. `.None` until there is a channel.
+pub fn Relay.wrap(r: Relay, to: Place, data: Vec<u8>) -> Option<Vec<u8>> {
+    if data.len() > 1400 { return .None }
+    for n in 0..r.lanes.len() {
+        if !r.lanes[n].ready || r.lanes[n].to != to { continue }
+        let b = std.bytes.Bytes.with_capacity(data.len() + 4)
+        b.push_u16_be(0x4000 + n.to_u16())
+        b.push_u16_be(data.len().to_u16())
+        b.push_bytes(data)
+        return .Some(b.into_vec())
+    }
+    .None
+}
+
+/// What the relay passes on, and from whom.
+pub fn Relay.unwrap(r: Relay, d: [u8]) -> Option<(Place, Vec<u8>)> {
+    if r.lease != Lease.Held || d.len < 4 { return .None }
+    if d[0] >= 0x40 && d[0] < 0x80 {
+        let n = std.bytes.load_u16_be(d, 0).to_u64() - 0x4000
+        let len = std.bytes.load_u16_be(d, 2).to_u64()
+        if n >= r.lanes.len() || len > d.len - 4 { return .None }
+        return .Some((r.lanes[n].to, d[4..4 + len].to_vec()))
+    }
+    let .Some(m) = Stun.read(d) else { return .None }
+    if m.kind != INCOMING || m.is_strange() { return .None }
+    let .Some(p) = m.get_place(d, PEER_ADDRESS) else { return .None }
+    let .Some(v) = m.get(d, DATA) else { return .None }
+    .Some((p, v.to_vec()))
+}
+
+/// The request that gives the address back.
+pub fn Relay.release(mut r: Relay, s: Server, id: [u8; 12]) -> Option<Vec<u8>> {
+    if r.lease != Lease.Held || !r.keyed { return .None }
+    let q = r.request(REFRESH, id, s.user)
+    q.add_u32(LIFETIME, 0)
+    let out = r.seal(move q)
+    r.lose()
+    std.mem.volatile_zero(mut r.key)
+    .Some(out)
+}

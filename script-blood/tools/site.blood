@@ -1,0 +1,230 @@
+/// The website's own tools: building it, looking at it, and making what its demo and screenshots need.
+namespace tools
+
+priv const SITE: str = "com-operalibre-site"
+/// Without these the site would be put online with holes in it.
+priv const PARTS: [str; 11] = ["index.html", "demo.html", "app.js", "styles.css", "assets/icon.png", "product-demo/index.html", "product-demo/demo-bootstrap.js", "media-credits.html", "product-demo/demo/alice/alice-demo.mp3", "product-demo/demo/alice/alice.epub", "product-demo/demo/alice/alice.sync.json"]
+/// Files every page shares. A browser keeps them, so a changed one needs a new address.
+priv const SHARED: [str; 2] = ["styles.css", "app.js"]
+
+/// The website's folder, from inside it or from anywhere in the checkout.
+priv fn site_folder() -> str needs { std.sys.Fs } fails { Wrong } {
+    if std.sys.Fs.exists("public/index.html") ?? false { return absolute(".") }
+    "${folder_with("$SITE/public")?}/$SITE"
+}
+
+pub fn site(args: Vec<str>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Wrong } {
+    match if args.len() > 0 { args[0].clone() } else { "" } {
+        "build" => build_site(site_folder()?)?,
+        "map" => sentence_map(options_in(args.slice(1, args.len()))?)?,
+        "library" if args.len() == 2 => screenshot_library(site_folder()?, args[1])?,
+        _ => fail wrong("tools site build | serve [FOLDER] | map --timeline FILE --text FILE --output FILE [--until SECONDS] | library FOLDER"),
+    }
+}
+
+/// `public` as it goes online, in `dist`.
+priv fn build_site(folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let (public, dist) = ("$folder/public", "$folder/dist")
+    for p in PARTS { if size_of("$public/$p") is .None { fail wrong("Missing build input: $p") } }
+    remove_folder(dist)?
+    copy_folder(public, dist)?
+    let names: Vec<(str, str)> = []
+    for name in SHARED {
+        let marked = "${without_ending(name)}.${sum_of("$dist/$name")?[..12]}${ending_of(name)}"
+        copy_plain("$dist/$name", "$dist/$marked")?
+        names.push(("\"/$name\"", "\"/$marked\""))
+    }
+    for page in names_in(dist)? {
+        if !page.ends_with(".html") { continue }
+        let text = needed_text("$dist/$page")?
+        for (old, new) in names { text = text.replace(old, new) }
+        write_text("$dist/$page", text)?
+    }
+    say("Built static site in dist/")
+}
+
+/// Serves a folder of the website until the program ends.
+pub fn serve_site(args: Vec<str>) needs { std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } fails { Wrong } {
+    let folder = absolute(if args.len() > 0 { args[0].clone() } else { "${site_folder()?}/public" })
+    let wish = set("PORT") ?? "4173"
+    let port: Option<u64> = try std.num.parse_u64(wish)
+    let .Some(p) = port else { fail wrong("PORT is $wish, and not a number.") }
+    if p == 0 || p > 65535 { fail wrong("PORT is $wish, and not from 1 to 65535.") }
+    let listener = open_front(p.to_u16())?
+    defer std.sys.Net.close_quiet(move listener)
+    say("OperaLibre website: http://localhost:$p (PID ${std.sys.Process.pid()})")
+    provide { Signed.Live(.None) } { serve(Front { folder, to: .None }, listener) }
+}
+
+/// A file of the website, or the part of it that was asked for.
+pub fn show_part(folder: str, fd: std.os.Fd, method: str, target: str, range: Option<str>) needs { std.sys.Net, std.sys.Fs } fails { std.sys.IoError } {
+    let kept = "Cache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+    let .Some(path) = file_asked(folder, target) else { return refuse(fd, method, "404 Not Found", "Page not found")? }
+    if path != folder && !path.starts_with("$folder/") { return refuse(fd, method, "403 Forbidden", "Forbidden")? }
+    let file = path
+    if size_of(file) is .None { file = "$path/index.html" }
+    let .Some(size) = size_of(file) else { return refuse(fd, method, "404 Not Found", "Page not found")? }
+    let (from, end, status) = match range {
+        .None | .Some("") => (0u64, size, "200 OK"),
+        .Some(r) => match part_of(r, size) { .Some(p) => (p.0, p.1, "206 Partial Content"), .None => { std.sys.Net.send(fd, "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$size\r\nConnection: close\r\n\r\n")?; return } },
+    }
+    let open = std.sys.Fs.open(file, .Read)?
+    defer std.sys.close_quiet(move open)
+    let place = if status.starts_with("206") { "Content-Range: bytes $from-${end - 1}/$size\r\n" } else { "" }
+    std.sys.Net.send(fd, "HTTP/1.1 $status\r\nContent-Type: ${site_kind(file)}\r\nContent-Length: ${end - from}\r\n$place$kept")?
+    if method == "HEAD" { return }
+    while from < end { let n = std.sys.Net.sendfile(fd, open, from, end - from)?; if n == 0 { return }; from += n }
+}
+priv fn refuse(fd: std.os.Fd, method: str, status: str, why: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.send(fd, "HTTP/1.1 $status\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${why.len()}\r\nConnection: close\r\n\r\n${if method == "HEAD" { "" } else { why }}")?
+}
+
+/// Where the file for an address would lie, which may be outside `folder`. None when the address means nothing.
+priv fn file_asked(folder: str, target: str) -> Option<str> {
+    let parts: Vec<str> = []
+    for p in target.split("?")[0].split("#")[0].replace("\\", "/").split("/") {
+        match std.text.lower(p).replace("%2e", ".") { "." => {}, ".." => { let _ = try parts.pop() }, _ => parts.push(p.clone()) }
+    }
+    let path = ""
+    if (try std.url.decode_component(std.text.join(parts, "/"), mut path)) is .Err(_) || path.contains("\0") { return .None }
+    .Some(plain("$folder/$path"))
+}
+
+/// From where to before where `bytes=` asks, if there is something.
+priv fn part_of(range: str, size: u64) -> Option<(u64, u64)> {
+    if !range.starts_with("bytes=") { return .None }
+    let ends = range[6..].clone().split("-")
+    if ends.len() != 2 || !(ends[0] == "" || all_digits(ends[0])) || !(ends[1] == "" || all_digits(ends[1])) || (ends[0] == "" && ends[1] == "") { return .None }
+    let (a, b) = (number_or_most(ends[0]), number_or_most(ends[1]))
+    let from = if ends[0] == "" { size - std.num.min(size, b) } else { a }
+    let end = if ends[0] == "" || ends[1] == "" || b >= size { size } else { b + 1 }
+    if from >= end { .None } else { .Some((from, end)) }
+}
+priv fn number_or_most(s: str) -> u64 { let n: Option<u64> = try std.num.parse_u64(s); n ?? 18446744073709551615 }
+
+priv fn site_kind(file: str) -> str {
+    match ending_of(file) {
+        ".html" => "text/html; charset=utf-8", ".css" => "text/css; charset=utf-8", ".js" => "text/javascript; charset=utf-8", ".json" => "application/json; charset=utf-8", ".txt" | ".md" => "text/plain; charset=utf-8",
+        ".mp3" => "audio/mpeg", ".epub" => "application/epub+zip", ".jpg" => "image/jpeg", ".png" => "image/png", ".webp" => "image/webp", ".svg" => "image/svg+xml", ".ttf" => "font/ttf", ".webmanifest" => "application/manifest+json", _ => "application/octet-stream",
+    }
+}
+
+// The demo's sentence map, from words that were aligned on this computer.
+
+/// The chapter of the demo's EPUB that is read aloud.
+priv const CHAPTER: str = "4040227324556390537_11-h-1.htm.xhtml"
+
+/// A time to a thousandth of a second, as a number and as it is written.
+priv struct Moment { at: f64, text: str }
+
+priv fn sentence_map(o: Map<str, str>) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { Wrong } {
+    let (.Some(timeline), .Some(words_file), .Some(output)) = (o.get_view("timeline"), o.get_view("text"), o.get_view("output")) else { fail wrong("site map needs --timeline, --text and --output.") }
+    let wish = o.get_view("until") ?? "127.2"
+    let until: Option<f64> = try std.num.parse_f64(wish)
+    let .Some(last) = until else { fail wrong("--until is $wish, and not a number.") }
+    let transcript = needed_text(words_file)?
+    let sentences: Vec<std.json.Value> = []
+    collect(json_file(timeline)?, mut sentences)
+    let out: Vec<str> = []
+    // How far the transcript was read, in bytes and in the halves of UTF-16 that the aligner and browsers count in.
+    let (read, units, words): (u64, u64, u64) = (0, 0, 0)
+    for s in sentences {
+        let text = trimmed(word(s, "text") ?? { fail wrong("A sentence has no text.") })
+        let (from, to) = (moment(s, "startTime")?, moment(s, "endTime")?)
+        if text == "" || seconds(s, "endTime")? <= seconds(s, "startTime")? { fail wrong("Empty or zero-duration sentence") }
+        let .Some(place) = find(transcript, text, read) else { fail wrong("The transcript does not go on with \"$text\".") }
+        let begin = units + units_of(transcript[read..place])
+        let length = units_of(text)
+        read = place + text.len()
+        units = begin + length
+        if to.at > last { continue }
+        if from.at < 0.0 || from.at >= to.at { fail wrong("Invalid sentence timing") }
+        let spoken: Vec<str> = []
+        if member(s, "timeline") is .Some(.List { items }) {
+            for i in 0..items.len() {
+                if !says(items[i], "type", "word") { continue }
+                let (.Some(a), .Some(b)) = (whole(items[i], "startOffsetUtf16"), whole(items[i], "endOffsetUtf16")) else { fail wrong("A word of \"$text\" has no place in the text.") }
+                if a >= begin && b >= a && b - begin <= length { spoken.push("[${moment(items[i], "startTime")?.text},${moment(items[i], "endTime")?.text},${a - begin},${b - a}]") }
+            }
+        }
+        words += spoken.len()
+        out.push("{\"startSeconds\":${from.text},\"endSeconds\":${to.text},\"href\":\"$CHAPTER\",\"text\":${quote(text)},\"words\":[${std.text.join(spoken, ",")}]}")
+    }
+    if out.len() == 0 { fail wrong("No sentences within the excerpt") }
+    write_text(output, "{\"version\":2,\"precision\":\"sentence\",\"generator\":\"echogarden-3.3.0-dtw-ra\",\"generatedAt\":\"${iso_time(std.sys.Clock.wall())}\",\"fragments\":[${std.text.join(out, ",")}]}\n")?
+    say("Generated ${out.len()} sentence fragments and $words word timings.")
+}
+
+priv fn collect(v: std.json.Value, mut out: Vec<std.json.Value>) {
+    let .List { items } = v else { return }
+    for i in 0..items.len() {
+        if says(items[i], "type", "sentence") { out.push(items[i].clone()) } else if member(items[i], "timeline") is .Some(inner) { collect(inner, mut out) }
+    }
+}
+
+priv fn seconds(v: std.json.Value, key: str) -> f64 fails { Wrong } {
+    if member(v, key) is .Some(m) { if m.as_f64() is .Some(x) { return x } }
+    fail wrong("A sentence or word has no $key.")
+}
+/// Rounded as Python does it: what lies exactly in the middle goes to the even side.
+priv fn moment(v: std.json.Value, key: str) -> Moment fails { Wrong } {
+    let x = seconds(v, key)?
+    if x == std.f64.floor(x) { if member(v, key) is .Some(m) { let t = std.json.encode(m); if !t.contains(".") && !t.contains("e") && !t.contains("E") { return Moment { at: x, text: t } } } }
+    let text = std.text.fmt_f64_fixed(x, 3)
+    // Only odd sixteenths have a fourth and last decimal, a 5.
+    let sixteenths = x * 16.0
+    if sixteenths == std.f64.floor(sixteenths) && std.f64.floor(x * 8.0) != x * 8.0 {
+        let low = std.f64.floor(x * 1000.0)
+        text = std.text.fmt_f64_fixed((if std.f64.floor(low / 2.0) * 2.0 == low { low } else { low + 1.0 }) / 1000.0, 3)
+    }
+    while text.ends_with("0") && !text.ends_with(".0") { text = text[..text.len() - 1].clone() }
+    let at: Option<f64> = try std.num.parse_f64(text)
+    Moment { at: at ?? x, text }
+}
+priv fn units_of(s: str) -> u64 { let n: u64 = 0; for i in 0..s.len() { let b = s.byte(i); if b & 192 != 128 { n += if b >= 240 { 2 } else { 1 } } }; n }
+
+// The library that the website's screenshots show: the opening chapters of five LibriVox recordings and the demo's own book.
+
+priv struct Reading { book: str, cover: str, author: str, reader: str, genre: str, year: str, item: str, files: [(str, str); 3] }
+priv const READINGS: [Reading; 5] = [
+    Reading { book: "Pride and Prejudice", cover: "pride", author: "Jane Austen", reader: "Karen Savage", genre: "Classics", year: "1813", item: "pride_prejudice_krs_librivox", files: [("pride_and_prejudice_01_austen_64kb.mp3", "Chapter 1"), ("pride_and_prejudice_02_austen_64kb.mp3", "Chapter 2"), ("pride_and_prejudice_03_austen_64kb.mp3", "Chapter 3")] },
+    Reading { book: "Frankenstein", cover: "frankenstein", author: "Mary Shelley", reader: "Cori Samuel", genre: "Gothic", year: "1818", item: "frankenstein_cs_librivox", files: [("frankenstein_02_shelley_64kb.mp3", "Letter I"), ("frankenstein_03_shelley_64kb.mp3", "Letter II"), ("frankenstein_04_shelley_64kb.mp3", "Letter III")] },
+    Reading { book: "Treasure Island", cover: "treasure", author: "Robert Louis Stevenson", reader: "Adrian Praetzellis", genre: "Adventure", year: "1883", item: "treasure_island_ap_librivox", files: [("treasure_island_01-02_stevenson_64kb.mp3", "At the Admiral Benbow"), ("treasure_island_03-04_stevenson_64kb.mp3", "The Black Spot"), ("", "")] },
+    Reading { book: "The Adventures of Sherlock Holmes", cover: "holmes", author: "Arthur Conan Doyle", reader: "Ruth Golding", genre: "Mystery", year: "1892", item: "adventures_sherlock_holmes_rg_librivox", files: [("adventuresholmes_01_doyle_64kb.mp3", "A Scandal in Bohemia, Part 1"), ("adventuresholmes_02_doyle_64kb.mp3", "A Scandal in Bohemia, Part 2"), ("", "")] },
+    Reading { book: "Moby-Dick", cover: "moby", author: "Herman Melville", reader: "Stewart Wills", genre: "Adventure", year: "1851", item: "moby_dick_librivox", files: [("mobydick_001_002_melville_64kb.mp3", "Loomings"), ("mobydick_003_melville_64kb.mp3", "The Spouter-Inn"), ("", "")] },
+]
+priv const ALICE: Reading = Reading { book: "Alice's Adventures in Wonderland", cover: "alice", author: "Lewis Carroll", reader: "Kristen McQuillin", genre: "Classics", year: "1865", item: "", files: [("alice-demo.mp3", "Down the Rabbit-Hole"), ("", ""), ("", "")] }
+
+priv fn screenshot_library(site: str, out: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Wrong } {
+    let kept = "$out/.downloads"
+    make_folder(kept)?
+    for r in READINGS {
+        for i in 0..3 {
+            let (file, chapter) = r.files[i]
+            if file == "" { continue }
+            if (size_of("$kept/$file") ?? 0) == 0 {
+                // It gets its name once it is whole, so that one that was cut off is fetched again.
+                let _ = run_text("curl", ["-fsSL", "--retry", "2", "-o", "$kept/$file.part", "https://archive.org/download/${r.item}/$file"])?
+                move_file("$kept/$file.part", "$kept/$file")?
+            }
+            add_chapter(site, out, r, "$kept/$file", i + 1, chapter, true)?
+        }
+    }
+    let alice = "$site/public/product-demo/demo/alice"
+    add_chapter(site, out, ALICE, "$alice/alice-demo.mp3", 1, ALICE.files[0].1, false)?
+    let there = "$out/${ALICE.book}/${ALICE.book}"
+    copy_plain("$alice/alice.epub", "$there.epub")?
+    copy_plain("$alice/alice.sync.json", "$there.sync.json")?
+    say("Screenshot library ready in $out")
+}
+
+/// The recording as it is, with a cover and tags that say what it is. `bare` leaves out those it had.
+priv fn add_chapter(site: str, out: str, r: Reading, recording: str, number: u64, chapter: str, bare: bool) needs { std.sys.Fs, std.sys.Process } fails { Wrong } {
+    let folder = "$out/${r.book}"
+    make_folder(folder)?
+    let args: Vec<str> = ["-v", "error", "-y", "-i", recording.clone(), "-i", "$site/demo-source/screenshot-covers/${r.cover}.png", "-map", "0:a", "-map", "1:v", "-c:a", "copy", "-c:v", "mjpeg", "-q:v", "3", "-id3v2_version", "3"]
+    if bare { args.push("-map_metadata"); args.push("-1") }
+    for (key, value) in [("title", chapter.clone()), ("album", r.book.clone()), ("artist", r.author.clone()), ("album_artist", r.author.clone()), ("composer", r.reader.clone()), ("genre", r.genre.clone()), ("date", r.year.clone()), ("publisher", "LibriVox")] { args.push("-metadata"); args.push("$key=$value") }
+    for a in ["-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)", "-disposition:v", "attached_pic", "$folder/0$number $chapter.mp3"] { args.push(a.clone()) }
+    let _ = run_text("ffmpeg", args)?
+}

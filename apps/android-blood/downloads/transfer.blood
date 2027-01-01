@@ -1,0 +1,197 @@
+/// Fetches one file. A cut connection keeps what arrived, and the next try asks for the rest, but only if the server
+/// says it is still the same file. What is not certainly whole is never called whole.
+namespace downloads
+
+/// What the worker needs from the phone.
+pub service Phone {
+    /// Whether the system wants this work to stop now.
+    fn stopped() -> bool;
+    /// Free bytes where `path` is.
+    fn room(path: str) -> Option<u64>;
+    fn show(title: str, fraction: f64);
+    /// For tests: a stand-in for Libro.fm on this machine.
+    fn libro_stand_in() -> Option<str>;
+}
+
+/// Hears how much of a file there is, and how much there will be when that is known. False: the book is gone.
+pub service Progress { fn seen(done: u64, whole: Option<u64>) -> bool; }
+
+pub enum Trouble {
+    /// The book was cancelled or asked for anew.
+    Gone,
+    Stopped,
+    /// Too large for one book: trying again would not help.
+    TooLarge,
+    Failed { why: str },
+}
+priv fn failed(why: str) -> Trouble { Trouble.Failed { why: why.clone() } }
+
+priv const AWAY: str = "The server could not be reached."
+priv const UNSAFE: str = "A secure connection to the server could not be made. It needs a valid certificate and TLS 1.3."
+/// Why there was no answer, never with the address in it.
+priv fn unreached(kind: http.RequestError) -> str { if kind is .Tls { .. } { UNSAFE } else { AWAY } }
+priv const TORN: str = "The download was incomplete. Retry it."
+priv const FULL: str = "There is not enough free storage for this book."
+priv const REDIRECTS: u64 = 5
+
+priv fn may_ask(w: Allowed, a: Address) -> bool needs { Phone } {
+    if w is .Libro { if Phone.libro_stand_in() is .Some(o) { return a.origin() == o } }
+    w.allows(a)
+}
+
+/// Asks for the file, following redirects only to where its token may go. Each hop is checked before it is asked.
+priv fn ask(first: Address, w: Allowed, from: u64, mark: str) -> http.HttpStream from {} needs { Phone, http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+    let a = first.clone()
+    for hop in 0..REDIRECTS + 1 {
+        if !may_ask(w, a) { fail failed(if hop == 0 { "The download is not from the connected server." } else { "The server redirected the download to another address." }) }
+        if Phone.stopped() { fail Trouble.Stopped }
+        let stream = try {
+            // Compressed answers are not asked for: only plain bytes can be counted and continued.
+            let r = http.ClientRequest.with_header(http.ClientRequest.get(a.text()), "accept-encoding", "identity")?
+            if from > 0 { r = http.ClientRequest.with_header(move r, "range", "bytes=$from-")?; r = http.ClientRequest.with_header(move r, "if-range", mark)? }
+            // The server may have to make the file first, so it gets long to answer. Between bytes a minute is enough:
+            // the next try goes on where this one stopped.
+            r = http.ClientRequest.with_timeout(move r, http.ClientTimeout { connect_ms: 60000, headers_ms: 600000, total_ms: 0, idle_ms: 60000 })
+            http.HttpStream.open(r, http.StreamConfig { allow_http: true, allow_private_ips: true, read_chunk_bytes: 65536 })?
+        } catch { http.ClientError.Request { kind, .. } => fail failed(unreached(kind)), _ => fail failed(AWAY) }
+        let status = stream.status()
+        if (status >= 200 && status < 300) || (status == 416 && from > 0) { return move stream }
+        let to = stream.header("location")
+        http.HttpStream.close(move stream)
+        if !(status == 301 || status == 302 || status == 303 || status == 307 || status == 308) { fail failed("The server returned HTTP $status.") }
+        let t = to ?? ""
+        if t.len() == 0 { fail failed("The server redirected the download without a destination.") }
+        let .Some(next) = led_to(a, t) else { fail failed("The server redirected the download to another address.") }
+        a = next.clone()
+    }
+    fail failed("The server redirected the download too many times.")
+}
+
+priv struct Plan { from: u64, whole: u64 }
+
+/// Decides from the answer's head whether it continues what we have, starts anew, or is useless.
+priv fn plan(s: http.HttpStream, have: u64) -> Option<Plan> fails { Trouble } {
+    let length: Option<u64> = if s.framing() is .Sized { len } { .Some(len) } else { .None }
+    if s.status() == 206 {
+        if have == 0 { fail failed("The server returned part of the file. Retry it.") }
+        let .Some(head) = s.header("content-range") else { return .None }
+        let .Some(r) = range_of(head) else { return .None }
+        if r.0 != have { return .None }
+        // The two lengths must tell the same story.
+        let end = r.1 + 1
+        if (r.2 ?? end) != end || (length ?? (end - have)) != end - have { return .None }
+        return .Some(Plan { from: have, whole: end })
+    }
+    if s.status() != 200 { return .None }
+    // An answer that only ends when the connection does could have been cut anywhere.
+    if s.framing() is .UntilClose { fail failed("The server did not say how long the file is.") }
+    .Some(Plan { from: 0, whole: length ?? std.u64.MAX })
+}
+
+/// Fetches `source` into `part`. Answers its length once every byte is there and on the disk.
+pub fn fetch(source: Address, w: Allowed, part: str, kept: u64, most: u64) -> u64 needs { Phone, Progress, http.Tls, http.HostLookup, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+    let have = length(part) ?? 0
+    let mark = if have > 0 { read_mark(part) ?? "" } else { "" }
+    if mark.len() == 0 { drop_part(part); have = 0 }
+    let stream = ask(source, w, have, mark)?
+    let first = try plan(stream, have)
+    let p: Plan = match first {
+        .Err(e) => { http.HttpStream.close(move stream); fail e.clone() }
+        .Ok(got) => if got is .Some(x) { Plan { from: x.from, whole: x.whole } } else {
+            // It does not continue our part: ask once more for the whole file.
+            http.HttpStream.close(move stream)
+            if have == 0 { fail failed(TORN) }
+            drop_part(part)
+            have = 0
+            stream = ask(source, w, 0, "")?
+            let again = try plan(stream, 0)
+            if again is .Ok(.Some(y)) { Plan { from: y.from, whole: y.whole } } else {
+                http.HttpStream.close(move stream)
+                fail (if again is .Err(e) { e.clone() } else { failed(TORN) })
+            }
+        }
+    }
+    let r = try receive(mut stream, p, part, kept, most)
+    http.HttpStream.close(move stream)
+    match r { .Ok(n) => n, .Err(e) => fail e.clone() }
+}
+
+priv fn receive(mut s: http.HttpStream, p: Plan, part: str, kept: u64, most: u64) -> u64 needs { Phone, Progress, http.Tls, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Trouble } {
+    let known: Option<u64> = if p.whole == std.u64.MAX { .None } else { .Some(p.whole) }
+    if known is .Some(n) {
+        if !fits(kept, n, most) { fail Trouble.TooLarge }
+        if (Phone.room(part) ?? std.u64.MAX) < RESERVE.saturating_add(n - p.from) { fail failed(FULL) }
+    }
+    if p.from == 0 {
+        // The old mark goes first and the new one comes last, so a crash never leaves a new mark beside old bytes.
+        drop_part(part)
+        try {
+            let fd = std.sys.Fs.open(part, .CreateNew)?
+            std.sys.close_quiet(move fd)
+            if strong(s.header("etag") ?? "") is .Some(m) { write_mark(part, m)? }
+        } catch { std.sys.IoError { .. } => fail failed("The download could not be written.") }
+    }
+    let fd = try { std.sys.Fs.open(part, .WriteOnlyNoFollow)? } catch { std.sys.IoError { .. } => fail failed("The download could not be written.") }
+    defer std.sys.close_quiet(move fd)
+    let done = p.from
+    let told: u64 = 0
+    loop {
+        if Phone.stopped() { fail Trouble.Stopped }
+        let more = try { s.next_chunk()? } catch { _ => fail failed(TORN) }
+        let .Some(c) = more else { break }
+        let n = c.len()
+        if !fits(kept, done.saturating_add(n), most) { fail Trouble.TooLarge }
+        if (known ?? std.u64.MAX) - done < n { fail failed(TORN) }
+        if (Phone.room(part) ?? std.u64.MAX) < RESERVE { fail failed(FULL) }
+        let at: u64 = 0
+        while at < n { at += try { std.sys.Fs.write_at(fd, done + at, c.view_of()[at..])? } catch { std.sys.IoError { kind, .. } => fail failed(if kind is .Other { code } && code == std.os.ENOSPC { FULL } else { "The download could not be written." }) } }
+        done += n
+        let now = std.sys.Clock.now()
+        if now - told >= 500000000 { told = now; if !Progress.seen(done, known) { fail Trouble.Gone } }
+    }
+    if done == 0 || (known ?? done) != done { fail failed(TORN) }
+    // Only what the disk confirms may take the finished file's name.
+    if (try std.sys.Fs.sync(fd, .Stable)) is .Err(_) { fail failed("The download could not be written.") }
+    done
+}
+
+/// One file for the page itself, with headers of its own. They go to the first address's origin and nowhere else.
+pub fn save_once(source: Address, headers: Map<str, str>, part: str) -> u64 needs { Phone, http.Tls, http.HostLookup, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { StoreFail } {
+    let a = source.clone()
+    for hop in 0..REDIRECTS + 1 {
+        if a.origin() != source.origin() { fail StoreFail { why: "The server redirected the download to another address." } }
+        let stream = try {
+            let r = http.ClientRequest.with_header(http.ClientRequest.get(a.text()), "accept-encoding", "identity")?
+            for k in headers.keys() { r = http.ClientRequest.with_header(move r, k, headers.get_cloned(k) ?? "")? }
+            r = http.ClientRequest.with_timeout(move r, http.ClientTimeout { connect_ms: 60000, headers_ms: 600000, total_ms: 0, idle_ms: 60000 })
+            http.HttpStream.open(r, http.StreamConfig { allow_http: true, allow_private_ips: true, read_chunk_bytes: 65536 })?
+        } catch { http.ClientError.Request { kind, .. } => fail StoreFail { why: unreached(kind) }, _ => fail StoreFail { why: AWAY } }
+        let status = stream.status()
+        if status >= 300 && status < 400 {
+            let next = led_to(a, stream.header("location") ?? "")
+            http.HttpStream.close(move stream)
+            let .Some(n) = next else { fail StoreFail { why: "The server redirected the download to another address." } }
+            a = n.clone()
+            continue
+        }
+        let r: Result<u64, StoreFail> = if status == 200 { try keep_all(mut stream, part) } else { Result.Err(StoreFail { why: "The server returned HTTP $status." }) }
+        http.HttpStream.close(move stream)
+        match r { .Ok(n) => return n, .Err(e) => fail e }
+    }
+    fail StoreFail { why: "The server redirected the download too many times." }
+}
+
+priv fn keep_all(mut s: http.HttpStream, part: str) -> u64 needs { Phone, http.Tls, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { StoreFail } {
+    if s.framing() is .UntilClose { fail StoreFail { why: "The server did not say how long the file is." } }
+    let fd = try { std.sys.Fs.open(part, .ReadWriteCreateTrunc)? } catch { std.sys.IoError { .. } => fail StoreFail { why: "The download could not be written." } }
+    defer std.sys.close_quiet(move fd)
+    let done: u64 = 0
+    loop {
+        let more = try { s.next_chunk()? } catch { _ => fail StoreFail { why: TORN } }
+        let .Some(c) = more else { break }
+        if (Phone.room(part) ?? std.u64.MAX) < RESERVE { fail StoreFail { why: FULL } }
+        try { std.sys.Fs.write_all(fd, c.view_of())? } catch { std.sys.IoError { .. } => fail StoreFail { why: "The download could not be written." } }
+        done += c.len()
+    }
+    done
+}

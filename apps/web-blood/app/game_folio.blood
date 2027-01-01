@@ -1,0 +1,341 @@
+/// Folio: falling blocks. Nothing runs while nothing happens: one timer waits for the next row or for the piece to lie still.
+namespace app
+
+const FOLIO_SAVE: str = "operalibre.games.folio.tetris"
+/// How long a piece lies before it stays, and how often a turn or a step begins that anew.
+const LIES_MS: f64 = 550.0
+const NUDGES: u64 = 8
+
+@derive(Copy, Eq)
+enum Pad { None, Left, Right, Down }
+@derive(Copy)
+struct Slide { x: f64, y: f64, step_x: f64, step_y: f64, cols: u64 = 0, rows: u64 = 0, over: bool = false }
+
+struct Falling {
+    f: Option<rules.Folio> = .None
+    paused: bool = false
+    /// How long the piece has fallen towards the next row and how long it has lain, until `since`.
+    fallen: f64 = 0.0
+    lain: f64 = 0.0
+    since: f64 = 0.0
+    nudges: u64 = 0
+    /// The timers under way, by number.
+    timer: u32 = 0
+    repeat: u32 = 0
+    thump: u32 = 0
+    confirm: u32 = 0
+    pad: Pad = .None
+    slide: Option<Slide> = .None
+    /// Full rows that just went, one bit each, and the words over them.
+    flash: u32 = 0
+    flashes: u32 = 0
+    popup: str = ""
+    popup_big: bool = false
+    popups: u32 = 0
+    pulse: u32 = 0
+    asks: bool = false
+    message: str = "Tap to rotate, slide to move, use the drop button to place."
+}
+@derive(Copy)
+enum FolioMsg { Fall, Pause, Resume, Fresh, Again, Key, Hidden, Blur, Down, Move, Up, Lost, Press(Pad), Release(Pad), Tapped(Pad), Repeat, Turn, Drop, Hold, Thumped, Flashed(u32), Read(u32), Doubt }
+
+fn App.open_folio(mut a: App, mut p: dom.Page<Msg>) {
+    let c = a.games.chance
+    let f = if a.stored(FOLIO_SAVE) is .Some(s) { rules.read_folio(std.bytes.of_str(s), mut c) } else { rules.Folio.new(0.0, mut c) }
+    a.games.chance = c
+    a.games.folio = Falling { f: .Some(f), since: a.now }
+    let n = a.games.round
+    a.games.watches = [p.watch("window", "{\"event\":\"visibilitychange\",\"on\":\"document\"}", .Games(.Folio(n, .Hidden))), p.watch("window", "{\"event\":\"blur\"}", .Games(.Folio(n, .Blur)))]
+    a.folio_goes_on(mut p)
+}
+
+priv fn App.folio_after(a: App, mut p: dom.Page<Msg>, ms: f64, m: FolioMsg) -> u32 { after(mut p, ms, .Games(.Folio(a.games.round, m))) }
+priv fn lies(f: rules.Folio) -> bool { let below = rules.Piece { row: f.active.row + 1, ..f.active }; !f.fits(below) }
+priv fn App.folio(a: App) -> rules.Folio { if a.games.folio.f is .Some(f) { f } else { let c = a.games.chance; rules.Folio.new(0.0, mut c) } }
+
+/// Counts the time since the last look, before anything changes.
+priv fn App.folio_time(mut a: App) {
+    let f = a.folio()
+    let more = rules.most(0.0, a.now - a.games.folio.since)
+    a.games.folio.since = a.now
+    if a.games.folio.paused || f.over { return }
+    if lies(f) { a.games.folio.lain += more } else { a.games.folio.lain = 0.0; a.games.folio.fallen += more }
+}
+
+/// Keeps the game and waits for what comes next.
+priv fn App.folio_goes_on(mut a: App, mut p: dom.Page<Msg>) {
+    let f = a.folio()
+    a.keep(mut p, FOLIO_SAVE, f.write())
+    p.stop(a.games.folio.timer)
+    a.games.folio.timer = 0
+    if a.games.folio.paused || f.over { a.stop_pad(mut p); return }
+    let wait = if lies(f) { LIES_MS - a.games.folio.lain } else { rules.fall_ms(f.level) - a.games.folio.fallen }
+    a.games.folio.timer = a.folio_after(mut p, rules.most(0.0, std.f64.ceil(wait)), .Fall)
+}
+priv fn App.stop_pad(mut a: App, mut p: dom.Page<Msg>) { p.stop(a.games.folio.repeat); a.games.folio.repeat = 0; a.games.folio.pad = .None }
+
+priv fn App.folio_plays(a: App) -> bool { !a.games.folio.paused && !a.folio().over }
+priv fn App.nudged(mut a: App) { if a.games.folio.lain > 0.0 && a.games.folio.nudges < NUDGES { a.games.folio.lain = 0.0; a.games.folio.nudges += 1 } }
+
+priv fn App.folio_step(mut a: App, rows: i64, cols: i64, soft: bool) -> bool {
+    let f = a.folio()
+    if a.games.folio.paused || !f.shift(rows, cols) { return false }
+    if cols != 0 { a.nudged() }
+    if rows > 0 { a.games.folio.fallen = 0.0 }
+    if soft { f.score += 1.0; f.best = rules.most(f.best, f.score) }
+    a.games.folio.f = .Some(f)
+    true
+}
+priv fn App.folio_turn(mut a: App, mut p: dom.Page<Msg>, by: i64) {
+    let f = a.folio()
+    if a.games.folio.paused || !f.turn(by) { return }
+    a.nudged()
+    a.knock(mut p, "LIGHT")
+    a.games.folio.f = .Some(f)
+}
+priv fn App.folio_hold(mut a: App, mut p: dom.Page<Msg>) {
+    let f = a.folio()
+    let c = a.games.chance
+    if a.games.folio.paused || !f.set_aside(mut c) { return }
+    a.games.chance = c
+    a.games.folio.f = .Some(f)
+    a.folio_new_piece()
+    a.knock(mut p, "LIGHT")
+    a.games.folio.message = "Tucked into Hold."
+}
+priv fn App.folio_new_piece(mut a: App) { a.games.folio.lain = 0.0; a.games.folio.fallen = 0.0; a.games.folio.nudges = 0 }
+
+priv fn App.folio_drop(mut a: App, mut p: dom.Page<Msg>) {
+    let f = a.folio()
+    let c = a.games.chance
+    if a.games.folio.paused { return }
+    let .Some(l) = f.drop(mut c) else { return }
+    a.games.chance = c
+    p.stop(a.games.folio.thump)
+    a.games.folio.thump = a.folio_after(mut p, 110.0, .Thumped)
+    a.landed(mut p, f, l, true)
+}
+
+/// The piece stays where it is.
+priv fn App.landed(mut a: App, mut p: dom.Page<Msg>, f: rules.Folio, l: rules.Landing, dropped: bool) {
+    a.games.folio.f = .Some(f)
+    a.folio_new_piece()
+    a.no_doubt(mut p)
+    let (rows, left) = (0u64, l.rows)
+    while left > 0 { left = left & (left - 1); rows += 1 }
+    if rows == 0 {
+        a.knock(mut p, if dropped { "MEDIUM" } else { "LIGHT" })
+        if dropped && l.points > 0.0 { a.games.folio.pulse += 1 }
+    } else {
+        a.knock(mut p, "MEDIUM")
+        a.games.folio.pulse += 1
+        a.games.folio.flash = l.rows
+        a.games.folio.flashes += 1
+        let _ = a.folio_after(mut p, 240.0, .Flashed(a.games.folio.flashes))
+        let words = "${match rows { 1 => "Single", 2 => "Double", 3 => "Triple", _ => "Tetris!" }}${if f.combo > 1.0 { " ×${rules.number(f.combo)}" } else { "" }} +${rules.number(l.points)}"
+        a.games.folio.popup = words.clone()
+        a.games.folio.popup_big = rows >= 2 || f.combo > 1.0
+        a.games.folio.popups += 1
+        let _ = a.folio_after(mut p, 850.0, .Read(a.games.folio.popups))
+        a.games.folio.message = words
+    }
+    if f.over { a.games.folio.message = "Stack reached the top. Tap play again anytime." }
+}
+priv fn App.no_doubt(mut a: App, mut p: dom.Page<Msg>) { p.stop(a.games.folio.confirm); a.games.folio.confirm = 0; a.games.folio.asks = false }
+
+priv fn App.folio_fresh(mut a: App, mut p: dom.Page<Msg>, sure: bool) {
+    let f = a.folio()
+    if !sure && f.score > 0.0 && !f.over && !a.games.folio.asks {
+        a.games.folio.asks = true
+        a.games.folio.confirm = a.folio_after(mut p, 3000.0, .Doubt)
+        a.games.folio.message = "Tap again to start a fresh stack."
+        return
+    }
+    a.stop_pad(mut p); a.no_doubt(mut p)
+    a.knock(mut p, "LIGHT")
+    let c = a.games.chance
+    a.games.folio.f = .Some(rules.Folio.new(f.best, mut c))
+    a.games.chance = c
+    a.folio_new_piece()
+    a.games.folio.slide = .None; a.games.folio.paused = false; a.games.folio.flash = 0; a.games.folio.popup = ""
+    a.games.folio.message = "Fresh stack. Tap to rotate, slide to move, use the drop button to place."
+}
+
+priv fn App.folio_pad(mut a: App, mut p: dom.Page<Msg>, x: Pad, knocks: bool) {
+    let moved = match x { .Left => a.folio_step(0, -1, false), .Right => a.folio_step(0, 1, false), .Down => a.folio_step(1, 0, true), .None => false }
+    if moved && knocks { a.knock(mut p, "LIGHT") }
+}
+
+priv fn App.folio_slides(mut a: App, mut p: dom.Page<Msg>, h: dom.Heard) {
+    let .Some(s) = a.games.folio.slide else { return }
+    if s.over { return }
+    if !a.folio_plays() { a.games.folio.slide = .None; return }
+    let col = rules.most(15.0, (if h.w > 0.0 { h.w } else { 165.0 }) / 9.0)
+    let row = rules.most(18.0, col * 1.15)
+    let x = h.x - s.step_x
+    if x.abs() >= col {
+        let steps = std.f64.floor(x.abs() / col)
+        let to: i64 = if x < 0.0 { -1 } else { 1 }
+        let any = false
+        for _ in 0..steps.to_u64() { if a.folio_step(0, to, false) { any = true } }
+        // Against a wall it follows the finger, so that turning back works at once.
+        s.step_x = if any { s.step_x + steps * to.to_f64() * col } else { h.x }
+        s.step_y = h.y
+        s.cols += steps.to_u64()
+        if any { a.knock(mut p, "LIGHT") }
+        a.games.folio.slide = .Some(s)
+        return
+    }
+    let (down, all_x, all_y) = (h.y - s.step_y, h.x - s.x, h.y - s.y)
+    if s.cols == 0 && s.rows == 0 && all_y <= -38.0 && all_y.abs() > all_x.abs() * 1.35 { s.over = true; a.games.folio.slide = .Some(s); a.folio_hold(mut p); return }
+    if down >= row && down > x.abs() * 1.35 {
+        let steps = std.f64.floor(down / row)
+        for _ in 0..steps.to_u64() { if a.folio_step(1, 0, true) { s.rows += 1 } }
+        s.step_y += steps * row
+        a.games.folio.slide = .Some(s)
+    }
+}
+
+fn App.at_folio(mut a: App, mut p: dom.Page<Msg>, m: FolioMsg, h: dom.Heard) {
+    a.folio_time()
+    let over = a.folio().over
+    match m {
+        .Fall => {
+            a.games.folio.timer = 0
+            if !a.folio_plays() { return }
+            let f = a.folio()
+            if lies(f) { let c = a.games.chance; let l = f.land(0.0, mut c); a.games.chance = c; a.landed(mut p, f, l, false) } else { let _ = f.shift(1, 0); a.games.folio.f = .Some(f); a.games.folio.fallen = 0.0 }
+        }
+        .Pause => if !over { a.stop_pad(mut p); a.knock(mut p, "LIGHT"); a.games.folio.paused = !a.games.folio.paused }
+        .Resume => { a.knock(mut p, "LIGHT"); a.games.folio.paused = false }
+        .Fresh => a.folio_fresh(mut p, false)
+        .Again => a.folio_fresh(mut p, true)
+        .Hidden => if !seen(h) && !over { a.stop_pad(mut p); a.games.folio.paused = true }
+        .Blur => a.stop_pad(mut p)
+        .Key => match h.text {
+            "ArrowLeft" => a.folio_pad(mut p, .Left, true), "ArrowRight" => a.folio_pad(mut p, .Right, true), "ArrowDown" => a.folio_pad(mut p, .Down, false),
+            "ArrowUp" | "x" | "X" => a.folio_turn(mut p, 1), "z" | "Z" => a.folio_turn(mut p, -1), " " => a.folio_drop(mut p), "c" | "C" | "Shift" => a.folio_hold(mut p),
+            _ => if !over { a.games.folio.paused = !a.games.folio.paused },
+        }
+        .Down => if a.folio_plays() && a.games.folio.slide is .None { a.games.folio.slide = .Some(Slide { x: h.x, y: h.y, step_x: h.x, step_y: h.y }) }
+        .Move => a.folio_slides(mut p, h)
+        .Up => if a.games.folio.slide is .Some(s) {
+            a.games.folio.slide = .None
+            let (x, y) = (h.x - s.x, h.y - s.y)
+            if !s.over && a.folio_plays() && x * x + y * y < 196.0 && s.cols == 0 && s.rows == 0 { a.folio_turn(mut p, 1) }
+        }
+        .Lost => a.games.folio.slide = .None
+        .Press(x) => if a.folio_plays() { a.stop_pad(mut p); a.games.folio.pad = x; a.folio_pad(mut p, x, true); a.games.folio.repeat = a.folio_after(mut p, 145.0, .Repeat) }
+        .Repeat => { let x = a.games.folio.pad; if x != Pad.None { a.folio_pad(mut p, x, false); a.games.folio.repeat = a.folio_after(mut p, if x == Pad.Down { 42.0 } else { 45.0 }, .Repeat) } }
+        .Release(x) => if x == a.games.folio.pad { a.stop_pad(mut p) }
+        .Tapped(x) => a.folio_pad(mut p, x, true)
+        .Turn => a.folio_turn(mut p, 1)
+        .Drop => a.folio_drop(mut p)
+        .Hold => a.folio_hold(mut p)
+        .Thumped => a.games.folio.thump = 0
+        .Flashed(n) => if n == a.games.folio.flashes { a.games.folio.flash = 0 }
+        .Read(n) => if n == a.games.folio.popups { a.games.folio.popup = "" }
+        .Doubt => { a.games.folio.confirm = 0; a.games.folio.asks = false }
+    }
+    a.folio_goes_on(mut p)
+}
+
+priv fn draw_mini(mut v: dom.View<Msg>, kind: u8) {
+    let all = rules.Piece { kind, rot: 0, row: 0, col: 0 }.cells()
+    let (top, left, bottom, right) = (9i64, 9i64, 0i64, 0i64)
+    for c in all { top = std.num.min(top, c.0); left = std.num.min(left, c.1); bottom = std.num.max(bottom, c.0); right = std.num.max(right, c.1) }
+    v.el("span", "folio-mini-grid") { mut v =>
+        v.attr("style", "--folio-p-rows: ${bottom - top + 1}; --folio-p-cols: ${right - left + 1};"); v.attr("aria-hidden", "true")
+        for c in all { v.el("span", "folio-block color-${kind + 1}") { mut v => v.attr("style", "grid-area: ${c.0 - top + 1} / ${c.1 - left + 1};") } }
+    }
+}
+priv fn name_of(k: u8) -> str { let i = k.to_u64(); rules.PIECE_NAMES[i..i + 1].clone() }
+
+priv fn App.draw_pad(a: App, mut v: dom.View<Msg>, x: Pad, name: str, i: Icon, size: u64, off: bool) {
+    let n = a.games.round
+    v.el("button", if a.games.folio.pad == x { "folio-pad-btn pressed" } else { "folio-pad-btn " }) { mut v =>
+        v.attr("type", "button"); v.flag("disabled", off); v.attr("aria-label", name)
+        v.on("pointerdown.main.hold", .Games(.Folio(n, .Press(x)))); for e in ["pointerup", "pointercancel", "lostpointercapture"] { v.on(e, .Games(.Folio(n, .Release(x)))) }
+        v.on("click.key", .Games(.Folio(n, .Tapped(x))))
+        icon(mut v, i, size, true)
+    }
+}
+priv fn App.draw_deed(a: App, mut v: dom.View<Msg>, class: str, name: str, i: Icon, size: u64, off: bool, m: FolioMsg) {
+    let n = a.games.round
+    v.el("button", class) { mut v => v.attr("type", "button"); v.flag("disabled", off); v.attr("aria-label", name); v.on("pointerdown.main", .Games(.Folio(n, m))); v.on("click.key", .Games(.Folio(n, m))); icon(mut v, i, size, true) }
+}
+
+fn App.draw_folio(a: App, mut v: dom.View<Msg>) {
+    let g = a.games.folio
+    let f = a.folio()
+    let n = a.games.round
+    let off = g.paused || f.over
+    let (score, best, lines, level) = (rules.number(f.score), rules.number(f.best), rules.number(f.lines), rules.number(f.level))
+    v.attr("class", "game-card match-game folio-game"); v.attr("aria-label", "Folio Tetris game")
+    v.el("div", "game-title-row") { mut v =>
+        game_title(mut v, icon_layout_grid(), "Falling blocks", "Folio")
+        v.el("span", "game-controls") { mut v =>
+            game_button(mut v, if g.paused { icon_play() } else { icon_pause() }, if g.paused { "Resume Folio" } else { "Pause Folio" }, f.over, .Folio(n, .Pause))
+            v.el("button", if g.asks { "game-reset armed" } else { "game-reset " }) { mut v => plain(mut v, .Games(.Folio(n, .Fresh))); v.attr("aria-label", if g.asks { "Tap again to restart Folio" } else { "New game" }); icon(mut v, icon_rotate_ccw(), 16, true) }
+        }
+    }
+    v.el("div", "game-tallies") { mut v =>
+        v.el("div", "match-record") { mut v => v.words("span", "", "Best · Lines"); v.words("strong", "", "$best · $lines") }
+        v.el("div", "match-score") { mut v => v.words("span", "", "Score"); v.one_of("strong", "", "${g.pulse}") { mut v => v.attr("class", if g.pulse > 0 { "score-bump" } else { "" }); v.text(score) } }
+    }
+    v.el("div", "match-play-area") { mut v =>
+        v.el("div", "match-board-frame") { mut v => v.el("div", "match-board folio-board") { mut v =>
+            v.attrs("tabindex=0|role=application"); v.attr("aria-label", "Folio Tetris. Level $level, $lines lines, score $score. Arrow keys move, Up rotates, Space hard drops, C holds, P pauses.")
+            v.on("keydown.own.prevent=ArrowLeft ArrowRight ArrowDown ArrowUp Space Shift x X z Z c C p P", .Games(.Folio(n, .Key)))
+            v.el("div", "folio-play-row") { mut v => a.draw_well(mut v, f); a.draw_side(mut v, f, off) }
+            v.el("div", "folio-deck") { mut v =>
+                v.attrs("role=group|aria-label=Block controls")
+                v.el("div", "folio-deck-move") { mut v => a.draw_pad(mut v, .Left, "Move left", icon_chevron_left(), 20, off); a.draw_pad(mut v, .Down, "Soft drop", icon_arrow_down(), 18, off); a.draw_pad(mut v, .Right, "Move right", icon_chevron_right(), 20, off) }
+                v.el("div", "folio-deck-action") { mut v => a.draw_deed(mut v, "folio-pad-btn drop", "Hard drop", icon_arrow_down_to_line(), 18, off, .Drop); a.draw_deed(mut v, "folio-pad-btn accent", "Rotate", icon_rotate_cw(), 19, off, .Turn) }
+            }
+            if g.paused && !f.over { folio_done(mut v, "Paused", "Level $level · $lines lines", "Resume", .Folio(n, .Resume)) }
+            if f.over { folio_done(mut v, "Stack full", "Score $score · Best $best", "Play again", .Folio(n, .Again)) }
+        } }
+        v.el("p", "game-message") { mut v => v.attr("aria-live", "polite"); v.text(g.message) }
+    }
+}
+priv fn folio_done(mut v: dom.View<Msg>, title: str, words: str, act: str, m: GamesMsg) { v.el("div", "shelf-done") { mut v => v.words("strong", "", title); v.words("span", "", words); v.el("button", "") { mut v => plain(mut v, .Games(m)); v.text(act) } } }
+
+priv fn App.draw_well(a: App, mut v: dom.View<Msg>, f: rules.Folio) {
+    let g = a.games.folio
+    let n = a.games.round
+    let looks = [0u8; 180]
+    let own = f.active.kind + 1
+    let ghost = rules.Piece { row: f.landing(), ..f.active }
+    for c in ghost.cells() { if c.0 >= 0 && c.0 < 18 { looks[(c.0 * 10 + c.1).to_u64()] = 100 } }
+    for i in 0..180u64 { if f.board[i] > 0 { looks[i] = f.board[i] } }
+    for c in f.active.cells() { if c.0 >= 0 && c.0 < 18 { looks[(c.0 * 10 + c.1).to_u64()] = own } }
+    v.el("div", if g.thump != 0 { "folio-well thump" } else { "folio-well " }) { mut v =>
+        v.on("pointerdown.main.hold", .Games(.Folio(n, .Down))); v.on("pointermove", .Games(.Folio(n, .Move))); v.on("pointerup", .Games(.Folio(n, .Up))); v.on("pointercancel", .Games(.Folio(n, .Lost)))
+        for i in 0..180u64 {
+            let class = if looks[i] == 100 { "folio-cell ghost color-$own" } else if looks[i] > 0 { "folio-cell filled color-${looks[i]}" } else { "folio-cell" }
+            if (g.flash >> (i / 10).to_u32()) & 1 == 1 { class.push(" clearing") }
+            v.el("span", class) { mut v => v.attr("aria-hidden", "true") }
+        }
+        if g.popup.len() > 0 { v.one_of("span", if g.popup_big { "match-popup cascade" } else { "match-popup " }, "popup ${g.popups}") { mut v => v.attr("style", "left: 50%; top: 42%;"); v.attr("aria-hidden", "true"); v.text(g.popup) } }
+    }
+}
+
+priv fn App.draw_side(a: App, mut v: dom.View<Msg>, f: rules.Folio, off: bool) {
+    let n = a.games.round
+    let next = [name_of(f.queue[i]) for i in 0..std.num.min(3, f.queued)]
+    v.el("aside", "folio-side") { mut v =>
+        v.attr("aria-label", "Hold and next pieces")
+        v.el("button", if f.can_hold { "folio-panel-box folio-hold-box " } else { "folio-panel-box folio-hold-box used" }) { mut v =>
+            v.flag("disabled", !f.can_hold || off); plain(mut v, .Games(.Folio(n, .Hold))); v.attr("aria-label", if f.hold is .Some(k) { "Hold slot: ${name_of(k)}. Tap to swap." } else { "Hold slot empty. Tap to hold active piece." })
+            v.words("span", "folio-panel-label", "Hold")
+            v.el("span", "folio-panel-preview") { mut v => if f.hold is .Some(k) { draw_mini(mut v, k) } else { v.words("span", "folio-empty-dash", "—") } }
+        }
+        v.el("div", "folio-panel-box folio-next-box") { mut v =>
+            v.attr("role", "img"); v.attr("aria-label", "Next pieces: ${std.text.join(next, ", ")}")
+            v.words("span", "folio-panel-label", "Next")
+            v.el("div", "folio-next-list") { mut v => for i in 0..next.len() { v.el("span", "folio-panel-preview") { mut v => draw_mini(mut v, f.queue[i]) } } }
+        }
+        v.el("div", "folio-panel-box folio-level-box") { mut v => v.attr("aria-label", "Level ${rules.number(f.level)}"); v.words("span", "folio-panel-label", "Level"); v.words("strong", "folio-level-value", rules.number(f.level)) }
+    }
+}
