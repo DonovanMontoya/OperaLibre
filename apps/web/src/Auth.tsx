@@ -1,3 +1,4 @@
+import { OpenGiftButton } from "./OpenGiftButton";
 import { PrivacyPolicyLink } from "./PrivacyPolicyLink";
 import { Capacitor } from "@capacitor/core";
 import { BookOpen, ChevronRight, ExternalLink, LogIn, ShieldCheck, Smartphone } from "lucide-react";
@@ -161,6 +162,7 @@ export function ServerSetup({
           ) : null}
 
           <div className="connect-more">
+            <OpenGiftButton disabled={busy} />
             <PrivacyPolicyLink />
             {supportsJellyfin() ? (
               <button
@@ -359,7 +361,10 @@ export function AuthGate({
               </button>
             </p>
           ) : null}
-          <p className="auth-server-meta"><PrivacyPolicyLink /></p>
+          <p className="auth-server-meta">
+            <OpenGiftButton className="auth-linklike" disabled={busy} />
+            <PrivacyPolicyLink />
+          </p>
         </div>
       </form>
     </main>

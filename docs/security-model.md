@@ -69,11 +69,13 @@ The owner, the machine's own administrator, and anyone with write access to `ser
 - Anything an approver decides must be described by the server, not by the person asking. A Libation download request stores the title from the Audible library for that product id and refuses ids the library does not list. Test: `approvers_see_the_audible_title_not_the_one_a_requester_sends`.
 - API responses never carry a password hash or a stored secret. Provider and store settings report only whether a secret is set.
 - Backup export and restore are owner-only, and a restore clears agent tokens and every session but the caller's.
+- Restore rejects invalid or duplicate library book and track IDs before changing any state. Sync jobs accept only letters, digits, hyphens and underscores in book IDs and write generated maps directly inside the server's sync folder.
 
 ### Files and archives
 
 - A path sent by a client is never joined onto a folder. Files are found by id in the catalogue the scanner built, then opened through `open_contained_file`, which refuses links, checks the real path against the library roots, and checks the open handle again.
 - The scanner opens each path component without following links and keeps regular files only (`scan_input.rs`, `library/scan.rs`).
+- Sync generation opens the EPUB and audio under the same library root, hashes the bytes it copies, and gives alignment tools private job files. It checks the original file identities and versions again before publishing a map.
 - Uploaded names go through `sanitize_filename`. Uploads are staged and renamed into place, never overwrite, and are limited in size.
 - EPUBs are read one entry at a time with caps on entry count, entry size and total size. Entry names containing `..`, a backslash or a leading slash are refused.
 - Book text and images from an EPUB are served with `Content-Security-Policy: sandbox; default-src 'none'` and `nosniff`, and the reader shows them in an iframe that cannot run scripts. A book must never be able to run code in the app's origin.
