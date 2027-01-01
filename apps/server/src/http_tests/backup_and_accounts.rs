@@ -1,6 +1,58 @@
 use super::*;
 
 #[tokio::test]
+async fn invalid_library_identities_are_rejected_before_restore_begins() {
+    let server = TestServer::start(2).await;
+    let owner = server.setup_owner().await;
+    let backup = server.get("/api/admin/backup", &owner).await.json();
+    let books = &backup["libraryIdentities"]["books"];
+    assert_eq!(books.as_array().unwrap().len(), 2);
+    let reader = server
+        .add_reader(&owner, "keep-after-invalid-restore")
+        .await;
+    let identities = &server.state.library_identities_file;
+    let before = std::fs::read(identities).unwrap();
+    let safety = server.state.database_path.with_file_name("restore-backups");
+    let mut invalid = Vec::new();
+    for id in ["", "a/b", "a\\b", "..", "/root", "C:\\book", "a%2fb"] {
+        let mut bad = backup.clone();
+        bad["libraryIdentities"]["books"][0]["bookId"] = id.into();
+        invalid.push(bad);
+        let mut bad = backup.clone();
+        bad["libraryIdentities"]["books"][0]["tracks"][0]["trackId"] = id.into();
+        invalid.push(bad);
+    }
+    let mut duplicate = backup.clone();
+    duplicate["libraryIdentities"]["books"][1]["bookId"] = books[0]["bookId"].clone();
+    invalid.push(duplicate);
+    let mut duplicate = backup.clone();
+    duplicate["libraryIdentities"]["books"][1]["tracks"][0]["trackId"] =
+        books[0]["tracks"][0]["trackId"].clone();
+    invalid.push(duplicate);
+    for bad in invalid {
+        let response = server
+            .send_json("POST", "/api/admin/backup", &owner, bad)
+            .await;
+        assert_eq!(
+            response.status,
+            StatusCode::BAD_REQUEST,
+            "{}",
+            response.text()
+        );
+    }
+    assert!(!safety.exists());
+    assert_eq!(std::fs::read(identities).unwrap(), before);
+    assert_eq!(
+        server.get("/api/auth/me", &reader).await.status,
+        StatusCode::OK
+    );
+    let restored = server
+        .send_json("POST", "/api/admin/backup", &owner, backup)
+        .await;
+    assert_eq!(restored.status, StatusCode::OK, "{}", restored.text());
+}
+
+#[tokio::test]
 async fn disconnecting_during_restore_cannot_leave_database_and_account_cache_disagreeing() {
     let server = TestServer::start(1).await;
     let owner = server.setup_owner().await;
