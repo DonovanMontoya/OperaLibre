@@ -758,6 +758,8 @@ fn build_app_state(
         password_request_slots: Arc::new(Semaphore::new(PASSWORD_REQUEST_CAPACITY)),
         password_task_slots: Arc::new(Semaphore::new(PASSWORD_TASK_CONCURRENCY)),
         download_task_slots: Arc::new(Semaphore::new(config.max_concurrent_book_downloads)),
+        download_account_limit: config.max_concurrent_book_downloads.div_ceil(2),
+        download_account_slots: Arc::new(Mutex::new(HashMap::new())),
         gift_sender_slots: Arc::new(Semaphore::new(config.max_concurrent_book_downloads)),
         catalogue_slots: CatalogueSlots::server(),
         catalogue_account_slots: Arc::new(Mutex::new(HashMap::new())),

@@ -122,7 +122,7 @@ The owner, the machine's own administrator, and anyone with write access to `ser
 ### Availability
 
 - Every route has a body limit, and every route that is not a long transfer has a request timeout.
-- A slot a reader can hold open is reclaimed when the client stops taking data. EPUB entries and book downloads both give theirs back after a stall, and EPUB entries are also limited per account. Tests: `a_stalled_book_download_gives_up_its_slot_and_archive`, `a_stalled_epub_entry_gives_up_its_slot_and_fails_when_the_reader_returns`.
+- EPUB entries and archive downloads have per-account limits and release their slots after a stall. ZIP and read-along EPUB downloads share an ordered queue and a total transfer deadline based on archive size. The tests include `a_waiting_reader_gets_the_next_archive_slot`, `a_book_download_has_a_total_time_limit` and `a_stalled_epub_entry_gives_up_its_slot_and_fails_when_the_reader_returns`.
 - Password hashing runs on a bounded worker pool with a bounded queue.
 - Sessions, sign-in throttle entries, pending download requests and gift invitations all have hard caps.
 
