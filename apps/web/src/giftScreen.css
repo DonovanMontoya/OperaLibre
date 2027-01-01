@@ -207,6 +207,33 @@ html.native-app.platform-ios.dark-mode .gift-screen { background: var(--dark-bg,
 .gift-plain { display: grid; justify-items: center; gap: 0.75rem; }
 .gift-screen .gift-plain > p { color: var(--ink-soft, #3a2e26); }
 .gift-plain .gift-actions { margin-top: 1rem; }
+.gift-open-link {
+  display: block;
+  padding: 0.6rem 0;
+  border: 0;
+  background: none;
+  color: var(--oxblood, #8b2e1f);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  cursor: pointer;
+}
+.gift-link-form { width: 100%; min-width: 0; text-align: left; overflow-wrap: anywhere; }
+.gift-link-form label { display: block; margin: 0.75rem 0 0.5rem; font-weight: 600; }
+.gift-link-form input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 52px;
+  padding: 0.8rem 1rem;
+  border: 1px solid rgba(var(--ink-rgb, 26, 20, 16), 0.35);
+  border-radius: 12px;
+  background: transparent;
+  color: inherit;
+  font: 1rem system-ui, sans-serif;
+}
+.gift-link-form input:focus { outline: 2px solid var(--oxblood, #8b2e1f); outline-offset: 2px; }
+.gift-link-form input[aria-invalid="true"] { border-color: var(--oxblood, #8b2e1f); }
 .gift-download { font-variant-numeric: tabular-nums; }
 .gift-download progress { width: 100%; accent-color: var(--oxblood, #8b2e1f); }
 .gift-primary,

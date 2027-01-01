@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { GiftAppBoundary } from "../src/GiftAppBoundary";
+import { OpenGiftButton } from "../src/OpenGiftButton";
 import { useImmersiveOverlayOpen } from "../src/immersiveOverlay";
 import type { GiftDownloadProgress } from "../src/GiftScreen";
 import type { NativeGiftApp } from "../src/giftAppLinks";
@@ -35,10 +36,13 @@ window.nativeGiftTest = { metrics, finish(url) { resolveLaunch(url ? { url } : u
 function Fallback() {
   const covered = useImmersiveOverlayOpen();
   useEffect(() => { metrics.fallbackMounts++; }, []);
-  return <h1 data-native-tabs={covered ? "hidden" : "visible"}>Server onboarding fallback</h1>;
+  return <>
+    <h1 data-native-tabs={covered ? "hidden" : "visible"}>Server onboarding fallback</h1>
+    <OpenGiftButton />
+  </>;
 }
 const query = new URLSearchParams(location.search);
 // `?receiving=off` starts with the device's receiving switch off, as a new install does.
 let receivingOn = false;
 const receiving = query.get("receiving") === "off" ? { enabled: () => receivingOn, set(value: boolean) { receivingOn = value; } } : undefined;
-createRoot(document.getElementById("root")!).render(<GiftAppBoundary enabled={query.get("enabled") === "1"} native transport={transport} loadApp={loadApp} receiving={receiving}><Fallback /></GiftAppBoundary>);
+createRoot(document.getElementById("root")!).render(<GiftAppBoundary enabled={query.get("enabled") === "1"} native associatedOrigins={["https://owner.example"]} transport={transport} loadApp={loadApp} receiving={receiving}><Fallback /></GiftAppBoundary>);

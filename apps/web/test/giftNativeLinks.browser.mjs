@@ -5,7 +5,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 
 const fragment = `gift=${"a".repeat(64)}&broker=${encodeURIComponent("https://owner.example")}&key=${"b".repeat(43)}&signing=${"c".repeat(43)}&id=gift____________`;
-const uri = `operalibre://gift#${fragment}`;
+const uri = `https://owner.example/gift#${fragment}`;
 const base = `${process.env.OPERALIBRE_GIFT_TEST_ORIGIN ?? "http://127.0.0.1:5199"}/test/gift-native-links.html`;
 
 test("the recipient sees connection, saved bytes and verification before success", { timeout: 15000 }, async () => {
@@ -94,6 +94,7 @@ test("disabled gift gate performs no native lookup and rejects query URI injecti
     const page = await browser.newPage();
     await page.goto(`${base}?enabled=0#${fragment}`);
     await page.getByRole("heading", { name: "Server onboarding fallback" }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Open a gift" }).count(), 0);
     assert.equal(await page.evaluate(() => window.nativeGiftTest.metrics.registrations), 0);
     assert.equal(await page.evaluate(() => window.nativeGiftTest.metrics.launches), 0);
     assert.equal(await page.evaluate(() => window.nativeGiftTest.metrics.previews), 0);
@@ -145,5 +146,58 @@ test("a gift link contacts nothing until this device turns receiving on, and a l
     await page.getByRole("heading", { name: "Server onboarding fallback" }).waitFor();
     await page.locator('[data-native-tabs="visible"]').waitFor();
     assert.equal(await page.evaluate(() => window.nativeGiftTest.metrics.fallbackMounts), 1);
+  } finally { await browser.close(); }
+});
+
+test("stock recipients can paste a private HTTPS link without automatic routing or clipboard access", { timeout: 20000 }, async () => {
+  const browser = await chromium.launch({ executablePath: process.env.OPERALIBRE_TEST_CHROMIUM || undefined, headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: "reduce" });
+    const requests = [];
+    page.on("request", request => {
+      if (new URL(request.url()).hostname.endsWith(".example")) requests.push(request.url());
+    });
+    await page.addInitScript(() => {
+      window.clipboardReads = 0;
+      Object.defineProperty(navigator, "clipboard", { value: { readText() { window.clipboardReads++; return Promise.resolve(""); } } });
+    });
+    const custom = `operalibre://gift#${fragment}`;
+    const unassociated = `https://gifts.example/gift#${fragment}`;
+    await page.goto(`${base}?enabled=1&receiving=off`);
+    await page.waitForFunction(() => window.nativeGiftTest?.metrics.launches === 1);
+    await page.evaluate(value => window.nativeGiftTest.finish(value), custom);
+    const open = page.getByRole("button", { name: "Open a gift" });
+    await open.waitFor();
+    await page.evaluate(value => window.nativeGiftTest.open(value), unassociated);
+    await page.evaluate(value => window.nativeGiftTest.open(value), custom);
+    await open.click();
+    const input = page.getByLabel("Private gift link");
+    await input.waitFor();
+    if (process.env.OPERALIBRE_GIFT_SCREENSHOT_DIR) {
+      await mkdir(process.env.OPERALIBRE_GIFT_SCREENSHOT_DIR, { recursive: true });
+      await page.screenshot({ path: path.join(process.env.OPERALIBRE_GIFT_SCREENSHOT_DIR, "gift-entry-mobile.png"), fullPage: true });
+    }
+    await input.fill(custom);
+    await page.getByRole("button", { name: "Preview gift" }).click();
+    await page.getByText("Paste the complete HTTPS gift link from the sender.").waitFor();
+    await input.fill(unassociated);
+    await page.getByText("owner.example", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await open.click();
+    assert.equal(await input.inputValue(), "");
+    await input.fill(unassociated);
+    await page.getByRole("button", { name: "Preview gift" }).click();
+    await page.getByRole("heading", { name: "Someone sent you a book" }).waitFor();
+    assert.equal(await page.evaluate(() => window.nativeGiftTest.metrics.previews), 0);
+    assert.equal(await page.evaluate(() => window.clipboardReads), 0);
+    assert.deepEqual(requests, []);
+    assert.equal(page.url().includes(fragment), false);
+    assert.equal(await page.evaluate(value => JSON.stringify([localStorage, sessionStorage]).includes(value), fragment), false);
+    await page.getByRole("button", { name: "Turn on gifts and open" }).click();
+    await page.getByRole("heading", { name: "Alex sent you a book" }).waitFor();
+    const metrics = await page.evaluate(() => window.nativeGiftTest.metrics);
+    assert.equal(metrics.previews, 1);
+    assert.equal(metrics.receives, 0);
+    assert.equal(metrics.fallbackMounts, 1);
   } finally { await browser.close(); }
 });

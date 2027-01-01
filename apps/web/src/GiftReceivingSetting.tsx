@@ -1,16 +1,18 @@
 import { SettingsToggle } from "./SettingsToggle";
-import { useState } from "react";
-import { deviceGiftReceiving } from "./giftReceiving";
+import { useSyncExternalStore } from "react";
+import { deviceGiftReceiving, subscribeGiftReceiving } from "./giftReceiving";
+import { OpenGiftButton } from "./OpenGiftButton";
 
 export function GiftReceivingSetting() {
-  const [enabled, setEnabled] = useState(() => deviceGiftReceiving.enabled());
+  const enabled = useSyncExternalStore(subscribeGiftReceiving, deviceGiftReceiving.enabled, () => false);
   return (
     <SettingsToggle
       label="Receive book gifts"
       enabled={enabled}
-      onToggle={() => { deviceGiftReceiving.set(!enabled); setEnabled(!enabled); }}
+      onToggle={() => deviceGiftReceiving.set(!enabled)}
     >
-      Experimental. Opens gift links from people who run their own OperaLibre server. Nothing downloads until you accept a gift.
+      Experimental. Nothing downloads until you accept a book.
+      <OpenGiftButton className="gift-open-link" />
     </SettingsToggle>
   );
 }
