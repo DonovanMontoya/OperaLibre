@@ -9,7 +9,7 @@ import type { Chapter } from "../src/types.ts";
  * update the player has drawn, and `end` the pause and end a file closes with,
  * whose own last clock reading comes along with that pause.
  */
-function listening(starts: number[], bookSeconds: number, from: number) {
+function listening(starts: number[], bookSeconds: number, from: number, fileEnd: number | null = null) {
   // Every save replaces the book, and its chapters with it.
   const segments = () => chapters.buildChapterSegments(starts.map((startSeconds, index): Chapter => ({
     id: `chapter ${index + 1}`, title: "", trackId: "", trackIndex: 0, startSeconds, endSeconds: null, source: "test"
@@ -32,11 +32,13 @@ function listening(starts: number[], bookSeconds: number, from: number) {
     "./chapters": chapters, "./appStorage": {}, "./sleepTimer": {}, "./nativeAudio": {}, "./native": {}, "./formatting": {},
     "./listeningEvents": { listeningEvents: { explainStop: () => {} } }
   }, "useChapterEndSleep");
-  const audioRef = { current: null };
+  const audioRef = { current: fileEnd === null ? null : { duration: fileEnd, currentTime: from } };
+  let clock: number | null = null;
   const intentionalSeekGenerationRef = { current: seeks };
   const pausePlaybackRef = { current: () => { player.stops += 1; player.playing = false; } };
   const setSleepAtChapterEnd = () => { player.timer = false; };
   const draw = () => {
+    if (audioRef.current) audioRef.current.currentTime = clock ?? player.position;
     slot = 0;
     effect = 0;
     return useChapterEndSleep({
@@ -54,6 +56,16 @@ function listening(starts: number[], bookSeconds: number, from: number) {
     report(position: number) { player.position = position; draw(); },
     seek(position: number) { seeks.set("book", (seeks.get("book") ?? 0) + 1); player.position = position; draw(); },
     play() { player.playing = true; draw(); },
+    /** A move made after `drawn` was drawn and before its effects ran. */
+    seekBeforeEffects(position: number, drawnAt: number) {
+      seeks.set("book", (seeks.get("book") ?? 0) + 1);
+      clock = position;
+      player.position = drawnAt;
+      draw();
+      clock = null;
+      player.position = position;
+      drawn = draw();
+    },
     /** Whether the player stops at the end of the file. */
     end(position: number, nextFileStart: number) {
       player.position = position;
@@ -172,4 +184,29 @@ test("a stop does not outlast a new timer, nor a seek by itself", () => {
   const moved = stoppedAtFileEnd();
   moved.seek(175);
   assert.equal(moved.endUndrawn(180), false);
+});
+
+for (const [name, starts, last] of [
+  ["right at the end", [0, 180], 180],
+  ["a hair before the end", [0, 179.9], 179.95]
+] as const) {
+  test(`a chapter found over ${name} of its file is left for that end to stop`, () => {
+    const f = listening([...starts], 540, 179.7, 180);
+    f.report(last);
+    // Pausing here could keep the end from ever being reported.
+    assert.deepEqual([f.player.stops, f.player.timer], [0, true]);
+    assert.equal(f.end(180, 180), true);
+  });
+}
+
+test("a chapter that ends well before its file is still stopped where it ends", () => {
+  const f = listening([0, 170], 540, 169.9, 180);
+  f.report(170.1);
+  assert.deepEqual([f.player.stops, f.player.timer], [1, false]);
+});
+
+test("a chapter skipped into just before the end of a file is the one waited for", () => {
+  const f = listening([0, 179.8], 540, 2, 180);
+  f.seekBeforeEffects(179.8, 2.5);
+  assert.equal(f.end(180, 180), false);
 });

@@ -379,6 +379,13 @@ export function usePlaybackControls({
       return;
     }
     markPlaybackTouched(false, undefined, interruptRestore);
+    if (!nativeAudio && interruptRestore && !pendingSeekRef.current && audio.currentTime >= audio.duration
+      && playbackBook && activeTrackIndex < playbackBook.tracks.length - 1) {
+      // Paused right at the end, before it was reported. play() would start
+      // this file again from its beginning. Only a real end finishes a book.
+      playNextTrack();
+      return;
+    }
     const pendingRequest = {
       bookId: playbackBookIdRef.current,
       cancelGeneration: playCancelGenerationRef.current
