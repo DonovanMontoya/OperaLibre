@@ -38,6 +38,7 @@ operalibre-http-client.workspace = true
 operalibre-audio.workspace = true
 operalibre-alignment.workspace = true
 m4b-chapters = { path = "../../crates/m4b-chapters" }
+launcher-health = { path = "../../crates/launcher-health" }
 pdf-inspect = { path = "../../crates/pdf-inspect" }
 anyhow.workspace = true
 bytes.workspace = true

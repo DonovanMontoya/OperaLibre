@@ -73,7 +73,8 @@ def select(paths, pull_request=False):
             if not pull_request or path in BOOKPLAYER_INPUTS:
                 selected.add('bookplayer')
         elif path.startswith('apps/launcher/'):
-            selected.update({'launcher', 'server_windows', 'web'})
+            # The combined startup contract runs real binaries in the server job.
+            selected.update({'launcher', 'server', 'server_windows', 'web'})
         elif path.startswith('apps/web/ios/'):
             selected.update({'apple', 'carplay', 'web'})
         elif path.startswith('apps/web/android/'):
