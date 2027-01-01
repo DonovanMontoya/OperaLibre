@@ -306,7 +306,14 @@ pub(crate) async fn display_cover(
     book_id: &str,
     original: &CachedCover,
 ) -> Result<CachedCover, ApiError> {
-    resized_cover(covers_dir, book_id, original, CoverVariant::Display).await
+    resized_cover(
+        covers_dir,
+        covers_dir,
+        book_id,
+        original,
+        CoverVariant::Display,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -315,11 +322,44 @@ pub(crate) async fn thumb_cover(
     book_id: &str,
     original: &CachedCover,
 ) -> Result<CachedCover, ApiError> {
-    resized_cover(covers_dir, book_id, original, CoverVariant::Thumb).await
+    resized_cover(
+        covers_dir,
+        covers_dir,
+        book_id,
+        original,
+        CoverVariant::Thumb,
+    )
+    .await
+}
+
+// The catalogue remembers a revision, not an open file. Verify the exact
+// bytes that will be sent or decoded, including when a resize falls back to
+// the original. A concurrent in-place change cannot alter the result.
+pub(crate) fn read_original_cover(
+    cover: &CachedCover,
+    roots: &[PathBuf],
+) -> Result<Vec<u8>, ApiError> {
+    let missing = || ApiError::not_found("Cover art not found");
+    if cover.len > MAX_STORED_COVER_BYTES {
+        return Err(missing());
+    }
+    let file = open_scan_file_in(&cover.path, roots).map_err(|_| missing())?;
+    if file.metadata().map_err(|_| missing())?.len() != cover.len {
+        return Err(missing());
+    }
+    let mut bytes = Vec::with_capacity(cover.len as usize + 1);
+    file.take(cover.len + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| missing())?;
+    if bytes.len() as u64 != cover.len || bytes_etag(&bytes) != cover.etag {
+        return Err(missing());
+    }
+    Ok(bytes)
 }
 
 pub(crate) async fn resized_cover(
     covers_dir: &FsPath,
+    library_root: &FsPath,
     book_id: &str,
     original: &CachedCover,
     variant: CoverVariant,
@@ -333,12 +373,14 @@ pub(crate) async fn resized_cover(
     let path = directory.join(format!("{revision}.jpg"));
     let etag = format!("\"{revision}\"");
     let cached = || async {
-        let metadata = fs::metadata(&path).await.ok()?;
-        (metadata.is_file() && metadata.len() > 0).then(|| CachedCover {
-            path: path.clone(),
-            etag: etag.clone(),
-            len: metadata.len(),
-            mime_type: "image/jpeg".into(),
+        let metadata = fs::symlink_metadata(&path).await.ok()?;
+        (metadata.is_file() && (1..=MAX_STORED_COVER_BYTES).contains(&metadata.len())).then(|| {
+            CachedCover {
+                path: path.clone(),
+                etag: etag.clone(),
+                len: metadata.len(),
+                mime_type: "image/jpeg".into(),
+            }
         })
     };
     if let Some(cover) = cached().await {
@@ -357,24 +399,13 @@ pub(crate) async fn resized_cover(
     if cover_variant_failed(&path) {
         return Err(undecodable_cover());
     }
-    let source = original.path.clone();
-    let expected = original.etag.clone();
+    let original = original.clone();
+    let roots = [covers_dir.to_owned(), library_root.to_owned()];
     // The outer error is a read failure or a changed file, worth trying
     // again; the inner one comes from these exact bytes and never will.
     let (encoded, permit) = tokio::task::spawn_blocking(move || {
-        let mut bytes = Vec::new();
-        let file = std::fs::File::open(source)?;
-        std::io::Read::read_to_end(&mut file.take(MAX_STORED_COVER_BYTES + 1), &mut bytes)?;
-        if bytes.len() as u64 > MAX_STORED_COVER_BYTES {
-            let too_large = ApiError::bad_request("Cover is too large for a display copy.");
-            return Ok((Err(too_large), permit));
-        }
-        if bytes_etag(&bytes) != expected {
-            return Err(ApiError::conflict(
-                "Cover changed while making its display copy.",
-            ));
-        }
-        Ok((encode_resized_cover(&bytes, variant), permit))
+        let bytes = read_original_cover(&original, &roots)?;
+        Ok::<_, ApiError>((encode_resized_cover(&bytes, variant), permit))
     })
     .await
     .map_err(|error| ApiError::internal(error.to_string()))??;
@@ -437,7 +468,13 @@ pub(crate) fn schedule_thumb_warming(state: &AppState) {
                     .iter()
                     .map(|(book_id, cover)| (book_id.clone(), cover.clone()))
                     .collect::<Vec<_>>();
-                warm_thumbs(&state.covers_dir, originals, &state.shutdown.subscribe()).await;
+                warm_thumbs(
+                    &state.covers_dir,
+                    &state.library_root,
+                    originals,
+                    &state.shutdown.subscribe(),
+                )
+                .await;
             }
             warming.running.store(false, Ordering::SeqCst);
             // A request landing between the last pass and the store above
@@ -455,6 +492,7 @@ pub(crate) fn schedule_thumb_warming(state: &AppState) {
 /// reader's own request always has the other.
 pub(crate) async fn warm_thumbs(
     covers_dir: &FsPath,
+    library_root: &FsPath,
     originals: Vec<(String, CachedCover)>,
     shutdown: &tokio::sync::watch::Receiver<bool>,
 ) {
@@ -464,7 +502,14 @@ pub(crate) async fn warm_thumbs(
         }
         // A cover that cannot be resized is remembered by `resized_cover`,
         // and its request serves the original instead.
-        let _ = resized_cover(covers_dir, &book_id, &original, CoverVariant::Thumb).await;
+        let _ = resized_cover(
+            covers_dir,
+            library_root,
+            &book_id,
+            &original,
+            CoverVariant::Thumb,
+        )
+        .await;
     }
 }
 
@@ -950,11 +995,11 @@ mod tests {
         };
 
         let (stop, stopped) = tokio::sync::watch::channel(true);
-        warm_thumbs(dir.path(), originals.clone(), &stopped).await;
+        warm_thumbs(dir.path(), dir.path(), originals.clone(), &stopped).await;
         assert!(!thumb_dir("good").exists(), "warming ran after shutdown");
 
         stop.send_replace(false);
-        warm_thumbs(dir.path(), originals.clone(), &stopped).await;
+        warm_thumbs(dir.path(), dir.path(), originals.clone(), &stopped).await;
         let warmed = std::fs::read_dir(thumb_dir("good")).unwrap().count();
         assert_eq!(warmed, 1);
         // The request path now finds the copy warming made.
@@ -975,8 +1020,9 @@ mod tests {
         let config = crate::test_support::test_config(root.path());
         std::fs::create_dir_all(&config.data_dir).unwrap();
         let mut state = crate::test_support::test_app_state(&config, "warming".into());
+        std::fs::create_dir_all(&state.library_root).unwrap();
         let original = cover_file(
-            root.path(),
+            &state.library_root,
             "cover.png",
             &encoded(ImageFormat::Png, 640, 480),
         );

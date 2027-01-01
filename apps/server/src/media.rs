@@ -155,17 +155,24 @@ pub(crate) async fn get_cover_art(
     } else {
         COVER_CACHE_CONTROL
     };
-    let mut cover = cover.clone();
+    let original = cover.clone();
     drop(library);
-    if let Some(variant) = requested_cover_variant(query.as_deref()) {
+    let resized = if let Some(variant) = requested_cover_variant(query.as_deref()) {
         // Unsupported originals remain available rather than breaking artwork
         // that the browser can display but our bounded raster decoder cannot.
-        if let Ok(resized) =
-            covers::resized_cover(&state.covers_dir, &book_id, &cover, variant).await
-        {
-            cover = resized;
-        }
-    }
+        covers::resized_cover(
+            &state.covers_dir,
+            &state.library_root,
+            &book_id,
+            &original,
+            variant,
+        )
+        .await
+        .ok()
+    } else {
+        None
+    };
+    let cover = resized.as_ref().unwrap_or(&original);
 
     if if_none_match_matches(&headers, &cover.etag) {
         return Ok(Response::builder()
@@ -175,22 +182,42 @@ pub(crate) async fn get_cover_art(
             .body(Body::empty())?);
     }
 
-    // Streamed from the extracted file rather than copied out of a map that
-    // held every cover in the library resident.
-    let file = fs::File::open(&cover.path)
+    let covers_dir = state.covers_dir.clone();
+    let library_root = state.library_root.clone();
+    let body = if let Some(variant) = resized.as_ref() {
+        // The private variant cache uses a tag derived from the original
+        // and resize settings. Stream only the file opened under that cache.
+        let path = variant.path.clone();
+        let len = variant.len;
+        let file = tokio::task::spawn_blocking(move || {
+            let (file, metadata) = ScanRoot::new(&covers_dir)?.open(&path)?;
+            anyhow::ensure!(metadata.len() == len, "Cover changed");
+            Ok::<_, anyhow::Error>(file)
+        })
         .await
+        .map_err(|error| ApiError::internal(error.to_string()))?
         .map_err(|_| ApiError::not_found("Cover art not found"))?;
+        Body::from_stream(ReaderStream::with_capacity(
+            fs::File::from_std(file).take(len),
+            64 * 1024,
+        ))
+    } else {
+        let source = original.clone();
+        let bytes = tokio::task::spawn_blocking(move || {
+            covers::read_original_cover(&source, &[covers_dir, library_root])
+        })
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))??;
+        Body::from(bytes)
+    };
 
     Ok(Response::builder()
         .status(StatusCode::OK)
-        .header(CONTENT_TYPE, cover.mime_type)
+        .header(CONTENT_TYPE, &cover.mime_type)
         .header(CONTENT_LENGTH, cover.len.to_string())
-        .header(ETAG, cover.etag)
+        .header(ETAG, &cover.etag)
         .header(CACHE_CONTROL, cache_control)
-        .body(Body::from_stream(ReaderStream::with_capacity(
-            file,
-            64 * 1024,
-        )))?)
+        .body(body)?)
 }
 
 fn requested_cover_variant(query: Option<&str>) -> Option<covers::CoverVariant> {

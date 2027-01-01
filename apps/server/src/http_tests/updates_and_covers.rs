@@ -695,6 +695,53 @@ async fn cover_upload_persists_rescans_restarts_metadata_edits_and_restores_orig
     assert!(server.get(&format!("/api/books/{id}"), &owner).await.json()["coverArtUrl"].is_null());
 }
 
+#[tokio::test]
+async fn cover_responses_only_send_the_adopted_revision() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let (id, _) = server.first_book_and_track(&owner).await;
+    let upload = server
+        .upload_cover(&id, &owner, "cover.png", &cover_fixture([10, 20, 30]))
+        .await;
+    assert_eq!(upload.status, StatusCode::OK);
+    let url = upload.json()["coverArtUrl"].as_str().unwrap().to_owned();
+    let path = server.state.library.read().await.cover_art[&id]
+        .path
+        .clone();
+    let original = std::fs::read(&path).unwrap();
+    assert_eq!(server.get(&url, &owner).await.body, original);
+
+    // Both a regular replacement of identical size and a truncated file
+    // must fail, including the original served when resizing fails.
+    let mut changed = original.clone();
+    changed[0] ^= 1;
+    for replacement in [&changed[..], &changed[..1]] {
+        std::fs::write(&path, replacement).unwrap();
+        for suffix in ["", "&size=display", "&width=300"] {
+            let response = server.get(&format!("{url}{suffix}"), &owner).await;
+            assert_eq!(response.status, StatusCode::NOT_FOUND, "{suffix}");
+        }
+    }
+    #[cfg(unix)]
+    {
+        // Even identical bytes must be opened under the approved roots.
+        let copy = server.state.database_path.with_file_name("duplicate.png");
+        std::fs::write(&copy, &original).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&copy, &path).unwrap();
+        for suffix in ["", "&size=display"] {
+            let response = server.get(&format!("{url}{suffix}"), &owner).await;
+            assert_eq!(response.status, StatusCode::NOT_FOUND);
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
+    std::fs::write(&path, &original).unwrap();
+    assert_eq!(server.get(&url, &owner).await.body, original);
+    let display = server.get(&format!("{url}&size=display"), &owner).await;
+    assert_eq!(display.status, StatusCode::OK);
+    assert_eq!(display.header(header::CONTENT_TYPE), "image/jpeg");
+}
+
 /// Reopening the app must show covers from the device's cache without waiting
 /// on the server. A URL under the current revision may be kept; anything else
 /// is revalidated, so a replaced cover never sticks.
