@@ -524,6 +524,49 @@ async fn health_reports_whether_the_library_is_still_being_scanned() {
     assert_eq!(body["scanning"], false);
     assert_eq!(body["ready"], true);
     assert_eq!(body["catalogueError"], false);
+    assert!(body.get("launcherProof").is_none());
+}
+
+#[tokio::test]
+async fn health_signs_only_local_launcher_challenges() {
+    let server = TestServer::start(1).await;
+    let challenge = "a".repeat(64);
+    let health = async |ip, challenge: &str| {
+        let mut request = Request::builder()
+            .uri("/api/health")
+            .header(launcher_health::CHALLENGE, challenge)
+            .body(Body::empty())
+            .unwrap();
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from((ip, 51234))));
+        let response = server.router.clone().oneshot(request).await.unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 2048)
+            .await
+            .unwrap();
+        serde_json::from_slice::<launcher_health::Health>(&body).unwrap()
+    };
+    let local = [127, 0, 0, 1];
+    let reply = health(local, &challenge).await;
+    let message = reply.message(
+        &challenge,
+        std::process::id(),
+        server.state.launcher_port,
+        51234,
+    );
+    server
+        .state
+        .launcher_key
+        .verifying_key()
+        .verify(message.as_bytes(), reply.launcher_proof.as_deref().unwrap())
+        .unwrap();
+    assert!(health(local, "invalid").await.launcher_proof.is_none());
+    assert!(
+        health([192, 0, 2, 2], &challenge)
+            .await
+            .launcher_proof
+            .is_none()
+    );
 }
 
 /// Apps compare this across a server's saved addresses to keep one library's

@@ -52,6 +52,7 @@ ARG CARGO_BUILD_JOBS
 WORKDIR /src
 COPY release/data-compatibility.json release/
 COPY apps/shared apps/shared
+COPY crates/launcher-health crates/launcher-health
 COPY crates/m4b-chapters crates/m4b-chapters
 COPY crates/pdf-inspect crates/pdf-inspect
 COPY apps/server apps/server
