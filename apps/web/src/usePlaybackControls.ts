@@ -380,11 +380,19 @@ export function usePlaybackControls({
     }
     markPlaybackTouched(false, undefined, interruptRestore);
     if (!nativeAudio && interruptRestore && !pendingSeekRef.current && audio.currentTime >= audio.duration
-      && playbackBook && activeTrackIndex < playbackBook.tracks.length - 1) {
+      && playbackBook) {
       // Paused right at the end, before it was reported. play() would start
       // this file again from its beginning. Only a real end finishes a book.
-      playNextTrack();
-      return;
+      if (activeTrackIndex < playbackBook.tracks.length - 1) {
+        playNextTrack();
+        return;
+      }
+      // The last file does start again. The pause may have saved its end, and
+      // the server refuses to move back from there unless the listener chose to.
+      markPlaybackTouched(true, undefined, true, seekTargetInPlaybackBook(0));
+      setPosition(setPlaybackPosition(audio, 0));
+      // Save once some of it has played: a book saved at zero is not started.
+      saveStartedAt.current = Date.now();
     }
     const pendingRequest = {
       bookId: playbackBookIdRef.current,
