@@ -201,3 +201,46 @@ test("stock recipients can paste a private HTTPS link without automatic routing 
     assert.equal(metrics.fallbackMounts, 1);
   } finally { await browser.close(); }
 });
+
+test("real onboarding and Settings open gifts without signing in or resetting device preferences", { timeout: 30000 }, async () => {
+  const browser = await chromium.launch({ executablePath: process.env.OPERALIBRE_TEST_CHROMIUM || undefined, headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: "reduce" });
+    const apiRequests = [];
+    page.on("request", request => {
+      if (new URL(request.url()).pathname.startsWith("/api/")) apiRequests.push(request.url());
+    });
+    const open = page.getByRole("button", { name: "Open a gift" });
+    await page.addInitScript(() => { window.CapacitorCustomPlatform = { name: "ios" }; });
+    page.setDefaultTimeout(8000);
+    const receiving = page.getByRole("switch", { name: "Receive book gifts" });
+    for (const screen of ["connect", "login", "settings"]) {
+      await page.goto(`${base}?enabled=1&screen=${screen}`);
+      await page.waitForFunction(() => window.nativeGiftTest?.metrics.launches === 1);
+      await page.evaluate(value => window.nativeGiftTest.finish(value), uri);
+      if (screen === "settings") {
+        await page.getByText("Behavior", { exact: true }).click();
+        assert.equal(await receiving.getAttribute("aria-checked"), "false");
+      }
+      await open.click();
+      await page.getByRole("button", { name: "Cancel" }).click();
+      if (screen === "settings") assert.equal(await receiving.getAttribute("aria-checked"), "false");
+      await open.waitFor();
+      assert.equal(await page.evaluate(() => window.nativeGiftTest.metrics.fallbackMounts), 1);
+      assert.equal(await page.evaluate(() => window.nativeGiftTest.metrics.previews), 0);
+    }
+    await open.click();
+    await page.getByLabel("Private gift link").fill(uri);
+    await page.getByRole("button", { name: "Preview gift" }).click();
+    await page.getByRole("button", { name: "Turn on gifts and open" }).click();
+    await page.getByRole("button", { name: "Skip animation" }).click();
+    await page.getByRole("button", { name: "Decline" }).click();
+    await page.getByRole("button", { name: "Done" }).click();
+    await open.waitFor();
+    assert.equal(await receiving.getAttribute("aria-checked"), "true");
+    await receiving.click();
+    assert.equal(await receiving.getAttribute("aria-checked"), "false");
+    assert.equal(await page.evaluate(() => window.nativeGiftTest.metrics.fallbackMounts), 1);
+    assert.deepEqual(apiRequests, []);
+  } finally { await browser.close(); }
+});

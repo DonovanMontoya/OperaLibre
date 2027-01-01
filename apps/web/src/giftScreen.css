@@ -209,6 +209,8 @@ html.native-app.platform-ios.dark-mode .gift-screen { background: var(--dark-bg,
 .gift-plain .gift-actions { margin-top: 1rem; }
 .gift-open-link {
   display: block;
+  min-height: 44px;
+  margin-top: 6px; /* Keep clear of the switch row's extended touch target. */
   padding: 0.6rem 0;
   border: 0;
   background: none;
