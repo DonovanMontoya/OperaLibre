@@ -522,12 +522,9 @@ html.native-app .native-shell.tab-shelf.library-book-open > .player-pane {
   padding-bottom: calc(var(--tabs-h) + 88px);
 }
 
-/* The pill's padding and border sit outside the page edge, so the round
-   back button lines up with the cover below it. */
 html.native-app .native-shell.tab-shelf.library-book-open .native-player-return {
   min-height: 40px;
   margin-bottom: 2px;
-  margin-left: -5px;
   padding: 3px 12px 3px 4px;
 }
 
