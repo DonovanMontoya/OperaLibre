@@ -14,7 +14,7 @@ use axum::body::Bytes;
 use flate2::Crc;
 use operalibre_audio::storage::FileIdentity;
 use std::io::Seek as _;
-use tokio::sync::mpsc::Sender;
+use tokio::sync::mpsc::{Sender, WeakSender};
 
 const STORED: u16 = 0;
 /// ZIP64, which every entry uses whatever its size.
@@ -177,7 +177,9 @@ pub(crate) async fn send_stored_zip(
     let mut out = ChunkWriter::new(chunks);
     for (index, source) in paths.into_iter().enumerate() {
         let size = zip.entries[index].size;
-        let (root, client) = (root.clone(), chunks.clone());
+        // A checksum task can outlive the producer if its deadline expires.
+        // It must neither keep the body open nor keep reading the track.
+        let (root, client) = (root.clone(), chunks.downgrade());
         let checked =
             tokio::task::spawn_blocking(move || CheckedFile::open(&source, root, size, &client))
                 .await??;
@@ -302,7 +304,7 @@ impl CheckedFile {
         source: &TrackSource,
         root: PathBuf,
         size: u64,
-        client: &Sender<Bytes>,
+        client: &WeakSender<Bytes>,
     ) -> anyhow::Result<Option<Self>> {
         let (mut file, metadata) = open_contained_file(&source.path, std::slice::from_ref(&root))?;
         anyhow::ensure!(
@@ -314,7 +316,7 @@ impl CheckedFile {
         let mut crc = Crc::new();
         let mut buffer = vec![0; MEDIA_STREAM_BUFFER_CAPACITY];
         loop {
-            if client.is_closed() {
+            if client.upgrade().is_none_or(|sender| sender.is_closed()) {
                 return Ok(None);
             }
             match file.read(&mut buffer)? {
@@ -500,10 +502,21 @@ mod tests {
         let root = root.path().to_path_buf();
         let (chunks, receiver) = tokio::sync::mpsc::channel(1);
         let source = test_source(path);
-        let open = || CheckedFile::open(&source, root.clone(), 5, &chunks).unwrap();
+        let client = chunks.downgrade();
+        let open = || CheckedFile::open(&source, root.clone(), 5, &client).unwrap();
         assert!(open().is_some());
         drop(receiver);
         assert!(open().is_none());
+        let (producer, mut receiver) = tokio::sync::mpsc::channel(1);
+        let client = producer.downgrade();
+        drop(producer);
+        assert!(receiver.is_closed());
+        assert!(
+            CheckedFile::open(&source, root, 5, &client)
+                .unwrap()
+                .is_none()
+        );
+        assert!(receiver.recv().await.is_none());
     }
 
     #[test]

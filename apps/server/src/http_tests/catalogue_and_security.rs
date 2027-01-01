@@ -1571,6 +1571,30 @@ async fn a_stalled_book_download_gives_up_its_slot_and_archive() {
 }
 
 #[tokio::test]
+async fn an_expired_archive_wait_releases_the_account_slot() {
+    let server = TestServer::start(0).await;
+    let owner = server.setup_owner().await;
+    let book = large_book(&server, &owner).await;
+    let held = server.state.download_task_slots.acquire().await.unwrap();
+    let uri = format!("/api/books/{book}/download");
+    tokio::time::pause();
+    let response = server
+        .router
+        .clone()
+        .oneshot(download_request(&uri, &owner))
+        .await
+        .unwrap();
+    tokio::time::resume();
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        response.headers()[header::RETRY_AFTER],
+        RETRY_AFTER_SECONDS.to_string()
+    );
+    drop(held);
+    assert_eq!(server.get(&uri, &owner).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn a_waiting_reader_gets_the_next_archive_slot() {
     use crate::media::download_slot;
     let server = TestServer::start(0).await;
