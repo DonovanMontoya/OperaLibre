@@ -26,32 +26,38 @@ function failedDelivery(failure: unknown): HighlightDelivery {
 }
 
 /**
- * The highlights of one ebook. They are kept on the device first, so marking
- * a passage never waits for the network; with `synced` they also go to the
- * server and come back from it.
+ * The highlights of one ebook, or of all a book's files. They are kept on the
+ * device first, so marking a passage never waits for the network; with
+ * `synced` they also go to the server and come back from it.
  */
 export function useHighlights({
   scope,
   bookId,
   companionId,
-  synced
+  synced,
+  paused = false
 }: {
   scope: string;
   bookId: string;
-  companionId: string | null;
+  /** Null for the book's own ebook; left out for every file of the book. */
+  companionId?: string | null;
   synced: boolean;
+  /** The reader is open over this list and keeps the same highlights; read them again once it closes. */
+  paused?: boolean;
 }) {
   const store = useMemo(() => highlightStore(window.localStorage, scope, bookId), [scope, bookId]);
   const [view, setView] = useState(() => ({ saved: store.saved.read(), queue: store.queue.read() }));
   const [error, setError] = useState<string | null>(null);
   /** The server is too old to keep highlights, so there is nothing to wait for. */
   const [unsupported, setUnsupported] = useState(false);
+  /** Whether the list is what the server holds, as far as is known. */
+  const [answer, setAnswer] = useState<"waiting" | "current" | "unreachable">(synced ? "waiting" : "current");
   const refresh = useCallback(() => setView({ saved: store.saved.read(), queue: store.queue.read() }), [store]);
   const flushRef = useRef(() => {});
 
   useEffect(() => {
     refresh();
-    if (!synced) return;
+    if (!synced || paused) return;
     const controller = new AbortController();
     const { signal } = controller;
     let running = false;
@@ -106,6 +112,7 @@ export function useHighlights({
           const list = await listHighlights(bookId, signal);
           if (signal.aborted) return;
           setUnsupported(!list);
+          setAnswer("current");
           if (!list) return;
           if (deliveries !== before) continue;
           store.saved.write(list);
@@ -114,7 +121,9 @@ export function useHighlights({
         }
       } catch (failure) {
         // Offline, or the book is not listed yet: what the device has stands.
-        if (!signal.aborted && !isNetworkError(failure) && !isMissingRoute(failure)) console.warn("Highlights could not be loaded", failure);
+        if (signal.aborted) return;
+        setAnswer("unreachable");
+        if (!isNetworkError(failure) && !isMissingRoute(failure)) console.warn("Highlights could not be loaded", failure);
       }
     };
     flushRef.current = () => void flush();
@@ -126,7 +135,7 @@ export function useHighlights({
       flushRef.current = () => {};
       window.removeEventListener("online", online);
     };
-  }, [bookId, refresh, scope, store, synced]);
+  }, [bookId, paused, refresh, scope, store, synced]);
 
   const unsent = synced && !unsupported && view.queue.length > 0;
   useEffect(() => {
@@ -148,8 +157,8 @@ export function useHighlights({
 
   const highlights = useMemo(
     () => currentHighlights(view.saved, synced ? view.queue : [], bookId)
-      .filter((highlight) => (highlight.companionId ?? null) === companionId)
-      .sort((left, right) => compareCfi(left.cfi, right.cfi)),
+      .filter((highlight) => companionId === undefined || (highlight.companionId ?? null) === companionId)
+      .sort((left, right) => (left.companionId ?? "").localeCompare(right.companionId ?? "") || compareCfi(left.cfi, right.cfi)),
     [bookId, companionId, synced, view]
   );
   const waiting = useMemo(() => new Set(unsent ? view.queue.map((entry) => entry.highlight.id) : []), [unsent, view.queue]);
@@ -158,6 +167,7 @@ export function useHighlights({
     highlights,
     /** Ids saved on this device that the server does not have yet. */
     waiting,
+    answer,
     error,
     dismissError: useCallback(() => setError(null), []),
     save: useCallback((highlight: Highlight) => change(highlight, false), [change]),
