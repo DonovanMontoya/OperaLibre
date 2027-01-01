@@ -275,6 +275,13 @@ async fn run_server() -> anyhow::Result<()> {
             .map_err(|error| anyhow::anyhow!(error.message))?;
     }
     record_server_pid(&config.data_dir)?;
+    // Publish only after binding. The signing key stays in this process.
+    write_bytes_atomic(
+        &config.data_dir.join(launcher_health::PUBLIC_KEY_FILE),
+        state.launcher_key.verifying_key().as_bytes(),
+    )
+    .await
+    .map_err(|error| anyhow::anyhow!(error.message))?;
     sweep_leftover_transfers(&config);
 
     // The port is open before the library is: a first scan of a large library
@@ -668,6 +675,8 @@ fn build_app_state(
         download_temp_dir: config.download_temp_dir.clone(),
         min_download_free_bytes: config.min_download_free_bytes,
         server_id: Arc::from(server_id),
+        launcher_key: Arc::new(Ed25519SigningKey::from_bytes(&random_bytes())),
+        launcher_port: config.port,
         library_root: config.library_root.clone(),
         library_identities_file: config.data_dir.join("library-identities.json"),
         progress: Arc::new(ProgressStore::new(database.clone())),

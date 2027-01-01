@@ -89,9 +89,9 @@ fn main() {
         }
         let ready = start.elapsed() > Duration::from_secs(2);
         let body = if unavailable {
-            "{\"ok\":true,\"ready\":false,\"catalogueError\":true}".to_string()
+            "{\"ok\":true,\"serverId\":\"fixture\",\"scanning\":false,\"ready\":false,\"catalogueError\":true}".to_string()
         } else {
-            format!("{{\"ok\":true,\"ready\":{ready}}}")
+            format!("{{\"ok\":true,\"serverId\":\"fixture\",\"scanning\":false,\"ready\":{ready},\"catalogueError\":false}}")
         };
         let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
     }
