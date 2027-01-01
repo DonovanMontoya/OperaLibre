@@ -35,6 +35,14 @@ impl ApiError {
         }
     }
 
+    pub(crate) fn gone(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::GONE,
+            message: message.into(),
+            retry_after_seconds: RETRY_AFTER_SECONDS,
+        }
+    }
+
     pub(crate) fn payload_too_large(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::PAYLOAD_TOO_LARGE,

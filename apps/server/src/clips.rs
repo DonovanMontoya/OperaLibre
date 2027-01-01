@@ -61,7 +61,7 @@ pub(crate) struct ClipWrite {
     note: Option<String>,
 }
 
-fn valid_clip_id(id: &str) -> bool {
+pub(crate) fn valid_clip_id(id: &str) -> bool {
     id.len() == 32
         && id
             .bytes()
@@ -103,24 +103,6 @@ pub(crate) fn clip_range(book: &Book, start: f64, end: f64) -> Result<(f64, f64)
         ));
     }
     Ok((start, end))
-}
-
-fn clip_text(
-    value: Option<String>,
-    max_chars: usize,
-    name: &str,
-) -> Result<Option<String>, ApiError> {
-    let Some(value) = value else { return Ok(None) };
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    if trimmed.chars().count() > max_chars {
-        return Err(ApiError::bad_request(format!(
-            "The clip {name} can be at most {max_chars} characters."
-        )));
-    }
-    Ok(Some(trimmed.to_string()))
 }
 
 const CLIP_COLUMNS: &str =
@@ -219,8 +201,8 @@ pub(crate) async fn create_clip(
         book_id,
         start_seconds,
         end_seconds,
-        title: clip_text(payload.title, CLIP_TITLE_MAX_CHARS, "title")?,
-        note: clip_text(payload.note, CLIP_NOTE_MAX_CHARS, "note")?,
+        title: optional_text(payload.title, CLIP_TITLE_MAX_CHARS, "clip title")?,
+        note: optional_text(payload.note, CLIP_NOTE_MAX_CHARS, "clip note")?,
         created_at: now.clone(),
         updated_at: now,
     };
@@ -287,8 +269,8 @@ pub(crate) async fn update_clip(
         payload.start_seconds,
         payload.end_seconds,
     )?;
-    let title = clip_text(payload.title, CLIP_TITLE_MAX_CHARS, "title")?;
-    let note = clip_text(payload.note, CLIP_NOTE_MAX_CHARS, "note")?;
+    let title = optional_text(payload.title, CLIP_TITLE_MAX_CHARS, "clip title")?;
+    let note = optional_text(payload.note, CLIP_NOTE_MAX_CHARS, "clip note")?;
     let now = rfc3339_utc(unix_now_seconds());
     let user_id = auth.id.clone();
     state

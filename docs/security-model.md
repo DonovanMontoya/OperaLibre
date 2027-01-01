@@ -12,8 +12,8 @@ In rough order of how bad a loss would be:
 2. **The update channel.** A release reaches every install. Only a manifest signed with the release key may cause a server binary, web app or add-on to be installed.
 3. **Accounts and credentials.** Passwords, session tokens, media tokens, agent tokens, the first-run setup token, and the third-party secrets an owner stores: Audible (Libation) and Libro.fm sign-ins, the chapter notes and recognition provider keys, the gift broker secret and TURN key.
 4. **The owner role.** Owner is above administrator. Only an owner may change roles, reset an administrator, export or restore a backup, install updates, read metrics, or configure providers and gifts.
-5. **Per-reader book access.** A reader limited to some books must not learn that the others exist on the server: not their audio, text, covers, metadata, sync maps, notes, clips, or presence in feeds and listings.
-6. **Each reader's own data.** Progress, listening history, clips, ratings, linked store accounts and agent tokens belong to one account. Listening progress is also the data users care most about not losing.
+5. **Per-reader book access.** A reader limited to some books must not learn that the others exist on the server: not their audio, text, covers, metadata, sync maps, notes, clips, highlights, or presence in feeds and listings.
+6. **Each reader's own data.** Progress, listening history, clips, highlights, ratings, linked store accounts and agent tokens belong to one account. Listening progress is also the data users care most about not losing.
 7. **Availability for the household.** One signed-in reader, one crafted file, or one anonymous caller must not be able to stop sign-in, playback or downloads for everyone else.
 8. **Privacy.** No telemetry. Outbound connections happen only for features the owner turned on, to hosts the owner chose or that are fixed in the code.
 9. **People who receive a gift.** A gift link must give its holder one book and nothing else, and the broker in the middle must never be able to read it.
@@ -64,7 +64,7 @@ The owner, the machine's own administrator, and anyone with write access to `ser
 - Handlers take `AdminUser` or `OwnerUser` as an argument when the route needs the role, so the check happens before the body is read. Test: `every_privileged_route_is_refused_before_its_body_is_read`, `owner_only_routes_refuse_a_plain_administrator`.
 - Every handler that takes a book id calls `require_book_access`, and a hidden book answers exactly like a missing one. Track, companion and clip ids must belong to that book.
 - Every listing filters by the caller's allow-list: `/api/books`, OPDS, the Audiobookshelf items, search, authors and collections, the finish feed, stats and Wrapped. Tests: `a_page_only_contains_books_the_listener_may_see`, `the_opds_catalogue_lists_only_what_the_reader_may_hear`.
-- Per-reader data is keyed by the session's account id. No handler accepts a user id for progress, clips, sessions, stats or linked store accounts.
+- Per-reader data is keyed by the session's account id. No handler accepts a user id for progress, clips, highlights, sessions, stats or linked store accounts.
 - Role and allow-list are read fresh on every request, for sessions and agent tokens alike. Test: `an_agent_sees_what_its_listener_sees_now_and_no_more`.
 - Anything an approver decides must be described by the server, not by the person asking. A Libation download request stores the title from the Audible library for that product id and refuses ids the library does not list. Test: `approvers_see_the_audible_title_not_the_one_a_requester_sends`.
 - API responses never carry a password hash or a stored secret. Provider and store settings report only whether a secret is set.
