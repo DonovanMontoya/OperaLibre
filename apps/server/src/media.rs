@@ -172,7 +172,10 @@ pub(crate) async fn get_cover_art(
     } else {
         None
     };
-    let cover = resized.as_ref().unwrap_or(&original);
+    let (cover, bytes) = match resized {
+        Some((cover, bytes)) => (cover, Some(bytes)),
+        None => (original, None),
+    };
 
     if if_none_match_matches(&headers, &cover.etag) {
         return Ok(Response::builder()
@@ -182,42 +185,22 @@ pub(crate) async fn get_cover_art(
             .body(Body::empty())?);
     }
 
-    let covers_dir = state.covers_dir.clone();
-    let library_root = state.library_root.clone();
-    let body = if let Some(variant) = resized.as_ref() {
-        // The private variant cache uses a tag derived from the original
-        // and resize settings. Stream only the file opened under that cache.
-        let path = variant.path.clone();
-        let len = variant.len;
-        let file = tokio::task::spawn_blocking(move || {
-            let (file, metadata) = ScanRoot::new(&covers_dir)?.open(&path)?;
-            anyhow::ensure!(metadata.len() == len, "Cover changed");
-            Ok::<_, anyhow::Error>(file)
-        })
-        .await
-        .map_err(|error| ApiError::internal(error.to_string()))?
-        .map_err(|_| ApiError::not_found("Cover art not found"))?;
-        Body::from_stream(ReaderStream::with_capacity(
-            fs::File::from_std(file).take(len),
-            64 * 1024,
-        ))
-    } else {
-        let source = original.clone();
-        let bytes = tokio::task::spawn_blocking(move || {
-            covers::read_original_cover(&source, &[covers_dir, library_root])
-        })
-        .await
-        .map_err(|error| ApiError::internal(error.to_string()))??;
-        Body::from(bytes)
-    };
-
-    Ok(Response::builder()
+    let response = Response::builder()
         .status(StatusCode::OK)
         .header(CONTENT_TYPE, &cover.mime_type)
         .header(CONTENT_LENGTH, cover.len.to_string())
         .header(ETAG, &cover.etag)
-        .header(CACHE_CONTROL, cache_control)
-        .body(body)?)
+        .header(CACHE_CONTROL, cache_control);
+    let bytes = match bytes {
+        Some(bytes) => bytes,
+        None => {
+            let roots = [state.covers_dir.clone(), state.library_root.clone()];
+            tokio::task::spawn_blocking(move || covers::read_original_cover(&cover, &roots))
+                .await
+                .map_err(|error| ApiError::internal(error.to_string()))??
+        }
+    };
+    Ok(response.body(Body::from(bytes))?)
 }
 
 fn requested_cover_variant(query: Option<&str>) -> Option<covers::CoverVariant> {

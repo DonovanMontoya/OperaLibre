@@ -314,6 +314,7 @@ pub(crate) async fn display_cover(
         CoverVariant::Display,
     )
     .await
+    .map(|(info, _)| info)
 }
 
 #[cfg(test)]
@@ -330,6 +331,7 @@ pub(crate) async fn thumb_cover(
         CoverVariant::Thumb,
     )
     .await
+    .map(|(info, _)| info)
 }
 
 // The catalogue remembers a revision, not an open file. Verify the exact
@@ -357,46 +359,105 @@ pub(crate) fn read_original_cover(
     Ok(bytes)
 }
 
+// Each private cache directory holds one JPEG. Include its digest alongside
+// the source revision so a damaged entry can be rebuilt without changing
+// the public ETag. Older entries with only a revision are cache misses.
+fn cached_variant(
+    root: &FsPath,
+    directory: &FsPath,
+    revision: &str,
+) -> anyhow::Result<Option<(CachedCover, Vec<u8>)>> {
+    // Check both cache components before deciding whether to read or
+    // populate the directory. A link here is an error, never a cache miss.
+    for dir in [directory.parent().unwrap(), directory] {
+        match std::fs::symlink_metadata(dir) {
+            Ok(metadata) => {
+                anyhow::ensure!(metadata.is_dir(), "Invalid cover cache directory");
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+                    anyhow::ensure!(
+                        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+                        "Invalid cover cache directory"
+                    );
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(digest) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(revision))
+            .and_then(|tail| tail.strip_prefix('-'))
+            .and_then(|tail| tail.strip_suffix(".jpg"))
+        else {
+            continue;
+        };
+        let path = entry.path();
+        let Ok((file, metadata)) = ScanRoot::new(root)?.open(&path) else {
+            continue;
+        };
+        if !(1..=MAX_STORED_COVER_BYTES).contains(&metadata.len()) {
+            continue;
+        }
+        let mut bytes = Vec::with_capacity(metadata.len() as usize + 1);
+        file.take(metadata.len() + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 == metadata.len() && hex_digest(Sha256::digest(&bytes)) == digest {
+            return Ok(Some((
+                CachedCover {
+                    path,
+                    etag: format!("\"{revision}\""),
+                    len: metadata.len(),
+                    mime_type: "image/jpeg".into(),
+                },
+                bytes,
+            )));
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) async fn resized_cover(
     covers_dir: &FsPath,
     library_root: &FsPath,
     book_id: &str,
     original: &CachedCover,
     variant: CoverVariant,
-) -> Result<CachedCover, ApiError> {
+) -> Result<(CachedCover, Vec<u8>), ApiError> {
     let directory = covers_dir
         .join(variant.directory())
         .join(hex_digest(Sha256::digest(book_id.as_bytes())));
     let revision = hex_digest(Sha256::digest(
         format!("{}:{}", variant.version_prefix(), original.etag).as_bytes(),
     ));
-    let path = directory.join(format!("{revision}.jpg"));
+    let key = directory.join(&revision);
     let etag = format!("\"{revision}\"");
     let cached = || async {
-        let metadata = fs::symlink_metadata(&path).await.ok()?;
-        (metadata.is_file() && (1..=MAX_STORED_COVER_BYTES).contains(&metadata.len())).then(|| {
-            CachedCover {
-                path: path.clone(),
-                etag: etag.clone(),
-                len: metadata.len(),
-                mime_type: "image/jpeg".into(),
-            }
-        })
+        let (root, dir, revision) = (covers_dir.to_owned(), directory.clone(), revision.clone());
+        tokio::task::spawn_blocking(move || cached_variant(&root, &dir, &revision))
+            .await
+            .map_err(|e| ApiError::internal(e.to_string()))?
+            .map_err(ApiError::from)
     };
-    if let Some(cover) = cached().await {
+    if let Some(cover) = cached().await? {
         return Ok(cover);
     }
-    if cover_variant_failed(&path) {
+    if cover_variant_failed(&key) {
         return Err(undecodable_cover());
     }
     let permit = DISPLAY_COVER_WORKERS
         .acquire()
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?;
-    if let Some(cover) = cached().await {
+    if let Some(cover) = cached().await? {
         return Ok(cover);
     }
-    if cover_variant_failed(&path) {
+    if cover_variant_failed(&key) {
         return Err(undecodable_cover());
     }
     let original = original.clone();
@@ -410,7 +471,11 @@ pub(crate) async fn resized_cover(
     .await
     .map_err(|error| ApiError::internal(error.to_string()))??;
     let _permit = permit;
-    let bytes = encoded.inspect_err(|_| remember_cover_variant_failure(&path))?;
+    let bytes = encoded.inspect_err(|_| remember_cover_variant_failure(&key))?;
+    let path = directory.join(format!(
+        "{revision}-{}.jpg",
+        hex_digest(Sha256::digest(&bytes))
+    ));
     create_private_directory(&directory)?;
     write_bytes_atomic(&path, &bytes).await?;
     // Retain only the current variant revision for this book.
@@ -425,12 +490,15 @@ pub(crate) async fn resized_cover(
             let _ = fs::remove_file(entry.path()).await;
         }
     }
-    Ok(CachedCover {
-        path,
-        etag,
-        len: bytes.len() as u64,
-        mime_type: "image/jpeg".into(),
-    })
+    Ok((
+        CachedCover {
+            path,
+            etag,
+            len: bytes.len() as u64,
+            mime_type: "image/jpeg".into(),
+        },
+        bytes,
+    ))
 }
 
 /// Coalesces thumbnail warming the way the sync report backfill coalesces its
@@ -942,6 +1010,50 @@ mod tests {
             path,
             len: bytes.len() as u64,
         }
+    }
+
+    #[tokio::test]
+    async fn warming_and_display_requests_repair_changed_variant_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let original = cover_file(dir, "source.png", &encoded(ImageFormat::Png, 90, 90));
+        let (_, running) = tokio::sync::watch::channel(false);
+        for variant in [CoverVariant::Thumb, CoverVariant::Display] {
+            let first = match variant {
+                CoverVariant::Thumb => thumb_cover(dir, "book", &original).await.unwrap(),
+                CoverVariant::Display => display_cover(dir, "book", &original).await.unwrap(),
+            };
+            let expected = std::fs::read(&first.path).unwrap();
+            let mut changed = expected.clone();
+            changed[0] ^= 1;
+            std::fs::write(&first.path, changed).unwrap();
+            match variant {
+                CoverVariant::Thumb => {
+                    warm_thumbs(dir, dir, vec![("book".into(), original.clone())], &running).await;
+                }
+                CoverVariant::Display => {
+                    display_cover(dir, "book", &original).await.unwrap();
+                }
+            }
+            assert_eq!(std::fs::read(&first.path).unwrap(), expected);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_redirected_variant_directory_is_not_read_or_written() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let original = cover_file(dir, "source.png", &encoded(ImageFormat::Png, 90, 90));
+        let thumb = thumb_cover(dir, "book", &original).await.unwrap();
+        let cache = dir.join("thumb");
+        let moved = dir.join("previous");
+        std::fs::rename(&cache, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &cache).unwrap();
+        assert!(thumb_cover(dir, "book", &original).await.is_err());
+        std::fs::remove_file(&thumb.path).unwrap();
+        assert!(thumb_cover(dir, "book", &original).await.is_err());
+        assert!(!thumb.path.exists());
     }
 
     #[tokio::test]
