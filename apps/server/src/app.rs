@@ -15,6 +15,8 @@ pub(crate) struct AppState {
     /// Random identity of this installation, reported by the health route so
     /// apps can tell one server's addresses from another server's.
     pub(crate) server_id: Arc<str>,
+    pub(crate) launcher_key: Arc<Ed25519SigningKey>,
+    pub(crate) launcher_port: u16,
     pub(crate) library_root: PathBuf,
     pub(crate) library_identities_file: PathBuf,
     /// Saved playback positions. The only way to reach a listener's place.
@@ -926,7 +928,11 @@ pub(crate) async fn security_headers(
 /// is up before the first scan finishes, and a scan may be running at any
 /// time after that. `serverId` lets an app notice that a saved address
 /// reaches some other server before it treats the two as one library.
-pub(crate) async fn health(State(state): State<AppState>) -> Json<serde_json::Value> {
+pub(crate) async fn health(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Json<launcher_health::Health> {
     let library = state.library.read().await;
     let startup_scan_pending = library.startup_scan_pending;
     let catalogue_ready = library.catalogue_ready;
@@ -935,13 +941,30 @@ pub(crate) async fn health(State(state): State<AppState>) -> Json<serde_json::Va
     // The lock is held for exactly the length of a scan, so failing to take
     // it is the signal; the guard is released again at once.
     let scan_running = state.rescan_lock.try_lock().is_err();
-    Json(serde_json::json!({
-        "ok": true,
-        "serverId": &*state.server_id,
-        "scanning": startup_scan_pending || scan_running,
-        "ready": catalogue_ready,
-        "catalogueError": catalogue_error,
-    }))
+    let mut health = launcher_health::Health {
+        ok: true,
+        server_id: state.server_id.to_string(),
+        scanning: startup_scan_pending || scan_running,
+        ready: catalogue_ready,
+        catalogue_error,
+        launcher_proof: None,
+    };
+    if peer.ip().to_canonical().is_loopback()
+        && let Some(challenge) = headers
+            .get(launcher_health::CHALLENGE)
+            .and_then(|h| h.to_str().ok())
+        && challenge.len() == 64
+        && challenge.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        let message = health.message(
+            challenge,
+            std::process::id(),
+            state.launcher_port,
+            peer.port(),
+        );
+        health.launcher_proof = Some(state.launcher_key.sign(message.as_bytes()).to_vec());
+    }
+    Json(health)
 }
 
 #[derive(Deserialize)]

@@ -100,6 +100,7 @@ The owner, the machine's own administrator, and anyone with write access to `ser
 - The manifest URL is a constant. No request field or config key changes where updates come from.
 - Installing an update, changing the channel and installing the add-on are owner-only.
 - The update-trial commit route accepts only a loopback caller that knows the launcher's one-time token.
+- Before opening a browser, the combined launcher checks the packaged executable and a signed health response bound to a fresh challenge, the process and both TCP ports. The server publishes its public key in the installation's private data directory after binding. Its signing key lives only for the running process.
 - The signing key lives only in the GitHub `release` environment. Workflows pin every action to a commit, use read-only permissions by default, never use `pull_request_target`, and pass event data to scripts through environment variables. `check_repo_invariants.py` and `check_actions_settings.py` enforce the parts that can be checked.
 - Releases are built and signed by CI, never from a developer machine.
 

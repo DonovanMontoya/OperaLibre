@@ -1457,6 +1457,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "launcher-health"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1836,6 +1843,7 @@ dependencies = [
  "flate2",
  "futures-core",
  "image",
+ "launcher-health",
  "libc",
  "lofty",
  "m4b-chapters",
