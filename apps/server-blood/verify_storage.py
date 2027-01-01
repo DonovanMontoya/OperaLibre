@@ -150,6 +150,10 @@ if part("held"):
         check(f"while another program holds the database, a book opens in {max(r)[0]:.2f} s", max(r)[0] < 1 and {x[1] for x in r} == {200}, max(r)); check("four players waiting for it are stored when it lets go", len(early) >= 4, w[:6]); check(f"none waits longer than 5 s ({max(w)[0]:.1f})", max(w)[0] < 5.6, max(w)); check("and saving works after it", s.place(b[0], 9)[0] == 200)
     s.stop()
 
+def remember_copy(server, path, name):
+    info = path.stat()
+    (server.data / "library-migration-part.json").write_text(json.dumps({"path": str(path.resolve()), "dev": info.st_dev, "inode": info.st_ino, "name": name}))
+
 if part("sittings"):
     def sat(s): return [round(x["listenedSeconds"]) for x in s.ask("GET", "/api/profile/sessions")[1]]
     # Force the last history write to fail after the copy has been verified.
@@ -180,9 +184,6 @@ if part("sittings"):
     s.stop()
     s = Server("blood", "sittings").setup(); b = s.books[0]; [s.place(b, x) for x in (0, 5, 10, 15)]; to = s.home / "moved"; s.ask("POST", "/api/library/migration", {"destination": str(to), "confirmed": True}); until(lambda: s.ask("GET", "/api/library/migration")[1]["state"] == "complete", 60); s.ready(); check("a sitting under way outlives a move of the library", sat(s) == [15], sat(s)); s.stop()
     s = Server("blood", "cut").setup(); to = s.home / "moved"; shutil.copytree(s.lib / "B0", to / "B0"); (to / "B0").chmod(0o700); (to / "B1").mkdir(mode=0o700); [(s.lib / x).chmod(0o755) for x in ("B0", "B1")]
-    def remember_copy(server, path, name):
-        info = path.stat()
-        (server.data / "library-migration-part.json").write_text(json.dumps({"path": str(path.resolve()), "dev": info.st_dev, "inode": info.st_ino, "name": name}))
     stranger = to / "B1/.operalibre-move-part"; stranger.write_bytes(b"a user's file")
     refused = s.ask("POST", "/api/library/migration", {"destination": str(to), "confirmed": True})
     check("a familiar filename does not authorize deletion", refused[0] == 400 and stranger.read_bytes() == b"a user's file", refused)
@@ -216,6 +217,55 @@ if part("sittings"):
         complete = until(lambda: s.ask("GET", "/api/library/migration")[1]["state"] == "complete", 30)
         check("retry after linking retains the verified file", st[0] == 202 and complete and not partial.exists() and (to / "B0/1.mp3").read_bytes() == (s.lib / "B0/1.mp3").read_bytes() and not (s.data / "library-migration-part.json").exists(), st)
         s.stop()
+
+if part("move-room"): in_small_disk("110m", "move-reclaim")
+if "move-reclaim" in only:
+    # The server reserves 100 MiB. The completed library fits, but not alongside the interrupted copy.
+    s = Server("blood", "move-room", ready=0)
+    s.lib.rename(s.home / "unused"); s.lib.mkdir()
+    book = s.lib / "book.bin"; chunk = b"b" * (4 << 20); book.write_bytes(chunk * 2)
+    s.start(); s.setup()
+    to = work / "small"; partial = to / ".operalibre-move-part-cut"
+    route = "/api/library/migration"; body = {"destination": str(to), "confirmed": True}
+    partial.write_bytes(chunk * 2); remember_copy(s, partial, book.name)
+    os.link(partial, to / book.name)
+    extra = s.lib / "extra.bin"; extra.write_bytes(chunk)
+    linked = s.ask("POST", route + "/validate", body)
+    check("a published hard link cannot count twice towards free space", linked[0] == 400 and partial.samefile(to / book.name), linked)
+    (to / book.name).unlink(); extra.unlink()
+    partial.write_bytes(b"x" * len(chunk))
+    invalid = s.ask("POST", route + "/validate", body)
+    check("a changed partial does not count towards free space", invalid[0] == 400 and partial.read_bytes() == b"x" * len(chunk), invalid)
+    partial.write_bytes(chunk)
+    st = s.ask("POST", route, body)
+    finished = st[0] == 202 and until(lambda: s.ask("GET", route)[1]["state"] == "complete", 30)
+    check("an interrupted copy can reclaim its space on retry", finished and not partial.exists()
+          and (to / book.name).read_bytes() == book.read_bytes() and shutil.disk_usage(to).free >= 100 << 20, st)
+    s.stop()
+
+if part("move-upload") and LINUX:
+    s = Server("blood", "move-upload").setup(); to = s.home / "moved"
+    # An upload can outlive the handler that accepted it. Only the connection process owns its body.
+    with socket.create_connection(("127.0.0.1", s.port), timeout=10) as upload:
+        upload.sendall((f"POST /api/library/upload HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {s.tok}\r\n"
+                        "Content-Type: multipart/form-data; boundary=test\r\nContent-Length: 15000\r\nExpect: 100-continue\r\n\r\n").encode())
+        with upload.makefile("rb") as reply:
+            invited = b"100 Continue" in reply.readline()
+        upload.sendall(b"b" * 4000)
+        held = until(lambda: next((p for p in s.lib.glob(".operalibre-upload-*/.body") if p.stat().st_size), None), 5)
+        other = s.lib / "B0" / (".operalibre-upload-" + "A" * 43) / ".body"
+        other.parent.mkdir(); other.write_bytes(b"book data")
+        route = "/api/library/migration"
+        foreign = s.home / "occupied" / other.parent.name / ".body"
+        foreign.parent.mkdir(parents=True); foreign.write_bytes(b"keep")
+        refused = s.ask("POST", route + "/validate", {"destination": str(foreign.parent.parent)})
+        check("a destination upload folder is never ignored", refused[0] == 400 and foreign.read_bytes() == b"keep", refused)
+        st = s.ask("POST", route, {"destination": str(to), "confirmed": True})
+        finished = st[0] == 202 and until(lambda: s.ask("GET", route)[1]["state"] == "complete", 30)
+        check("a move leaves the incoming upload with its connection", invited and held and held.exists() and finished
+              and not (to / held.parent.name).exists() and (to / other.relative_to(s.lib)).read_bytes() == b"book data", st)
+    check("disconnect clears the original upload", held and until(lambda: not held.parent.exists(), 5))
+    s.stop()
 
 if part("sessions"):
     # On Windows a live server can only be inspected via a read snapshot.

@@ -157,6 +157,8 @@ priv fn checked_target(s: MoveSettings, asked: str) -> str needs { std.sys.Fs } 
     to
 }
 
+priv fn fits_move(room: u64, need: u64, reserve: u64) -> bool { room >= need && room - need >= reserve }
+
 priv fn move_target(asked: str) -> str needs { Mover, VolumeSys, std.sys.Fs, std.sys.Random } fails { Refused } {
     let s = Mover.settings()
     if !is_absolute(asked) { fail stop_with(400, "Enter an absolute folder path on the server.") }
@@ -166,18 +168,27 @@ priv fn move_target(asked: str) -> str needs { Mover, VolumeSys, std.sys.Fs, std
         let there = std.sys.Fs.exists(to) ?? false
         if no_room_for_files(if there { to } else { folder_of(to) ?? "/" }) is .Some(why) { fail Stuck { why: "The destination folder must be writable: $why" } }
         let need: u64 = 0
-        let mine = entries_of(s.root)?
+        let mine = entries_of(s.root, true)?
         for e in mine { need += e.size }
         let pending = pending_copy(s.data)
+        let partial: Option<MoveEntry> = .None
+        let published = false
         if there { for e in entries_of(to)? {
-            if !e.folder && our_copy("$to/${e.path}", pending) { continue }
+            if pending is .Some(p) && p.name == e.path { published = true }
+            if !e.folder && our_copy("$to/${e.path}", pending) { partial = .Some(e.clone()); continue }
             let ours = for m in mine { if m.path == e.path { break m.folder == e.folder && m.size == e.size } } else { false }
             if !ours { fail Stuck { why: "Unexpected entry in destination: ${shown_path(e.path)}" } }
             need -= std.num.min(need, e.size)
         } }
         // Better to say so now than after hours of copying.
         let room = free_space(if there { to } else { folder_of(to) ?? "/" }) ?? 18446744073709551615
-        if room < need || room - need < s.reserve { fail Stuck { why: "The destination does not have enough free space for the library." } }
+        // Read a partial here only when reclaiming it would make the difference.
+        // After publication its final name already accounts for the same bytes.
+        if !fits_move(room, need, s.reserve) && !published && partial is .Some(e) && pending is .Some(p) {
+            let less = need - std.num.min(need, e.size)
+            if fits_move(room, less, s.reserve) && (copy_matches("$to/${e.path}", s.root, p, mine) ?? false) { need = less }
+        }
+        if !fits_move(room, need, s.reserve) { fail Stuck { why: "The destination does not have enough free space for the library." } }
         let _ = settings_with("", to)?
         return to
     } catch { Stuck { why } => fail stop_with(400, why) }
@@ -217,7 +228,18 @@ priv fn settings_with(text: str, to: str) -> str fails { Stuck } {
 @derive(Eq)
 priv struct MoveEntry { path: str, folder: bool, size: u64, modified: i64 }
 
-priv fn entries_of(root: str) -> Vec<MoveEntry> needs { std.sys.Fs } fails { Stuck } {
+/// The connection process owns the incoming body until it hands the request to
+/// a handler. Leave it at the old root even if a move finishes in the meantime.
+priv fn incoming_upload(root: str, name: str) -> bool needs { std.sys.Fs } {
+    if !name.starts_with(UPLOAD_PREFIX) || name.len() != UPLOAD_PREFIX.len() + 43 { return false }
+    let key = name[UPLOAD_PREFIX.len()..].clone()
+    let .Ok(raw) = try std.enc.base64_decode_vec(key, .UrlNoPad) else { return false }
+    if raw.len() != 32 || std.enc.base64_str(raw, .UrlNoPad) != key { return false }
+    let files = try { std.sys.Fs.list("$root/$name")? } catch { std.sys.IoError { kind, .. } => return kind is .NotFound }
+    files.is_empty() || (files.len() == 1 && files[0].name == BODY_NAME && files[0].kind == std.sys.FileKind.File)
+}
+
+priv fn entries_of(root: str, source: bool = false) -> Vec<MoveEntry> needs { std.sys.Fs } fails { Stuck } {
     let out: Vec<MoveEntry> = []
     let open: Vec<str> = [""]
     while open.len() > 0 {
@@ -225,6 +247,7 @@ priv fn entries_of(root: str) -> Vec<MoveEntry> needs { std.sys.Fs } fails { Stu
         open.truncate(open.len() - 1)
         let all = try { std.sys.Fs.list("$root$dir")? } catch { std.sys.IoError { kind, .. } => fail Stuck { why: "${shown_path("$root$dir")}: ${system_words(kind)}" } }
         for e in all {
+            if source && dir.len() == 0 && e.kind == std.sys.FileKind.Dir && incoming_upload(root, e.name) { continue }
             let path = "$dir/${e.name}"
             if e.kind != std.sys.FileKind.Dir && e.kind != std.sys.FileKind.File { fail Stuck { why: "Cannot migrate a link or special file: ${shown_path("$root$path")}" } }
             let s = try { std.sys.Fs.lstat("$root$path")? } catch { std.sys.IoError { kind, .. } => fail Stuck { why: "${shown_path("$root$path")}: ${system_words(kind)}" } }
@@ -380,12 +403,13 @@ priv fn move_file(from: str, to: str, name: str, there: bool, mut t: MoveCount) 
 }
 
 priv fn move_library(source: str, to: str) needs { Mover, VolumeSys, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Stuck } {
-    let all = entries_of(source)?
+    let all = entries_of(source, true)?
     let fresh = !(std.sys.Fs.exists(to) ?? false)
     if fresh { if (try std.sys.Fs.create_dir_mode(to, 448)) is .Err(e) { fail Stuck { why: "Creating ${shown_path(to)}: ${system_words(e.kind)}" } }; open_mode(source, to) }
     // A copy that was cut short can go on. Nothing else may be there, and nothing is replaced.
     let data = Mover.settings().data
     let pending = pending_copy(data)
+    let reclaimed = false
     let there: Map<str, bool> = Map.new()
     let known: Map<str, bool> = Map.new()
     for e in all { known.insert(e.path.clone(), e.folder) }
@@ -397,6 +421,13 @@ priv fn move_library(source: str, to: str) needs { Mover, VolumeSys, std.sys.Fs,
         if !(copy_matches(path, source, record, all) ?? false) { fail Stuck { why: "Cannot verify unfinished copy, file left in place: ${shown_path(e.path)}" } }
         // The final name might already be linked. Remove only our other name, then verify the final file as usual.
         if (try std.sys.Fs.remove(path)) is .Err(x) { fail Stuck { why: "Removing unfinished copy: ${system_words(x.kind)}" } }
+        reclaimed = true
+    }
+    // Sparse files and other hard links can release fewer bytes than expected.
+    if reclaimed && Mover.is_moving() {
+        let need: u64 = 0
+        for e in all { if !there.contains(e.path) { need += e.size } }
+        if !fits_move(free_space(to) ?? std.u64.MAX, need, Mover.settings().reserve) { fail Stuck { why: "The destination does not have enough free space for the library." } }
     }
     let t = MoveCount { done: 0, total: 0, shown: 0 }
     for e in all { t.total += e.size * 2 }
@@ -410,7 +441,7 @@ priv fn move_library(source: str, to: str) needs { Mover, VolumeSys, std.sys.Fs,
         } else { move_file("$source/${e.path}", "$to/${e.path}", e.path, have, mut t)? }
     }
     drop_file(copy_record(data))
-    if entries_of(source)? != all { fail Stuck { why: "Library contents changed during migration" } }
+    if entries_of(source, true)? != all { fail Stuck { why: "Library contents changed during migration" } }
     let after = entries_of(to)?
     if after.len() != all.len() || !(for i in 0..all.len() { if after[i].path != all[i].path || after[i].folder != all[i].folder || after[i].size != all[i].size { break false } } else { true }) { fail Stuck { why: "Library contents changed during migration" } }
     // Deepest first, or a folder could be closed before what is in it is done. Those of a copy that was cut short too.
