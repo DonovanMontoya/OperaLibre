@@ -99,7 +99,7 @@ export function AdminPanel({
   onClose?: () => void;
   onBack?: () => void;
   onUpload: () => void;
-  onRescan: () => Promise<void>;
+  onRescan: () => Promise<boolean>;
   onOpenBook?: (bookId: string) => void;
   onBeforeLibraryMutation: () => Promise<void>;
   onBooksChanged: (books: Book[]) => void;
@@ -811,7 +811,11 @@ export function AdminPanel({
                 onClick={async () => {
                   setBusyKey("rescan");
                   setError(null);
-                  try { await onRescan(); setNotice("Library rescan complete."); }
+                  setNotice(null);
+                  try {
+                    if (await onRescan()) setNotice("Library rescan complete.");
+                    else setError("The library rescan did not finish.");
+                  }
                   catch (err) { setError(errorMessage(err, "Rescan failed.")); }
                   finally { setBusyKey(null); }
                 }}

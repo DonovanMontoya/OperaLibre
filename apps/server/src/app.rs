@@ -569,6 +569,10 @@ pub(crate) fn build_router(
             post(crate::share_setup::create_configured_share),
         )
         .route(
+            "/api/shares/sent/{id}",
+            delete(crate::share::revoke_pending_gift),
+        )
+        .route(
             "/api/admin/shares/config",
             get(crate::share_setup::get_configuration)
                 .put(crate::share_setup::put_configuration)

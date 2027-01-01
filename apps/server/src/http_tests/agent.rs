@@ -1114,6 +1114,26 @@ async fn listings_asked_for_together_are_all_served() {
 }
 
 #[tokio::test]
+async fn a_shelf_still_loads_while_its_owner_waits_for_a_rescan() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let scanning = server.state.rescan_lock.lock().await;
+    let mut rescan = Box::pin(server.router.clone().oneshot(catalogue_request(
+        "POST",
+        "/api/library/rescan",
+        &owner,
+    )));
+    let early = tokio::time::timeout(Duration::from_millis(500), &mut rescan).await;
+    assert!(early.is_err(), "the rescan did not wait for the scan");
+    assert_eq!(
+        server.get("/api/books", &owner).await.status,
+        StatusCode::OK
+    );
+    drop(scanning);
+    assert_eq!(rescan.await.unwrap().status(), StatusCode::OK);
+}
+
+#[tokio::test]
 async fn a_flood_of_listings_holds_two_and_refuses_the_rest() {
     let server = TestServer::start(1).await;
     let owner = server.setup_owner().await;

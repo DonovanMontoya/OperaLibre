@@ -2,9 +2,10 @@ export const GIFT_MAX_LIFETIME_SECONDS = 24 * 60 * 60;
 
 export type GiftAssetKind = "metadata" | "ebook" | "cover" | "audio" | "alignment";
 export type GiftInventoryAsset = { id: string; kind: GiftAssetKind; fileName: string; sizeBytes: number; available: boolean; disabledReason?: string | null; requiresAssetIds?: string[] };
-export type GiftInventory = { bookId: string; title: string; assets: GiftInventoryAsset[]; defaultSelectedAssetIds: string[]; maxBytes: number };
+type PendingGift = { id: string; title: string; expiresAt: number };
+export type GiftInventory = { bookId: string; title: string; assets: GiftInventoryAsset[]; defaultSelectedAssetIds: string[]; maxBytes: number; relayConfigured?: boolean; pendingGifts?: PendingGift[] };
 export type SelectedGiftRequest = { bookId: string; selectedAssetIds: string[]; personalMessage?: string; expiresInSeconds?: number };
-export type CreatedGift = { giftUrl: string; expiresAt: number; managementToken?: string };
+export type CreatedGift = { giftUrl: string; expiresAt: number; managementToken?: string; relayConfigured?: boolean };
 export type SenderCreatedGift = CreatedGift & { revoke?: (signal?: AbortSignal) => Promise<void> };
 
 const plain = (value: unknown, max: number): value is string => typeof value === "string" && value.length > 0 && value.length <= max && !/[\u0000-\u001f\u007f]/.test(value);
@@ -16,6 +17,10 @@ export function parseGiftInventory(value: unknown, expectedBookId: string): Gift
   const invalid = () => new Error("The server returned an invalid gift inventory.");
   if (!value || typeof value !== "object") throw invalid();
   const v = value as GiftInventory;
+  if (v.relayConfigured !== undefined && typeof v.relayConfigured !== "boolean") throw invalid();
+  if (v.pendingGifts !== undefined && (!Array.isArray(v.pendingGifts) || v.pendingGifts.length > 16 ||
+      v.pendingGifts.some(gift => !gift || typeof gift.id !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(gift.id) ||
+        !plain(gift.title, 2000) || !Number.isSafeInteger(gift.expiresAt) || gift.expiresAt <= 0 || gift.expiresAt > 8_640_000_000_000))) throw invalid();
   if (v.bookId !== expectedBookId || !plain(v.bookId, 256) || !plain(v.title, 2000) || !Array.isArray(v.assets) || v.assets.length < 1 || v.assets.length > 256 || !Number.isSafeInteger(v.maxBytes) || v.maxBytes <= 0 || !Array.isArray(v.defaultSelectedAssetIds)) throw invalid();
   const ids = new Set<string>();
   for (const asset of v.assets) {
@@ -114,7 +119,7 @@ export function parseCreatedGift(value: unknown): CreatedGift {
   if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/gift" || url.search || !url.hash || url.hash.length > 8193) throw new Error("No usable gift link was returned.");
   if (gift.managementToken !== undefined && (typeof gift.managementToken !== "string" || gift.managementToken.length < 32 || gift.managementToken.length > 4096 || /[^A-Za-z0-9_-]/.test(gift.managementToken))) throw new Error("No usable gift management context was returned.");
   if (gift.managementToken && gift.giftUrl.includes(gift.managementToken)) throw new Error("A private management token cannot be shared in the gift URL.");
-  return { giftUrl: gift.giftUrl, expiresAt: gift.expiresAt, ...(gift.managementToken !== undefined ? { managementToken: gift.managementToken } : {}) };
+  return { giftUrl: gift.giftUrl, expiresAt: gift.expiresAt, ...(gift.managementToken !== undefined ? { managementToken: gift.managementToken } : {}), ...(typeof gift.relayConfigured === "boolean" ? { relayConfigured: gift.relayConfigured } : {}) };
 }
 
 export function giftSizeLabel(bytes: number): string {

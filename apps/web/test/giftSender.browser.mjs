@@ -33,6 +33,141 @@ async function fixture(browser, options = {}) {
   return { page, context, requests, errors };
 }
 
+async function fullyVisibleInSheet(control) {
+  return control.evaluate(element => {
+    const area = element.closest(".gift-share-body").getBoundingClientRect();
+    const bounds = element.getBoundingClientRect();
+    return bounds.top >= area.top - 1 && bounds.bottom <= area.bottom + 1
+      && bounds.left >= area.left - 1 && bounds.right <= area.right + 1;
+  });
+}
+
+test("the relay warning follows the link's actual settings and stays out of the request", { timeout: 20000 }, async () => {
+  const browser = await chromium.launch({ executablePath: process.env.OPERALIBRE_TEST_CHROMIUM || undefined, headless: true });
+  try {
+    for (const [before, after] of [[false, true], [true, false], [undefined, undefined]]) {
+      const f = await fixture(browser, {
+        inventory: route => route.fulfill({ json: { ...inventory, relayConfigured: before } }),
+        create: route => route.fulfill({ json: { ...gift, relayConfigured: after } }),
+      });
+      await f.page.goto(`${origin}/test/gift-sender.html?enabled=1`);
+      await f.page.getByRole("button", { name: "Gift this book" }).click();
+      await f.page.getByRole("heading", { name: inventory.title }).waitFor();
+      const warning = f.page.getByText(/the cover may load while the download fails/);
+      assert.equal(await warning.isVisible(), before === false);
+      await f.page.getByRole("button", { name: "Create gift link" }).click();
+      await f.page.getByLabel("Private gift URL").waitFor();
+      assert.equal(await warning.isVisible(), after === false);
+      assert.equal("relayConfigured" in f.requests.at(-1).body, false);
+      await f.context.close();
+    }
+  } finally { await browser.close(); }
+});
+
+test("a rejected long link can be retried at 15 minutes without losing the selection or note", { timeout: 15000 }, async () => {
+  const browser = await chromium.launch({ executablePath: process.env.OPERALIBRE_TEST_CHROMIUM || undefined, headless: true });
+  try {
+    const f = await fixture(browser, { create: route => route.request().postDataJSON().expiresInSeconds > 900
+      ? route.fulfill({ status: 409, json: { message: "The gift broker rejected this link duration. PRIVATE_DIAGNOSTICS" } })
+      : route.fulfill({ json: gift }) });
+    await f.page.setViewportSize({ width: 320, height: 568 });
+    await f.page.goto(`${origin}/test/gift-sender.html?enabled=1`);
+    await f.page.getByRole("button", { name: "Gift this book" }).click();
+    const expiry = f.page.getByLabel("Link works for");
+    await expiry.selectOption("3600");
+    await f.page.getByLabel("Personal message (optional)").fill("Keep this note");
+    const create = f.page.getByRole("button", { name: "Create gift link" });
+    await create.click();
+    const advice = f.page.getByRole("alert").filter({ hasText: /Choose 15 minutes/ });
+    await advice.waitFor();
+    assert.ok(await fullyVisibleInSheet(advice));
+    assert.ok(await fullyVisibleInSheet(expiry));
+    assert.equal((await f.page.locator("body").innerText()).includes("PRIVATE_DIAGNOSTICS"), false);
+    await expiry.selectOption("900");
+    assert.equal(await f.page.getByRole("alert").count(), 0);
+    await create.click();
+    await f.page.getByLabel("Private gift URL").waitFor();
+    const attempts = f.requests.filter(r => r.type === "create");
+    assert.deepEqual(attempts[1].body, { ...attempts[0].body, expiresInSeconds: 900 });
+    assert.equal(attempts[1].body.personalMessage, "Keep this note");
+    await f.context.close();
+  } finally { await browser.close(); }
+});
+
+test("on a small screen, blocked slots and busy transfers give distinct, visible recovery steps", { timeout: 15000 }, async () => {
+  const browser = await chromium.launch({ executablePath: process.env.OPERALIBRE_TEST_CHROMIUM || undefined, headless: true });
+  try {
+    const messages = ["Too many retained share invitations.", "Share transfer capacity is full."];
+    const f = await fixture(browser, { create: route => route.fulfill({ status: 429, json: { message: messages.shift() + " PRIVATE_DIAGNOSTICS" } }) });
+    await f.page.setViewportSize({ width: 320, height: 568 });
+    await f.page.goto(`${origin}/test/gift-sender.html?enabled=1`);
+    await f.page.getByRole("button", { name: "Gift this book" }).click();
+    for (const advice of ["Retry broker cleanup", "after a gift finishes or expires"]) {
+      await f.page.getByRole("button", { name: "Create gift link" }).click();
+      const alert = f.page.getByRole("alert").filter({ hasText: advice });
+      await alert.waitFor();
+      await f.page.waitForFunction(() => {
+        const bounds = document.querySelector(".gift-share-body").getBoundingClientRect();
+        const message = document.querySelector('[role="alert"]').getBoundingClientRect();
+        return message.top >= bounds.top - 1 && message.bottom <= bounds.bottom + 1;
+      });
+      assert.doesNotMatch(await alert.innerText(), /PRIVATE_DIAGNOSTICS/);
+      assert.equal(await f.page.getByLabel("Private gift URL").count(), 0);
+    }
+    assert.deepEqual(f.errors, []);
+    await f.context.close();
+  } finally { await browser.close(); }
+});
+
+test("a reopened sheet can free an earlier link without losing the new gift or crossing servers", { timeout: 20000 }, async () => {
+  const browser = await chromium.launch({ executablePath: process.env.OPERALIBRE_TEST_CHROMIUM || undefined, headless: true });
+  try {
+    for (const switchServer of [false, true]) {
+      const previous = { id: "A".repeat(43), title: "Earlier book", expiresAt: 2000000000 };
+      const f = await fixture(browser, {
+        inventory: route => route.fulfill({ json: { ...inventory, pendingGifts: [previous] } }),
+      });
+      const calls = [];
+      await f.page.route("**/api/shares/sent/**", route => {
+        calls.push([route.request().method(), new URL(route.request().url()).pathname]);
+        return route.fulfill({ status: 204 });
+      });
+      await f.page.setViewportSize({ width: 320, height: 568 });
+      await f.page.goto(`${origin}/test/gift-sender.html?enabled=1`);
+      await f.page.getByRole("button", { name: "Gift this book" }).click();
+      const pending = f.page.getByText("Your pending gifts (1)");
+      await pending.waitFor();
+      assert.ok(await fullyVisibleInSheet(pending));
+      await f.page.getByLabel("Personal message (optional)").fill("Keep the new note");
+      await f.page.getByLabel("Link works for").selectOption("3600");
+      await pending.click();
+      const revoke = f.page.getByRole("button", { name: "Revoke Earlier book" });
+      await revoke.click();
+      await f.page.getByRole("button", { name: "Keep", exact: true }).click();
+      assert.deepEqual(calls, []);
+      await revoke.click();
+      if (switchServer) await f.page.evaluate(() => window.senderSwitchServer("https://different.test", "another-reader"));
+      await f.page.getByRole("button", { name: "Confirm revoke" }).click();
+      if (switchServer) {
+        await f.page.getByRole("alert").filter({ hasText: /sign-in changed/ }).waitFor();
+        assert.deepEqual(calls, []);
+      } else {
+        await f.page.getByRole("status").filter({ hasText: "Gift revoked" }).waitFor();
+        assert.deepEqual(calls, [["DELETE", `/api/shares/sent/${previous.id}`]]);
+        assert.equal(await f.page.getByText("Earlier book").count(), 0);
+        await f.page.getByRole("button", { name: "Create gift link" }).click();
+        await f.page.getByLabel("Private gift URL").waitFor();
+        const request = f.requests.find(item => item.type === "create");
+        assert.equal(request.body.personalMessage, "Keep the new note");
+        assert.equal(request.body.expiresInSeconds, 3600);
+        assert.equal(JSON.stringify(request.body).includes(previous.id), false);
+      }
+      assert.deepEqual(f.errors, []);
+      await f.context.close();
+    }
+  } finally { await browser.close(); }
+});
+
 test("changing servers cannot redirect a pending private note or selection", { timeout: 15000 }, async () => {
   const browser = await chromium.launch({ executablePath: process.env.OPERALIBRE_TEST_CHROMIUM || undefined, headless: true });
   try {
@@ -76,6 +211,7 @@ test("disabled sender makes no request; default audiobook selection uses actual 
     await f.page.getByText(/Gift size: 1.1 KiB/).waitFor();
     if (process.env.OPERALIBRE_GIFT_SCREENSHOT_DIR) {
       await mkdir(process.env.OPERALIBRE_GIFT_SCREENSHOT_DIR, { recursive: true });
+      await f.page.getByRole("dialog").evaluate(dialog => Promise.all(dialog.getAnimations().map(animation => animation.finished)));
       await f.page.screenshot({ path: path.join(process.env.OPERALIBRE_GIFT_SCREENSHOT_DIR, "gift-sender-selection-mobile.png"), fullPage: true });
     }
     await f.page.getByLabel("Personal message (optional)").fill("🎁".repeat(1001));
@@ -152,6 +288,8 @@ test("load failure and unavailable creation never fabricate a gift link", { time
     await f.page.getByRole("heading", { name: inventory.title }).waitFor();
     await f.page.getByRole("button", { name: "Create gift link" }).click();
     await f.page.getByRole("alert").filter({ hasText: "Gift creation could not be confirmed" }).waitFor();
+    await f.page.getByLabel("Link works for").selectOption("3600");
+    assert.match(await f.page.getByRole("alert").innerText(), /invitation might still exist/);
     assert.equal(await f.page.getByLabel("Private gift URL").count(), 0);
     await f.page.getByRole("button", { name: "Cancel", exact: true }).click();
     assert.deepEqual(f.errors, []);
@@ -213,6 +351,7 @@ test("mounted gift actions react to enablement, installation, removal and late s
   try {
     const page = await browser.newPage();
     let enabled = false, configured = false, reads = 0, releaseOld;
+    const setups = [];
     const oldResponse = new Promise(resolve => { releaseOld = resolve; });
     page.setDefaultTimeout(5000);
     await page.addInitScript(() => {
@@ -234,6 +373,7 @@ test("mounted gift actions react to enablement, installation, removal and late s
         return route.fulfill({ headers, json: status() });
       }
       if (url.pathname === "/api/admin/shares/config/cloudflare") {
+        setups.push(request.postDataJSON());
         configured = true;
         return route.fulfill({ headers, json: { configured: true, brokerOrigin: "https://broker.example", ownerSecretConfigured: true, allowReaders: false, productionEnabled: false, connectivity: { iceServers: [], relayAllowed: false, requireRelay: false } } });
       }
@@ -254,6 +394,13 @@ test("mounted gift actions react to enablement, installation, removal and late s
     releaseOld();
     await stale;
     assert.equal(await action.isVisible(), true);
+    const update = page.waitForResponse(response => response.url().endsWith("/api/admin/shares/config/cloudflare") && response.request().method() === "POST");
+    await page.getByRole("button", { name: "Update broker", exact: true }).click();
+    await update;
+    assert.deepEqual(setups, [
+      { apiToken: "cloudflare-test-token-0123456789abcdef" },
+      { apiToken: "cloudflare-test-token-0123456789abcdef", updateOnly: true, accountId: "a".repeat(32) },
+    ]);
     await page.getByRole("button", { name: "Disable gifts", exact: true }).click();
     await action.waitFor({ state: "hidden" });
     await page.getByRole("button", { name: "Enable gifts", exact: true }).click();
@@ -279,6 +426,7 @@ test("a narrow-screen sender can choose 24 hours and sends that lifetime to the 
     const duration = f.page.getByLabel("Link works for", { exact: true });
     await duration.waitFor();
     assert.equal(await duration.inputValue(), "900");
+    assert.ok(await fullyVisibleInSheet(duration));
     await duration.selectOption("86400");
     const box = await duration.boundingBox();
     assert.ok(box.x >= 0 && box.x + box.width <= 320);
