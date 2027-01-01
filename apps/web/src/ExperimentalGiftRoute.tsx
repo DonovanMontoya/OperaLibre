@@ -1,7 +1,7 @@
 import { useCallback, useRef } from "react";
 import { createStagedGiftTracker, type StagedGiftTracker } from "./giftStagedCleanup";
 import { cleanupNativeGiftStaging } from "./giftNativeStaging";
-import { GiftScreen, type GiftPreview } from "./GiftScreen";
+import { GiftScreen, type GiftDownloadProgress, type GiftPreview } from "./GiftScreen";
 import { GiftScreenError } from "./giftFailure.ts";
 import { importNativeGift, pendingGiftImportId, type NativeGiftAsset, type GiftMetadata } from "./giftDeviceImport";
 import "./giftScreen.css";
@@ -13,7 +13,7 @@ export type GiftTransport = {
   /** Retrieve only bounded preview data; do not receive book assets. */
   preview(link: GiftLink, signal: AbortSignal): Promise<GiftDetails>;
   /** Receive an archive into app-private staging after explicit acceptance. */
-  receive(link: GiftLink, details: GiftDetails, signal: AbortSignal): Promise<void>;
+  receive(link: GiftLink, details: GiftDetails, signal: AbortSignal, onProgress?: GiftDownloadProgress): Promise<void>;
 };
 
 export const deviceStagedGifts = createStagedGiftTracker(() => localStorage, cleanupNativeGiftStaging, giftId => pendingGiftImportId(localStorage) === giftId);
@@ -26,6 +26,7 @@ export function ExperimentalGiftRoute({ link, transport, onClose, importGift = i
   staged?: StagedGiftTracker;
 }) {
   const details = useRef<GiftDetails | null>(null);
+  const received = useRef<GiftDetails | null>(null);
   // The gift whose download is staged but not yet in the library.
   const unfinished = useRef<string | null>(null);
   const loadPreview = useCallback(async (signal: AbortSignal) => {
@@ -35,14 +36,24 @@ export function ExperimentalGiftRoute({ link, transport, onClose, importGift = i
     details.current = value;
     return value.preview;
   }, [link, transport]);
-  const accept = useCallback(async (signal: AbortSignal) => {
+  const accept = useCallback(async (signal: AbortSignal, onProgress: GiftDownloadProgress) => {
     const value = details.current;
     if (!value) throw new GiftScreenError("unavailable");
     unfinished.current = value.giftId;
     staged.note(value.giftId);
-    await transport.receive(link, value, signal);
+    // The sender can retire a one-time gift as soon as it confirms the
+    // receipt. Local extraction retries must use that verified copy.
+    if (received.current !== value) {
+      await transport.receive(link, value, signal, onProgress);
+      received.current = value;
+    }
     if (signal.aborted) throw new GiftScreenError("unavailable");
-    await importGift(value.giftId, value.assets, value.metadata);
+    try {
+      await importGift(value.giftId, value.assets, value.metadata);
+    } catch {
+      throw new GiftScreenError("save");
+    }
+    received.current = null;
     unfinished.current = null;
     await staged.finish(value.giftId);
   }, [link, transport, importGift, staged]);
