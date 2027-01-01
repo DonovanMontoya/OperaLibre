@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { startTransition } from "react";
 import test from "node:test";
 import * as nativeTabs from "../src/nativeTabs.ts";
 import type { NativeTab } from "../src/nativeTabs.ts";
@@ -88,7 +89,7 @@ test("tapping Shelf scrolls the library pane to the top only when its list is al
     const scrolled: unknown[] = [];
     const libraryPaneRef = { current: { scrollTo: (options: unknown) => scrolled.push(options) } };
     const { openNativeTab } = loadHook("usePlayerNavigation", {
-      "react": { useRef: (value: unknown) => ({ current: value }), useState: (value: unknown) => [value, () => {}], useLayoutEffect: () => {} },
+      "react": { startTransition, useRef: (value: unknown) => ({ current: value }), useState: (value: unknown) => [value, () => {}], useLayoutEffect: () => {} },
       "react-dom": { flushSync: (update: () => void) => update() },
       "./native": { haptic: () => {} },
       "./nativeNavigation": { isLeftEdgeBackSwipe: () => false },

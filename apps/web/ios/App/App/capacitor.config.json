@@ -2,6 +2,9 @@
 	"appId": "com.operalibre.mobile",
 	"appName": "OperaLibre",
 	"webDir": "dist",
+	"server": {
+		"appStartPath": "/native.html"
+	},
 	"backgroundColor": "#f1e7d0",
 	"loggingBehavior": "none",
 	"plugins": {

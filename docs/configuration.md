@@ -156,7 +156,7 @@ The server keeps its state — accounts, sessions, listening progress, the readi
 
 The four legacy `*_file` keys matter only when upgrading an installation that predates the database. On first start the server copies the JSON files into `backup-pre-sqlite/` inside `data_dir`, imports them into `operalibre.db` in a single transaction, and never reads them again. The originals are left in place as the rollback path.
 
-Running the binary with `--export-json` writes the original JSON layout for older releases and exits. It omits saved clips, book ratings, and listening events. For account recovery, see [Resetting a forgotten admin password](users.md#resetting-a-forgotten-admin-password).
+Running the binary with `--export-json` writes the original JSON layout for older releases and exits. It omits saved clips, ebook highlights, book ratings, and listening events. For account recovery, see [Resetting a forgotten admin password](users.md#resetting-a-forgotten-admin-password).
 
 Back up `data_dir` to preserve progress, reading history, and accounts; see [Backups](deployment.md#backups) for a safe copy and the portable export option. The completion records in the database are the only history of a book that has since been deleted from the library.
 

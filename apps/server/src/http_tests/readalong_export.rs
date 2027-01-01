@@ -277,3 +277,103 @@ async fn a_readalong_export_releases_its_slot_before_the_last_bytes_arrive() {
     super::catalogue_and_security::a_finished_download_has_freed_its_slot(&server, &uri, &owner)
         .await;
 }
+
+/// Exports a one-chapter book whose map has one sentence, and answers with the chapter as it was written.
+async fn exported_chapter(chapter: &str, sentence: &str) -> Result<String, String> {
+    let options = || {
+        // What the `zip` program adds to every file: its owner and times.
+        let mut options = zip::write::FullFileOptions::default();
+        options
+            .add_extra_field(0x7875, vec![1, 4, 232, 3, 0, 0, 4, 232, 3, 0, 0], false)
+            .unwrap();
+        options
+    };
+    let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+    for (path, xml) in [
+        (
+            "META-INF/container.xml",
+            r#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+        ),
+        (
+            "book.opf",
+            r#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Test</dc:title><dc:identifier id="book">test</dc:identifier><dc:language>en</dc:language></metadata><manifest><item id="ch" media-type="application/xhtml+xml" href="one.xhtml"/><item id="css" media-type="text/css" href="book.css"/></manifest><spine><itemref idref="ch"/></spine></package>"#,
+        ),
+        ("one.xhtml", chapter),
+        ("book.css", "p { margin: 0 }"),
+    ] {
+        writer.start_file(path, options()).unwrap();
+        writer.write_all(xml.as_bytes()).unwrap();
+    }
+    let epub = writer.finish().unwrap().into_inner();
+
+    let server = TestServer::start(0).await;
+    let owner = server.setup_owner().await;
+    let folder = server.library_root.join("Book 00");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::copy(
+        FsPath::new(env!("CARGO_MANIFEST_DIR")).join("../web/public/demo/alice/alice-demo.mp3"),
+        folder.join("01.mp3"),
+    )
+    .unwrap();
+    let map = serde_json::json!({"version":1, "fragments":[
+        {"href":"one.xhtml","text":sentence,"startSeconds":1.0,"endSeconds":2.0}
+    ]});
+    server
+        .add_companions_to_first_book(
+            &owner,
+            &[
+                ("Book 00.epub", epub),
+                ("Book 00.sync.json", map.to_string().into_bytes()),
+            ],
+        )
+        .await;
+    let books = server.get("/api/books", &owner).await.json();
+    let id = books[0]["id"].as_str().unwrap();
+    let response = server
+        .get(&format!("/api/books/{id}/readalong.epub"), &owner)
+        .await;
+    if response.status != StatusCode::OK {
+        return Err(response.text());
+    }
+    let mut zip = zip::ZipArchive::new(io::Cursor::new(response.body)).unwrap();
+    assert!(zip.by_name("book.css").is_ok());
+    let mut xml = String::new();
+    zip.by_name("one.xhtml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    Ok(xml)
+}
+
+#[tokio::test]
+async fn a_readalong_export_keeps_named_characters_after_a_byte_order_mark() {
+    let filler = "Unmapped text. ".repeat(180);
+    let chapter = format!(
+        "\u{feff}<?xml version=\"1.0\"?>\n<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.1//EN\" \"http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd\"><html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>One</title></head><body><p>The &oelig;uvre of &Omega;.</p><p>{filler}</p></body></html>"
+    );
+    let written = exported_chapter(&chapter, "The œuvre of Ω.").await.unwrap();
+    let doc = roxmltree::Document::parse(&written).unwrap();
+    let sentence = doc
+        .descendants()
+        .find(|n| n.has_tag_name("span") && n.has_children())
+        .unwrap();
+    assert_eq!(sentence.text(), Some("The œuvre of Ω."));
+    assert!(written.ends_with("</body></html>"));
+}
+
+#[tokio::test]
+async fn a_readalong_export_refuses_elements_nested_without_end() {
+    let filler = "Unmapped text. ".repeat(180);
+    let nested = |depth: usize| {
+        format!(
+            "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>One</title></head><body>{}<p>First.</p>{}<p>{filler}</p></body></html>",
+            "<div>".repeat(depth),
+            "</div>".repeat(depth)
+        )
+    };
+    assert!(exported_chapter(&nested(250), "First.").await.is_ok());
+    let error = exported_chapter(&nested(20_000), "First.")
+        .await
+        .unwrap_err();
+    assert!(error.contains("nested too deeply"), "{error}");
+}

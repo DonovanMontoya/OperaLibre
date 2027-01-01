@@ -175,7 +175,7 @@ export function LibraryPane({
   playbackBook: Book | null;
   purchases: ReturnType<typeof usePurchases>;
   readerPreferences: ReturnType<typeof useReaderPreferences>;
-  refreshLibrary: () => Promise<void>;
+  refreshLibrary: () => Promise<boolean>;
   refreshShelf: () => Promise<void>;
   resumeSelectedBook: (book: Book) => void;
   selectBook: (book: Book) => void;

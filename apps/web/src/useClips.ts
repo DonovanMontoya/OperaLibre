@@ -1,6 +1,5 @@
 import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ApiError,
   deleteClip,
   downloadClipAudio,
   getServerStorageKey,
@@ -10,6 +9,7 @@ import {
   saveClip,
   updateClip
 } from "./api";
+import { bookUnavailable, saveWasRejected } from "./apiError";
 import {
   type Clip,
   type ClipDelivery,
@@ -52,19 +52,6 @@ type Audition = {
 };
 
 export type ClipEdit = Pick<Clip, "startSeconds" | "endSeconds" | "title" | "note">;
-
-/** Whether a refused save can never succeed, so keeping it queued is pointless. */
-function saveWasRejected(error: unknown) {
-  return error instanceof ApiError && [400, 409, 413, 422].includes(error.status);
-}
-
-/**
- * The server cannot find the clip's book: it left the library, its folder is
- * briefly unmounted, or the reader lost access. Only this clip has to wait.
- */
-function bookUnavailable(error: unknown) {
-  return error instanceof ApiError && (error.status === 403 || error.status === 404);
-}
 
 function sameContent(left: ClipEdit, right: ClipEdit) {
   return left.startSeconds === right.startSeconds
