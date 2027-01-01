@@ -127,6 +127,37 @@ test('rapid forward swipes retain every page turn and release the transition ani
   } finally { await reference.close(); }
 });
 
+// A finger resting on the page selects a word. One that swipes while a turn is
+// still animating is addressed to the root, and must turn the page however
+// slowly it travels.
+test('a slow swipe begun while a turn is animating still turns the page', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${site.url}test/reader-catch-up.html?immersive&long-chapters&page-turn`);
+  const words = page.frameLocator('.epub-stage iframe').locator('p').nth(1);
+  await expect(words).toBeVisible();
+  const pageNumber = () => page.evaluate(() =>
+    window.__operalibreReader?.rendition.currentLocation()?.start?.displayed.page);
+  await expect.poll(pageNumber).toBe(1);
+  const box = (await words.boundingBox())!;
+  await page.evaluate(async ({ x, y }) => {
+    const modulePath = '/src/readerTaps.ts';
+    const { HOLD_MS }: typeof import('../../src/readerTaps') = await import(modulePath);
+    const root = document.documentElement;
+    const send = (type: string, clientX: number) => root.dispatchEvent(new PointerEvent(type, {
+      pointerId: 7, pointerType: 'touch', isPrimary: true, clientX, clientY: y, bubbles: true, cancelable: true
+    }));
+    document.querySelector('.epub-reader')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    if (!root.dataset.pageTurn) throw new Error('The first turn is not animating');
+    send('pointerdown', x);
+    send('pointermove', x - 60);
+    // Set after the reader's own hold timer, so that one is always due first.
+    await new Promise(resolve => { setTimeout(resolve, HOLD_MS + 50); });
+    send('pointerup', x - 120);
+  }, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+  await expect(page.locator('html[data-page-turn]')).toHaveCount(0);
+  await expect.poll(pageNumber).toBe(3);
+});
+
 test('closing the reader cancels a transition before its pending page turn runs', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`${site.url}test/reader-catch-up.html?immersive&page-turn`);
