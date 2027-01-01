@@ -225,7 +225,9 @@ for k in ("rust", "blood"): s = Server(k, "-records", shared=False); s.stop(); s
 o = [sorted([(x["tracks"][0]["fileName"], len(x["tracks"]), x["title"], x["author"], x["narrator"], x["asin"], x["metadata"]) for x in (s.ask("GET", f"/api/books/{q['id']}")[1] for q in s.ask("GET", "/api/books")[1])], key=str) for s in Q]; diff = [(a, b) for a, b in zip(*o) if a != b]; check(f"{len(o[0])} books with records read the same", not diff and len(o[0]) == len(o[1]) > 100, (len(diff), [gap(list(a), list(b)) for a, b in diff[:4]])); [s.stop() for s in Q]
 
 # An intent must be durable before a job can run, and a failed completion write must be retried.
-s = Server("blood", "-bulk-record", world={"libraries": {"ann@x.test:us": [A[0]]}}); s.stop()
+# The fake downloader uses this shared book's title as a folder name, including on Windows.
+bulk_books = {**WORLD["books"], A[0]: {**WORLD["books"][A[0]], "Title": "Dune Book One"}}
+s = Server("blood", "-bulk-record", world={"books": bulk_books, "libraries": {"ann@x.test:us": [A[0]]}}); s.stop()
 # Set the faults before startup, since Windows only allows a snapshot of the
 # running database. Creating the named test users releases each fault in turn.
 db = sqlite3.connect(next((s.home / "data").glob("*.db")), isolation_level=None)
@@ -251,6 +253,23 @@ retried = until(lambda: "retrying an Audible download record" in (s.home / "log"
 check("a failed completion stays pending", retried and s.doc("libation-refreshes").get("bulkDownloadPending"), finished)
 s.ask("POST", "/api/users", {"username": "allowfinish", "password": PW})
 check("completion is saved after recovery without a second download", until(lambda: not s.doc("libation-refreshes").get("bulkDownloadPending")) and len(bulk()) == 1, s.doc("libation-refreshes"))
+s.stop()
+
+# Simulate a request that was accepted on a previous run. The first attempt
+# to record its new job fails, with periodic refresh disabled throughout.
+db = sqlite3.connect(next((s.home / "data").glob("*.db")), isolation_level=None)
+db.execute("""UPDATE documents SET payload = json_set(payload, '$.bulkDownloadPending', json('true'),
+    '$.bulkDownloadJobId', 'from-the-previous-run') WHERE name = 'libation-refreshes'""")
+db.execute("""CREATE TRIGGER refuse_restart BEFORE UPDATE ON documents
+    WHEN NEW.name = 'libation-refreshes' AND json_extract(NEW.payload, '$.bulkDownloadPending') = 1
+    AND NOT EXISTS (SELECT 1 FROM users WHERE username = 'allowrestart')
+    BEGIN SELECT RAISE(ABORT, 'temporary restart failure'); END""")
+db.close(); s.start()
+waiting = until(lambda: "retrying an unfinished Audible bulk download" in (s.home / "log").read_text(errors="replace"))
+check("restart leaves the accepted request pending while storage refuses the new job", waiting and not bulk() and s.doc("libation-refreshes").get("bulkDownloadPending"))
+s.ask("POST", "/api/users", {"username": "allowrestart", "password": PW})
+recovered = until(lambda: not s.doc("libation-refreshes").get("bulkDownloadPending"))
+check("restart requeues the bulk request exactly once after storage recovers", recovered and len(bulk()) == 1 and bulk()[0]["status"] == "completed", bulk())
 s.stop()
 
 # Without Libation, and refreshing by itself.

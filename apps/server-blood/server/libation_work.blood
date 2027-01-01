@@ -582,12 +582,25 @@ pub fn keep_refreshing() needs { Bell, Rest, Libation, Jobs, Catalogue, Store, s
         Rest.end("unfinished-downloads")
     }
     if std.tasks.scope_cancelled() { return }
-    let .Some(hours) = s.hours else { return }
-    let every = hours * 3600
+    // An accepted bulk request can need another write just to become runnable.
+    // Retry only that handoff, even when automatic library refreshes are off.
+    let recovering = true
+    let warned = false
+    let every = (s.hours ?? 0) * 3600
     let pause = std.num.min(every, 900)
     // Each failure doubles the wait, up to the interval itself.
     let (failures, tried) = (0u64, Option<u64>.None)
     while !std.tasks.scope_cancelled() {
+        if recovering && Rest.begin("unfinished-downloads") {
+            recovering = !resume_bulk()
+            Rest.end("unfinished-downloads")
+            if recovering && !warned { std.sys.Stdio.eprintln("operalibre: retrying an unfinished Audible bulk download"); warned = true }
+        }
+        if every == 0 {
+            if !recovering { return }
+            rest(1)
+            continue
+        }
         let last = (lib_record() ?? no_record()).last_successful_scan
         let due = if last is .Some(t) { unix_now() >= t + every } else { true }
         let wait = std.num.min(pause << std.num.min(failures, 20), every)
@@ -605,7 +618,7 @@ pub fn keep_refreshing() needs { Bell, Rest, Libation, Jobs, Catalogue, Store, s
                 failures = if (Jobs.look(id) ?? ("failed", Option<str>.None)).0 == "completed" { 0 } else { failures + 1 }
             }
         }
-        rest(pause)
+        rest(if recovering { 1 } else { pause })
     }
 }
 
@@ -619,6 +632,20 @@ pub fn start_all() -> str needs { Libation, Jobs, Store, std.sys.Clock, std.sys.
     // the intent, so a failed write never publishes a runnable job and two callers share the same id.
     if !hold("start-bulk", 10) { fail stop_with(503, "An Audible download is being queued. Try again shortly.") }
     defer Libation.give("start-bulk")
+    queue_bulk()?
+}
+
+priv fn resume_bulk() -> bool needs { Libation, Jobs, Store, std.sys.Clock, std.sys.Random } {
+    if !hold("start-bulk", 10) { return false }
+    defer Libation.give("start-bulk")
+    let .Ok(record) = try lib_record() else { return false }
+    if !record.bulk_download_pending { return true }
+    // A manual request may have run between attempts. Its watcher owns the completion write.
+    if record.bulk_download_job_id is .Some(id) && Jobs.look(id) is .Some(_) { return true }
+    (try queue_bulk()) is .Ok(_)
+}
+
+priv fn queue_bulk() -> str needs { Libation, Jobs, Store, std.sys.Random } fails { StoreError } {
     if Jobs.active(LIB_ALL) is .Some(job) { return job }
     let id = try { new_job_id()? } catch { _ => fail StoreError { message: "no randomness" } }
     change_doc<LibRecord, ()>("libation-refreshes") { mut d => { d.bulk_download_pending = true; d.bulk_download_job_id = .Some(id.clone()) } }?
@@ -831,5 +858,4 @@ priv fn take_up_again() needs { Libation, Jobs, Catalogue, Store, std.sys.Fs, st
         if r is .Ok(jobs) { while !is_over(jobs.1) || !is_over(jobs.0) { if std.tasks.scope_cancelled() { return }; std.sys.Clock.sleep(std.time.millis(100)) } } else { std.sys.Stdio.eprintln("operalibre: an Audible download could not be taken up again") }
     }
     for r in lib_requests() ?? [] { if r.status == "approved" { let again: Option<LibRequest> = try attach_request(r); if again is .None { std.sys.Stdio.eprintln("operalibre: an approved Audible request could not be taken up again") } } }
-    if (lib_record() ?? no_record()).bulk_download_pending { let _: Option<str> = try start_all() }
 }
