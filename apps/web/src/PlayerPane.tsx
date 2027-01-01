@@ -10,7 +10,7 @@ import { DeviceImportButton, DeviceImportNotice } from "./DeviceImportNotice";
 import { booksInProgress } from "./readingQueue";
 import { BookPreviewBar, type PreviewPosition } from "./BookPreviewBar";
 import { BookCredits } from "./BookCredits";
-import { DeferredView } from "./LazyViewBoundary";
+import { DeferredView, LazyViewBoundary } from "./LazyViewBoundary";
 import type { useBookCompletion } from "./useBookCompletion";
 import type { useClips } from "./useClips";
 import type { useMetadataEditor } from "./useMetadataEditor";
@@ -81,7 +81,7 @@ import type { DeviceDownloadActivity } from "./SettingsCards";
 import { OfflineBookReadiness } from "./OfflineBookReadiness";
 import { offlineReadinessNeedsAttention } from "./offlineReadiness";
 import type { Dispatch, ReactNode, RefObject, SetStateAction, TouchEvent, UIEvent } from "react";
-import { lazy, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ServerCapabilities } from "./serverCapabilities";
 import { usePhoneWidthWindow } from "./useOrientation";
 import { useReadingQueue } from "./useReadingQueue";
@@ -92,6 +92,7 @@ import { RatingIcon } from "./RatingButtons";
 import { GIFT_ALIGNMENT_IMPORT_ENABLED } from "./giftMetadata";
 
 const GiftShareDialog = lazy(() => import("./GiftShareDialog").then((m) => ({ default: m.GiftShareDialog })));
+const BookHighlights = lazy(() => import("./BookHighlights"));
 const KoboExportDialog = lazy(() => import("./KoboExportDialog").then((m) => ({ default: m.KoboExportDialog })));
 
 // Beyond this the segments are too thin to read or tap, and their fixed
@@ -103,6 +104,9 @@ const MAX_CHAPTER_SEGMENTS = 32;
 const CLIP_CALLOUT_ROOM = 64;
 /** Cover width the ribbon is drawn for; a smaller cover scales it down. */
 const CLIP_RIBBON_COVER = 180;
+
+type ContentsTab = "chapters" | "clips" | "highlights";
+const CONTENTS_TAB_LABELS: Record<ContentsTab, string> = { chapters: "Chapters", clips: "Clips", highlights: "Highlights" };
 
 /** Runs round the Read along button: how far its sync has got, or whole once the book is synced. */
 function SyncRing({ percent, state }: { percent: number | null; state: "syncing" | "paused" | "synced" }) {
@@ -362,7 +366,9 @@ export function PlayerPane({
     openReadalong,
     readalongAvailable,
     readalongOpen,
+    readerScope,
     selectedCompanionGroups,
+    selectedCompanionList,
     selectedHasExtras,
     selectedReadAlongMode,
     selectedSyncPrecise,
@@ -434,17 +440,21 @@ export function PlayerPane({
     window.addEventListener("resize", positionRibbon);
     return () => { observer.disconnect(); swaps.disconnect(); window.removeEventListener("resize", positionRibbon); };
   }, [playbackBook?.id, nativePlayerView, isViewingPlayingBook, hasTrack]);
-  const [contentsTab, setContentsTab] = useState<"chapters" | "clips">("chapters");
+  const [pickedContentsTab, setContentsTab] = useState<ContentsTab>("chapters");
   const contentsId = useId();
-  /** Chapters and clips share the book's contents area as two tabs. */
-  const contentsTabbed = Boolean(capabilities.clips && readerPreferences.clippingEnabled && selectedBook && selectedBook.source !== "device");
-  function selectContentsTab(tab: "chapters" | "clips") {
+  const clipsTabbed = Boolean(capabilities.clips && readerPreferences.clippingEnabled && selectedBook && selectedBook.source !== "device");
+  const highlightsTabbed = readalongAvailable && selectedCompanionList.some((file) => file.extension === "epub");
+  /** Chapters, clips and highlights share the book's contents area as tabs. */
+  const contentsTabs: ContentsTab[] = ["chapters", ...(clipsTabbed ? ["clips" as const] : []), ...(highlightsTabbed ? ["highlights" as const] : [])];
+  const contentsTabbed = contentsTabs.length > 1;
+  const contentsTab = contentsTabs.includes(pickedContentsTab) ? pickedContentsTab : "chapters";
+  function selectContentsTab(tab: ContentsTab) {
     setContentsTab(tab);
     // Choosing the tab asks for the list; it stays collapsible from its header.
     if (tab === "chapters") setChaptersOpen(true);
   }
   useEffect(() => setContentsTab("chapters"), [selectedBook?.id]);
-  const bookClips = useBookClips({ book: contentsTabbed ? selectedBook : null, player: clips });
+  const bookClips = useBookClips({ book: clipsTabbed ? selectedBook : null, player: clips });
   const phoneWidth = usePhoneWidthWindow();
   // The books most recently in progress, offered when nothing is open.
   const resumeBooks = useMemo(() => booksInProgress(shelfBooks).slice(0, 3), [shelfBooks]);
@@ -1785,19 +1795,21 @@ export function PlayerPane({
 
           {contentsTabbed ? (
             <div className="book-contents-tabs" role="tablist" aria-label="Book contents">
-              {(["chapters", "clips"] as const).map((tab) => (
+              {contentsTabs.map((tab, index) => (
                 <button type="button" role="tab" key={tab} id={`${contentsId}-${tab}`}
                   aria-selected={contentsTab === tab} aria-controls={`${contentsId}-panel`}
                   tabIndex={contentsTab === tab ? 0 : -1}
                   onKeyDown={(event) => {
                     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
                     event.preventDefault();
-                    const next = event.key === "Home" ? "chapters" : event.key === "End" ? "clips" : tab === "chapters" ? "clips" : "chapters";
+                    const count = contentsTabs.length;
+                    const next = contentsTabs[event.key === "Home" ? 0 : event.key === "End" ? count - 1
+                      : (index + (event.key === "ArrowRight" ? 1 : count - 1)) % count];
                     selectContentsTab(next);
                     document.getElementById(`${contentsId}-${next}`)?.focus();
                   }}
                   onClick={() => { haptic("light"); selectContentsTab(tab); }}>
-                  {tab === "chapters" ? "Chapters" : "Clips"}
+                  {CONTENTS_TAB_LABELS[tab]}
                   {tab === "clips" && bookClips.clips.length > 0 ? <span className="book-contents-count" aria-hidden="true">{bookClips.clips.length}</span> : null}
                 </button>
               ))}
@@ -1805,7 +1817,16 @@ export function PlayerPane({
           ) : null}
           <div role={contentsTabbed ? "tabpanel" : undefined}
             id={`${contentsId}-panel`} aria-labelledby={`${contentsId}-${contentsTab}`}>
-          {contentsTab === "clips" && contentsTabbed ? (
+          {contentsTab === "highlights" ? (
+            <LazyViewBoundary>
+              <Suspense fallback={null}>
+                <BookHighlights key={`${readerScope}:${selectedBook.id}`} bookId={selectedBook.id} scope={readerScope}
+                  synced={capabilities.highlights && selectedBook.source !== "device"} readerOpen={readalongOpen}
+                  files={selectedCompanionList} ownFileId={selectedBook.readingFile?.id ?? null}
+                  onOpen={(highlight) => { haptic("light"); openReadalong(selectedBook, highlight.companionId, highlight.cfi); }} />
+              </Suspense>
+            </LazyViewBoundary>
+          ) : contentsTab === "clips" ? (
             <BookClips key={selectedBook.id} book={selectedBook} state={bookClips}
               open={(clipId) => openBookClips(selectedBook, clipId)}
               preview={(clip) => previewBookClip(selectedBook, clip)} stop={clips.stopAudition}

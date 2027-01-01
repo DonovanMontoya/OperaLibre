@@ -23,11 +23,11 @@ struct Store {
     max_bytes: u64,
     reserve_bytes: u64,
 }
-/// An exclusive OS lock on a recovery lock file. A child process spawned
+/// An exclusive OS lock on a recovery file. A child process spawned
 /// elsewhere in the server shares this open file description until it execs,
 /// so closing our descriptor alone would not release the lock in time. Drop
 /// unlocks explicitly first.
-struct OsLease(std::fs::File);
+pub(crate) struct OsLease(std::fs::File);
 impl Drop for OsLease {
     fn drop(&mut self) {
         let _ = self.0.unlock();
@@ -74,6 +74,8 @@ pub(crate) struct RecoveryAuthority<'a> {
 
 pub(crate) struct RestoredSender {
     pub(crate) archive: tokio::fs::File,
+    /// Hold until the sender has stopped reading `archive`.
+    pub(crate) lease: OsLease,
     pub(crate) authentication: PeerAuthentication,
 }
 
@@ -587,7 +589,7 @@ impl RecoveryStore {
             "sender recovery is not authorized"
         );
         let opened_record = record.clone();
-        let (file, guard) = self
+        let (file, lease, guard) = self
             .blocking(move |store| {
                 let mut file = open_private(&store.archive_path(&opened_record.id())?, false)?;
                 anyhow::ensure!(
@@ -595,6 +597,7 @@ impl RecoveryStore {
                     "retained archive size changed"
                 );
                 file.try_lock()?;
+                let lease = OsLease(file.try_clone()?);
                 let mut sha = Sha256::new();
                 let mut count = 0_u64;
                 let mut buffer = [0; 64 * 1024];
@@ -615,7 +618,7 @@ impl RecoveryStore {
                     "retained archive digest changed"
                 );
                 file.seek(SeekFrom::Start(0))?;
-                Ok((file, guard))
+                Ok((file, lease, guard))
             })
             .await?;
         let authentication = PeerAuthentication {
@@ -627,6 +630,7 @@ impl RecoveryStore {
         Ok((
             RestoredSender {
                 archive: tokio::fs::File::from_std(file),
+                lease,
                 authentication,
             },
             guard,

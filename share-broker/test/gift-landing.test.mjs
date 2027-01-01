@@ -18,9 +18,9 @@ test("landing stays generic and does not reflect a query or fragment in HTML / O
   const og = html.match(/<meta property="og:[^>]+>/g).join("\n");
   assert.match(og, /A book gift · OperaLibre/);
   assert.doesNotMatch(og, /og:(url|image)/);
-  assert.match(html, /Installation does not automatically restore the gift/);
-  assert.match(html, /Open in OperaLibre<\/a>/);
-  assert.match(html, /id="open-app" hidden aria-describedby="open-help"/);
+  assert.match(html, /return here to copy the link/);
+  assert.doesNotMatch(html, /operalibre:|id="open-app"|nativeUrl/i);
+  assert.match(html, /Open a gift/);
   assert.doesNotMatch(html, /<script[^>]+src=|<iframe|<form|<img|document\.write|innerHTML|localStorage|serviceWorker|sendBeacon|fetch\(/);
 });
 
@@ -54,10 +54,9 @@ test("install destinations are documented official pages without gift credential
   assert.doesNotMatch(html, /play\.google\.com|intent:\/\//);
 });
 
-test("valid fragment stays byte-for-byte local; query is dropped; native URL is the exact registered gift scheme", () => {
-  const nativeUrl = `operalibre://gift#${fragment}`;
-  assert.deepEqual(buildGiftLandingLinks(url), { originalUrl: url, nativeUrl });
-  assert.deepEqual(buildGiftLandingLinks(url.replace("#", "?gift=QUERY_SECRET&redirect=https://evil.example#")), { originalUrl: url, nativeUrl });
+test("only the original HTTPS link is retained, with a byte-for-byte fragment and no query", () => {
+  assert.deepEqual(buildGiftLandingLinks(url), { originalUrl: url });
+  assert.deepEqual(buildGiftLandingLinks(url.replace("#", "?gift=QUERY_SECRET&redirect=https://evil.example#")), { originalUrl: url });
   const encoded = url.replace("gift=", "g%69ft=");
   assert.equal(buildGiftLandingLinks(encoded)?.originalUrl, encoded);
 });
@@ -71,10 +70,10 @@ test("invalid, ambiguous, oversized and unsafe URL fragments fail closed", () =>
   ]) assert.equal(buildGiftLandingLinks(candidate), null, candidate.slice(0, 160));
 });
 
-test("landing preserves optional opaque ID in original/native fragments but never in HTML", async () => {
+test("landing preserves optional opaque ID in the HTTPS fragment but never in HTML", async () => {
   for (const id of ["gift____________", "a".repeat(128)]) {
     const giftUrl = `${url}&id=${id}`;
-    assert.deepEqual(buildGiftLandingLinks(giftUrl), { originalUrl: giftUrl, nativeUrl: `operalibre://gift#${fragment}&id=${id}` });
+    assert.deepEqual(buildGiftLandingLinks(giftUrl), { originalUrl: giftUrl });
     assert.equal((await (await giftLandingResponse()).text()).includes(id), false);
   }
   for (const id of ["", "a".repeat(15), "a".repeat(129), "../gift___________", "gift with spaces_", "gift___________=", "gift___________\n"]) assert.equal(buildGiftLandingLinks(`${url}&id=${encodeURIComponent(id)}`), null);
@@ -105,7 +104,7 @@ test("landing and actual app parser agree on decoded-control and exact-field val
   const script = `import { readFileSync } from 'node:fs';
     import { parseExperimentalGiftFragment, parseNativeGiftUrl } from ${JSON.stringify(moduleUrl)};
     const values = JSON.parse(readFileSync(0, 'utf8'));
-    process.stdout.write(JSON.stringify(values.map(raw => ({ valid: !!parseExperimentalGiftFragment(raw), native: parseNativeGiftUrl('operalibre://gift#' + raw)?.originalUrl ?? null }))));`;
+    process.stdout.write(JSON.stringify(values.map(raw => ({ valid: !!parseExperimentalGiftFragment(raw), native: parseNativeGiftUrl('https://owner.example/gift#' + raw, ['https://owner.example'])?.originalUrl ?? null }))));`;
   const child = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", script], { input: JSON.stringify([...rejects, ...valid]), encoding: "utf8" });
   assert.equal(child.status, 0, child.stderr);
   const appResults = JSON.parse(child.stdout);
@@ -115,16 +114,16 @@ test("landing and actual app parser agree on decoded-control and exact-field val
   }
   for (const [index, raw] of valid.entries()) {
     const links = buildGiftLandingLinks(`https://owner.example/gift#${raw}`);
-    assert.equal(links.nativeUrl, `operalibre://gift#${raw}`);
-    assert.deepEqual(appResults[rejects.length + index], { valid: true, native: links.nativeUrl });
+    assert.deepEqual(links, { originalUrl: `https://owner.example/gift#${raw}` });
+    assert.deepEqual(appResults[rejects.length + index], { valid: true, native: links.originalUrl });
   }
   const html = await (await giftLandingResponse()).text();
-  assert.match(html, /Another installed app could register the same scheme/);
-  assert.match(html, /Custom app links are not verified HTTPS links/);
+  assert.doesNotMatch(html, /operalibre:|intent:|clipboard\.read/i);
+  assert.match(html, /Copy private gift link/);
 });
 
 function clientEnvironment(href) {
-  const elements = new Map(["gift-status", "original-gift", "copy-gift", "open-app"].map(id => [id, { attributes: new Map([["hidden", ""]]), textContent: "", listeners: {}, setAttribute(key, value) { this.attributes.set(key, value); }, removeAttribute(key) { this.attributes.delete(key); }, addEventListener(event, action) { this.listeners[event] = action; } }]));
+  const elements = new Map(["gift-status", "original-gift", "copy-gift"].map(id => [id, { attributes: new Map([["hidden", ""]]), textContent: "", listeners: {}, setAttribute(key, value) { this.attributes.set(key, value); }, removeAttribute(key) { this.attributes.delete(key); }, addEventListener(event, action) { this.listeners[event] = action; } }]));
   const copied = [];
   const events = {};
   return { elements, copied, events, context: { URL, URLSearchParams, window: { location: { href }, addEventListener(event, action) { events[event] = action; } }, document: { getElementById: id => elements.get(id) }, navigator: { clipboard: { async writeText(value) { copied.push(value); } } } } };
@@ -138,7 +137,6 @@ test("actual embedded client sets only validated return href and copies on expli
   assert.equal(state.elements.get("original-gift").attributes.get("href"), url);
   assert.equal(state.elements.get("original-gift").attributes.has("hidden"), false);
   assert.equal(state.elements.get("copy-gift").attributes.has("hidden"), false);
-  assert.equal(state.elements.get("open-app").attributes.get("href"), `operalibre://gift#${fragment}`);
   assert.deepEqual(state.copied, []);
   state.elements.get("copy-gift").listeners.click();
   await new Promise(resolve => setImmediate(resolve));
@@ -148,7 +146,6 @@ test("actual embedded client sets only validated return href and copies on expli
   state.events.hashchange();
   assert.equal(state.elements.get("original-gift").attributes.has("href"), false);
   assert.equal(state.elements.get("copy-gift").attributes.has("hidden"), true);
-  assert.equal(state.elements.get("open-app").attributes.has("href"), false);
   state.elements.get("copy-gift").listeners.click();
   assert.deepEqual(state.copied, [url]);
   const invalid = clientEnvironment(`${url}&redirect=javascript:alert(1)`);
@@ -181,15 +178,17 @@ test("Chromium enforces CSP, sends no gift data, and opens downloads only on act
     const page = await context.newPage();
     page.on("pageerror", error => failures.push(error.message));
     await page.goto(url);
-    await page.getByRole("status").filter({ hasText: "This page never sees the book or who sent it" }).waitFor();
-    assert.equal(await page.getByRole("link", { name: "Open in OperaLibre" }).getAttribute("href"), `operalibre://gift#${fragment}`);
-    assert.equal(await page.getByRole("link", { name: "Return to your original gift link" }).getAttribute("href"), url);
+    await page.getByRole("status").filter({ hasText: "Keep the link private" }).waitFor();
+    assert.equal(await page.locator('a[href]:not([href^="https://"])').count(), 0);
+    await page.getByRole("button", { name: "Copy private gift link" }).waitFor();
+    assert.equal(await page.getByRole("link", { name: "Original gift link" }).getAttribute("href"), url);
     assert.equal(await page.getByRole("link", { name: "iPhone and iPad: OperaLibre on the App Store" }).getAttribute("href"), GIFT_INSTALL_DESTINATIONS.iphone);
     assert.deepEqual(requests, ["https://owner.example/gift"]);
     assert.deepEqual(failures, []);
     assert.equal(page.url(), url);
     await page.goto(`${url}&id=gift____________`);
-    assert.equal(await page.getByRole("link", { name: "Open in OperaLibre" }).getAttribute("href"), `operalibre://gift#${fragment}&id=gift____________`);
+    assert.equal(await page.getByRole("link", { name: "Original gift link" }).getAttribute("href"), `${url}&id=gift____________`);
+    assert.equal(await page.locator('a[href]:not([href^="https://"])').count(), 0);
     assert.deepEqual(requests, ["https://owner.example/gift"]);
     const [install] = await Promise.all([
       context.waitForEvent("page"),
@@ -203,8 +202,8 @@ test("Chromium enforces CSP, sends no gift data, and opens downloads only on act
     await install.close();
     await page.goto(`${url}&redirect=javascript:alert(1)`);
     await page.getByRole("status").filter({ hasText: "This gift link is incomplete or invalid" }).waitFor();
-    assert.equal(await page.getByRole("link", { name: "Return to your original gift link" }).count(), 0);
-    assert.equal(await page.getByRole("link", { name: "Open in OperaLibre" }).count(), 0);
+    assert.equal(await page.getByRole("link", { name: "Original gift link" }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "Copy private gift link" }).count(), 0);
     await context.close();
   } finally { await browser.close(); }
 });

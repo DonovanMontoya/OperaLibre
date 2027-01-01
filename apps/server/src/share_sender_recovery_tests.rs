@@ -547,6 +547,31 @@ async fn broker_restart_rejoins_without_reclaim_and_reconciles_lost_rotation_res
 }
 
 #[tokio::test]
+async fn released_archive_lease_is_free_while_a_spawning_child_shares_its_descriptor()
+-> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = RecoveryStore::open(root.path(), "server-test", 1024, 0)?;
+    let record = record(now(), b"snapshot");
+    let id = store
+        .prepare(record.clone(), opened(b"snapshot"), now())
+        .await?;
+    let restored = store.restore(&id, &authority(&record), now()).await?;
+    // A process spawned on another thread holds a duplicate of every
+    // descriptor, sharing its open file description, until it execs.
+    let child_copy = restored.archive.try_clone().await?;
+    assert!(
+        store
+            .restore(&id, &authority(&record), now())
+            .await
+            .is_err()
+    );
+    drop(restored);
+    drop(store.restore(&id, &authority(&record), now()).await?);
+    drop(child_copy);
+    Ok(())
+}
+
+#[tokio::test]
 async fn cancelled_rotation_retries_same_pending_successor_after_delayed_remote_commit()
 -> anyhow::Result<()> {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -878,7 +903,8 @@ async fn reopened_sender_rotates_stale_offer_and_transfers_verified_zip_over_rea
         let room = record.room.clone();
         let size = record.archive_size;
         let expires = record.expires_at;
-        let session = crate::share_service::run_authorized(true, expires, move |stop| {
+        let session = crate::share_service::run_authorized(true, expires, move |stop| async move {
+            let _lease = restored.lease;
             crate::share_sender::run_authenticated_sender(
                 old_broker,
                 room,
@@ -889,9 +915,17 @@ async fn reopened_sender_rotates_stale_offer_and_transfers_verified_zip_over_rea
                 restored.authentication,
                 stop,
             )
+            .await
         })
         .await?;
         wait_offer(&state).await;
+        assert!(
+            store
+                .restore(&id, &authority(&record), now())
+                .await
+                .is_err(),
+            "a running sender keeps its archive lease"
+        );
         assert!(session.stop().await.is_err());
         drop(store);
         // New store and sender lifetime, same persisted broker room and keys.
@@ -903,7 +937,8 @@ async fn reopened_sender_rotates_stale_offer_and_transfers_verified_zip_over_rea
         let restored = store.restore(&id, &authority(&record), now()).await?;
         let sender_broker = broker.clone();
         let room = record.room.clone();
-        let session = crate::share_service::run_authorized(true, expires, move |stop| {
+        let session = crate::share_service::run_authorized(true, expires, move |stop| async move {
+            let _lease = restored.lease;
             crate::share_sender::run_authenticated_sender(
                 sender_broker,
                 room,
@@ -914,6 +949,7 @@ async fn reopened_sender_rotates_stale_offer_and_transfers_verified_zip_over_rea
                 restored.authentication,
                 stop,
             )
+            .await
         })
         .await?;
         let challenge = URL_SAFE_NO_PAD.encode([2; 32]);
