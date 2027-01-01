@@ -134,8 +134,8 @@ Either way, you can check the broker by opening `https://your-broker-address/gif
 
 1. Open a book's page and choose **More → Gift this book**.
 2. Choose what to include. The audiobook, ebook, and cover are selected by default when available. You can change the selection or add read-along timing if supported. The sheet shows the size.
-3. Add a personal message if you like, choose how long the link works (5 minutes, 15 minutes, 1 hour, 6 hours, or 24 hours), and choose **Create gift link**.
-4. Copy the link and send it privately. Anyone who has the link can claim the gift, and it can be claimed once.
+3. Add a personal message if you like, choose how long the link works (5 minutes, 15 minutes, 1 hour, 6 hours, or 24 hours), confirm you have the right to distribute the selected files, then choose **Create gift link**.
+4. If the link uses gift.operalibre.com, you can switch to the sender’s original broker address without creating another gift. Copy the link and send it privately. Anyone who has the link can claim the gift, and it can be claimed once.
 
 Keep the server running until the gift arrives. **Revoke gift** cancels a link. If you have closed the sheet, open **Gift this book** on any book, expand **Your pending gifts** and confirm which link to revoke. Revoking a link stops an unfinished transfer. A copy someone has already accepted cannot be taken back.
 
@@ -144,12 +144,12 @@ The server also revokes a sender's unused gifts and stops any transfer in progre
 ## 5. Receive a gift
 
 1. Install a recent OperaLibre phone app that includes **Open a gift**.
-2. Copy the complete private HTTPS link from the sender’s message or choose **Copy private gift link** on the gift page. Keep it private. Anyone with a copy can claim the book.
-3. Open OperaLibre and choose **Settings → Behavior → Open a gift**. You can also choose **Open a gift** before signing in. Paste the link, check the service address and choose **Preview gift**.
+2. Tap the link in your message. If OperaLibre opens the gift, skip to step 4. Otherwise, copy the complete private HTTPS link from the sender’s message or choose **Copy private gift link** on the gift page. Keep it private. Anyone with a copy can claim the book.
+3. Tap **Open OperaLibre** on the gift page. If the form doesn’t open, choose **Open a gift** on the sign-in screen or under **Settings → Behavior**. Paste the link, check the service address and choose **Preview gift**.
 4. The first time, the app asks you to **Turn on gifts and open**. To turn receiving off again, use **Settings → Behavior → Receive book gifts**.
 5. Tap the parcel to unwrap it, read the note, and choose **Accept book** to download the book.
 
-If the link opens OperaLibre directly, start at step 4. This works for builds configured for the sender’s exact HTTPS domain through Android App Links or iOS Universal Links. The standard build uses the copy and paste steps so it can receive gifts from independent servers.
+Direct opening requires a verified association between the app and the link’s domain. On supported iPhones and iPads, gift.operalibre.com opens the app using Universal Links. The private part after `#` stays out of the website request. The sender’s broker still handles the invitation. On Android and older builds, use the paste option if the link opens in your browser.
 
 Choose **Done** to return to OperaLibre. The book is available on the device’s shelf. On older builds, if a successful download does not appear right away, close and reopen the app.
 

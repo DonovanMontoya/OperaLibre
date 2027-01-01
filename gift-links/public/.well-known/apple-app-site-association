@@ -1,0 +1,8 @@
+{
+  "applinks": {
+    "details": [{
+      "appIDs": ["WS7DWR8G56.com.donovanmontoya.operalibre"],
+      "components": [{ "/": "/gift" }]
+    }]
+  }
+}

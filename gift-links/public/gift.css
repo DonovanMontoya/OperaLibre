@@ -1,0 +1,10 @@
+:root { color-scheme: light dark; background: #f9f3e7; color: #291d17; font: 1.1rem/1.55 Georgia, serif; }
+main { max-width: 30rem; margin: 6vh auto; padding: 0 1rem; }
+strong, summary { font: 600 1rem system-ui, sans-serif; }
+h1 { line-height: 1.1; }
+h2 { font-size: 1.25rem; margin-top: 2rem; }
+a { color: inherit; text-underline-offset: .2em; }
+.install { display: block; text-align: center; background: #842f22; color: white; padding: .85rem; border-radius: .7rem; text-decoration: none; }
+details { margin-top: 2rem; border-top: 1px solid; padding-top: 1rem; }
+summary { cursor: pointer; }
+@media (prefers-color-scheme: dark) { :root { background: #211915; color: #f9f3e7; } }

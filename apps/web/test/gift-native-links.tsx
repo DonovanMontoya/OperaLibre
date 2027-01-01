@@ -61,4 +61,4 @@ if (query.has("screen")) document.documentElement.classList.add("native-app", "p
 // `?receiving=off` starts with the device's receiving switch off, as a new install does.
 let receivingOn = false;
 const receiving = query.has("screen") ? deviceGiftReceiving : query.get("receiving") === "off" ? { enabled: () => receivingOn, set(value: boolean) { receivingOn = value; } } : undefined;
-createRoot(document.getElementById("root")!).render(<GiftAppBoundary enabled={query.get("enabled") === "1"} native associatedOrigins={query.has("screen") ? [] : ["https://owner.example"]} transport={transport} loadApp={loadApp} receiving={receiving}><Fallback /></GiftAppBoundary>);
+createRoot(document.getElementById("root")!).render(<GiftAppBoundary enabled={query.get("enabled") === "1"} native associatedOrigins={query.has("screen") ? undefined : ["https://owner.example"]} transport={transport} loadApp={loadApp} receiving={receiving}><Fallback /></GiftAppBoundary>);

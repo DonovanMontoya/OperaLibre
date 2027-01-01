@@ -4,6 +4,7 @@ import { captureGiftOwnerSetupGuard as captureGiftServerGuard, createSelectedBoo
 import { ApiError } from "./apiError";
 import { useModalFocus } from "./useModalFocus";
 import { alignmentGiftSelection, defaultGiftSelection, giftAssetDisabledReason, giftSelectionSummary, giftSizeLabel, parseCreatedGift, parseGiftInventory, selectedGiftRequest, type CreatedGift, type GiftInventory, type GiftInventoryAsset, type SelectedGiftRequest, type SenderCreatedGift } from "./giftSelectionModel";
+import { directGiftUrl } from "./giftAppLinks";
 import "./giftShare.css";
 
 export type GiftSenderApi = {
@@ -59,6 +60,8 @@ export function GiftShareDialog({ bookId, api = senderApi, alignmentReady = fals
   const [inventory, setInventory] = useState<GiftInventory | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [message, setMessage] = useState("");
+  const [permission, setPermission] = useState(false);
+  const [useBroker, setUseBroker] = useState(false);
   const [expiry, setExpiry] = useState(900);
   const [phase, setPhase] = useState<"loading" | "ready" | "creating" | "created" | "load-error">("loading");
   const [error, setError] = useState("");
@@ -66,6 +69,9 @@ export function GiftShareDialog({ bookId, api = senderApi, alignmentReady = fals
   const notice = useRef<HTMLParagraphElement>(null);
   useEffect(() => { if (error || status) notice.current?.scrollIntoView({ block: "start" }); }, [error, status]);
   const [created, setCreated] = useState<CreatedGift | null>(null);
+  const originalUrl = created?.giftUrl ?? "";
+  const appUrl = import.meta.env.VITE_DIRECT_GIFT_LINKS === "false" ? originalUrl : directGiftUrl(originalUrl);
+  const shareUrl = useBroker ? originalUrl : appUrl;
   const [revocation, setRevocation] = useState<"idle" | "pending" | "done">("idle");
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const revokeGift = useRef<SenderCreatedGift["revoke"]>(undefined);
@@ -95,6 +101,7 @@ export function GiftShareDialog({ bookId, api = senderApi, alignmentReady = fals
     const active = new AbortController(); controller.current = active;
     const requests = pending.current; requests.add(active);
     const sequence = ++attempt.current;
+    setPermission(false);
     setInventory(null); setPhase("loading"); setError(""); setConfirmId(null);
     void api.inventory(bookId, active.signal).then(value => {
       if (active.signal.aborted || sequence !== attempt.current) return;
@@ -105,7 +112,7 @@ export function GiftShareDialog({ bookId, api = senderApi, alignmentReady = fals
   }, [api, bookId, reload]);
 
   async function create() {
-    if (!inventory || phase !== "ready" || creating.current) return;
+    if (!inventory || !permission || phase !== "ready" || creating.current) return;
     if (!sameServer.current?.()) { setError("The connected server or sign-in changed. Close this and open it again before creating a link."); return; }
     let input: SelectedGiftRequest;
     try { input = selectedGiftRequest(inventory, selected, message, expiry, { alignmentReady }); }
@@ -237,15 +244,23 @@ export function GiftShareDialog({ bookId, api = senderApi, alignmentReady = fals
             {messageLength > 1000 ? <p role="alert" className="gift-share-alert">Shorten the message to 1000 characters or fewer.</p> : null}
           </fieldset>
           <p className="gift-share-quiet">The recipient needs a recent OperaLibre phone app with book gifts. They can accept without a server account. Keep your server online until the download finishes.</p>
-          <p className="gift-share-quiet">Share only books you have permission to share. No DRM removal is provided. Protected files are left out when the server recognizes them, but this is not a guarantee of DRM detection.</p>
+          <p className="gift-share-quiet">No DRM removal is provided. Protected files are left out when the server recognizes them, but this is not a guarantee of DRM detection.</p>
+          <label className="gift-share-check">
+            <input type="checkbox" checked={permission} disabled={busy} onChange={event => setPermission(event.currentTarget.checked)} />
+            I have the right to share this book and the selected files.
+          </label>
         </> : null}
         {created ? <section className="gift-share-created" aria-label="Created gift link">
           <p>Send this in a private message. Anyone with the link can open the gift until <strong>{expiryLabel(created.expiresAt)}</strong>.</p>
+          {appUrl !== originalUrl ? <label className="gift-share-check">
+            <input type="checkbox" checked={useBroker} onChange={event => { setUseBroker(event.currentTarget.checked); setStatus(""); }} />
+            Use the sender’s link instead of gift.operalibre.com
+          </label> : null}
           <label className="gift-share-link-label" htmlFor="gift-share-link">Private gift URL</label>
-          <textarea id="gift-share-link" className="gift-share-link" readOnly rows={3} value={created.giftUrl} onFocus={event => event.currentTarget.select()} />
+          <textarea id="gift-share-link" className="gift-share-link" readOnly rows={3} value={shareUrl} onFocus={event => event.currentTarget.select()} />
           <button type="button" className="gift-share-primary" disabled={revocation !== "idle"} onClick={() => {
             if (!navigator.clipboard?.writeText) { setStatus("Select the link above and copy it."); return; }
-            void navigator.clipboard.writeText(created.giftUrl).then(() => setStatus("Link copied. Paste it into a private message.")).catch(() => setStatus("Could not copy. Select the link above and copy it."));
+            void navigator.clipboard.writeText(shareUrl).then(() => setStatus("Link copied. Paste it into a private message.")).catch(() => setStatus("Could not copy. Select the link above and copy it."));
           }}>Copy gift link</button>
           <div className="gift-share-revoke">
             <p>Changed your mind? Revoking stops the link from opening. A copy someone already accepted stays with them.</p>
@@ -263,7 +278,7 @@ export function GiftShareDialog({ bookId, api = senderApi, alignmentReady = fals
         </div> : null}
         <div className="gift-share-actions">
           <button type="button" className="gift-share-secondary" onClick={dismiss}>{busy ? "Stop waiting" : created ? "Done" : "Cancel"}</button>
-          {inventory && !created ? <button type="submit" className="gift-share-primary" disabled={busy || phase !== "ready" || !!summary?.errors.length || messageLength > 1000}>{phase === "creating" ? "Creating gift…" : "Create gift link"}</button> : null}
+          {inventory && !created ? <button type="submit" className="gift-share-primary" disabled={!permission || busy || phase !== "ready" || !!summary?.errors.length || messageLength > 1000}>{phase === "creating" ? "Creating gift…" : "Create gift link"}</button> : null}
         </div>
       </footer>
     </form>

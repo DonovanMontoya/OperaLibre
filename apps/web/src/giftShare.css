@@ -122,6 +122,15 @@
   cursor: pointer;
 }
 .gift-share-asset[data-locked] label { cursor: default; }
+.gift-share-check {
+  display: flex;
+  align-items: center;
+  gap: .65rem;
+  min-height: 44px;
+  cursor: pointer;
+}
+.gift-share-check input { flex-shrink: 0; }
+.gift-share-check input,
 .gift-share-asset input {
   width: 20px;
   height: 20px;
