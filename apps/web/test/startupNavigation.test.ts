@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { stubGlobal } from "./globalStub.ts";
 import { loadHook } from "./hookHarness.ts";
+import { library } from "./performance/fixtures.ts";
 import { readerHandoff } from "../src/readerHandoff.ts";
 import * as startup from "../src/startup.ts";
 import * as reliability from "../src/reliability.ts";
@@ -29,7 +30,8 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function fixture(saved: string | null = "playing", selected = "browsed") {
+function fixture(saved: string | null = "playing", selected = "browsed",
+  device?: { books: Book[]; scan: () => Promise<boolean> }) {
   const cache = deferred<StartupBook[]>();
   const live = deferred<StartupBook[]>();
   const cachedApplied = deferred<void>();
@@ -38,6 +40,7 @@ function fixture(saved: string | null = "playing", selected = "browsed") {
   let playback = saved;
   let bridgeReady = false;
   let ready = false;
+  let shown: Book[] = [];
   const visible: string[] = [];
   const navigation = loadHook("useStartupNavigation", { react: {
     ...react, useState: (initial: string) => [initial, (next: Update<NativeTab>) => {
@@ -60,9 +63,10 @@ function fixture(saved: string | null = "playing", selected = "browsed") {
   const options = {
     audioRef: ref(null), currentUser: { id: "fixture" }, initialLibraryHydrated: ref(false),
     isOperaLibre: false, libraryRequestGenerationRef: ref(0), libraryRetryTimerRef: ref(null),
-    loadBooksRef: ref(noop), localMode: false, native: true, nativeAudioRef: ref(true),
+    loadBooksRef: ref(noop), localMode: !!device, native: true, nativeAudioRef: ref(true),
     nativePlaybackPlayingRef: ref(false), onServerReachable: noop, reconcileServerBookGains: noop,
-    setBooks: noop, setError: noop, setIsLoading: (loading: boolean) => { if (!loading) cachedApplied.resolve(); },
+    setBooks: (update: Update<Book[]>) => { shown = typeof update === "function" ? update(shown) : update; },
+    setError: noop, setIsLoading: (loading: boolean) => { if (!loading) cachedApplied.resolve(); },
     setIsOffline: noop, setLibationBooks: noop, setLibationBooksLoaded: noop,
     setNativeTab: navigation.setStartupTab, startupNavigationOverridden: navigation.startupNavigationOverridden,
     setPlaybackBookId: (update: (current: string | null) => string | null) => { playback = update(playback); },
@@ -75,13 +79,13 @@ function fixture(saved: string | null = "playing", selected = "browsed") {
     react, "./startup": startup, "./reliability": reliability, "./progressSeekIntent": {},
     "./appStorage": { readStoredBookId: (_user: string, field: string) => field === "playbackBookId" ? saved : selected,
       withoutCachedBookGains: (books: unknown) => books },
-    "./localLibrary": { migrateDeviceLibraryFileExtensions: async () => {}, backfillDeviceLibraryMetadata: async () => {},
-      getDeviceBooks: () => [], mergeDeviceAndServerBooks: (books: unknown) => books },
+    "./localLibrary": { migrateDeviceLibraryFileExtensions: async () => {}, backfillDeviceLibraryMetadata: device?.scan ?? noop,
+      getDeviceBooks: () => device?.books ?? [], mergeDeviceAndServerBooks: (books: unknown) => books },
     "./offline": { getCachedLibrary: () => cache.promise, cacheLibrary: async () => {} },
     "./api": { getServerStorageKey: () => "server", getBooks: () => live.promise, isNetworkError: () => false, isServerBusyError: () => false,
       isServerNotReadyError: () => false }
   })(options).loadBooks;
-  return { options, load, cache, live, cachedApplied, paint, visible,
+  return { options, load, cache, live, cachedApplied, paint, visible, shown: () => shown,
     connect: () => { bridgeReady = true; paint(); },
     restore: () => { ready = true; options.startupViewReadyRef.current = true; paint(); },
     tap: (next: NativeTab) => { navigation.setNativeTab(next); paint(); },
@@ -89,6 +93,42 @@ function fixture(saved: string | null = "playing", selected = "browsed") {
 }
 const playing: StartupBook = { id: "playing", tracks: [{ id: "track", durationSeconds: 600 }], progress: { status: "inProgress" } };
 const browsed: StartupBook = { id: "browsed", tracks: [] };
+
+test("a device-only shelf opens before tags, then keeps new progress, selection and removals", async () => {
+  const scan = deferred<boolean>();
+  const device = { books: library(3), scan: () => scan.promise };
+  const f = fixture(null, "book-0", device);
+  const loading = f.load();
+  await f.cachedApplied.promise;
+  assert.equal(f.shown().length, 3);
+  assert.equal(f.state().tab, "shelf");
+  const progress: BookProgress = { status: "inProgress", bookPositionSeconds: 75, durationSeconds: 240,
+    remainingSeconds: 165, percentComplete: 31, updatedAt: "1000" };
+  f.options.setBooks(([first, second]) => [{ ...first, progress }, second]);
+  f.options.setSelectedBookId("book-1");
+  f.tap("settings");
+  device.books = device.books.map(book => ({ ...book, author: "Found in the recording" }));
+  scan.resolve(true);
+  await loading;
+  assert.equal(f.shown().length, 2);
+  assert.equal(f.shown()[0].author, "Found in the recording");
+  assert.equal(f.shown()[0].progress, progress);
+  assert.deepEqual(f.state(), { tab: "settings", selection: "book-1", playback: null });
+});
+
+test("metadata from a superseded device load cannot replace a new shelf", async () => {
+  const scan = deferred<boolean>();
+  const device = { books: library(1), scan: () => scan.promise };
+  const f = fixture(null, "book-0", device);
+  const loading = f.load();
+  await f.cachedApplied.promise;
+  f.options.libraryRequestGenerationRef.current++;
+  const replacement = library(1);
+  f.options.setBooks(replacement);
+  scan.resolve(true);
+  await loading;
+  assert.equal(f.shown(), replacement);
+});
 
 for (const connectAt of ["before-cache", "during-restore", "after-restore"]) {
   for (const saved of ["playing", null]) {

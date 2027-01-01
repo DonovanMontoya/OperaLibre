@@ -1,22 +1,25 @@
 import { test, expect } from '@playwright/test';
+import config from '../../capacitor.config';
 
-// The built page links a stylesheet without the phone apps' rules. A phone app
-// must swap in the complete copy before its first render (stylesheetSplit.ts).
-// Only this suite serves the built dist, so the swap is checked here.
-for (const platform of ['web', 'android'] as const) {
-  test(`${platform} page ends up with the stylesheet it needs`, async ({ page }) => {
+// Check the entry point Capacitor ships, plus shells still opening index.html.
+for (const [platform, entry] of [
+  ['web', '/'], ['android', '/'], ['android', config.server!.appStartPath!], ['ios', config.server!.appStartPath!]
+] as const) {
+  test(`${platform} page at ${entry} loads the stylesheet it needs`, async ({ page }) => {
     const errors: string[] = [];
+    const requests: string[] = [];
+    page.on('request', request => requests.push(new URL(request.url()).pathname));
     page.on('pageerror', error => errors.push(error.message));
     await page.route('**/api/**', route => route.fulfill({ status: 503, json: { message: 'offline fixture' } }));
     if (platform !== 'web') {
-      await page.addInitScript(() => {
+      await page.addInitScript(platform => {
         const bridge = window as typeof window & { CapacitorCustomPlatform: unknown; Capacitor: unknown };
-        bridge.CapacitorCustomPlatform = { name: 'android' };
+        bridge.CapacitorCustomPlatform = { name: platform };
         // Every native call answers with nothing; the launch needs only the page.
         bridge.Capacitor = { PluginHeaders: [], nativePromise: async () => undefined, nativeCallback: () => '' };
-      });
+      }, platform);
     }
-    await page.goto('/');
+    await page.goto(entry);
     await expect(page.locator('#root > *').first()).toBeAttached();
     const sheets = await page.evaluate(() => Array.from(document.styleSheets).map(sheet => ({
       href: sheet.href ?? '',
@@ -33,6 +36,10 @@ for (const platform of ['web', 'android'] as const) {
       expect(complete[0]!.rules).toBeGreaterThan(1000);
       expect(trimmed, 'the trimmed copy is dropped once the complete one applies').toHaveLength(0);
       expect(await page.evaluate(() => document.documentElement.classList.contains('native-app'))).toBe(true);
+      if (entry !== '/') {
+        expect(requests.filter(path => /\/assets\/(index-.*|native-app-styles)\.css$/.test(path)))
+          .toEqual(['/assets/native-app-styles.css']);
+      }
     }
     expect(errors).toEqual([]);
   });

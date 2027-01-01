@@ -40,9 +40,7 @@ void applyStoredRotationLock().catch((error) => {
   console.warn("Could not restore the app rotation lock", error);
 });
 
-// A built page links a stylesheet trimmed of the phone apps' rules; the apps
-// render once their complete copy is in its place (stylesheetSplit.ts). The
-// dev server serves every stylesheet whole.
+// A shell opening the browser entry still needs the complete native rules.
 const stylesheetReady = Capacitor.isNativePlatform() && import.meta.env.PROD
   ? adoptCompleteStylesheet(document, new URL(NATIVE_STYLESHEET_FILE, import.meta.url).href)
   : Promise.resolve();

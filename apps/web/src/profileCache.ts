@@ -1,6 +1,6 @@
 import type { Book, ProfileStats } from "./types";
 
-type CachedProfileStats = {
+export type CachedProfileStats = {
   cachedAt: string;
   stats: ProfileStats;
 };
@@ -11,28 +11,33 @@ export function profileStatsStorageKey(serverScope: string, userId: string): str
   return `${serverScope}:profileStats:${userId}`;
 }
 
-function isCachedProfileStats(value: unknown): value is CachedProfileStats {
+export function isProfileStats(value: unknown): value is ProfileStats {
   if (!value || typeof value !== "object") return false;
-  const candidate = value as { cachedAt?: unknown; stats?: Partial<ProfileStats> };
-  return typeof candidate.cachedAt === "string"
-    && !!candidate.stats
-    && typeof candidate.stats === "object"
-    && typeof candidate.stats.totalHoursRead === "number"
-    && typeof candidate.stats.booksFinished === "number"
-    && Array.isArray(candidate.stats.streakCalendar)
-    && Array.isArray(candidate.stats.recentBooks);
+  const candidate = value as Partial<ProfileStats>;
+  return typeof candidate.totalHoursRead === "number"
+    && typeof candidate.booksFinished === "number"
+    && Array.isArray(candidate.streakCalendar)
+    && Array.isArray(candidate.recentBooks);
+}
+
+function isCachedProfileStats(value: unknown): value is CachedProfileStats {
+  return !!value && typeof value === "object"
+    && "cachedAt" in value && typeof value.cachedAt === "string"
+    && "stats" in value && isProfileStats(value.stats);
 }
 
 export function readCachedProfileStats(
   storage: ProfileCacheStorage,
   serverScope: string,
-  userId: string
+  userId: string,
+  widget: CachedProfileStats | null = null
 ): CachedProfileStats | null {
   try {
     const parsed = JSON.parse(storage.getItem(profileStatsStorageKey(serverScope, userId)) ?? "null") as unknown;
-    return isCachedProfileStats(parsed) ? parsed : null;
+    if (!isCachedProfileStats(parsed)) return widget;
+    return widget && Date.parse(widget.cachedAt) > Date.parse(parsed.cachedAt) ? widget : parsed;
   } catch {
-    return null;
+    return widget;
   }
 }
 

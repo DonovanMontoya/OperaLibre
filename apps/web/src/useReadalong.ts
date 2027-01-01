@@ -16,6 +16,7 @@ import {
   usesSameOriginMediaCookie
 } from "./api";
 import { createAlignmentStatusUpdater, readAlignmentPreference, writeAlignmentPreference } from "./alignmentPreference";
+import { visibleInterval } from "./visibleInterval";
 import { offlineSyncMapIsCurrent, syncMapCacheReducer } from "./syncMapCache";
 import { giftLocalSyncCacheKey } from "./giftLocalSync.ts";
 import type { AuthUser, Book, BookInfo, CompanionFile, JobStatus } from "./types";
@@ -280,14 +281,12 @@ export function useReadalong({
     };
     const onForeground = () => refresh(5_000);
     refresh();
-    const timer = window.setInterval(() => refresh(), 120_000);
+    const stop = visibleInterval(refresh, 120_000, onForeground);
     window.addEventListener("focus", onForeground);
-    document.addEventListener("visibilitychange", onForeground);
     return () => {
       alignmentStatusUpdater.invalidate();
-      window.clearInterval(timer);
+      stop();
       window.removeEventListener("focus", onForeground);
-      document.removeEventListener("visibilitychange", onForeground);
     };
   }, [currentUser.id, isOperaLibre, localMode, demoMode, alignmentStatusUpdater]);
 
@@ -366,8 +365,8 @@ export function useReadalong({
     // A slow response must not overlap the next tick, or two polls can both
     // see the completion and reload the library twice.
     let requestInFlight = false;
-    const timer = window.setInterval(() => {
-      if (document.hidden || requestInFlight) return;
+    const stop = visibleInterval(() => {
+      if (requestInFlight) return;
       requestInFlight = true;
       void getJob(syncJobId)
         .then((job) => {
@@ -391,7 +390,7 @@ export function useReadalong({
     }, syncJobPaused ? 15000 : 2000);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      stop();
     };
   }, [loadBooks, syncJobId, syncJobPending, syncJobPaused]);
 

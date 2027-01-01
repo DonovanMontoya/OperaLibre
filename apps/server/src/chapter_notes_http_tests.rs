@@ -596,6 +596,149 @@ async fn bad_replies_retry_the_same_chapter_and_leave_only_unresolved_gaps() {
     assert_eq!(complete["chapters"][1], chapters[0]);
 }
 
+/// A model that answers each prompt with what `reply` makes of it: a note and
+/// whether it was cut off. Every prompt it was sent is kept.
+async fn scripted_model(
+    reply: fn(&str) -> (serde_json::Value, bool),
+) -> (String, Arc<Mutex<Vec<String>>>) {
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let seen = prompts.clone();
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<serde_json::Value>| {
+            let seen = seen.clone();
+            async move {
+                let prompt = body["messages"][1]["content"].as_str().unwrap().to_string();
+                let (note, cut_off) = reply(&prompt);
+                seen.lock().await.push(prompt);
+                Json(serde_json::json!({ "choices": [{
+                    "finish_reason": if cut_off { "length" } else { "stop" },
+                    "message": { "content": note.to_string() },
+                }] }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{address}/v1"), prompts)
+}
+
+/// The first book with two chapters of text, and `endpoint` to write its notes.
+async fn book_with_text(server: &TestServer, owner: &str, endpoint: &str) -> String {
+    enable(server, owner).await;
+    let saved = server
+        .send_json(
+            "PUT",
+            PROVIDER,
+            owner,
+            serde_json::json!({ "kind": "openAiCompatible", "model": "local", "baseUrl": endpoint }),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text());
+    let map = server._root.path().join("words.sync.json");
+    write_json_atomic(&map, &serde_json::json!({
+        "version": alignment::SYNC_MAP_VERSION,
+        "precision": "sentence",
+        "fragments": [
+            { "startSeconds": 0.0, "endSeconds": 3.0, "href": "a.xhtml", "text": "Ana saw Velkarn." },
+            { "startSeconds": 11.0, "endSeconds": 14.0, "href": "b.xhtml", "text": "Velkarn was quiet." },
+        ],
+    }))
+    .await
+    .unwrap();
+    let book = server.state.library.read().await.books[0].id.clone();
+    let mut library = server.state.library.write().await;
+    library.sync_paths.insert(book.clone(), map);
+    book
+}
+
+#[tokio::test]
+async fn a_cut_off_reply_is_asked_again_without_its_dictionary() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    let (endpoint, prompts) = scripted_model(|prompt| {
+        let note =
+            serde_json::json!({ "synopsis": "Before.", "summary": "All of it.", "dictionary": [] });
+        (note, !prompt.contains("Skip the dictionary"))
+    })
+    .await;
+    let book = book_with_text(&server, &owner, &endpoint).await;
+    let notes = generate_and_wait(&server, &owner, &book).await;
+    assert_eq!(notes["chapters"].as_array().unwrap().len(), 2, "{notes}");
+    assert_eq!(notes["chapters"][0]["summary"], "All of it.");
+    assert_eq!(prompts.lock().await.len(), 4);
+}
+
+#[tokio::test]
+async fn a_dictionary_is_kept_and_carried_into_later_chapters() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    // The second chapter's first reply is unusable, so it is asked twice.
+    let (endpoint, prompts) = scripted_model(|prompt| {
+        let first = prompt.contains("Chapter 1 of 2");
+        let summary = if first || prompt.contains("Return only one") { "All." } else { "" };
+        let known = if first { "A walled harbor." } else { "A walled harbor, now empty." };
+        let note = serde_json::json!({
+            "synopsis": "Before.", "summary": summary,
+            "dictionary": [{ "name": "Velkarn", "person": false, "intro": "A harbor.", "known": known }],
+        });
+        (note, false)
+    })
+    .await;
+    let book = book_with_text(&server, &owner, &endpoint).await;
+    let notes = generate_and_wait(&server, &owner, &book).await;
+    let route = format!("/api/books/{book}/chapter-notes");
+    assert_eq!(
+        server.get(&route, &owner).await.json()["chapters"],
+        notes["chapters"]
+    );
+    assert_eq!(
+        notes["chapters"][0]["dictionary"],
+        serde_json::json!([{ "name": "Velkarn", "person": false, "intro": "A harbor.", "known": "A walled harbor." }])
+    );
+    // Made again, the first chapter is still told nothing of the second.
+    generate_mode(&server, &owner, &book, "/regenerate").await;
+    let prompts = prompts.lock().await;
+    assert_eq!(prompts.len(), 6);
+    for run in prompts.chunks(3) {
+        assert!(!run[0].contains("<earlier_definitions>"), "{}", run[0]);
+        for prompt in &run[1..] {
+            assert!(
+                prompt.contains(
+                    "<earlier_definitions>\nVelkarn: A walled harbor.\n</earlier_definitions>"
+                ),
+                "{prompt}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn notes_saved_before_dictionaries_still_open() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    enable(&server, &owner).await;
+    let book = server.state.library.read().await.books[0].id.clone();
+    let key = format!("chapter-notes:{book}");
+    let stored = serde_json::json!({ "updatedAt": "", "chapters": [{
+        "index": 0, "title": "One", "startSeconds": 0.0, "endSeconds": 60.0, "source": "ebook",
+        "charactersOfText": 4, "summary": "All.", "terms": ["Velkarn: a harbor"], "storedTextHash": "x",
+    }] });
+    server
+        .state
+        .database
+        .transaction(move |db| write_document(db, &key, &stored.to_string()))
+        .await
+        .unwrap();
+    let notes = server
+        .get(&format!("/api/books/{book}/chapter-notes"), &owner)
+        .await
+        .json();
+    assert_eq!(notes["chapters"][0]["terms"][0], "Velkarn: a harbor");
+    assert!(notes["chapters"][0].get("dictionary").is_none());
+}
+
 #[tokio::test]
 async fn daily_schedule_resumes_missing_notes_and_skips_complete_books() {
     const SCHEDULE: &str = "/api/experimental-features/chapter-notes/schedule";

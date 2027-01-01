@@ -194,7 +194,7 @@ async function readerSettled(page: Page) {
   })).toBe(true);
 }
 
-test('a sentence near the left of the reader seeks narration instead of turning back', async ({ page }) => {
+test('a double tap on a sentence near the left of the reader seeks narration instead of turning back', async ({ page }) => {
   await page.setViewportSize({ width: 669, height: 951 });
   await page.goto(`${site.url}test/reader-catch-up.html?immersive&narration`);
   await readerSettled(page);
@@ -205,7 +205,7 @@ test('a sentence near the left of the reader seeks narration instead of turning 
   const x = box.x + edge + 10;
   expect(x - stage.x).toBeGreaterThan(edge);
   expect(x - stage.x).toBeLessThan(stage.width / 4);
-  await page.mouse.click(x, box.y + 10);
+  await page.mouse.dblclick(x, box.y + 10);
   await expect(page.getByLabel('Narration position')).toHaveValue('20');
 });
 

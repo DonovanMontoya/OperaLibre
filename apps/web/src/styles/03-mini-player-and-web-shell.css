@@ -1574,8 +1574,16 @@ html:not(.platform-ios) .native-launch-word {
   color: rgba(var(--ink-rgb), 0.3);
 }
 
+/* On a quick restore, finish inking the word as the cover lifts. */
 html:not(.platform-ios) .native-launch-cover.lifting .native-launch-word {
+  color: var(--ink);
+  transition: color 100ms ease-out;
   animation: launch-intro-word-lift 260ms ease-in both;
+}
+
+.native-launch-cover.lifting .native-launch-playhead {
+  opacity: 0;
+  transition: opacity 100ms ease-out;
 }
 
 .native-launch-ink {

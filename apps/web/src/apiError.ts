@@ -27,3 +27,17 @@ export class ApiError extends Error {
 export function isMissingRoute(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && error.message !== "Book not found";
 }
+
+/** Whether a refused save can never succeed, so keeping it queued is pointless. */
+export function saveWasRejected(error: unknown): boolean {
+  return error instanceof ApiError && [400, 409, 413, 422].includes(error.status);
+}
+
+/**
+ * The server cannot find the book something was saved in: it left the library,
+ * its folder is briefly unmounted, or the reader lost access. Only what belongs
+ * to that book has to wait.
+ */
+export function bookUnavailable(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 403 || error.status === 404);
+}

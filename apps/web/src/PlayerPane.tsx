@@ -66,7 +66,7 @@ import { listeningSeconds } from "./playbackSpeed";
 import { haptic } from "./native";
 import { Capacitor } from "@capacitor/core";
 
-import { bookDownloadUrl } from "./api";
+import { bookDownloadUrl, retryBookGiftsStatus } from "./api";
 import { displayPublishedDate, tagsForBook } from "./bookMetadata";
 import { readerStatusLabel } from "./sharedProgress";
 import { READ_ALONG_MODE_LABELS } from "./readalong";
@@ -1185,6 +1185,7 @@ export function PlayerPane({
                         <button className="book-action book-action-more" type="button"
                           aria-label="More book actions" aria-expanded={bookActionsOpen} aria-controls={bookActionsId}
                           onClick={() => {
+                            if (!bookActionsOpen && selectedBook.source !== "device") void retryBookGiftsStatus();
                             setBookActionsOpen(open => !open);
                           }}>
                           <span className="book-action-dot"><Ellipsis size={actionIcon} /></span>
