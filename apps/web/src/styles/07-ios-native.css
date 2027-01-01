@@ -5522,12 +5522,13 @@ html.native-app.platform-ios:has(.native-shell.device-ipad) .clip-editor {
 
 .book-contents-tabs {
   display: flex;
+  flex-wrap: wrap;
   margin: 24px 0 16px;
   border-bottom: 1px solid rgba(var(--ink-rgb), 0.18);
   gap: 8px;
 }
 
-/* Two short words do not need half the page each. */
+/* Short words do not need an equal share of the page each. */
 .book-contents-tabs button {
   flex: 0 0 auto;
   min-height: 48px;
@@ -5539,6 +5540,12 @@ html.native-app.platform-ios:has(.native-shell.device-ipad) .clip-editor {
   background: transparent;
   color: var(--ink-soft);
   font: 400 1rem var(--type-text, "Fraunces", serif);
+}
+
+/* All three, with a count, on the narrowest phones. */
+@media (max-width: 380px) {
+  .book-contents-tabs { gap: 4px; }
+  .book-contents-tabs button { padding: 0 10px; }
 }
 
 .book-contents-tabs button[aria-selected="true"] {
