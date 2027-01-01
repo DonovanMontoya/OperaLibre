@@ -143,6 +143,12 @@ impl PreparedInputs {
                 hex_digest(hash.finalize()) == expected,
                 "A sync input changed. Rescan the book and try again."
             );
+            // Recheck early entries too. A later track may have taken
+            // minutes to hash since we last saw the EPUB or first track.
+            for source in sources.iter() {
+                anyhow::ensure!(!active.is_closed(), "Sync cancelled");
+                source.open(&root)?;
+            }
             Ok(())
         })
         .await

@@ -505,17 +505,23 @@ pub(super) async fn enqueue_sync_map_inner(
         chapters.sort_unstable();
         chapters.dedup();
     }
+    let mut update_pause = state.update_manager.sync_update_pause.subscribe();
     let rerun_chapters = match &chapters {
         Some(chapters) if !resuming => {
-            rerun_request_chapters(
-                &state,
-                &book_id,
-                &epub_path,
-                &tracks,
-                runtime.ffmpeg_path.is_some(),
-                chapters,
-            )
-            .await?
+            tokio::select! {
+                biased;
+                _ = wait_for_update(&mut update_pause) => {
+                    return Err(ApiError::conflict("Sync generation is paused for a server update."));
+                }
+                result = rerun_request_chapters(
+                    &state,
+                    &book_id,
+                    &epub_path,
+                    &tracks,
+                    runtime.ffmpeg_path.is_some(),
+                    chapters,
+                ) => result?,
+            }
         }
         _ => Vec::new(),
     };
@@ -566,7 +572,6 @@ pub(super) async fn enqueue_sync_map_inner(
             job.resume_pending = false;
         }
     }
-    let mut update_pause = state.update_manager.sync_update_pause.subscribe();
     let state_for_job = state.clone();
     let job_id_for_task = job_id.clone();
     tokio::spawn(async move {
