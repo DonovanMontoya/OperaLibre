@@ -911,7 +911,8 @@ for (const source of ["server revision", "pending edit", "local shelf summary", 
     })({ ...f.options, ...sync, lastKnownProgressFor: () => local,
       playPendingBookIdRef: { current: null }, playbackBookIdRef: { current: f.book.id },
       playbackGainRef: { current: 1 }, gainChainRef: { current: { isAttachedTo: () => false } },
-      autoResumePlayEventPendingRef: { current: false }, setPlayPending: noop, setPreparingTrack: noop, setPlaybackError: noop });
+      autoResumePlayEventPendingRef: { current: false }, lastPlaceRef: { current: null }, latestPlayRequestRef: { current: null },
+      setPlayPending: noop, setPreparingTrack: noop, setPlaybackError: noop });
     f.options.audioRef.current.play = async () => {};
     assert.equal(await controls.continuePreview(f.book, undefined, () => true), true);
     await sync.flushProgressSaveQueue();
