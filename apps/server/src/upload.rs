@@ -49,7 +49,7 @@ pub(crate) async fn upload_audiobook(
     // One upload arrives at a time, into a library that stays where it is. The
     // upload lock waits for the whole body: a slow client must not hold up
     // other changes.
-    let _receiving = state.relocation.uploads.lock().await;
+    let arriving = state.relocation.uploads.clone().lock_owned().await;
     let state = state.current_library();
     fs::create_dir_all(&state.library_root).await?;
 
@@ -58,9 +58,7 @@ pub(crate) async fn upload_audiobook(
     fs::create_dir(&staging_path).await?;
     let staging = UploadStaging(Some(staging_path));
 
-    let _upload_guard = stage_and_publish_upload(&state, staging, &mut multipart).await?;
-
-    rescan_library(&state).await?;
+    stage_and_publish_upload(&state, arriving, staging, &mut multipart).await?;
     Ok(Json(books_with_progress(&state, &auth).await?))
 }
 
@@ -377,13 +375,12 @@ impl Drop for UploadStaging {
 
 /// Receive the upload into the staging directory and move it into place under
 /// its book name. The staging directory is removed unless it was published.
-/// Returns the upload lock, taken once the body has arrived, so the caller can
-/// add the book to the catalogue before anything else changes the library.
 async fn stage_and_publish_upload(
     state: &AppState,
+    arriving: OwnedMutexGuard<()>,
     staging: UploadStaging,
     multipart: &mut Multipart,
-) -> Result<OwnedMutexGuard<()>, ApiError> {
+) -> Result<(), ApiError> {
     let received = receive_audiobook_upload(
         staging.path(),
         multipart,
@@ -398,6 +395,24 @@ async fn stage_and_publish_upload(
             return Err(error);
         }
     };
+    // Another change can hold the upload lock for long. What has arrived is
+    // published all the same if its client does not wait for that.
+    let state = state.clone();
+    tokio::spawn(async move {
+        publish_upload(state, arriving, staging, upload)
+            .await
+            .inspect_err(|error| tracing::warn!("upload not finished: {}", error.message))
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("Could not publish the upload: {error}")))?
+}
+
+async fn publish_upload(
+    state: AppState,
+    _arriving: OwnedMutexGuard<()>,
+    staging: UploadStaging,
+    upload: ReceivedAudiobook,
+) -> Result<(), ApiError> {
     let upload_guard = state.upload_lock.clone().lock_owned().await;
     let staging = if upload.cue_files.is_empty() {
         staging
@@ -419,7 +434,7 @@ async fn stage_and_publish_upload(
     // staging path while a rename is in flight could otherwise delete files
     // from the book that rename just published. The lock goes along, so another
     // upload of the same name cannot pass its check before the rename is done.
-    tokio::task::spawn_blocking(move || {
+    let _upload_guard = tokio::task::spawn_blocking(move || {
         let mut staging = staging;
         #[expect(
             clippy::disallowed_methods,
@@ -430,8 +445,8 @@ async fn stage_and_publish_upload(
         Ok::<_, io::Error>(upload_guard)
     })
     .await
-    .map_err(|error| ApiError::internal(format!("Could not publish the upload: {error}")))?
-    .map_err(ApiError::from)
+    .map_err(|error| ApiError::internal(format!("Could not publish the upload: {error}")))??;
+    Ok(rescan_library(&state).await?)
 }
 
 fn book_name_taken(book_name: &str) -> ApiError {
