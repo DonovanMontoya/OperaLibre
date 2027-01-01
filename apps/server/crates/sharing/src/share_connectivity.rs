@@ -169,6 +169,15 @@ fn is_turn_url(value: &str) -> anyhow::Result<bool> {
 }
 
 impl Connectivity {
+    pub fn has_relay(&self) -> bool {
+        self.relay_allowed
+            && (self.cloudflare_turn.is_some()
+                || self
+                    .ice_servers
+                    .iter()
+                    .any(|server| server.turn_rest_secret.is_some() || server.credential.is_some()))
+    }
+
     pub fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.ice_servers.len() <= MAX_SERVERS,

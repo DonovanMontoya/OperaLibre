@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { giftConnectivityEdit, giftOwnerConfigurationPayload, giftOwnerConfigurationRequest, parseGiftOwnerConfiguration, type GiftOwnerConfiguration } from "../src/giftOwnerSetupModel.ts";
+import { giftConnectivityEdit, giftOwnerConfigurationPayload, giftOwnerConfigurationRequest, hasGiftRelay, parseGiftOwnerConfiguration, type GiftOwnerConfiguration } from "../src/giftOwnerSetupModel.ts";
 
 function configured(): GiftOwnerConfiguration {
   return { configured: true, brokerOrigin: "https://broker.example", ownerSecretConfigured: true, allowReaders: false, productionEnabled: false, connectivity: { iceServers: [{ urls: ["turn:relay.example:3478?transport=udp"], usernameConfigured: false, credentialConfigured: false, turnRestSecretConfigured: true }], relayAllowed: true, requireRelay: false } };
@@ -78,9 +78,20 @@ test("new setup and secret replacement require explicit owner trust and exact pr
   assert.throws(() => giftOwnerConfigurationRequest({ ...base, ownerSecret: "", existing: { ...existing, configured: false, brokerOrigin: null, ownerSecretConfigured: false } }));
 });
 
+test("a relay needs a saved key as well as permission to use it", () => {
+  const custom = configured().connectivity;
+  const direct = { ...custom, iceServers: [] };
+  assert.equal(hasGiftRelay(custom), true);
+  assert.equal(hasGiftRelay(direct), false);
+  assert.equal(hasGiftRelay({ ...direct, cloudflareTurnConfigured: true }), true);
+  assert.equal(hasGiftRelay({ ...custom, relayAllowed: false }), false);
+});
+
 test("the connection check result keeps only known states", async () => {
   const { parseGiftConnectionCheck } = await import("../src/giftOwnerSetupModel.ts");
   const valid = { broker: "ready", relay: "working", publicAddress: "notConfigured", checkedAt: 1_800_000_000 };
   assert.deepEqual(parseGiftConnectionCheck({ ...valid, address: "203.0.113.9" }), valid);
+  for (const limit of [null, 900, 86400]) assert.equal(parseGiftConnectionCheck({ ...valid, brokerMaxGiftSeconds: limit }).brokerMaxGiftSeconds, limit);
+  for (const limit of [0, "86400", 86401, 60.5]) assert.throws(() => parseGiftConnectionCheck({ ...valid, brokerMaxGiftSeconds: limit }));
   for (const broken of [null, { ...valid, broker: "ok" }, { ...valid, relay: "yes" }, { ...valid, publicAddress: undefined }, { ...valid, checkedAt: 0 }, { ...valid, checkedAt: "1" }]) assert.throws(() => parseGiftConnectionCheck(broken));
 });
