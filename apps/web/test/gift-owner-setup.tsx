@@ -1,10 +1,10 @@
 import { createRoot } from "react-dom/client";
 import "../src/styles.css";
 import { GiftOwnerConfiguration, type GiftOwnerSetupApi } from "../src/GiftOwnerConfiguration";
-import type { GiftOwnerConfiguration as Configuration, GiftOwnerConfigurationRequest } from "../src/giftOwnerSetupModel";
+import type { GiftCloudflareSetup, GiftOwnerConfiguration as Configuration, GiftOwnerConfigurationRequest } from "../src/giftOwnerSetupModel";
 import { getGiftOwnerConfiguration, saveGiftOwnerConfiguration } from "../src/api";
 
-const calls: { kind: string; input?: GiftOwnerConfigurationRequest; install?: { apiToken: string; accountId?: string; relayOnly?: boolean } }[] = [];
+const calls: { kind: string; input?: GiftOwnerConfigurationRequest; install?: GiftCloudflareSetup }[] = [];
 let contextVersion = 0;
 let snapshot: Configuration = { configured: true, brokerOrigin: "https://broker.example", ownerSecretConfigured: true, allowReaders: false, productionEnabled: false, connectivity: { iceServers: [{ urls: ["turn:relay.example:3478?transport=udp"], usernameConfigured: false, credentialConfigured: false, turnRestSecretConfigured: true }], relayAllowed: true, requireRelay: false } };
 // `?fresh=1` starts with no broker saved, as on a server that just turned gifts on.
@@ -13,6 +13,7 @@ const api: GiftOwnerSetupApi = {
   async install(input) {
     calls.push({ kind: "install", install: { ...input } });
     if (input.apiToken !== "CLOUDFLARE_TOKEN_FOR_TEST_ONLY_1234") throw new Error("Cloudflare did not accept this token. Create a new one with the link above and paste it again.");
+    if (input.updateOnly) return structuredClone(snapshot);
     if (input.relayOnly) {
       snapshot = { ...snapshot, connectivity: { ...snapshot.connectivity, cloudflareTurnConfigured: true, relayAllowed: true } };
       return structuredClone(snapshot);
@@ -31,7 +32,7 @@ const api: GiftOwnerSetupApi = {
   async cleanup() { calls.push({ kind: "cleanup" }); return { completed: 1, pending: 0 }; },
   async recover() { calls.push({ kind: "recover" }); return { recovered: 1, alreadyActive: 0, pending: 0 }; },
   async abandon() { calls.push({ kind: "abandon" }); return { abandoned: 1, completed: 1, pending: 0 }; },
-  async check() { calls.push({ kind: "check" }); return { broker: "ready", relay: snapshot.connectivity.relayAllowed ? "working" : "notConfigured", publicAddress: "working", checkedAt: 1_800_000_000 }; },
+  async check() { calls.push({ kind: "check" }); return { broker: "ready", brokerMaxGiftSeconds: new URLSearchParams(location.search).has("legacy") ? null : 86400, relay: snapshot.connectivity.relayAllowed ? "working" : "notConfigured", publicAddress: "working", checkedAt: 1_800_000_000 }; },
 };
 declare global { interface Window { ownerSetupCalls: typeof calls; testInsecureSetupCalls(): Promise<string[]>; ownerSetupChangeContext(): void } }
 window.ownerSetupCalls = calls;

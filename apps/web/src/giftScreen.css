@@ -207,6 +207,8 @@ html.native-app.platform-ios.dark-mode .gift-screen { background: var(--dark-bg,
 .gift-plain { display: grid; justify-items: center; gap: 0.75rem; }
 .gift-screen .gift-plain > p { color: var(--ink-soft, #3a2e26); }
 .gift-plain .gift-actions { margin-top: 1rem; }
+.gift-download { font-variant-numeric: tabular-nums; }
+.gift-download progress { width: 100%; accent-color: var(--oxblood, #8b2e1f); }
 .gift-primary,
 .gift-secondary {
   min-height: 52px;

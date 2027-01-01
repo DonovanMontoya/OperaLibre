@@ -34,7 +34,13 @@ test("authenticated recovery binds the locked prefix and verifies the complete a
     const frames = [frame(2, new Uint8Array([3, 4])), frame(4, new Uint8Array(), true)];
     return { binding: { ...binding }, async next() { return frames.shift() ?? null; }, async persisted(offset) { assert.equal(offset, 4); assert.deepEqual(f.bytes(), new Uint8Array([1, 2, 3, 4])); }, async complete() { assert.equal(f.verified(), true); }, async close() { closed = true; } };
   } };
-  await receiveRecoveredGift(link, descriptor, new AbortController().signal, f.manager.recover, protocol);
+  const saved: number[] = [];
+  await receiveRecoveredGift(link, descriptor, new AbortController().signal, f.manager.recover, protocol, (offset, size) => {
+    assert.equal(offset, f.bytes().length);
+    assert.equal(size, descriptor.size);
+    saved.push(offset);
+  });
+  assert.deepEqual(saved, [2, 4]);
   assert.deepEqual(f.bytes(), new Uint8Array([1, 2, 3, 4]));
   assert.equal(f.verified(), true); assert.equal(closed, true);
   const again = await f.manager.recover(giftId, 4); await again.staging.close();

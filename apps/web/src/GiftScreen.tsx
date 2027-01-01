@@ -12,6 +12,7 @@ export type GiftPreview = {
   formats: string[];
   sizeBytes: number | null;
 };
+export type GiftDownloadProgress = (saved: number, total: number) => void;
 type Phase = "loading" | "wrapped" | "opening" | "revealed" | "accepting" | "accepted" | "declined" | "error";
 
 function failureMessage(reason: GiftFailure) {
@@ -19,7 +20,8 @@ function failureMessage(reason: GiftFailure) {
     case "expired": return "This gift link has expired. Ask the sender for a new one.";
     case "revoked": return "The sender has withdrawn this gift.";
     case "offline": return "You appear to be offline. Reconnect and try again.";
-    case "connection": return "Your phone couldn’t connect to the sender. Ask them to check that their server is online and their gift relay is enabled.";
+    case "save": return "The download finished, but OperaLibre couldn’t add the book to your library. Check your device’s free space and retry saving without downloading it again.";
+    case "connection": return "Your phone couldn’t connect to the sender. Ask them to check that their server is online and their gift relay is enabled. If they just enabled the relay, ask for a new link.";
     case "unsupported": return "This gift includes contents this app cannot import yet. Ask the sender for an EPUB or supported audiobook without read-along data.";
     default: return "This gift is unavailable right now. Please try again.";
   }
@@ -48,13 +50,14 @@ const prefersReducedMotion = () => typeof window.matchMedia === "function" && wi
  * download assets until `accept` is called. No server account is required here. */
 export function GiftScreen({ loadPreview, accept, onClose }: {
   loadPreview: (signal: AbortSignal) => Promise<GiftPreview>;
-  accept: (signal: AbortSignal) => Promise<void>;
+  accept: (signal: AbortSignal, onProgress: GiftDownloadProgress) => Promise<void>;
   onClose: () => void;
 }) {
   const [phase, setPhase] = useState<Phase>("loading");
   const [preview, setPreview] = useState<GiftPreview | null>(null);
   const [reason, setReason] = useState<GiftFailure>("unavailable");
   const [retry, setRetry] = useState(0);
+  const [percent, setPercent] = useState<number | null>(null);
   const request = useRef<AbortController | null>(null);
   const accepting = useRef(false);
   useEffect(() => {
@@ -81,14 +84,22 @@ export function GiftScreen({ loadPreview, accept, onClose }: {
     setPhase(prefersReducedMotion() ? "revealed" : "opening");
   }
 
+  const retrySave = phase === "error" && reason === "save";
   async function acceptGift() {
-    if (accepting.current || phase !== "revealed") return;
+    if (accepting.current || (phase !== "revealed" && !retrySave)) return;
     accepting.current = true;
     const controller = new AbortController();
     request.current = controller;
+    setPercent(retrySave ? 100 : null);
     setPhase("accepting");
     try {
-      await accept(controller.signal);
+      let last = -1;
+      await accept(controller.signal, (saved, total) => {
+        const value = Math.floor(100 * saved / total);
+        if (controller.signal.aborted || value === last) return;
+        last = value;
+        setPercent(value);
+      });
       if (!controller.signal.aborted) setPhase("accepted");
     } catch (error) {
       if (!controller.signal.aborted) { setReason(error instanceof GiftScreenError ? error.reason : "unavailable"); setPhase("error"); }
@@ -97,7 +108,16 @@ export function GiftScreen({ loadPreview, accept, onClose }: {
 
   return <main className="gift-screen" aria-labelledby="gift-heading">
     {phase === "loading" ? <div className="gift-loading" role="status">Opening your gift…</div> : null}
-    {phase === "error" ? <section className="gift-plain" role="alert"><h1 id="gift-heading">Gift unavailable</h1><p>{failureMessage(reason)}</p><div className="gift-actions"><button type="button" className="gift-primary" onClick={() => setRetry(value => value + 1)}>Try again</button><button type="button" className="gift-secondary" onClick={onClose}>Close</button></div></section> : null}
+    {phase === "error" ? <section className="gift-plain" role="alert">
+      <h1 id="gift-heading">{retrySave ? "Couldn’t save your book" : "Gift unavailable"}</h1>
+      <p>{failureMessage(reason)}</p>
+      <div className="gift-actions">
+        {retrySave
+          ? <button type="button" className="gift-primary" onClick={() => void acceptGift()}>Retry saving</button>
+          : <button type="button" className="gift-primary" onClick={() => setRetry(value => value + 1)}>Try again</button>}
+        <button type="button" className="gift-secondary" onClick={onClose}>Close</button>
+      </div>
+    </section> : null}
     {(phase === "wrapped" || phase === "opening") && preview ? <section className="gift-wrapped">
       <h1 id="gift-heading">{preview.sender} sent you a book</h1>
       <button type="button" className="gift-parcel" data-opening={phase === "opening" || undefined} disabled={phase === "opening"} onClick={unwrap} aria-label="Unwrap your book gift">
@@ -117,8 +137,17 @@ export function GiftScreen({ loadPreview, accept, onClose }: {
       {preview.message ? <figure className="gift-inscription"><blockquote><p>{preview.message}</p></blockquote><figcaption>{preview.sender}</figcaption></figure> : null}
       {preview.summary ? <p className="gift-summary">{preview.summary}</p> : null}
       <p className="gift-contents">Includes {preview.formats.length ? preview.formats.join(", ") : "the book"}. {friendlySize(preview.sizeBytes)}.</p>
-      <div className="gift-actions"><button type="button" className="gift-primary" disabled={phase === "accepting"} onClick={() => void acceptGift()}>{phase === "accepting" ? "Adding book…" : "Accept book"}</button><button type="button" className="gift-secondary" disabled={phase === "accepting"} onClick={() => setPhase("declined")}>Decline</button></div>
-      {phase === "accepting" ? <p className="gift-fineprint" role="status">Downloading your book to this device…</p> : <p className="gift-fineprint">Nothing downloads until you accept.</p>}
+      {phase === "accepting" ? <div className="gift-actions gift-download">
+        <p role="status">{percent === null ? "Connecting to the sender…" : percent === 100 ? "Checking and saving your book…" : `Downloading your book · ${percent}%`}</p>
+        <progress aria-label="Book download" max={100} value={percent ?? undefined} />
+        <p className="gift-fineprint">Keep OperaLibre open until the book is saved.</p>
+      </div> : <>
+        <div className="gift-actions">
+          <button type="button" className="gift-primary" onClick={() => void acceptGift()}>Accept book</button>
+          <button type="button" className="gift-secondary" onClick={() => setPhase("declined")}>Decline</button>
+        </div>
+        <p className="gift-fineprint">Nothing downloads until you accept.</p>
+      </>}
     </section> : null}
     {phase === "accepted" && preview ? <section className="gift-plain" role="status"><BookFace preview={preview} className="gift-cover gift-cover-small" /><h1 id="gift-heading">Your book is in your library</h1><p>{preview.title} is saved on this device.</p><div className="gift-actions"><button type="button" className="gift-primary" onClick={onClose}>Done</button></div></section> : null}
     {phase === "declined" ? <section className="gift-plain"><h1 id="gift-heading">Gift declined</h1><p>No book files were downloaded.</p><div className="gift-actions"><button type="button" className="gift-secondary" onClick={onClose}>Done</button></div></section> : null}
