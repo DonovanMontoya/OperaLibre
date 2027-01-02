@@ -14,6 +14,7 @@ import {
   type ChapterNotesStatus
 } from "./api";
 import { ChapterNotesProviderForm, ChapterNotesSchedulePanel } from "./ChapterNotesExperiment";
+import { ChapterNotesOverview } from "./ChapterNotesOverview";
 import { CloudRecognition } from "./CloudRecognition";
 import { ExperimentSwitch } from "./ExperimentSwitch";
 import { isDemoMode } from "./demo";
@@ -240,18 +241,10 @@ export function Experiments({ isOwner, books, onOpenBook, follow, listSlot }: {
             ["What leaves your server", "A chapter's text goes to the model you choose, when an administrator starts a run or the owner's schedule runs. Without a model, books are transcribed and assistants write their own recaps."]
           ]}
           error={notes.error}
+          settingsFirst
         >
           {notes.status?.enabled ? (
-            <>
-              <div className="experiment-block">
-                <div className="experiment-block-head">
-                  <h3>Model that writes the notes</h3>
-                  <span>{notes.status.provider ? notes.status.provider.model : "Transcripts only"}</span>
-                </div>
-                {isOwner ? <ChapterNotesProviderForm status={notes.status} onSaved={notes.setStatus} /> : null}
-              </div>
-              {isOwner ? <ChapterNotesSchedulePanel hasModel={Boolean(notes.status.provider)} /> : null}
-            </>
+            <ChapterNotes status={notes.status} isOwner={isOwner} onStatus={notes.setStatus} onOpenBook={onOpenBook} />
           ) : null}
         </ExperimentPanel>
       ) : null}
@@ -296,6 +289,55 @@ function ExperimentPanel({ back, name, state, control, isOwner, summary, facts, 
       </dl>
       {settingsFirst ? null : body}
     </section>
+  );
+}
+
+type NotesTab = "books" | "settings";
+
+/** What chapter notes show once they are on: the library's progress, then how notes get written. */
+function ChapterNotes({ status, isOwner, onStatus, onOpenBook }: {
+  status: ChapterNotesStatus;
+  isOwner: boolean;
+  onStatus: (status: ChapterNotesStatus) => void;
+  onOpenBook?: (bookId: string) => void;
+}) {
+  const [tab, setTab] = useState<NotesTab>("books");
+  const labels: Record<NotesTab, string> = { books: "Books", settings: isOwner ? "Model and schedule" : "Model" };
+  return (
+    <>
+      <div className="experiment-tabs" role="tablist" aria-label="Chapter notes settings">
+        {(["books", "settings"] as const).map(id => (
+          <button key={id} type="button" role="tab" id={`notes-tab-${id}`} aria-selected={tab === id} aria-controls={`notes-panel-${id}`} className={tab === id ? "selected" : undefined} onClick={() => setTab(id)}>
+            {labels[id]}
+          </button>
+        ))}
+      </div>
+
+      {/* The list polls the server, so it exists only while its tab shows. */}
+      {tab === "books" ? (
+        <div role="tabpanel" id="notes-panel-books" aria-labelledby="notes-tab-books">
+          <ChapterNotesOverview
+            hasModel={Boolean(status.provider)}
+            onOpenBook={onOpenBook}
+            onChooseModel={isOwner ? () => {
+              setTab("settings");
+              document.getElementById("notes-tab-settings")?.focus();
+            } : undefined}
+          />
+        </div>
+      ) : (
+        <div role="tabpanel" id="notes-panel-settings" aria-labelledby="notes-tab-settings" className="chapter-notes-settings">
+          <div className="experiment-block">
+            <div className="experiment-block-head">
+              <h3>Model that writes the notes</h3>
+              <span>{status.provider ? status.provider.model : "Transcripts only"}</span>
+            </div>
+            {isOwner ? <ChapterNotesProviderForm status={status} onSaved={onStatus} /> : null}
+          </div>
+          {isOwner ? <ChapterNotesSchedulePanel hasModel={Boolean(status.provider)} /> : null}
+        </div>
+      )}
+    </>
   );
 }
 

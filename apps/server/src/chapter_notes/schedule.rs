@@ -96,34 +96,6 @@ pub(crate) async fn set(
     Ok(Json(schedule))
 }
 
-async fn written_chapter_indices(
-    state: &AppState,
-) -> Result<HashMap<String, HashSet<usize>>, ApiError> {
-    state
-        .database
-        .read(|db| {
-            let mut query = db.prepare(
-                "SELECT documents.name, json_extract(chapter.value, '$.index')
-                 FROM documents, json_each(documents.payload, '$.chapters') AS chapter
-                 WHERE documents.name GLOB ?1
-                   AND json_type(chapter.value, '$.summary') = 'text'
-                   AND json_type(chapter.value, '$.index') = 'integer'
-                   AND json_extract(chapter.value, '$.index') >= 0",
-            )?;
-            let mut books = HashMap::<String, HashSet<usize>>::new();
-            let mut rows = query.query([format!("{NOTES_DOCUMENT_PREFIX}*")])?;
-            while let Some(row) = rows.next()? {
-                let name: String = row.get(0)?;
-                books
-                    .entry(name.trim_start_matches(NOTES_DOCUMENT_PREFIX).to_string())
-                    .or_default()
-                    .insert(row.get(1)?);
-            }
-            Ok(books)
-        })
-        .await
-}
-
 pub(crate) async fn tick(state: &AppState, now: u64) -> Result<(), ApiError> {
     let _lock = SCHEDULE_LOCK.lock().await;
     let mut schedule = load(state).await?;
@@ -157,19 +129,17 @@ pub(crate) async fn tick(state: &AppState, now: u64) -> Result<(), ApiError> {
     }
 
     let can_transcribe = transcription_tools(state).await.is_some();
+    let mut generations = GENERATIONS.lock().await;
+    let saved = overview::saved_chapters(state).await?;
     let mut candidates: Vec<(String, usize)> = {
         let library = state.library.read().await;
         library
             .books
             .iter()
             .filter(|book| {
-                library.sync_paths.contains_key(&book.id)
-                    || (can_transcribe
-                        && !book.tracks.is_empty()
-                        && book.tracks.iter().all(|track| {
-                            track.duration_seconds.is_some()
-                                && library.track_paths.contains_key(&track.id)
-                        }))
+                !generation_active(&generations, &book.id)
+                    && overview::has_text_source(&library, book, can_transcribe)
+                    && !overview::coverage(book, &saved).is_complete()
             })
             .map(|book| (book.id.clone(), book.chapters.len().max(1)))
             .collect()
@@ -179,20 +149,8 @@ pub(crate) async fn tick(state: &AppState, now: u64) -> Result<(), ApiError> {
         let start = candidates.partition_point(|(id, _)| id <= cursor);
         candidates.rotate_left(start);
     }
-
-    let mut generations = GENERATIONS.lock().await;
-    let written = written_chapter_indices(state).await?;
-    let selected: Vec<_> = candidates
-        .into_iter()
-        .filter(|(id, total)| {
-            !generation_active(&generations, id)
-                && !written
-                    .get(id)
-                    .is_some_and(|indices| (0..*total).all(|index| indices.contains(&index)))
-        })
-        .take(schedule.rule.books_per_run)
-        .collect();
-    if let Some((last, _)) = selected.last() {
+    candidates.truncate(schedule.rule.books_per_run);
+    if let Some((last, _)) = candidates.last() {
         schedule.cursor = Some(last.clone());
     }
 
@@ -200,8 +158,8 @@ pub(crate) async fn tick(state: &AppState, now: u64) -> Result<(), ApiError> {
     // missing books on the next run without repeating a batch that already started.
     schedule.last_queued = None;
     write_json_atomic(&path(state), &schedule).await?;
-    schedule.last_queued = Some(selected.len());
-    for (id, total) in selected {
+    schedule.last_queued = Some(candidates.len());
+    for (id, total) in candidates {
         queue_generation(
             state,
             &mut generations,

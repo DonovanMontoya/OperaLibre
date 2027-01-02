@@ -1411,6 +1411,61 @@ html.native-app.platform-ios .cover-art-frame.large-cover.is-instant > .cover-ar
   border: 1px solid var(--oxblood);
 }
 
+/* Administration's list of books: a filled bar with each gap cut out of it. */
+.chapter-notes-gaps {
+  display: grid;
+  gap: 6px;
+  padding-bottom: 13px;
+  color: var(--ink-faded);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.chapter-notes-overview .admin-sync-book-row:has(+ .chapter-notes-gaps) {
+  padding-bottom: 8px;
+}
+
+.chapter-notes-gaps-bar {
+  position: relative;
+  height: 5px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--sync-done);
+}
+
+.chapter-notes-gaps-bar i {
+  position: absolute;
+  inset-block: 0;
+  /* Covers the sliver rounding leaves at the end of the bar. */
+  border-right: 1px solid transparent;
+  box-sizing: content-box;
+  background: color-mix(in srgb, var(--ink) 16%, var(--chapter-gap-base, #f4ecdc));
+}
+
+html.native-app.platform-ios.dark-mode .chapter-notes-gaps-bar {
+  --chapter-gap-base: #17130f;
+}
+
+.chapter-notes-settings {
+  display: grid;
+  gap: 28px;
+}
+
+.chapter-notes-overview .admin-sync-book-list {
+  max-height: 520px;
+}
+
+@media (max-width: 700px) {
+  .admin-shell .chapter-notes-overview .admin-sync-stat,
+  html.native-app.platform-ios .admin-shell .chapter-notes-overview .admin-sync-stat {
+    flex-basis: 40%;
+  }
+}
+
+.chapter-notes-overview .chapter-notes-group-note {
+  margin: 10px 0 0;
+}
+
 .chapter-notes-actions .download-btn[aria-expanded="true"] svg {
   transform: rotate(180deg);
 }

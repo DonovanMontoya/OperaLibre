@@ -16,6 +16,7 @@
 use crate::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub(crate) mod overview;
 pub(crate) mod schedule;
 
 const SETTINGS_DOCUMENT: &str = "chapter-notes-settings";

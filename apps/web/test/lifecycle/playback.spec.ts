@@ -227,17 +227,29 @@ for (const { file, unfinished, next } of [
     if (track !== book.tracks[0]) await page.getByRole('button', { name: 'Next chapter', exact: true }).first().click();
     const player = page.locator(`audio[src*="${track.id}"]`);
     await expect.poll(() => player.evaluate((audio: HTMLAudioElement) => audio.currentTime)).toBeGreaterThan(1);
-    await page.getByRole('button', { name: 'Pause', exact: true }).first().click();
     // Paused in the last moment, by the listener, a headset or another app, with no end reported.
     await player.evaluate((audio: HTMLAudioElement) => {
       document.addEventListener('ended', event => event.stopImmediatePropagation(), { capture: true });
-      audio.currentTime = audio.duration;
+      document.addEventListener('pause', () => { audio.currentTime = audio.duration; }, { capture: true, once: true });
     });
+    await page.getByRole('button', { name: 'Pause', exact: true }).first().click();
     await expect.poll(() => player.evaluate((audio: HTMLAudioElement) => audio.ended && !audio.seeking)).toBe(true);
+    // The pause saves the very end, which is already past the point that finishes the book.
+    await expect.poll(async () => {
+      const saved = await server.progress(book.id);
+      return [saved?.trackId, saved?.positionSeconds];
+    }).toEqual([track.id, track.durationSeconds]);
     await page.getByRole('button', { name: 'Play', exact: true }).first().click();
     const heard = next ? page.locator(`audio[src*="${book.tracks[1].id}"]`) : player;
     await expect.poll(() => heard.evaluate((audio: HTMLAudioElement) => !audio.paused && audio.currentTime < 60 && audio.currentTime > 1)).toBe(true);
     await expect(page.locator('audio')).toHaveCount(1);
+    // Playing the file again moves the saved place back with it.
+    if (!next) {
+      await expect.poll(async () => {
+        const saved = await server.progress(book.id);
+        return saved?.trackId === track.id && saved.positionSeconds < 60;
+      }).toBe(true);
+    }
     const progress = (await server.books()).find(entry => entry.id === book.id)?.progress;
     expect(progress?.status).toBe('inProgress');
     if (unfinished) expect(progress?.finishedOverride).toBe(false);

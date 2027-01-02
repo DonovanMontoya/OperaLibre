@@ -865,6 +865,26 @@ export function setChapterNotesSchedule(rule: ChapterNotesScheduleRule) {
   });
 }
 
+/** One book in Administration's list of which books have chapter notes. */
+export type ChapterNotesBook = Readonly<{
+  id: string;
+  title: string;
+  author: string | null;
+  total: number;
+  written: number;
+  /** Chapters whose text is saved, with or without notes. */
+  saved: number;
+  /** First and last index of each run of chapters without notes. */
+  missing: readonly (readonly [number, number])[];
+  /** Whether the server has the book's text or can transcribe it. */
+  canMake: boolean;
+  generation: BookChapterNotes["generation"];
+}>;
+
+export function getChapterNotesBooks(signal?: AbortSignal) {
+  return requestConditional<{ books: readonly ChapterNotesBook[] }>("/api/experimental-features/chapter-notes/books", { signal });
+}
+
 export async function setChapterNotesEnabled(enabled: boolean) {
   requireOperaLibreServer();
   chapterNotesStatus = null;
