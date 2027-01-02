@@ -14,11 +14,22 @@ import { ExperimentSwitch } from "./ExperimentSwitch";
 import { errorMessage } from "./formatting";
 
 const DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-5";
+/** Ollama's address when it runs on the server itself. */
+const LOCAL_ENDPOINT = "http://localhost:11434/v1";
+
+/** A local model and a hosted service are one provider kind to the server; only the second needs a key. */
+type ModelSource = "anthropic" | "local" | "service";
+
+function savedSource(saved: ChapterNotesStatus["provider"]): ModelSource {
+  if (!saved || saved.kind === "anthropic") return "anthropic";
+  return saved.hasApiKey ? "service" : "local";
+}
 
 /** The owner's choice of the model that writes chapter notes. */
 export function ChapterNotesProviderForm({ status, onSaved }: { status: ChapterNotesStatus; onSaved: (status: ChapterNotesStatus) => void }) {
   const saved = status.provider ?? null;
-  const [kind, setKind] = useState<ChapterNotesProviderKind>(saved?.kind ?? "anthropic");
+  const [source, setSource] = useState<ModelSource>(savedSource(saved));
+  const kind: ChapterNotesProviderKind = source === "anthropic" ? "anthropic" : "openAiCompatible";
   const [model, setModel] = useState(saved?.model ?? DEFAULT_ANTHROPIC_MODEL);
   const [baseUrl, setBaseUrl] = useState(saved?.baseUrl ?? "");
   const [apiKey, setApiKey] = useState("");
@@ -26,10 +37,13 @@ export function ChapterNotesProviderForm({ status, onSaved }: { status: ChapterN
   const [error, setError] = useState<string | null>(null);
   const keySaved = saved?.kind === kind && saved.hasApiKey;
 
-  function chooseKind(next: ChapterNotesProviderKind) {
-    setKind(next);
-    if (next === "anthropic" && !model.trim()) setModel(DEFAULT_ANTHROPIC_MODEL);
-    if (next === "openAiCompatible" && model === DEFAULT_ANTHROPIC_MODEL) setModel("");
+  function chooseSource(next: ModelSource) {
+    setSource(next);
+    // Each choice starts from what was saved for it, or else its own defaults.
+    const kept = savedSource(saved) === next ? saved : null;
+    setModel(kept?.model ?? (next === "anthropic" ? DEFAULT_ANTHROPIC_MODEL : ""));
+    setBaseUrl(kept?.baseUrl ?? (next === "local" ? LOCAL_ENDPOINT : ""));
+    setApiKey("");
   }
 
   async function save(event: FormEvent) {
@@ -41,7 +55,8 @@ export function ChapterNotesProviderForm({ status, onSaved }: { status: ChapterN
         kind,
         model: model.trim() || undefined,
         baseUrl: kind === "openAiCompatible" ? baseUrl.trim() : undefined,
-        apiKey: apiKey.trim() ? apiKey.trim() : undefined
+        // A local model takes no key, so one saved for another service is dropped.
+        apiKey: source === "local" ? "" : apiKey.trim() || undefined
       }));
       setApiKey("");
     } catch (failure) {
@@ -69,32 +84,42 @@ export function ChapterNotesProviderForm({ status, onSaved }: { status: ChapterN
       <fieldset disabled={busy}>
         <label>
           <span>Provider</span>
-          <select value={kind} onChange={event => chooseKind(event.target.value as ChapterNotesProviderKind)}>
-            <option value="anthropic">Anthropic (Claude)</option>
-            <option value="openAiCompatible">OpenAI-compatible, such as Ollama or LM Studio</option>
+          <select value={source} onChange={event => chooseSource(event.target.value as ModelSource)}>
+            <option value="anthropic">Anthropic (Claude), with an API key</option>
+            <option value="local">Local model (Ollama, LM Studio)</option>
+            <option value="service">Another OpenAI-compatible service</option>
           </select>
         </label>
         {kind === "openAiCompatible" ? (
           <label>
-            <span>Endpoint</span>
-            <input type="url" value={baseUrl} placeholder="http://192.168.1.20:11434/v1" onChange={event => setBaseUrl(event.target.value)} required />
+            <span>{source === "local" ? "Address, as the server reaches it" : "Endpoint"}</span>
+            <input type="url" value={baseUrl} placeholder={source === "local" ? LOCAL_ENDPOINT : "https://api.example.com/v1"} onChange={event => setBaseUrl(event.target.value)} required />
           </label>
         ) : null}
         <label>
           <span>Model</span>
-          <input value={model} placeholder={kind === "anthropic" ? DEFAULT_ANTHROPIC_MODEL : "llama3.1"} onChange={event => setModel(event.target.value)} required={kind === "openAiCompatible"} />
+          <input value={model} placeholder={source === "anthropic" ? DEFAULT_ANTHROPIC_MODEL : source === "local" ? "The name Ollama or LM Studio lists" : undefined} onChange={event => setModel(event.target.value)} required={kind === "openAiCompatible"} />
         </label>
-        <label>
-          <span>API key{kind === "openAiCompatible" ? " (if the endpoint needs one)" : ""}</span>
-          <input
-            type="password"
-            autoComplete="off"
-            value={apiKey}
-            placeholder={keySaved ? "Saved. Paste a new key to replace it." : ""}
-            onChange={event => setApiKey(event.target.value)}
-            required={kind === "anthropic" && !keySaved}
-          />
-        </label>
+        {source === "local" ? (
+          <p className="admin-experiment-detail">
+            Chapter text goes only to this address. Change localhost if the model runs on another computer, or if this
+            server runs in Docker. Set the model's context length to 32,000 tokens or more: Ollama uses 4,000 on
+            graphics cards under 24 GB, which is less than a full chapter. If your model needs a key, choose Another
+            OpenAI-compatible service.
+          </p>
+        ) : (
+          <label>
+            <span>API key</span>
+            <input
+              type="password"
+              autoComplete="off"
+              value={apiKey}
+              placeholder={keySaved ? "Saved. Paste a new key to replace it." : ""}
+              onChange={event => setApiKey(event.target.value)}
+              required={!keySaved}
+            />
+          </label>
+        )}
         {error ? <p className="admin-experiment-detail" role="alert">{error}</p> : null}
         <div className="admin-update-actions">
           <button type="submit">{busy ? <LoaderCircle size={15} className="spin-icon" /> : null}Save model</button>
