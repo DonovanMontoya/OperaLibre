@@ -1,7 +1,7 @@
 import type { GiftDetails } from "./ExperimentalGiftRoute";
 import type { NativeGiftAsset } from "./giftDeviceImport";
 import { parseGiftIceConfiguration, withCloudflareGiftRelay } from "./giftIceConfiguration.ts";
-import { giftCoverPreviewDataUrl } from "./giftCoverPreview.ts";
+import { giftCoverPreviewImage } from "./giftCoverPreview.ts";
 import { GIFT_ALIGNMENT_IMPORT_ENABLED, MAX_GIFT_METADATA_BYTES, parseGiftPreviewMetadata } from "./giftMetadata.ts";
 
 export type EncryptedGiftPreview = { nonce: string; ciphertext: string };
@@ -102,6 +102,9 @@ export async function verifyEncryptedGiftPreview(envelope: EncryptedGiftPreview,
   if (!formats.length) throw new Error("Gift has no book files.");
   const connectivity = withCloudflareGiftRelay(parseGiftIceConfiguration(record.connectivity, giftId, expiresAt as number), record.cloudflareTurn);
   if (record.cover !== undefined && record.cover !== null && !assets.some(asset => asset.kind === "cover")) throw new Error("Preview includes an unselected cover.");
-  const coverUrl = giftCoverPreviewDataUrl(record.cover);
-  return { giftId, assets, metadata, preview: { sender, title, author, summary, message, coverUrl, formats, sizeBytes: archiveSize as number }, transfer: { room, size: archiveSize as number, sha256: archiveSha256, expiresAt: expiresAt as number }, ...(connectivity ? { connectivity } : {}) };
+  const artwork = giftCoverPreviewImage(record.cover) ?? {
+    coverUrl: null,
+    coverRatio: assets.some(asset => asset.kind === "audio") ? 1 : 2 / 3,
+  };
+  return { giftId, assets, metadata, preview: { sender, title, author, summary, message, ...artwork, formats, sizeBytes: archiveSize as number }, transfer: { room, size: archiveSize as number, sha256: archiveSha256, expiresAt: expiresAt as number }, ...(connectivity ? { connectivity } : {}) };
 }

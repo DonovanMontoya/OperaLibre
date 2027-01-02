@@ -37,7 +37,8 @@ html.native-app.platform-ios.dark-mode .gift-screen { background: var(--dark-bg,
 .gift-parcel {
   position: relative;
   width: min(13rem, 58vw);
-  aspect-ratio: 2 / 3;
+  aspect-ratio: var(--gift-ratio);
+  max-height: min(19.5rem, 87vw);
   padding: 0;
   border: 0;
   background: none;
@@ -100,7 +101,7 @@ html.native-app.platform-ios.dark-mode .gift-screen { background: var(--dark-bg,
 }
 .gift-parcel:hover:not(:disabled) .gift-wrap-left { transform: rotateY(-6deg); }
 .gift-parcel:hover:not(:disabled) .gift-wrap-right { transform: rotateY(6deg); }
-.gift-parcel-book { position: absolute; inset: 0; }
+.gift-parcel-book { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .gift-parcel[data-opening] .gift-tag { animation: gift-fall 0.3s ease-in both; }
 .gift-parcel[data-opening] .gift-wrap-left { animation: gift-open-left 0.75s cubic-bezier(0.55, 0, 0.3, 1) 0.18s both; }
 .gift-parcel[data-opening] .gift-wrap-right { animation: gift-open-right 0.75s cubic-bezier(0.55, 0, 0.3, 1) 0.18s both; }
@@ -149,13 +150,14 @@ html.native-app.platform-ios.dark-mode .gift-screen { background: var(--dark-bg,
 .gift-cover {
   display: block;
   width: min(13rem, 58vw);
-  aspect-ratio: 2 / 3;
-  object-fit: cover;
+  aspect-ratio: var(--gift-ratio);
+  max-height: min(19.5rem, 87vw);
+  object-fit: contain;
   margin: 1rem auto 1.5rem;
   border-radius: 3px 5px 5px 3px;
   box-shadow: 0 1.25rem 2.5rem -0.75rem rgba(40, 14, 8, 0.45);
 }
-.gift-cover-small { width: 6.5rem; margin: 0 auto 1.5rem; }
+.gift-cover-small { width: 6.5rem; max-height: 9.75rem; margin: 0 auto 1.5rem; }
 .gift-cover-small.gift-cloth span { font-size: 0.8rem; }
 .gift-cover-small.gift-cloth small { display: none; }
 .gift-screen .gift-author { margin-top: 0.4rem; color: var(--ink-soft, #3a2e26); font-size: 1.05rem; }

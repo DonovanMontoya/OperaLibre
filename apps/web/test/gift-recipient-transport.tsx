@@ -34,6 +34,19 @@ const signing = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sig
 const encode = (data: Uint8Array) => btoa(String.fromCharCode(...data)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 const link: GiftLink = { broker: "https://broker.test", token, signingKey: encode(new Uint8Array(await crypto.subtle.exportKey("raw", signing.publicKey))), previewKey: encode(new Uint8Array(32).fill(7)) };
 const details: VerifiedRecipientDetails = { giftId, assets: [{ name: "book.epub", size: 10, sha256: "a".repeat(64), kind: "ebook" }], metadata: { title: "Gift" }, preview: { sender: "Alex", title: "Gift", author: null, summary: null, message: null, coverUrl: null, formats: ["EPUB"], sizeBytes: 10 }, transfer: { room, size: bytes.length, sha256: hash, expiresAt: expiry } };
+const art = new URLSearchParams(location.search).get("art");
+if (art) {
+  const canvas = document.createElement("canvas");
+  canvas.width = art === "square" ? 240 : 180;
+  canvas.height = 240;
+  const ctx = canvas.getContext("2d")!;
+  ctx.fillStyle = "#2b5876";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.strokeStyle = "#ffd380";
+  ctx.strokeRect(5, 5, canvas.width - 10, canvas.height - 10);
+  details.preview.coverUrl = canvas.toDataURL();
+  details.preview.coverRatio = canvas.width / canvas.height;
+}
 if (new URLSearchParams(location.search).has("unsupported")) details.assets[0].name = "book.pdf";
 if (new URLSearchParams(location.search).has("expired")) details.transfer.expiresAt = Math.floor(Date.now() / 1000) - 1;
 if (new URLSearchParams(location.search).has("revoked")) await post(`revoke/${room}`, {}, true);

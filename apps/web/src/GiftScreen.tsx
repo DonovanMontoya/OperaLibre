@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { GiftScreenError, type GiftFailure } from "./giftFailure.ts";
 
 export type GiftPreview = {
@@ -9,6 +9,7 @@ export type GiftPreview = {
   message: string | null;
   /** Only an already-fetched, in-memory preview URL; never an invitation URL. */
   coverUrl: string | null;
+  coverRatio?: number;
   formats: string[];
   sizeBytes: number | null;
 };
@@ -106,7 +107,8 @@ export function GiftScreen({ loadPreview, accept, onClose }: {
     } finally { accepting.current = false; }
   }
 
-  return <main className="gift-screen" aria-labelledby="gift-heading">
+  const coverStyle: CSSProperties & { "--gift-ratio": number } = { "--gift-ratio": preview?.coverRatio ?? 2 / 3 };
+  return <main className="gift-screen" aria-labelledby="gift-heading" style={coverStyle}>
     {phase === "loading" ? <div className="gift-loading" role="status">Opening your gift…</div> : null}
     {phase === "error" ? <section className="gift-plain" role="alert">
       <h1 id="gift-heading">{retrySave ? "Couldn’t save your book" : "Gift unavailable"}</h1>
