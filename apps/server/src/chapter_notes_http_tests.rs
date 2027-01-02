@@ -830,6 +830,38 @@ async fn daily_schedule_resumes_missing_notes_and_skips_complete_books() {
         r#"{"chapters":[{"index":0,"title":"01 Track","startSeconds":0,"endSeconds":10,"source":"transcript","charactersOfText":13}]}"#,
     )).await.unwrap();
 
+    // Administration lists the same books the schedule is about to pick from.
+    const BOOKS: &str = "/api/experimental-features/chapter-notes/books";
+    assert_eq!(
+        server.get(BOOKS, &reader).await.status,
+        StatusCode::FORBIDDEN
+    );
+    let overview = server.get(BOOKS, &owner).await.json();
+    let listed = |id: &str| {
+        let books = overview["books"].as_array().unwrap();
+        let book = books.iter().find(|book| book["id"] == id).unwrap();
+        serde_json::json!([
+            book["total"],
+            book["written"],
+            book["saved"],
+            book["missing"],
+            book["canMake"]
+        ])
+    };
+    assert_eq!(listed(&ids[0]), serde_json::json!([2, 2, 2, [], true]));
+    assert_eq!(
+        listed(&ids[1]),
+        serde_json::json!([2, 1, 1, [[1, 1]], true])
+    );
+    assert_eq!(
+        listed(&ids[2]),
+        serde_json::json!([2, 0, 1, [[0, 1]], true])
+    );
+    assert_eq!(
+        listed(&ids[3]),
+        serde_json::json!([2, 0, 0, [[0, 1]], false])
+    );
+
     let saved = server
         .send_json("PUT", SCHEDULE, &owner, rule.clone())
         .await;
@@ -899,4 +931,48 @@ async fn daily_schedule_resumes_missing_notes_and_skips_complete_books() {
         .await
         .unwrap();
     assert_eq!(server.get(SCHEDULE, &owner).await.json(), disabled.json());
+}
+
+/// Chapters can be renamed after their notes were written. The book's page no
+/// longer shows those notes, so neither the overview nor the schedule counts them.
+#[tokio::test]
+async fn notes_for_a_renamed_chapter_count_as_missing() {
+    let server = TestServer::start(1).await;
+    let owner = server.setup_owner().await;
+    const BOOKS: &str = "/api/experimental-features/chapter-notes/books";
+    assert_eq!(
+        server.get(BOOKS, &owner).await.status,
+        StatusCode::NOT_FOUND
+    );
+    enable(&server, &owner).await;
+    let (endpoint, _) = fake_model_endpoint().await;
+    let book = book_with_text(&server, &owner, &endpoint).await;
+    let done = generate_and_wait(&server, &owner, &book).await;
+    let total = done["chapters"].as_array().unwrap().len();
+    let before = server.get(BOOKS, &owner).await.json();
+    assert_eq!(before["books"][0]["written"], total);
+    assert_eq!(before["books"][0]["missing"], serde_json::json!([]));
+
+    const SCHEDULE: &str = "/api/experimental-features/chapter-notes/schedule";
+    let rule = serde_json::json!({
+        "enabled": true, "localTime": "02:00", "timeZone": "America/New_York", "booksPerRun": 1
+    });
+    let due = server.send_json("PUT", SCHEDULE, &owner, rule).await.json()["nextRunAt"]
+        .as_u64()
+        .unwrap();
+    chapter_notes::schedule::tick(&server.state, due)
+        .await
+        .unwrap();
+    let complete = server.get(SCHEDULE, &owner).await.json();
+    assert_eq!(complete["lastQueued"], 0);
+
+    server.state.library.write().await.books[0].chapters[0].title = "Renamed".into();
+    let after = server.get(BOOKS, &owner).await.json();
+    assert_eq!(after["books"][0]["written"], total - 1);
+    assert_eq!(after["books"][0]["missing"], serde_json::json!([[0, 0]]));
+    let next = complete["nextRunAt"].as_u64().unwrap();
+    chapter_notes::schedule::tick(&server.state, next)
+        .await
+        .unwrap();
+    assert_eq!(server.get(SCHEDULE, &owner).await.json()["lastQueued"], 1);
 }
