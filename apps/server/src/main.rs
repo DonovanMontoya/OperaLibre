@@ -106,6 +106,7 @@ mod media;
 mod metadata_input;
 mod migrate;
 mod opds;
+mod open_connections;
 mod progress;
 mod provider_response;
 mod readalong_export;
@@ -322,9 +323,13 @@ async fn run_server() -> anyhow::Result<()> {
             tracing::debug!("could not set TCP_NODELAY on a connection: {error}");
         }
     });
+    let connections = open_connections::OpenConnections::default();
     let serve = axum::serve(
         listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
+        tower::util::MapResponse::new(
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+            connections.recorder(),
+        ),
     )
     .with_graceful_shutdown(async move {
         let reason = shutdown_signal(shutdown).await;
@@ -332,7 +337,7 @@ async fn run_server() -> anyhow::Result<()> {
         let _ = shutdown_reason_sender.send(reason);
     });
     let server = library_migration::LiveServer::new(state);
-    serve_until_shutdown(serve, shutdown_reason).await?;
+    serve_until_shutdown(serve, shutdown_reason, &connections).await?;
     let state = server.snapshot();
     finish_publishing(&state).await;
     // Signal shutdown waits for detached restores. Update initiation excludes
@@ -462,10 +467,13 @@ enum ShutdownReason {
 }
 
 /// Serve until the shutdown signal fires, then drain: without limit after a
-/// signal, and for at most [`UPDATE_SHUTDOWN_DRAIN`] when an update asked.
+/// signal, and for at most [`UPDATE_SHUTDOWN_DRAIN`] when an update asked. An
+/// update also stops waiting once nothing is left but tracks whose players have
+/// stopped reading: they would only be cut when the time is up.
 async fn serve_until_shutdown(
     serve: impl std::future::IntoFuture<Output = io::Result<()>>,
     shutdown_reason: tokio::sync::oneshot::Receiver<ShutdownReason>,
+    connections: &open_connections::OpenConnections,
 ) -> anyhow::Result<()> {
     let serve = serve.into_future();
     tokio::pin!(serve);
@@ -474,7 +482,22 @@ async fn serve_until_shutdown(
         reason = shutdown_reason => reason,
     };
     if matches!(reason, Ok(ShutdownReason::Update)) {
-        match tokio::time::timeout(UPDATE_SHUTDOWN_DRAIN, &mut serve).await {
+        let only_unread_tracks = async {
+            while !connections.only_unread_tracks() {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        };
+        let drain = async {
+            tokio::select! {
+                biased;
+                result = &mut serve => result,
+                () = only_unread_tracks => {
+                    tracing::info!("only tracks nobody is reading are still open; exiting for the update");
+                    Ok(())
+                }
+            }
+        };
+        match tokio::time::timeout(UPDATE_SHUTDOWN_DRAIN, drain).await {
             Ok(result) => result?,
             Err(_) => tracing::warn!(
                 "connections still open {} seconds after the update requested shutdown; exiting without them",

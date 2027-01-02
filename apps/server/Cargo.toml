@@ -64,6 +64,7 @@ percent-encoding = "2"
 rusqlite = { version = "0.41.1", features = ["bundled", "fallible_uint"] }
 reqwest.workspace = true
 zip.workspace = true
+tower = { version = "0.5", default-features = false, features = ["util"] }
 tower-http = { version = "0.7", features = ["compression-br", "compression-gzip", "compression-zstd", "cors", "fs", "timeout", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -92,7 +93,6 @@ operalibre-audio = { workspace = true, features = ["test-fixtures"] }
 operalibre-alignment = { workspace = true, features = ["test-fixtures"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 tokio = { workspace = true, features = ["test-util"] }
-tower = { version = "0.5", default-features = false, features = ["util"] }
 
 [profile.dev]
 # Line tables keep file:line panic backtraces while dropping ~300 MiB of full

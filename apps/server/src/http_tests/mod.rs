@@ -38,6 +38,7 @@ mod progress_and_rbac;
 mod readalong_export;
 mod sharing;
 mod third_party;
+mod update_drain;
 mod updates_and_covers;
 mod uploads;
 

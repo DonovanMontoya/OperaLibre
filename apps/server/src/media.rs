@@ -3,6 +3,7 @@
 
 use crate::*;
 use axum::body::Bytes;
+use open_connections::ClientConnection;
 
 // ReaderStream otherwise reads in very small chunks. A larger media chunk
 // keeps browser buffers supplied through brief scheduler or network jitter,
@@ -566,6 +567,7 @@ pub(crate) async fn stream_track(
     Extension(auth): Extension<AuthUser>,
     Path((book_id, track_id)): Path<(String, String)>,
     RawQuery(query): RawQuery,
+    connection: Option<Extension<Arc<ClientConnection>>>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     require_book_access(&auth, &book_id)?;
@@ -583,21 +585,29 @@ pub(crate) async fn stream_track(
             .ok_or(ApiError::not_found("Track path not found"))?
     };
 
-    serve_file_response(
+    let asks_for = |flag: &str| {
+        query
+            .as_deref()
+            .is_some_and(|query| query.split('&').any(|part| part == flag))
+    };
+    let response = serve_file_response(
         &file_path,
         &[&state.library_root],
         headers,
         None,
-        if query
-            .as_deref()
-            .is_some_and(|query| query.split('&').any(|part| part == "compact=1"))
-        {
+        if asks_for("compact=1") {
             FileCaching::CompactAudio
         } else {
             FileCaching::Private
         },
     )
-    .await
+    .await?;
+    // Downloads and other apps use this route too, and may only have stalled.
+    // Only the web player says that it is playing.
+    Ok(match connection {
+        Some(Extension(connection)) if asks_for("play=1") => connection.watch_playback(response),
+        _ => response,
+    })
 }
 
 /// `mime_guess` types the MPEG-4 audio extensions in ways no client acts on:

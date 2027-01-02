@@ -430,9 +430,23 @@ for (const outcome of ['start', 'cancel', 'data saver', 'resume on first track',
       expect(await server.progress(book.id)).toBeNull();
     } else {
       await expect.poll(() => position(page)).toBeGreaterThan(resume ? 45 : 0);
+      // What lets an update tell a paused player from a stalled download.
+      await expect(page.locator('audio')).toHaveAttribute('src', /[?&]play=1(&|$)/);
       expect(await starts.jsonValue()).toEqual([new URL(target.streamUrl, server.url).pathname]);
       expect(await node!.evaluate(element => element.isConnected)).toBe(!later);
     }
+  });
+}
+
+for (const [browser, userAgent] of [
+  ['Firefox', 'Mozilla/5.0 (X11; Linux x86_64; rv:152.0) Gecko/20100101 Firefox/152.0'],
+  ['Firefox on iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/152.0 Mobile/15E148 Safari/605.1.15']
+]) {
+  test(`an update still waits for a listener in ${browser}`, async ({ page, server }) => {
+    await page.addInitScript(value => Object.defineProperty(navigator, 'userAgent', { value }), userAgent);
+    await setup(page, server);
+    await play(page);
+    await expect(page.locator('audio')).not.toHaveAttribute('src', /[?&]play=1(&|$)/);
   });
 }
 
